@@ -82,7 +82,7 @@ fn crossing_pairs(findings: &serde_json::Value) -> Vec<(String, String)> {
 
 #[tokio::test]
 async fn reachability_reports_each_profile_from_the_cached_graph() {
-    let state = dependency_fixture("dependency-reachability").await;
+    let state = dependency_fixture().await;
     let pending = read_dependency_json(&state, "/reachability").await;
     assert_eq!(pending["status"], "Pending");
     assert_eq!(pending["reachability"], serde_json::Value::Null);
@@ -166,7 +166,7 @@ async fn reachability_reports_each_profile_from_the_cached_graph() {
 
 #[tokio::test]
 async fn reachability_starts_from_package_entries_the_analyzer_discovered() {
-    let state = dependency_fixture("dependency-package-roots").await;
+    let state = dependency_fixture().await;
     let edge = |source: &str, target: &str| DependencyEdge {
         source_path: source.into(),
         target_path: target.into(),
@@ -211,7 +211,7 @@ async fn reachability_starts_from_package_entries_the_analyzer_discovered() {
 
 #[tokio::test]
 async fn visibility_what_if_simulates_moves_and_validates_requests() {
-    let state = dependency_fixture("dependency-what-if").await;
+    let state = dependency_fixture().await;
     let owner = bearer_header();
     let pending = what_if(&state, moves(&[("internal/c.ts", "public")]), &owner).await;
     assert_eq!(pending.status(), StatusCode::OK);

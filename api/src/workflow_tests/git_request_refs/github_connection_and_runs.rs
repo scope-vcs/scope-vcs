@@ -87,7 +87,7 @@ async fn a_connection_test_answers_from_github_without_pushing_anything() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_check_list_reads_workflows_from_scope_main_and_requirements_from_github() {
-    let mut state = test_state_with_repo();
+    let mut state = git_test_state_with_repo();
     cache_test_jwks(&state);
     let source = temp_git_repo("github-check-list");
     let workflows = source.join(".github/workflows");

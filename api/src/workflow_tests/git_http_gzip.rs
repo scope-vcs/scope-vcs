@@ -103,7 +103,7 @@ async fn assert_intent_mismatch_rejection(sideband: bool) {
 
 #[tokio::test]
 async fn upload_pack_accepts_gzip_encoded_request_body() {
-    let state = test_state_with_readme().await;
+    let state = git_test_state_with_readme().await;
     let repo_path = git_upload_pack_repo_for_request(
         &state,
         &HeaderMap::new(),

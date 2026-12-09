@@ -1,3 +1,4 @@
+use super::super::native_vcs::{Native, owner};
 use super::*;
 use scope_domain::requests::RecordWorkingRequestUploadInput;
 
@@ -272,38 +273,26 @@ async fn native_asks_open_only_in_readable_views_within_the_public_limit_and_clo
     assert_eq!(hidden.status(), StatusCode::NOT_FOUND);
 }
 
-async fn push_from_main(state: &AppState, source: &FsPath, branch: &str, file: &str) {
-    let (origin, _server) = spawn_test_server(state).await;
-    let remote = format!("{origin}/git/private/{TEST_REPO_ID}");
-    configure_bearer_header(source, &remote, &bearer_header());
-    run_git(
-        Some(source),
-        &["fetch", &remote, DEFAULT_GIT_BRANCH],
-        "fetch main",
-    )
-    .unwrap();
-    run_git(
-        Some(source),
-        &["checkout", "--detach", "FETCH_HEAD"],
-        "pick main",
-    )
-    .unwrap();
-    fs::write(source.join(file), format!("{branch}\n")).unwrap();
-    run_git(Some(source), &["add", "-A"], "stage change").unwrap();
-    commit_all(source, branch);
-    run_git(
-        Some(source),
-        &["push", &remote, &format!("HEAD:refs/heads/{branch}")],
-        "push request branch",
-    )
-    .unwrap();
+async fn revise_request(native: &Native, request_id: &str, path: &str, branch: &str) {
+    let contents = format!("{branch}\n");
+    native
+        .revise_files(
+            ("private", &owner()),
+            request_id,
+            &[(path, contents.as_bytes())],
+        )
+        .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_native_ask_graduates_through_its_handle_and_closes_when_its_resolving_request_merges() {
-    let (state, source, _head) =
-        super::super::push_intent_completion::published_git_fixture("native-ask-lifecycle").await;
+    let state = test_state_with_readme().await;
+    cache_test_jwks(&state);
     let app = router(state.clone());
+    let native = Native {
+        state: state.clone(),
+        app: app.clone(),
+    };
     let owner = bearer_header();
     let detail = async |reference: &str| {
         let read = api_request(
@@ -334,7 +323,7 @@ async fn a_native_ask_graduates_through_its_handle_and_closes_when_its_resolving
         expect_json(attached, StatusCode::OK).await["request"]["id"],
         graduating.as_str()
     );
-    push_from_main(&state, &source, "retry-uploads", "retry.md").await;
+    revise_request(&native, &graduating, "/retry.md", "retry-uploads").await;
     submit_request(app.clone(), &graduating, &owner).await;
     let graduated = detail("r-1").await;
     assert_eq!(graduated["request"]["state"], "Open");
@@ -363,7 +352,7 @@ async fn a_native_ask_graduates_through_its_handle_and_closes_when_its_resolving
     let fix_id =
         super::start_private_request_resolving(&state, "upload-timeout", None, &["r-2", "r-3"])
             .await;
-    push_from_main(&state, &source, "upload-timeout", "timeout.md").await;
+    revise_request(&native, &fix_id, "/timeout.md", "upload-timeout").await;
     submit_request(app.clone(), &fix_id, &owner).await;
     let backlog = api_request(
         app.clone(),
@@ -410,4 +399,9 @@ async fn a_native_ask_graduates_through_its_handle_and_closes_when_its_resolving
         serde_json::Value::Null
     );
     assert_eq!(detail("r-1").await["request"]["state"], "Open");
+    assert_eq!(
+        native.main_file("/timeout.md").await,
+        Some(b"upload-timeout\n".to_vec())
+    );
+    assert_eq!(native.main_file("/retry.md").await, None);
 }

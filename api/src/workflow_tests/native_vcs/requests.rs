@@ -2,17 +2,17 @@ use super::*;
 use scope_vcs::{NativeRequestRevisionRequest, NativeRequestRevisionResponse};
 use serde_json::{Value, json};
 
-pub(super) const README: &[u8] = b"one\ntwo\nthree\n";
-pub(super) const KEY: &[u8] = b"private key material\n";
+pub(in crate::workflow_tests) const README: &[u8] = b"one\ntwo\nthree\n";
+pub(in crate::workflow_tests) const KEY: &[u8] = b"private key material\n";
 
-pub(super) fn request_uri(request_id: &str, suffix: &str) -> String {
+pub(in crate::workflow_tests) fn request_uri(request_id: &str, suffix: &str) -> String {
     format!(
         "{}{suffix}",
         routes::repo_request(TEST_REPO_OWNER, TEST_REPO_NAME, request_id)
     )
 }
 
-pub(super) fn revision(
+pub(in crate::workflow_tests) fn revision(
     ops: Vec<DeltaOp>,
     uploads: Vec<UploadedObject>,
 ) -> NativeRequestRevisionRequest {
@@ -27,7 +27,7 @@ pub(super) fn revision(
     }
 }
 
-pub(super) fn changed_paths(changes: &Value) -> Vec<String> {
+pub(in crate::workflow_tests) fn changed_paths(changes: &Value) -> Vec<String> {
     let mut paths = changes["comparison"]["files"]
         .as_array()
         .unwrap()
@@ -39,7 +39,7 @@ pub(super) fn changed_paths(changes: &Value) -> Vec<String> {
 }
 
 impl Native {
-    pub(super) async fn json(
+    pub(in crate::workflow_tests) async fn json(
         &self,
         method: &str,
         uri: &str,
@@ -55,7 +55,7 @@ impl Native {
         )
     }
 
-    pub(super) async fn json_ok(
+    pub(in crate::workflow_tests) async fn json_ok(
         &self,
         method: &str,
         uri: &str,
@@ -67,18 +67,23 @@ impl Native {
         body
     }
 
-    pub(super) async fn start_request_id(&self, bearer: &str, name: &str, view: &str) -> String {
+    pub(in crate::workflow_tests) async fn start_request_id(
+        &self,
+        bearer: &str,
+        name: &str,
+        view: &str,
+    ) -> String {
         self.start_with(bearer, json!({"name": name, "view": view}))
             .await
     }
 
-    pub(super) async fn start_with(&self, bearer: &str, body: Value) -> String {
+    pub(in crate::workflow_tests) async fn start_with(&self, bearer: &str, body: Value) -> String {
         let uri = routes::repo_requests(TEST_REPO_OWNER, TEST_REPO_NAME);
         let started = self.json_ok("POST", &uri, bearer, Some(body)).await;
         started["request"]["id"].as_str().unwrap().to_string()
     }
 
-    pub(super) async fn upload_revision(
+    pub(in crate::workflow_tests) async fn upload_revision(
         &self,
         view: &str,
         bearer: &str,
@@ -90,7 +95,7 @@ impl Native {
         self.call("POST", &uri, Some(bearer), Some(body)).await
     }
 
-    pub(super) async fn revise(
+    pub(in crate::workflow_tests) async fn revise(
         &self,
         view: &str,
         bearer: &str,
@@ -107,7 +112,7 @@ impl Native {
         serde_json::from_slice(&bytes).unwrap()
     }
 
-    pub(super) async fn revise_files(
+    pub(in crate::workflow_tests) async fn revise_files(
         &self,
         (view, bearer): (&str, &str),
         request_id: &str,
@@ -122,27 +127,38 @@ impl Native {
             .await
     }
 
-    pub(super) async fn submit(&self, bearer: &str, request_id: &str) {
+    pub(in crate::workflow_tests) async fn submit(&self, bearer: &str, request_id: &str) {
         let uri = request_uri(request_id, "/submit");
         self.json_ok("POST", &uri, bearer, Some(json!({}))).await;
     }
 
-    pub(super) async fn merge_request(&self, request_id: &str) -> (StatusCode, Value) {
+    pub(in crate::workflow_tests) async fn merge_request(
+        &self,
+        request_id: &str,
+    ) -> (StatusCode, Value) {
         self.json("POST", &request_uri(request_id, "/merge"), &owner(), None)
             .await
     }
 
-    pub(super) async fn submit_and_merge(&self, request_id: &str) -> (StatusCode, Value) {
+    pub(in crate::workflow_tests) async fn submit_and_merge(
+        &self,
+        request_id: &str,
+    ) -> (StatusCode, Value) {
         self.submit(&owner(), request_id).await;
         self.merge_request(request_id).await
     }
 
-    pub(super) async fn changes(&self, bearer: &str, request_id: &str, query: &str) -> Value {
+    pub(in crate::workflow_tests) async fn changes(
+        &self,
+        bearer: &str,
+        request_id: &str,
+        query: &str,
+    ) -> Value {
         let uri = format!("{}{query}", request_uri(request_id, "/changes"));
         self.json_ok("GET", &uri, bearer, None).await
     }
 
-    pub(super) async fn file_diff(
+    pub(in crate::workflow_tests) async fn file_diff(
         &self,
         bearer: &str,
         request_id: &str,
@@ -154,7 +170,7 @@ impl Native {
         self.json("GET", &uri, bearer, None).await
     }
 
-    pub(super) async fn start_stacked(
+    pub(in crate::workflow_tests) async fn start_stacked(
         &self,
         parent_id: &str,
         parent: &NativeRequestRevisionResponse,
@@ -173,7 +189,9 @@ impl Native {
         .await
     }
 
-    pub(super) async fn prune_public(&self) -> scope_postgres::db::NativeHistoryPrune {
+    pub(in crate::workflow_tests) async fn prune_public(
+        &self,
+    ) -> scope_postgres::db::NativeHistoryPrune {
         let window = crate::config::NativeHistoryWindow {
             keep_seqs: 1,
             keep_seconds: -3600,
@@ -189,7 +207,7 @@ impl Native {
         .unwrap()
     }
 
-    pub(super) async fn seed_main(&self) {
+    pub(in crate::workflow_tests) async fn seed_main(&self) {
         self.push(
             "private",
             &owner(),
@@ -199,7 +217,7 @@ impl Native {
         .await;
     }
 
-    pub(super) async fn main_file(&self, path: &str) -> Option<Vec<u8>> {
+    pub(in crate::workflow_tests) async fn main_file(&self, path: &str) -> Option<Vec<u8>> {
         let open = self.open("private", &owner()).await;
         let zone_name = if path.starts_with("/secret/") {
             "private"

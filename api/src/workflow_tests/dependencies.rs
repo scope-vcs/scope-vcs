@@ -1,3 +1,4 @@
+use super::native_vcs::{Native, manifest_paths, owner};
 use super::*;
 use scope_domain::{
     dependency_analysis::{
@@ -9,32 +10,65 @@ use scope_domain::{
 };
 use scope_postgres::db::DependencyCompletion;
 
-async fn dependency_fixture(label: &str) -> AppState {
+const A: &str = "import { value } from './b';\nexport const shown = value;\n";
+const B: &str = "import { secret } from '../internal/c';\nexport const value = secret;\n";
+const C: &str = "export const secret = 42;\n";
+
+async fn native_state(config: RepoConfig) -> AppState {
     let state = test_state_with_repo();
     cache_test_jwks(&state);
-    let source = temp_git_repo(label);
-    fs::create_dir_all(source.join("src")).unwrap();
-    fs::create_dir_all(source.join("internal")).unwrap();
-    fs::write(
-        source.join("src/b.ts"),
-        "import { secret } from '../internal/c';\nexport const value = secret;\n",
-    )
-    .unwrap();
-    fs::write(source.join("internal/c.ts"), "export const secret = 42;\n").unwrap();
-    fs::write(
-        source.join("src/a.ts"),
-        "import { value } from './b';\nexport const shown = value;\n",
-    )
-    .unwrap();
-    run_git(Some(&source), &["add", "."], "stage dependency fixture").unwrap();
-    commit_all(&source, "add dependency fixture");
-    let bare = clone_test_repo(&source, &format!("{label}-bare"), true);
+    state
+        .metadata
+        .repositories()
+        .mutate_repository_for_tests(TEST_REPO_ID, move |repo| {
+            config.validate().unwrap();
+            repo.policy = Policy::new(config.files.default.clone());
+            repo.repo_config = config;
+            repo.bump_content_version();
+        })
+        .await
+        .unwrap();
+    state
+}
+
+async fn seed(state: &AppState, message: &str, files: &[(&str, &str)]) -> String {
+    let paths = files
+        .iter()
+        .map(|(path, _)| format!("/{path}"))
+        .collect::<Vec<_>>();
+    let files = paths
+        .iter()
+        .zip(files)
+        .map(|(path, (_, content))| (path.as_str(), *content))
+        .collect::<Vec<_>>();
+    seed_main(state, message, &files).await;
+    main_oid(state).await
+}
+
+async fn main_oid(state: &AppState) -> String {
+    state
+        .metadata
+        .native_vcs()
+        .main_state(TEST_REPO_ID)
+        .await
+        .unwrap()
+        .unwrap()
+        .main_oid
+}
+
+fn internal_private_config() -> RepoConfig {
     let mut config = repo_config(ZoneId::parse("public").unwrap());
     config.files.rules.push(RepoConfigFileRule {
         path: "/internal/**".to_string(),
         zone: ZoneId::parse("private").unwrap(),
     });
-    apply_first_push_from_staging_repo(&state, &bare, config).await;
+    config
+}
+
+async fn dependency_fixture() -> AppState {
+    let state = native_state(internal_private_config()).await;
+    let files = [("src/b.ts", B), ("internal/c.ts", C), ("src/a.ts", A)];
+    seed(&state, "add dependency fixture", &files).await;
     state
 }
 
@@ -98,6 +132,8 @@ async fn complete_analysis(state: &AppState, output: AnalyzerOutput) -> String {
         .await
         .unwrap()
         .unwrap();
+    assert!(claim.native);
+    assert_eq!(claim.head_oid, main_oid(state).await);
     let graph = DependencyGraph::from_analysis(
         &StoredDependencyAnalysis::from_output(&claim.head_oid, output).unwrap(),
     );
@@ -143,7 +179,7 @@ async fn add_read_only_member(state: &AppState) -> String {
 
 #[tokio::test]
 async fn dependency_closure_is_persisted_and_maintainer_only() {
-    let state = dependency_fixture("dependency-closure-access").await;
+    let state = dependency_fixture().await;
     let member = add_read_only_member(&state).await;
     let owner = bearer_header();
     assert_eq!(
@@ -208,7 +244,7 @@ async fn dependency_closure_is_persisted_and_maintainer_only() {
 
 #[tokio::test]
 async fn file_dependency_map_serves_maintainers_from_the_graph_cache() {
-    let state = dependency_fixture("dependency-file-map").await;
+    let state = dependency_fixture().await;
     let pending = read_dependency_json(&state, "/file?path=src/b.ts").await;
     assert_eq!(pending["status"], "Pending");
     assert_eq!(pending["commit_oid"], serde_json::Value::Null);
@@ -292,7 +328,7 @@ async fn file_dependency_map_serves_maintainers_from_the_graph_cache() {
 
 #[tokio::test]
 async fn view_closure_matrix_reports_crossings_between_views() {
-    let state = dependency_fixture("dependency-closure").await;
+    let state = dependency_fixture().await;
     let pending = read_dependency_json(&state, "/closure").await;
     assert_eq!(pending["status"], "Pending");
     assert_eq!(pending["matrix"], serde_json::Value::Null);
@@ -354,7 +390,7 @@ async fn view_closure_matrix_reports_crossings_between_views() {
 
 #[tokio::test]
 async fn dependency_map_endpoints_are_maintainer_only_and_validate_queries() {
-    let state = dependency_fixture("dependency-map-access").await;
+    let state = dependency_fixture().await;
     complete_analysis(&state, map_output()).await;
     let member = add_read_only_member(&state).await;
     let outsider = bearer_header_for("dependency_outsider", "dependency-outsider@example.com");

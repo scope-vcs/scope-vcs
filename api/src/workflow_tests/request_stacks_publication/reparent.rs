@@ -5,7 +5,7 @@ async fn explicit_reparent_and_main_escape_publish_rebased_layers_after_dependen
     let fixture = PrivateStackFixture::create("private-stack-reparent-main-escape").await;
     let original = fixture.latest_child_revision().await;
     let child = stack_request(&fixture.state, &fixture.child_id).await;
-    close_request(&fixture, &fixture.parent_id).await;
+    close_request(&fixture.state, &fixture.parent_id).await;
     assert_eq!(
         stack_request(&fixture.state, &fixture.child_id)
             .await
@@ -116,7 +116,12 @@ async fn explicit_reparent_and_main_escape_publish_rebased_layers_after_dependen
         }
     );
     assert_eq!(reparented_revision.base, reparented.change().unwrap().base);
-    assert_child_layer(&fixture, &replacement.change().unwrap().head_oid).await;
+    assert_child_layer(
+        &fixture.state,
+        &fixture.child_id,
+        &replacement.change().unwrap().head_oid,
+    )
+    .await;
     assert_eq!(
         fixture
             .state
@@ -127,7 +132,7 @@ async fn explicit_reparent_and_main_escape_publish_rebased_layers_after_dependen
             .unwrap(),
         Some(original.clone())
     );
-    close_request(&fixture, &replacement_id).await;
+    close_request(&fixture.state, &replacement_id).await;
     let current_main = advance_main(&fixture, &child.change().unwrap().main_ancestor_oid).await;
     rebase_layer(
         &fixture,
@@ -174,7 +179,7 @@ async fn explicit_reparent_and_main_escape_publish_rebased_layers_after_dependen
     );
     assert_eq!(escaped_revision.base, escaped.change().unwrap().base);
     assert_ne!(escaped_revision.id, reparented_revision.id);
-    assert_child_layer(&fixture, &current_main).await;
+    assert_child_layer(&fixture.state, &fixture.child_id, &current_main).await;
     assert!(
         !crate::git::command::git_is_ancestor(
             &fixture.source,
@@ -254,7 +259,7 @@ async fn same_head_main_context_receipt_survives_former_parent_closure_and_main_
     .await;
     assert_eq!(rejected.status(), StatusCode::CONFLICT);
     assert_eq!(fixture.latest_child_revision().await, saved);
-    close_request(&fixture, &fixture.parent_id).await;
+    close_request(&fixture.state, &fixture.parent_id).await;
     let moved_main = advance_main(&fixture, &child.change().unwrap().main_ancestor_oid).await;
     assert_ne!(moved_main, child.change().unwrap().main_ancestor_oid);
     let replayed = api_request(
@@ -283,7 +288,7 @@ async fn same_head_main_context_receipt_survives_former_parent_closure_and_main_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_reopened_after_its_parent_waits_on_the_parent_as_it_is_then() {
-    let fixture = PrivateStackFixture::create("private-stack-reopen-child-after-parent").await;
+    let fixture = NativeStackFixture::create().await;
     let child_status = || async {
         stack_request(&fixture.state, &fixture.child_id)
             .await
@@ -291,19 +296,19 @@ async fn a_child_reopened_after_its_parent_waits_on_the_parent_as_it_is_then() {
             .unwrap()
             .stack_status
     };
-    close_request(&fixture, &fixture.parent_id).await;
-    close_request(&fixture, &fixture.child_id).await;
-    reopen_request(&fixture, &fixture.child_id).await;
+    close_request(&fixture.state, &fixture.parent_id).await;
+    close_request(&fixture.state, &fixture.child_id).await;
+    reopen_request(&fixture.state, &fixture.child_id).await;
     assert_eq!(child_status().await, RequestStackStatus::ParentClosed);
-    close_request(&fixture, &fixture.child_id).await;
-    reopen_request(&fixture, &fixture.parent_id).await;
-    reopen_request(&fixture, &fixture.child_id).await;
+    close_request(&fixture.state, &fixture.child_id).await;
+    reopen_request(&fixture.state, &fixture.parent_id).await;
+    reopen_request(&fixture.state, &fixture.child_id).await;
     assert_eq!(child_status().await, RequestStackStatus::WaitingForParent);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_reopened_after_its_parent_landed_moves_onto_main() {
-    let fixture = PrivateStackFixture::create("private-stack-reopen-child-after-landing").await;
+    let fixture = NativeStackFixture::create().await;
     let prior_evaluation = fixture
         .state
         .metadata
@@ -312,7 +317,7 @@ async fn a_child_reopened_after_its_parent_landed_moves_onto_main() {
         .await
         .unwrap()
         .unwrap();
-    close_request(&fixture, &fixture.child_id).await;
+    close_request(&fixture.state, &fixture.child_id).await;
     let parent_head = stack_request(&fixture.state, &fixture.parent_id)
         .await
         .change()
@@ -321,7 +326,7 @@ async fn a_child_reopened_after_its_parent_landed_moves_onto_main() {
         .clone();
     let landed = merge_stack_request(&fixture.state, &fixture.parent_id, &parent_head).await;
     assert_eq!(landed.status(), StatusCode::OK);
-    let reopened = reopen_request(&fixture, &fixture.child_id).await;
+    let reopened = reopen_request(&fixture.state, &fixture.child_id).await;
     let child = stack_request(&fixture.state, &fixture.child_id).await;
     let change = child.change().unwrap();
     assert!(
@@ -365,7 +370,7 @@ async fn a_child_reopened_after_its_parent_landed_moves_onto_main() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_request_whose_head_objects_are_gone_is_not_reopened() {
     let fixture = PrivateStackFixture::create("private-stack-reopen-missing-objects").await;
-    close_request(&fixture, &fixture.child_id).await;
+    close_request(&fixture.state, &fixture.child_id).await;
     fixture
         .state
         .metadata
@@ -399,9 +404,9 @@ async fn a_request_whose_head_objects_are_gone_is_not_reopened() {
     );
 }
 
-async fn close_request(fixture: &PrivateStackFixture, request_id: &str) {
+async fn close_request(state: &AppState, request_id: &str) {
     let response = api_request(
-        router(fixture.state.clone()),
+        router(state.clone()),
         "DELETE",
         &format!("/v1/repos/owner/repo/requests/{request_id}"),
         Some(&bearer_header()),
@@ -411,9 +416,9 @@ async fn close_request(fixture: &PrivateStackFixture, request_id: &str) {
     assert_eq!(response.status(), StatusCode::OK);
 }
 
-async fn reopen_request(fixture: &PrivateStackFixture, request_id: &str) -> serde_json::Value {
+async fn reopen_request(state: &AppState, request_id: &str) -> serde_json::Value {
     let response = api_request(
-        router(fixture.state.clone()),
+        router(state.clone()),
         "POST",
         &format!("/v1/repos/owner/repo/requests/{request_id}/reopen"),
         Some(&bearer_header()),

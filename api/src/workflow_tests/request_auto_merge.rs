@@ -1,3 +1,4 @@
+use super::native_vcs::{Native, native, owner, upload, upsert, zone};
 use super::*;
 use scope_domain::requests::SubmitRequestInput;
 use scope_domain::requests::{
@@ -39,13 +40,10 @@ async fn open_request_with_revision(
     let repo = find_repo(&state, TEST_REPO_OWNER, TEST_REPO_NAME)
         .await
         .unwrap();
-    let main_oid = state
-        .metadata
-        .repositories()
-        .repository_view_head(&repo.incarnation(), repo.record.content_version, &view)
+    let main_oid = crate::vcs::seed::main_base(&state, &repo, &view)
         .await
         .unwrap()
-        .unwrap();
+        .main_oid;
     state
         .metadata
         .requests()
@@ -214,7 +212,53 @@ fn push_head(repo: &FsPath, remote: &str, branch: &str, label: &str) {
     .unwrap();
 }
 
-async fn pushed_request(
+struct NativeAutoMerge {
+    native: Native,
+    request_id: String,
+    head: String,
+}
+
+async fn native_request(view: &str) -> NativeAutoMerge {
+    let native = native().await;
+    native.seed_main().await;
+    let bearer = owner();
+    let request_id = native
+        .start_request_id(&bearer, AUTO_REQUEST_NAME, view)
+        .await;
+    let revised = native
+        .revise_files(
+            (view, &bearer),
+            &request_id,
+            &[("/auto-merge.txt", b"merge this head\n")],
+        )
+        .await;
+    native.submit(&bearer, &request_id).await;
+    native.state.check_refreshes.settled().await;
+    NativeAutoMerge {
+        native,
+        request_id,
+        head: revised.head_oid,
+    }
+}
+
+impl NativeAutoMerge {
+    fn record(&mut self) -> scope_product_analytics::RecordingProductAnalytics {
+        let (analytics, recording) = scope_product_analytics::ProductAnalytics::recording();
+        self.native.state.product_analytics = analytics;
+        self.native.app = router(self.native.state.clone());
+        recording
+    }
+
+    fn app(&self) -> axum::Router {
+        self.native.app.clone()
+    }
+
+    async fn main_seqs(&self) -> BTreeMap<ZoneId, u64> {
+        self.native.sync("private", &owner(), false).await.frontier
+    }
+}
+
+async fn pushed_git_request(
     label: &str,
     view: ViewId,
 ) -> (AppState, TempGitRepo, String, String, String, TestServer) {
@@ -398,102 +442,74 @@ async fn an_active_authorization_stops_after_a_new_push() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn manual_merge_fulfills_an_active_authorization() {
-    let (mut state, source, _remote, request_id, request_head, _server) = pushed_request(
-        "request-auto-merge-manual",
-        ViewId::parse("private").unwrap(),
+    let mut fixture = native_request("private").await;
+    let recording = fixture.record();
+    let app = fixture.app();
+    current_authorization(app.clone(), &fixture.request_id, &fixture.head).await;
+    let revised = fixture
+        .native
+        .revise_files(
+            ("private", &owner()),
+            &fixture.request_id,
+            &[("/auto-merge-revision.txt", b"revised after authorization\n")],
+        )
+        .await;
+    let stopped = auto_merge_json(
+        app.clone(),
+        "GET",
+        &fixture.request_id,
+        None,
+        StatusCode::OK,
     )
     .await;
-    let (analytics, recording) = scope_product_analytics::ProductAnalytics::recording();
-    state.product_analytics = analytics;
-    let (origin, _recording_server) = spawn_test_server(&state).await;
-    let remote = format!("{origin}/git/private/{TEST_REPO_ID}");
-    let app = router(state);
-    let bearer = bearer_header();
-    configure_bearer_header(&source, &remote, &bearer);
-    current_authorization(app.clone(), &request_id, &request_head).await;
-    commit_file(
-        &source,
-        "auto-merge-revision.txt",
-        "revised after authorization\n",
-    );
-    push_head(
-        &source,
-        &remote,
-        AUTO_REQUEST_NAME,
-        "revise auto merge request",
-    );
-    let stopped = auto_merge_json(app.clone(), "GET", &request_id, None, StatusCode::OK).await;
     assert_stopped(&stopped, "RequestChanged");
     assert_eq!(recorded_stop_reasons(&recording), ["request_changed"]);
-    let request_head = git_head_oid(&source);
-    let (_, active) = current_authorization(app.clone(), &request_id, &request_head).await;
+    let (_, active) =
+        current_authorization(app.clone(), &fixture.request_id, &revised.head_oid).await;
     assert_eq!(active["intent"]["status"], "Active");
 
-    let merged = api_request(
-        app.clone(),
-        "POST",
-        &scope_api_contract::routes::repo_request_merge(
-            TEST_REPO_OWNER,
-            TEST_REPO_NAME,
-            &request_id,
-        ),
-        Some(&bearer),
-        None,
-    )
-    .await;
-    assert_eq!(merged.status(), StatusCode::OK);
+    let (status, merged) = fixture.native.merge_request(&fixture.request_id).await;
+    assert_eq!(status, StatusCode::OK, "{merged}");
 
-    let fulfilled = auto_merge_json(app, "GET", &request_id, None, StatusCode::OK).await;
+    let fulfilled = auto_merge_json(app, "GET", &fixture.request_id, None, StatusCode::OK).await;
     assert_eq!(fulfilled["intent"]["status"], "Fulfilled");
-    assert_eq!(fulfilled["intent"]["head_oid"], request_head);
+    assert_eq!(fulfilled["intent"]["head_oid"], revised.head_oid);
+    assert_eq!(
+        fixture.native.main_file("/auto-merge-revision.txt").await,
+        Some(b"revised after authorization\n".to_vec())
+    );
 }
 
 mod reconciliation;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn successful_reconciliation_merges_the_authorized_head_once() {
-    let (mut state, _source, _remote, request_id, request_head, _server) = pushed_request(
-        "request-auto-merge-native",
-        ViewId::parse("private").unwrap(),
-    )
-    .await;
-    let (analytics, recording) = scope_product_analytics::ProductAnalytics::recording();
-    state.product_analytics = analytics;
-    let app = router(state.clone());
-    let (ready, scheduled) = current_authorization(app.clone(), &request_id, &request_head).await;
+    let mut fixture = native_request("private").await;
+    let recording = fixture.record();
+    let app = fixture.app();
+    let request_head = fixture.head.clone();
+    let (ready, scheduled) =
+        current_authorization(app.clone(), &fixture.request_id, &request_head).await;
     assert_eq!(ready["head_oid"], request_head);
     assert_eq!(ready["waiting_reason"], serde_json::Value::Null);
-    let commit_count_before = find_repo(&state, TEST_REPO_OWNER, TEST_REPO_NAME)
-        .await
-        .unwrap()
-        .graph
-        .commits
-        .len();
+    let seqs_before = fixture.main_seqs().await;
 
     assert_eq!(scheduled["intent"]["status"], "Active");
     assert_eq!(scheduled["intent"]["head_oid"], request_head);
     assert_eq!(scheduled["can_cancel"], true);
 
-    assert_eq!(reconcile(&state, unix_now()).await, 1);
-    let fulfilled = auto_merge_json(app, "GET", &request_id, None, StatusCode::OK).await;
+    assert_eq!(reconcile(&fixture.native.state, unix_now()).await, 1);
+    let fulfilled = auto_merge_json(app, "GET", &fixture.request_id, None, StatusCode::OK).await;
     assert_eq!(fulfilled["intent"]["status"], "Fulfilled");
     assert_eq!(fulfilled["intent"]["head_oid"], request_head);
     assert_eq!(fulfilled["can_cancel"], false);
     assert_eq!(
-        live_file_content(&state, "/auto-merge.txt")
-            .await
-            .as_deref(),
-        Some("merge this head\n")
+        fixture.native.main_file("/auto-merge.txt").await,
+        Some(b"merge this head\n".to_vec())
     );
-    assert_eq!(
-        find_repo(&state, TEST_REPO_OWNER, TEST_REPO_NAME)
-            .await
-            .unwrap()
-            .graph
-            .commits
-            .len(),
-        commit_count_before + 1
-    );
+    let mut expected = seqs_before.clone();
+    *expected.get_mut(&zone("public")).unwrap() += 1;
+    assert_eq!(fixture.main_seqs().await, expected);
     let names = recording.event_names();
     let authorized = names
         .iter()
@@ -513,53 +529,43 @@ async fn successful_reconciliation_merges_the_authorized_head_once() {
         Some("auto_merge".into())
     );
 
-    assert_eq!(reconcile(&state, unix_now()).await, 0);
-    assert_eq!(
-        find_repo(&state, TEST_REPO_OWNER, TEST_REPO_NAME)
-            .await
-            .unwrap()
-            .graph
-            .commits
-            .len(),
-        commit_count_before + 1
-    );
+    assert_eq!(reconcile(&fixture.native.state, unix_now()).await, 0);
+    assert_eq!(fixture.main_seqs().await, expected);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn public_main_advance_stops_authorization_as_needing_a_main_update() {
-    let (state, source, remote, request_id, request_head, _server) = pushed_request(
-        "request-auto-merge-public-main-advance",
-        ViewId::parse("public").unwrap(),
-    )
-    .await;
-    let app = router(state.clone());
-    let bearer = bearer_header();
-    let (ready, active) = current_authorization(app.clone(), &request_id, &request_head).await;
+    let fixture = native_request("public").await;
+    let app = fixture.app();
+    let (ready, active) =
+        current_authorization(app.clone(), &fixture.request_id, &fixture.head).await;
     assert_eq!(ready["waiting_reason"], serde_json::Value::Null);
     assert_eq!(active["intent"]["status"], "Active");
 
-    commit_file(&source, "public-main.txt", "public main advanced\n");
-    configure_bearer_header(&source, &remote, &bearer);
-    configure_push_intent_header(&state, &source, &remote, &test_owner_id()).await;
-    push_head(
-        &source,
-        &remote,
-        DEFAULT_GIT_BRANCH,
-        "advance public main after auto merge authorization",
-    );
+    let advanced = b"public main advanced\n";
+    fixture
+        .native
+        .push(
+            "private",
+            &owner(),
+            &[upsert("/public-main.txt", advanced)],
+            vec![upload(advanced)],
+        )
+        .await;
 
+    let state = &fixture.native.state;
     let attempt_time = unix_now();
-    assert_eq!(reconcile(&state, attempt_time).await, 1);
-    let stopped = auto_merge_json(app, "GET", &request_id, None, StatusCode::OK).await;
+    assert_eq!(reconcile(state, attempt_time).await, 1);
+    let stopped = auto_merge_json(app, "GET", &fixture.request_id, None, StatusCode::OK).await;
     assert_stopped(&stopped, "NeedsMainUpdate");
-    assert_eq!(reconcile(&state, attempt_time + 1).await, 0);
-    assert_eq!(live_file_content(&state, "/auto-merge.txt").await, None);
+    assert_eq!(reconcile(state, attempt_time + 1).await, 0);
+    assert_eq!(fixture.native.main_file("/auto-merge.txt").await, None);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn private_request_pool_restores_from_the_private_replica() {
     let (state, source, remote, request_id, _head, _server) =
-        pushed_request("thin-private-snapshot", ViewId::parse("private").unwrap()).await;
+        pushed_git_request("thin-private-snapshot", ViewId::parse("private").unwrap()).await;
     for shelf in request_object_shelves(&state, &test_repo_incarnation()) {
         fs::remove_dir_all(shelf).unwrap();
     }

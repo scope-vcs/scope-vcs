@@ -35,7 +35,7 @@ enum ReceiveOutcome {
 }
 
 async fn private_only_repo(state: &AppState) {
-    let mut repo = test_repo(&test_owner_id());
+    let mut repo = git_test_repo(&test_owner_id());
     repo.repo_config = repo_config(ZoneId::parse("private").unwrap());
     repo.policy = Policy::new(ZoneId::parse("private").unwrap());
     repo.graph.commits.push(LogicalCommit {
@@ -150,7 +150,7 @@ async fn git_reads_reveal_repository_state_only_to_permitted_readers() {
             "repo owner/repo not found",
         ),
     ] {
-        let state = test_state_with_repo();
+        let state = git_test_state_with_repo();
         cache_test_jwks(&state);
         match repo_setup {
             ReadRepo::PrivateOnly => private_only_repo(&state).await,

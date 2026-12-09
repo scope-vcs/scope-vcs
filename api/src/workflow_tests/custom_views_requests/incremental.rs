@@ -176,7 +176,7 @@ async fn assert_published(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_warm_merge_prepares_without_reading_repository_history() {
-    let (state, _head, source) = fixture("warm-merge-prep").await;
+    let (state, _head, source) = git_views_fixture("warm-merge-prep").await;
     grow_history(&state, &source, "warm-merge-prep").await;
     let first = start_owner_request(
         &state,
@@ -220,7 +220,7 @@ async fn a_warm_merge_prepares_without_reading_repository_history() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pipelined_batches_land_the_projections_a_full_rebuild_names() {
-    let (state, _head, source) = fixture("pipelined-incremental").await;
+    let (state, _head, source) = git_views_fixture("pipelined-incremental").await;
     grow_history(&state, &source, "pipelined-incremental").await;
     let public_docs = config_with(
         vec![custom_view("agent", "Agent", &["public"])],
@@ -383,7 +383,7 @@ fn remove_object(repo: &FsPath, oid: &str) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_missing_or_damaged_projection_cache_rebuilds_the_same_projection() {
-    let (state, _head, source) = fixture("cold-merge-prep").await;
+    let (state, _head, source) = git_views_fixture("cold-merge-prep").await;
     grow_history(&state, &source, "cold-merge-prep").await;
     let first =
         start_owner_request(&state, &source, "cold-first", &[("README.md", "first\n")]).await;

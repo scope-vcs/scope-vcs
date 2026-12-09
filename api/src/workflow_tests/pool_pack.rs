@@ -20,7 +20,7 @@ async fn a_pool_pack_runs_pack_objects_once_whether_it_stays_inline_or_spills_to
         );
         return;
     };
-    let state = test_state_with_repo();
+    let state = git_test_state_with_repo();
     let source = TestRepo::init();
     fs::write(source.join("small.txt"), "small\n").unwrap();
     source.commit_all("small");
@@ -96,7 +96,7 @@ async fn a_pool_pack_runs_pack_objects_once_whether_it_stays_inline_or_spills_to
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pool_pack_over_the_storage_limit_is_too_large_even_when_segment_ingest_is_saturated() {
     let state = with_budgets(
-        &test_state_with_repo(),
+        &git_test_state_with_repo(),
         RuntimeBudgetConfig {
             git_storage_limits: GitStorageLimits::new(512 * 1024).unwrap(),
             git_segment_ingest_concurrency: 0,

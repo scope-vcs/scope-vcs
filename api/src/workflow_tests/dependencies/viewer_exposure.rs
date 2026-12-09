@@ -1,7 +1,6 @@
-use super::non_interference::{projection_config, view, zone};
+use super::non_interference::{projection_config, view};
 use super::*;
 use crate::dependency_analysis::analyze_claim_for_tests;
-use crate::workflow_tests::custom_views::push_config;
 
 const FILES: &[(&str, &str)] = &[
     (
@@ -22,11 +21,11 @@ const FILES: &[(&str, &str)] = &[
 const PARTNER_SUBJECT: &str = "viewer_exposure_partner";
 const PARTNER_EMAIL: &str = "viewer-exposure-partner@example.com";
 
-async fn analyzed_repository(
-    label: &str,
-    config: scope_domain::repo_config::RepoConfig,
-) -> AppState {
-    analyzed_source(label, config).await.0
+async fn analyzed_repository(config: scope_domain::repo_config::RepoConfig) -> AppState {
+    let state = native_state(config).await;
+    seed(&state, "add viewer exposure fixture", FILES).await;
+    analyze_next_claim(&state).await;
+    state
 }
 
 async fn analyze_next_claim(state: &AppState) {
@@ -43,31 +42,6 @@ async fn analyze_next_claim(state: &AppState) {
         .unwrap()
         .unwrap();
     analyze_claim_for_tests(state, claim).await.unwrap();
-}
-
-async fn analyzed_source(
-    label: &str,
-    config: scope_domain::repo_config::RepoConfig,
-) -> (AppState, TempGitRepo) {
-    let state = test_state_with_repo();
-    cache_test_jwks(&state);
-    let source = temp_git_repo(label);
-    for (path, content) in FILES {
-        let path = source.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, content).unwrap();
-    }
-    run_git(
-        Some(&source),
-        &["add", "-A"],
-        "stage viewer exposure fixture",
-    )
-    .unwrap();
-    commit_all(&source, "add viewer exposure fixture");
-    let bare = clone_test_repo(&source, &format!("{label}-bare"), true);
-    apply_first_push_from_staging_repo(&state, &bare, config).await;
-    analyze_next_claim(&state).await;
-    (state, source)
 }
 
 async fn add_partner(state: &AppState) -> String {
@@ -149,7 +123,7 @@ fn dependent_paths(map: &serde_json::Value) -> Vec<&str> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn readers_see_only_their_views_dependency_map_and_hidden_paths_look_absent() {
-    let state = analyzed_repository("dependency-viewer-exposure", projection_config()).await;
+    let state = analyzed_repository(projection_config()).await;
     let partner = add_partner(&state).await;
 
     let anonymous = visible_map(&state, "public", "public/helper.ts", None).await;
@@ -204,7 +178,7 @@ async fn readers_see_only_their_views_dependency_map_and_hidden_paths_look_absen
 async fn a_private_only_repository_answers_every_outsider_with_the_same_not_found() {
     let mut config = projection_config();
     config.files.rules.clear();
-    let state = analyzed_repository("dependency-viewer-exposure-private", config).await;
+    let state = analyzed_repository(config).await;
     let outsider = bearer_header_for(
         "viewer_exposure_outsider",
         "viewer-exposure-outsider@example.com",
@@ -257,39 +231,25 @@ fn dependency_paths(map: &serde_json::Value) -> Vec<&str> {
         .collect()
 }
 
-async fn commit_private_change(state: &AppState, source: &TempGitRepo) {
-    fs::write(
-        source.join("private/secret.ts"),
-        "import { help } from '../public/helper';\nexport const secret = help + 1;\n",
-    )
-    .unwrap();
-    run_git(Some(source), &["add", "-A"], "stage the private edit").unwrap();
-    commit_all(source, "edit the private secret");
-    let bare = clone_test_repo(source, "dependency-viewer-exposure-private-edit-bare", true);
-    let update = reviewed_update_from_staging_repo(
+async fn commit_private_change(state: &AppState) {
+    let edited = "import { help } from '../public/helper';\nexport const secret = help + 1;\n";
+    seed(
         state,
-        TEST_REPO_OWNER,
-        TEST_REPO_NAME,
-        &bare,
-        &test_owner_id(),
-        projection_config(),
-        ReviewedUpdateMode::ReadyPush,
+        "edit the private secret",
+        &[("private/secret.ts", edited)],
     )
-    .await
-    .unwrap();
-    persist_test_update(state, update).await.unwrap();
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn readers_never_see_a_projection_the_current_visibility_config_no_longer_matches() {
-    let (state, source) =
-        analyzed_source("dependency-viewer-exposure-config", projection_config()).await;
+    let state = analyzed_repository(projection_config()).await;
     let ready = visible_map(&state, "public", "public/app.ts", None).await;
     assert_eq!(ready["status"], "Ready");
     assert_eq!(dependency_paths(&ready), ["public/helper.ts"]);
     let manifest = public_manifest_hash(&state).await;
 
-    commit_private_change(&state, &source).await;
+    commit_private_change(&state).await;
     assert_eq!(
         visible_map(&state, "public", "public/app.ts", None).await,
         ready
@@ -301,14 +261,13 @@ async fn readers_never_see_a_projection_the_current_visibility_config_no_longer_
         ready
     );
 
-    let mut narrowed = projection_config();
-    narrowed.files.rules.push(RepoConfigFileRule {
-        path: "/public/helper.ts".to_string(),
-        zone: zone("private"),
-    });
-    expect_json(
-        push_config(&state, &git_head_oid(&source), &narrowed).await,
-        StatusCode::OK,
+    set_test_file_zones(
+        &state,
+        &[
+            ("/public/**", "public"),
+            ("/partners/**", "partner-sdk"),
+            ("/public/helper.ts", "private"),
+        ],
     )
     .await;
 

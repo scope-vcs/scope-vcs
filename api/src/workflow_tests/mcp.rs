@@ -5,7 +5,6 @@ use crate::{
     http::origins::public_mcp_resource,
 };
 use scope_api_contract::routes;
-use scope_domain::views::ZoneId;
 use serde_json::{Value, json};
 
 const OWNER_AGENT: &str = "Bearer oat_owner";
@@ -16,17 +15,9 @@ const OUTSIDER_EMAIL: &str = "outsider@example.com";
 async fn signed_in_app() -> (AppState, axum::Router) {
     let state = test_state_with_repo();
     cache_test_jwks(&state);
-    let mut repo = repo_with_readme(&state);
-    let path = ScopePath::parse("/secret.txt").unwrap();
-    let content = source_blob(&state, "owner only");
-    repo.graph.commits[0].changes.push(FileChange {
-        label: ZoneId::parse("private").unwrap(),
-        path: path.clone(),
-        old_content: None,
-        new_content: Some(content.clone()),
-    });
-    repo.live_files.insert(path, content);
-    replace_test_repo(&state, repo).await;
+    set_test_file_zones(&state, &[("/secret.txt", "private")]).await;
+    let files = [("/README.md", "hello"), ("/secret.txt", "owner only")];
+    seed_main(&state, "initial", &files).await;
     let app = router(state.clone());
     for session in [
         bearer_header(),

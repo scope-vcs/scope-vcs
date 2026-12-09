@@ -1,82 +1,62 @@
 use super::*;
 use scope_domain::requests::{RequestBase, RequestStackStatus};
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn same_agent_view_stack_retargets_to_actual_view_main_and_lands_native_commits_in_order() {
-    let (state, _head, _source) = fixture("agent-request-stack").await;
-    let parent_id = start_agent_request(&state, "agent-parent").await;
-    let checkout = agent_checkout(&state, "agent-request-stack-clone").await;
-    let parent_head = checkout.commit(
+    let repo = ViewRepo::agent().await;
+    let member = member_bearer();
+    let parent_id = pushed_agent_request(
+        &repo,
+        "agent-parent",
         &[("src/lib.rs", "pub fn lib() -> u8 { 7 }\n")],
-        "parent agent layer",
-    );
-    let pushed = checkout.push("refs/heads/agent-parent", &[]);
-    assert!(
-        pushed.status.success(),
-        "{}",
-        String::from_utf8_lossy(&pushed.stderr)
-    );
-    submit_request(router(state.clone()), &parent_id, &member_bearer()).await;
-    let parent_revision = state
-        .metadata
-        .requests()
-        .latest_request_revision(&parent_id)
-        .await
-        .unwrap()
-        .unwrap();
-    let child = expect_json(
-        api_request(
-            router(state.clone()),
-            "POST",
-            "/v1/repos/owner/repo/requests",
-            Some(&member_bearer()),
-            Some(
-                &serde_json::json!({
-                    "name": "agent-child", "view": "agent", "base": {
-                        "kind": "request", "request_id": parent_id,
-                        "revision_id": parent_revision.id, "head_oid": parent_head
-                    }
-                })
-                .to_string(),
-            ),
-        )
-        .await,
-        StatusCode::OK,
     )
     .await;
-    let child_id = child["request"]["id"].as_str().unwrap();
-    let child_head = checkout.commit(
+    let parent_head = repo.change(&parent_id).await["head_oid"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let parent_revision =
+        repo.native.changes(&member, &parent_id, "").await["comparison"]["revision_id"].clone();
+    let child_id = repo
+        .native
+        .start_with(
+            &member,
+            serde_json::json!({
+                "name": "agent-child", "view": "agent", "base": {
+                    "kind": "request", "request_id": parent_id,
+                    "revision_id": parent_revision, "head_oid": parent_head
+                }
+            }),
+        )
+        .await;
+    repo.fetch_requests("agent", &member, "agent").await;
+    repo.ok(
+        "agent",
+        None,
+        &["checkout", "--quiet", "-b", "child", "scope/agent-parent"],
+    )
+    .await;
+    repo.commit(
+        "agent",
         &[("src/child.rs", "pub fn child() -> u8 { 8 }\n")],
         "child agent layer",
-    );
-    let pushed = checkout.push("refs/heads/agent-child", &[]);
-    assert!(
-        pushed.status.success(),
-        "{}",
-        String::from_utf8_lossy(&pushed.stderr)
-    );
-    submit_request(router(state.clone()), child_id, &member_bearer()).await;
-    let child_revision = state
-        .metadata
-        .requests()
-        .latest_request_revision(child_id)
-        .await
-        .unwrap()
-        .unwrap();
-    let changes_path = format!("/v1/repos/owner/repo/requests/{child_id}/changes");
-    let before = expect_json(
-        api_request(
-            router(state.clone()),
-            "GET",
-            &changes_path,
-            Some(&member_bearer()),
-            None,
-        )
-        .await,
-        StatusCode::OK,
     )
     .await;
-    assert_eq!(before["comparison"]["base_oid"], parent_head);
+    repo.push_ok("agent", &member, "agent", "HEAD:refs/requests/agent-child")
+        .await;
+    repo.native.submit(&member, &child_id).await;
+    let child_head = repo.change(&child_id).await["head_oid"].clone();
+    let child_revision = repo
+        .state()
+        .metadata
+        .native_vcs()
+        .latest_request_revision(&child_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .revision_id;
+    let before = repo.native.changes(&member, &child_id, "").await;
+    assert_eq!(before["comparison"]["base_oid"], parent_head.as_str());
     assert_eq!(
         before["comparison"]["files"]
             .as_array()
@@ -86,108 +66,67 @@ async fn same_agent_view_stack_retargets_to_actual_view_main_and_lands_native_co
             .collect::<Vec<_>>(),
         ["src/child.rs"]
     );
-    let merge_child = format!("/v1/repos/owner/repo/requests/{child_id}/merge");
-    assert_eq!(
-        api_request(
-            router(state.clone()),
-            "POST",
-            &merge_child,
-            Some(&bearer_header()),
-            None
-        )
-        .await
-        .status(),
-        StatusCode::CONFLICT
-    );
-    expect_json(
-        api_request(
-            router(state.clone()),
-            "POST",
-            &format!("/v1/repos/owner/repo/requests/{parent_id}/merge"),
-            Some(&bearer_header()),
-            None,
-        )
-        .await,
-        StatusCode::OK,
-    )
-    .await;
-    let actual_view_main = checkout.fetch_main();
-    assert_eq!(actual_view_main, parent_head);
-    let canonical_main = stored_repo(&state).await.git_head.unwrap().head_oid;
+    let (status, refused) = repo.native.merge_request(&child_id).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    let (status, merged) = repo.native.merge_request(&parent_id).await;
+    assert_eq!(status, StatusCode::OK, "{merged}");
+
+    let actual_view_main = repo.remote_main("agent", &member).await;
+    let canonical_main = repo.remote_main("private", &bearer_header()).await;
     assert_ne!(actual_view_main, canonical_main);
-    let retargeted = state
+    let retargeted = repo
+        .state()
         .metadata
         .requests()
-        .request_by_id(child_id)
+        .request_by_id(&child_id)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(retargeted.change().unwrap().head_oid, child_head);
+    let change = retargeted.change().unwrap();
+    assert_eq!(change.head_oid, child_head.as_str().unwrap());
     assert_eq!(
-        retargeted.change().unwrap().base,
+        change.base,
         RequestBase::Main {
             review_base_oid: parent_head.clone()
         }
     );
+    assert_eq!(change.main_ancestor_oid, repo.native_main("agent").await);
+    assert_ne!(change.main_ancestor_oid, repo.native_main("private").await);
+    assert_eq!(change.stack_status, RequestStackStatus::Main);
     assert_eq!(
-        retargeted.change().unwrap().main_ancestor_oid,
-        actual_view_main
-    );
-    assert_eq!(
-        retargeted.change().unwrap().stack_status,
-        RequestStackStatus::Main
-    );
-    assert_eq!(
-        state
+        repo.state()
             .metadata
-            .requests()
-            .latest_request_revision(child_id)
+            .native_vcs()
+            .latest_request_revision(&child_id)
             .await
             .unwrap()
-            .unwrap(),
+            .unwrap()
+            .revision_id,
         child_revision
     );
-    let after = expect_json(
-        api_request(
-            router(state.clone()),
-            "GET",
-            &changes_path,
-            Some(&member_bearer()),
-            None,
-        )
-        .await,
-        StatusCode::OK,
-    )
-    .await;
+    let after = repo.native.changes(&member, &child_id, "").await;
     assert_eq!(after["comparison"], before["comparison"]);
-    expect_json(
-        api_request(
-            router(state.clone()),
-            "POST",
-            &merge_child,
-            Some(&bearer_header()),
+    let (status, merged) = repo.native.merge_request(&child_id).await;
+    assert_eq!(status, StatusCode::OK, "{merged}");
+
+    repo.clone_ok("agent", Some(&member), "landed").await;
+    assert_eq!(
+        repo.ok(
+            "landed",
             None,
+            &["rev-list", "--count", &format!("{actual_view_main}^..HEAD")]
         )
         .await,
-        StatusCode::OK,
-    )
-    .await;
-    let landed = checkout.fetch_main();
-    for head in [&parent_head, &child_head] {
-        assert!(contains_commit(&checkout.path, head, &landed));
-    }
+        "2"
+    );
+    assert_eq!(
+        repo.ok("landed", None, &["rev-parse", "HEAD^"]).await,
+        actual_view_main
+    );
     for (path, expected) in [
         ("src/lib.rs", "pub fn lib() -> u8 { 7 }\n"),
         ("src/child.rs", "pub fn child() -> u8 { 8 }\n"),
     ] {
-        assert_eq!(
-            git_stdout_text(
-                &checkout.path,
-                &["show", &format!("{landed}:{path}")],
-                "read landed agent layer"
-            )
-            .unwrap(),
-            expected
-        );
+        assert_eq!(repo.read("landed", path).as_deref(), Some(expected));
     }
 }

@@ -1,4 +1,5 @@
 use super::super::custom_views::{custom_view, member_id, view, zone};
+use super::super::native_vcs::{Native, owner};
 use super::super::*;
 use super::Caller;
 use super::seeds::{
@@ -120,50 +121,53 @@ async fn owner_json(
     .await
 }
 
-struct PushedRepoA {
-    head: String,
-    source: TempGitRepo,
-}
-
-async fn push_repo_a(state: &AppState) -> PushedRepoA {
-    let source = temp_git_repo("cross-repo-isolation");
-    for (path, content) in [
+async fn seed_repo_a(state: &AppState) -> String {
+    let files = [
         (VISIBLE_PATH, VISIBLE_CONTENT),
         (OPS_PATH, OPS_CONTENT),
         (PRIVATE_PATH, PRIVATE_CONTENT),
-    ] {
-        let path = source.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, content).unwrap();
-    }
-    run_git(Some(&source), &["add", "-A"], "stage repo A").unwrap();
-    commit_all(&source, COMMIT_MESSAGE);
-    let bare = clone_test_repo(&source, "cross-repo-isolation-bare", true);
-    apply_first_push_from_staging_repo(state, &bare, isolation_config()).await;
-    PushedRepoA {
-        head: git_head_oid(&bare),
-        source,
-    }
+    ]
+    .map(|(path, content)| (format!("/{path}"), content));
+    let files = files
+        .iter()
+        .map(|(path, content)| (path.as_str(), *content))
+        .collect::<Vec<_>>();
+    seed_main(state, COMMIT_MESSAGE, &files).await;
+    let repo = find_repo(state, TEST_REPO_OWNER, TEST_REPO_NAME)
+        .await
+        .unwrap();
+    crate::vcs::seed::main_base(state, &repo, &ViewId::parse("private").unwrap())
+        .await
+        .unwrap()
+        .main_oid
 }
 
-async fn push_request_revision(state: &AppState, source: &FsPath) -> String {
-    let (origin, _server) = spawn_test_server(state).await;
-    let remote = format!("{origin}/git/private/{TEST_REPO_ID}");
-    configure_bearer_header(source, &remote, &bearer_header());
-    run_git(
-        Some(source),
-        &["checkout", "-b", REQUEST_NAME],
-        "branch the request",
-    )
-    .unwrap();
-    commit_file(source, PRIVATE_PATH, REVISION_CONTENT);
-    run_git(
-        Some(source),
-        &["push", &remote, &format!("HEAD:refs/heads/{REQUEST_NAME}")],
-        "push the request revision",
-    )
-    .unwrap();
-    git_head_oid(source)
+async fn seed_repo_b(state: &AppState) {
+    let repo = find_repo(state, OUTSIDER_HANDLE, "repo-b").await.unwrap();
+    let commit = crate::vcs::seed::SeedCommit {
+        id: "repo-b-initial",
+        message: "repo b initial",
+        occurred_at_unix: 1,
+    };
+    crate::vcs::seed::commit_main(state, &repo, commit, &[("/README.md", "repo b\n")])
+        .await
+        .unwrap();
+}
+
+async fn push_request_revision(state: &AppState, request_id: &str) -> String {
+    let native = Native {
+        state: state.clone(),
+        app: router(state.clone()),
+    };
+    let path = format!("/{PRIVATE_PATH}");
+    native
+        .revise_files(
+            ("private", &owner()),
+            request_id,
+            &[(path.as_str(), REVISION_CONTENT.as_bytes())],
+        )
+        .await
+        .head_oid
 }
 
 fn grant_agents(state: &AppState) {
@@ -195,6 +199,8 @@ pub(super) async fn repo_a() -> RepoA {
     let outsider = outsider_repo();
     let mut repo_a_seed = test_repo(&owner_id);
     repo_a_seed.record.description = Some(REPO_DESCRIPTION.to_string());
+    repo_a_seed.repo_config = isolation_config();
+    repo_a_seed.policy = Policy::new(ZoneId::parse("private").unwrap());
     state
         .metadata
         .admin()
@@ -229,8 +235,8 @@ pub(super) async fn repo_a() -> RepoA {
         })
         .unwrap();
     super::super::fake_github::FakeGitHub::install(&mut state).await;
-    let pushed = push_repo_a(&state).await;
-    let head = pushed.head.clone();
+    let head = seed_repo_a(&state).await;
+    seed_repo_b(&state).await;
     super::super::fake_github::connect_test_repository(
         &state,
         super::super::fake_github::GITHUB_REPOSITORY_ID,
@@ -262,7 +268,7 @@ pub(super) async fn repo_a() -> RepoA {
         Some(serde_json::json!({ "description_markdown": REQUEST_DESCRIPTION }).to_string()),
     )
     .await;
-    let revision_head = push_request_revision(&state, &pushed.source).await;
+    let revision_head = push_request_revision(&state, &request_id).await;
     let revisions = owner_json(&state, "GET", &format!("{request}/changes"), None).await;
     let revision_id = revisions["revisions"][0]["id"]
         .as_str()

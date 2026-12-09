@@ -44,7 +44,7 @@ async fn no_op_receive_pack_does_not_record_push_success() {
 
 #[tokio::test]
 async fn create_push_intent_hides_repo_before_head_validation_for_non_writer() {
-    let state = test_state_with_repo();
+    let state = git_test_state_with_repo();
     let response = request_push_intent(
         state,
         &bearer_header_for("user_other", "other@example.com"),
@@ -57,7 +57,7 @@ async fn create_push_intent_hides_repo_before_head_validation_for_non_writer() {
 
 #[tokio::test]
 async fn owner_can_create_first_push_intent_for_unpublished_repo() {
-    let state = test_state_with_repo();
+    let state = git_test_state_with_repo();
     state
         .metadata
         .repositories()
@@ -111,7 +111,7 @@ async fn assert_challenges(app: &axum::Router, service: &str, repos: &[&str]) {
 
 #[tokio::test]
 async fn info_refs_challenges_anonymous_clients_before_revealing_repo_state() {
-    let state = test_state_with_repo();
+    let state = git_test_state_with_repo();
     let app = router(state.clone());
     for service in ["git-upload-pack", "git-receive-pack"] {
         assert_challenges(&app, service, &["repo", "missing"]).await;
@@ -132,7 +132,7 @@ async fn info_refs_challenges_anonymous_clients_before_revealing_repo_state() {
 
 #[tokio::test]
 async fn public_git_remote_asks_for_credentials_before_receive_pack() {
-    let state = test_state_with_repo();
+    let state = git_test_state_with_repo();
     let response = api_request(
         router(state).clone(),
         "GET",
@@ -180,7 +180,7 @@ async fn receive_pack_advertisement_prepares_without_persisting_first_push() {
 
 #[tokio::test]
 async fn upload_pack_wrong_basic_credentials_do_not_reveal_repo_existence() {
-    let state = test_state_with_repo();
+    let state = git_test_state_with_repo();
     cache_test_jwks(&state);
     let app = router(state);
     let wrong_basic = format!("Basic {}", BASE64.encode("scope:scope_git_wrong"));
@@ -215,7 +215,7 @@ async fn upload_pack_wrong_basic_credentials_do_not_reveal_repo_existence() {
 
 #[tokio::test]
 async fn first_push_staging_repo_head_points_to_default_branch() {
-    let state = test_state_with_repo();
+    let state = git_test_state_with_repo();
     let staging_repo =
         ensure_first_push_receive_pack_staging_repo(&state, &test_repo_incarnation())
             .await
@@ -419,7 +419,7 @@ pub(super) async fn first_push_fixture(
 
 #[tokio::test]
 async fn unauthenticated_upload_pack_refuses_without_reading_the_body() {
-    let state = test_state_with_repo();
+    let state = git_test_state_with_repo();
     let polled = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let observed = polled.clone();
     let body = Body::from_stream(futures_util::stream::poll_fn(move |_| {

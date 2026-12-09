@@ -1,10 +1,41 @@
+use super::super::custom_views::{config_with, custom_view, push_config};
 use super::*;
+
+const CUSTOM_VIEW_FILES: &[(&str, &str)] = &[
+    ("README.md", "readme\n"),
+    ("src/main.rs", "fn main() {}\n"),
+    ("src/lib.rs", "pub fn lib() {}\n"),
+    ("secret.md", "owner only\n"),
+    ("ops/run.sh", "echo run\n"),
+];
+
+async fn git_custom_view_fixture(label: &str) -> (AppState, TempGitRepo) {
+    let state = git_test_state_with_repo();
+    cache_test_jwks(&state);
+    let source = temp_git_repo(label);
+    for (path, content) in CUSTOM_VIEW_FILES {
+        let path = source.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+    run_git(Some(&source), &["add", "-A"], "add custom view files").unwrap();
+    commit_all(&source, "initial");
+    let bare = clone_test_repo(&source, &format!("{label}-bare"), true);
+    let head = git_head_oid(&bare);
+    apply_first_push_from_staging_repo(&state, &bare, config_with(Vec::new(), &[])).await;
+    let agent = config_with(
+        vec![custom_view("agent", "Agent", &["public"])],
+        &[("/src/**", "agent")],
+    );
+    expect_json(push_config(&state, &head, &agent).await, StatusCode::OK).await;
+    (state, source)
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn main_push_retargets_public_and_custom_children_against_the_accepted_projection() {
     for (view, change_config) in [("public", false), ("agent", false), ("agent", true)] {
         let label = format!("stack-main-landing-{view}-{change_config}");
-        let (state, _, source) = super::super::custom_views::fixture(&label).await;
+        let (state, source) = git_custom_view_fixture(&label).await;
         let (origin, _server) = spawn_test_server(&state).await;
         let view_remote = format!("{origin}/git/{view}/{TEST_REPO_ID}");
         let main_remote = format!("{origin}/git/private/{TEST_REPO_ID}");

@@ -2,7 +2,7 @@ use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hiding_a_file_invalidates_an_advertised_request_after_rewrite() {
-    let state = test_state_with_repo();
+    let state = git_test_state_with_repo();
     cache_test_jwks(&state);
     let source = temp_git_repo("fetch-hide-file");
     fs::write(source.join("README.md"), "hello\n").unwrap();

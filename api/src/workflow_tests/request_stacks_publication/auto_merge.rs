@@ -54,11 +54,12 @@ async fn authorize_layer(state: &AppState, request_id: &str) -> serde_json::Valu
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn independent_authorizations_wait_then_land_three_layers_with_a_parent_extension() {
-    let fixture = PrivateStackFixture::create("private-stack-auto-chain").await;
-    let child = stack_request(&fixture.state, &fixture.child_id).await;
+    let fixture = NativeStackFixture::create().await;
+    let state = &fixture.state;
+    let child = stack_request(state, &fixture.child_id).await;
     let child_revision = fixture.latest_child_revision().await;
     let grandchild_id = start_private_request(
-        &fixture.state,
+        state,
         "stack-grandchild",
         Some(serde_json::json!({
             "kind": "request",
@@ -68,17 +69,14 @@ async fn independent_authorizations_wait_then_land_three_layers_with_a_parent_ex
         })),
     )
     .await;
-    commit_file(&fixture.source, "grandchild.txt", "grandchild layer\n");
-    assert_git_push(
-        &fixture.source,
-        &fixture.remote,
-        "stack-grandchild",
-        Some(&fixture.child_head),
-        &[],
-    );
-    submit_private_request(&fixture.state, &grandchild_id).await;
-    let grandchild_revision = fixture
-        .state
+    fixture
+        .revise(
+            &grandchild_id,
+            &[("/grandchild.txt", b"grandchild layer\n")],
+        )
+        .await;
+    submit_private_request(state, &grandchild_id).await;
+    let grandchild_revision = state
         .metadata
         .requests()
         .latest_request_revision(&grandchild_id)
@@ -87,9 +85,9 @@ async fn independent_authorizations_wait_then_land_three_layers_with_a_parent_ex
         .unwrap();
     let mut authorizations = Vec::new();
     for request_id in [&fixture.child_id, &grandchild_id] {
-        let ready = auto_merge_response(&fixture.state, request_id).await;
+        let ready = auto_merge_response(state, request_id).await;
         assert_eq!(ready["can_enable"], true);
-        let enabled = authorize_layer(&fixture.state, request_id).await;
+        let enabled = authorize_layer(state, request_id).await;
         assert_eq!(enabled["intent"]["status"], "Active");
         assert_eq!(
             enabled["waiting_reason"],
@@ -97,8 +95,7 @@ async fn independent_authorizations_wait_then_land_three_layers_with_a_parent_ex
         );
         authorizations.push(enabled["intent"]["id"].as_str().unwrap().to_string());
     }
-    let child_checks = fixture
-        .state
+    let child_checks = state
         .metadata
         .requests()
         .request_check_evaluation(&fixture.child_id, &fixture.child_head)
@@ -107,19 +104,20 @@ async fn independent_authorizations_wait_then_land_three_layers_with_a_parent_ex
         .unwrap();
     let now = unix_now();
     assert_eq!(
-        crate::use_cases::request_auto_merge::reconcile_once(&fixture.state, now)
+        crate::use_cases::request_auto_merge::reconcile_once(state, now)
             .await
             .unwrap(),
         2
     );
-    for request_id in [&fixture.parent_id, &fixture.child_id, &grandchild_id] {
+    let layers = [&fixture.parent_id, &fixture.child_id, &grandchild_id];
+    for request_id in layers {
         assert_eq!(
-            stack_request(&fixture.state, request_id).await.state(),
+            stack_request(state, request_id).await.state(),
             RequestState::Open
         );
     }
-    let extended_parent = fixture.extend_parent();
-    let extended_child = stack_request(&fixture.state, &fixture.child_id).await;
+    let extended_parent = fixture.extend_parent().await;
+    let extended_child = stack_request(state, &fixture.child_id).await;
     assert_eq!(
         extended_child.change().unwrap().stack_status,
         RequestStackStatus::ParentExtended
@@ -130,8 +128,7 @@ async fn independent_authorizations_wait_then_land_three_layers_with_a_parent_ex
     );
     assert_eq!(fixture.latest_child_revision().await, child_revision);
     assert_eq!(
-        fixture
-            .state
+        state
             .metadata
             .requests()
             .request_check_evaluation(&fixture.child_id, &fixture.child_head)
@@ -140,17 +137,25 @@ async fn independent_authorizations_wait_then_land_three_layers_with_a_parent_ex
             .unwrap(),
         child_checks
     );
-    let parent_authorization = authorize_layer(&fixture.state, &fixture.parent_id).await;
+    let parent_authorization = authorize_layer(state, &fixture.parent_id).await;
     assert_eq!(parent_authorization["head_oid"], extended_parent);
-    let restarted = fixture.state.clone();
+    let restarted = state.clone();
     for offset in [10, 20, 30] {
         crate::use_cases::request_auto_merge::reconcile_once(&restarted, now + offset)
             .await
             .unwrap();
+        let mut landed = Vec::new();
+        for request_id in layers {
+            landed.push(stack_request(state, request_id).await.state() == RequestState::Merged);
+        }
+        assert!(
+            landed.windows(2).all(|pair| pair[0] || !pair[1]),
+            "{landed:?}"
+        );
     }
-    let parent = stack_request(&fixture.state, &fixture.parent_id).await;
-    let landed_child = stack_request(&fixture.state, &fixture.child_id).await;
-    let grandchild = stack_request(&fixture.state, &grandchild_id).await;
+    let parent = stack_request(state, &fixture.parent_id).await;
+    let landed_child = stack_request(state, &fixture.child_id).await;
+    let grandchild = stack_request(state, &grandchild_id).await;
     for request in [&parent, &landed_child, &grandchild] {
         assert_eq!(request.state(), RequestState::Merged);
     }
@@ -158,8 +163,7 @@ async fn independent_authorizations_wait_then_land_three_layers_with_a_parent_ex
         .into_iter()
         .zip(authorizations)
     {
-        let intent = fixture
-            .state
+        let intent = state
             .metadata
             .requests()
             .request_auto_merge_intent(request_id)
@@ -179,8 +183,7 @@ async fn independent_authorizations_wait_then_land_three_layers_with_a_parent_ex
     );
     assert_eq!(fixture.latest_child_revision().await, child_revision);
     assert_eq!(
-        fixture
-            .state
+        state
             .metadata
             .requests()
             .latest_request_revision(&grandchild_id)
@@ -189,37 +192,21 @@ async fn independent_authorizations_wait_then_land_three_layers_with_a_parent_ex
             .unwrap(),
         grandchild_revision
     );
-    fetch_stack_main(&fixture);
-    for (ancestor, descendant) in [
-        (
-            parent.merged_main_oid().unwrap(),
-            landed_child.merged_main_oid().unwrap(),
-        ),
-        (
-            landed_child.merged_main_oid().unwrap(),
-            grandchild.merged_main_oid().unwrap(),
-        ),
-    ] {
-        assert!(
-            run_git_output(
-                Some(&fixture.source),
-                &["merge-base", "--is-ancestor", ancestor, descendant],
-                "verify ordered stack landing"
-            )
-            .unwrap()
-            .status
-            .success()
-        );
-    }
+    let merged_mains = [&parent, &landed_child, &grandchild]
+        .map(|request| request.merged_main_oid().unwrap().to_string());
+    assert_eq!(
+        merged_mains
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        3
+    );
     for (path, content) in [
         ("/parent-fixup.txt", "parent extension\n"),
         ("/child.txt", "child layer\n"),
         ("/grandchild.txt", "grandchild layer\n"),
     ] {
-        assert_eq!(
-            live_file_content(&fixture.state, path).await.as_deref(),
-            Some(content)
-        );
+        assert_eq!(fixture.main_file(path).await.as_deref(), Some(content));
     }
     assert_eq!(
         crate::use_cases::request_auto_merge::reconcile_once(&restarted, now + 40)
@@ -231,29 +218,25 @@ async fn independent_authorizations_wait_then_land_three_layers_with_a_parent_ex
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn parent_authorization_never_authorizes_its_child() {
-    let fixture = PrivateStackFixture::create("private-stack-no-inherited-auto-merge").await;
-    authorize_layer(&fixture.state, &fixture.parent_id).await;
+    let fixture = NativeStackFixture::create().await;
+    let state = &fixture.state;
+    authorize_layer(state, &fixture.parent_id).await;
     assert_eq!(
-        crate::use_cases::request_auto_merge::reconcile_once(&fixture.state, unix_now())
+        crate::use_cases::request_auto_merge::reconcile_once(state, unix_now())
             .await
             .unwrap(),
         1
     );
     assert_eq!(
-        stack_request(&fixture.state, &fixture.parent_id)
-            .await
-            .state(),
+        stack_request(state, &fixture.parent_id).await.state(),
         RequestState::Merged
     );
     assert_eq!(
-        stack_request(&fixture.state, &fixture.child_id)
-            .await
-            .state(),
+        stack_request(state, &fixture.child_id).await.state(),
         RequestState::Open
     );
     assert!(
-        fixture
-            .state
+        state
             .metadata
             .requests()
             .request_auto_merge_intent(&fixture.child_id)
@@ -262,11 +245,16 @@ async fn parent_authorization_never_authorizes_its_child() {
             .is_none()
     );
     assert_eq!(
-        crate::use_cases::request_auto_merge::reconcile_once(&fixture.state, unix_now() + 10)
+        crate::use_cases::request_auto_merge::reconcile_once(state, unix_now() + 10)
             .await
             .unwrap(),
         0
     );
+    assert_eq!(
+        fixture.main_file("/parent.txt").await.as_deref(),
+        Some("parent layer\n")
+    );
+    assert_eq!(fixture.main_file("/child.txt").await, None);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -277,68 +265,71 @@ async fn retargeted_child_requires_fresh_github_confirmation_before_automatic_la
     };
     use std::sync::atomic::Ordering;
 
-    let mut fixture = PrivateStackFixture::create("private-stack-fresh-auto-checks").await;
+    let mut fixture = NativeStackFixture::create().await;
     let fake = connect_github(&mut fixture.state, &[REQUIRED_CHECK]).await;
-    let repo = fixture
-        .state
+    fixture.native.state = fixture.state.clone();
+    fixture.native.app = router(fixture.state.clone());
+    let state = &fixture.state;
+    let repo = state
         .metadata
         .repositories()
         .repository_record(TEST_REPO_ID)
         .await
         .unwrap()
         .unwrap();
+    let mut tested = Vec::new();
     for request_id in [&fixture.parent_id, &fixture.child_id] {
-        fixture
-            .state
+        state
             .metadata
             .requests()
             .forget_request_check_evaluations_for_tests(request_id)
             .await
             .unwrap();
-        let request = stack_request(&fixture.state, request_id).await;
-        crate::use_cases::request_checks::checks_view(&fixture.state, &repo, &request)
+        let request = stack_request(state, request_id).await;
+        let evaluation = crate::use_cases::request_checks::checks_view(state, &repo, &request)
             .await
+            .unwrap()
+            .evaluation
             .unwrap();
+        assert!(evaluation.asks_github(), "{evaluation:?}");
+        tested.push(evaluation.tested_oid);
     }
-    push_pass(&fixture.state, unix_now()).await;
-    for (run_id, head) in [(1, &fixture.parent_pin), (2, &fixture.child_head)] {
+    state.check_refreshes.settled().await;
+    push_pass(state, unix_now()).await;
+    for (run_id, tested_oid) in [(1, &tested[0]), (2, &tested[1])] {
         fake.report_check_runs(
-            head,
-            vec![check_run(run_id, REQUIRED_CHECK, head, Some("success"))],
+            tested_oid,
+            vec![check_run(
+                run_id,
+                REQUIRED_CHECK,
+                tested_oid,
+                Some("success"),
+            )],
         );
         crate::use_cases::github::check_results::refresh_checks_for_delivery(
-            &fixture.state,
+            state,
             GITHUB_REPOSITORY_ID,
-            head,
+            tested_oid,
         )
         .await
         .unwrap();
     }
-    let enabled = authorize_layer(&fixture.state, &fixture.child_id).await;
+    let enabled = authorize_layer(state, &fixture.child_id).await;
     assert_eq!(enabled["intent"]["status"], "Active");
-    let reviewed_checks = fixture
-        .state
-        .metadata
-        .requests()
-        .request_check_evaluation(&fixture.child_id, &fixture.child_head)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(reviewed_checks.tested_oid, fixture.child_head);
-    assert_eq!(
-        merge_stack_request(&fixture.state, &fixture.parent_id, &fixture.parent_pin)
+    let evaluation = || async {
+        state
+            .metadata
+            .requests()
+            .request_check_evaluation(&fixture.child_id, &fixture.child_head)
             .await
-            .status(),
-        StatusCode::OK
-    );
-    let retargeted_checks = fixture
-        .state
-        .metadata
-        .requests()
-        .request_check_evaluation(&fixture.child_id, &fixture.child_head)
-        .await
-        .unwrap()
-        .unwrap();
+            .unwrap()
+            .unwrap()
+    };
+    let reviewed_checks = evaluation().await;
+    assert_eq!(reviewed_checks.tested_oid, tested[1]);
+    let landed = merge_stack_request(state, &fixture.parent_id, &fixture.parent_pin).await;
+    assert_eq!(landed.status(), StatusCode::OK);
+    let retargeted_checks = evaluation().await;
     assert_eq!(retargeted_checks.id, reviewed_checks.id);
     assert_eq!(
         retargeted_checks.review_base_oid,
@@ -346,51 +337,37 @@ async fn retargeted_child_requires_fresh_github_confirmation_before_automatic_la
     );
     assert_eq!(retargeted_checks.tested_oid, reviewed_checks.tested_oid);
     assert_eq!(retargeted_checks.revision_id, reviewed_checks.revision_id);
-    fixture
-        .state
+    state
         .metadata
         .requests()
         .age_github_check_reads_for_tests(TEST_REPO_ID, 120)
         .await
         .unwrap();
     fake.report_check_runs(
-        &fixture.child_head,
+        &tested[1],
         vec![
-            check_run(2, REQUIRED_CHECK, &fixture.child_head, Some("success")),
-            check_run(3, REQUIRED_CHECK, &fixture.child_head, Some("failure")),
+            check_run(2, REQUIRED_CHECK, &tested[1], Some("success")),
+            check_run(3, REQUIRED_CHECK, &tested[1], Some("failure")),
         ],
     );
     let reads_before = fake.check_run_reads.load(Ordering::SeqCst);
     let now = unix_now();
-    assert_eq!(
-        crate::use_cases::request_auto_merge::reconcile_once(&fixture.state, now)
-            .await
-            .unwrap(),
-        1
-    );
+    let reconcile =
+        |now_unix| crate::use_cases::request_auto_merge::reconcile_once(state, now_unix);
+    assert_eq!(reconcile(now).await.unwrap(), 1);
     assert!(fake.check_run_reads.load(Ordering::SeqCst) > reads_before);
-    crate::use_cases::request_auto_merge::reconcile_once(&fixture.state, now + 20)
-        .await
-        .unwrap();
-    let response = auto_merge_response(&fixture.state, &fixture.child_id).await;
-    assert_eq!(response["intent"]["status"], "Stopped");
-    assert_eq!(response["intent"]["reason"], "ChecksFailed");
-    assert_eq!(response["intent"]["id"], enabled["intent"]["id"]);
+    reconcile(now + 20).await.unwrap();
+    let stopped = auto_merge_response(state, &fixture.child_id).await;
+    assert_eq!(stopped["intent"]["status"], "Stopped");
+    assert_eq!(stopped["intent"]["reason"], "ChecksFailed");
+    assert_eq!(stopped["intent"]["id"], enabled["intent"]["id"]);
     assert_eq!(
-        stack_request(&fixture.state, &fixture.child_id)
-            .await
-            .state(),
-        RequestState::Open
+        stack_request(state, &fixture.child_id).await.state(),
+        scope_domain::requests::RequestState::Open
     );
-    assert!(
-        live_file_content(&fixture.state, "/child.txt")
-            .await
-            .is_none()
-    );
+    assert_eq!(fixture.main_file("/child.txt").await, None);
     assert_eq!(
-        live_file_content(&fixture.state, "/parent.txt")
-            .await
-            .as_deref(),
+        fixture.main_file("/parent.txt").await.as_deref(),
         Some("parent layer\n")
     );
 }

@@ -73,7 +73,7 @@ fn pushed_tree_rejects_case_insensitive_dot_git_from_a_raw_tree_object() {
 
 #[tokio::test]
 async fn receive_pack_rejects_nested_windows_device_path_before_durable_side_effects() {
-    let state = test_state_with_repo();
+    let state = git_test_state_with_repo();
     let repo = temp_git_repo("reserved-windows-device-test");
     fs::write(repo.join("README.md"), "hello").unwrap();
     run_git(Some(&repo), &["add", "README.md"], "stage readme").unwrap();
@@ -157,7 +157,7 @@ async fn receive_pack_rejects_nested_windows_device_path_before_durable_side_eff
 
 #[tokio::test]
 async fn receive_pack_rejects_windows_device_path_removed_before_the_new_head() {
-    let state = test_state_with_repo();
+    let state = git_test_state_with_repo();
     let repo = temp_git_repo("intermediate-windows-device-test");
     fs::write(repo.join("README.md"), "hello").unwrap();
     run_git(Some(&repo), &["add", "README.md"], "stage readme").unwrap();
@@ -247,8 +247,8 @@ fn oversized_binary_push_names_path_and_limit() {
 
 #[tokio::test]
 async fn pushed_delta_does_not_cap_total_changed_bytes() {
-    let state = test_state_with_repo();
-    replace_test_repo(&state, repo_with_readme(&state)).await;
+    let state = git_test_state_with_repo();
+    replace_test_repo(&state, git_repo_with_readme(&state)).await;
     let staging_repo = published_staging_repo(&state).await;
     let clone = clone_test_repo(&staging_repo, "large-delta-clone", false);
     add_shared_large_files(&clone);

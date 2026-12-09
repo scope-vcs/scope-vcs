@@ -72,13 +72,9 @@ async fn next_application_event(stream: &mut axum::body::BodyDataStream) -> Stri
     }
 }
 
-fn private_repo_with_readme(state: &AppState) -> Repository {
-    let private = ZoneId::parse("private").unwrap();
-    let mut repo = repo_with_readme(state);
-    repo.repo_config = repo_config(private.clone());
-    repo.policy = Policy::new(private.clone());
-    repo.graph.commits[0].changes[0].label = private;
-    repo
+async fn private_repo_with_readme(state: &AppState) -> Repository {
+    set_test_default_zone(state, "private").await;
+    repo_with_readme(state).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -202,10 +198,85 @@ async fn real_git_push_emits_one_post_commit_event_and_failed_push_emits_none() 
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_push_emits_one_post_commit_event_and_a_refused_push_emits_none() {
+    use super::native_vcs::{native, owner, upload, upsert};
+    let native = native().await;
+    let response = events(native.state.clone(), Some(bearer_header())).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut stream = response.into_body().into_data_stream();
+    assert!(
+        next_event(&mut stream)
+            .await
+            .contains(r#""kind":{"Synced""#)
+    );
+
+    let stale_ops = [upsert("/README.html", b"<h1>stale</h1>\n")];
+    let stale = native.prepare("private", &owner(), &stale_ops).await;
+    let landing = b"<h1>native push</h1>\n";
+    native
+        .push(
+            "private",
+            &owner(),
+            &[upsert("/README.html", landing)],
+            vec![upload(landing)],
+        )
+        .await;
+    let version = find_repo(&native.state, TEST_REPO_OWNER, TEST_REPO_NAME)
+        .await
+        .unwrap()
+        .record
+        .change_version;
+    let event = next_repo_change_event(&mut stream, version).await;
+    assert!(event.contains(r#""reason":"push-received""#), "{event}");
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(250),
+            next_repo_change_event(&mut stream, version)
+        )
+        .await
+        .is_err()
+    );
+
+    let (status, _) = native
+        .apply_raw(
+            "private",
+            &owner(),
+            stale.ticket_id,
+            &stale_ops,
+            vec![upload(b"<h1>stale</h1>\n")],
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        find_repo(&native.state, TEST_REPO_OWNER, TEST_REPO_NAME)
+            .await
+            .unwrap()
+            .record
+            .change_version,
+        version
+    );
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(250),
+            next_repo_change_event(&mut stream, version + 1)
+        )
+        .await
+        .is_err()
+    );
+}
+
 #[tokio::test]
 async fn repo_events_stay_private_when_only_canonical_rules_are_public() {
     let state = test_state_with_repo();
-    let mut repo = private_repo_with_readme(&state);
+    let mut repo = private_repo_with_readme(&state).await;
+    repo.repo_config
+        .files
+        .rules
+        .push(scope_domain::repo_config::RepoConfigFileRule {
+            path: "/.scope/RULES.md".to_string(),
+            zone: ZoneId::parse("public").unwrap(),
+        });
     repo.policy
         .add_rule(
             LabelRule {
@@ -227,7 +298,7 @@ async fn repo_events_stream_permission_changes_to_members() {
     let state = test_state_with_repo();
     cache_test_jwks(&state);
     let writer_id = scope_postgres::db::scope_user_id_for_auth_identity("clerk", "user_writer");
-    let mut repo = repo_with_readme(&state);
+    let mut repo = repo_with_readme(&state).await;
     repo.collaboration.members.push(test_repository_member(
         TEST_REPO_ID,
         writer_id.clone(),
@@ -306,7 +377,7 @@ async fn streams_reuse_cached_access_until_an_access_change_or_reconciliation_re
     ] {
         let state = test_state_with_repo();
         cache_test_jwks(&state);
-        let without_writer = private_repo_with_readme(&state);
+        let without_writer = private_repo_with_readme(&state).await;
         let mut with_writer = without_writer.clone();
         with_writer
             .collaboration
@@ -367,7 +438,7 @@ async fn an_access_change_withholds_events_buffered_before_it_from_a_removed_mem
     let state = test_state_with_repo();
     cache_test_jwks(&state);
     let writer_id = scope_postgres::db::scope_user_id_for_auth_identity("clerk", "user_writer");
-    let without_writer = private_repo_with_readme(&state);
+    let without_writer = private_repo_with_readme(&state).await;
     let mut with_writer = without_writer.clone();
     with_writer
         .collaboration

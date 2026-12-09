@@ -7,7 +7,7 @@ async fn repo_with_push_member(
     member_id: &str,
     permissions: RepositoryMemberPermissions,
 ) {
-    let mut repo = repo_with_readme(state);
+    let mut repo = git_repo_with_readme(state);
     repo.collaboration
         .members
         .push(test_repository_member(TEST_REPO_ID, member_id, permissions));
@@ -22,8 +22,8 @@ fn commit_readme(repo: &FsPath, content: &str, message: &str) {
 
 #[tokio::test]
 async fn published_receive_pack_push_applies_from_seeded_git_repo() {
-    let state = test_state_with_repo();
-    let mut repo = repo_with_readme(&state);
+    let state = git_test_state_with_repo();
+    let mut repo = git_repo_with_readme(&state);
     repo.graph.commits[0].changes.push(FileChange {
         label: ZoneId::parse("public").unwrap(),
         path: ScopePath::parse("/unchanged.md").unwrap(),
@@ -93,8 +93,8 @@ async fn published_receive_pack_push_applies_from_seeded_git_repo() {
 
 #[tokio::test]
 async fn consecutive_content_only_pushes_advance_the_live_projection() {
-    let state = test_state_with_repo();
-    let mut repo = repo_with_readme(&state);
+    let state = git_test_state_with_repo();
+    let mut repo = git_repo_with_readme(&state);
     let base_head_oid = "0000000000000000000000000000000000000001".to_string();
     let base_segment = ready_test_git_segment(&state, "base Git segment").await;
     let base_pack = scope_domain::repository::git::GitPoolPack {
@@ -215,7 +215,7 @@ async fn consecutive_content_only_pushes_advance_the_live_projection() {
 
 #[tokio::test]
 async fn published_receive_pack_rejects_non_fast_forward_push() {
-    let state = test_state_with_repo();
+    let state = git_test_state_with_repo();
     let staging_repo = published_staging_repo(&state).await;
     let clone = clone_test_repo(&staging_repo, "published-force-push-clone", false);
 
@@ -263,7 +263,7 @@ async fn published_receive_pack_rejects_non_fast_forward_push() {
 
 #[tokio::test]
 async fn push_only_member_can_apply_content_without_visibility_changes() {
-    let state = test_state_with_repo();
+    let state = git_test_state_with_repo();
     let member_id = "user_push_only";
     repo_with_push_member(&state, member_id, member_permissions(true, false)).await;
 
@@ -284,7 +284,7 @@ async fn push_only_member_can_apply_content_without_visibility_changes() {
 
 #[tokio::test]
 async fn published_push_rechecks_member_permission_before_persisting() {
-    let state = test_state_with_repo();
+    let state = git_test_state_with_repo();
     let member_id = "user_removed_during_push";
     repo_with_push_member(&state, member_id, member_permissions(true, false)).await;
     state
@@ -315,7 +315,7 @@ async fn published_push_rechecks_member_permission_before_persisting() {
 
 #[tokio::test]
 async fn published_receive_pack_staging_restores_accepted_git_head_from_bucket_snapshot() {
-    let state = test_state_with_repo();
+    let state = git_test_state_with_repo();
     let source = temp_git_repo("snapshot-first-push");
     fs::write(source.join("README.md"), "hello from git").unwrap();
     run_git(Some(&source), &["add", "README.md"], "add readme").unwrap();
@@ -348,7 +348,7 @@ async fn published_receive_pack_staging_restores_accepted_git_head_from_bucket_s
 
 #[tokio::test]
 async fn applying_push_retains_previous_main_pool_pack() {
-    let state = test_state_with_repo();
+    let state = git_test_state_with_repo();
     let old_head_oid = "0000000000000000000000000000000000000001".to_string();
     let old_segment = ready_test_git_segment(&state, "old live Git pack").await;
     let mut update = receive_pack_update(&state, vec![("/README.md", Some("updated"))]);
@@ -362,7 +362,7 @@ async fn applying_push_retains_previous_main_pool_pack() {
         last_sequence: 2,
     };
     update.main_pack.prerequisites = vec![old_head_oid.clone()];
-    let mut repo = repo_with_readme(&state);
+    let mut repo = git_repo_with_readme(&state);
     repo.git_head = Some(scope_domain::repository::git::GitHead::new(
         old_head_oid.clone(),
         1,
@@ -429,10 +429,10 @@ async fn applying_push_retains_previous_main_pool_pack() {
 
 #[tokio::test]
 async fn pending_object_cleanup_uses_transactional_reference_rows() {
-    let state = test_state_with_repo();
+    let state = git_test_state_with_repo();
     let live_blob = source_blob(&state, "referenced pending content");
     {
-        let mut repo = repo_with_readme(&state);
+        let mut repo = git_repo_with_readme(&state);
         repo.graph.commits[0].changes[0].new_content = Some(live_blob.clone());
         replace_test_repo(&state, repo).await;
         state

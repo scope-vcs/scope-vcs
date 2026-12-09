@@ -2,73 +2,32 @@ use super::*;
 
 const REQUEST_NAME: &str = "dependency-diff-request";
 
-async fn request_fixture(label: &str) -> (AppState, TempGitRepo) {
-    let state = test_state_with_repo();
-    cache_test_jwks(&state);
-    let source = temp_git_repo(label);
-    for (path, content) in [
-        (
-            "src/main.ts",
-            "import { shown } from './a';\nconsole.log(shown);\n",
-        ),
-        (
-            "src/a.ts",
-            "import { value } from './b';\nexport const shown = value;\n",
-        ),
-        (
-            "src/b.ts",
-            "import { secret } from '../internal/c';\nexport const value = secret;\n",
-        ),
-        ("internal/c.ts", "export const secret = 42;\n"),
-    ] {
-        let path = source.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, content).unwrap();
+const MAIN: &str = "import { shown } from './a';\nconsole.log(shown);\n";
+const LEAK: &[u8] = b"import { secret } from '../internal/c';\nexport const leaked = secret;\n";
+const A_LEAK: &[u8] = b"import { leaked } from './leak';\nexport const shown = leaked;\n";
+const A_SECRET: &[u8] = b"import { secret } from '../internal/c';\nexport const shown = secret;\n";
+
+async fn request_fixture() -> Native {
+    let state = native_state(internal_private_config()).await;
+    let files = [
+        ("src/main.ts", MAIN),
+        ("src/a.ts", A),
+        ("src/b.ts", B),
+        ("internal/c.ts", C),
+    ];
+    seed(&state, "add dependency diff fixture", &files).await;
+    Native {
+        app: router(state.clone()),
+        state,
     }
-    run_git(
-        Some(&source),
-        &["add", "-A"],
-        "stage dependency diff fixture",
-    )
-    .unwrap();
-    commit_all(&source, "add dependency diff fixture");
-    let bare = clone_test_repo(&source, &format!("{label}-bare"), true);
-    let mut config = repo_config(ZoneId::parse("public").unwrap());
-    config.files.rules.push(RepoConfigFileRule {
-        path: "/internal/**".to_string(),
-        zone: ZoneId::parse("private").unwrap(),
-    });
-    apply_first_push_from_staging_repo(&state, &bare, config).await;
-    (state, source)
 }
 
-async fn push_leaking_revision(state: &AppState, source: &FsPath) -> String {
-    let (origin, _server) = spawn_test_server(state).await;
-    let remote = format!("{origin}/git/private/{TEST_REPO_ID}");
-    configure_bearer_header(source, &remote, &bearer_header());
-    run_git(
-        Some(source),
-        &["checkout", "-b", REQUEST_NAME],
-        "branch the request",
-    )
-    .unwrap();
-    commit_file(
-        source,
-        "src/leak.ts",
-        "import { secret } from '../internal/c';\nexport const leaked = secret;\n",
-    );
-    commit_file(
-        source,
-        "src/a.ts",
-        "import { leaked } from './leak';\nexport const shown = leaked;\n",
-    );
-    run_git(
-        Some(source),
-        &["push", &remote, &format!("HEAD:refs/heads/{REQUEST_NAME}")],
-        "push the request revision",
-    )
-    .unwrap();
-    git_head_oid(source)
+async fn push_leaking_revision(native: &Native, request_id: &str) -> String {
+    let files = [("/src/leak.ts", LEAK), ("/src/a.ts", A_LEAK)];
+    native
+        .revise_files(("private", &owner()), request_id, &files)
+        .await
+        .head_oid
 }
 
 async fn read_request_diff(
@@ -116,22 +75,23 @@ fn finding_pairs(findings: &serde_json::Value) -> Vec<(String, String)> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn request_dependency_diff_reports_added_edges_and_new_crossings() {
-    let (state, source) = request_fixture("dependency-request-diff").await;
-    let base_oid = git_head_oid(&source);
+    let native = request_fixture().await;
+    let state = &native.state;
+    let base_oid = main_oid(state).await;
     let request_id =
-        crate::workflow_tests::requests::start_private_request(&state, REQUEST_NAME, None).await;
+        crate::workflow_tests::requests::start_private_request(state, REQUEST_NAME, None).await;
     let owner = bearer_header();
     let before_push = expect_json(
-        read_request_diff(&state, &request_id, Some(&owner)).await,
+        read_request_diff(state, &request_id, Some(&owner)).await,
         StatusCode::OK,
     )
     .await;
     assert_eq!(before_push["status"], "Pending", "{before_push}");
     assert_eq!(before_push["diff"], serde_json::Value::Null);
 
-    let head_oid = push_leaking_revision(&state, &source).await;
+    let head_oid = push_leaking_revision(&native, &request_id).await;
     let ready = expect_json(
-        read_request_diff(&state, &request_id, Some(&owner)).await,
+        read_request_diff(state, &request_id, Some(&owner)).await,
         StatusCode::OK,
     )
     .await;
@@ -165,7 +125,7 @@ async fn request_dependency_diff_reports_added_edges_and_new_crossings() {
     );
 
     let outsider = bearer_header_for("dependency_outsider", "dependency-outsider@example.com");
-    let response = read_request_diff(&state, &request_id, Some(&outsider)).await;
+    let response = read_request_diff(state, &request_id, Some(&outsider)).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert!(
         !response_json(response)
@@ -174,32 +134,33 @@ async fn request_dependency_diff_reports_added_edges_and_new_crossings() {
             .contains("internal/c.ts")
     );
     assert_eq!(
-        read_request_diff(&state, "req_missing", Some(&owner))
+        read_request_diff(state, "req_missing", Some(&owner))
             .await
             .status(),
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        read_request_diff(&state, &request_id, None).await.status(),
+        read_request_diff(state, &request_id, None).await.status(),
         StatusCode::UNAUTHORIZED
     );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn request_dependency_diff_reuses_the_cached_main_graph_for_its_base() {
-    let (state, source) = request_fixture("dependency-request-diff-cache").await;
-    let main_oid = complete_analysis(&state, reader_output()).await;
-    assert_eq!(main_oid, git_head_oid(&source));
+    let native = request_fixture().await;
+    let state = &native.state;
+    let cached_oid = complete_analysis(state, reader_output()).await;
+    assert_eq!(cached_oid, main_oid(state).await);
     let request_id =
-        crate::workflow_tests::requests::start_private_request(&state, REQUEST_NAME, None).await;
-    push_leaking_revision(&state, &source).await;
+        crate::workflow_tests::requests::start_private_request(state, REQUEST_NAME, None).await;
+    push_leaking_revision(&native, &request_id).await;
     let ready = expect_json(
-        read_request_diff(&state, &request_id, Some(&bearer_header())).await,
+        read_request_diff(state, &request_id, Some(&bearer_header())).await,
         StatusCode::OK,
     )
     .await;
     let diff = &ready["diff"];
-    assert_eq!(diff["base_commit_oid"], main_oid);
+    assert_eq!(diff["base_commit_oid"], cached_oid);
     assert_eq!(
         edge_pairs(&diff["added_edges"]),
         [
@@ -228,54 +189,38 @@ async fn start_public_view_request(state: &AppState) -> String {
     started["request"]["id"].as_str().unwrap().to_string()
 }
 
-async fn push_public_view_import_of_hidden_file(state: &AppState, label: &str) -> String {
-    let (origin, _server) = spawn_test_server(state).await;
-    let public = TempGitRepo(unique_test_path(label));
-    run_git(
-        None,
-        &[
-            "clone",
-            &format!("{origin}/git/public/{TEST_REPO_ID}"),
-            public.to_str().unwrap(),
-        ],
-        "clone the public view",
-    )
-    .unwrap();
-    assert!(!public.join("internal/c.ts").exists());
-    let remote = format!("{origin}/git/private/{TEST_REPO_ID}");
-    configure_bearer_header(&public, &remote, &bearer_header());
-    commit_file(
-        &public,
-        "src/a.ts",
-        "import { secret } from '../internal/c';\nexport const shown = secret;\n",
+async fn push_public_view_import_of_hidden_file(native: &Native, request_id: &str) -> String {
+    let public = native.open("public", &owner()).await;
+    let visible = manifest_paths(&public, "public");
+    assert!(visible.contains(&"/src/a.ts".to_string()), "{visible:?}");
+    assert!(
+        !visible.contains(&"/internal/c.ts".to_string()),
+        "{visible:?}"
     );
-    run_git(
-        Some(&public),
-        &["push", &remote, &format!("HEAD:refs/heads/{REQUEST_NAME}")],
-        "push the public view request revision",
-    )
-    .unwrap();
-    git_head_oid(&public)
+    assert!(manifest_paths(&public, "private").is_empty());
+    native
+        .revise_files(("public", &owner()), request_id, &[("/src/a.ts", A_SECRET)])
+        .await
+        .head_oid
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn public_view_request_diff_sees_hidden_files_from_full_main() {
-    let (state, source) = request_fixture("dependency-request-diff-public-view").await;
-    let main_oid = git_head_oid(&source);
-    let request_id = start_public_view_request(&state).await;
-    let head_oid =
-        push_public_view_import_of_hidden_file(&state, "dependency-request-diff-public-clone")
-            .await;
+    let native = request_fixture().await;
+    let state = &native.state;
+    let base_oid = main_oid(state).await;
+    let request_id = start_public_view_request(state).await;
+    let head_oid = push_public_view_import_of_hidden_file(&native, &request_id).await;
 
     let ready = expect_json(
-        read_request_diff(&state, &request_id, Some(&bearer_header())).await,
+        read_request_diff(state, &request_id, Some(&bearer_header())).await,
         StatusCode::OK,
     )
     .await;
 
     assert_eq!(ready["status"], "Ready", "{ready}");
     let diff = &ready["diff"];
-    assert_eq!(diff["base_commit_oid"], main_oid);
+    assert_eq!(diff["base_commit_oid"], base_oid);
     assert_eq!(diff["head_commit_oid"], head_oid);
     assert_eq!(
         edge_pairs(&diff["added_edges"]),
@@ -292,22 +237,12 @@ async fn public_view_request_diff_sees_hidden_files_from_full_main() {
     assert_eq!(diff["new_crossings"][0]["severity"], "Anyone");
     assert_eq!(finding_pairs(&diff["resolved_crossings"]), []);
 
-    submit_request(router(state.clone()), &request_id, &bearer_header()).await;
-    let merged = expect_json(
-        api_request(
-            router(state.clone()),
-            "POST",
-            &format!("/v1/repos/{TEST_REPO_ID}/requests/{request_id}/merge"),
-            Some(&bearer_header()),
-            None,
-        )
-        .await,
-        StatusCode::OK,
-    )
-    .await;
+    let (status, merged) = native.submit_and_merge(&request_id).await;
+    assert_eq!(status, StatusCode::OK, "{merged}");
     assert_eq!(merged["request"]["state"], "Merged", "{merged}");
+    assert_ne!(main_oid(state).await, base_oid);
     let after_merge = expect_json(
-        read_request_diff(&state, &request_id, Some(&bearer_header())).await,
+        read_request_diff(state, &request_id, Some(&bearer_header())).await,
         StatusCode::OK,
     )
     .await;
@@ -316,104 +251,64 @@ async fn public_view_request_diff_sees_hidden_files_from_full_main() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stacked_public_view_request_diff_preserves_parent_request_files() {
-    let (state, _source) = request_fixture("dependency-request-diff-stacked-public-view").await;
-    let parent_id = start_public_view_request(&state).await;
-    let (origin, _server) = spawn_test_server(&state).await;
-    let public = TempGitRepo(unique_test_path("dependency-request-diff-stacked-clone"));
-    run_git(
-        None,
-        &[
-            "clone",
-            &format!("{origin}/git/public/{TEST_REPO_ID}"),
-            public.to_str().unwrap(),
-        ],
-        "clone the public view",
-    )
-    .unwrap();
-    let remote = format!("{origin}/git/private/{TEST_REPO_ID}");
-    configure_bearer_header(&public, &remote, &bearer_header());
-    commit_file(&public, "src/helper.ts", "export const helper = 1;\n");
-    commit_file(&public, "src/editable.ts", "export const editable = 2;\n");
-    run_git(
-        Some(&public),
-        &["push", &remote, &format!("HEAD:refs/heads/{REQUEST_NAME}")],
-        "push parent public view request",
-    )
-    .unwrap();
-    let parent_head = git_head_oid(&public);
-    expect_json(
-        api_request(
-            router(state.clone()),
-            "POST",
-            &format!("/v1/repos/{TEST_REPO_ID}/requests/{parent_id}/submit"),
-            Some(&bearer_header()),
-            Some(&serde_json::json!({ "title": "parent", "description_markdown": "" }).to_string()),
+    let native = request_fixture().await;
+    let state = &native.state;
+    let author = ("public", owner());
+    let author = (author.0, author.1.as_str());
+    let parent_id = start_public_view_request(state).await;
+    let parent = native
+        .revise_files(
+            author,
+            &parent_id,
+            &[
+                ("/src/helper.ts", b"export const helper = 1;\n"),
+                ("/src/editable.ts", b"export const editable = 2;\n"),
+            ],
         )
-        .await,
-        StatusCode::OK,
-    )
-    .await;
-    let parent_revision = state
-        .metadata
-        .requests()
-        .latest_request_revision(&parent_id)
-        .await
-        .unwrap()
-        .unwrap();
-
-    let child = expect_json(
-        api_request(
-            router(state.clone()),
-            "POST",
-            &format!("/v1/repos/{TEST_REPO_ID}/requests"),
-            Some(&bearer_header()),
-            Some(
-                &serde_json::json!({
-                    "name": "dependency-diff-child",
-                    "view": "public",
-                    "base": {
-                        "kind": "request",
-                        "request_id": parent_id,
-                        "revision_id": parent_revision.id,
-                        "head_oid": parent_head,
-                    }
-                })
-                .to_string(),
-            ),
+        .await;
+    native.submit(&owner(), &parent_id).await;
+    let child_id = native
+        .start_with(
+            &owner(),
+            serde_json::json!({
+                "name": "dependency-diff-child",
+                "view": "public",
+                "base": {
+                    "kind": "request",
+                    "request_id": parent_id,
+                    "revision_id": parent.revision_id,
+                    "head_oid": parent.head_oid,
+                }
+            }),
         )
-        .await,
-        StatusCode::OK,
-    )
-    .await;
-    let child_id = child["request"]["id"].as_str().unwrap().to_string();
-    commit_file(
-        &public,
-        "src/a.ts",
-        "import { helper } from './helper';\nexport const shown = helper;\n",
-    );
-    commit_file(
-        &public,
-        "src/editable.ts",
-        "import { secret } from '../internal/c';\nexport const editable = secret;\n",
-    );
-    run_git(
-        Some(&public),
-        &["push", &remote, "HEAD:refs/heads/dependency-diff-child"],
-        "push child public view request",
-    )
-    .unwrap();
-    let child_head = git_head_oid(&public);
+        .await;
+    let child = native
+        .revise_files(
+            author,
+            &child_id,
+            &[
+                (
+                    "/src/a.ts",
+                    b"import { helper } from './helper';\nexport const shown = helper;\n",
+                ),
+                (
+                    "/src/editable.ts",
+                    b"import { secret } from '../internal/c';\nexport const editable = secret;\n",
+                ),
+            ],
+        )
+        .await;
 
     let ready = expect_json(
-        read_request_diff(&state, &child_id, Some(&bearer_header())).await,
+        read_request_diff(state, &child_id, Some(&bearer_header())).await,
         StatusCode::OK,
     )
     .await;
 
     assert_eq!(ready["status"], "Ready", "{ready}");
     let diff = &ready["diff"];
-    assert_eq!(diff["base_commit_oid"], parent_head);
-    assert_eq!(diff["head_commit_oid"], child_head);
+    assert_eq!(diff["base_commit_oid"], parent.head_oid);
+    assert_eq!(diff["head_commit_oid"], child.head_oid);
     assert_eq!(
         edge_pairs(&diff["added_edges"]),
         [
@@ -433,78 +328,25 @@ async fn stacked_public_view_request_diff_preserves_parent_request_files() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn public_view_request_landed_by_a_main_push_keeps_its_diff_after_later_main_commits() {
-    let (state, source) = request_fixture("dependency-request-diff-pushed-merge").await;
-    let request_id = start_public_view_request(&state).await;
-    let head_oid =
-        push_public_view_import_of_hidden_file(&state, "dependency-request-diff-pushed-clone")
-            .await;
-    submit_request(router(state.clone()), &request_id, &bearer_header()).await;
+async fn public_view_request_keeps_its_diff_after_landing_and_later_main_commits() {
+    let native = request_fixture().await;
+    let state = &native.state;
+    let request_id = start_public_view_request(state).await;
+    push_public_view_import_of_hidden_file(&native, &request_id).await;
+    native.submit(&owner(), &request_id).await;
     let ready = expect_json(
-        read_request_diff(&state, &request_id, Some(&bearer_header())).await,
+        read_request_diff(state, &request_id, Some(&bearer_header())).await,
         StatusCode::OK,
     )
     .await;
     assert_eq!(ready["status"], "Ready", "{ready}");
 
-    let (origin, _server) = spawn_test_server(&state).await;
-    let remote = format!("{origin}/git/private/{TEST_REPO_ID}");
-    configure_bearer_header(&source, &remote, &bearer_header());
-    run_git(
-        Some(&source),
-        &["fetch", &remote, &format!("refs/heads/{REQUEST_NAME}")],
-        "fetch the request branch",
-    )
-    .unwrap();
-    fs::write(
-        source.join("src/a.ts"),
-        "import { secret } from '../internal/c';\nexport const shown = secret;\n",
-    )
-    .unwrap();
-    run_git(
-        Some(&source),
-        &["add", "-A"],
-        "stage the merged view change",
-    )
-    .unwrap();
-    let tree = git_stdout_text(&source, &["write-tree"], "write the merged tree").unwrap();
-    let merge = git_stdout_text(
-        &source,
-        &[
-            "-c",
-            "user.name=Scope Test",
-            "-c",
-            "user.email=scope-test@example.test",
-            "commit-tree",
-            tree.trim(),
-            "-p",
-            "HEAD",
-            "-p",
-            &head_oid,
-            "-m",
-            "merge the public view request",
-        ],
-        "commit the merge",
-    )
-    .unwrap();
-    run_git(
-        Some(&source),
-        &["reset", "--hard", merge.trim()],
-        "move to the merge",
-    )
-    .unwrap();
-    commit_file(&source, "src/later.ts", "export const later = 1;\n");
-    configure_push_intent_header(&state, &source, &remote, &test_owner_id()).await;
-    run_git(
-        Some(&source),
-        &[
-            "push",
-            &remote,
-            &format!("HEAD:refs/heads/{DEFAULT_GIT_BRANCH}"),
-        ],
-        "push main carrying the request and a later commit",
-    )
-    .unwrap();
+    let (status, merged) = native.merge_request(&request_id).await;
+    assert_eq!(status, StatusCode::OK, "{merged}");
+    let landed_oid = main_oid(state).await;
+    let later = [("src/later.ts", "export const later = 1;\n")];
+    let later_oid = seed(state, "commit after the landed request", &later).await;
+    assert_ne!(later_oid, landed_oid);
 
     let request = state
         .metadata
@@ -517,12 +359,9 @@ async fn public_view_request_landed_by_a_main_push_keeps_its_diff_after_later_ma
         request.state(),
         scope_domain::requests::RequestState::Merged
     );
-    assert_eq!(
-        request.merged_main_oid(),
-        Some(git_head_oid(&source).as_str())
-    );
+    assert_eq!(request.merged_main_oid(), Some(landed_oid.as_str()));
     let after_landing = expect_json(
-        read_request_diff(&state, &request_id, Some(&bearer_header())).await,
+        read_request_diff(state, &request_id, Some(&bearer_header())).await,
         StatusCode::OK,
     )
     .await;
