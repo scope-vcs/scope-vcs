@@ -62,13 +62,14 @@ scope_dependency_analyzer.workspace = true
 time = { workspace = true, features = ["parsing"] }
 tokio = { workspace = true, features = ["io-util", "macros", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-stream = { version = "0.1.17", features = ["sync"] }
-tower-http = { workspace = true, features = ["cors", "limit"] }
+tower-http = { workspace = true, features = ["compression-gzip", "compression-zstd", "cors", "limit"] }
 tracing.workspace = true
 ts-rs = { workspace = true, optional = true }
 tikv-jemallocator = "0.7.0"
 yaml-rust2 = { version = "0.13.0", default-features = false }
 
 [dev-dependencies]
+zstd = { version = "0.13.6", default-features = false }
 scope_product_analytics = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 scope_storage = { workspace = true, features = ["test-support"] }

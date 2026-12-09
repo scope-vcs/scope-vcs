@@ -425,13 +425,21 @@ async fn api_serves_media_upload_parts_and_viewer_partitioned_derivative_reads()
                 .method("GET")
                 .uri(format!("{derivative_path}?k={}", list.media_cache_key))
                 .header(AUTHORIZATION, bearer_header())
-                .header(IF_NONE_MATCH, etag)
+                .header(IF_NONE_MATCH, etag.clone())
+                .header(axum::http::header::ACCEPT_ENCODING, "zstd, br, gzip")
                 .body(Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(not_modified.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(not_modified.headers()[ETAG], etag);
+    assert!(!etag.to_str().unwrap().starts_with("W/"));
+    assert!(
+        !not_modified
+            .headers()
+            .contains_key(axum::http::header::CONTENT_ENCODING)
+    );
     assert_eq!(
         not_modified.headers()[CACHE_CONTROL],
         "private, max-age=31536000, immutable, no-transform"
