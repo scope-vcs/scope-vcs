@@ -285,7 +285,7 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
           </p>
         ) : null}
         <RequestResolvedBy params={params} progress={sections.resolution} requests={state.detail.links.resolved_by} />
-        <RequestStackContext key={request.id} detail={state.detail} params={params} childrenLoading={childrenLoading} childrenError={childrenError} onLoadChildren={() => { void loadChildren() }} />
+        <RequestStackContext key={`stack:${request.id}`} detail={state.detail} params={params} childrenLoading={childrenLoading} childrenError={childrenError} onLoadChildren={() => { void loadChildren() }} />
         {sections.checks ? (
           <RequestChecksSection
             checks={checks.checks}
@@ -293,7 +293,7 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
             params={params}
           />
         ) : null}
-        <RepositoryRequestDependencyDiff key={request.id} params={params} repo={live.repo} request={request} viewerId={viewerId} />
+        <RepositoryRequestDependencyDiff key={`dependencies:${request.id}`} params={params} repo={live.repo} request={request} viewerId={viewerId} />
         <div className="min-w-0 pt-4">
           <RequestDescription
             ask={request.ask ? { asker: asker && requestAskerName(asker), text: request.ask.text_markdown } : null}
