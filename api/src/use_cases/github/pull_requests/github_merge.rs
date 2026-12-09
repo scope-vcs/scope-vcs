@@ -1,5 +1,7 @@
 use super::{Claim, Flow, take_step};
-use crate::{github::GitHubApp, state::AppState, use_cases::github::pushes::JobFailure};
+use crate::{
+    github::GitHubApp, state::AppState, use_cases::github::pushes::JobFailure, vcs::github_export,
+};
 use scope_domain::{
     github::connection::GitHubConnection,
     requests::{
@@ -26,14 +28,21 @@ pub(super) async fn settle(
     else {
         return Ok(Flow::Continue);
     };
+    let scope_push_pending = state
+        .metadata
+        .requests()
+        .github_branch_push_pending(&request.id)
+        .await?;
+    let main_publication_pending = main_publication_pending(state, carrier, &request).await?;
+    let github_main = if scope_push_pending || main_publication_pending {
+        GitHubMainContainment::Unknown
+    } else {
+        github_main_containment(app, carrier, github_head).await
+    };
     let head = GitHubHeadRead {
-        carries_request_head: carries_request_head(state, &request, github_head).await?,
-        scope_push_pending: state
-            .metadata
-            .requests()
-            .github_branch_push_pending(&request.id)
-            .await?,
-        github_main: github_main_containment(app, carrier, github_head).await,
+        scope_push_pending,
+        main_publication_pending,
+        github_main,
     };
     let review_bots = connection
         .map(|connection| connection.review_bots.clone())
@@ -61,25 +70,30 @@ pub(super) async fn settle(
     }
 }
 
-async fn carries_request_head(
+async fn main_publication_pending(
     state: &AppState,
+    carrier: &GitHubPullRequest,
     request: &Request,
-    github_head: &str,
 ) -> Result<bool, JobFailure> {
-    let Some(head_oid) = request.head_oid() else {
-        return Ok(false);
-    };
-    if head_oid == github_head {
+    let Some(merged_main_oid) = request.merged_main_oid() else {
         return Ok(true);
-    }
-    let evaluation = state
+    };
+    let Some(record) = state
         .metadata
-        .requests()
-        .request_check_evaluation(&request.id, head_oid)
-        .await?;
-    Ok(evaluation.is_some_and(|evaluation| {
-        !evaluation.tests_check_commit() && evaluation.tested_oid == github_head
-    }))
+        .repositories()
+        .repository_record(&carrier.repo_id)
+        .await?
+    else {
+        return Ok(true);
+    };
+    let published = github_export::published_main_oids(
+        state,
+        &record,
+        carrier.destination.github_repository_id,
+        &[merged_main_oid.to_string()],
+    )
+    .await?;
+    Ok(!published.iter().any(|oid| oid == merged_main_oid))
 }
 
 async fn github_main_containment(

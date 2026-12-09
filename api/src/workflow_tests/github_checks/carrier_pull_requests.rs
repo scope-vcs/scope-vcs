@@ -4,7 +4,7 @@ use scope_domain::requests::review_request_comment_body;
 
 const REVIEW_COMMENT: &str = "@bot review";
 
-async fn opted_in_request() -> OwnerRequest {
+pub(super) async fn opted_in_request() -> OwnerRequest {
     let request = owner_request(&[REQUIRED_CHECK]).await;
     let repositories = request.state.metadata.repositories();
     repositories
@@ -18,7 +18,7 @@ async fn opted_in_request() -> OwnerRequest {
     request
 }
 
-async fn pull_request_pass(state: &AppState) -> usize {
+pub(super) async fn pull_request_pass(state: &AppState) -> usize {
     run_due_github_pull_requests(state, unix_now())
         .await
         .unwrap()
