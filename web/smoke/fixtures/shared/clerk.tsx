@@ -21,4 +21,9 @@ export function useAuth() {
   return { getToken, isLoaded: true, userId: use(FixtureViewer) ?? storedViewer }
 }
 
+const clerk = { loaded: true, session: null }
+export function useClerk() {
+  return clerk
+}
+
 export function UserButton() { return null }

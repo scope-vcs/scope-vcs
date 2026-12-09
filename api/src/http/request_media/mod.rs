@@ -263,15 +263,6 @@ async fn serve_media_read(
         repo_metadata_and_access(state, &viewer, target.owner, target.repo_name).await?;
     visible_request(state, &repo, viewer_user_id.as_deref(), target.request_id).await?;
 
-    if target.derivative_id.is_some()
-        && let Some(provided_key) = target.cache_key
-        && !state
-            .media_tokens
-            .verify_media_cache_key(viewer_user_id.as_deref(), provided_key)
-    {
-        return Err(media_not_found().into());
-    }
-
     let db_target = match target.derivative_id {
         Some(id) => RequestMediaObjectTarget::Derivative(id),
         None => RequestMediaObjectTarget::Original,
@@ -292,8 +283,14 @@ async fn serve_media_read(
     let object = object.ok_or_else(media_not_found)?;
 
     let cache_control = match (target.derivative_id, target.cache_key) {
-        (Some(_), Some(_)) => CACHE_CONTROL_IMMUTABLE,
-        (Some(_), None) => CACHE_CONTROL_REVALIDATE,
+        (Some(_), Some(provided_key))
+            if state
+                .media_tokens
+                .verify_media_cache_key(viewer_user_id.as_deref(), provided_key) =>
+        {
+            CACHE_CONTROL_IMMUTABLE
+        }
+        (Some(_), _) => CACHE_CONTROL_REVALIDATE,
         (None, _) => CACHE_CONTROL_NO_STORE,
     };
     let original_filename = target

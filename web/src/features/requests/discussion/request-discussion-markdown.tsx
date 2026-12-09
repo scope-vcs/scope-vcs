@@ -56,13 +56,15 @@ export function RequestDiscussionMarkdown({
   priorityAttachments?: number
   source: string
 }) {
-  const components = useMemo(() => {
-    if (priorityAttachments <= 0) return defaultRequestMarkdownComponents
-    const ids = requestAttachmentIdsInMarkdown(source).slice(0, priorityAttachments)
-    return ids.length > 0
-      ? createRequestMarkdownComponents(new Set(ids))
-      : defaultRequestMarkdownComponents
-  }, [priorityAttachments, source])
+  const priorityIdsKey = priorityAttachments > 0
+    ? requestAttachmentIdsInMarkdown(source).slice(0, priorityAttachments).join('\n')
+    : ''
+  const components = useMemo(
+    () => priorityIdsKey
+      ? createRequestMarkdownComponents(new Set(priorityIdsKey.split('\n')))
+      : defaultRequestMarkdownComponents,
+    [priorityIdsKey],
+  )
 
   return (
     <SafeMarkdown

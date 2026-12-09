@@ -24,8 +24,8 @@ const MAX_MEDIA_STORAGE_OPERATIONS_ENV: &str = "SCOPE_MEDIA_MAX_STORAGE_OPERATIO
 const MAX_MEDIA_CONCURRENT_UPLOADS_ENV: &str = "SCOPE_MEDIA_MAX_CONCURRENT_UPLOADS";
 const MAX_MEDIA_CONCURRENT_READS_ENV: &str = "SCOPE_MEDIA_MAX_CONCURRENT_READS";
 const DEFAULT_MEDIA_STORAGE_OPERATIONS: usize = 32;
-const DEFAULT_MEDIA_CONCURRENT_UPLOADS: usize = 8;
-const DEFAULT_MEDIA_CONCURRENT_READS: usize = 16;
+const DEFAULT_MEDIA_CONCURRENT_UPLOADS: usize = 16;
+const DEFAULT_MEDIA_CONCURRENT_READS: usize = 64;
 
 pub(crate) struct MediaRuntime {
     pub(crate) storage: MediaStorage,
@@ -37,6 +37,7 @@ pub(crate) struct MediaRuntime {
 impl MediaRuntime {
     fn from_env(
         source: &StorageSource,
+        #[cfg_attr(not(feature = "local-dev"), expect(unused_variables))]
         data_dir: &std::path::Path,
         raw_root_key: &[u8; 32],
     ) -> anyhow::Result<Self> {
@@ -63,7 +64,6 @@ impl MediaRuntime {
             }
         };
         let tokens = MediaTokenSigner::derive(raw_root_key)?;
-        let _ = data_dir;
         Ok(Self {
             storage,
             tokens,

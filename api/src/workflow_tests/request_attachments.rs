@@ -725,8 +725,11 @@ async fn api_serves_media_upload_parts_and_viewer_partitioned_derivative_reads()
         None,
     )
     .await;
-    assert_eq!(wrong_key.status(), StatusCode::NOT_FOUND);
-    assert_eq!(wrong_key.headers()[CACHE_CONTROL], "no-store");
+    assert_eq!(wrong_key.status(), StatusCode::OK);
+    assert_eq!(
+        wrong_key.headers()[CACHE_CONTROL],
+        "private, no-cache, no-transform"
+    );
 
     let no_key = api_request(
         router(state.clone()),

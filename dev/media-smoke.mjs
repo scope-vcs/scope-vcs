@@ -172,8 +172,8 @@ try {
         `${apiOrigin}${attachmentPath}/derivatives/${encodeURIComponent(derivative.id)}?k=invalid-key`,
         { headers: mediaAuth },
       )
-      assert.equal(wrongKey.status, 404)
-      assert.equal(wrongKey.headers.get('cache-control'), 'no-store')
+      assert.equal(wrongKey.status, 200)
+      assert.equal(wrongKey.headers.get('cache-control'), 'private, no-cache, no-transform')
       await wrongKey.body?.cancel()
       derivatives.push({ id: derivative.id, kind: derivative.kind, size_bytes: derivative.size_bytes })
     }

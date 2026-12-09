@@ -66,7 +66,7 @@ function PhotoAttachment({
   const [open, setOpen] = useState(false)
   const [loadState, setLoadState] = useState<'loading' | 'loaded' | 'failed'>('loading')
   const [instant, setInstant] = useState(false)
-  const retryControl = useMediaSessionRetry(() => {
+  const { attempt, attemptRef, handleError, markLoaded, mountedRef, retry } = useMediaSessionRetry(() => {
     setInstant(false)
     setLoadState('loading')
   }, () => {
@@ -89,16 +89,18 @@ function PhotoAttachment({
   const imgRef = useCallback((node: HTMLImageElement | null) => {
     if (!node) return
     if (node.complete && node.naturalWidth > 0) {
+      markLoaded()
       setInstant(true)
       setLoadState('loaded')
     }
-  }, [])
+  }, [markLoaded])
 
   const handleLoad = useCallback((event: React.SyntheticEvent<HTMLImageElement>) => {
     const img = event.currentTarget
-    const currentAttempt = retryControl.attemptRef.current
+    const currentAttempt = attemptRef.current
     const reveal = () => {
-      if (!retryControl.mountedRef.current || retryControl.attemptRef.current !== currentAttempt) return
+      if (!mountedRef.current || attemptRef.current !== currentAttempt) return
+      markLoaded()
       setLoadState('loaded')
     }
     if (typeof img.decode === 'function') {
@@ -106,7 +108,7 @@ function PhotoAttachment({
     } else {
       reveal()
     }
-  }, [retryControl.attemptRef, retryControl.mountedRef])
+  }, [attemptRef, markLoaded, mountedRef])
 
   if (!derivative) return <MissingDerivative attachment={attachment} label="Photo preview" />
 
@@ -118,7 +120,7 @@ function PhotoAttachment({
           style={frame}
         >
           {loadState === 'failed' ? (
-            <MediaErrorOverlay message="Couldn’t load image." onRetry={retryControl.retry} />
+            <MediaErrorOverlay message="Couldn’t load image." onRetry={retry} />
           ) : (
             <button
               aria-label={`Enlarge ${alt}`}
@@ -138,9 +140,9 @@ function PhotoAttachment({
                   decoding="async"
                   fetchPriority={priority ? 'high' : undefined}
                   height={derivative.height ?? undefined}
-                  key={retryControl.attempt}
+                  key={attempt}
                   loading={priority ? 'eager' : 'lazy'}
-                  onError={retryControl.handleError}
+                  onError={handleError}
                   onLoad={handleLoad}
                   ref={imgRef}
                   src={source}
@@ -255,6 +257,7 @@ function VideoAttachment({
             controls
             key={retryControl.attempt}
             onError={retryControl.handleError}
+            onLoadedMetadata={retryControl.markLoaded}
             onPause={() => { playingRef.current = false }}
             onPlay={() => { playingRef.current = true }}
             onTimeUpdate={(event) => { positionRef.current = event.currentTarget.currentTime }}
@@ -285,11 +288,20 @@ function useMediaSessionRetry(onRetry: () => void, onFail: () => void) {
     }
   }, [])
 
+  const markLoaded = useCallback(() => {
+    refreshedSessionRef.current = false
+  }, [])
+
   const retry = useCallback(() => {
     attemptRef.current += 1
     onRetry()
     setAttempt(attemptRef.current)
   }, [onRetry])
+
+  const manualRetry = useCallback(() => {
+    refreshedSessionRef.current = false
+    retry()
+  }, [retry])
 
   const handleError = useCallback(() => {
     if (!refreshedSessionRef.current && clerk.session) {
@@ -304,7 +316,7 @@ function useMediaSessionRetry(onRetry: () => void, onFail: () => void) {
     onFail()
   }, [clerk.session, onFail, retry])
 
-  return { attempt, attemptRef, handleError, mountedRef, retry }
+  return { attempt, attemptRef, handleError, markLoaded, mountedRef, retry: manualRetry }
 }
 
 function MediaErrorOverlay({
