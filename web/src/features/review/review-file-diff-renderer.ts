@@ -14,6 +14,7 @@ import { createBoundedCache } from '../../lib/bounded-cache'
 import {
   codeTextMetrics,
   type CodeRenderDiffInput,
+  type CodeRenderPatchInput,
   type CodeRenderWorkerResult,
 } from '../code-render/code-render-contract'
 import { CodeRenderTransientError } from '../code-render/code-render-worker-pool'
@@ -64,7 +65,7 @@ export const REVIEW_FILE_DIFF_MAX_CONCURRENT_RENDERS = Object.values(REVIEW_FILE
   .reduce((renders, budget) => renders + budget.maxConcurrentRenders, 0)
 
 type IsolatedReviewDiffRender = (
-  input: CodeRenderDiffInput,
+  input: CodeRenderDiffInput | CodeRenderPatchInput,
   deadlineMs: number,
   signal?: AbortSignal,
 ) => Promise<CodeRenderWorkerResult>
@@ -96,10 +97,8 @@ export function createReviewFileDiffRenderer({
       return { ...base, presentation: contentPresentation }
     }
 
-    const oldText = textContent(diff.old_content)
-    const newText = textContent(diff.new_content)
-    const oldMetrics = codeTextMetrics(oldText)
-    const newMetrics = codeTextMetrics(newText)
+    const source = renderSource(diff)
+    const { newMetrics, oldMetrics } = source
     if (
       oldMetrics.bytes + newMetrics.bytes > budget.maxInputBytes ||
       Math.max(oldMetrics.maxLineBytes, newMetrics.maxLineBytes) >
@@ -112,7 +111,7 @@ export function createReviewFileDiffRenderer({
     }
     const key = budget.cachePresentations
       ? createHash('sha256')
-          .update(JSON.stringify([RENDERER_VERSION, budget, diff.path, oldText, newText]))
+          .update(JSON.stringify([RENDERER_VERSION, budget, diff.path, ...source.cacheParts]))
           .digest('hex')
       : null
     const cached = key === null ? undefined : presentations.get(key)
@@ -125,17 +124,31 @@ export function createReviewFileDiffRenderer({
 
     state[budgetName] += 1
     try {
-      const presentation = await isolatedRender({
-        budget: {
-          maxHunks: budget.maxHunks,
-          maxOutputBytes: budget.maxOutputBytes,
-          maxRenderedLines: budget.maxRenderedLines,
-        },
-        kind: 'diff',
-        newText,
-        oldText,
-        path: diff.path,
-      }, budget.deadlineMs, signal)
+      const renderBudget = {
+        maxHunks: budget.maxHunks,
+        maxOutputBytes: budget.maxOutputBytes,
+        maxRenderedLines: budget.maxRenderedLines,
+      }
+      const presentation = await isolatedRender(
+        source.kind === 'patch'
+          ? {
+              budget: renderBudget,
+              kind: 'patch',
+              newLines: newMetrics.lines,
+              oldLines: oldMetrics.lines,
+              patch: source.patch,
+              path: diff.path,
+            }
+          : {
+              budget: renderBudget,
+              kind: 'diff',
+              newText: source.newText,
+              oldText: source.oldText,
+              path: diff.path,
+            },
+        budget.deadlineMs,
+        signal,
+      )
       signal?.throwIfAborted()
       if (presentation.kind === 'error') {
         throw new Error('This file diff could not be rendered.')
@@ -231,4 +244,27 @@ function boundedText(text: string, maxBytes: number) {
 
 function textContent(content: ReviewFileContentResponse | null) {
   return content?.kind === 'text' ? content.text : ''
+}
+
+function renderSource(diff: ReviewFileDiffResponse) {
+  if (diff.patch) {
+    const { new_text: newText, old_text: oldText, unified } = diff.patch
+    return {
+      cacheParts: [{ newLines: newText.lines, oldLines: oldText.lines, patch: unified }],
+      kind: 'patch' as const,
+      newMetrics: { bytes: newText.bytes, lines: newText.lines, maxLineBytes: newText.max_line_bytes },
+      oldMetrics: { bytes: oldText.bytes, lines: oldText.lines, maxLineBytes: oldText.max_line_bytes },
+      patch: unified,
+    }
+  }
+  const oldText = textContent(diff.old_content)
+  const newText = textContent(diff.new_content)
+  return {
+    cacheParts: [oldText, newText],
+    kind: 'text' as const,
+    newMetrics: codeTextMetrics(newText),
+    newText,
+    oldMetrics: codeTextMetrics(oldText),
+    oldText,
+  }
 }

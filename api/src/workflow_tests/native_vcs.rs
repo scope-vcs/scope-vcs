@@ -11,6 +11,7 @@ mod backends;
 mod dependencies;
 mod git_bridge;
 mod github;
+mod payload_trimming;
 mod policy;
 mod public;
 mod rebuild;

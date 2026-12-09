@@ -636,6 +636,34 @@ pub struct ReviewFileDiffResponse {
     pub new_mode: Option<String>,
     pub old_content: Option<ReviewFileContentResponse>,
     pub new_content: Option<ReviewFileContentResponse>,
+    #[serde(default)]
+    pub patch: Option<ReviewFilePatchResponse>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename_all = "lowercase"))]
+pub enum ReviewFileDiffFormat {
+    #[default]
+    Full,
+    Hunks,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
+pub struct ReviewFilePatchResponse {
+    pub unified: String,
+    pub old_text: ReviewTextMetricsResponse,
+    pub new_text: ReviewTextMetricsResponse,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
+pub struct ReviewTextMetricsResponse {
+    pub bytes: u64,
+    pub lines: u64,
+    pub max_line_bytes: u64,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
