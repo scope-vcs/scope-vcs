@@ -47,4 +47,4 @@ pub(super) use requests::{
 pub use retention::{NativeHistoryPrune, NativeHistoryRetention, NativeMergeHistory};
 pub use rows::NativeSlabRecord;
 pub use tickets::NativeUploadTicket;
-pub(super) use web_reads::{public_files_visible, view_files_visible};
+pub(super) use web_reads::{live_entries, public_files_visible, view_files_visible};

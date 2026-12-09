@@ -24,10 +24,10 @@ use scope_git_process::ProcessCancellation;
 use scope_postgres::db::DependencyGraphCacheKey;
 use std::{path::Path, sync::Arc};
 
+mod native;
+
 const TERMINAL_FAILURE: &str = "Dependency diff cannot analyze this request.";
 const RETRYABLE_FAILURE: &str = "Dependency diff could not finish. Try again later.";
-const NATIVE_UNAVAILABLE: &str =
-    "Dependency diffs are not available for native Scope VCS requests yet.";
 const UNRECORDED_LANDING: &str = "Dependency diff is unavailable because Scope did not record which main commit this request landed onto.";
 
 pub(crate) enum RequestDependencyDiff {
@@ -85,7 +85,14 @@ pub(crate) async fn request_dependency_diff(
         .is_native(incarnation.repository_id())
         .await?
     {
-        return Ok(RequestDependencyDiff::Failed(NATIVE_UNAVAILABLE));
+        return native::request_dependency_diff(
+            state,
+            incarnation,
+            request,
+            repo_config,
+            main_graph,
+        )
+        .await;
     }
     let Some(revision) = state
         .metadata

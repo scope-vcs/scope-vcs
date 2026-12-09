@@ -102,7 +102,7 @@ pub(super) async fn store_dependency_graph<C: ConnectionTrait>(
     now: i64,
 ) -> Result<(), PostgresError> {
     let view_id = config.views().full();
-    let manifest_hash = full_view_manifest_hash(view_id, &claim.git_head.head_oid);
+    let manifest_hash = full_view_manifest_hash(view_id, &claim.head_oid);
     conn.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "DELETE FROM scope_dependency_graphs
@@ -138,7 +138,7 @@ pub(super) async fn store_dependency_graph<C: ConnectionTrait>(
             graph.extractor_versions_key.into(),
             claim.incarnation.incarnation_id().into(),
             dependency_version(claim.content_version)?.into(),
-            claim.git_head.head_oid.clone().into(),
+            claim.head_oid.clone().into(),
             GRAPH_CODEC_VERSION.into(),
             graph.bytes.into(),
             now.into(),
@@ -157,7 +157,7 @@ pub(super) async fn refresh_reused_dependency_graph<C: ConnectionTrait>(
     now: i64,
 ) -> Result<bool, PostgresError> {
     let view_id = config.views().full();
-    let manifest_hash = full_view_manifest_hash(view_id, &claim.git_head.head_oid);
+    let manifest_hash = full_view_manifest_hash(view_id, &claim.head_oid);
     let Some(row) = conn
         .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
@@ -179,7 +179,7 @@ pub(super) async fn refresh_reused_dependency_graph<C: ConnectionTrait>(
                 claim.incarnation.incarnation_id().into(),
                 dependency_version(claim.content_version)?.into(),
                 now.into(),
-                claim.git_head.head_oid.clone().into(),
+                claim.head_oid.clone().into(),
                 claim.analyzer_version.clone().into(),
                 GRAPH_CODEC_VERSION.into(),
             ],

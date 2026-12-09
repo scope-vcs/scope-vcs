@@ -3,7 +3,10 @@ use super::{
     rows::{seq, seq_column, statement},
 };
 use crate::{
-    db::{NativeVcsStore, github::pushes::queue_main_publication, integer_columns::u64_to_i64},
+    db::{
+        NativeVcsStore, dependency_analysis::enqueue_current_dependency_analysis,
+        github::pushes::queue_main_publication, integer_columns::u64_to_i64,
+    },
     error::PostgresError,
 };
 use scope_domain::views::ZoneId;
@@ -69,6 +72,7 @@ pub(in crate::db) async fn advance_main(
         vec![repo_id.into(), main_oid.as_str().into()],
     ))
     .await?;
+    enqueue_current_dependency_analysis(tx, repo_id, now_unix).await?;
     queue_main_publication(tx, repo_id, &main_oid, now_unix).await
 }
 
@@ -100,6 +104,22 @@ impl NativeVcsStore {
                     .collect(),
             }),
         )
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_main_state_seq"))]
+    pub async fn main_state_seq(
+        &self,
+        repo_id: &str,
+        main_oid: &str,
+    ) -> Result<Option<u64>, PostgresError> {
+        self.db
+            .query_one_raw(statement(
+                "SELECT repo_seq FROM scope_vcs_main_states WHERE repo_id = $1 AND main_oid = $2",
+                vec![repo_id.into(), main_oid.into()],
+            ))
+            .await?
+            .map(|row| seq(row.try_get("", "repo_seq")?))
+            .transpose()
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_github_commits"))]

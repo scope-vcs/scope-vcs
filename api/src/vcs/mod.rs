@@ -66,6 +66,20 @@ pub(crate) fn routes() -> Router<AppState> {
 #[cfg(test)]
 pub(crate) use read::SyncLimits;
 
+pub(crate) async fn load_dependency_objects(
+    state: &AppState,
+    incarnation: &scope_domain::repository::RepositoryIncarnation,
+    zones: &[scope_domain::views::ZoneId],
+    ids: &[ObjectId],
+    max_bytes: u64,
+) -> Result<BTreeMap<ObjectId, Vec<u8>>, ApiError> {
+    let repo = storage::Incarnation {
+        repo_id: incarnation.repository_id(),
+        incarnation_id: incarnation.incarnation_id(),
+    };
+    storage::load_zone_objects(state, (repo, zones), ids, max_bytes, false).await
+}
+
 pub(crate) fn reject_native(
     record: &scope_domain::repository::RepoRecord,
     feature: &str,

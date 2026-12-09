@@ -472,11 +472,7 @@ async fn projected_view_state_reads_only_the_viewers_own_view() {
     assert_eq!(claim.files.len(), 1);
     store
         .jobs()
-        .complete_dependency_analysis_claim(
-            &claim,
-            expected_graph(&claim.git_head.head_oid),
-            NOW + 1,
-        )
+        .complete_dependency_analysis_claim(&claim, expected_graph(&claim.head_oid), NOW + 1)
         .await
         .unwrap();
     assert_eq!(
@@ -621,7 +617,7 @@ async fn backfill_retries_missing_and_retryable_view_projections_until_they_sett
     let first = schedule_and_claim(&store, "worker-a", NOW, 30).await;
     store
         .jobs()
-        .complete_dependency_analysis_claim(&first, expected_graph(&first.git_head.head_oid), NOW)
+        .complete_dependency_analysis_claim(&first, expected_graph(&first.head_oid), NOW)
         .await
         .unwrap();
     let retry = super::backfill::VIEW_PROJECTION_RETRY_SECONDS + 1;

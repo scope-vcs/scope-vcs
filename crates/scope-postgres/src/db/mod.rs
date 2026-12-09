@@ -121,6 +121,7 @@ pub use dependency_analysis::{
     DependencyAnalysisClaim, DependencyCompletion, DependencyFailureKind, DependencyGraphCacheKey,
     DependencySnapshotFile, MaintainerDependencyGraphState, ProjectedViewGraphState,
     ViewDependencyProjectionRecord, ViewProjectionIdentity, ViewProjectionWriteInput,
+    native_snapshot_files,
 };
 pub use fast_push::ApplyContentOnlyPushCommand;
 use generated_ids::GeneratedIdKind;

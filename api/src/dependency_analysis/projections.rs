@@ -99,7 +99,7 @@ pub(crate) async fn run_view_projections(
             claim.incarnation.repository_id(),
             claim.incarnation.incarnation_id(),
             claim.content_version,
-            &claim.git_head.head_oid,
+            &claim.head_oid,
             &extractor_versions_key(),
         )
         .await?;
@@ -202,7 +202,7 @@ async fn reusable_analysis(
             extractor_versions_key: &extractor_versions_key(),
         })
         .await?;
-    Ok(graph.map(|graph| ViewAnalysis::new(graph.at_commit(&claim.git_head.head_oid))))
+    Ok(graph.map(|graph| ViewAnalysis::new(graph.at_commit(&claim.head_oid))))
 }
 
 async fn analyze_view(
@@ -233,7 +233,7 @@ async fn analyzed_graph(
     cancellation: ProcessCancellation,
 ) -> anyhow::Result<ViewAnalysis> {
     let snapshot = snapshot::materialize_view(state, claim, visible, cancellation.clone()).await?;
-    let commit_oid = claim.git_head.head_oid.clone();
+    let commit_oid = claim.head_oid.clone();
     let graph = tokio::task::spawn_blocking(move || {
         analyzer::analyze_snapshot(&snapshot, &commit_oid, &cancellation)
     })
@@ -259,7 +259,7 @@ async fn save_view(
         repo_id: claim.incarnation.repository_id().to_string(),
         incarnation_id: claim.incarnation.incarnation_id().to_string(),
         repo_version: claim.content_version,
-        head_oid: claim.git_head.head_oid.clone(),
+        head_oid: claim.head_oid.clone(),
         view_id: view_id.clone(),
         view_manifest_hash,
         extractor_versions_key: extractor_versions_key(),

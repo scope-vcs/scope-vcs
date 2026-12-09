@@ -327,7 +327,7 @@ async fn record_failure(
                 repo_id: claim.incarnation.repository_id().to_string(),
                 incarnation_id: claim.incarnation.incarnation_id().to_string(),
                 repo_version: claim.content_version,
-                head_oid: claim.git_head.head_oid.clone(),
+                head_oid: claim.head_oid.clone(),
                 view_id: view(view_id),
                 view_manifest_hash,
                 extractor_versions_key: ExtractorVersions::js_ts_default().canonical_key(),

@@ -21,6 +21,7 @@ fn snapshot_file(path: &str, size_bytes: u64, git_file_mode: &str) -> Dependency
             git_file_mode: git_file_mode.to_string(),
             size_bytes,
         },
+        native: None,
     }
 }
 
@@ -201,6 +202,7 @@ async fn blob_snapshot_stores_assets_in_the_manifest_and_cleans_up_readonly_file
         files.push(DependencySnapshotFile {
             path: ScopePath::parse(format!("/{path}")).unwrap(),
             blob: put_source_blob(&objects, content.as_bytes()).await.unwrap(),
+            native: None,
         });
     }
 
@@ -216,13 +218,14 @@ async fn blob_snapshot_stores_assets_in_the_manifest_and_cleans_up_readonly_file
     let snapshot_root = snapshot.directory.path().to_path_buf();
 
     let cancellation = ProcessCancellation::new();
-    let stored = write_files(
+    let (stored, natives) = write_files(
         &snapshot,
         &snapshot.directory.path().join("unused-git"),
         &files,
         &cancellation,
     )
     .unwrap();
+    assert!(natives.is_empty());
     write_stored_files(&objects, stored, &cancellation)
         .await
         .unwrap();

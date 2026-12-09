@@ -304,7 +304,7 @@ async fn analyze(
     cancellation: ProcessCancellation,
 ) -> anyhow::Result<DependencyGraph> {
     let snapshot = snapshot::materialize(state, claim, cancellation.clone()).await?;
-    let commit_oid = claim.git_head.head_oid.clone();
+    let commit_oid = claim.head_oid.clone();
     tokio::task::spawn_blocking(move || {
         analyzer::analyze_snapshot(&snapshot, &commit_oid, &cancellation)
     })
