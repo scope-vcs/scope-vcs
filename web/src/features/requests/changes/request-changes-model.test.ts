@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { requestChangeSelection, requestRevisionPin, requestChangesPresentation } from './request-changes-model'
+import { requestChangeSelection, requestRevisionPin, requestChangesPresentation, revisionNotRecorded } from './request-changes-model'
 import type { RequestRevisionListResponse } from '@/api/types.generated'
 
 const revisions: RequestRevisionListResponse['revisions'] = [
@@ -15,7 +15,7 @@ test('defaults to the newest revision and its newest commit', () => {
   assert.equal(selection.error, null)
 })
 
-test('keeps the newest revision selected when its inspection is unavailable', () => {
+test('keeps the newest revision selected when it predates native storage', () => {
   const hiddenLatest = revision('revision-3', 6, [], 'Unavailable')
   const selection = requestChangeSelection(
     [...revisions, hiddenLatest],
@@ -24,7 +24,15 @@ test('keeps the newest revision selected when its inspection is unavailable', ()
   )
   assert.equal(selection.revision?.id, 'revision-3')
   assert.equal(selection.commit, null)
-  assert.match(selection.error ?? '', /could not be inspected/)
+  assert.equal(selection.error, revisionNotRecorded)
+  const model = requestChangesPresentation(
+    { comparison: null, has_earlier_revisions: false, review_revision_id: 'revision-3', revisions: [hiddenLatest] },
+    {},
+    'public',
+    'repo',
+  )
+  assert.equal(model.selectedCommit, null)
+  assert.equal(model.error, revisionNotRecorded)
 })
 
 test('an explicit revision remains pinned when a newer revision arrives', () => {

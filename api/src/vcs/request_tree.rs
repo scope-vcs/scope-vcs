@@ -41,7 +41,7 @@ async fn tree(
     let native = store
         .request_revision(&request.id, &revision.id)
         .await?
-        .ok_or_else(|| ApiError::not_found("request revision not found"))?;
+        .ok_or_else(super::request_reads::revision_not_recorded)?;
     let mut tree = Tree::new();
     for (zone, head) in store.zone_heads(&repo.repo_id, &repo.zones).await? {
         let seq = native.base_zone_seqs.get(&zone).copied().unwrap_or(0);

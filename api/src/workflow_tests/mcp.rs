@@ -275,3 +275,99 @@ async fn a_tool_needs_its_permission_and_reads_only_what_the_signed_in_user_can(
     assert_eq!(recording.property(0, "source"), Some("mcp".into()));
     assert!(recording.property(0, "duration_ms").unwrap().is_u64());
 }
+
+#[tokio::test]
+async fn request_diff_sends_hunks_and_explains_revisions_from_before_native_storage() {
+    use super::native_vcs::{member, native};
+    let native = native().await;
+    native.seed_main().await;
+    let resource = public_mcp_resource().unwrap();
+    grant(
+        &native.state,
+        OWNER_AGENT,
+        TEST_CLERK_USER_ID,
+        &["read"],
+        &resource,
+    );
+    let request_id = native.start_request_id(&member(), "hunks", "public").await;
+    let revised = native
+        .revise_files(
+            ("public", &member()),
+            &request_id,
+            &[("/README.md", b"edited\n")],
+        )
+        .await;
+    native.submit(&member(), &request_id).await;
+    let repo = format!("{TEST_REPO_OWNER}/{TEST_REPO_NAME}");
+    let call = |tool: &'static str, arguments: Value| {
+        let app = native.app.clone();
+        async move {
+            expect_json(
+                rpc(&app, Some(OWNER_AGENT), &[], legacy_call(tool, arguments)).await,
+                StatusCode::OK,
+            )
+            .await["result"]
+                .clone()
+        }
+    };
+    let file = |format: Option<&str>| {
+        let mut arguments = json!({
+            "repo": repo,
+            "request": request_id,
+            "revision": revised.revision_id,
+            "path": "README.md",
+        });
+        if let Some(format) = format {
+            arguments["format"] = json!(format);
+        }
+        call("request_diff", arguments)
+    };
+
+    let hunks = file(None).await;
+    assert_eq!(hunks["isError"], false, "{hunks}");
+    let unified = hunks["structuredContent"]["patch"]["unified"]
+        .as_str()
+        .unwrap();
+    assert!(unified.contains("\n+edited\n"), "{unified}");
+    assert_eq!(hunks["structuredContent"]["old_content"], Value::Null);
+    assert_eq!(hunks["structuredContent"]["new_content"], Value::Null);
+    let full = file(Some("full")).await;
+    assert_eq!(full["structuredContent"]["patch"], Value::Null);
+    assert_eq!(
+        full["structuredContent"]["new_content"],
+        json!({ "kind": "text", "text": "edited\n" })
+    );
+
+    native
+        .state
+        .metadata
+        .admin()
+        .execute_for_tests(&format!(
+            "DELETE FROM scope_vcs_request_revisions WHERE request_id = '{request_id}'"
+        ))
+        .await
+        .unwrap();
+    let listing = call(
+        "request_diff",
+        json!({ "repo": repo, "request": request_id }),
+    )
+    .await;
+    assert_eq!(listing["structuredContent"]["comparison"], Value::Null);
+    assert_eq!(
+        listing["structuredContent"]["revisions"][0]["inspection"],
+        "Unavailable"
+    );
+    let read = call(
+        "file_read",
+        json!({ "repo": repo, "path": "README.md", "request": request_id }),
+    )
+    .await;
+    for missing in [file(None).await, read] {
+        assert_eq!(missing["isError"], true, "{missing}");
+        let text = missing["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("pushed before the repository moved to native Scope VCS"),
+            "{text}"
+        );
+    }
+}

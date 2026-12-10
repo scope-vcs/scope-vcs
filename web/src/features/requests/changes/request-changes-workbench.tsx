@@ -39,6 +39,7 @@ import {
   missingRequestCommitFileError,
   requestCommitForListId,
   requestChangesPresentation,
+  revisionNotRecorded,
 } from './request-changes-model'
 import type {
   RequestDiscussion,
@@ -444,9 +445,7 @@ function RequestRevisionContext({
             revision.inspection === 'Incomplete'
               ? 'Commit inspection for this revision is incomplete.'
               : null,
-            revision.inspection === 'Unavailable'
-              ? 'Commit inspection for this revision is unavailable.'
-              : null,
+            revision.inspection === 'Unavailable' ? revisionNotRecorded : null,
             hasEarlierRevisions ? 'Earlier request revisions are omitted.' : null,
           ].filter(Boolean).join(' ')}
         </p>
