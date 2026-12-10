@@ -8,7 +8,11 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, State},
-    http::HeaderMap,
+    http::{
+        HeaderMap, HeaderValue,
+        header::{CACHE_CONTROL, VARY},
+    },
+    response::IntoResponse,
 };
 use scope_api_contract::attachments::*;
 use scope_domain::requests::attachments::RequestAttachmentLimits;
@@ -33,9 +37,20 @@ pub(crate) async fn limits(
     State(state): State<AppState>,
     Path((owner, repo, request_id)): Path<RequestPath>,
     viewer: Viewer,
-) -> Result<Json<RequestAttachmentLimitsResponse>, ApiError> {
+) -> Result<impl IntoResponse, ApiError> {
     request_viewer(&state, &viewer, &owner, &repo, &request_id).await?;
-    Ok(Json(RequestAttachmentLimits::default().into()))
+    Ok((
+        [
+            (
+                CACHE_CONTROL,
+                HeaderValue::from_static("private, max-age=3600"),
+            ),
+            (VARY, HeaderValue::from_static("authorization")),
+        ],
+        Json(RequestAttachmentLimitsResponse::from(
+            RequestAttachmentLimits::default(),
+        )),
+    ))
 }
 
 pub(crate) async fn list(

@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
-import { brotliDecompressSync, createBrotliDecompress, createGunzip, gunzipSync } from 'node:zlib'
+import {
+  brotliDecompressSync, createBrotliDecompress, createGunzip, createZstdDecompress, gunzipSync,
+  zstdDecompressSync,
+} from 'node:zlib'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web'
@@ -22,14 +25,18 @@ function response(headers: Record<string, string> = {}) {
 
 test('negotiates encodings, round trips content and preserves Vary', async () => {
   for (const [accepted, expected] of [
-    ['gzip, br', 'br'], ['br;q=0.5,gzip;q=1', 'gzip'], ['*', 'br'],
-    ['br;q=0,gzip;q=0', null], ['br;q=invalid', null],
+    ['gzip, br', 'br'], ['br;q=0.5,gzip;q=1', 'gzip'], ['*', 'zstd'],
+    ['zstd', 'zstd'], ['gzip, br, zstd', 'zstd'], ['br;q=1, zstd;q=0.5', 'br'],
+    ['zstd;q=0.8, gzip', 'gzip'], ['ZSTD;Q=1, br;q=1', 'zstd'], ['*;q=0.5, br', 'br'],
+    ['zstd;q=0, *', 'br'],
+    ['br;q=0,gzip;q=0', null], ['zstd;q=0', null], ['br;q=invalid', null],
   ] as const) {
     const result = compressResponse(request(accepted), response({ vary: 'Cookie' }))
-    assert.equal(result.headers.get('content-encoding'), expected)
+    assert.equal(result.headers.get('content-encoding'), expected, accepted)
     assert.equal(result.headers.get('vary'), 'Cookie, Accept-Encoding')
     const bytes = Buffer.from(await result.arrayBuffer())
-    const decoded = expected === 'br' ? brotliDecompressSync(bytes)
+    const decoded = expected === 'zstd' ? zstdDecompressSync(bytes)
+      : expected === 'br' ? brotliDecompressSync(bytes)
       : expected === 'gzip' ? gunzipSync(bytes) : bytes
     assert.equal(decoded.toString(), source)
   }
@@ -44,7 +51,7 @@ test('leaves known tiny bodies and excluded responses alone', () => {
     { 'content-type': 'application/octet-stream' },
   ] as Array<Record<string, string>>) {
     const original = response(headers)
-    assert.equal(compressResponse(request('br'), original), original)
+    assert.equal(compressResponse(request('zstd, br'), original), original)
   }
   const original = response()
   assert.equal(compressResponse(request('br', 'HEAD'), original), original)
@@ -54,7 +61,11 @@ test('leaves known tiny bodies and excluded responses alone', () => {
   }
 })
 
-for (const encoding of ['br', 'gzip']) {
+const decompressors = {
+  zstd: createZstdDecompress, br: createBrotliDecompress, gzip: createGunzip,
+}
+
+for (const encoding of ['zstd', 'br', 'gzip'] as const) {
   test(`${encoding} delivers HTML before its source finishes`, { timeout: 5_000 }, async () => {
     const shell = '<!doctype html><main>Loading repository…</main>'
     const tail = '<script>/* deferred route data */</script>'
@@ -65,7 +76,7 @@ for (const encoding of ['br', 'gzip']) {
     const result = compressResponse(request(encoding), new Response(body, {
       headers: { 'content-type': 'text/html' },
     }))
-    const decoder = encoding === 'br' ? createBrotliDecompress() : createGunzip()
+    const decoder = decompressors[encoding]()
     let decoded = ''
     let resolveShell!: () => void
     const receivedShell = new Promise<void>((resolve) => { resolveShell = resolve })

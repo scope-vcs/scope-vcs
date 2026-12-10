@@ -2,7 +2,10 @@ mod ranges;
 
 use crate::{
     auth::viewer::Viewer,
-    http::requests::{repo_metadata_and_access, visible_request},
+    http::{
+        conditional::if_none_match_matches,
+        requests::{repo_metadata_and_access, visible_request},
+    },
     state::AppState,
 };
 use axum::{
@@ -13,7 +16,7 @@ use axum::{
         HeaderMap, HeaderValue, Method, StatusCode,
         header::{
             ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE,
-            CONTENT_TYPE, ETAG, IF_NONE_MATCH,
+            CONTENT_TYPE, ETAG,
         },
     },
     response::{IntoResponse, Response},
@@ -375,7 +378,7 @@ async fn respond_with_object(
     download_filename: Option<&str>,
 ) -> Result<Response, ServiceError> {
     if matches!(method, Method::GET | Method::HEAD)
-        && matches_if_none_match(request_headers, &cache_headers[ETAG])
+        && if_none_match_matches(request_headers, &cache_headers[ETAG])
     {
         return Ok((StatusCode::NOT_MODIFIED, cache_headers).into_response());
     }
@@ -420,32 +423,6 @@ fn cache_headers(
             .map_err(|_| ServiceError::internal("invalid media etag"))?,
     );
     Ok(headers)
-}
-
-fn matches_if_none_match(request_headers: &HeaderMap, etag: &HeaderValue) -> bool {
-    let tags = request_headers
-        .get_all(IF_NONE_MATCH)
-        .iter()
-        .flat_map(|value| list_elements(value.as_bytes()))
-        .collect::<Vec<_>>();
-    if tags == [b"*".as_slice()] {
-        return true;
-    }
-    !tags.contains(&b"*".as_slice())
-        && tags
-            .iter()
-            .any(|tag| tag.strip_prefix(b"W/").unwrap_or(tag) == etag.as_bytes())
-}
-
-fn list_elements(value: &[u8]) -> impl Iterator<Item = &[u8]> {
-    let mut quoted = false;
-    value
-        .split(move |&byte| {
-            quoted ^= byte == b'"';
-            byte == b',' && !quoted
-        })
-        .map(<[u8]>::trim_ascii)
-        .filter(|element| !element.is_empty())
 }
 
 fn media_response(

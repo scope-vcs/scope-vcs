@@ -1,7 +1,7 @@
 import { PassThrough, Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web'
-import { constants, createBrotliCompress, createGzip } from 'node:zlib'
+import * as zlib from 'node:zlib'
 
 const COMPRESSIBLE_TYPES = [
   'application/javascript',
@@ -11,7 +11,10 @@ const COMPRESSIBLE_TYPES = [
   'text/',
 ]
 
-type Encoding = 'br' | 'gzip'
+type Encoding = 'zstd' | 'br' | 'gzip'
+
+const { constants } = zlib
+const ENCODINGS: readonly Encoding[] = ['zstd', 'br', 'gzip']
 
 export function compressResponse(request: Request, response: Response) {
   const encoding = preferredEncoding(request.headers.get('accept-encoding'))
@@ -55,12 +58,7 @@ function knownSmallBody(response: Response) {
 
 function compressBody(body: ReadableStream<Uint8Array>, encoding: Encoding) {
   const source = Readable.fromWeb(body as unknown as NodeReadableStream)
-  const compressor = encoding === 'br'
-    ? createBrotliCompress({
-        params: { [constants.BROTLI_PARAM_QUALITY]: 4 },
-        flush: constants.BROTLI_OPERATION_FLUSH,
-      })
-    : createGzip({ flush: constants.Z_SYNC_FLUSH })
+  const compressor = createCompressor(encoding)
   const output = new PassThrough()
 
   pipeline(source, compressor, output).catch((error) => {
@@ -68,6 +66,23 @@ function compressBody(body: ReadableStream<Uint8Array>, encoding: Encoding) {
   })
 
   return Readable.toWeb(output) as unknown as BodyInit
+}
+
+function createCompressor(encoding: Encoding) {
+  switch (encoding) {
+    case 'zstd':
+      return zlib.createZstdCompress({
+        params: { [constants.ZSTD_c_compressionLevel]: 3 },
+        flush: constants.ZSTD_e_flush,
+      })
+    case 'br':
+      return zlib.createBrotliCompress({
+        params: { [constants.BROTLI_PARAM_QUALITY]: 4 },
+        flush: constants.BROTLI_OPERATION_FLUSH,
+      })
+    case 'gzip':
+      return zlib.createGzip({ flush: constants.Z_SYNC_FLUSH })
+  }
 }
 
 function preferredEncoding(acceptEncoding: string | null): Encoding | null {
@@ -79,19 +94,21 @@ function preferredEncoding(acceptEncoding: string | null): Encoding | null {
   for (const part of acceptEncoding.split(',')) {
     const [rawToken, ...rawParams] = part.trim().split(';')
     const token = rawToken?.trim().toLowerCase()
-    if (!token || (token !== 'br' && token !== 'gzip' && token !== '*')) {
-      continue
+    if (token && (token === '*' || ENCODINGS.includes(token as Encoding))) {
+      weights.set(token, parseQuality(rawParams))
     }
-    weights.set(token, parseQuality(rawParams))
   }
 
-  const brotliQuality = acceptedQuality(weights, 'br')
-  const gzipQuality = acceptedQuality(weights, 'gzip')
-
-  if (brotliQuality <= 0 && gzipQuality <= 0) {
-    return null
+  let preferred: Encoding | null = null
+  let preferredQuality = 0
+  for (const encoding of ENCODINGS) {
+    const quality = acceptedQuality(weights, encoding)
+    if (quality > preferredQuality) {
+      preferred = encoding
+      preferredQuality = quality
+    }
   }
-  return brotliQuality >= gzipQuality ? 'br' : 'gzip'
+  return preferred
 }
 
 function acceptedQuality(weights: Map<string, number>, encoding: Encoding) {

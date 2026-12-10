@@ -334,6 +334,17 @@ LICENSE.txt: text 283ea6cc2997a1a70da0049e09adf9317bb60ca1b51279b65196b83a69e199
 NOTICE.txt: text 5018b4040991b939e7d3ba647a0317a9659383e80248a84e440cbabe110405a4
 
 ==============================================================================
+async-compression 0.4.50
+Declared license: MIT OR Apache-2.0
+Selected license: MIT
+Source: https://static.crates.io/crates/async-compression/async-compression-0.4.50.crate
+
+Published author metadata: ["Wim Looman <wim@nemo157.com>", "Allen Bui <fairingrey@gmail.com>"]
+Repository: "https://github.com/Nullus157/async-compression"
+LICENSE-APACHE: text 954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76
+LICENSE-MIT: text 252ec08febbf5f2760ce6c5adaf6806cedfdb0d33e6ce6451ba91f20815fe6bc
+
+==============================================================================
 async-stream 0.3.6
 Declared license: MIT
 Selected license: MIT
@@ -1025,6 +1036,28 @@ Source: https://static.crates.io/crates/compact_str/compact_str-0.9.1.crate
 Published author metadata: ["Parker Timmerman <parker@parkertimmerman.com>"]
 Repository: "https://github.com/ParkMyCar/compact_str"
 LICENSE: text 66316831909c9a5653932b8c0128ffa60765edcf312331e75896ceffbfcb5300
+
+==============================================================================
+compression-codecs 0.4.45
+Declared license: MIT OR Apache-2.0
+Selected license: MIT
+Source: https://static.crates.io/crates/compression-codecs/compression-codecs-0.4.45.crate
+
+Published author metadata: ["Wim Looman <wim@nemo157.com>", "Allen Bui <fairingrey@gmail.com>"]
+Repository: "https://github.com/Nullus157/async-compression"
+LICENSE-APACHE: text 954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76
+LICENSE-MIT: text 252ec08febbf5f2760ce6c5adaf6806cedfdb0d33e6ce6451ba91f20815fe6bc
+
+==============================================================================
+compression-core 0.4.33
+Declared license: MIT OR Apache-2.0
+Selected license: MIT
+Source: https://static.crates.io/crates/compression-core/compression-core-0.4.33.crate
+
+Published author metadata: ["Wim Looman <wim@nemo157.com>", "Allen Bui <fairingrey@gmail.com>"]
+Repository: "https://github.com/Nullus157/async-compression"
+LICENSE-APACHE: text 954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76
+LICENSE-MIT: text 252ec08febbf5f2760ce6c5adaf6806cedfdb0d33e6ce6451ba91f20815fe6bc
 
 ==============================================================================
 const-oid 0.10.2
@@ -6237,10 +6270,30 @@ Repository: "https://github.com/gyscos/zstd-rs"
 LICENSE: text 769153f04f135a5bc87cd68f6dcf5168ad3c136749616e8dbd9b78b0199e0b18
 
 ==============================================================================
+zstd 0.14.5
+Declared license: BSD-3-Clause
+Selected license: BSD-3-Clause
+Source: https://static.crates.io/crates/zstd/zstd-0.14.5.crate
+
+Published author metadata: ["Alexandre Bury <alexandre.bury@gmail.com>"]
+Repository: "https://github.com/gyscos/zstd-rs"
+LICENSE: text 769153f04f135a5bc87cd68f6dcf5168ad3c136749616e8dbd9b78b0199e0b18
+
+==============================================================================
 zstd-safe 7.4.2
 Declared license: BSD-3-Clause
 Selected license: BSD-3-Clause
 Source: https://static.crates.io/crates/zstd-safe/zstd-safe-7.4.2.crate
+
+Published author metadata: ["Alexandre Bury <alexandre.bury@gmail.com>"]
+Repository: "https://github.com/gyscos/zstd-rs"
+LICENSE: text 769153f04f135a5bc87cd68f6dcf5168ad3c136749616e8dbd9b78b0199e0b18
+
+==============================================================================
+zstd-safe 8.4.0
+Declared license: BSD-3-Clause
+Selected license: BSD-3-Clause
+Source: https://static.crates.io/crates/zstd-safe/zstd-safe-8.4.0.crate
 
 Published author metadata: ["Alexandre Bury <alexandre.bury@gmail.com>"]
 Repository: "https://github.com/gyscos/zstd-rs"
@@ -7192,6 +7245,13 @@ Copyright (c) 2016-2017 Isis Agora Lovecruft, Henry de Valence. All rights reser
 Copyright (c) 2016-2024 Isis Agora Lovecruft. All rights reserved.
 
 [Shared terms 70435d703f5e4bdca9a1fa6b9291501b0dd850d2ad5457b491ce936217b1e063]
+
+--- text 252ec08febbf5f2760ce6c5adaf6806cedfdb0d33e6ce6451ba91f20815fe6bc ---
+The MIT License (MIT)
+
+Copyright (c) 2018 the rustasync developers
+
+[Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
 
 --- text 26da0e99dd332e7626ce0ee45de06548670992e7e321f7edaf17c0b48f126ac7 ---
 MIT License
