@@ -99,7 +99,7 @@ impl RequestStore {
                 evaluation.revision_id == revision.id && evaluation.matches_request(&request)
             });
         let results = request_check_results(&tx, &request.repo_id, evaluation.as_ref()).await?;
-        let gate = evaluate_merge_gate(MergeGateInput::RequestMerge {
+        let gate = evaluate_merge_gate(MergeGateInput {
             repository_lifecycle: repo.record.lifecycle_state,
             subject: RequestMergeSubject::new(
                 &request,

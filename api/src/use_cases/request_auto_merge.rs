@@ -179,8 +179,8 @@ async fn reconcile_claim(
         Some(&claim.intent.actor_user_id),
         false,
     );
-    let gate = scope_domain::requests::evaluate_merge_gate(
-        scope_domain::requests::MergeGateInput::RequestMerge {
+    let gate =
+        scope_domain::requests::evaluate_merge_gate(scope_domain::requests::MergeGateInput {
             repository_lifecycle: context.record.lifecycle_state,
             subject: scope_domain::requests::RequestMergeSubject::new(
                 &request,
@@ -198,8 +198,7 @@ async fn reconcile_claim(
                 .requests()
                 .request_reviews_outcome(&request, &context.views)
                 .await?,
-        },
-    );
+        });
     match request_auto_merge_readiness(gate) {
         RequestAutoMergeReadiness::Waiting(_) => {
             return release(state, claim, now_unix, None).await;

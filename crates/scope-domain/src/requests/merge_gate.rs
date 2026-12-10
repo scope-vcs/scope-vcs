@@ -38,73 +38,37 @@ pub struct RequestMergeability {
     pub reason: Option<&'static str>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MergeGateAuthority {
-    RequestMerge,
-}
-
-pub enum MergeGateInput<'a> {
-    RequestMerge {
-        repository_lifecycle: RepoLifecycleState,
-        subject: RequestMergeSubject<'a>,
-        viewer: &'a RequestViewer<'a>,
-        views: &'a Views,
-        checks: RequestChecksOutcome,
-        reviews: RequestReviewsOutcome,
-    },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MergeGateDecision {
-    RequestMerge(RequestMergeability),
-}
-
-impl MergeGateDecision {
-    pub fn authority(self) -> Option<MergeGateAuthority> {
-        match self {
-            Self::RequestMerge(decision) if decision.status == RequestMergeabilityStatus::Ready => {
-                Some(MergeGateAuthority::RequestMerge)
-            }
-            Self::RequestMerge(_) => None,
-        }
+impl RequestMergeability {
+    pub fn is_ready(self) -> bool {
+        self.status == RequestMergeabilityStatus::Ready
     }
 
     pub fn refusal(self) -> Option<&'static str> {
-        match self {
-            Self::RequestMerge(decision)
-                if decision.status == RequestMergeabilityStatus::NeedsMainUpdate =>
-            {
-                super::RequestStackStatus::NeedsMainUpdate.merge_refusal()
-            }
-            Self::RequestMerge(decision) => decision.reason,
+        if self.status == RequestMergeabilityStatus::NeedsMainUpdate {
+            return super::RequestStackStatus::NeedsMainUpdate.merge_refusal();
         }
-    }
-
-    pub fn request_mergeability(self) -> Option<RequestMergeability> {
-        match self {
-            Self::RequestMerge(decision) => Some(decision),
-        }
+        self.reason
     }
 }
 
-pub fn evaluate_merge_gate(input: MergeGateInput<'_>) -> MergeGateDecision {
-    match input {
-        MergeGateInput::RequestMerge {
-            repository_lifecycle,
-            subject,
-            viewer,
-            views,
-            checks,
-            reviews,
-        } => MergeGateDecision::RequestMerge(evaluate_request_merge(
-            repository_lifecycle,
-            subject,
-            viewer,
-            views,
-            checks,
-            reviews,
-        )),
-    }
+pub struct MergeGateInput<'a> {
+    pub repository_lifecycle: RepoLifecycleState,
+    pub subject: RequestMergeSubject<'a>,
+    pub viewer: &'a RequestViewer<'a>,
+    pub views: &'a Views,
+    pub checks: RequestChecksOutcome,
+    pub reviews: RequestReviewsOutcome,
+}
+
+pub fn evaluate_merge_gate(input: MergeGateInput<'_>) -> RequestMergeability {
+    evaluate_request_merge(
+        input.repository_lifecycle,
+        input.subject,
+        input.viewer,
+        input.views,
+        input.checks,
+        input.reviews,
+    )
 }
 
 #[derive(Clone, Copy, Debug)]

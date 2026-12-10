@@ -31,7 +31,3 @@ where
     let collaboration = load_repository_collaboration(conn, &repository.id).await?;
     repository.try_into_domain(collaboration)
 }
-
-pub(crate) use crate::migrations::frozen::{
-    fold_stale_projection_read_models, reconcile_drifted_visibility_labels,
-};

@@ -1,6 +1,16 @@
 use super::*;
 use crate::MemoryBackend;
 
+async fn read_bounded(
+    store: &dyn ObjectStore,
+    key: &str,
+    max_bytes: usize,
+) -> Result<Vec<u8>, ObjectStoreError> {
+    let mut bytes = Vec::new();
+    store.read_to(key, max_bytes as u64, &mut bytes).await?;
+    Ok(bytes)
+}
+
 fn store() -> (Arc<MemoryBackend>, EncryptedObjectStore) {
     let backend = Arc::new(MemoryBackend::default());
     let store = EncryptedObjectStore::new(

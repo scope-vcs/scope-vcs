@@ -7,15 +7,15 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkMigrationSources, migrationDigest } from './check-migration-immutability.mjs';
 
-const name = 'm0085_add_example.rs';
-const baseline = 'm0084_current_schema_baseline.sql';
+const name = 'm0147_add_example.rs';
+const baseline = 'm0146_current_schema_baseline.sql';
 const original = 'CREATE TABLE example (state text);';
-const sources = { [name]: original, [baseline]: original };
+const sources = { [name]: original, [baseline]: original, 'm0146_bridged_ledger.txt': 'm0084_current_schema_baseline\n' };
 const locked = Object.fromEntries(Object.entries(sources).map(([path, contents]) => [path, migrationDigest(contents)]));
 
 test('unchanged definitions and appended migrations pass', () => {
   assert.deepEqual(checkMigrationSources(sources, locked, locked), []);
-  const next = 'm0086_update_example.rs';
+  const next = 'm0148_update_example.rs';
   assert.deepEqual(checkMigrationSources({ ...sources, [next]: 'ALTER TABLE example;' },
     { ...locked, [next]: migrationDigest('ALTER TABLE example;') }, locked), []);
 });
@@ -40,14 +40,15 @@ test('removing migration sources or both source and checksum fails', () => {
 });
 
 test('new definitions must be locked and lock entries must identify migration definitions', () => {
-  assert.match(checkMigrationSources({ ...sources, 'm0086_next.rs': 'new' }, locked).join('\n'), /new migration needs/);
+  assert.match(checkMigrationSources({ ...sources, 'm0148_next.rs': 'new' }, locked).join('\n'), /new migration needs/);
   for (const path of ['mod.rs', 'schema_inventory.sql', 'current_schema.sql']) {
     assert.match(checkMigrationSources(sources, { ...locked, [path]: migrationDigest('module') }).join('\n'), /invalid migration lock entry|must not reappear/);
   }
 });
 
 test('only explicitly retired lock entries may disappear from the base lock', () => {
-  const squashed = ['baseline_ledger.txt', 'current_schema.sql', 'm0043_retire_git_manifests.rs', 'm0083_request_workflow_changes.rs', 'm0084_bridged_ledger.txt'];
+  const squashed = ['baseline_ledger.txt', 'current_schema.sql', 'm0043_retire_git_manifests.rs', 'm0083_request_workflow_changes.rs',
+    'm0084_bridged_ledger.txt', 'm0084_current_schema_baseline.sql', 'm0084_request_review_bases.rs', 'm0145_drop_legacy_cleanup_tables.rs'];
   const base = { ...locked, ...Object.fromEntries(squashed.map((path) => [path, migrationDigest(path)])) };
   assert.deepEqual(checkMigrationSources(sources, locked, base), []);
   for (const path of squashed) {
@@ -55,9 +56,9 @@ test('only explicitly retired lock entries may disappear from the base lock', ()
     assert.match(checkMigrationSources({ ...sources, [path]: path }, reappeared, base).join('\n'), /retired migration lock entry must not reappear/);
     assert.match(checkMigrationSources({ ...sources, [path]: path }, reappeared).join('\n'), /retired migration lock entry must not reappear/);
   }
-  const unlisted = { ...locked, 'm0086_request_attention.rs': migrationDigest('ALTER TABLE example ADD attention text;') };
-  assert.match(checkMigrationSources(sources, locked, unlisted).join('\n'), /m0086_request_attention.rs: an existing migration lock cannot change or disappear/);
-  assert.match(checkMigrationSources(sources, locked, { ...locked, [baseline]: migrationDigest('other') }).join('\n'), /m0084_current_schema_baseline.sql: an existing migration lock cannot change or disappear/);
+  const unlisted = { ...locked, 'm0148_request_attention.rs': migrationDigest('ALTER TABLE example ADD attention text;') };
+  assert.match(checkMigrationSources(sources, locked, unlisted).join('\n'), /m0148_request_attention.rs: an existing migration lock cannot change or disappear/);
+  assert.match(checkMigrationSources(sources, locked, { ...locked, [baseline]: migrationDigest('other') }).join('\n'), /m0146_current_schema_baseline.sql: an existing migration lock cannot change or disappear/);
 });
 
 test('the CLI compares against the lock where HEAD left main, even when both migration and checksum change', () => {

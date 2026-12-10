@@ -31,17 +31,6 @@ pub trait ObjectStore: Send + Sync {
     }
 }
 
-#[cfg(test)]
-async fn read_bounded(
-    store: &dyn ObjectStore,
-    key: &str,
-    max_bytes: usize,
-) -> Result<Vec<u8>, ObjectStoreError> {
-    let mut bytes = Vec::new();
-    store.read_to(key, max_bytes as u64, &mut bytes).await?;
-    Ok(bytes)
-}
-
 #[derive(Clone)]
 pub struct EncryptedObjectStore {
     backend: Arc<dyn ObjectBackend>,

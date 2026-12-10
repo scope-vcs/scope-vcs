@@ -1,9 +1,9 @@
 use super::{
-    MergeGateAuthority, MergeGateInput, MergeRequestInput, Request, RequestActor,
-    RequestAutoMergeIntent, RequestAutoMergeMutation, RequestAutoMergeReadiness,
-    RequestAutoMergeStopReason, RequestChecksOutcome, RequestLifecycleMutation,
-    RequestMergeSubject, RequestReviewsOutcome, RequestRevision, RequestViewMains, RequestViewer,
-    evaluate_merge_gate, fulfill_request_auto_merge, merge_request, request_auto_merge_event_id,
+    MergeGateInput, MergeRequestInput, Request, RequestActor, RequestAutoMergeIntent,
+    RequestAutoMergeMutation, RequestAutoMergeReadiness, RequestAutoMergeStopReason,
+    RequestChecksOutcome, RequestLifecycleMutation, RequestMergeSubject, RequestReviewsOutcome,
+    RequestRevision, RequestViewMains, RequestViewer, evaluate_merge_gate,
+    fulfill_request_auto_merge, merge_request, request_auto_merge_event_id,
     request_auto_merge_readiness, stop_request_auto_merge,
 };
 use crate::{
@@ -174,8 +174,8 @@ fn authorize(facts: MergeFacts<'_>, expected_head_oid: Option<&str>) -> Result<(
     Ok(())
 }
 
-fn gate(facts: MergeFacts<'_>, readiness: MergeReadinessFacts<'_>) -> super::MergeGateDecision {
-    evaluate_merge_gate(MergeGateInput::RequestMerge {
+fn gate(facts: MergeFacts<'_>, readiness: MergeReadinessFacts<'_>) -> super::RequestMergeability {
+    evaluate_merge_gate(MergeGateInput {
         repository_lifecycle: facts.repository_lifecycle,
         subject: RequestMergeSubject::new(facts.request, readiness.view_mains),
         viewer: &RequestViewer::new(
@@ -196,8 +196,8 @@ fn ensure_gate_open(
     gate_refusal(facts, gate(facts, readiness)).map_or(Ok(()), Err)
 }
 
-fn gate_refusal(facts: MergeFacts<'_>, gate: super::MergeGateDecision) -> Option<DomainError> {
-    if gate.authority() == Some(MergeGateAuthority::RequestMerge) {
+fn gate_refusal(facts: MergeFacts<'_>, gate: super::RequestMergeability) -> Option<DomainError> {
+    if gate.is_ready() {
         return None;
     }
     let message = gate.refusal().unwrap_or("request cannot be merged");
