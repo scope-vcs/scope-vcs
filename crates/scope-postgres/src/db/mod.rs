@@ -3,11 +3,6 @@ mod auth;
 mod auth_invalidations;
 #[cfg(any(test, feature = "seeding"))]
 mod catalog_fixture;
-pub(crate) mod cleanup_queue {
-    pub(crate) mod queue {
-        pub(crate) use crate::migrations::frozen::queue_pending_source_blob_deletion_rows;
-    }
-}
 mod clerk_user_deletions;
 mod clerk_users;
 mod cli_auth;

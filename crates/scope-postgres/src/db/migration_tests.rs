@@ -7,47 +7,13 @@ use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use sea_orm_migration::MigratorTrait;
 use std::sync::Arc;
 
+mod baseline_bridge;
 mod current_schema_baseline;
-mod drop_legacy_cleanup_tables;
-mod drop_legacy_git_tables;
 mod maintenance_cutover;
-mod require_native_vcs;
 mod runtime_role_cluster;
 
-const NATIVE_VCS_GATE: &str = "m0143_require_native_vcs";
-const LEGACY_GIT_TABLE_DROP: &str = "m0144_drop_legacy_git_tables";
-const LEGACY_CLEANUP_TABLE_DROP: &str = "m0145_drop_legacy_cleanup_tables";
-
-pub(super) async fn migrate_before(db: &DatabaseConnection, name: &str) {
-    let pending = migrations::Migrator::get_pending_migrations(db)
-        .await
-        .unwrap();
-    let before = pending
-        .iter()
-        .position(|migration| migration.name() == name)
-        .unwrap_or_else(|| panic!("pending migrations should include {name}"));
-    if before > 0 {
-        migrations::Migrator::up(db, Some(before as u32))
-            .await
-            .unwrap();
-    }
-}
-
-pub(super) async fn migrate_before_native_gate(db: &DatabaseConnection) {
-    migrate_before(db, NATIVE_VCS_GATE).await;
-}
-
-pub(super) async fn migrate_through_native_gate_keeping_legacy_tables(db: &DatabaseConnection) {
-    migrate_before_native_gate(db).await;
-    db.execute_unprepared("UPDATE scope_repositories SET vcs_backend = 'native'")
-        .await
-        .unwrap();
-    migrate_before(db, LEGACY_GIT_TABLE_DROP).await;
-}
-
-pub(super) async fn migrate_before_cleanup_table_drop(db: &DatabaseConnection) {
-    migrate_before(db, LEGACY_CLEANUP_TABLE_DROP).await;
-}
+const LATEST_MIGRATIONS: &[&str] = &["m0146_current_schema_baseline"];
+const BRIDGED_LEDGER: &str = include_str!("../migrations/m0146_bridged_ledger.txt");
 
 pub(super) async fn isolated_database() -> (
     TestDatabaseTarget,
@@ -86,6 +52,21 @@ pub(super) async fn applied_versions(db: &DatabaseConnection) -> Vec<String> {
     .into_iter()
     .map(|row| row.try_get::<String>("", "version").unwrap())
     .collect()
+}
+
+pub(super) async fn replace_ledger(db: &DatabaseConnection, ledger: &[&str]) {
+    db.execute_unprepared("DELETE FROM seaql_migrations")
+        .await
+        .unwrap();
+    for name in ledger {
+        db.execute_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "INSERT INTO seaql_migrations (version, applied_at) VALUES ($1, 1)",
+            [(*name).into()],
+        ))
+        .await
+        .unwrap();
+    }
 }
 
 async fn representative_business_snapshot(db: &DatabaseConnection) -> String {
@@ -170,7 +151,7 @@ async fn exact_state_check_is_read_only_and_rejects_behind_and_ahead() {
         .await
         .unwrap();
     db.execute_unprepared(
-        "DELETE FROM seaql_migrations WHERE version = 'm0084_current_schema_baseline'",
+        "DELETE FROM seaql_migrations WHERE version = 'm0146_current_schema_baseline'",
     )
     .await
     .unwrap();
@@ -179,7 +160,7 @@ async fn exact_state_check_is_read_only_and_rejects_behind_and_ahead() {
     db.execute_unprepared(
         "
             INSERT INTO seaql_migrations (version, applied_at)
-            VALUES ('m0084_current_schema_baseline', 0), ('m9999_unknown', 0)
+            VALUES ('m0146_current_schema_baseline', 0), ('m9999_unknown', 0)
         ",
     )
     .await

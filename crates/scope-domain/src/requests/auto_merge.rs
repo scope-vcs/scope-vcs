@@ -151,11 +151,10 @@ impl RequestAutoMergeReadiness {
     }
 }
 
-pub fn request_auto_merge_readiness(gate: super::MergeGateDecision) -> RequestAutoMergeReadiness {
+pub fn request_auto_merge_readiness(
+    decision: super::RequestMergeability,
+) -> RequestAutoMergeReadiness {
     use super::RequestMergeabilityStatus;
-    let Some(decision) = gate.request_mergeability() else {
-        return RequestAutoMergeReadiness::Stop(RequestAutoMergeStopReason::AccessRevoked);
-    };
     match decision.status {
         RequestMergeabilityStatus::Ready => RequestAutoMergeReadiness::Ready,
         RequestMergeabilityStatus::ChecksNotEvaluated => RequestAutoMergeReadiness::Waiting(

@@ -7,7 +7,7 @@ const directory = 'crates/scope-postgres/src/migrations';
 const lockPath = `${directory}/sources.lock.json`;
 const mainRef = 'origin/main';
 export const migrationDigest = (contents) => createHash('sha256').update(contents).digest('hex');
-const isDefinition = (name) => /^m\d+_[a-z0-9_]+\.(rs|sql)$/.test(name);
+const isDefinition = (name) => /^m\d+_[a-z0-9_]+\.(rs|sql|txt)$/.test(name);
 export const retiredLockEntries = new Set([
   'baseline_ledger.txt', 'current_schema.sql', 'm0043_retire_git_manifests.rs',
   'm0044_request_attention.rs', 'm0045_dependency_analysis.rs',
@@ -28,7 +28,34 @@ export const retiredLockEntries = new Set([
   'm0076_view_ids.rs', 'm0077_custom_views.rs', 'm0078_repo_config_version.rs',
   'm0079_request_views.rs', 'm0080_github_workflow_job_reads.rs', 'm0081_github_job_log_reads.rs',
   'm0082_github_workflow_run_list.rs', 'm0083_request_workflow_changes.rs',
-  'm0084_bridged_ledger.txt'
+  'm0084_bridged_ledger.txt', 'm0084_current_schema_baseline.sql', 'm0084_request_review_bases.rs',
+  'm0085_request_check_identity.rs', 'm0086_private_request_stacks.rs',
+  'm0087_stack_auto_merge_stop_reasons.rs', 'm0088_request_navigation_children_index.rs',
+  'm0089_contribution_request_stacks.rs', 'm0090_job_traceparents.rs',
+  'm0091_media_reconcile_once.rs', 'm0092_request_discussion_line_anchors.rs',
+  'm0093_github_main_publication.rs', 'm0094_github_carrier_pull_requests.rs',
+  'm0095_github_review_imports.rs', 'm0096_github_review_bot_gate.rs',
+  'm0097_review_bot_status_carriers.rs', 'm0098_live_file_views.rs', 'm0099_request_object_pool.rs',
+  'm0100_head_only_run_sources.rs', 'm0101_main_pool_packs.rs', 'm0102_projection_file_symlinks.rs',
+  'm0103_review_request_times.rs', 'm0104_request_revision_diff_stats.rs',
+  'm0105_view_pool_packs.rs', 'm0106_git_fetch_advertisements.rs',
+  'm0107_delete_request_bundles.rs', 'm0108_github_pull_request_merges.rs',
+  'm0109_main_advanced_by.rs', 'm0110_request_diff_renames.rs', 'm0111_remove_native_runs.rs',
+  'm0112_remove_github_setup_checks.rs', 'm0113_pool_pack_lookups.rs',
+  'm0114_github_skipped_reviews.rs', 'm0115_github_webhook_deliveries.rs',
+  'm0116_drop_outbox_jobs.rs', 'm0117_github_workflow_run_retention_order.rs',
+  'm0118_github_discussion_resolution_applied.rs', 'm0119_request_asks.rs',
+  'm0121_request_links.rs', 'm0122_github_issue_imports.rs', 'm0123_reconcile_visibility_labels.rs',
+  'm0124_native_request_asks.rs', 'm0125_github_issue_import_counts.rs',
+  'm0126_cli_session_token_rotation.rs', 'm0127_open_audience_request_indexes.rs',
+  'm0128_projection_trees.rs', 'm0129_merge_turn_leases.rs', 'm0130_request_pack_compaction.rs',
+  'm0131_dependency_analysis_terminal_failures.rs', 'm0132_dependency_graphs.rs',
+  'm0133_dependency_view_projections.rs', 'm0134_drop_legacy_dependency_check_tables.rs',
+  'm0135_zones_and_views.rs', 'm0136_request_merged_onto_main.rs', 'm0137_native_vcs_zone_store.rs',
+  'm0138_native_vcs_backend.rs', 'm0139_native_vcs_large_scale.rs', 'm0140_native_vcs_requests.rs',
+  'm0141_native_vcs_github_export.rs', 'm0142_native_vcs_git_anchors.rs',
+  'm0143_require_native_vcs.rs', 'm0144_drop_legacy_git_tables.rs',
+  'm0145_drop_legacy_cleanup_tables.rs'
 ]);
 
 export function checkMigrationSources(sources, locked, previous = {}) {

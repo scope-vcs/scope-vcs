@@ -98,19 +98,17 @@ pub(crate) fn snapshot_response(
 ) -> Result<RequestAutoMergeResponse, ApiError> {
     let readiness = |actor: &RequestViewer<'_>| {
         scope_domain::requests::request_auto_merge_readiness(
-            scope_domain::requests::evaluate_merge_gate(
-                scope_domain::requests::MergeGateInput::RequestMerge {
-                    repository_lifecycle: snapshot.repository.record.lifecycle_state,
-                    subject: scope_domain::requests::RequestMergeSubject::new(
-                        &snapshot.request,
-                        &snapshot.view_mains,
-                    ),
-                    viewer: actor,
-                    views: &snapshot.repository.views,
-                    checks: snapshot.checks_outcome(),
-                    reviews: snapshot.reviews_outcome(),
-                },
-            ),
+            scope_domain::requests::evaluate_merge_gate(scope_domain::requests::MergeGateInput {
+                repository_lifecycle: snapshot.repository.record.lifecycle_state,
+                subject: scope_domain::requests::RequestMergeSubject::new(
+                    &snapshot.request,
+                    &snapshot.view_mains,
+                ),
+                viewer: actor,
+                views: &snapshot.repository.views,
+                checks: snapshot.checks_outcome(),
+                reviews: snapshot.reviews_outcome(),
+            }),
         )
     };
     let views = &snapshot.repository.views;

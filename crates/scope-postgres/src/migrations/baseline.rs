@@ -2,8 +2,8 @@ use sea_orm::{ConnectionTrait, DatabaseBackend, DbErr, Statement};
 use sea_orm_migration::{MigrationName, MigrationTrait, SchemaManager};
 use serde_json::{Map, Value};
 
-pub(super) const NAME: &str = "m0084_current_schema_baseline";
-const SCHEMA: &str = include_str!("m0084_current_schema_baseline.sql");
+pub(super) const NAME: &str = "m0146_current_schema_baseline";
+const SCHEMA: &str = include_str!("m0146_current_schema_baseline.sql");
 
 pub(super) struct Migration;
 

@@ -27,7 +27,10 @@ SELECT jsonb_build_object(
             r.relname, a.attname, format_type(a.atttypid, a.atttypmod),
             a.attnotnull, a.attidentity::text, a.attgenerated::text,
             a.attstorage::text, a.attcompression::text,
-            a.attstattarget, a.attoptions, a.attfdwoptions,
+            a.attstattarget,
+            (SELECT array_agg(o ORDER BY n) FROM unnest(a.attoptions) WITH ORDINALITY u(o, n)
+             WHERE o NOT LIKE 'pg\_attver=%'),
+            a.attfdwoptions,
             col.collname, pg_get_expr(d.adbin, d.adrelid)
         ) ORDER BY r.relname, a.attnum)
         FROM relations r
