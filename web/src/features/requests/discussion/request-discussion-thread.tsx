@@ -67,7 +67,7 @@ export const RequestDiscussionThread = memo(function RequestDiscussionThread({
   discussion: RequestDiscussionView
   onExpandedChange: (discussionId: string, expanded: boolean) => void
   onMarkRead: (discussion: RequestDiscussion) => Promise<void>
-  onOpenComposer: () => void
+  onOpenComposer: (discussionId: string) => void
   onCloseComposer: () => void
   onPatch: (discussion: RequestDiscussion) => void
   onRetryRoot: (discussion: RequestDiscussionView) => Promise<boolean>
@@ -177,7 +177,7 @@ export const RequestDiscussionThread = memo(function RequestDiscussionThread({
 
   function openComposer() {
     onExpandedChange(discussion.id, true)
-    onOpenComposer()
+    onOpenComposer(discussion.id)
   }
 
   function toggleReplies() {

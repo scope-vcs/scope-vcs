@@ -135,13 +135,19 @@ export function affectsRequestKey(change: RepoChange, key: string[]) {
 }
 
 let changeGeneration = 0
+let timelineGeneration = 0
 
 export function repoChangeGeneration() {
   return changeGeneration
 }
 
+export function repoTimelineGeneration() {
+  return timelineGeneration
+}
+
 export function invalidateRepoResources(scope: string, changes: RepoChange[]) {
   changeGeneration += 1
+  if (changes.some(({ topic }) => topic === 'requestTimeline')) timelineGeneration += 1
   let remaining = changes
   for (const resource of repoResources) {
     if (resource.supersedes.length > 0 && resource.invalidateFor(scope, changes)) {

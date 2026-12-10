@@ -85,6 +85,7 @@ export function RequestWorkspaceSidebar({
   selectedId,
   focus,
   onFocusToggle,
+  onRailOpen,
   viewingAs,
 }: Pick<
   RequestWorkspaceListProps,
@@ -94,6 +95,7 @@ export function RequestWorkspaceSidebar({
   asksPending?: boolean
   focus: boolean
   onFocusToggle: () => void
+  onRailOpen?: () => void
   pages: RequestQueuePages | undefined
   collapsed: boolean
   onCollapsedChange: (collapsed: boolean) => void
@@ -114,7 +116,8 @@ export function RequestWorkspaceSidebar({
   const openRail = useCallback(() => {
     setOpen(true)
     setClosing(false)
-  }, [])
+    onRailOpen?.()
+  }, [onRailOpen])
   const togglePinned = useCallback(() => {
     setOpen(false)
     setClosing(false)

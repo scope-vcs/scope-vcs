@@ -1,10 +1,12 @@
 import * as assert from 'node:assert/strict'
 import { afterEach, mock, test } from 'node:test'
 import type { RepoChangeEvent } from '@/api/types.generated'
+import { FakePage } from '../../lib/page-visibility-test-fixtures'
 import {
   parseRepoStreamMessage,
   reconnectDelay,
   runRepoEventStream,
+  runVisibleRepoEventStream,
   streamRepoEvents,
   takeSseMessages,
   type RepoStreamEnd,
@@ -197,3 +199,56 @@ test('an expired stream token reconnects with a fresh token', async () => {
   }
 })
 
+test('a hidden page closes the stream and backstop, then reconnects from the synced position when shown', async () => {
+  const page = new FakePage()
+  const online = new EventTarget()
+  let syncedThroughUnixMs = 100
+  const connections: { since: number; signal: AbortSignal }[] = []
+  const backstops: { stopped: boolean }[] = []
+  const resync = mock.fn()
+  const stop = runVisibleRepoEventStream({
+    connect: (_deliver, signal) => {
+      connections.push({ since: syncedThroughUnixMs, signal })
+      return new Promise<RepoStreamEnd>((resolve) => {
+        signal.addEventListener('abort', () => resolve({ type: 'transport' }), { once: true })
+      })
+    },
+    every: (_run, milliseconds) => {
+      assert.equal(milliseconds, 10 * 60_000)
+      const backstop = { stopped: false }
+      backstops.push(backstop)
+      return () => { backstop.stopped = true }
+    },
+    onEvent: () => {},
+    resync,
+    visibility: { document: page, restartOnOnline: true, window: online },
+  })
+  await Promise.resolve()
+  assert.equal(connections.length, 1)
+  assert.equal(backstops.length, 1)
+
+  syncedThroughUnixMs = 250
+  page.show('hidden')
+  assert.equal(connections[0]!.signal.aborted, true)
+  assert.equal(backstops[0]!.stopped, true)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(connections.length, 1, 'a hidden page holds no stream open')
+
+  page.show('visible')
+  await Promise.resolve()
+  assert.equal(connections.length, 2)
+  assert.equal(connections[1]!.since, 250)
+  assert.equal(connections[1]!.signal.aborted, false)
+  assert.equal(backstops.length, 2)
+  assert.equal(backstops[1]!.stopped, false)
+
+  online.dispatchEvent(new Event('online'))
+  await Promise.resolve()
+  assert.equal(connections[1]!.signal.aborted, true)
+  assert.equal(connections.length, 3, 'reconnecting online skips the pending backoff')
+
+  stop()
+  assert.equal(connections[2]!.signal.aborted, true)
+  assert.equal(backstops.every(({ stopped }) => stopped), true)
+  assert.equal(resync.mock.callCount(), 0, 'pausing is not a stream failure')
+})

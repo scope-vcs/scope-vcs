@@ -20,7 +20,7 @@ import {
 import { RequestAttachmentProvider } from '@/features/requests/attachments/request-attachment-context'
 import { requestAttachmentActions } from '@/routes/-request-attachment-actions'
 import { loadDiscussionReferencePage } from '@/features/requests/changes/request-changes-discussion-references'
-import { requestChangesResource, requestChangesSelectionIdentity, requestChangesQuery, retainPinnedRequestChanges } from '@/features/requests/changes/request-changes-resource'
+import { requestChangesResource, requestChangesSelectionIdentity, requestChangesQuery, retainPinnedRequestChanges, warmRequestChanges } from '@/features/requests/changes/request-changes-resource'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import {
   RequestChangesWorkbench,
@@ -38,7 +38,12 @@ import { requestParamsForRoute } from '@/features/requests/detail/request-route-
 import { useRepoLayout } from '@/features/repo-detail/repo-layout-context'
 import { parseRouteFilePathSearch } from '@/lib/route-file'
 import { repoResourceScope } from '@/features/repo-detail/repo-resource-scope'
+import { repoTimelineGeneration } from '@/features/repo-detail/repo-resource'
+import { repoSummaryIdentity, retainedRepoSummary } from '@/features/repo-detail/repo-summary-resource'
+import { requestStateIdentity, requestStateResource } from '@/features/requests/detail/request-state-resource'
+import { getCurrentViewerId } from '@/lib/viewer-state'
 import { Link, createFileRoute } from '@tanstack/react-router'
+import { auth } from '@clerk/tanstack-react-start/server'
 import { createServerFn } from '@tanstack/react-start'
 import { getRequest } from '@tanstack/react-start/server'
 import { GitCommit } from 'lucide-react'
@@ -51,7 +56,13 @@ const loadRevisionDiff = createServerFn({ method: 'GET' })
 
 const loadRevisions = createServerFn({ method: 'GET' })
   .validator(parseLoadRequestRevisionsInput)
-  .handler(({ data }) => loadRequestRevisionsForRequest(data))
+  .handler(async ({ data }) => {
+    const [{ userId }, revisions] = await Promise.all([
+      auth(),
+      loadRequestRevisionsForRequest(data),
+    ])
+    return { revisions, viewerId: userId }
+  })
 
 const loadDiscussions = createServerFn({ method: 'GET' })
   .validator(parseLoadDiscussionsInput)
@@ -80,6 +91,29 @@ export const Route = createFileRoute(
     path: parseRouteFilePathSearch(search.path),
     revision: searchText(search.revision),
   }),
+  loaderDeps: ({ search }) => ({ comparison: search.comparison, commit: search.commit, revision: search.revision }),
+  loader: ({ abortController, deps, params, parentMatchPromise }) => {
+    const data = { ...requestParamsForRoute(params), ...requestChangesQuery(deps) }
+    const generation = repoTimelineGeneration()
+    const summary = retainedRepoSummary(repoSummaryIdentity(params))
+    const viewerId = getCurrentViewerId()
+    const knownScope = summary && viewerId !== undefined ? repoResourceScope(summary.repo, viewerId) : null
+    const awaitsChange = (scope: string) =>
+      requestStateResource.peek(requestStateIdentity(scope, params.requestId))?.state?.detail.request.change === null
+    if (knownScope !== null && awaitsChange(knownScope)) return
+    void warmRequestChanges({
+      identityFor: (scope) => requestChangesSelectionIdentity(scope, params.requestId, deps.revision, deps.commit, deps.comparison),
+      knownScope,
+      load: (signal) => loadRevisions({ data, signal }),
+      resolveTarget: async () => {
+        const parent = (await parentMatchPromise).loaderData
+        if (!parent?.scope || awaitsChange(parent.scope)) return null
+        return { scope: parent.scope, viewerId: parent.viewerId }
+      },
+      signal: abortController.signal,
+      unchanged: () => repoTimelineGeneration() === generation,
+    })
+  },
   pendingComponent: RequestChangesPending,
   component: RequestChangesRoute,
 })
@@ -112,7 +146,7 @@ function RequestChangesRoute() {
         ...query,
       },
       signal,
-    }),
+    }).then((loaded) => loaded.revisions),
     [requestParams, query],
   )
   const resource = useCachedResource({

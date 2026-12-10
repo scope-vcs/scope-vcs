@@ -9,6 +9,7 @@ import {
   useRef,
 } from 'react'
 import {
+  consumeFreshRequestDiscussion,
   loadRequestDiscussionState,
   requestDiscussionResource,
   syncRequestDiscussionProjections,
@@ -117,7 +118,7 @@ export function useRequestDiscussionStore({
     })
     sync.reset(key)
     syncRef.current = sync
-    void sync.catchUp()
+    if (!consumeFreshRequestDiscussion(epoch)) void sync.catchUp()
     return () => {
       sync.stop()
       syncRef.current = null

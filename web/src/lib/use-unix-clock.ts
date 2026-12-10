@@ -1,49 +1,70 @@
 import { useSyncExternalStore } from 'react'
+import { runWhilePageVisible } from './page-visibility'
 
 const TICK_MS = 15_000
 
-const listeners = new Set<() => void>()
-let timer: ReturnType<typeof setInterval> | null = null
-let nowUnix = currentUnix()
-let readAtMs = Date.now()
-
-function currentUnix() {
-  return Math.floor(Date.now() / 1_000)
+type UnixClockOptions = {
+  every?: (tick: () => void, milliseconds: number) => () => void
+  now?: () => number
+  whileVisible?: (start: () => () => void) => () => void
 }
 
-function tick() {
-  const next = currentUnix()
-  if (next === nowUnix) return
-  nowUnix = next
-  readAtMs = Date.now()
-  for (const listener of listeners) listener()
-}
+export function createUnixClock({
+  every = (tick, milliseconds) => {
+    const timer = setInterval(tick, milliseconds)
+    return () => clearInterval(timer)
+  },
+  now = Date.now,
+  whileVisible = runWhilePageVisible,
+}: UnixClockOptions = {}) {
+  const listeners = new Set<() => void>()
+  let stop: (() => void) | null = null
+  let nowUnix = unixFrom(now())
+  let readAtMs = now()
 
-function subscribe(listener: () => void) {
-  if (listeners.size === 0) tick()
-  listeners.add(listener)
-  timer ??= setInterval(tick, TICK_MS)
-  return () => {
-    listeners.delete(listener)
-    if (listeners.size > 0 || timer === null) return
-    clearInterval(timer)
-    timer = null
+  function tick() {
+    const next = unixFrom(now())
+    if (next === nowUnix) return
+    nowUnix = next
+    readAtMs = now()
+    for (const listener of listeners) listener()
   }
-}
 
-function snapshot() {
-  return nowUnix
-}
-
-function serverSnapshot() {
-  const elapsed = Date.now() - readAtMs
-  if (elapsed >= 1_000) {
-    nowUnix = currentUnix()
-    readAtMs = Date.now()
+  function subscribe(listener: () => void) {
+    stop ??= whileVisible(() => {
+      tick()
+      return every(tick, TICK_MS)
+    })
+    listeners.add(listener)
+    return () => {
+      listeners.delete(listener)
+      if (listeners.size > 0 || stop === null) return
+      stop()
+      stop = null
+    }
   }
-  return nowUnix
+
+  function snapshot() {
+    return nowUnix
+  }
+
+  function serverSnapshot() {
+    if (now() - readAtMs >= 1_000) {
+      nowUnix = unixFrom(now())
+      readAtMs = now()
+    }
+    return nowUnix
+  }
+
+  return { serverSnapshot, snapshot, subscribe }
 }
+
+function unixFrom(milliseconds: number) {
+  return Math.floor(milliseconds / 1_000)
+}
+
+const clock = createUnixClock()
 
 export function useUnixClock() {
-  return useSyncExternalStore(subscribe, snapshot, serverSnapshot)
+  return useSyncExternalStore(clock.subscribe, clock.snapshot, clock.serverSnapshot)
 }

@@ -34,3 +34,51 @@ export function requestChangesQuery(
     revision_id: search.revision,
   }
 }
+
+export type LoadedRequestRevisions = {
+  revisions: RequestRevisionListResponse
+  viewerId: string | null
+}
+
+export function warmRequestChanges({
+  identityFor,
+  knownScope,
+  load,
+  resolveTarget,
+  signal,
+  unchanged,
+}: {
+  identityFor: (scope: string) => string
+  knownScope: string | null
+  load: (signal?: AbortSignal) => Promise<LoadedRequestRevisions>
+  resolveTarget: () => Promise<{ scope: string; viewerId: string | null } | null>
+  signal?: AbortSignal
+  unchanged: () => boolean
+}) {
+  if (signal?.aborted) return Promise.resolve()
+  if (knownScope !== null) {
+    const identity = identityFor(knownScope)
+    if (!requestChangesResource.isCurrent(identity)) {
+      void requestChangesResource.ensure(identity, '', (nextSignal) => load(nextSignal).then((loaded) => loaded.revisions))
+    }
+    return Promise.resolve()
+  }
+  const started = load(signal)
+  void started.catch(() => {})
+  return resolveTarget().then((target) => {
+    if (signal?.aborted || target === null) return
+    const identity = identityFor(target.scope)
+    if (requestChangesResource.isCurrent(identity)) return
+    void requestChangesResource.ensure(identity, '', async (nextSignal) => {
+      if (unchanged()) {
+        try {
+          const loaded = await started
+          if (unchanged() && loaded.viewerId === target.viewerId) return loaded.revisions
+        } catch {
+          if (!unchanged()) return load(nextSignal).then((loaded) => loaded.revisions)
+        }
+      }
+      return load(nextSignal).then((loaded) => loaded.revisions)
+    })
+  }, () => {})
+}

@@ -1,12 +1,17 @@
 import { useAuth, useClerk } from '@clerk/tanstack-react-start'
 import { useRouter } from '@tanstack/react-router'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { activateRequestAttachmentDraftViewer } from '@/features/requests/attachments/request-attachment-drafts'
+import { routeHasPending, routeNeedsRetry, viewerSessionRefresh } from '@/lib/viewer-session-refresh'
 import { activateViewer, markSessionReady } from '@/lib/viewer-state'
+
+type Router = ReturnType<typeof useRouter>
+
 export function ViewerSessionBoundary() {
   const { isLoaded, userId } = useAuth()
   const { loaded: clerkLoaded } = useClerk()
   const router = useRouter()
+  const [renderedViewerId] = useState(() => isLoaded ? userId ?? null : undefined)
   useEffect(() => {
     if (clerkLoaded) markSessionReady()
   }, [clerkLoaded])
@@ -14,33 +19,58 @@ export function ViewerSessionBoundary() {
     if (!isLoaded) return
     const viewerId = userId ?? 'anonymous'
     const previous = activateViewer(userId ?? null)
-    const viewerChanged = previous !== undefined && previous !== (userId ?? null)
-    const firstSignedInViewer = previous === undefined && userId !== null
-    if (viewerChanged) {
+    if (previous !== undefined && previous !== (userId ?? null)) {
       activateRequestAttachmentDraftViewer(viewerId)
     }
-    if (!viewerChanged && !firstSignedInViewer) return
-
-    let active = true
-    let pending = false
-    const retry = () => {
-      if (!active || pending) return
-      pending = true
-      void router.invalidate({ sync: true }).then(() => {
-        if (!active) return
-        if (router.state.matches.some((match) => match.status === 'error' || match.status === 'notFound')) return
-        window.removeEventListener('focus', retry)
-        window.removeEventListener('online', retry)
-      }).catch(() => {}).finally(() => { pending = false })
+    const refresh = viewerSessionRefresh({
+      matches: router.state.matches,
+      previous,
+      renderedViewerId,
+      userId: userId ?? null,
+    })
+    return refresh ? refreshRoutes(router) : undefined
+  }, [isLoaded, renderedViewerId, router, userId])
+  useEffect(() => {
+    if (!clerkLoaded || userId === null) return
+    if (routeNeedsRetry(router.state.matches)) {
+      return refreshRoutes(router)
     }
-    window.addEventListener('focus', retry)
-    window.addEventListener('online', retry)
-    retry()
+    if (!routeHasPending(router.state.matches)) return
+    let stopRefresh: (() => void) | undefined
+    const unsubscribe = router.subscribe('onResolved', () => {
+      if (routeHasPending(router.state.matches)) return
+      unsubscribe()
+      if (routeNeedsRetry(router.state.matches)) {
+        stopRefresh = refreshRoutes(router)
+      }
+    })
     return () => {
-      active = false
+      unsubscribe()
+      stopRefresh?.()
+    }
+  }, [clerkLoaded, router, userId])
+  return null
+}
+
+function refreshRoutes(router: Router) {
+  let active = true
+  let pending = false
+  const retry = () => {
+    if (!active || pending) return
+    pending = true
+    void router.invalidate({ sync: true }).then(() => {
+      if (!active) return
+      if (routeNeedsRetry(router.state.matches)) return
       window.removeEventListener('focus', retry)
       window.removeEventListener('online', retry)
-    }
-  }, [isLoaded, router, userId])
-  return null
+    }).catch(() => {}).finally(() => { pending = false })
+  }
+  window.addEventListener('focus', retry)
+  window.addEventListener('online', retry)
+  retry()
+  return () => {
+    active = false
+    window.removeEventListener('focus', retry)
+    window.removeEventListener('online', retry)
+  }
 }

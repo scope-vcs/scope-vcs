@@ -5,7 +5,7 @@ import { useRepoLayout } from '@/features/repo-detail/repo-layout-context'
 import { useCachedResource, useRetryOnReconnect } from '@/lib/use-cached-resource'
 import { loadRequestChildrenForViewer, loadRequestStateForViewer } from '@/routes/-request-state-actions'
 import { useAuth } from '@clerk/tanstack-react-start'
-import { createContext, use, useCallback, type ReactNode } from 'react'
+import { createContext, use, useCallback, useMemo, type ReactNode } from 'react'
 import { reloadRequestStateValue, requestStateIdentity, requestStateResource } from './request-state-resource'
 
 type RequestStateContextValue = {
@@ -39,21 +39,18 @@ export function RequestStateProvider({ children, loadedViewerId, params }: {
     resource: requestStateResource,
   })
   useRetryOnReconnect(resource)
-  const value = resource.value
-  return (
-    <RequestStateContext value={{
-      childrenError: value?.childrenError ?? null,
-      error: resource.error,
-      identity,
-      retry: resource.retry,
-      scope,
-      state: value?.state ?? null,
-      unavailable: value !== null && value.state === null,
-      viewerId,
-    }}>
-      {children}
-    </RequestStateContext>
-  )
+  const { error, retry, value } = resource
+  const context = useMemo<RequestStateContextValue>(() => ({
+    childrenError: value?.childrenError ?? null,
+    error,
+    identity,
+    retry,
+    scope,
+    state: value?.state ?? null,
+    unavailable: value !== null && value.state === null,
+    viewerId,
+  }), [error, identity, retry, scope, value, viewerId])
+  return <RequestStateContext value={context}>{children}</RequestStateContext>
 }
 
 export function useRequestState() {
