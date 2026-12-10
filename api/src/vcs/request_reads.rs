@@ -362,9 +362,26 @@ pub(crate) async fn diff_file(
     range: RequestDiffRange,
     path: &ScopePath,
 ) -> Result<ReviewFileDiffResponse, ApiError> {
-    changed_file(state, policy, (request, revision), range, path)
+    if let Some(file) = changed_file(state, policy, (request, revision), range, path).await? {
+        return Ok(file);
+    }
+    let recorded = state
+        .metadata
+        .native_vcs()
+        .request_revision(&request.id, &revision.id)
         .await?
-        .ok_or_else(|| ApiError::not_found("request revision file not found"))
+        .is_some();
+    Err(if recorded {
+        ApiError::not_found("request revision file not found")
+    } else {
+        revision_not_recorded()
+    })
+}
+
+pub(crate) fn revision_not_recorded() -> ApiError {
+    ApiError::not_found(
+        "this revision was pushed before the repository moved to native Scope VCS, so its changes weren't kept",
+    )
 }
 
 fn mode_of(range: &RequestDiffRange) -> RequestComparisonMode {

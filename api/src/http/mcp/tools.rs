@@ -98,7 +98,7 @@ impl Operation {
                 "Show one request: title, description, state, author, base, head commit, and line counts."
             }
             Self::RequestDiff => {
-                "Show what a request changes. Without a path, lists the changed files in its latest revision and returns review_revision_id. With a path and that revision ID, shows the file's diff."
+                "Show what a request changes. Without a path, lists the changed files in its latest revision and returns review_revision_id. With a path and that revision ID, shows the file's diff as unified hunks; pass format full for both whole files instead. A revision whose inspection is Unavailable was pushed before its repository moved to native Scope VCS, so its changes weren't kept."
             }
             Self::RequestCi => {
                 "Show CI for a request's current revision, its review bots, and whether it can merge."
@@ -144,6 +144,7 @@ impl Operation {
                     "request": request,
                     "path": { "type": "string", "description": "File path to diff, such as src/main.rs" },
                     "revision": { "type": "string", "description": "Revision ID; required with path, and selects the listing otherwise" },
+                    "format": { "type": "string", "enum": ["hunks", "full"], "description": "With a path: hunks (default) or full" },
                 }),
                 json!(["repo", "request"]),
             ),
@@ -222,6 +223,10 @@ impl Operation {
                     );
                 }
                 let path = Path((owner, repo, request, required(&args, "revision")?));
+                let mut args = args;
+                if optional(&args, "format")?.is_none() {
+                    args["format"] = json!("hunks");
+                }
                 to_value(get_request_revision_file_diff(state, path, query(&args)?, viewer).await)
             }
             Self::FileRead => {

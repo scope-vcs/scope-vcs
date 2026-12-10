@@ -89,7 +89,12 @@ pub(super) fn diff_request(
             .comparison
             .as_ref()
             .map_or(revision.inspection, |comparison| comparison.inspection);
-        if inspection != RequestRevisionInspectionState::Complete {
+        if inspection == RequestRevisionInspectionState::Unavailable {
+            lines.push(
+                "This revision was pushed before the repository moved to native Scope VCS, so its changes weren't kept."
+                    .to_string(),
+            );
+        } else if inspection != RequestRevisionInspectionState::Complete {
             lines.push(format!(
                 "Inspection is {:?}; the server has not provided a complete file list.",
                 inspection

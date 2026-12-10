@@ -3,6 +3,9 @@ import type { CommitDetail, CommitSummary } from '@/api/types'
 import type { RequestComparisonMode, RequestRevisionListResponse, ViewId } from '@/api/types.generated'
 import type { RequestDiscussion } from '../discussion/request-discussion-types'
 
+export const revisionNotRecorded =
+  'This revision was pushed before the repository moved to native Scope VCS, so its changes weren’t kept.'
+
 type RequestChangeSelection = {
   commit?: string
   revision?: string
@@ -45,9 +48,7 @@ function selectionError(
     return 'This revision or commit is not part of the request.'
   }
   if (commit) return null
-  if (revision.inspection === 'Unavailable') {
-    return 'This revision could not be inspected within the request review limits.'
-  }
+  if (revision.inspection === 'Unavailable') return revisionNotRecorded
   if (revision.inspection === 'Incomplete') {
     return 'This revision’s commit inspection is incomplete.'
   }
@@ -167,7 +168,11 @@ export function requestChangesPresentation(
     ? 'This comparison could not be inspected.'
     : usesCommitFiles || !selectedRevision
       ? selection.error
-      : !aggregate ? 'This comparison could not be inspected.' : null
+      : !aggregate
+        ? selectedRevision.inspection === 'Unavailable'
+          ? revisionNotRecorded
+          : 'This comparison could not be inspected.'
+        : null
   return {
     aggregate,
     commits: usesCommitFiles ? commits : selectedCommit ? [selectedCommit] : [],
