@@ -2,13 +2,19 @@ use crate::{
     auth::viewer::Viewer,
     error::ApiError,
     http::{
+        file_diffs::formatted_file_diff,
         requests::{repo_and_access, visible_request_change},
-        responses::{RequestFileDiffRequest, ReviewFileDiffResponse, recorded_actor_response},
+        responses::{
+            RequestFileDiffRequest, ReviewFileDiffFormat, ReviewFileDiffResponse,
+            recorded_actor_response,
+        },
     },
     state::AppState,
     use_cases::{
         request_diff_file::RequestDiffRange,
-        request_revision_list::{RequestRevisionSelection, canonical_commit_oid, selected_mode},
+        request_revision_list::{
+            RequestRevisionFiles, RequestRevisionSelection, canonical_commit_oid, selected_mode,
+        },
         scope_path_input::normalized_scope_path,
     },
 };
@@ -34,6 +40,7 @@ pub(crate) struct RequestRevisionListRequest {
     pub(crate) comparison: Option<RequestComparisonMode>,
     pub(crate) revision: Option<String>,
     pub(crate) commit: Option<String>,
+    pub(crate) files: Option<RequestRevisionFiles>,
 }
 
 pub(crate) async fn list_request_revisions(
@@ -55,6 +62,7 @@ pub(crate) async fn list_request_revisions(
         comparison: input.comparison,
         revision: input.revision,
         commit: input.commit,
+        files: input.files.unwrap_or_default(),
     };
     let listed =
         crate::vcs::request_reads::list_revisions(&state, &repo, &request, selection).await?;
@@ -132,7 +140,7 @@ pub(crate) async fn get_request_revision_commit_file_diff(
         path,
     )
     .await?;
-    Ok(Json(diff))
+    Ok(Json(formatted_file_diff(diff, input.format)))
 }
 
 async fn request_diff_file_response(

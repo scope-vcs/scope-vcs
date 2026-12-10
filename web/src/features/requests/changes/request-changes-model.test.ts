@@ -81,6 +81,52 @@ for (const view of ['public', 'restricted']) {
   })
 }
 
+test('selected-revision file lists drive every mode while other revisions keep only their counts', () => {
+  const older = revision('revision-1', 1, ['commit-old'])
+  const selected = revision('revision-2', 2, ['commit-new'])
+  for (const commit of older.commits) {
+    commit.files = []
+    commit.change_count = 40
+  }
+  const selectedFiles = selected.commits[0]?.files ?? []
+  for (const mode of ['request', 'commit'] as const) {
+    const response: RequestRevisionListResponse = {
+      comparison: {
+        revision_id: selected.id,
+        mode,
+        base_oid: 'base',
+        head_oid: 'commit-new',
+        files: selectedFiles,
+        inspection: 'Complete',
+      },
+      has_earlier_revisions: false,
+      review_revision_id: selected.id,
+      revisions: [older, selected],
+    }
+    const model = requestChangesPresentation(
+      response,
+      { comparison: mode, commit: mode === 'commit' ? 'commit-new' : undefined },
+      'public',
+      'repo',
+    )
+    assert.equal(model.error, null, mode)
+    assert.deepEqual(model.selectedCommit?.files.map(({ path }) => path), ['/commit-new.txt'], mode)
+    assert.deepEqual(model.commits.map(({ change_count }) => change_count), [1], mode)
+  }
+  const olderModel = requestChangesPresentation(
+    {
+      comparison: null,
+      has_earlier_revisions: false,
+      review_revision_id: selected.id,
+      revisions: [older, selected],
+    },
+    { comparison: 'commit', revision: older.id },
+    'public',
+    'repo',
+  )
+  assert.deepEqual(olderModel.commits.map(({ change_count }) => change_count), [40])
+})
+
 function revision(
   id: string,
   position: number,

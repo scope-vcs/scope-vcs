@@ -4,6 +4,7 @@ use super::*;
 pub(crate) struct RequestComparisonFileDiffRequest {
     pub(crate) path: String,
     pub(crate) comparison: Option<RequestComparisonMode>,
+    pub(crate) format: Option<ReviewFileDiffFormat>,
 }
 
 pub(crate) async fn get_request_revision_file_diff(
@@ -42,5 +43,5 @@ pub(crate) async fn get_request_revision_file_diff(
         path,
     )
     .await?;
-    Ok(Json(diff))
+    Ok(Json(formatted_file_diff(diff, input.format)))
 }

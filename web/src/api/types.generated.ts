@@ -346,13 +346,19 @@ export type HistoryPageRequest = { feed: HistoryFeed | null, view: ViewId | null
 
 export type HistoryEntryRequest = { view: ViewId | null, };
 
-export type HistoryEntryFileDiffRequest = { commit_oid: string | null, visibility_change: string | null, view: ViewId | null, path: string, };
+export type HistoryEntryFileDiffRequest = { commit_oid: string | null, visibility_change: string | null, view: ViewId | null, path: string, format: ReviewFileDiffFormat | null, };
 
-export type RequestFileDiffRequest = { path: string, };
+export type RequestFileDiffRequest = { path: string, format: ReviewFileDiffFormat | null, };
+
+export type ReviewFileDiffFormat = "full" | "hunks";
 
 export type ReviewFileContentResponse = { "kind": "text", text: string, } | { "kind": "binary", oid: string, size_bytes: number, };
 
-export type ReviewFileDiffResponse = { path: string, old_path: string | null, kind: FileChangeKind, old_mode: string | null, new_mode: string | null, old_content: ReviewFileContentResponse | null, new_content: ReviewFileContentResponse | null, };
+export type ReviewFilePatchResponse = { unified: string, old_text: ReviewTextMetricsResponse, new_text: ReviewTextMetricsResponse, };
+
+export type ReviewTextMetricsResponse = { bytes: number, lines: number, max_line_bytes: number, };
+
+export type ReviewFileDiffResponse = { path: string, old_path: string | null, kind: FileChangeKind, old_mode: string | null, new_mode: string | null, old_content: ReviewFileContentResponse | null, new_content: ReviewFileContentResponse | null, patch: ReviewFilePatchResponse | null, };
 
 export type HistoryPageResponse = { feed: HistoryFeed, view: ViewId, repo_id: string, generation: string, head_oid: string | null, entries: Array<HistoryEntrySummaryResponse>, next_cursor: string | null, };
 

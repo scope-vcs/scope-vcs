@@ -14,6 +14,15 @@ export type CodeRenderDiffInput = {
   path: string
 }
 
+export type CodeRenderPatchInput = {
+  budget: CodeRenderDiffInput['budget']
+  kind: 'patch'
+  newLines: number
+  oldLines: number
+  patch: string
+  path: string
+}
+
 export type CodeRenderFileInput = {
   budget: { maxOutputBytes: number }
   kind: 'file'
@@ -21,7 +30,7 @@ export type CodeRenderFileInput = {
   text: string
 }
 
-export type CodeRenderWorkerInput = CodeRenderDiffInput | CodeRenderFileInput
+export type CodeRenderWorkerInput = CodeRenderDiffInput | CodeRenderFileInput | CodeRenderPatchInput
 
 export type CodeRenderWorkerResult =
   | { html: string; kind: 'html' }

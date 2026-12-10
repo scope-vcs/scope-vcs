@@ -1,6 +1,7 @@
 import { createApiClient } from '@/api/client'
 import { renderReviewFileDiff } from '@/features/code-render/code-render-server'
 import { parseHistoryFeed } from './history-inputs'
+import { setReviewDiffFormat } from './review-diff-budget-input'
 import { parseViewId } from './repo-views'
 import type {
   HistoryEntryDetailInput,
@@ -71,6 +72,7 @@ export async function loadHistoryEntryFileDiffForRequest(
   })
 
   if (data.visibility_change) query.set('visibility_change', data.visibility_change)
+  setReviewDiffFormat(query, data.budget)
 
   const diff = await createApiClient().get(
     `${buildApiPath(ApiRouteTemplates.repoHistoryEntryFileDiff, {

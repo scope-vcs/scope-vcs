@@ -24,6 +24,7 @@ import {
   ReviewFileDiffResponseValidator,
 } from './validators.generated'
 import type { LoadRequestBacklogInput } from './request-backlog-input'
+import { setReviewDiffFormat } from './review-diff-budget-input'
 import type { LoadRequestQueueInput } from './request-queue-input'
 
 export async function loadRequestQueueForRequest(
@@ -99,13 +100,13 @@ export async function rateRequestForRequest(
 export async function loadRequestRevisionsForRequest(
   data: RequestParams & { commit_oid?: string; revision_id?: string; comparison?: RequestComparisonMode },
 ): Promise<RequestRevisionListResponse> {
-  const search = new URLSearchParams()
+  const search = new URLSearchParams({ files: 'selected' })
   if (data.revision_id) search.set('revision', data.revision_id)
   if (data.commit_oid) search.set('commit', data.commit_oid)
   if (data.comparison) search.set('comparison', data.comparison)
   const path = requestRoute(ApiRouteTemplates.repoRequestRevisions, data)
   return createApiClient().get(
-    search.size > 0 ? `${path}?${search}` : path,
+    `${path}?${search}`,
     RequestRevisionListResponseValidator,
     { auth: 'optional' },
   )
@@ -136,6 +137,7 @@ export async function loadRequestRevisionFileDiffForRequest(
     revision_id: data.revision_id,
   })
   const search = new URLSearchParams({ comparison: data.comparison, path: data.path })
+  setReviewDiffFormat(search, data.budget)
   const diff = await createApiClient().get(
     `${path}?${search}`,
     ReviewFileDiffResponseValidator,
@@ -157,8 +159,10 @@ async function loadRequestRevisionCommitFileDiffForRequest(
     ApiRouteTemplates.repoRequestRevisionCommitFileDiff,
     data,
   )
+  const search = new URLSearchParams({ path: data.path })
+  setReviewDiffFormat(search, data.budget)
   const diff = await createApiClient().get(
-    `${path}?path=${encodeURIComponent(data.path)}`,
+    `${path}?${search}`,
     ReviewFileDiffResponseValidator,
     { auth: 'optional', signal },
   )
