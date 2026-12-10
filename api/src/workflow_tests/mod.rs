@@ -51,6 +51,7 @@ mod github_checks;
 mod github_connection;
 mod history;
 mod http;
+mod http_caching;
 mod mcp;
 mod native_vcs;
 mod repo_cleanup;
