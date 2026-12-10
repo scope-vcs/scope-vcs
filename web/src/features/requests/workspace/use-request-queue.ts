@@ -2,16 +2,16 @@ import { useCallback, useEffect } from 'react'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { invalidateRepoResources } from '../../repo-detail/repo-resource'
 import { nextRequestAttentionAt } from './request-list-model'
-import { refreshRequestQueue, requestQueueResource, type LoadRequestQueuePage } from './request-queue-cache'
+import { refreshRequestQueue, requestQueueResource, type RequestQueueLoaders } from './request-queue-cache'
 
 export function useRequestQueue(
   scope: string | null,
   identity: string | null,
   version: string,
-  loadPage: LoadRequestQueuePage,
+  loaders: RequestQueueLoaders,
   enabled = true,
 ) {
-  const load = useCallback((signal: AbortSignal) => refreshRequestQueue(identity, loadPage, signal), [identity, loadPage])
+  const load = useCallback((signal: AbortSignal) => refreshRequestQueue(identity, loaders, signal), [identity, loaders])
   const current = useCachedResource({ enabled, identity, version, load, resource: requestQueueResource, fallbackError: 'Could not load requests.' })
   const expiry = current.value ? nextRequestAttentionAt(current.value.pages) : null
   useEffect(() => {

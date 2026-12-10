@@ -14,6 +14,15 @@ pub struct RequestQueuePageResponse {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
+pub struct RequestQueueBootstrapResponse {
+    pub active: RequestQueuePageResponse,
+    pub unclaimed: RequestQueuePageResponse,
+    pub set_aside: RequestQueuePageResponse,
+    pub done: RequestQueuePageResponse,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
 pub struct RequestQueueItemResponse {
     pub attention_at_unix: u64,
     pub request: RequestListItemResponse,

@@ -141,3 +141,52 @@ async fn create_request(
         .await
         .unwrap();
 }
+
+pub(crate) async fn open_fixture(
+    state: &AppState,
+    request_id: &str,
+    submitted_at_unix: u64,
+    title: &str,
+    description: &str,
+) {
+    state
+        .metadata
+        .requests()
+        .mutate_request_for_tests(request_id, |request| {
+            request.title = title.to_string();
+            request.description_markdown = description.to_string();
+            request.lifecycle = scope_domain::requests::RequestLifecycle {
+                submitted_at_unix: Some(submitted_at_unix),
+                ..request.lifecycle.clone()
+            };
+            request.updated_at_unix = submitted_at_unix;
+        })
+        .await
+        .unwrap();
+}
+
+pub(crate) async fn closed_fixture(
+    state: &AppState,
+    request_id: &str,
+    submitted_at_unix: u64,
+    closed_at_unix: u64,
+    title: &str,
+    description: &str,
+) {
+    state
+        .metadata
+        .requests()
+        .mutate_request_for_tests(request_id, |request| {
+            request.title = title.to_string();
+            request.description_markdown = description.to_string();
+            request.lifecycle = scope_domain::requests::RequestLifecycle {
+                submitted_at_unix: Some(submitted_at_unix),
+                closed_at_unix: Some(closed_at_unix),
+                closed_by_user_id: Some(test_owner_id()),
+                ..request.lifecycle.clone()
+            };
+            request.updated_at_unix = closed_at_unix;
+        })
+        .await
+        .unwrap();
+}

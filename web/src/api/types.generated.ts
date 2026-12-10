@@ -404,6 +404,8 @@ export type RequestQueueItemResponse = { attention_at_unix: number, request: Req
 
 export type RequestQueuePageResponse = { requests: Array<RequestQueueItemResponse>, next_cursor: string | null, next_attention_at_unix: number | null, };
 
+export type RequestQueueBootstrapResponse = { active: RequestQueuePageResponse, unclaimed: RequestQueuePageResponse, set_aside: RequestQueuePageResponse, done: RequestQueuePageResponse, };
+
 export type RequestBacklogWorking = "anyone" | "nobody" | "me";
 
 export type RequestBacklogSort = "oldest" | "newest";
@@ -643,6 +645,7 @@ export const ApiRouteTemplates = {
   repoPushIntents: "/v1/repos/{owner}/{repo}/push-intents",
   repoRequests: "/v1/repos/{owner}/{repo}/requests",
   repoRequestQueue: "/v1/repos/{owner}/{repo}/requests/queue",
+  repoRequestQueueBootstrap: "/v1/repos/{owner}/{repo}/requests/queue/bootstrap",
   repoRequestBacklog: "/v1/repos/{owner}/{repo}/requests/backlog",
   repoRequestAsks: "/v1/repos/{owner}/{repo}/requests/asks",
   repoRequestAttention: "/v1/repos/{owner}/{repo}/requests/{request_id}/attention",
