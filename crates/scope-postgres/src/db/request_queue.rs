@@ -58,6 +58,28 @@ pub struct RequestQueueRow {
     pub cursor: RequestQueueCursor,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestQueueBootstrapQuery<'a> {
+    pub repo_id: &'a str,
+    pub viewer_user_id: Option<&'a str>,
+    pub access: RepositoryAccess,
+    pub views: &'a Views,
+    pub request_views: Option<Vec<scope_domain::views::ViewId>>,
+    pub search: Option<&'a RequestSearch>,
+    pub limit: u64,
+    pub now_unix: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct RequestQueueBootstrapPages {
+    pub active: Vec<RequestQueueRow>,
+    pub unclaimed: Vec<RequestQueueRow>,
+    pub set_aside: Vec<RequestQueueRow>,
+    pub done: Vec<RequestQueueRow>,
+    pub users: BTreeMap<String, UserAccount>,
+    pub next_attention_at_unix: Option<u64>,
+}
+
 #[derive(Clone, Debug)]
 pub struct RequestQueuePage {
     pub rows: Vec<RequestQueueRow>,
@@ -87,96 +109,166 @@ impl RequestStore {
         &self,
         input: RequestQueuePageQuery<'_>,
     ) -> Result<RequestQueuePage, PostgresError> {
-        let viewer = input.viewer_user_id.map(str::to_string);
-        let search_text = input
-            .search
-            .and_then(|search| search.text.as_deref())
-            .map(escaped_search_pattern);
-        let search_number =
-            |number: Option<u64>| number.and_then(|number| i64::try_from(number).ok());
-        let after_time = input
-            .after
-            .map(|cursor| u64_to_i64(cursor.updated_at_unix, "queue cursor time"))
-            .transpose()?;
-        let after_id = input.after.map(|cursor| cursor.request_id.clone());
-        let limit = input.limit.min((REQUEST_LIST_MAX_PAGE_SIZE + 1) as u64);
+        let (mut sections, users, next_attention_at_unix) =
+            self.read_queue_sections(&[input]).await?;
+        let rows = sections
+            .pop()
+            .ok_or_else(|| PostgresError::internal_message("expected one queue section"))?;
+        Ok(RequestQueuePage {
+            rows,
+            users,
+            next_attention_at_unix,
+        })
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "request_queue_bootstrap_pages"))]
+    pub async fn request_queue_bootstrap_pages(
+        &self,
+        input: RequestQueueBootstrapQuery<'_>,
+    ) -> Result<RequestQueueBootstrapPages, PostgresError> {
+        let queries = [
+            RequestQueueSection::Active,
+            RequestQueueSection::Unclaimed,
+            RequestQueueSection::SetAside,
+            RequestQueueSection::Done,
+        ]
+        .map(|section| RequestQueuePageQuery {
+            repo_id: input.repo_id,
+            section,
+            viewer_user_id: input.viewer_user_id,
+            access: input.access.clone(),
+            views: input.views,
+            request_views: input.request_views.clone(),
+            search: input.search,
+            after: None,
+            limit: input.limit,
+            now_unix: input.now_unix,
+        });
+        let (sections, users, next_attention_at_unix) = self.read_queue_sections(&queries).await?;
+        let [active, unclaimed, set_aside, done]: [Vec<RequestQueueRow>; 4] =
+            sections
+                .try_into()
+                .map_err(|_| PostgresError::internal_message("expected four queue sections"))?;
+        Ok(RequestQueueBootstrapPages {
+            active,
+            unclaimed,
+            set_aside,
+            done,
+            users,
+            next_attention_at_unix,
+        })
+    }
+
+    async fn read_queue_sections(
+        &self,
+        queries: &[RequestQueuePageQuery<'_>],
+    ) -> Result<
+        (
+            Vec<Vec<RequestQueueRow>>,
+            BTreeMap<String, UserAccount>,
+            Option<u64>,
+        ),
+        PostgresError,
+    > {
+        let first = queries
+            .first()
+            .ok_or_else(|| PostgresError::internal_message("expected at least one section"))?;
         let sql = queue_sql(
-            input.access.clone(),
-            input.viewer_user_id,
-            input.views,
-            input.request_views.as_deref(),
+            first.access.clone(),
+            first.viewer_user_id,
+            first.views,
+            first.request_views.as_deref(),
         );
         let snapshot = begin_metadata_read_snapshot(self.db.as_ref()).await?;
-        let rows = QueueModel::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            sql,
-            [
-                input.repo_id.into(),
-                viewer.clone().into(),
-                input.access.is_maintainer().into(),
-                search_text.into(),
-                input.section.as_str().into(),
-                u64_to_i64(input.now_unix, "queue time")?.into(),
-                after_time.into(),
-                after_id.into(),
-                i64::try_from(limit)
-                    .map_err(PostgresError::internal)?
-                    .into(),
-                input.search.is_some().into(),
-                search_number(input.search.and_then(|search| search.ask_number)).into(),
-                search_number(input.search.and_then(|search| search.github_issue_number)).into(),
-            ],
-        ))
-        .all(&snapshot)
-        .instrument(tracing::info_span!(
-            "request_queue_rows",
-            otel.kind = "client",
-            db.system.name = "postgresql",
-            db.operation.name = "request_queue_rows",
-            scope.request_queue.section = input.section.as_str()
-        ))
-        .await?;
-
-        let mut user_ids = Vec::with_capacity(rows.len() * 2);
-        let mut projected = Vec::with_capacity(rows.len());
-        for row in rows {
-            let row = row.try_into_queue_row(&input)?;
-            user_ids.extend(row.request.author_user_id.clone());
-            user_ids.extend(
-                row.claim
-                    .as_ref()
-                    .map(|claim| claim.claimer_user_id.clone()),
-            );
-            projected.push(row);
+        let mut sections = Vec::with_capacity(queries.len());
+        let mut user_ids = Vec::new();
+        for query in queries {
+            let rows = read_queue_section_rows(&snapshot, &sql, query).await?;
+            user_ids.extend(collect_queue_user_ids(&rows));
+            sections.push(rows);
         }
-        let users = load_users_by_ids(&snapshot, user_ids)
-            .instrument(tracing::info_span!(
-                "load_users_by_ids",
-                otel.kind = "client",
-                db.system.name = "postgresql",
-                db.operation.name = "load_users_by_ids",
-                scope.request_queue.section = input.section.as_str()
-            ))
-            .await?;
-        let next_attention_at_unix = if input.access.is_maintainer() {
+        let users = load_users_by_ids(&snapshot, user_ids).await?;
+        let next_attention_at_unix = if first.access.is_maintainer() {
             next_snooze_expiry(
                 &snapshot,
-                input.repo_id,
-                input.viewer_user_id,
-                input.now_unix,
+                first.repo_id,
+                first.viewer_user_id,
+                first.now_unix,
             )
             .await?
         } else {
             None
         };
-        load_author_records(&snapshot, &input, &mut projected).await?;
+        for rows in &mut sections {
+            load_author_records(&snapshot, first, rows).await?;
+        }
         snapshot.commit().await?;
-        Ok(RequestQueuePage {
-            rows: projected,
-            users,
-            next_attention_at_unix,
-        })
+        Ok((sections, users, next_attention_at_unix))
     }
+}
+
+async fn read_queue_section_rows<C: ConnectionTrait>(
+    conn: &C,
+    sql: &str,
+    input: &RequestQueuePageQuery<'_>,
+) -> Result<Vec<RequestQueueRow>, PostgresError> {
+    let viewer = input.viewer_user_id.map(str::to_string);
+    let search_text = input
+        .search
+        .and_then(|search| search.text.as_deref())
+        .map(escaped_search_pattern);
+    let search_number = |number: Option<u64>| number.and_then(|number| i64::try_from(number).ok());
+    let after_time = input
+        .after
+        .map(|cursor| u64_to_i64(cursor.updated_at_unix, "queue cursor time"))
+        .transpose()?;
+    let after_id = input.after.map(|cursor| cursor.request_id.clone());
+    let limit = input.limit.min((REQUEST_LIST_MAX_PAGE_SIZE + 1) as u64);
+    let rows = QueueModel::find_by_statement(Statement::from_sql_and_values(
+        DatabaseBackend::Postgres,
+        sql.to_string(),
+        [
+            input.repo_id.into(),
+            viewer.into(),
+            input.access.is_maintainer().into(),
+            search_text.into(),
+            input.section.as_str().into(),
+            u64_to_i64(input.now_unix, "queue time")?.into(),
+            after_time.into(),
+            after_id.into(),
+            i64::try_from(limit)
+                .map_err(PostgresError::internal)?
+                .into(),
+            input.search.is_some().into(),
+            search_number(input.search.and_then(|search| search.ask_number)).into(),
+            search_number(input.search.and_then(|search| search.github_issue_number)).into(),
+        ],
+    ))
+    .all(conn)
+    .instrument(tracing::info_span!(
+        "request_queue_rows",
+        otel.kind = "client",
+        db.system.name = "postgresql",
+        db.operation.name = "request_queue_rows",
+        scope.request_queue.section = input.section.as_str()
+    ))
+    .await?;
+    rows.into_iter()
+        .map(|row| row.try_into_queue_row(input))
+        .collect()
+}
+
+fn collect_queue_user_ids(rows: &[RequestQueueRow]) -> Vec<String> {
+    let mut user_ids = Vec::with_capacity(rows.len() * 2);
+    for row in rows {
+        user_ids.extend(row.request.author_user_id.clone());
+        user_ids.extend(
+            row.claim
+                .as_ref()
+                .map(|claim| claim.claimer_user_id.clone()),
+        );
+    }
+    user_ids
 }
 
 async fn load_author_records<C: ConnectionTrait>(

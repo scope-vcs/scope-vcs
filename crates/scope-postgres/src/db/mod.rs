@@ -179,7 +179,8 @@ pub use request_media::{
 };
 pub use request_merge::{NativeRequestMergeCommand, NativeRequestMergeMutation, RejectedMerge};
 pub use request_queue::{
-    RequestQueueCursor, RequestQueuePage, RequestQueuePageQuery, RequestQueueRow,
+    RequestQueueBootstrapPages, RequestQueueBootstrapQuery, RequestQueueCursor, RequestQueuePage,
+    RequestQueuePageQuery, RequestQueueRow,
 };
 pub use request_rows::{RequestListPageQuery, RequestListRow};
 pub use request_stack::{

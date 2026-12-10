@@ -1,9 +1,23 @@
-import type { RequestQueuePageResponse, RequestQueueSection, ViewId } from '../../../api/types.generated'
+import type {
+  RequestQueueBootstrapResponse,
+  RequestQueuePageResponse,
+  RequestQueueSection,
+  ViewId,
+} from '../../../api/types.generated'
 import { replaceEqualDeep } from '../../../lib/structural-sharing'
 import { createRepoResource, repoResourceKey } from '../../repo-detail/repo-resource'
-import { appendQueuePage, REQUEST_QUEUE_SECTION_ORDER, type RequestQueuePages, type RequestQueueViewState } from './request-list-model'
+import {
+  appendQueuePage,
+  REQUEST_QUEUE_SECTION_ORDER,
+  type RequestQueuePages,
+  type RequestQueueViewState,
+} from './request-list-model'
 
-export type LoadRequestQueuePage = (section: RequestQueueSection, cursor: string | null, signal?: AbortSignal) => Promise<RequestQueuePageResponse>
+type LoadRequestQueuePage = (section: RequestQueueSection, cursor: string | null, signal?: AbortSignal) => Promise<RequestQueuePageResponse>
+export type RequestQueueLoaders = {
+  bootstrap: (signal?: AbortSignal) => Promise<RequestQueueBootstrapResponse>
+  page: LoadRequestQueuePage
+}
 
 export const requestQueueResource = createRepoResource<RequestQueueViewState>({
   invalidatedBy: ['requestList'],
@@ -16,16 +30,21 @@ export function requestQueueIdentity(scope: string, view: ViewId, search: string
   return repoResourceKey(scope, view, ...search === null ? [] : [search])
 }
 
-export async function refreshRequestQueue(key: string | null, load: LoadRequestQueuePage, signal: AbortSignal): Promise<RequestQueueViewState> {
+export async function refreshRequestQueue(
+  key: string | null,
+  loaders: RequestQueueLoaders,
+  signal: AbortSignal,
+): Promise<RequestQueueViewState> {
   const previous = key === null ? null : requestQueueResource.peek(key)
+  const bootstrap = await loaders.bootstrap(signal)
   const entries = await Promise.all(REQUEST_QUEUE_SECTION_ORDER.map(async (section) => {
-    let page = await load(section, null, signal)
+    let page = bootstrap[section]
     const depth = previous?.pages[section].requests.length ?? 0
     const cursors = new Set<string>()
     while (page.next_cursor && page.requests.length < depth && !signal.aborted) {
       if (cursors.has(page.next_cursor)) break
       cursors.add(page.next_cursor)
-      page = appendQueuePage(page, await load(section, page.next_cursor, signal))
+      page = appendQueuePage(page, await loaders.page(section, page.next_cursor, signal))
     }
     return [section, page] as const
   }))
@@ -33,11 +52,11 @@ export async function refreshRequestQueue(key: string | null, load: LoadRequestQ
   return replaceEqualDeep(latest, { pages: Object.fromEntries(entries) as RequestQueuePages })
 }
 
-export function warmRequestQueue(key: string, version: string, load: LoadRequestQueuePage) {
-  void requestQueueResource.ensure(key, version, (signal) => refreshRequestQueue(key, load, signal))
+export function warmRequestQueue(key: string, version: string, loaders: RequestQueueLoaders) {
+  void requestQueueResource.ensure(key, version, (signal) => refreshRequestQueue(key, loaders, signal))
 }
 
-export async function loadMoreRequestQueue(key: string, section: RequestQueueSection, load: LoadRequestQueuePage) {
+export async function loadMoreRequestQueue(key: string, section: RequestQueueSection, loaders: RequestQueueLoaders) {
   const snapshot = requestQueueResource.getSnapshot(key)
   const current = snapshot.value
   const cursor = current?.pages[section].next_cursor
@@ -47,7 +66,7 @@ export async function loadMoreRequestQueue(key: string, section: RequestQueueSec
     ...current,
     pages: {
       ...current.pages,
-      [section]: appendQueuePage(current.pages[section], await load(section, cursor, signal)),
+      [section]: appendQueuePage(current.pages[section], await loaders.page(section, cursor, signal)),
     },
   }))
 }

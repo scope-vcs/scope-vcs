@@ -255,6 +255,10 @@ pub fn router(state: AppState) -> Router {
             get(http::request_queue::request_queue),
         )
         .route(
+            routes::REPO_REQUEST_QUEUE_BOOTSTRAP,
+            get(http::request_queue::request_queue_bootstrap),
+        )
+        .route(
             routes::REPO_REQUEST_BACKLOG,
             get(http::request_backlog::request_backlog),
         )

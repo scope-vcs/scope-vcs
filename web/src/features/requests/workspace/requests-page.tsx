@@ -4,7 +4,7 @@ import { useAuth } from '@clerk/tanstack-react-start'
 import { useParams } from '@tanstack/react-router'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useStableCallback } from '@/lib/use-stable-callback'
-import { requestAsksSidebarLoader, requestQueuePageLoader } from '@/routes/-request-workspace-actions'
+import { requestAsksSidebarLoader, requestQueueLoaders } from '@/routes/-request-workspace-actions'
 import { useRepoLayout } from '../../repo-detail/repo-layout-context'
 import { repoResourceScope } from '../../repo-detail/repo-resource-scope'
 import { RepoViewingAsPicker, useViewingAs } from '../../repo-detail/use-viewing-as'
@@ -72,7 +72,7 @@ function RequestWorkspaceContent({
   }, [focus])
   const toggleFocus = useCallback(() => setFocus((value) => !value), [])
   const load = useMemo(
-    () => requestQueuePageLoader({ owner: params.owner, repo: params.repo }, view),
+    () => requestQueueLoaders({ owner: params.owner, repo: params.repo }, view),
     [params.owner, params.repo, view],
   )
   const queue = useRequestQueue(scope, identity, version, load)

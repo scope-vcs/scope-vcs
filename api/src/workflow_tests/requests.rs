@@ -3,9 +3,10 @@ use super::*;
 mod asks;
 mod helpers;
 mod queue;
+mod queue_changes;
 pub(super) use helpers::{
-    create_owner_request, create_public_request, open_asked_request, start_private_request,
-    start_private_request_resolving,
+    closed_fixture, create_owner_request, create_public_request, open_asked_request, open_fixture,
+    start_private_request, start_private_request_resolving,
 };
 
 use scope_postgres::db::AddRequestInviteeCommand;

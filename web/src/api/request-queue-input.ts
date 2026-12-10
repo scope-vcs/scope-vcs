@@ -44,3 +44,18 @@ export function parseLoadRequestQueueInput(
     view,
   }
 }
+
+export type LoadRequestQueueBootstrapInput = RepoParams & {
+  search?: string | null
+  view?: ViewId | null
+}
+
+export function parseLoadRequestQueueBootstrapInput(
+  input: unknown,
+): LoadRequestQueueBootstrapInput {
+  const data = input as Partial<LoadRequestQueueBootstrapInput> | null
+  const params = parseRepoParams(data)
+  const search = typeof data?.search === 'string' ? data.search.trim() : ''
+  const view = typeof data?.view === 'string' && data.view ? parseViewId(data.view) : null
+  return { ...params, search: search || null, view }
+}

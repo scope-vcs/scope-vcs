@@ -2,7 +2,7 @@ import type { RepoParams } from '@/api/types'
 import type { HistoryFeed, RepoSummaryResponse, ViewId } from '@/api/types.generated'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { loadHistoryPage } from '@/routes/-repo-history-actions'
-import { loadRequestQueuePage, requestBacklogPageLoader } from '@/routes/-request-workspace-actions'
+import { requestBacklogPageLoader, requestQueueLoaders } from '@/routes/-request-workspace-actions'
 import { useCallback, useMemo } from 'react'
 import { appendHistoryPage } from '../history/history-pagination'
 import { historyFeedResource } from '../history/history-resource-cache'
@@ -10,11 +10,7 @@ import { repoResourceKey } from '../repo-detail/repo-resource'
 import { loadMoreRequestBacklog, requestBacklogIdentity } from '../requests/backlog/request-backlog-resource'
 import { useRequestBacklog } from '../requests/backlog/use-request-backlog'
 import { REQUEST_QUEUE_SECTION_ORDER } from '../requests/workspace/request-list-model'
-import {
-  loadMoreRequestQueue,
-  requestQueueIdentity,
-  type LoadRequestQueuePage,
-} from '../requests/workspace/request-queue-cache'
+import { loadMoreRequestQueue, requestQueueIdentity } from '../requests/workspace/request-queue-cache'
 import { useRequestQueue } from '../requests/workspace/use-request-queue'
 import type { RepositorySearchResults } from './repository-search-model'
 
@@ -45,14 +41,11 @@ export function useRepositorySearchResults({
   const queueIdentity = scope
     ? requestQueueIdentity(scope, view, search)
     : null
-  const loadQueuePage = useCallback<LoadRequestQueuePage>(
-    (section, cursor, signal) => loadRequestQueuePage({
-      data: { cursor, owner, repo: repoName, search, section, view },
-      signal,
-    }),
+  const queueLoaders = useMemo(
+    () => requestQueueLoaders({ owner, repo: repoName }, view, search),
     [owner, repoName, search, view],
   )
-  const queue = useRequestQueue(scope, queueIdentity, String(repo.change_version), loadQueuePage, enabled)
+  const queue = useRequestQueue(scope, queueIdentity, String(repo.change_version), queueLoaders, enabled)
 
   const historyIdentity = scope ? repoResourceKey(scope, view, feed, ...search ? [search] : []) : null
   const loadHistory = useCallback(
@@ -95,7 +88,7 @@ export function useRepositorySearchResults({
 
   async function loadMoreRequests() {
     if (!queueIdentity) return
-    for (const section of pagedSections) await loadMoreRequestQueue(queueIdentity, section, loadQueuePage)
+    for (const section of pagedSections) await loadMoreRequestQueue(queueIdentity, section, queueLoaders)
   }
 
   async function loadMoreAsks() {
