@@ -20,6 +20,7 @@ pub(crate) mod rotation;
 pub(crate) mod seed;
 mod slab_reads;
 mod storage;
+mod sync_cursor;
 pub(crate) mod web;
 mod write;
 
@@ -65,6 +66,11 @@ pub(crate) fn routes() -> Router<AppState> {
         .route(routes::VCS_OBJECTS, post(objects))
         .route(routes::VCS_REQUEST_REVISIONS, post(request_revision))
         .layer(middleware::from_fn(request_limits::enforce_default_timeout))
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static AFTER_CHECKOUT_SNAPSHOT: std::cell::Cell<Option<futures_util::future::BoxFuture<'static, ()>>>;
 }
 
 pub(crate) use requests::{child_facts as stack_child_facts, current_policy};

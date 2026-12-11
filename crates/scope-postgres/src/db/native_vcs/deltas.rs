@@ -1,11 +1,11 @@
 use super::rows::{self, change_id, seq, seq_column, statement};
 use crate::{
-    db::{NativeVcsStore, begin_metadata_read_snapshot, json::decode_json},
+    db::{NativeCheckoutSnapshot, NativeVcsStore, begin_metadata_read_snapshot, json::decode_json},
     error::PostgresError,
 };
 use scope_domain::views::ZoneId;
 use scope_vcs::ZoneDelta;
-use sea_orm::ConnectionTrait;
+use sea_orm::{ConnectionTrait, DatabaseTransaction};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NativeDeltaPageLimit {
@@ -67,7 +67,84 @@ impl NativeVcsStore {
             ))
             .await?
             .map_or(Ok(0), |row| seq(row.try_get("", "history_floor_seq")?))?;
-        let rows = tx
+        let page = read_deltas(
+            &tx,
+            repo_id,
+            zone,
+            after_seq,
+            through_seq,
+            limit,
+            history_floor_seq,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(page)
+    }
+}
+
+impl NativeCheckoutSnapshot {
+    pub async fn history_was_pruned(&self, zone: &ZoneId) -> Result<bool, PostgresError> {
+        let Some(head) = self
+            .heads
+            .get(zone)
+            .filter(|head| head.history_floor_seq > 0)
+        else {
+            return Ok(false);
+        };
+        let row = self
+            .tx
+            .query_one_raw(statement(
+                "SELECT NOT EXISTS (
+                 SELECT 1 FROM scope_vcs_delta_log
+                 WHERE repo_id = $1 AND zone_id = $2 AND zone_seq = $3
+             ) AND EXISTS (
+                 SELECT 1 FROM scope_vcs_delta_log
+                 WHERE repo_id = $1 AND zone_id = $2 AND zone_seq = $3 + 1 AND parent_seq = $3
+             ) AS pruned",
+                vec![
+                    self.repo_id.as_str().into(),
+                    zone.as_str().into(),
+                    seq_column(head.history_floor_seq)?.into(),
+                ],
+            ))
+            .await?
+            .ok_or_else(|| PostgresError::internal_message("missing history boundary"))?;
+        Ok(row.try_get("", "pruned")?)
+    }
+
+    pub async fn deltas_after(
+        &self,
+        zone: &ZoneId,
+        after_seq: u64,
+        limit: NativeDeltaPageLimit,
+    ) -> Result<NativeDeltaPage, PostgresError> {
+        let head = self
+            .heads
+            .get(zone)
+            .ok_or_else(|| PostgresError::not_found("zone not found"))?;
+        read_deltas(
+            &self.tx,
+            &self.repo_id,
+            zone,
+            after_seq,
+            head.head_seq,
+            limit,
+            head.history_floor_seq,
+        )
+        .await
+    }
+}
+
+async fn read_deltas(
+    tx: &DatabaseTransaction,
+    repo_id: &str,
+    zone: &ZoneId,
+    after_seq: u64,
+    through_seq: u64,
+    limit: NativeDeltaPageLimit,
+    history_floor_seq: u64,
+) -> Result<NativeDeltaPage, PostgresError> {
+    let rows = tx
             .query_all_raw(statement(
                 "WITH candidate AS (
                    SELECT zone_seq, change_id, parent_seq, author_id, message, occurred_at_unix,
@@ -110,39 +187,37 @@ impl NativeVcsStore {
                 ],
             ))
             .await?;
-        tx.commit().await?;
-        let mut page = NativeDeltaPage {
-            history_floor_seq,
-            deltas: Vec::with_capacity(rows.len()),
-            sources: Vec::with_capacity(rows.len()),
-            ops: 0,
-            bytes: 0,
-        };
-        for row in rows {
-            let op_count =
-                usize::try_from(row.try_get::<i64>("", "op_count")?.max(0)).unwrap_or(usize::MAX);
-            let row_bytes =
-                usize::try_from(row.try_get::<i64>("", "row_bytes")?.max(0)).unwrap_or(usize::MAX);
-            page.ops = page.ops.saturating_add(op_count);
-            page.bytes = page.bytes.saturating_add(row_bytes);
-            page.sources.push(NativeDeltaSource {
-                has_other_zones: row.try_get("", "has_other_zones")?,
-                sibling_zones: row
-                    .try_get::<Vec<String>>("", "sibling_zones")?
-                    .into_iter()
-                    .map(rows::zone)
-                    .collect::<Result<_, _>>()?,
-            });
-            page.deltas.push(ZoneDelta {
-                zone_seq: seq(row.try_get("", "zone_seq")?)?,
-                change_id: change_id(&row.try_get::<String>("", "change_id")?)?,
-                parent_seq: seq(row.try_get("", "parent_seq")?)?,
-                author_id: row.try_get("", "author_id")?,
-                message: row.try_get("", "message")?,
-                occurred_at_unix: row.try_get("", "occurred_at_unix")?,
-                ops: decode_json(row.try_get("", "ops_json")?)?,
-            });
-        }
-        Ok(page)
+    let mut page = NativeDeltaPage {
+        history_floor_seq,
+        deltas: Vec::with_capacity(rows.len()),
+        sources: Vec::with_capacity(rows.len()),
+        ops: 0,
+        bytes: 0,
+    };
+    for row in rows {
+        let op_count =
+            usize::try_from(row.try_get::<i64>("", "op_count")?.max(0)).unwrap_or(usize::MAX);
+        let row_bytes =
+            usize::try_from(row.try_get::<i64>("", "row_bytes")?.max(0)).unwrap_or(usize::MAX);
+        page.ops = page.ops.saturating_add(op_count);
+        page.bytes = page.bytes.saturating_add(row_bytes);
+        page.sources.push(NativeDeltaSource {
+            has_other_zones: row.try_get("", "has_other_zones")?,
+            sibling_zones: row
+                .try_get::<Vec<String>>("", "sibling_zones")?
+                .into_iter()
+                .map(rows::zone)
+                .collect::<Result<_, _>>()?,
+        });
+        page.deltas.push(ZoneDelta {
+            zone_seq: seq(row.try_get("", "zone_seq")?)?,
+            change_id: change_id(&row.try_get::<String>("", "change_id")?)?,
+            parent_seq: seq(row.try_get("", "parent_seq")?)?,
+            author_id: row.try_get("", "author_id")?,
+            message: row.try_get("", "message")?,
+            occurred_at_unix: row.try_get("", "occurred_at_unix")?,
+            ops: decode_json(row.try_get("", "ops_json")?)?,
+        });
     }
+    Ok(page)
 }

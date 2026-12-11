@@ -1,5 +1,6 @@
 use super::{
     fsio::{read_json, write_json},
+    push::PendingPush,
     registry::{self, RegisteredWorkspace},
     store::NativeStore,
 };
@@ -46,10 +47,14 @@ pub(crate) struct WorkspaceMarker {
     pub api_url: String,
     pub view: ViewId,
     pub change_id: Option<ChangeId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_digest: Option<String>,
     pub frontier: BTreeMap<ZoneId, u64>,
     pub files: Vec<CachedFile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) pending_push: Option<PendingPush>,
 }
 
 pub(crate) struct WorkspaceIdentity {
@@ -73,9 +78,11 @@ impl WorkspaceMarker {
             api_url: identity.api_url,
             view: identity.view,
             change_id: None,
+            policy_digest: None,
             frontier: BTreeMap::new(),
             files: Vec::new(),
             request: None,
+            pending_push: None,
         }
     }
 
@@ -92,13 +99,34 @@ impl WorkspaceMarker {
         Ok(marker)
     }
 
+    pub(crate) fn require_settled(&self) -> anyhow::Result<()> {
+        if self.pending_push.is_some() {
+            return Err(CliError::conflict("A push is pending. Run scope workspace push again to recover it. If recovery is unavailable, check repository history before using scope workspace abandon-push --yes.").into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn abandon_push(&mut self, root: &Path) -> anyhow::Result<()> {
+        if self.pending_push.take().is_none() {
+            return Err(CliError::usage("No pending push in this workspace").into());
+        }
+        self.persist(root)
+    }
+
     pub(crate) fn set_files(&mut self, mut files: Vec<CachedFile>) {
         files.sort_by(|left, right| left.path.cmp(&right.path));
         self.files = files;
     }
 
-    pub(crate) fn save(&self, root: &Path, store: &NativeStore) -> anyhow::Result<()> {
+    pub(super) fn persist(&self, root: &Path) -> anyhow::Result<()> {
         write_json(&root.join(MARKER_FILE), self)?;
+        #[cfg(unix)]
+        std::fs::File::open(root)?.sync_all()?;
+        Ok(())
+    }
+
+    pub(crate) fn save(&self, root: &Path, store: &NativeStore) -> anyhow::Result<()> {
+        self.persist(root)?;
         registry::record(
             store,
             RegisteredWorkspace {

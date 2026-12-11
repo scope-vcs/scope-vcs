@@ -1,6 +1,6 @@
 use super::{
     client::NativeRemote,
-    fetch::{FetchStats, ViewContext, head_open_request, missing, needs_open, snapshot},
+    fetch::{FetchStats, Synced, ViewContext, head_open_request, missing, needs_open, snapshot},
     fsio::ensure_empty_dir,
     marker::{WorkspaceIdentity, WorkspaceMarker, find_workspace_root},
     materialize::materialize,
@@ -46,6 +46,7 @@ pub(crate) struct CloneTarget<'a> {
 }
 
 pub(crate) struct Workspace {
+    _marker_lock: std::fs::File,
     pub root: PathBuf,
     pub marker: WorkspaceMarker,
     pub store: NativeStore,
@@ -57,6 +58,18 @@ impl Workspace {
     pub(crate) fn discover(start: &Path, store_base: &Path) -> anyhow::Result<Self> {
         let start = absolute(start)?;
         let root = find_workspace_root(&start.canonicalize().unwrap_or(start))?;
+        let locks = store_base.join("workspace-locks");
+        std::fs::create_dir_all(&locks)?;
+        let key = blake3::hash(root.as_os_str().as_encoded_bytes());
+        let marker_lock = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(locks.join(key.to_hex().as_str()))?;
+        marker_lock.try_lock().map_err(|error| {
+            CliError::conflict(format!("cannot lock workspace {}: {error}", root.display()))
+        })?;
         let marker = WorkspaceMarker::load(&root)?;
         let store = NativeStore::open(
             store_base,
@@ -67,6 +80,7 @@ impl Workspace {
         let config = store.require_repo_config()?;
         let labels_authoritative = store.labels_authoritative()?;
         Ok(Self {
+            _marker_lock: marker_lock,
             root,
             marker,
             store,
@@ -171,7 +185,6 @@ pub(crate) fn clone_native(
         &response.repo_id,
         response.incarnation_id.as_deref(),
     )?;
-    store.install_repo_config(target.config, target.labels_authoritative)?;
     let context = ViewContext {
         remote,
         store: &store,
@@ -180,8 +193,9 @@ pub(crate) fn clone_native(
     };
     let mut stats = FetchStats::default();
     context.install_open(&response)?;
+    store.install_repo_config(target.config, target.labels_authoritative)?;
     context.fetch_slabs(&response.published_slabs, &mut stats)?;
-    let mut marker = WorkspaceMarker::new(WorkspaceIdentity {
+    let marker = WorkspaceMarker::new(WorkspaceIdentity {
         repo_id: response.repo_id.clone(),
         incarnation_id: response.incarnation_id.clone(),
         owner: target.owner.to_string(),
@@ -189,13 +203,18 @@ pub(crate) fn clone_native(
         api_url: target.api_url.to_string(),
         view: target.view.clone(),
     });
-    marker.change_id = response.change_id;
     let local = Local {
         store: &store,
         views: target.config.views(),
         destination: &destination,
     };
-    populate(&local, Some(&context), marker, stats)
+    populate(
+        &local,
+        Some(&context),
+        marker,
+        Some(Synced::opened(response)),
+        stats,
+    )
 }
 
 pub(crate) fn add_is_cached(source: &Workspace, view: &ViewId) -> anyhow::Result<bool> {
@@ -226,22 +245,21 @@ pub(crate) fn add_workspace(
     let marker = WorkspaceMarker {
         view: view.clone(),
         change_id: None,
-        frontier: BTreeMap::new(),
         files: Vec::new(),
         request: None,
+        pending_push: None,
         ..source.marker.clone()
     };
-    if let Some(context) = &context
-        && context.needs_open()?
-    {
-        context.open(&mut stats)?;
-    }
+    let opened = match &context {
+        Some(context) if context.needs_open()? => Some(context.open(&mut stats, None)?),
+        _ => None,
+    };
     let local = Local {
         store: &source.store,
         views: source.config.views(),
         destination: &destination,
     };
-    populate(&local, context.as_ref(), marker, stats)
+    populate(&local, context.as_ref(), marker, opened, stats)
 }
 
 struct Local<'a> {
@@ -254,6 +272,7 @@ fn populate(
     local: &Local<'_>,
     fetch: Option<&ViewContext<'_>>,
     mut marker: WorkspaceMarker,
+    opened: Option<Synced>,
     mut stats: FetchStats,
 ) -> anyhow::Result<CheckoutReport> {
     let Local {
@@ -262,14 +281,25 @@ fn populate(
         destination,
     } = *local;
     let (frontier, entries) = snapshot(store, views, &marker.view)?;
+    if let Some(opened) = opened {
+        if opened.frontier != frontier {
+            anyhow::bail!("the shared cache advanced during checkout; retry");
+        }
+        opened.set_marker(&mut marker);
+    } else {
+        if frontier
+            .iter()
+            .any(|(zone, head)| marker.frontier.get(zone) != Some(head))
+        {
+            marker.policy_digest = None;
+        }
+        marker.change_id = store.provenance_for_frontier(&frontier)?;
+        marker.frontier = frontier;
+    }
     if let Some(context) = fetch {
         context.ensure_objects(&entries, &mut stats)?;
     }
     let report = materialize(destination, store, &[], &entries)?;
-    if marker.change_id.is_none() {
-        marker.change_id = store.provenance_for_frontier(&frontier)?;
-    }
-    marker.frontier = frontier;
     marker.set_files(report.files);
     marker.save(destination, store)?;
     Ok(CheckoutReport {

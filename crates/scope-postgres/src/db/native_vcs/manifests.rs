@@ -1,7 +1,7 @@
 use super::rows::{object_id, seq, statement, zone, zone_ids};
 use crate::{
     db::{
-        NativeVcsStore,
+        NativeCheckoutSnapshot,
         integer_columns::{i64_to_u64, u64_to_i64},
     },
     error::PostgresError,
@@ -85,19 +85,18 @@ fn decode(bytes: &[u8]) -> Result<ZoneManifest, PostgresError> {
     ZoneManifest::decode_canonical(bytes).map_err(PostgresError::internal)
 }
 
-impl NativeVcsStore {
+impl NativeCheckoutSnapshot {
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_manifest_indexes"))]
     pub async fn zone_manifest_indexes(
         &self,
-        repo_id: &str,
-        zones: &[ZoneId],
     ) -> Result<BTreeMap<ZoneId, NativeManifestIndex>, PostgresError> {
+        let zones = self.heads.keys().cloned().collect::<Vec<_>>();
         let mut indexes = zones
             .iter()
             .map(|zone| (zone.clone(), NativeManifestIndex::default()))
             .collect::<BTreeMap<_, _>>();
         for row in self
-            .db
+            .tx
             .query_all_raw(statement(
                 "SELECT frontier.zone_id, frontier.head_seq,
                         COALESCE(chunk.chunk_key, '') AS chunk_key,
@@ -111,7 +110,7 @@ impl NativeVcsStore {
                   AND chunk.zone_id = manifest.zone_id
                  WHERE frontier.repo_id = $1 AND frontier.zone_id = ANY($2::text[])
                  ORDER BY frontier.zone_id, chunk_key COLLATE \"C\"",
-                vec![repo_id.into(), zone_ids(zones).into()],
+                vec![self.repo_id.as_str().into(), zone_ids(&zones).into()],
             ))
             .await?
         {
@@ -134,11 +133,10 @@ impl NativeVcsStore {
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_manifest_chunks"))]
     pub async fn zone_manifest_chunks(
         &self,
-        repo_id: &str,
         zone: &ZoneId,
         keys: &[String],
     ) -> Result<BTreeMap<String, Vec<u8>>, PostgresError> {
-        self.db
+        self.tx
             .query_all_raw(statement(
                 "SELECT chunk_key, chunk_bytes FROM scope_vcs_manifest_chunks
                  WHERE repo_id = $1 AND zone_id = $2 AND chunk_key = ANY($3::text[])
@@ -147,7 +145,11 @@ impl NativeVcsStore {
                  FROM scope_vcs_zone_manifests
                  WHERE repo_id = $1 AND zone_id = $2 AND layout = 'whole'
                    AND '' = ANY($3::text[])",
-                vec![repo_id.into(), zone.as_str().into(), keys.to_vec().into()],
+                vec![
+                    self.repo_id.as_str().into(),
+                    zone.as_str().into(),
+                    keys.to_vec().into(),
+                ],
             ))
             .await?
             .into_iter()

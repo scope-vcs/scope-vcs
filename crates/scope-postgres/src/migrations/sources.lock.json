@@ -1,4 +1,5 @@
 {
   "m0146_bridged_ledger.txt": "0fbc4aae770560f3a0343b8906d247870f1e1e7ce2a18c78dc32470e0d67b6b0",
-  "m0146_current_schema_baseline.sql": "fb7013d88ce7bd38a03cc4a3abb300ed89e38dddd20f7f4a4f33ed40aadb006e"
+  "m0146_current_schema_baseline.sql": "fb7013d88ce7bd38a03cc4a3abb300ed89e38dddd20f7f4a4f33ed40aadb006e",
+  "m0147_native_push_receipts.rs": "3208e6215beabc1116d33b4b7e474dffeaada07adae463a411001abe42f349a3"
 }

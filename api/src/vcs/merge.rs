@@ -382,7 +382,6 @@ pub(super) fn native_commit(
         zones,
         slabs: [&input.staged.slabs[..], &slabs[..]].concat(),
         objects: [&input.staged.objects[..], &objects[..]].concat(),
-        consume_ticket: None,
     })
 }
 

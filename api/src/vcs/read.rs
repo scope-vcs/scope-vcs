@@ -4,14 +4,15 @@ use super::{
 use crate::{error::ApiError, state::AppState};
 use scope_domain::views::ZoneId;
 use scope_postgres::db::{
-    NativeDeltaPageLimit, NativeObjectLocation, NativeSlabRecord, NativeZoneFrontier,
-    NativeZoneHead,
+    NativeCheckoutSnapshot, NativeDeltaPageLimit, NativeObjectLocation, NativeSlabRecord,
+    NativeZoneFrontier, NativeZoneHead,
 };
 use scope_vcs::{
     DeltaOp, MAIN_REF, NATIVE_PROTOCOL_VERSION, ObjectId, ObjectsRequest, OpenRequest,
     OpenResponse, PublishedSlabDescriptor, SyncRequest, SyncResponse, WireObject, ZoneDelta,
     ZoneFrontierSummary,
 };
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_WANTED_OBJECTS: usize = 4096;
@@ -82,6 +83,46 @@ fn visible_manifest(
     .map(Some)
 }
 
+async fn checkout_snapshot(
+    state: &AppState,
+    repo: &NativeRepo,
+) -> Result<NativeCheckoutSnapshot, ApiError> {
+    ensure_current_policy(state, repo).await?;
+    let snapshot = state
+        .metadata
+        .native_vcs()
+        .checkout_snapshot(
+            &repo.repo_id,
+            &repo.incarnation_id,
+            &repo.policy_digest,
+            &repo.zones,
+        )
+        .await?;
+    #[cfg(test)]
+    if let Ok(Some(push)) = super::AFTER_CHECKOUT_SNAPSHOT.try_with(std::cell::Cell::take) {
+        push.await;
+    }
+    Ok(snapshot)
+}
+
+fn snapshot_id(repo: &NativeRepo, snapshot: &NativeCheckoutSnapshot) -> Result<String, ApiError> {
+    let heads = snapshot
+        .heads
+        .iter()
+        .map(|(zone, head)| (zone, head.head_seq))
+        .collect::<Vec<_>>();
+    let identity = serde_json::to_vec(&(
+        &repo.repo_id,
+        &repo.incarnation_id,
+        &repo.view,
+        &repo.policy_digest,
+        heads,
+        snapshot.change_id,
+    ))
+    .map_err(ApiError::internal)?;
+    Ok(hex::encode(Sha256::digest(identity)))
+}
+
 pub(super) async fn open(
     state: &AppState,
     repo: NativeRepo,
@@ -93,20 +134,23 @@ pub(super) async fn open(
             "a native manifest cursor requires max_manifest_entries",
         ));
     }
-    ensure_current_policy(state, &repo).await?;
-    let store = state.metadata.native_vcs();
+    let snapshot = checkout_snapshot(state, &repo).await?;
     let page = match request.max_manifest_entries {
         Some(max_entries) => {
             manifest_pages::page(
-                state,
+                &snapshot,
+                &snapshot_id(&repo, &snapshot)?,
                 &repo,
                 request.manifest_cursor.as_deref(),
                 max_entries,
             )
             .await?
         }
-        None => inline_manifests(state, &repo).await?,
+        None => inline_manifests(&snapshot, &repo).await?,
     };
+    let change_id = snapshot.change_id;
+    snapshot.finish().await?;
+    let store = state.metadata.native_vcs();
     let published_slabs = if request.include_history && request.manifest_cursor.is_none() {
         store
             .published_slabs(&repo.repo_id, &repo.incarnation_id, &repo.zones, None)
@@ -119,7 +163,8 @@ pub(super) async fn open(
     };
     Ok(OpenResponse {
         protocol_version: NATIVE_PROTOCOL_VERSION,
-        change_id: store.latest_change(&repo.repo_id, &repo.zones).await?,
+        change_id,
+        policy_digest: Some(repo.policy_digest),
         repo_id: repo.repo_id,
         incarnation_id: Some(repo.incarnation_id),
         view: repo.view,
@@ -132,14 +177,10 @@ pub(super) async fn open(
 }
 
 async fn inline_manifests(
-    state: &AppState,
+    snapshot: &NativeCheckoutSnapshot,
     repo: &NativeRepo,
 ) -> Result<manifest_pages::ManifestPage, ApiError> {
-    let frontiers = state
-        .metadata
-        .native_vcs()
-        .zone_frontiers(&repo.repo_id, &repo.zones)
-        .await?;
+    let frontiers = snapshot.frontiers().await?;
     let mut page = manifest_pages::ManifestPage::default();
     for frontier in frontiers.values() {
         let manifest = visible_manifest(repo, frontier)?;
@@ -170,44 +211,94 @@ pub(super) async fn sync_with_limits(
     limits: SyncLimits,
 ) -> Result<SyncResponse, ApiError> {
     ensure_main(&request.ref_name)?;
-    ensure_current_policy(state, &repo).await?;
-    let store = state.metadata.native_vcs();
-    let heads = store.zone_heads(&repo.repo_id, &repo.zones).await?;
-    let mut deltas = BTreeMap::new();
-    let mut frontier = BTreeMap::new();
-    let mut objects = Vec::new();
-    let mut slab_ids = BTreeMap::<ZoneId, BTreeSet<String>>::new();
-    let mut remaining_deltas = limits.max_deltas;
-    let mut remaining_ops = limits.max_ops;
-    let mut remaining_bytes = limits.max_bytes;
-    let mut remaining_inline_bytes = limits.max_inline_bytes;
-    let mut delivered_any = false;
-    let mut has_more = false;
-    let mut last_change_id = None;
-    for (zone, current) in heads {
-        let known = request.frontier.get(&zone).copied().unwrap_or(0);
-        if known > current.head_seq {
+    let mut snapshot = checkout_snapshot(state, &repo).await?;
+    let identity =
+        super::sync_cursor::pin(state, &repo, &mut snapshot, request.snapshot_id.as_deref())?;
+    let mut response = SyncResponse {
+        incarnation_id: Some(repo.incarnation_id.clone()),
+        policy_digest: Some(repo.policy_digest.clone()),
+        snapshot_id: Some(identity),
+        refresh_required: needs_snapshot_refresh(&repo, &request, &snapshot).await?,
+        change_id: None,
+        frontier: BTreeMap::new(),
+        deltas: BTreeMap::new(),
+        objects: Vec::new(),
+        published_slabs: Vec::new(),
+        has_more: false,
+    };
+    if response.refresh_required {
+        response.frontier = request.frontier;
+    } else {
+        select_deltas(&repo, &snapshot, &request, limits, &mut response).await?;
+    }
+    snapshot.finish().await?;
+    if request.include_objects {
+        add_sync_objects(state, &repo, &mut response, limits.max_inline_bytes).await?;
+    }
+    redaction::credit_deltas(state, &repo, &mut response.deltas).await?;
+    Ok(response)
+}
+
+async fn needs_snapshot_refresh(
+    repo: &NativeRepo,
+    request: &SyncRequest,
+    snapshot: &NativeCheckoutSnapshot,
+) -> Result<bool, ApiError> {
+    let mut refresh_required = false;
+    for (zone, head) in &snapshot.heads {
+        let known = request.frontier.get(zone).copied().unwrap_or(0);
+        let installed = request
+            .checkout
+            .as_ref()
+            .and_then(|checkout| checkout.frontier.get(zone))
+            .copied()
+            .unwrap_or(known);
+        if known.max(installed) > head.head_seq {
             return Err(ApiError::conflict(format!(
                 "client frontier for zone {zone} is ahead of the server"
             )));
         }
-        ensure_after_floor(&zone, known, &current)?;
+        if let Err(error) = ensure_after_floor(zone, known.min(installed), head) {
+            if !request.checkout.as_ref().is_some_and(|checkout| {
+                checkout.policy_digest == repo.policy_digest
+                    && checkout.incarnation_id == repo.incarnation_id
+            }) || !snapshot.history_was_pruned(zone).await?
+            {
+                return Err(error);
+            }
+            refresh_required |= known <= head.history_floor_seq;
+        }
+    }
+    Ok(refresh_required)
+}
+
+async fn select_deltas(
+    repo: &NativeRepo,
+    snapshot: &NativeCheckoutSnapshot,
+    request: &SyncRequest,
+    limits: SyncLimits,
+    response: &mut SyncResponse,
+) -> Result<(), ApiError> {
+    let mut remaining_deltas = limits.max_deltas;
+    let mut remaining_ops = limits.max_ops;
+    let mut remaining_bytes = limits.max_bytes;
+    let mut delivered_any = false;
+    for (zone, current) in &snapshot.heads {
+        let known = request.frontier.get(zone).copied().unwrap_or(0);
         if known == current.head_seq {
-            frontier.insert(zone, current.head_seq);
+            response.frontier.insert(zone.clone(), current.head_seq);
             continue;
         }
         if remaining_deltas == 0 || (delivered_any && (remaining_ops == 0 || remaining_bytes == 0))
         {
-            frontier.insert(zone, known);
-            has_more = true;
+            response.frontier.insert(zone.clone(), known);
+            response.has_more = true;
             continue;
         }
-        let page = store
-            .zone_deltas_after(
-                &repo.repo_id,
-                &zone,
+        let page = snapshot
+            .deltas_after(
+                zone,
                 known,
-                current.head_seq,
                 NativeDeltaPageLimit {
                     max_deltas: remaining_deltas,
                     max_ops: remaining_ops,
@@ -216,14 +307,6 @@ pub(super) async fn sync_with_limits(
                 },
             )
             .await?;
-        ensure_after_floor(
-            &zone,
-            known,
-            &NativeZoneHead {
-                history_floor_seq: page.history_floor_seq,
-                ..current
-            },
-        )?;
         if page
             .deltas
             .first()
@@ -234,9 +317,9 @@ pub(super) async fn sync_with_limits(
             )));
         }
         let delivered_seq = page.deltas.last().map_or(known, |delta| delta.zone_seq);
-        frontier.insert(zone.clone(), delivered_seq);
+        response.frontier.insert(zone.clone(), delivered_seq);
         if delivered_seq < current.head_seq {
-            has_more = true;
+            response.has_more = true;
         }
         if page.deltas.is_empty() {
             continue;
@@ -245,87 +328,82 @@ pub(super) async fn sync_with_limits(
         remaining_deltas = remaining_deltas.saturating_sub(page.deltas.len());
         remaining_ops = remaining_ops.saturating_sub(page.ops);
         remaining_bytes = remaining_bytes.saturating_sub(page.bytes);
-        if let Some(last) = page.deltas.last() {
-            last_change_id = Some(last.change_id);
-        }
         let zone_deltas = page
             .deltas
             .into_iter()
             .zip(&page.sources)
-            .map(|delta| redaction::redact_delta(&repo, &zone, delta))
+            .map(|delta| redaction::redact_delta(repo, zone, delta))
             .collect::<Vec<ZoneDelta>>();
-        if request.include_objects {
-            let ids = zone_deltas
-                .iter()
-                .flat_map(|delta| &delta.ops)
-                .filter_map(|op| match op {
-                    DeltaOp::Upsert { object_id, .. } => Some(*object_id),
-                    DeltaOp::Delete { .. } => None,
-                })
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect::<Vec<_>>();
-            let stored = store
-                .published_objects(&repo.repo_id, std::slice::from_ref(&zone), &ids)
-                .await?
-                .into_iter()
-                .filter(|object| {
-                    if object.location != NativeObjectLocation::Inline {
-                        return true;
-                    }
-                    let Some(next) = remaining_inline_bytes.checked_sub(object.size_bytes) else {
-                        return false;
-                    };
-                    remaining_inline_bytes = next;
-                    true
-                })
-                .collect();
-            let located = storage::locate(state, repo.incarnation(), stored, true).await?;
-            objects.extend(located.inline.into_iter().map(|(id, bytes)| WireObject {
+        response.deltas.insert(zone.clone(), zone_deltas);
+    }
+    if !response.has_more {
+        response.change_id = snapshot.change_id;
+    }
+    Ok(())
+}
+
+async fn add_sync_objects(
+    state: &AppState,
+    repo: &NativeRepo,
+    response: &mut SyncResponse,
+    mut remaining_inline_bytes: u64,
+) -> Result<(), ApiError> {
+    let store = state.metadata.native_vcs();
+    for (zone, zone_deltas) in &response.deltas {
+        let ids = zone_deltas
+            .iter()
+            .flat_map(|delta| &delta.ops)
+            .filter_map(|op| match op {
+                DeltaOp::Upsert { object_id, .. } => Some(*object_id),
+                DeltaOp::Delete { .. } => None,
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let stored = store
+            .published_objects(&repo.repo_id, std::slice::from_ref(zone), &ids)
+            .await?
+            .into_iter()
+            .filter(|object| {
+                if object.location != NativeObjectLocation::Inline {
+                    return true;
+                }
+                let Some(next) = remaining_inline_bytes.checked_sub(object.size_bytes) else {
+                    return false;
+                };
+                remaining_inline_bytes = next;
+                true
+            })
+            .collect();
+        let located = storage::locate(state, repo.incarnation(), stored, true).await?;
+        response
+            .objects
+            .extend(located.inline.into_iter().map(|(id, bytes)| WireObject {
                 zone: zone.clone(),
                 id,
                 bytes,
             }));
-            if !located.slabs.is_empty() {
-                slab_ids
-                    .entry(zone.clone())
-                    .or_default()
-                    .extend(located.slabs.into_keys().map(|slab| slab.slab_id));
-            }
+        if !located.slabs.is_empty() {
+            let ids = located
+                .slabs
+                .into_keys()
+                .map(|slab| slab.slab_id)
+                .collect::<Vec<_>>();
+            response.published_slabs.extend(
+                store
+                    .published_slabs(
+                        &repo.repo_id,
+                        &repo.incarnation_id,
+                        std::slice::from_ref(zone),
+                        Some(&ids),
+                    )
+                    .await?
+                    .into_iter()
+                    .map(descriptor),
+            );
         }
-        deltas.insert(zone, zone_deltas);
     }
-    let mut published_slabs = Vec::new();
-    for (zone, ids) in slab_ids {
-        let ids = ids.into_iter().collect::<Vec<_>>();
-        published_slabs.extend(
-            store
-                .published_slabs(
-                    &repo.repo_id,
-                    &repo.incarnation_id,
-                    std::slice::from_ref(&zone),
-                    Some(&ids),
-                )
-                .await?
-                .into_iter()
-                .map(descriptor),
-        );
-    }
-    redaction::credit_deltas(state, &repo, &mut deltas).await?;
-    let change_id = if has_more {
-        last_change_id
-    } else {
-        store.latest_change(&repo.repo_id, &repo.zones).await?
-    };
-    Ok(SyncResponse {
-        incarnation_id: Some(repo.incarnation_id),
-        change_id,
-        frontier,
-        deltas,
-        objects,
-        published_slabs,
-        has_more,
-    })
+    Ok(())
 }
 
 pub(super) async fn slab(

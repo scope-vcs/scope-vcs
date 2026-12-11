@@ -2434,6 +2434,7 @@ dependencies = [
  "clap_complete",
  "crossterm",
  "ctrlc",
+ "futures-util",
  "getrandom 0.3.4",
  "hex",
  "ignore",

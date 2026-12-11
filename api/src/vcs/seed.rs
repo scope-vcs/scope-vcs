@@ -3,7 +3,7 @@ use super::{
     objects::{self, Uploads},
     paths::{self, ZoneOps},
     revisions::{self, BaseSeqs, RevisionSide},
-    storage, write,
+    storage,
 };
 use crate::{error::ApiError, state::AppState};
 use scope_domain::{policy::ScopePath, repository::Repository, views::ViewId};
@@ -77,6 +77,17 @@ async fn stage(
     storage::stage(state, native.incarnation(), blobs).await
 }
 
+async fn current_frontier(state: &AppState, repo: &NativeRepo) -> Result<BaseSeqs, ApiError> {
+    Ok(state
+        .metadata
+        .native_vcs()
+        .zone_heads(&repo.repo_id, &repo.zones)
+        .await?
+        .into_iter()
+        .map(|(zone, head)| (zone, head.head_seq))
+        .collect())
+}
+
 pub(crate) async fn commit_main(
     state: &AppState,
     repo: &Repository,
@@ -84,7 +95,7 @@ pub(crate) async fn commit_main(
     files: &SeedFiles<'_>,
 ) -> Result<(), ApiError> {
     let native = native_repo(repo, repo.repo_config.views().full());
-    let expected = write::current_frontier(state, &native).await?;
+    let expected = current_frontier(state, &native).await?;
     let (ops, uploads) = changes(files)?;
     let zone_ops = paths::zone_ops(&native.repo_config, &native.view, &ops)?;
     let staged = stage(state, (&native, None), &zone_ops, &uploads).await?;
@@ -113,7 +124,6 @@ pub(crate) async fn commit_main(
             zones,
             slabs: staged.slabs,
             objects: staged.objects,
-            consume_ticket: None,
         })
         .await;
     if let Err(error) = committed {
@@ -140,7 +150,7 @@ pub(crate) async fn main_base(
         .await?
         .ok_or_else(|| ApiError::internal_message("seeded native main is empty"))?;
     Ok(SeedBase {
-        seqs: write::current_frontier(state, &native).await?,
+        seqs: current_frontier(state, &native).await?,
         main_oid,
     })
 }

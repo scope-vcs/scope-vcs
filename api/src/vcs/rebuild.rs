@@ -241,7 +241,6 @@ async fn rebuild(
                 zones,
                 slabs: staged.slabs,
                 objects: staged.objects,
-                consume_ticket: None,
             },
             misplaced
                 .into_iter()

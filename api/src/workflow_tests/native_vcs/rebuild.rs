@@ -69,7 +69,13 @@ async fn native_vcs_rebuild_moves_reclassified_paths_into_their_new_zone() {
             .any(|slab| slab.zone == zone("private"))
     );
 
-    let stale = SyncRequest {
+    let mut stale = SyncRequest {
+        snapshot_id: None,
+        checkout: Some(scope_vcs::SyncCheckout {
+            incarnation_id: before.incarnation_id.clone().unwrap(),
+            policy_digest: before.policy_digest.clone().unwrap(),
+            frontier: before.frontier.clone(),
+        }),
         ref_name: "main".into(),
         frontier: before.frontier.clone(),
         include_objects: true,
@@ -79,6 +85,15 @@ async fn native_vcs_rebuild_moves_reclassified_paths_into_their_new_zone() {
     assert_eq!(status, StatusCode::CONFLICT, "{text}");
     assert!(text.contains("was rebuilt"), "{text}");
     assert!(!text.contains("now private"), "{text}");
+
+    stale.checkout.as_mut().unwrap().policy_digest = full.policy_digest.unwrap();
+    assert_eq!(
+        native
+            .post("sync", "public", Some(&member()), &stale)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
 
     let (status, body) = native
         .post(
@@ -144,6 +159,8 @@ async fn native_vcs_rebuild_moves_reclassified_paths_into_their_new_zone() {
             "public",
             &member(),
             &SyncRequest {
+                snapshot_id: None,
+                checkout: None,
                 ref_name: "main".into(),
                 frontier: BTreeMap::from([(zone("public"), rebuilt[&zone("public")])]),
                 include_objects: true,

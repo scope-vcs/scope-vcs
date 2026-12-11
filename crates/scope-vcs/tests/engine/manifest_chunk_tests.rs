@@ -34,6 +34,7 @@ fn page(
     cursor: Option<&str>,
 ) -> OpenResponse {
     OpenResponse {
+        policy_digest: None,
         protocol_version: NATIVE_PROTOCOL_VERSION,
         repo_id: "owner/repo".into(),
         incarnation_id: Some("inc".into()),
@@ -105,6 +106,10 @@ fn open_pages_verify_chunk_roots_order_and_single_manifest_delivery() {
             .unwrap(),
         OpenPage::Moved
     );
+
+    let mut policy_changed = page(zones.clone(), Vec::new(), None);
+    policy_changed.policy_digest = Some("new-policy".into());
+    assert_eq!(moved.push(policy_changed).unwrap(), OpenPage::Moved);
 
     let mut tampered = OpenPages::default();
     tampered

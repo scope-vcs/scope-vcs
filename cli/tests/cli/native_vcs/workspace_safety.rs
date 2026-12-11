@@ -362,3 +362,121 @@ fn nested_workspaces_are_rejected_on_add_and_ignored_during_scan() {
     assert_eq!(status["clean"], true, "{status}");
     assert!(status["changes"].as_array().unwrap().is_empty(), "{status}");
 }
+
+#[test]
+fn stale_sync_refreshes_without_overwriting_edits_or_accepting_changed_policy() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    let marker_path = private.join(".scope-workspace.json");
+    let original = read(marker_path.clone());
+    fs::write(private.join("src/app.ts"), "local edit\n").unwrap();
+    fs::write(private.join("README.md"), "overlap\n").unwrap();
+    let next = {
+        let mut repo = harness.repo.lock().unwrap();
+        repo.public_floor = 1;
+        repo.commit(
+            &[("/README.md", Some("updated\n")), ("/docs/old.md", None)],
+            false,
+        )
+    };
+    let error = failure(&harness, &private, &["workspace", "sync"]);
+    assert!(error.contains("/README.md"), "{error}");
+    assert_eq!(read(private.join("README.md")), "overlap\n");
+    assert_eq!(read(private.join("docs/old.md")), "old\n");
+    assert_eq!(read(marker_path.clone()), original);
+    fs::write(private.join("README.md"), "hello\n").unwrap();
+    harness.take_log();
+    let synced = harness.run(&private, &["workspace", "sync"]);
+    assert_eq!(harness.take_log(), ["sync private", "open private"]);
+    assert_eq!(read(private.join("README.md")), "updated\n");
+    assert_eq!(read(private.join("src/app.ts")), "local edit\n");
+    assert!(!private.join("docs/old.md").exists());
+    let installed = read(marker_path.clone());
+    let marker: Value = serde_json::from_str(&installed).unwrap();
+    assert_eq!(marker["change_id"], json!(next));
+    assert_eq!(marker["frontier"], json!({"private": 1, "public": 2}));
+    assert_eq!(synced["frontier"], marker["frontier"]);
+    let readme = marker["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|file| file["p"] == "/README.md")
+        .unwrap();
+    assert_eq!(readme["o"], json!(scope_vcs::blob_id(b"updated\n")));
+
+    {
+        let mut repo = harness.repo.lock().unwrap();
+        let mut config = repo.config();
+        config.files.rules[0].path = "/hidden/**".into();
+        repo.config = Some(config);
+        repo.public_floor = 2;
+        repo.commit(&[("/README.md", Some("reclassified\n"))], false);
+    }
+    let error = failure(&harness, &private, &["workspace", "sync"]);
+    assert!(error.contains("policy"), "{error}");
+    assert_eq!(harness.take_log(), ["sync private"]);
+    assert_eq!(read(marker_path), installed);
+    assert_eq!(read(private.join("README.md")), "updated\n");
+}
+
+#[test]
+fn sync_does_not_label_a_newer_shared_manifest_with_an_older_response() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    let marker = private.join(".scope-workspace.json");
+    let original = read(marker.clone());
+    let repo = harness.repo.clone();
+    let mut clone = harness.server.command(harness.work.path());
+    clone.env("SCOPE_VCS_HOME", harness.home.path()).args([
+        "--json",
+        "clone",
+        "owner/repo",
+        "other",
+        "--view",
+        "private",
+        "--native",
+    ]);
+    harness.repo.lock().unwrap().before_sync_reply = Some(Box::new(move |_| {
+        repo.lock()
+            .unwrap()
+            .commit(&[("/README.md", Some("newer\n"))], false);
+        crate::support::assert_success(&clone.output().unwrap(), "clone while sync is in flight");
+    }));
+    let error = failure(&harness, &private, &["workspace", "sync"]);
+    assert!(error.contains("shared cache"), "{error}");
+    assert_eq!(read(marker.clone()), original);
+    assert_eq!(read(private.join("README.md")), "hello\n");
+    let other: Value =
+        serde_json::from_str(&read(harness.dir("other/.scope-workspace.json"))).unwrap();
+    harness.run(&private, &["workspace", "sync"]);
+    let marker: Value = serde_json::from_str(&read(marker)).unwrap();
+    assert_eq!(marker["change_id"], other["change_id"]);
+    assert_eq!(marker["frontier"]["public"], 2);
+    assert_eq!(read(private.join("README.md")), "newer\n");
+}
+
+#[test]
+fn sync_discards_partial_pages_when_only_policy_changes() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    let zone_path = harness.store().join("zones/public.json");
+    let marker_path = private.join(".scope-workspace.json");
+    let zone = read(zone_path.clone());
+    let marker = read(marker_path.clone());
+    {
+        let mut repo = harness.repo.lock().unwrap();
+        repo.commit(&[("/README.md", Some("updated\n"))], false);
+        repo.before_sync_reply = Some(Box::new(|page| {
+            page.has_more = true;
+            page.change_id = None;
+            page.policy_digest = Some("previous-policy".into());
+        }));
+    }
+    harness.take_log();
+    let error = failure(&harness, &private, &["workspace", "sync"]);
+    assert!(error.contains("changed snapshots"), "{error}");
+    assert_eq!(harness.take_log(), ["sync private", "sync private"]);
+    assert_eq!(read(zone_path), zone);
+    assert_eq!(read(marker_path), marker);
+    assert_eq!(read(private.join("README.md")), "hello\n");
+}

@@ -8,6 +8,7 @@ use scope_vcs::{
 use serde::{Serialize, de::DeserializeOwned};
 
 mod backends;
+mod checkout;
 mod dependencies;
 mod git_bridge;
 mod github;
@@ -224,6 +225,8 @@ impl Native {
         include_objects: bool,
     ) -> SyncResponse {
         let request = SyncRequest {
+            snapshot_id: None,
+            checkout: None,
             ref_name: "main".into(),
             frontier: BTreeMap::new(),
             include_objects,
@@ -336,6 +339,8 @@ async fn native_vcs_pushes_and_syncs_each_view_through_only_its_zones() {
     assert_eq!(basic_sync.frontier, full_sync.frontier);
     assert!(basic_sync.objects.is_empty());
     let anonymous = SyncRequest {
+        snapshot_id: None,
+        checkout: None,
         ref_name: "main".into(),
         frontier: BTreeMap::new(),
         include_objects: false,
@@ -495,26 +500,13 @@ async fn native_vcs_apply_requires_possession_of_every_unpublished_object() {
         )
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    let (status, _) = native
-        .apply_raw(
-            "public",
-            &member(),
-            ticket.ticket_id.clone(),
-            &ops,
-            vec![upload(&secret)],
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK);
-    let (status, _) = native
-        .apply_raw(
-            "public",
-            &member(),
-            ticket.ticket_id,
-            &ops,
-            vec![upload(&secret)],
-        )
-        .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    let request = ApplyRequest {
+        ticket_id: ticket.ticket_id,
+        message: "native change".into(),
+        ops: ops.to_vec(),
+        uploaded_objects: vec![upload(&secret)],
+    };
+    let original: ApplyResponse = native.ok("apply", "public", &member(), &request).await;
     let owner_public = native
         .push(
             "public",
@@ -525,6 +517,34 @@ async fn native_vcs_apply_requires_possession_of_every_unpublished_object() {
         .await;
     assert_eq!(owner_public.merged_paths, 1);
 
+    let replay: ApplyResponse = native.ok("apply", "public", &member(), &request).await;
+    assert_eq!(replay, original);
+    assert_ne!(replay.frontier, owner_public.frontier);
+    assert_eq!(
+        native
+            .post("apply", "public", Some(&owner()), &request)
+            .await
+            .0,
+        StatusCode::NOT_FOUND,
+    );
+    let mut changed = request.clone();
+    changed.message.push('!');
+    assert_eq!(
+        native
+            .post("apply", "public", Some(&member()), &changed)
+            .await
+            .0,
+        StatusCode::CONFLICT,
+    );
+    let mut omitted = request.clone();
+    omitted.uploaded_objects.clear();
+    assert_eq!(
+        native
+            .post("apply", "public", Some(&member()), &omitted)
+            .await
+            .0,
+        StatusCode::CONFLICT,
+    );
     let reused = b"public now owns a copy\n".to_vec();
     let first = [upsert("/docs/one.txt", &reused)];
     native
@@ -537,4 +557,22 @@ async fn native_vcs_apply_requires_possession_of_every_unpublished_object() {
         .apply_raw("public", &member(), prepared.ticket_id, &second, Vec::new())
         .await;
     assert_eq!(status, StatusCode::OK);
+    native
+        .state
+        .metadata
+        .repositories()
+        .mutate_repository_for_tests(TEST_REPO_ID, |repo| {
+            for member in &mut repo.collaboration.members {
+                member.permissions.can_push = false;
+            }
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        native
+            .post("apply", "public", Some(&member()), &request)
+            .await
+            .0,
+        StatusCode::FORBIDDEN,
+    );
 }

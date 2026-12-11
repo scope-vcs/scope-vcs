@@ -15,7 +15,7 @@ const repositoryTables = names(`repositories repository_invites repository_invit
   github_webhook_deliveries
   vcs_delta_log vcs_git_anchors vcs_github_commits vcs_main_states vcs_manifest_chunks vcs_objects
   vcs_path_versions vcs_pending_slabs vcs_request_objects vcs_request_revisions vcs_slabs
-  vcs_upload_tickets vcs_zone_frontiers vcs_zone_manifests`);
+  vcs_push_receipts vcs_upload_tickets vcs_zone_frontiers vcs_zone_manifests`);
 const collaborationTables = names(`request_discussion_read_states request_discussion_replies
   request_discussions request_events request_invitees request_links request_ratings request_revisions
   requests

@@ -1,9 +1,9 @@
 use axum::{
     Json, Router,
-    body::Bytes,
+    body::{Body, Bytes},
     extract::{Path, State},
     http::{HeaderMap, StatusCode, header::CONTENT_TYPE},
-    response::IntoResponse,
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use scope_api_contract::routes;
@@ -50,6 +50,8 @@ struct ZoneLog {
     manifest: ZoneManifest,
 }
 
+type SyncHook = Box<dyn FnOnce(&mut SyncResponse) + Send>;
+
 #[derive(Default)]
 pub(crate) struct FakeRepo {
     zones: BTreeMap<ZoneId, ZoneLog>,
@@ -58,10 +60,14 @@ pub(crate) struct FakeRepo {
     slab_of: BTreeMap<ObjectId, (ZoneId, String)>,
     tickets: BTreeMap<String, BTreeMap<ZoneId, u64>>,
     latest: Option<ChangeId>,
+    pub(crate) disconnect_after_apply: bool,
+    pub(crate) lost_apply: Option<(ApplyRequest, ApplyResponse)>,
     changes: u8,
     pub(crate) incarnation_id: Option<String>,
     pub(crate) config: Option<RepoConfig>,
     pub(crate) log: Vec<String>,
+    pub(crate) before_sync_reply: Option<SyncHook>,
+    pub(crate) public_floor: u64,
     pub(crate) sync_objects: Vec<ObjectId>,
     pub(crate) uploads: Vec<ObjectId>,
     pub(crate) wanted: Vec<Vec<ObjectId>>,
@@ -265,6 +271,7 @@ async fn open(
         Vec::new()
     };
     Ok(Json(OpenResponse {
+        policy_digest: Some(scope_vcs::policy_digest(&config)),
         protocol_version: repo.protocol_version.unwrap_or(NATIVE_PROTOCOL_VERSION),
         repo_id: REPO_ID.into(),
         incarnation_id: Some(
@@ -292,12 +299,19 @@ async fn sync(
     let (view, zones) = view_of(&config, &view)?;
     repo.log.push(format!("sync {view}"));
     let views = config.views().clone();
+    let refresh_required = repo.public_floor > 0
+        && request.checkout.as_ref().is_some_and(|checkout| {
+            checkout
+                .frontier
+                .get(&zone("public"))
+                .is_some_and(|seq| *seq <= repo.public_floor)
+        });
     let (mut deltas, mut frontier, mut objects) = (BTreeMap::new(), BTreeMap::new(), Vec::new());
     let mut slabs = BTreeSet::new();
     for zone in &zones {
         let head = repo.head(zone);
         let known = request.frontier.get(zone).copied().unwrap_or(0);
-        if known >= head {
+        if refresh_required || known >= head {
             frontier.insert(zone.clone(), head);
             continue;
         }
@@ -334,7 +348,10 @@ async fn sync(
     }
     repo.sync_objects
         .extend(objects.iter().map(|object: &WireObject| object.id));
-    Ok(Json(SyncResponse {
+    let mut response = SyncResponse {
+        policy_digest: Some(scope_vcs::policy_digest(&config)),
+        snapshot_id: Some(format!("{}-{view}", repo.changes)),
+        refresh_required,
         incarnation_id: Some(
             repo.incarnation_id
                 .clone()
@@ -349,7 +366,13 @@ async fn sync(
             .map(|(zone, slab)| FakeRepo::descriptor(zone, slab))
             .collect(),
         has_more: false,
-    }))
+    };
+    let before_reply = repo.before_sync_reply.take();
+    drop(repo);
+    if let Some(before_reply) = before_reply {
+        tokio::task::block_in_place(|| before_reply(&mut response));
+    }
+    Ok(Json(response))
 }
 
 fn frames(repo: &FakeRepo, headers: &HeaderMap, ids: impl IntoIterator<Item = ObjectId>) -> Frames {
@@ -458,7 +481,7 @@ async fn prepare(
             missing.insert(*object_id);
         }
     }
-    let ticket_id = format!("ticket-{}", repo.tickets.len());
+    let ticket_id = format!("ticket-{}-{}", repo.changes, repo.tickets.len());
     repo.tickets.insert(ticket_id.clone(), expected);
     Ok(Json(PrepareResponse {
         ticket_id,
@@ -472,7 +495,7 @@ async fn apply(
     Path((view, _, _)): Path<(String, String, String)>,
     headers: HeaderMap,
     body: Bytes,
-) -> Reply<ApplyResponse> {
+) -> Result<Response, (StatusCode, String)> {
     if headers
         .get(CONTENT_TYPE)
         .is_none_or(|value| value != UPLOAD_CONTENT_TYPE)
@@ -485,6 +508,14 @@ async fn apply(
     let config = repo.config();
     let (view, zones) = view_of(&config, &view)?;
     repo.log.push(format!("apply {view}"));
+    if let Some((original, receipt)) = &repo.lost_apply
+        && original.ticket_id == request.ticket_id
+    {
+        if *original != request {
+            return Err((StatusCode::CONFLICT, "changed attempt".into()));
+        }
+        return Ok(Json(receipt).into_response());
+    }
     let expected = repo
         .tickets
         .remove(&request.ticket_id)
@@ -508,18 +539,26 @@ async fn apply(
             return Err((StatusCode::BAD_REQUEST, format!("missing {object_id}")));
         }
     }
-    let (change_id, committed_zones) = repo.commit_zones(request.ops, &request.message);
+    let (change_id, committed_zones) = repo.commit_zones(request.ops.clone(), &request.message);
     let frontier = zones
         .iter()
         .map(|zone| (zone.clone(), repo.head(zone)))
         .collect();
-    Ok(Json(ApplyResponse {
+    let response = ApplyResponse {
         change_id,
         frontier,
         committed_zones,
         policy_digest: scope_vcs::policy_digest(&config),
         merged_paths: 0,
-    }))
+    };
+    if std::mem::take(&mut repo.disconnect_after_apply) {
+        repo.lost_apply = Some((request, response));
+        let reset = futures_util::stream::once(async {
+            Err::<Bytes, _>(std::io::Error::from(std::io::ErrorKind::ConnectionReset))
+        });
+        return Ok(Response::new(Body::from_stream(reset)));
+    }
+    Ok(Json(response).into_response())
 }
 
 pub(crate) fn router(shared: Shared) -> Router {

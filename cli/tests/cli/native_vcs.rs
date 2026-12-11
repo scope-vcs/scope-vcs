@@ -432,3 +432,141 @@ fn workspace_push_uploads_only_missing_objects() {
     assert_eq!(paths(&synced["removed"]), ["/docs/old.md"]);
     assert_eq!(read(public.join("README.md")), "pushed readme\n");
 }
+
+#[test]
+fn pending_push_requires_explicit_abandonment_and_preserves_edits() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    fs::write(private.join("README.md"), "original push\n").unwrap();
+    harness.repo.lock().unwrap().disconnect_after_apply = true;
+    assert!(
+        !harness
+            .output(&private, &["workspace", "push", "-m", "original"])
+            .status
+            .success()
+    );
+    fs::write(private.join("README.md"), "later edit\n").unwrap();
+    harness.take_log();
+    for args in [
+        &["workspace", "abandon-push"][..],
+        &["workspace", "sync"],
+        &["request", "start", "separate"],
+        &["request", "push"],
+    ] {
+        assert!(!harness.output(&private, args).status.success());
+    }
+    assert!(harness.take_log().is_empty());
+    assert_eq!(
+        harness.run(&private, &["workspace", "abandon-push", "--yes"])["abandoned"],
+        true
+    );
+    assert_eq!(read(private.join("README.md")), "later edit\n");
+    assert!(
+        !harness
+            .output(&private, &["workspace", "abandon-push", "--yes"])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn workspace_push_recovers_after_disconnect_and_settles_the_installed_snapshot() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    harness.take_log();
+    fs::write(private.join("README.md"), "original push\n").unwrap();
+    {
+        let mut repo = harness.repo.lock().unwrap();
+        repo.commit(&[("/other.txt", Some("before\n"))], false);
+        repo.disconnect_after_apply = true;
+    }
+    let lost = harness.output(&private, &["workspace", "push", "-m", "original"]);
+    assert!(!lost.status.success());
+    assert_eq!(harness.take_log(), ["prepare private", "apply private"]);
+    let lost_apply = harness.repo.lock().unwrap().lost_apply.take().unwrap();
+    fs::write(private.join("README.md"), "later edit\n").unwrap();
+    let unknown = harness.output(&private, &["workspace", "push", "-m", "later"]);
+    assert!(!unknown.status.success());
+    assert_eq!(harness.take_log(), ["apply private"]);
+    let receipt = lost_apply.1.clone();
+    let latest = {
+        let mut repo = harness.repo.lock().unwrap();
+        repo.lost_apply = Some(lost_apply);
+        repo.commit(&[("/other.txt", Some("after\n"))], false)
+    };
+    fs::write(private.join("other.txt"), "untracked edit\n").unwrap();
+    let blocked = harness.output(&private, &["workspace", "push", "-m", "another message"]);
+    assert!(!blocked.status.success());
+    assert_eq!(harness.take_log(), ["apply private", "sync private"]);
+    assert_eq!(read(private.join("other.txt")), "untracked edit\n");
+    fs::remove_file(private.join("other.txt")).unwrap();
+    let recovered = harness.run(&private, &["workspace", "push", "-m", "finish"]);
+    assert_eq!(harness.take_log(), ["sync private"]);
+    assert_eq!(recovered["recovered"], true);
+    assert_eq!(recovered["change_id"], json!(receipt.change_id));
+    assert_eq!(recovered["frontier"], json!(receipt.frontier));
+    assert_eq!(read(private.join("other.txt")), "after\n");
+    assert_eq!(read(private.join("README.md")), "later edit\n");
+    let status = harness.run(&private, &["workspace", "status"]);
+    assert_eq!(status["change_id"], json!(latest));
+    assert_eq!(status["frontier"], json!({"private": 1, "public": 4}));
+    assert_eq!(status["changes"].as_array().unwrap().len(), 1);
+    {
+        let repo = harness.repo.lock().unwrap();
+        assert_eq!(repo.uploads, [blob_id(b"original push\n")]);
+        assert_eq!(repo.content("/README.md").unwrap(), "original push\n");
+    }
+    harness.run(&private, &["workspace", "push", "-m", "later"]);
+    assert_eq!(harness.take_log(), ["prepare private", "apply private"]);
+}
+
+#[test]
+fn workspace_push_refreshes_an_untouched_zone_below_the_history_floor() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    harness.take_log();
+    {
+        let mut repo = harness.repo.lock().unwrap();
+        repo.commit(&[("/README.md", Some("shared change\n"))], false);
+        repo.public_floor = 1;
+    }
+    fs::write(private.join("internal/secret.ts"), "private edit\n").unwrap();
+    let pushed = harness.run(&private, &["workspace", "push", "-m", "private edit"]);
+    assert_eq!(
+        harness.take_log(),
+        [
+            "prepare private",
+            "apply private",
+            "sync private",
+            "open private",
+            "objects private 1"
+        ]
+    );
+    assert_eq!(read(private.join("README.md")), "shared change\n");
+    let status = harness.run(&private, &["workspace", "status"]);
+    assert_eq!(status["clean"], true);
+    assert_eq!(status["frontier"], pushed["frontier"]);
+}
+
+#[test]
+fn workspace_push_installs_changes_already_synced_by_another_view() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    harness.run(
+        &private,
+        &["workspace", "add", "../public", "--view", "public"],
+    );
+    harness
+        .repo
+        .lock()
+        .unwrap()
+        .commit(&[("/README.md", Some("shared change\n"))], false);
+    harness.run(&harness.dir("public"), &["workspace", "sync"]);
+    fs::write(private.join("internal/secret.ts"), "private edit\n").unwrap();
+    let pushed = harness.run(&private, &["workspace", "push", "-m", "private edit"]);
+    assert_eq!(read(private.join("README.md")), "shared change\n");
+    let status = harness.run(&private, &["workspace", "status"]);
+    assert_eq!(status["clean"], true);
+    assert_eq!(status["change_id"], pushed["change_id"]);
+    assert_eq!(status["frontier"], pushed["frontier"]);
+}
