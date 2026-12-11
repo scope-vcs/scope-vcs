@@ -100,6 +100,9 @@ fn commit_stream(
                 stream.push_str(&format!("from :{}\n", commit_mark(parent)));
             }
         }
+        if matches!(content, Content::Full(_)) && commit.parent.is_some() {
+            stream.push_str("deleteall\n");
+        }
         let mut modify = |path: &ScopePath, entry: Option<&ZoneEntry>| match entry {
             Some(entry) => {
                 let mark = marks.get(&entry.object_id).copied().unwrap_or_default();
