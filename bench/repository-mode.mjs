@@ -1,5 +1,6 @@
 const REPOSITORY_MODES = new Set(['spread', 'hot']);
-const HOT_REPOSITORY_WORKLOADS = new Set(['warm-fetch', 'full-clone']);
+export const CONTENTION_WORKLOADS = new Set(['native-disjoint', 'native-overlap', 'native-multi-zone', 'native-maintenance']);
+const HOT_REPOSITORY_WORKLOADS = new Set(['warm-fetch', 'full-clone', ...CONTENTION_WORKLOADS]);
 
 export function validateRepositoryMode(mode, workloads, historyDepths, readReplicaCount) {
   if (!REPOSITORY_MODES.has(mode)) throw new Error(`SCOPE_LOAD_REPOSITORY_MODE must be one of ${[...REPOSITORY_MODES].join(', ')}`);

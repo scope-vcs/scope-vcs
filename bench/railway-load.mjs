@@ -11,20 +11,22 @@ import { writeLinearHistoryStream } from './git-history.mjs';
 import { directoryBytes, message } from './host.mjs';
 import { configuration, publicConfig } from './load-config.mjs';
 import {
-  NATIVE_WORKLOADS, createNativeFetchClients, nativeOperationFor, nativeProtocol, seedNativeFixture,
+  NATIVE_WORKLOADS, createNativeFetchClients, nativeOperationFor, nativeProtocol, nativePush, seedNativeFixture,
 } from './native-load.mjs';
+import { multiZoneFixture, runContention } from './native-contention.mjs';
 import { persistReport } from './load-report.mjs';
 import {
   changedFileCountSlope, historySizeSlope, landingFileSizeSlope, normalizedRates, percentile, round,
   sampleStats, writeSizeSlope,
 } from './metrics.mjs';
-import { fetchClientCount, needsFetchClients } from './repository-mode.mjs';
+import { CONTENTION_WORKLOADS, fetchClientCount, needsFetchClients } from './repository-mode.mjs';
 import { assertSafeTarget } from './target-safety.mjs';
 import {
   writeChangedFiles, writeChunkedRandomPayload, writeLandingFile, writeSeedPayload,
 } from './write-shape.mjs';
 
 const activeCommands = new Set();
+const API_READ_WORKLOADS = new Set(['repo-read', 'tree-read', 'blob-read', 'history-read']);
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) await main();
 
@@ -36,7 +38,7 @@ async function main() {
   await mkdir(runRoot, { recursive: true });
   const cleanup = new FixtureCleanup((fixture) => deleteRepository(config, fixture));
   const report = {
-    version: 6, generatedAt: new Date().toISOString(), apiUrls: config.apiUrls,
+    version: 7, generatedAt: new Date().toISOString(), apiUrls: config.apiUrls,
     config: publicConfig(config),
     workloads: [],
     cleanup: { attemptedRepositories: 0, attemptedClients: 0, failed: [] },
@@ -52,14 +54,17 @@ async function main() {
     console.log(`targets: ${config.apiUrls.join(', ')} · routing: ${config.routingMode} · topology: ${config.topologyLabel} · read replicas: ${config.readReplicaCount} · repeat: ${config.repeatIndex}`);
     console.log(config.rates ? `rates: ${config.rates.join(', ')}/s` : `concurrency: ${config.stages.join(', ')}`);
     console.log('seeding public repositories for read and mixed workloads...');
-    if (nativeProtocol(config)) console.log(`native protocol: ${[...NATIVE_WORKLOADS].join(', ')} run over /vcs/v1; other workloads stay on Git and REST`);
+    if (nativeProtocol(config)) console.log(`native protocol: ${[...NATIVE_WORKLOADS].join(', ')} and writes in mixed and consistency use /vcs/v1`);
     const needsReadFixtures = config.workloads.some((name) => [
       'full-clone', 'code-read', 'repo-read', 'tree-read', 'blob-read', 'history-read',
     ].includes(name));
     const readFixtures = [];
     const churnFixtures = [];
     const mixedFixtures = [];
-    if (config.repositoryMode === 'hot') {
+    const multiZone = config.multiZoneRepo
+      ? multiZoneFixture(config.multiZoneRepo, await apiJson(config, `/v1/repos/${config.multiZoneRepo}/config`))
+      : null;
+    if (config.repositoryMode === 'hot' && (needsReadFixtures || needsFetchClients(config.workloads))) {
       const depth = config.historyDepths[0];
       const fixture = await seedRepository(config, cleanup, runRoot, 'hot', config.readBytes, depth);
       readFixtures.push(fixture);
@@ -101,7 +106,15 @@ async function main() {
     for (const name of config.workloads) {
       if (interrupted) break;
       console.log(`\n${name}`);
-      report.workloads.push(await runStaircase(name, context));
+      if (CONTENTION_WORKLOADS.has(name)) {
+        const fixture = name === 'native-multi-zone' ? multiZone
+          : await seedRepository(config, cleanup, runRoot, name, config.readBytes, config.historyDepths[0]);
+        const result = await runContention(name, context, fixture, endpointFor, runStaircase);
+        report.workloads.push(result);
+        for (const error of result.verification.errors) console.error(error);
+      } else {
+        report.workloads.push(await runStaircase(name, context));
+      }
       await persistReport(report, runRoot);
     }
   } finally {
@@ -135,7 +148,8 @@ export async function runStaircase(name, context, operation = operationFor(name,
       seconds: context.config.warmupSeconds,
       concurrency: context.config.warmupConcurrency,
       operations: result.stats.count,
-      failures: result.stats.count - result.stats.ok,
+      failures: result.stats.count - result.stats.ok - result.expectedConflicts,
+      expectedConflicts: result.expectedConflicts,
     };
   }
   for (const target of context.config.rates || context.config.stages) {
@@ -246,8 +260,6 @@ function operationFor(name, context) {
   throw new Error(`unsupported workload: ${name}`);
 }
 
-const API_READ_WORKLOADS = new Set(['repo-read', 'tree-read', 'blob-read', 'history-read']);
-
 export function apiReadPath(name, fixture) {
   const base = repoPath(fixture);
   if (name === 'repo-read') return base;
@@ -347,6 +359,9 @@ async function timedRateStage(name, targetRate, seconds, operation, context) {
 export function stageResult(name, concurrency, samples, elapsedSeconds, startedAt, completedAt, targetRate = null, nodeScaleLabel = 'unspecified') {
   const result = sampleStats(samples);
   const rates = normalizedRates(result, elapsedSeconds);
+  const conflicts = samples.filter((sample) => sample.expectedConflict);
+  const errors = samples.filter((sample) => !sample.ok && !sample.expectedConflict);
+  const commits = samples.filter((sample) => sample.ok && sample.stage === 'apply');
   return {
     name, concurrency, targetRate, nodeScaleLabel, startedAt, completedAt,
     elapsedSeconds: round(elapsedSeconds),
@@ -354,21 +369,36 @@ export function stageResult(name, concurrency, samples, elapsedSeconds, startedA
     bytesPerSecond: round(result.bytes / elapsedSeconds),
     logicalBytesPerSecond: rates.logicalMiBPerSecond === null ? null : round(rates.logicalMiBPerSecond * 1024 * 1024),
     normalized: rates,
-    errorRate: (result.count - result.ok) / Math.max(1, result.count),
+    errorRate: errors.length / Math.max(1, result.count),
+    expectedConflicts: conflicts.length,
+    maintenanceBoundaries: samples.filter((sample) => sample.maintenanceBoundary).length,
+    latency: {
+      ...Object.fromEntries(['prepareMs', 'applyMs', 'syncMs', 'pushMs', 'cloneMs'].flatMap((phase) => {
+        const values = samples.map((sample) => sample[phase]).filter(Number.isFinite);
+        return values.length ? [[phase, latencyStats(values)]] : [];
+      })),
+      ...(commits.length ? { committedMs: latencyStats(commits.map((sample) => sample.durationMs)) } : {}),
+      ...(conflicts.length ? { conflictMs: latencyStats(conflicts.map((sample) => sample.durationMs)) } : {}),
+    },
     stats: result,
     historySizeSlope: historySizeSlope(samples),
     writeSizeSlope: writeSizeSlope(samples),
     landingFileSizeSlope: landingFileSizeSlope(samples),
     changedFileCountSlope: changedFileCountSlope(samples),
     consistency: consistencyStats(samples),
-    failureBreakdown: failureBreakdown(samples),
-    capacityRejections: capacityRejectionBreakdown(samples),
-    failures: samples.filter((entry) => !entry.ok).slice(0, 5),
+    failureBreakdown: failureBreakdown(errors),
+    capacityRejections: capacityRejectionBreakdown(errors),
+    failures: errors.slice(0, 5),
   };
+}
+
+function latencyStats(values) {
+  return { count: values.length, p50: percentile(values, 0.5), p95: percentile(values, 0.95), p99: percentile(values, 0.99) };
 }
 
 export function evaluateStage(stage, baselineP95Ms, pushBaselineP95Ms = null) {
   const reasons = [];
+  if (CONTENTION_WORKLOADS.has(stage.name) && !stage.stats.ok) reasons.push('no successful writes');
   if (stage.errorRate > 0.01) reasons.push(`error rate ${(stage.errorRate * 100).toFixed(2)}% > 1%`);
   const killed = stage.failureBreakdown?.killed || 0;
   if (killed > 0) reasons.push(`${killed} operation(s) hit the client timeout`);
@@ -405,7 +435,7 @@ export function capacityRejectionBreakdown(samples) {
 function printStage(stage) {
   const gate = stage.gate.healthy ? 'healthy' : `stop: ${stage.gate.reasons.join('; ')}`;
   const target = stage.targetRate ? `r=${stage.targetRate}/s` : `c=${stage.concurrency}`;
-  console.log(`  ${target} · ${stage.throughputPerSecond}/s · completion p95 ${stage.stats.p95Ms}ms · TTFB p95 ${stage.stats.ttfbP95Ms}ms · ${(stage.errorRate * 100).toFixed(2)}% errors · ${gate}`);
+  console.log(`  ${target} · ${stage.throughputPerSecond}/s · completion p95 ${stage.stats.p95Ms}ms · TTFB p95 ${stage.stats.ttfbP95Ms}ms · ${(stage.errorRate * 100).toFixed(2)}% errors · ${stage.expectedConflicts} expected conflicts · ${gate}`);
 }
 
 export async function seedRepository(config, cleanup, runRoot, label, bytes, historyDepth, writeDeltaBytes = 0, landingFileBytes = 0, changedFileCount = 0, attempt = 1) {
@@ -419,16 +449,16 @@ export async function seedRepository(config, cleanup, runRoot, label, bytes, his
     writeDeltaBytes, landingFileBytes, changedFileCount, update: 0,
   });
   try {
-    for (const args of [['init'], ['symbolic-ref', 'HEAD', 'refs/heads/main'], ['config', 'user.email', 'loadtest@scope.local'], ['config', 'user.name', 'Scope Load Test']]) await checkedGit(config, args, fixture.dir);
     await writeSeedPayload(fixture.dir, bytes);
     await writeFile(join(fixture.dir, 'load-update.txt'), 'seed\n');
     if (fixture.landingFileBytes > 0) await writeLandingFile(fixture.dir, fixture.landingFileBytes, 0);
+    if (nativeProtocol(config)) return await seedNativeFixture(config, endpointFor(config, fixture), fixture, remoteView(fixture.pushRemotePath));
+    for (const args of [['init'], ['symbolic-ref', 'HEAD', 'refs/heads/main'], ['config', 'user.email', 'loadtest@scope.local'], ['config', 'user.name', 'Scope Load Test']]) await checkedGit(config, args, fixture.dir);
     await checkedGit(config, ['add', '--all'], fixture.dir);
     await checkedGit(config, ['commit', '-m', `Seed ${label}`], fixture.dir);
     if (historyDepth > 1) await addFixtureHistory(config, fixture.dir, historyDepth - 1);
     const initialPush = await pushCurrentHead(config, fixture);
     if (!initialPush.ok) throw new Error(initialPush.error || 'initial fixture push failed');
-    if (nativeProtocol(config)) await seedNativeFixture(config, endpointFor(config, fixture), fixture, remoteView(fixture.pushRemotePath));
     return fixture;
   } catch (error) {
     if (attempt < 3 && /(?:HTTP |error: )5\d\d/i.test(message(error))) {
@@ -479,6 +509,7 @@ export async function createFetchClients(config, cleanup, runRoot, fixtures) {
 }
 
 async function updateAndPush(config, fixture, iteration, scheduledAt = performance.now(), routeKey = null) {
+  if (nativeProtocol(config)) return nativePush(config, endpointFor(config, fixture, routeKey), fixture, iteration, scheduledAt);
   try {
     fixture.update += 1;
     const marker = `${fixture.update}:${iteration}:${Date.now()}`;

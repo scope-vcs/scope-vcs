@@ -7,14 +7,18 @@ import { pathToFileURL } from 'node:url';
 import { positiveInteger, required } from './env.mjs';
 import { percentile, round } from './metrics.mjs';
 
+const RAILWAY_ENTRY_KEYS = new Set(['attributes', 'level', 'message', 'severity', 'tags', 'timestamp']);
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   await main();
 }
 
 async function main() {
   const environment = required('SCOPE_RAILWAY_ENVIRONMENT');
-  const since = process.env.SCOPE_RAILWAY_SINCE || '1h';
-  const until = process.env.SCOPE_RAILWAY_UNTIL?.trim() || null;
+  const loadPath = process.env.SCOPE_RAILWAY_LOAD_REPORT;
+  const load = loadPath ? JSON.parse(await readFile(loadPath, 'utf8')) : null;
+  const since = process.env.SCOPE_RAILWAY_SINCE || load?.generatedAt || '1h';
+  const until = process.env.SCOPE_RAILWAY_UNTIL?.trim() || load?.completedAt || null;
   const manifest = JSON.parse(await readFile(new URL('../.github/deployment-services.json', import.meta.url), 'utf8'));
   const services = (process.env.SCOPE_RAILWAY_SERVICES || ['api'].map((key) => manifest.services[key].name).join(','))
     .split(',')
@@ -26,22 +30,25 @@ async function main() {
   await mkdir(outputRoot, { recursive: true });
 
   const report = {
-    version: 5,
+    version: 6,
     generatedAt: new Date().toISOString(),
-    runLabel: process.env.SCOPE_BENCH_RUN_LABEL?.trim() || 'unlabeled',
+    runLabel: process.env.SCOPE_BENCH_RUN_LABEL?.trim() || load?.config?.runLabel || 'unlabeled',
     environment,
     since,
     until,
     services: {},
   };
   for (const service of services) {
-    const [logs, restoreLogs, contentLogs, materializationLogs, segmentIngestLogs, segmentRestoreLogs] = await Promise.all([
+    const [logs, restoreLogs, contentLogs, materializationLogs, segmentIngestLogs, segmentRestoreLogs, lockLogs, objectLogs, slabLogs] = await Promise.all([
       railwayLogs(service, environment, since, until, logLines),
       railwayLogs(service, environment, since, until, logLines, '"Git restore operation completed"'),
       railwayLogs(service, environment, since, until, logLines, '"Git content read completed"'),
       railwayLogs(service, environment, since, until, logLines, '"repository Git replica materialization completed"'),
       railwayLogs(service, environment, since, until, logLines, '"Git segment ingest telemetry"'),
       railwayLogs(service, environment, since, until, logLines, '"Git segment restore telemetry"'),
+      railwayLogs(service, environment, since, until, logLines, '"native VCS repository lock timing"'),
+      railwayLogs(service, environment, since, until, logLines, '"object store operation timing"'),
+      railwayLogs(service, environment, since, until, logLines, '"native VCS slab read"'),
     ]);
     const gitLogs = [restoreLogs, contentLogs, materializationLogs].flat();
     const segmentLogs = [segmentIngestLogs, segmentRestoreLogs].flat();
@@ -50,11 +57,21 @@ async function main() {
       if (!message.includes('Git compaction attempt completed')) return [];
       return [{ timestamp: entry.timestamp, ...compactionFields(message) }];
     });
-    const objectStoreOperations = logs.flatMap((entry) => {
+    const nativeLocks = lockLogs.map((entry) => ({ timestamp: entry.timestamp, ...nativeLockFields(logText(entry)) }));
+    const objectStoreOperations = objectLogs.flatMap((entry) => {
       const message = logText(entry);
       if (!message.includes('object store operation timing')) return [];
       return [{ timestamp: entry.timestamp, ...objectStoreFields(message) }];
     });
+    for (const entry of slabLogs) {
+      const message = logText(entry);
+      const fields = numericFields(message, ['requests', 'transferred_bytes', 'returned_bytes', 'elapsed_us', 'wait_us']);
+      objectStoreOperations.push({
+        timestamp: entry.timestamp, operation: `native_get_${textField(message, 'mode')}`,
+        success: booleanField(message, 'success'), cacheHit: booleanField(message, 'cache_hit'),
+        bytes: fields.transferred_bytes, ...fields,
+      });
+    }
     const gitOperations = gitLogs.flatMap((entry) => {
       const message = logText(entry);
       if (!message.includes('Git restore operation completed')
@@ -68,7 +85,7 @@ async function main() {
     });
     const errors = logs.flatMap((entry) => {
       const message = logText(entry);
-      return /Resource temporarily unavailable|capacity is exhausted|failed to spawn|panicked/i.test(message)
+      return /Resource temporarily unavailable|capacity is exhausted|failed to spawn|panicked|deadlock detected|could not serialize access/i.test(message)
         ? [{ timestamp: entry.timestamp, message }]
         : [];
     });
@@ -81,6 +98,9 @@ async function main() {
       resourceSummary: summarizeMetrics(metrics),
       compactions,
       compactionSummary: summarizeCompactions(compactions),
+      nativeLocks,
+      capped: [lockLogs, objectLogs, slabLogs].some(entries => entries.length >= logLines),
+      nativeLockSummary: summarizeNativeLocks(nativeLocks),
       objectStoreOperations,
       objectStoreSummary: summarizeObjectStore(objectStoreOperations),
       gitOperations,
@@ -94,6 +114,9 @@ async function main() {
     };
   }
 
+  const collected = Object.values(report.services);
+  report.nativeStages = nativeStages(load?.workloads || [], collected.flatMap(service => service.nativeLocks),
+    collected.some(service => service.capped));
   const output = join(outputRoot, `telemetry-${runId}.json`);
   const summary = join(outputRoot, `telemetry-${runId}.md`);
   await writeFile(output, `${JSON.stringify(report, null, 2)}\n`);
@@ -151,8 +174,6 @@ function command(program, args, env) {
     });
   });
 }
-
-const RAILWAY_ENTRY_KEYS = new Set(['attributes', 'level', 'message', 'severity', 'tags', 'timestamp']);
 
 export function logText(entry) {
   const { span, ...fields } = { ...entry.attributes, ...entry };
@@ -224,6 +245,49 @@ export function summarizeCapacityRejections(events) {
   return Object.fromEntries(
     groupBy(events, (event) => event.operation).map(([operation, values]) => [operation, values.length]),
   );
+}
+
+export function nativeLockFields(message) {
+  return {
+    repositoryId: textField(message, 'repo_id'),
+    operation: textField(message, 'operation'),
+    outcome: textField(message, 'outcome'),
+    ...numericFields(message, ['begin_us', 'wait_us', 'hold_us', 'query_us']),
+  };
+}
+
+export function nativeStages(workloads, events, capped = false) {
+  return workloads.filter((workload) => workload.repository).flatMap(({ name, repository, stages }) =>
+    stages.map((stage) => {
+      const start = Date.parse(stage.startedAt);
+      const end = Date.parse(stage.completedAt);
+      const samples = events.filter((event) => {
+        const time = Date.parse(event.timestamp);
+        return event.repositoryId === repository && time >= start && time < end;
+      });
+      const locks = summarizeNativeLocks(samples);
+      const waits = timingSummary(samples.filter(event => event.operation === 'commit'), 'wait_us');
+      const committed = (operation) => locks.find((row) => row.operation === operation && row.outcome === 'committed');
+      const writes = committed('commit');
+      return {
+        name, repository, concurrency: stage.concurrency, targetRate: stage.targetRate,
+        valid: !capped && (writes?.count ?? 0) === stage.stats.ok,
+        commits: stage.stats.ok, observedCommits: writes?.count ?? 0, compactions: committed('compact_inline')?.count ?? 0,
+        committedMs: stage.latency.committedMs, waitUs: waits, holdUs: writes?.holdUs, queryUs: writes?.queryUs,
+      };
+    }));
+}
+
+export function summarizeNativeLocks(events) {
+  return groupBy(events, (event) => `${event.repositoryId}:${event.operation}:${event.outcome}`)
+    .map(([, values]) => ({
+      repositoryId: values[0].repositoryId, operation: values[0].operation, outcome: values[0].outcome,
+      count: values.length,
+      beginUs: timingSummary(values, 'begin_us'),
+      waitUs: timingSummary(values, 'wait_us'),
+      holdUs: timingSummary(values, 'hold_us'),
+      queryUs: timingSummary(values, 'query_us'),
+    }));
 }
 
 export function objectStoreFields(message) {
@@ -329,6 +393,10 @@ export function summarizeObjectStore(events) {
       count: values.length,
       failures: values.filter(({ success }) => success === false).length,
       elapsedUs: timingSummary(values, 'elapsed_us'),
+      waitUs: timingSummary(values, 'wait_us'),
+      requests: values.reduce((sum, event) => sum + (event.requests ?? 1), 0),
+      cacheHits: values.filter((event) => event.cacheHit).length,
+      returnedBytes: successful.reduce((sum, event) => sum + (event.returned_bytes ?? 0), 0),
       totalBytes,
       serviceTimeMiBPerSecond: totalElapsedUs > 0 ? round(totalBytes / 1024 / 1024 / (totalElapsedUs / 1_000_000)) : null,
     }];
@@ -408,6 +476,9 @@ function parseJsonLines(value) {
 }
 
 function telemetryMarkdown(report) {
+  const measuredRows = report.nativeStages.map((row) =>
+    `| ${row.name}${row.valid ? '' : ' (incomplete logs)'} | ${row.targetRate ?? row.concurrency} | ${row.observedCommits}/${row.commits} | ${row.compactions} | ${row.committedMs?.p95 ?? 'n/a'} | ${row.committedMs?.p99 ?? 'n/a'} | ${row.waitUs?.p95 ?? 'n/a'} | ${row.holdUs?.p95 ?? 'n/a'} | ${row.queryUs?.p95 ?? 'n/a'} |`,
+  ).join('\n');
   const segmentRows = Object.entries(report.services).flatMap(([service, data]) =>
     Object.entries(data.gitSegmentSummary.phases).map(([phase, summary]) =>
       `| ${service} | ${phase} | ${summary.count} | ${summary.failures} | ${summary.durationUs?.p95 ?? 'n/a'} | ${summary.blockedUs?.p95 ?? 'n/a'} | ${summary.totalBytes} |`,
@@ -421,9 +492,13 @@ function telemetryMarkdown(report) {
     const outcomes = Object.entries(summary.outcomes).map(([name, count]) => `${name}:${count}`).join(', ') || 'none';
     return `| ${service} | ${summary.count} | ${outcomes} | ${summary.queueDelayMs?.p95 ?? 'n/a'} | ${summary.attempts?.maximum ?? 'n/a'} | ${summary.totalMs?.p95 ?? 'n/a'} |`;
   }).join('\n');
+  const lockRows = Object.entries(report.services).flatMap(([service, data]) =>
+    data.nativeLockSummary.map((row) =>
+      `| ${service} | ${row.repositoryId} | ${row.operation} | ${row.outcome} | ${row.count} | ${row.beginUs?.p95 ?? 'n/a'} | ${row.waitUs?.p95 ?? 'n/a'} | ${row.waitUs?.p99 ?? 'n/a'} | ${row.holdUs?.p95 ?? 'n/a'} | ${row.holdUs?.p99 ?? 'n/a'} | ${row.queryUs?.p95 ?? 'n/a'} |`,
+    )).join('\n');
   const objectRows = Object.entries(report.services).flatMap(([service, data]) =>
     Object.entries(data.objectStoreSummary).map(([operation, summary]) =>
-      `| ${service} | ${operation} | ${summary.count} | ${summary.failures} | ${summary.elapsedUs?.p95 ?? 'n/a'} | ${summary.totalBytes} | ${summary.serviceTimeMiBPerSecond ?? 'n/a'} |`,
+      `| ${service} | ${operation} | ${summary.count} | ${summary.failures} | ${summary.elapsedUs?.p95 ?? 'n/a'} | ${summary.elapsedUs?.p99 ?? 'n/a'} | ${summary.requests} | ${summary.totalBytes} | ${summary.returnedBytes} | ${summary.serviceTimeMiBPerSecond ?? 'n/a'} |`,
     )).join('\n');
   const gitOperationRows = Object.entries(report.services).flatMap(([service, data]) =>
     Object.entries(data.gitOperationSummary).map(([operation, summary]) =>
@@ -445,5 +520,13 @@ function telemetryMarkdown(report) {
     Object.entries(data.capacityRejectionSummary).map(([operation, count]) =>
       `| ${service} | ${operation} | ${count} |`,
     )).join('\n') || '| none | none | 0 |';
-  return `# Railway Git storage telemetry\n\nGenerated: ${report.generatedAt}\n\nRun label: ${report.runLabel}\n\nEnvironment: ${report.environment}\n\n## Git segment phases\n\n| Service | Kind/phase | Count | Failures | Duration p95 us | Blocked p95 us | Bytes |\n|---|---|---:|---:|---:|---:|---:|\n${segmentRows}\n\n## Git segment pressure and cleanup\n\n| Service | Peak active ingests | Peak buffered bytes | Minimum disk free bytes | Uploading last | Ready last | Published last | Peak orphans |\n|---|---:|---:|---:|---:|---:|---:|---:|\n${segmentPressureRows}\n\n## Git materialization outcomes\n\n| Service | Cache/path | Count | Duration p95 ms |\n|---|---|---:|---:|\n${materializationRows}\n\n## Git materialization phases\n\n| Service | Operation | Count | Failures | Duration p95 ms | Summed service ms | Bytes |\n|---|---|---:|---:|---:|---:|---:|\n${gitOperationRows}\n\n## Compaction scheduler\n\n| Service | Count | Outcomes | Queue delay p95 ms | Max attempts | Total p95 ms |\n|---|---:|---|---:|---:|---:|\n${compactionRows}\n\n## Capacity rejections\n\n| Service | Operation | Count |\n|---|---|---:|\n${rejectionRows}\n\n## Runtime resources\n\n| Service | Peak CPU cores | Peak RSS MiB |\n|---|---:|---:|\n${resourceRows}\n\n## Object storage\n\n| Service | Operation | Count | Failures | Latency p95 us | Bytes | Service-time MiB/s |\n|---|---|---:|---:|---:|---:|---:|\n${objectRows}\n`;
+  return `# Railway storage telemetry\n\nGenerated: ${report.generatedAt}\n\nRun label: ${report.runLabel}\n\nEnvironment: ${report.environment}\n\n${measuredRows ? `## Measured native writes
+
+| Workload | Concurrency or rate | Logged/accepted commits | Compactions | Push p95 ms | Push p99 ms | Wait p95 µs | Hold p95 µs | Query p95 µs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+${measuredRows}
+
+Exclude incomplete stages. Check the log limit and clock skew if a query reached its cap or commit counts differ. A maintenance stage needs a committed compaction during its measurement window.
+
+` : ''}## Native repository locks\n\n| Service | Repository | Operation | Outcome | Count | Begin p95 µs | Wait p95 µs | Wait p99 µs | Hold p95 µs | Hold p99 µs | Query p95 µs |\n|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|\n${lockRows}\n\nBegin includes pool acquisition. Wait includes the advisory lock round trip. Hold ends at commit acknowledgement or when the client drops an unfinished transaction. Aborted holds exclude asynchronous rollback. Wait percentiles include cancelled lock attempts. Slab replacements, request merges, revision uploads and pin changes can also hold this lock without a timing event. Query time sums statement round trips while holding the lock and excludes commit. For maintenance runs, check for committed compact_inline events during the measured stage.\n\n## Git segment phases\n\n| Service | Kind/phase | Count | Failures | Duration p95 us | Blocked p95 us | Bytes |\n|---|---|---:|---:|---:|---:|---:|\n${segmentRows}\n\n## Git segment pressure and cleanup\n\n| Service | Peak active ingests | Peak buffered bytes | Minimum disk free bytes | Uploading last | Ready last | Published last | Peak orphans |\n|---|---:|---:|---:|---:|---:|---:|---:|\n${segmentPressureRows}\n\n## Git materialization outcomes\n\n| Service | Cache/path | Count | Duration p95 ms |\n|---|---|---:|---:|\n${materializationRows}\n\n## Git materialization phases\n\n| Service | Operation | Count | Failures | Duration p95 ms | Summed service ms | Bytes |\n|---|---|---:|---:|---:|---:|---:|\n${gitOperationRows}\n\n## Compaction scheduler\n\n| Service | Count | Outcomes | Queue delay p95 ms | Max attempts | Total p95 ms |\n|---|---:|---|---:|---:|---:|\n${compactionRows}\n\n## Capacity rejections\n\n| Service | Operation | Count |\n|---|---|---:|\n${rejectionRows}\n\n## Runtime resources\n\n| Service | Peak CPU cores | Peak RSS MiB |\n|---|---:|---:|\n${resourceRows}\n\n## Object storage\n\n| Service | Operation | Count | Failures | Latency p95 µs | Latency p99 µs | Requests | Transferred bytes | Returned blob bytes | Service-time MiB/s |\n|---|---|---:|---:|---:|---:|---:|---:|---:|---:|\n${objectRows}\n`;
 }

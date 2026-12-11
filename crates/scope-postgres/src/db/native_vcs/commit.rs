@@ -13,7 +13,7 @@ use crate::{
 };
 use scope_domain::{repo_config::RepoConfig, views::ZoneId};
 use scope_vcs::{ChangeId, CommittedZone, DeltaOp, ObjectId, ZoneDelta};
-use sea_orm::{ConnectionTrait, DatabaseTransaction, TransactionTrait};
+use sea_orm::{ConnectionTrait, DatabaseTransaction, Statement};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,8 +68,9 @@ impl NativeVcsStore {
         &self,
         commit: NativeCommit,
     ) -> Result<BTreeMap<ZoneId, CommittedZone>, PostgresError> {
-        let tx = self.db.begin().await?;
-        let heads = commit_in(&tx, &commit).await?;
+        let overlap = overlap_query(&commit);
+        let tx = self.begin_locked(&commit.repo_id, "commit").await?;
+        let heads = commit_locked(&tx, &commit, overlap).await?;
         tx.commit().await?;
         Ok(heads)
     }
@@ -118,30 +119,39 @@ pub(in crate::db) async fn commit_in(
     tx: &DatabaseTransaction,
     commit: &NativeCommit,
 ) -> Result<BTreeMap<ZoneId, CommittedZone>, PostgresError> {
-    lock_commit(tx, commit).await?;
-    publish_commit(tx, commit).await
+    let overlap = overlap_query(commit);
+    lock_repository(tx, &commit.repo_id).await?;
+    commit_locked(tx, commit, overlap).await
 }
 
-pub(super) async fn lock_commit(
+async fn commit_locked(
     tx: &DatabaseTransaction,
     commit: &NativeCommit,
-) -> Result<(), PostgresError> {
-    lock_repository(tx, &commit.repo_id).await?;
+    overlap: Option<Statement>,
+) -> Result<BTreeMap<ZoneId, CommittedZone>, PostgresError> {
     fence_repository(
         tx,
         &commit.repo_id,
         &commit.incarnation_id,
         Some(&commit.repo_config),
     )
-    .await
+    .await?;
+    publish_commit(tx, commit, overlap).await
 }
 
 pub(super) async fn publish_commit(
     tx: &DatabaseTransaction,
     commit: &NativeCommit,
+    overlap: Option<Statement>,
 ) -> Result<BTreeMap<ZoneId, CommittedZone>, PostgresError> {
     let heads = commit_zones(tx, commit).await?;
-    reject_path_overlaps(tx, commit).await?;
+    if let Some(query) = overlap
+        && tx.query_one_raw(query).await?.is_some()
+    {
+        return Err(PostgresError::invalid_input(
+            "path overlaps with an existing repository path",
+        ));
+    }
     write_slab_rows(
         tx,
         (&commit.repo_id, &commit.incarnation_id),
@@ -228,6 +238,7 @@ pub(super) async fn fence_repository(
     Ok(())
 }
 
+#[tracing::instrument(name = "native_vcs_lock_wait", skip_all)]
 pub(super) async fn lock_repository(
     tx: &DatabaseTransaction,
     repo_id: &str,
@@ -249,21 +260,22 @@ async fn commit_zone(
     repo_seq: u64,
 ) -> Result<CommittedZone, PostgresError> {
     let repo_id = commit.repo_id.as_str();
-    tx.execute_raw(statement(
-        "INSERT INTO scope_vcs_zone_frontiers (repo_id, zone_id, head_seq, updated_at_unix)
-         VALUES ($1, $2, 0, $3) ON CONFLICT (repo_id, zone_id) DO NOTHING",
-        vec![
-            repo_id.into(),
-            zone.zone.as_str().into(),
-            commit.occurred_at_unix.max(0).into(),
-        ],
-    ))
-    .await?;
     let row = tx
         .query_one_raw(statement(
-            "SELECT head_seq, history_floor_seq FROM scope_vcs_zone_frontiers
+            "WITH created AS (
+                 INSERT INTO scope_vcs_zone_frontiers (repo_id, zone_id, head_seq, updated_at_unix)
+                 VALUES ($1, $2, 0, $3) ON CONFLICT (repo_id, zone_id) DO NOTHING
+                 RETURNING head_seq, history_floor_seq
+             )
+             SELECT head_seq, history_floor_seq FROM created
+             UNION ALL
+             SELECT head_seq, history_floor_seq FROM scope_vcs_zone_frontiers
              WHERE repo_id = $1 AND zone_id = $2",
-            vec![repo_id.into(), zone.zone.as_str().into()],
+            vec![
+                repo_id.into(),
+                zone.zone.as_str().into(),
+                commit.occurred_at_unix.max(0).into(),
+            ],
         ))
         .await?
         .ok_or_else(|| PostgresError::internal_message("zone frontier disappeared"))?;
@@ -400,10 +412,7 @@ async fn paths_moved_since(
         .is_some())
 }
 
-async fn reject_path_overlaps(
-    tx: &DatabaseTransaction,
-    commit: &NativeCommit,
-) -> Result<(), PostgresError> {
+pub(super) fn overlap_query(commit: &NativeCommit) -> Option<Statement> {
     let mut upserted = Vec::<String>::new();
     let mut prefixes = (
         Vec::<String>::new(),
@@ -428,11 +437,10 @@ async fn reject_path_overlaps(
         }
     }
     if upserted.is_empty() {
-        return Ok(());
+        return None;
     }
-    let overlap = tx
-        .query_one_raw(statement(
-            r#"SELECT 1 AS overlap
+    Some(statement(
+        r#"SELECT 1 AS overlap
              FROM unnest($3::text[], $4::text[], $5::bool[]) AS c(zone_id, path, strict)
              JOIN scope_vcs_path_versions existing ON existing.repo_id = $1
                AND existing.path COLLATE "C" = c.path COLLATE "C"
@@ -446,21 +454,14 @@ async fn reject_path_overlaps(
                AND existing.path COLLATE "C" < (u.path || '0') COLLATE "C"
                AND existing.is_latest AND NOT existing.deleted
              LIMIT 1"#,
-            vec![
-                commit.repo_id.as_str().into(),
-                upserted.into(),
-                prefixes.0.into(),
-                prefixes.1.into(),
-                prefixes.2.into(),
-            ],
-        ))
-        .await?;
-    match overlap {
-        Some(_) => Err(PostgresError::invalid_input(
-            "path overlaps with an existing repository path",
-        )),
-        None => Ok(()),
-    }
+        vec![
+            commit.repo_id.as_str().into(),
+            upserted.into(),
+            prefixes.0.into(),
+            prefixes.1.into(),
+            prefixes.2.into(),
+        ],
+    ))
 }
 
 async fn record_path_states(

@@ -19,6 +19,7 @@ mod rows;
 #[cfg(test)]
 mod tests;
 mod tickets;
+mod transaction;
 mod web_reads;
 
 pub use anchors::{

@@ -4,8 +4,8 @@ import { ROUTING_MODES, createEndpointRouter, parseApiUrls } from './endpoint-ro
 import {
   boundedNumber, enumValue, nonEmpty, nonNegativeNumber, positiveInteger, positiveNumber, required,
 } from './env.mjs';
-import { validateRepositoryMode } from './repository-mode.mjs';
-import { validateTargetKind } from './target-safety.mjs';
+import { CONTENTION_WORKLOADS, validateRepositoryMode } from './repository-mode.mjs';
+import { assertRailwayPreview, validateTargetKind } from './target-safety.mjs';
 import { parseChangedFileCounts } from './write-shape.mjs';
 
 const DEFAULT_STAGES = [1, 2, 4, 8];
@@ -13,7 +13,7 @@ const DEFAULT_WORKLOADS = [
   'warm-fetch', 'incremental-fetch', 'full-clone', 'code-read', 'repo-read',
   'tree-read', 'blob-read', 'history-read', 'cold-churn', 'mixed', 'consistency',
 ];
-const SUPPORTED_WORKLOADS = new Set([...DEFAULT_WORKLOADS, 'push-persistence']);
+const SUPPORTED_WORKLOADS = new Set([...DEFAULT_WORKLOADS, 'push-persistence', ...CONTENTION_WORKLOADS]);
 
 export function configuration() {
   const api = required('SCOPE_BENCH_API_URL').replace(/\/$/, '');
@@ -30,6 +30,15 @@ export function configuration() {
   const repositoryMode = nonEmpty('SCOPE_LOAD_REPOSITORY_MODE', 'spread');
   const targetKind = nonEmpty('SCOPE_BENCH_TARGET_KIND', 'loadtest');
   validateTargetKind(targetKind);
+  const protocolLabel = nonEmpty('SCOPE_LOAD_PROTOCOL_LABEL', 'current');
+  const multiZoneRepo = workloads.includes('native-multi-zone') ? required('SCOPE_LOAD_MULTI_ZONE_REPO') : null;
+  if (multiZoneRepo && !/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/.test(multiZoneRepo)) {
+    throw new Error('SCOPE_LOAD_MULTI_ZONE_REPO must name a disposable owner/repository fixture');
+  }
+  if (workloads.some((name) => CONTENTION_WORKLOADS.has(name))) {
+    if (protocolLabel !== 'native') throw new Error('contention workloads require SCOPE_LOAD_PROTOCOL_LABEL=native');
+    for (const api of apiUrls) assertRailwayPreview(api, targetKind);
+  }
   const historyDepths = parseStages(process.env.SCOPE_LOAD_HISTORY_DEPTHS || '1,16,64');
   validateRepositoryMode(repositoryMode, workloads, historyDepths, process.env.SCOPE_LOAD_READ_REPLICA_COUNT);
   return {
@@ -61,7 +70,7 @@ export function configuration() {
     apiPermitLimits: apiPermitLimits(),
     nodeScaleLabel: nonEmpty('SCOPE_LOAD_NODE_SCALE_LABEL', 'unspecified'),
     readReplicaCount: positiveInteger('SCOPE_LOAD_READ_REPLICA_COUNT', 1),
-    protocolLabel: nonEmpty('SCOPE_LOAD_PROTOCOL_LABEL', 'current'),
+    protocolLabel, multiZoneRepo,
     runLabel: nonEmpty('SCOPE_BENCH_RUN_LABEL', 'unlabeled'),
     topologyLabel: nonEmpty('SCOPE_LOAD_TOPOLOGY_LABEL', routingMode),
     repeatIndex: positiveInteger('SCOPE_LOAD_REPEAT_INDEX', 1),
