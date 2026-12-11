@@ -14,6 +14,47 @@ use scope_postgres::db::AddRequestInviteeCommand;
 const REQUEST_HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 #[tokio::test]
+async fn request_list_pages_by_creation_time_and_continues_legacy_id_order() {
+    let state = test_state_with_readme().await;
+    cache_test_jwks(&state);
+    for (id, created) in [("req_a", 2), ("req_b", 3), ("req_d", 4), ("req_c", 4)] {
+        helpers::create_owner_request_at(&state, id, REQUEST_HEAD, created).await;
+    }
+    open_fixture(&state, "req_a", 9, "Updated later", "").await;
+    let app = router(state);
+    let page = async |query: &str| {
+        let uri = format!("/v1/repos/owner/repo/requests?{query}");
+        let response = get(app.clone(), &uri, Some(&bearer_header())).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        response_json(response).await
+    };
+
+    let first = page("limit=1").await;
+    assert_eq!(request_ids(&first), ["req_c"]);
+    let next = first["next_cursor"].as_str().unwrap();
+    let last = page(&format!("cursor={next}")).await;
+    assert_eq!(request_ids(&last), ["req_d", "req_b", "req_a"]);
+    assert!(last["next_cursor"].is_null());
+
+    let legacy = page("limit=1&cursor=v1:req_a").await;
+    assert_eq!(request_ids(&legacy), ["req_b"]);
+    let next = legacy["next_cursor"].as_str().unwrap();
+    let last = page(&format!("cursor={next}")).await;
+    assert_eq!(request_ids(&last), ["req_c", "req_d"]);
+
+    for cursor in ["v2:4:req:c", "v2:9223372036854775808:req_a"] {
+        let uri = format!("/v1/repos/owner/repo/requests?cursor={cursor}");
+        assert_eq!(
+            get(app.clone(), &uri, Some(&bearer_header()))
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST,
+            "{cursor}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn request_lists_and_queues_read_request_metadata() {
     let state = test_state_with_readme().await;
     cache_test_jwks(&state);

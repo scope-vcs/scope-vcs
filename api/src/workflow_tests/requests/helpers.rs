@@ -5,12 +5,22 @@ use scope_domain::requests::{
 use scope_domain::views::ViewId;
 
 pub(crate) async fn create_owner_request(state: &AppState, request_id: &str, head_oid: &str) {
+    create_owner_request_at(state, request_id, head_oid, 2).await;
+}
+
+pub(super) async fn create_owner_request_at(
+    state: &AppState,
+    request_id: &str,
+    head_oid: &str,
+    created_at_unix: u64,
+) {
     create_request(
         state,
         request_id,
         test_owner_id(),
         ViewId::parse("private").unwrap(),
         head_oid,
+        created_at_unix,
     )
     .await;
 }
@@ -27,6 +37,7 @@ pub(crate) async fn create_public_request(
         author_user_id,
         ViewId::parse("public").unwrap(),
         head_oid,
+        2,
     )
     .await;
 }
@@ -104,6 +115,7 @@ async fn create_request(
     author_user_id: String,
     view: ViewId,
     head_oid: &str,
+    created_at_unix: u64,
 ) {
     let (role, title) = if scope_domain::views::Views::builtin().is_full(&view) {
         (RequestActorRole::Owner, "Owner request")
@@ -126,7 +138,7 @@ async fn create_request(
             view,
             main_ancestor_oid: REQUEST_HEAD.to_string(),
             event_id: format!("event_{request_id}_started"),
-            now_unix: 2,
+            now_unix: created_at_unix,
         })
         .await
         .unwrap();
@@ -136,7 +148,7 @@ async fn create_request(
             actor_user_id: author_user_id,
             expected_old_head_oid: None,
             new_head_oid: head_oid.to_string(),
-            now_unix: 3,
+            now_unix: created_at_unix + 1,
         })
         .await
         .unwrap();

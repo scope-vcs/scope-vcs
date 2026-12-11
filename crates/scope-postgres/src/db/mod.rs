@@ -182,7 +182,7 @@ pub use request_queue::{
     RequestQueueBootstrapPages, RequestQueueBootstrapQuery, RequestQueueCursor, RequestQueuePage,
     RequestQueuePageQuery, RequestQueueRow,
 };
-pub use request_rows::{RequestListPageQuery, RequestListRow};
+pub use request_rows::{RequestListCursor, RequestListPageQuery, RequestListRow};
 pub use request_stack::{
     RequestBasePublicationFacts, RequestParentPublicationFacts, RequestStackChildFacts,
 };

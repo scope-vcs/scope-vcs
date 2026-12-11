@@ -31,6 +31,7 @@ pub struct RequestListRow {
     pub submitted_at_unix: Option<u64>,
     pub closed_at_unix: Option<u64>,
     pub merged_at_unix: Option<u64>,
+    pub created_at_unix: u64,
     pub updated_at_unix: u64,
     pub activity_version: u64,
     pub has_pushed_head: bool,
@@ -45,13 +46,19 @@ pub(in crate::db) struct RequestListReader<'a> {
     pub(in crate::db) views: &'a Views,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestListCursor<'a> {
+    LegacyId(&'a str),
+    Created { created_at_unix: i64, id: &'a str },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestListPageQuery<'a> {
     pub repo_id: &'a str,
     pub viewer_user_id: Option<&'a str>,
     pub access: RepositoryAccess,
     pub views: &'a Views,
-    pub after_id: Option<&'a str>,
+    pub after: Option<RequestListCursor<'a>>,
     pub name: Option<&'a str>,
     pub limit: u64,
 }
@@ -79,6 +86,7 @@ pub(in crate::db) struct RequestListModel {
     submitted_at_unix: Option<i64>,
     closed_at_unix: Option<i64>,
     merged_at_unix: Option<i64>,
+    created_at_unix: i64,
     updated_at_unix: i64,
     activity_version: i64,
     has_pushed_head: bool,
@@ -170,6 +178,10 @@ impl RequestListModel {
             submitted_at_unix,
             closed_at_unix,
             merged_at_unix,
+            created_at_unix: integer_columns::i64_to_u64(
+                self.created_at_unix,
+                "request creation time",
+            )?,
             updated_at_unix: integer_columns::i64_to_u64(
                 self.updated_at_unix,
                 "request update time",
@@ -224,25 +236,41 @@ where
 fn request_list_select(
     input: &RequestListPageQuery<'_>,
 ) -> Result<sea_orm::Select<entities::request::Entity>, PostgresError> {
+    use entities::request::Column;
+
     let mut query = request_list_projection(input.viewer_user_id)
-        .filter(entities::request::Column::RepoId.eq(input.repo_id))
-        .order_by_asc(entities::request::Column::Id)
+        .filter(Column::RepoId.eq(input.repo_id))
         .limit(std::cmp::min(
             input.limit,
             (REQUEST_LIST_MAX_PAGE_SIZE + 1) as u64,
         ));
-    if let Some(after_id) = input.after_id {
-        query = query.filter(entities::request::Column::Id.gt(after_id));
+    if let Some(RequestListCursor::LegacyId(id)) = input.after {
+        query = query.filter(Column::Id.gt(id));
+    } else {
+        query = query.order_by_desc(Column::CreatedAtUnix);
+        if let Some(RequestListCursor::Created {
+            created_at_unix,
+            id,
+        }) = input.after
+        {
+            query = query.filter(
+                Column::CreatedAtUnix
+                    .lt(created_at_unix)
+                    .or(Column::CreatedAtUnix
+                        .eq(created_at_unix)
+                        .and(Column::Id.gt(id))),
+            );
+        }
     }
     if let Some(name) = input.name {
-        query = query.filter(entities::request::Column::Name.eq(name));
+        query = query.filter(Column::Name.eq(name));
     }
     query = query.filter(request_list_condition(&request_list_predicate(
         input.access.clone(),
         input.viewer_user_id,
         input.views,
     ))?);
-    Ok(query)
+    Ok(query.order_by_asc(Column::Id))
 }
 
 pub(in crate::db) fn request_list_condition(
@@ -326,6 +354,7 @@ pub(in crate::db) fn request_list_projection(
         .column(entities::request::Column::SubmittedAtUnix)
         .column(entities::request::Column::ClosedAtUnix)
         .column(entities::request::Column::MergedAtUnix)
+        .column(entities::request::Column::CreatedAtUnix)
         .column(entities::request::Column::UpdatedAtUnix)
         .column(entities::request::Column::ActivityVersion)
         .expr_as(
