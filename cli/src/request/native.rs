@@ -4,12 +4,14 @@ use super::{
     outcome::{NativeRevisionResult, RequestCommandResult},
 };
 use crate::{
-    api::{ApiSession, RequestTarget, StartRequestParams, get_request, start_request},
+    api::{
+        ApiSession, RequestTarget, StartRequestParams, attach_request_change, get_request,
+        start_request,
+    },
     display::short_oid,
     error::CliError,
     native_vcs::{NativeRemote, Workspace, push_request_revision, store_base},
 };
-use anyhow::Context;
 use scope_api_contract::ViewId;
 use scope_vcs::NativeRequestRevisionResponse;
 use std::path::Path;
@@ -47,6 +49,35 @@ fn outcome(
     RequestCommandOutcome::new(command, RequestCommandResult::NativeRevision(result), lines)
 }
 
+fn require_workspace_view(workspace: &Workspace, view: &ViewId) -> anyhow::Result<()> {
+    let view = view.as_str();
+    if workspace.marker.view.as_str() != view {
+        return Err(CliError::usage(format!(
+            "this workspace uses view '{}'. Run this command in a workspace with the request's view '{view}'",
+            workspace.marker.view
+        )).into());
+    }
+    Ok(())
+}
+
+fn target<'a>(workspace: &'a Workspace, request_id: &'a str) -> RequestTarget<'a> {
+    RequestTarget {
+        owner: &workspace.marker.owner,
+        repo: &workspace.marker.repo,
+        request_id,
+    }
+}
+
+fn workspace_request_id(
+    api: ApiSession<'_>,
+    workspace: &Workspace,
+    reference: &str,
+) -> anyhow::Result<String> {
+    let request = get_request(api, target(workspace, reference))?.request;
+    require_workspace_view(workspace, &request.view)?;
+    Ok(request.id)
+}
+
 pub(super) fn start(
     root: &Path,
     api: ApiSession<'_>,
@@ -55,57 +86,52 @@ pub(super) fn start(
     if args.base.is_some() {
         return Err(unsupported("--base"));
     }
-    if args.for_request.is_some() {
-        return Err(unsupported("--for"));
-    }
     let mut workspace = Workspace::discover(root, &store_base()?)?;
     let name = args.name.trim().to_string();
     scope_domain::requests::validate_chosen_request_name(&name)
         .map_err(|error| CliError::usage(error.message))?;
-    let view = match args.view {
-        Some(view) => view,
-        None => ViewId::parse(workspace.marker.view.as_str())
-            .map_err(|error| CliError::usage(error.message))?,
+    let started = if let Some(reference) = args.for_request {
+        let id = workspace_request_id(api, &workspace, &reference)?;
+        attach_request_change(api, target(&workspace, &id), name.clone())?
+    } else {
+        if let Some(view) = &args.view {
+            require_workspace_view(&workspace, view)?;
+        }
+        start_request(
+            api,
+            StartRequestParams {
+                base: None,
+                owner: &workspace.marker.owner,
+                repo: &workspace.marker.repo,
+                name: name.clone(),
+                title: args.title.clone(),
+                view: workspace.marker.view.clone().into(),
+                resolves: args.resolves,
+            },
+        )?
     };
-    let policy_view = scope_domain::views::ViewId::parse(view.as_str())
-        .map_err(|error| CliError::usage(error.message))?;
-    let (owner, repo) = (
-        workspace.marker.owner.clone(),
-        workspace.marker.repo.clone(),
-    );
-    let started = start_request(
-        api,
-        StartRequestParams {
-            base: None,
-            owner: &owner,
-            repo: &repo,
-            name: name.clone(),
-            title: args.title.clone(),
-            view,
-            resolves: args.resolves,
-        },
-    )?;
+    require_workspace_view(&workspace, &started.request.view)?;
     let request_id = started.request.id.clone();
-    let remote = NativeRemote::new(api, &owner, &repo);
+    let remote = NativeRemote::new(api, &workspace.marker.owner, &workspace.marker.repo);
     let message = args.title.unwrap_or(name);
-    let revision = push_request_revision(
-        &remote,
-        &mut workspace,
-        (&request_id, &policy_view),
-        &message,
-        true,
-    )
-    .with_context(|| {
-        format!(
-            "request {request_id} was started, but its first revision did not upload; run scope request push --request {request_id}"
-        )
-    })?;
+    let revision = push_request_revision(&remote, &mut workspace, &request_id, &message, true)
+        .map_err(|error| {
+            CliError::with_recovery(
+                crate::error::response(&error),
+                serde_json::json!({
+                    "request_id": request_id,
+                    "recovery": format!("Request {request_id} exists. After fixing the error, run `scope request push --request {request_id}`."),
+                    "retry_command": ["scope", "request", "push", "--request", request_id],
+                }),
+            )
+        })?;
     let lines = vec![format!(
-        "Started request {} ({request_id}) in {owner}/{repo}",
-        started.request.handle
+        "Started request {} ({request_id}) in {}",
+        started.request.handle,
+        workspace.repository()
     )];
     let result = NativeRevisionResult {
-        repository: format!("{owner}/{repo}"),
+        repository: workspace.repository(),
         request_id,
         request: Some(started.request),
         revision,
@@ -125,38 +151,21 @@ pub(super) fn push(
         return Err(unsupported("--base-revision"));
     }
     let mut workspace = Workspace::discover(root, &store_base()?)?;
-    let (owner, repo) = (
-        workspace.marker.owner.clone(),
-        workspace.marker.repo.clone(),
-    );
     let reference = args
         .target
         .request
-        .or_else(|| workspace.marker.request.clone())
+        .as_deref()
+        .or(workspace.marker.request.as_deref())
         .ok_or_else(|| {
             CliError::usage(
                 "this workspace has no request yet; run scope request start or pass --request",
             )
         })?;
-    let request_id = if reference.starts_with("req_") {
-        reference
-    } else {
-        get_request(
-            api,
-            RequestTarget {
-                owner: &owner,
-                repo: &repo,
-                request_id: &reference,
-            },
-        )?
-        .request
-        .id
-    };
-    let remote = NativeRemote::new(api, &owner, &repo);
-    let view = workspace.marker.view.clone();
-    let revision = push_request_revision(&remote, &mut workspace, (&request_id, &view), "", false)?;
+    let request_id = workspace_request_id(api, &workspace, reference)?;
+    let remote = NativeRemote::new(api, &workspace.marker.owner, &workspace.marker.repo);
+    let revision = push_request_revision(&remote, &mut workspace, &request_id, "", false)?;
     let result = NativeRevisionResult {
-        repository: format!("{owner}/{repo}"),
+        repository: workspace.repository(),
         request_id,
         request: None,
         revision,

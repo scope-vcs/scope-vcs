@@ -3,6 +3,7 @@ use axum::{
     Json, Router,
     body::Bytes,
     extract::{Path, State},
+    http::StatusCode,
     routing::{get, post},
 };
 use scope_api_contract::routes;
@@ -18,6 +19,8 @@ const OID: &str = "0123456789abcdef0123456789abcdef01234567";
 #[derive(Default)]
 pub(crate) struct RequestLog {
     pub(crate) started: Vec<Value>,
+    attached: Vec<(String, Value)>,
+    reject_revision: bool,
     pub(crate) revisions: Vec<(String, NativeRequestRevisionRequest)>,
     pub(crate) submitted: Vec<String>,
 }
@@ -50,24 +53,62 @@ async fn start(State(log): State<SharedRequests>, Json(body): Json<Value>) -> Js
     Json(summary("req_native"))
 }
 
+fn ask(attached: bool) -> Value {
+    let mut response = summary("req_ask");
+    let request = &mut response["request"];
+    request["handle"] = json!("r-42");
+    request["ask"] = json!({"handle": "r-42", "number": 42, "origin": {"kind": "native"},
+        "text_markdown": "Original ask", "asked_at_unix": 1, "suggested_branch_name": "native-change"});
+    if !attached {
+        request["change"] = Value::Null;
+        request["state"] = json!("Asked");
+        request["permissions"]["can_attach_change"] = json!(true);
+    }
+    response
+}
+
+async fn attach(
+    State(log): State<SharedRequests>,
+    Path((_, _, request_id)): Path<(String, String, String)>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    log.lock().unwrap().attached.push((request_id, body));
+    Json(ask(true))
+}
+
 async fn revise(
     State(log): State<SharedRequests>,
     Path((_, _, _, request_id)): Path<(String, String, String, String)>,
     body: Bytes,
-) -> Json<Value> {
+) -> Result<Json<Value>, StatusCode> {
     let body: NativeRequestRevisionRequest = decode_upload(&body, usize::MAX, u64::MAX).unwrap();
     let mut log = log.lock().unwrap();
+    if log.reject_revision {
+        return Err(StatusCode::CONFLICT);
+    }
     let changed = body.ops.len();
     log.revisions.push((request_id.clone(), body));
-    Json(
+    Ok(Json(
         json!({"request_id": request_id, "revision_id": format!("rev_{}", log.revisions.len()),
         "head_oid": OID, "base_zone_seqs": {}, "changed_files": changed, "additions": 1,
         "deletions": 0}),
-    )
+    ))
 }
 
-async fn detail(Path((_, _, request_id)): Path<(String, String, String)>) -> Json<Value> {
-    let mut detail = summary(&request_id);
+async fn detail(
+    State(log): State<SharedRequests>,
+    Path((_, _, request_id)): Path<(String, String, String)>,
+) -> Json<Value> {
+    let mut detail = match request_id.as_str() {
+        "r-42" | "req_ask" => ask(!log.lock().unwrap().attached.is_empty()),
+        "req_public" => {
+            let mut public = ask(false);
+            public["request"]["id"] = json!("req_public");
+            public["request"]["view"] = json!("public");
+            public
+        }
+        _ => summary(&request_id),
+    };
     detail["links"] = json!({"resolves": [], "resolved_by": [], "close_named": null});
     detail["resolution_rollup"] = json!({"total": 0, "merged": 0, "open": 0});
     detail["stack_navigation"] = json!({"parent": null, "ancestors": [],
@@ -99,6 +140,7 @@ pub(crate) fn router(log: SharedRequests) -> Router {
         .route(&routes::repo_requests("owner", "repo"), post(start))
         .route(routes::VCS_REQUEST_REVISIONS, post(revise))
         .route(routes::REPO_REQUEST, get(detail))
+        .route(routes::REPO_REQUEST_CHANGE, post(attach))
         .route(routes::REPO_REQUEST_CHECKS, get(checks))
         .route(routes::REPO_REQUEST_SUBMIT, post(submit))
         .with_state(log)
@@ -130,6 +172,8 @@ fn native_request_start_uploads_workspace_edits_and_push_sends_new_revisions() {
             "native-change",
             "--title",
             "Native change",
+            "--resolves",
+            "r-42",
         ],
     );
     assert_eq!(started["request_id"], "req_native", "{started}");
@@ -140,6 +184,8 @@ fn native_request_start_uploads_workspace_edits_and_push_sends_new_revisions() {
     {
         let log = harness.requests.lock().unwrap();
         assert_eq!(log.started[0]["name"], "native-change");
+        assert_eq!(log.started[0]["resolves"], json!(["r-42"]));
+        assert!(log.attached.is_empty());
         assert_eq!(log.started[0]["view"], "private");
         let (request_id, revision) = &log.revisions[0];
         assert_eq!(request_id, "req_native");
@@ -173,24 +219,81 @@ fn marker_frontier(marker: &Value) -> std::collections::BTreeMap<scope_domain::v
 }
 
 #[test]
-fn native_request_start_enforces_local_policy_for_the_selected_view() {
+fn native_request_start_for_binds_an_unedited_workspace_to_the_ask() {
     let harness = Harness::new();
     let workspace = harness.clone_private();
-    fs::write(
-        workspace.join("internal/secret.ts"),
-        "export const secret = 3;\n",
-    )
-    .unwrap();
+    let started = harness.run(
+        &workspace,
+        &["request", "start", "native-change", "--for", "r-42"],
+    );
+    assert_eq!(started["request_id"], "req_ask");
+    assert!(started["revision"].is_null());
+
+    fs::write(workspace.join("README.md"), "later edit").unwrap();
+    let pushed = harness.run(&workspace, &["request", "push"]);
+    assert_eq!(pushed["request_id"], "req_ask");
+    let log = harness.requests.lock().unwrap();
+    assert!(log.started.is_empty());
+    assert_eq!(
+        log.attached,
+        [("req_ask".to_string(), json!({"name": "native-change"}))]
+    );
+    assert_eq!(log.revisions.len(), 1);
+    assert_eq!(log.revisions[0].0, "req_ask");
+}
+
+#[test]
+fn native_request_rejects_other_views_before_mutation_or_upload() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    fs::write(private.join("internal/secret.ts"), "private edit").unwrap();
+    let before = read(private.join(".scope-workspace.json"));
+    for args in [
+        &["request", "start", "native-change", "--for", "req_public"][..],
+        &["request", "start", "native-change", "--view", "public"],
+        &["request", "push", "--request", "req_public"],
+    ] {
+        let output = harness.output(&private, args);
+        assert!(!output.status.success(), "{args:?}");
+    }
+    assert_eq!(read(private.join(".scope-workspace.json")), before);
+    let log = harness.requests.lock().unwrap();
+    assert!(log.started.is_empty() && log.attached.is_empty() && log.revisions.is_empty());
+}
+
+#[test]
+fn native_request_start_for_recovers_by_pushing_without_reattaching() {
+    let harness = Harness::new();
+    let workspace = harness.clone_private();
+    fs::write(workspace.join("README.md"), "edited").unwrap();
+    harness.requests.lock().unwrap().reject_revision = true;
+    let output = harness.output(
+        &workspace,
+        &["request", "start", "native-change", "--for", "req_ask"],
+    );
+    assert!(!output.status.success());
+    let failed: Value = serde_json::from_slice(&output.stderr).unwrap();
+    let retry = failed["recovery"]["retry_command"].as_array().unwrap();
+    assert_eq!(retry[0], "scope");
+    let args: Vec<_> = retry.iter().skip(1).map(|v| v.as_str().unwrap()).collect();
+    harness.requests.lock().unwrap().reject_revision = false;
+    let pushed = harness.run(&workspace, &args);
+    assert_eq!(pushed["revision"]["request_id"], "req_ask");
+    let log = harness.requests.lock().unwrap();
+    assert_eq!(log.attached.len(), 1);
+    assert!(log.started.is_empty());
+}
+
+#[test]
+fn native_request_start_enforces_local_policy_on_attached_changes() {
+    let harness = Harness::new();
+    let workspace = harness.clone_private();
+    fs::write(workspace.join("AGENTS.md"), "protected edit").unwrap();
     let refused = harness.output(
         &workspace,
-        &["request", "start", "public-change", "--view", "public"],
+        &["request", "start", "native-change", "--for", "r-42"],
     );
     assert!(!refused.status.success());
-    let message = [&refused.stdout[..], &refused.stderr[..]].concat();
-    assert!(
-        String::from_utf8_lossy(&message).contains("local policy blocks"),
-        "{}",
-        String::from_utf8_lossy(&message)
-    );
-    assert!(harness.requests.lock().unwrap().revisions.is_empty());
+    let log = harness.requests.lock().unwrap();
+    assert!(log.revisions.is_empty());
 }

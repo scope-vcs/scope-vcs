@@ -5,7 +5,6 @@ use super::{
     scan::verified_scan,
 };
 use crate::error::CliError;
-use scope_domain::views::ViewId;
 use scope_vcs::{
     DeltaOp, NativeRequestRevisionRequest, NativeRequestRevisionResponse, UploadedObject,
 };
@@ -14,7 +13,7 @@ use std::collections::BTreeSet;
 pub(crate) fn push_request_revision(
     remote: &NativeRemote<'_>,
     workspace: &mut Workspace,
-    (request_id, view): (&str, &ViewId),
+    request_id: &str,
     message: &str,
     allow_empty: bool,
 ) -> anyhow::Result<Option<NativeRequestRevisionResponse>> {
@@ -32,7 +31,7 @@ pub(crate) fn push_request_revision(
         workspace.marker.save(&workspace.root, &workspace.store)?;
         return Ok(None);
     }
-    enforce_policy(workspace, view, &scanned.changes)?;
+    enforce_policy(workspace, &workspace.marker.view, &scanned.changes)?;
     let staged = stage(workspace, &scanned.changes)?;
     let uploaded_objects = staged
         .ops
