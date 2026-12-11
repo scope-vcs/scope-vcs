@@ -118,11 +118,10 @@ fn commit(zones: Vec<NativeZoneCommit>, mut objects: Vec<NativeObjectWrite>) -> 
         author_id: "owner".into(),
         message: "change".into(),
         occurred_at_unix: 1_700_000_000,
-        policy_digest: "policy-a".into(),
+        policy_digest: scope_vcs::policy_digest(&repo_config()),
         zones,
         slabs: Vec::new(),
         objects,
-        consume_ticket: None,
     }
 }
 
@@ -150,6 +149,15 @@ async fn native_vcs_commits_advance_each_zone_and_track_last_modified_paths() {
         .await
         .unwrap();
     assert_eq!(heads, self::heads(&[("private", 1), ("public", 1)]));
+    let snapshot = vcs
+        .checkout_snapshot(
+            REPO,
+            INCARNATION,
+            &scope_vcs::policy_digest(&repo_config()),
+            &[zone("public"), zone("private")],
+        )
+        .await
+        .unwrap();
     vcs.commit(commit(
         vec![zone_commit(
             "public",
@@ -165,6 +173,24 @@ async fn native_vcs_commits_advance_each_zone_and_track_last_modified_paths() {
     ))
     .await
     .unwrap();
+
+    let public = zone("public");
+    let first = snapshot.frontiers().await.unwrap();
+    let indexes = snapshot.zone_manifest_indexes().await.unwrap();
+    let chunks = snapshot
+        .zone_manifest_chunks(&public, &[indexes[&public].chunks[0].key.clone()])
+        .await
+        .unwrap();
+    let page = snapshot
+        .deltas_after(&public, 0, NativeDeltaPageLimit::default())
+        .await
+        .unwrap();
+    assert_eq!(page.deltas.len(), 1);
+    assert_eq!(snapshot.change_id, Some(page.deltas[0].change_id));
+    assert_eq!(first[&public].head_seq, 1);
+    assert_eq!(indexes[&public].head_seq, 1);
+    assert_eq!(chunks.values().next(), first[&public].manifest.as_ref());
+    snapshot.finish().await.unwrap();
 
     let frontiers = vcs
         .zone_frontiers(REPO, &[zone("public"), zone("private"), zone("other")])
@@ -247,12 +273,6 @@ async fn native_vcs_commits_advance_each_zone_and_track_last_modified_paths() {
         vcs.inline_object_bytes(REPO, &wanted).await.unwrap(),
         BTreeMap::from([((zone("private"), blob_id(b"s1")), b"s1".to_vec())])
     );
-    assert!(
-        vcs.latest_change(REPO, &[zone("private")])
-            .await
-            .unwrap()
-            .is_some()
-    );
 }
 
 #[tokio::test]
@@ -288,7 +308,7 @@ async fn native_vcs_rejects_stale_heads_and_missing_deletes() {
 }
 
 #[tokio::test]
-async fn native_vcs_upload_tickets_are_consumed_once() {
+async fn native_vcs_upload_tickets_serialize_retries_and_expire_receipts() {
     let store = store_with_repo().await;
     let vcs = store.native_vcs();
     let ticket = NativeUploadTicket {
@@ -297,29 +317,66 @@ async fn native_vcs_upload_tickets_are_consumed_once() {
         view: ViewId::parse("public").unwrap(),
         author_id: "owner".into(),
         incarnation_id: INCARNATION.into(),
-        policy_digest: "policy-a".into(),
+        policy_digest: scope_vcs::policy_digest(&repo_config()),
         expected_zone_seqs: BTreeMap::from([(zone("public"), 0)]),
         expires_at_unix: 2_000_000_000,
     };
     vcs.insert_upload_ticket(&ticket, 1_700_000_000)
         .await
         .unwrap();
-    assert_eq!(vcs.upload_ticket("ticket-1").await.unwrap(), Some(ticket));
-    let mut first = commit(
+    let first = commit(
         vec![zone_commit("public", 0, vec![upsert("/a.txt", b"a1")])],
         vec![inline("public", b"a1")],
     );
-    first.consume_ticket = Some("ticket-1".into());
-    vcs.commit(first.clone()).await.unwrap();
-    assert_eq!(vcs.upload_ticket("ticket-1").await.unwrap(), None);
-    first.zones[0].expected_head = 1;
-    first.change_id = ChangeId::random().unwrap();
-    let reused = vcs.commit(first).await.unwrap_err();
-    assert_eq!(reused.kind, PostgresErrorKind::Conflict);
-    assert_eq!(
-        vcs.zone_frontiers(REPO, &[zone("public")]).await.unwrap()[&zone("public")].head_seq,
-        1
+    let mut second = first.clone();
+    second.change_id = ChangeId::random().unwrap();
+    let attempt = || NativePushAttempt {
+        ticket_id: &ticket.ticket_id,
+        view: &ticket.view,
+        request_digest: "original".into(),
+    };
+    let (left, right) = tokio::join!(
+        vcs.commit_push(first, Some(attempt())),
+        vcs.commit_push(second, Some(attempt())),
     );
+    let (left, right) = (left.unwrap(), right.unwrap());
+    assert_ne!(left.replayed, right.replayed);
+    assert_eq!(left.response, right.response);
+    assert_eq!(
+        left.response.frontier,
+        BTreeMap::from([(zone("public"), 1)])
+    );
+    assert_eq!(vcs.upload_ticket("ticket-1").await.unwrap(), None);
+    assert_eq!(vcs.repository_change_version(REPO).await.unwrap(), Some(2));
+    let original = attempt();
+    let receipt = |incarnation| {
+        vcs.push_receipt(&original, REPO, incarnation, "owner", &ticket.policy_digest)
+    };
+    assert_eq!(receipt(INCARNATION).await.unwrap(), Some(left.response));
+    assert_eq!(receipt("recreated").await.unwrap(), None);
+    let other_view = ViewId::parse("private").unwrap();
+    let wrong_view = NativePushAttempt {
+        view: &other_view,
+        ..attempt()
+    };
+    assert_eq!(
+        vcs.push_receipt(
+            &wrong_view,
+            REPO,
+            INCARNATION,
+            "owner",
+            &ticket.policy_digest
+        )
+        .await
+        .unwrap(),
+        None
+    );
+    store
+        .db
+        .execute_unprepared("UPDATE scope_vcs_push_receipts SET retry_until_unix = 0")
+        .await
+        .unwrap();
+    assert_eq!(receipt(INCARNATION).await.unwrap(), None);
 }
 
 async fn assert_overlap_rejected(vcs: &NativeVcsStore, attempt: NativeCommit) {

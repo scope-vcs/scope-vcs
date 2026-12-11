@@ -10,15 +10,18 @@ use super::{
     store::ZoneState,
 };
 use crate::error::CliError;
+use anyhow::Context;
+use scope_api_contract::ErrorCode;
 use scope_domain::{
     policy::ScopePath,
     views::{ViewId, ZoneId},
 };
 use scope_vcs::{
-    ApplyRequest, ChangeId, CommittedZone, DeltaOp, ObjectId, PathRejection, PathRejectionReason,
-    PrepareRequest, UploadedObject, ZoneDelta, authorize_path, blob_id, policy_digest,
+    ApplyRequest, ApplyResponse, ChangeId, CommittedZone, DeltaOp, ObjectId, PathRejection,
+    PathRejectionReason, PrepareRequest, UploadedObject, ZoneDelta, authorize_path, blob_id,
+    policy_digest,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug)]
@@ -39,8 +42,21 @@ pub(crate) struct PushReport {
     pub operations: usize,
     pub uploaded_objects: Vec<ObjectId>,
     pub round_trips: usize,
+    pub recovered: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct PendingPush {
+    author_id: String,
+    ticket_id: String,
+    message: String,
+    staged: Staged,
+    pushed_added: bool,
+    missing_object_ids: Vec<ObjectId>,
+    applied: Option<ApplyResponse>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Staged {
     pub(super) ops: Vec<DeltaOp>,
     zones: BTreeMap<ScopePath, ZoneId>,
@@ -209,33 +225,40 @@ fn fast_forwarded(
     Ok(true)
 }
 
-struct Settle<'a> {
-    applied: &'a BTreeMap<ZoneId, u64>,
-    committed: &'a BTreeMap<ZoneId, CommittedZone>,
-    policy_digest: &'a str,
-    pushed_added: bool,
-    change_id: ChangeId,
-    message: &'a str,
-}
-
 fn settle_with_server(
     remote: &NativeRemote<'_>,
     workspace: &mut Workspace,
-    staged: &Staged,
+    pending: &PendingPush,
     files: &mut Vec<CachedFile>,
-    settle: Settle<'_>,
+    applied: &ApplyResponse,
 ) -> anyhow::Result<()> {
-    let rebased = !fast_forwarded(workspace, staged, settle.committed, settle.policy_digest)?;
-    let exact = labels_exact(workspace);
-    if !rebased && (exact || !settle.pushed_added) {
-        advance_store(workspace, staged, settle.change_id, settle.message)?;
-    }
-    let behind = settle
-        .applied
-        .iter()
-        .any(|(zone, head)| workspace.marker.frontier.get(zone).copied().unwrap_or(0) != *head);
-    if !rebased && (exact || (!settle.pushed_added && !behind)) {
-        return Ok(());
+    let other_zones_moved = applied.frontier.iter().any(|(zone, head)| {
+        !applied.committed_zones.contains_key(zone)
+            && workspace.marker.frontier.get(zone) != Some(head)
+    });
+    let rebased = other_zones_moved
+        || !fast_forwarded(
+            workspace,
+            &pending.staged,
+            &applied.committed_zones,
+            &applied.policy_digest,
+        )?;
+    if !rebased && (labels_exact(workspace) || !pending.pushed_added) {
+        advance_store(
+            workspace,
+            &pending.staged,
+            applied.change_id,
+            &pending.message,
+        )?;
+        if workspace.marker.frontier == applied.frontier {
+            workspace.marker.change_id = Some(applied.change_id);
+            workspace.marker.policy_digest =
+                (!applied.policy_digest.is_empty()).then(|| applied.policy_digest.clone());
+            workspace
+                .store
+                .record_provenance(&applied.frontier, Some(applied.change_id))?;
+            return Ok(());
+        }
     }
     let view = workspace.marker.view.clone();
     let context = ViewContext {
@@ -245,36 +268,33 @@ fn settle_with_server(
         view: &view,
     };
     let mut stats = FetchStats::default();
-    let synced = context.sync(&mut stats)?;
+    let synced = context.sync(&mut stats, &workspace.marker)?;
     let (frontier, entries) = context.snapshot()?;
+    if synced.frontier != frontier {
+        anyhow::bail!(
+            "Another workspace advanced the cache. Retry this push to finish updating the workspace."
+        );
+    }
     if rebased
+        || frontier != applied.frontier
         || synced
             .delta_changes
             .iter()
-            .any(|delta_change| *delta_change != settle.change_id)
+            .any(|delta_change| *delta_change != applied.change_id)
     {
         context.ensure_objects(&entries, &mut stats)?;
-        *files = materialize(&workspace.root, &workspace.store, files, &entries)?.files;
-    } else {
-        let zones = entries
-            .into_iter()
-            .map(|entry| (entry.path().clone(), entry.zone))
-            .collect::<BTreeMap<_, _>>();
-        for file in files.iter_mut() {
-            if let Some(zone) = zones.get(&file.path) {
-                file.zone = zone.clone();
-            }
-        }
     }
-    workspace.marker.frontier = frontier;
+    *files = materialize(&workspace.root, &workspace.store, files, &entries)?.files;
+    synced.set_marker(&mut workspace.marker);
     Ok(())
 }
 
-pub(crate) fn push_workspace(
+fn prepare_push(
     remote: &NativeRemote<'_>,
     workspace: &mut Workspace,
+    author_id: &str,
     message: &str,
-) -> anyhow::Result<PushReport> {
+) -> anyhow::Result<PendingPush> {
     let scanned = verified_scan(&workspace.root, &workspace.marker.files, &|path| {
         workspace.added_zone(path)
     })?;
@@ -292,29 +312,113 @@ pub(crate) fn push_workspace(
             ops: staged.ops.clone(),
         },
     )?;
-    let uploaded_objects = prepared
-        .missing_object_ids
-        .iter()
-        .map(|id| {
-            Ok(UploadedObject {
-                object_id: *id,
-                bytes: workspace.store.read_object(id)?,
+    let mut refreshed = scanned
+        .refreshed
+        .into_iter()
+        .map(|file| (file.path.clone(), file))
+        .collect::<BTreeMap<_, _>>();
+    for file in &mut workspace.marker.files {
+        if let Some(current) = refreshed.remove(&file.path) {
+            *file = current;
+        }
+    }
+    Ok(PendingPush {
+        author_id: author_id.to_owned(),
+        ticket_id: prepared.ticket_id,
+        message: message.to_owned(),
+        staged,
+        pushed_added: scanned
+            .changes
+            .iter()
+            .any(|change| change.status == ChangeKind::Added),
+        missing_object_ids: prepared.missing_object_ids,
+        applied: None,
+    })
+}
+
+impl PendingPush {
+    fn persist(self, workspace: &mut Workspace) -> anyhow::Result<Self> {
+        workspace.marker.pending_push = Some(self);
+        workspace.marker.persist(&workspace.root)?;
+        workspace
+            .marker
+            .pending_push
+            .take()
+            .context("missing pending native push")
+    }
+
+    fn request(&self, workspace: &Workspace) -> anyhow::Result<ApplyRequest> {
+        let uploaded_objects = self
+            .missing_object_ids
+            .iter()
+            .map(|id| {
+                Ok(UploadedObject {
+                    object_id: *id,
+                    bytes: workspace.store.read_object(id)?,
+                })
             })
-        })
-        .collect::<anyhow::Result<Vec<_>>>()?;
-    let applied = remote.apply(
-        &view,
-        ApplyRequest {
-            ticket_id: prepared.ticket_id,
-            message: message.to_string(),
-            ops: staged.ops.clone(),
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        Ok(ApplyRequest {
+            ticket_id: self.ticket_id.clone(),
+            message: self.message.clone(),
+            ops: self.staged.ops.clone(),
             uploaded_objects,
-        },
-    )?;
-    let pushed_added = scanned
-        .changes
-        .iter()
-        .any(|change| change.status == ChangeKind::Added);
+        })
+    }
+}
+
+pub(crate) fn push_workspace(
+    remote: &NativeRemote<'_>,
+    workspace: &mut Workspace,
+    author_id: &str,
+    message: &str,
+) -> anyhow::Result<PushReport> {
+    let (mut pending, recovered) = match workspace.marker.pending_push.take() {
+        Some(pending) => (pending, true),
+        None => (
+            prepare_push(remote, workspace, author_id, message)?.persist(workspace)?,
+            false,
+        ),
+    };
+    if pending.author_id != author_id {
+        return Err(
+            CliError::conflict("sign in with the account that started this pending push").into(),
+        );
+    }
+    let applied = if let Some(applied) = pending.applied.take() {
+        applied
+    } else {
+        let request = pending.request(workspace)?;
+        match remote.apply(&workspace.marker.view, request) {
+            Ok(applied) => {
+                pending.applied = Some(applied.clone());
+                pending = pending.persist(workspace)?;
+                applied
+            }
+            Err(error) => {
+                let response = crate::error::response(&error);
+                if !recovered
+                    && matches!(
+                        response.code,
+                        ErrorCode::BadRequest
+                            | ErrorCode::Conflict
+                            | ErrorCode::Forbidden
+                            | ErrorCode::Unauthorized
+                            | ErrorCode::PayloadTooLarge
+                            | ErrorCode::ProtectedPath
+                    )
+                {
+                    workspace.marker.persist(&workspace.root)?;
+                    return Err(error);
+                }
+                return Err(CliError::with_recovery(response, serde_json::json!({
+                    "recovery": "Push outcome unknown. Run scope workspace push again with the same account within 24 hours to recover it. If the receipt has expired or access changed, verify the result in repository history before running scope workspace abandon-push --yes and then scope workspace sync.",
+                    "pending_push": true,
+                })).into());
+            }
+        }
+    };
+    let staged = &pending.staged;
     let mut by_path = workspace
         .marker
         .files
@@ -322,41 +426,26 @@ pub(crate) fn push_workspace(
         .filter(|file| !staged.files.contains_key(&file.path))
         .map(|file| (file.path.clone(), file.clone()))
         .collect::<BTreeMap<_, _>>();
-    for refreshed in scanned.refreshed {
-        if let Some(slot) = by_path.get_mut(&refreshed.path) {
-            *slot = refreshed;
-        }
-    }
     for file in staged.files.values().flatten() {
         by_path.insert(file.path.clone(), file.clone());
     }
     let mut files = by_path.into_values().collect::<Vec<_>>();
-    settle_with_server(
-        remote,
-        workspace,
-        &staged,
-        &mut files,
-        Settle {
-            applied: &applied.frontier,
-            committed: &applied.committed_zones,
-            policy_digest: &applied.policy_digest,
-            pushed_added,
-            change_id: applied.change_id,
-            message,
-        },
-    )?;
+    settle_with_server(remote, workspace, &pending, &mut files, &applied).map_err(|error| {
+        CliError::with_recovery(crate::error::response(&error), serde_json::json!({
+            "recovery": "The push committed. Resolve the local error and rerun scope workspace push to finish updating this workspace.",
+            "change_id": applied.change_id,
+            "frontier": applied.frontier,
+        }))
+    })?;
     workspace.marker.set_files(files);
-    workspace.marker.change_id = Some(applied.change_id);
-    workspace
-        .store
-        .record_provenance(&workspace.marker.frontier, Some(applied.change_id))?;
     workspace.marker.save(&workspace.root, &workspace.store)?;
     Ok(PushReport {
         change_id: applied.change_id,
-        frontier: workspace.marker.frontier.clone(),
+        frontier: applied.frontier,
         operations: staged.ops.len(),
-        uploaded_objects: prepared.missing_object_ids,
+        uploaded_objects: pending.missing_object_ids,
         round_trips: remote.round_trips(),
+        recovered,
     })
 }
 

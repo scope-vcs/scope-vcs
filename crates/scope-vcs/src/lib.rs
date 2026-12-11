@@ -59,6 +59,6 @@ pub use wire::{
     ApplyRequest, ApplyResponse, CommittedZone, INLINE_UPLOAD_LIMIT_BYTES, MAIN_REF,
     ManifestChunkPage, NATIVE_PROTOCOL_VERSION, NativeRequestRevisionRequest,
     NativeRequestRevisionResponse, ObjectsRequest, OpenRequest, OpenResponse, PrepareRequest,
-    PrepareResponse, PublishedSlabDescriptor, SyncRequest, SyncResponse, UploadedObject,
-    WireObject, ZoneFrontierSummary,
+    PrepareResponse, PublishedSlabDescriptor, SyncCheckout, SyncRequest, SyncResponse,
+    UploadedObject, WireObject, ZoneFrontierSummary,
 };

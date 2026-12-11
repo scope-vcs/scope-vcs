@@ -38,7 +38,20 @@ pub enum WorkspaceCommand {
     Status,
     #[command(about = "Fetch new changes for this view in one round trip and update files")]
     Sync,
-    #[command(about = "Publish local edits to main through this workspace's view")]
+    #[command(
+        about = "Forget a pending local push after checking server history. Leaves files and server changes intact"
+    )]
+    AbandonPush {
+        #[arg(
+            long,
+            help = "Confirm that you checked the outcome in repository history"
+        )]
+        yes: bool,
+    },
+    #[command(
+        about = "Publish local edits to main through this workspace's view",
+        long_about = "Publish local edits to main through this workspace's view. If a push was interrupted, run this command again with the same account. Scope recovers the original push first and leaves later edits for a separate push. Upload tickets last 15 minutes. The server keeps committed results for 24 hours."
+    )]
     Push {
         #[arg(long, short, help = "Change message")]
         message: String,
@@ -117,7 +130,22 @@ pub fn run(args: WorkspaceArgs) -> anyhow::Result<()> {
             let lines = status_lines(&report);
             emit("workspace.status", &report, lines)
         }
+        WorkspaceCommand::AbandonPush { yes } => {
+            if !yes {
+                return Err(CliError::usage("Check the push outcome in repository history first, then pass --yes to forget the pending attempt").into());
+            }
+            workspace.marker.abandon_push(&workspace.root)?;
+            emit(
+                "workspace.abandon-push",
+                &serde_json::json!({"abandoned":true}),
+                vec![
+                    "Forgot the local attempt. Run scope workspace sync before pushing again."
+                        .to_owned(),
+                ],
+            )
+        }
         WorkspaceCommand::Sync => {
+            workspace.marker.require_settled()?;
             let connected = Connected::sign_in(&workspace.marker.api_url)?;
             let remote = connected.remote(&workspace.marker.owner, &workspace.marker.repo);
             let report = match sync_workspace(&remote, &mut workspace) {
@@ -140,14 +168,25 @@ pub fn run(args: WorkspaceArgs) -> anyhow::Result<()> {
         WorkspaceCommand::Push { message } => {
             let connected = Connected::sign_in(&workspace.marker.api_url)?;
             let remote = connected.remote(&workspace.marker.owner, &workspace.marker.repo);
-            let report = match push_workspace(&remote, &mut workspace, &message) {
+            let report = match push_workspace(
+                &remote,
+                &mut workspace,
+                &connected.session.user.id,
+                &message,
+            ) {
                 Ok(report) => report,
                 Err(error) if error.is::<LocalPolicyBlocked>() => {
                     let authoritative = refresh_workspace_config(&connected, &mut workspace)?;
                     if !authoritative {
                         workspace.labels_authoritative = false;
                     }
-                    push_workspace(&remote, &mut workspace, &message).map_err(|retry_error| {
+                    push_workspace(
+                        &remote,
+                        &mut workspace,
+                        &connected.session.user.id,
+                        &message,
+                    )
+                    .map_err(|retry_error| {
                         match retry_error.downcast::<LocalPolicyBlocked>() {
                             Ok(blocked) => CliError::usage(blocked.0).into(),
                             Err(other) => other,
@@ -157,7 +196,12 @@ pub fn run(args: WorkspaceArgs) -> anyhow::Result<()> {
                 Err(error) => return Err(error),
             };
             let lines = vec![format!(
-                "Pushed change {} ({} operations, {} objects uploaded)",
+                "{} change {} ({} operations, {} objects uploaded)",
+                if report.recovered {
+                    "Recovered pending"
+                } else {
+                    "Pushed"
+                },
                 report.change_id,
                 report.operations,
                 report.uploaded_objects.len()

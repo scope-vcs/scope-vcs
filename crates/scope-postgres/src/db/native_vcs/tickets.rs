@@ -1,3 +1,7 @@
+use super::{
+    commit::{NativeCommit, lock_commit, publish_commit},
+    rows::{seq, statement, zone, zone_ids},
+};
 use crate::{
     db::{
         NativeVcsStore,
@@ -6,8 +10,22 @@ use crate::{
     error::PostgresError,
 };
 use scope_domain::views::{ViewId, ZoneId};
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+use scope_vcs::ApplyResponse;
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement, TransactionTrait};
 use std::collections::BTreeMap;
+
+const RECEIPT_TTL_SECONDS: i64 = 24 * 60 * 60;
+
+pub struct NativePushAttempt<'a> {
+    pub ticket_id: &'a str,
+    pub view: &'a ViewId,
+    pub request_digest: String,
+}
+
+pub struct NativePushResult {
+    pub response: ApplyResponse,
+    pub replayed: bool,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeUploadTicket {
@@ -31,7 +49,11 @@ impl NativeVcsStore {
         self.db
             .execute_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
-                "DELETE FROM scope_vcs_upload_tickets WHERE expires_at_unix < $1",
+                "WITH expired AS (
+                     DELETE FROM scope_vcs_push_receipts
+                     WHERE retry_until_unix < EXTRACT(EPOCH FROM statement_timestamp())::BIGINT
+                 )
+                 DELETE FROM scope_vcs_upload_tickets WHERE expires_at_unix < $1",
                 [now_unix.into()],
             ))
             .await?;
@@ -85,5 +107,171 @@ impl NativeVcsStore {
             expected_zone_seqs: decode_json(row.try_get("", "expected_zone_seqs_json")?)?,
             expires_at_unix: row.try_get("", "expires_at_unix")?,
         }))
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_push_receipt"))]
+    pub async fn push_receipt(
+        &self,
+        attempt: &NativePushAttempt<'_>,
+        repo_id: &str,
+        incarnation_id: &str,
+        author_id: &str,
+        policy_digest: &str,
+    ) -> Result<Option<ApplyResponse>, PostgresError> {
+        attempt
+            .receipt(
+                self.db.as_ref(),
+                repo_id,
+                incarnation_id,
+                author_id,
+                policy_digest,
+            )
+            .await
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_commit_push"))]
+    pub async fn commit_push(
+        &self,
+        commit: NativeCommit,
+        attempt: Option<NativePushAttempt<'_>>,
+    ) -> Result<NativePushResult, PostgresError> {
+        let tx = self.db.begin().await?;
+        lock_commit(&tx, &commit).await?;
+        if let Some(attempt) = &attempt
+            && let Some(response) = attempt
+                .receipt(
+                    &tx,
+                    &commit.repo_id,
+                    &commit.incarnation_id,
+                    &commit.author_id,
+                    &commit.policy_digest,
+                )
+                .await?
+        {
+            tx.commit().await?;
+            return Ok(NativePushResult {
+                response,
+                replayed: true,
+            });
+        }
+        let committed_zones = publish_commit(&tx, &commit).await?;
+        let mut response = ApplyResponse {
+            change_id: commit.change_id,
+            frontier: BTreeMap::new(),
+            committed_zones,
+            merged_paths: commit.zones.iter().map(|zone| zone.ops.len()).sum(),
+            policy_digest: commit.policy_digest.clone(),
+        };
+        if let Some(attempt) = attempt {
+            let visible = commit
+                .repo_config
+                .views()
+                .view_zones(attempt.view)
+                .into_iter()
+                .collect::<Vec<_>>();
+            let heads = tx.query_all_raw(statement(
+                "SELECT visible.zone_id, COALESCE(f.head_seq, 0) AS head_seq
+                 FROM unnest($2::text[]) visible(zone_id)
+                 LEFT JOIN scope_vcs_zone_frontiers f ON f.repo_id = $1 AND f.zone_id = visible.zone_id",
+                vec![commit.repo_id.as_str().into(), zone_ids(&visible).into()],
+            )).await?;
+            for row in heads {
+                response.frontier.insert(
+                    zone(row.try_get("", "zone_id")?)?,
+                    seq(row.try_get("", "head_seq")?)?,
+                );
+            }
+            attempt.consume(&tx, &commit, &response).await?;
+        }
+        tx.commit().await?;
+        Ok(NativePushResult {
+            response,
+            replayed: false,
+        })
+    }
+}
+
+impl NativePushAttempt<'_> {
+    async fn receipt(
+        &self,
+        db: &impl ConnectionTrait,
+        repo_id: &str,
+        incarnation_id: &str,
+        author_id: &str,
+        policy_digest: &str,
+    ) -> Result<Option<ApplyResponse>, PostgresError> {
+        let Some(row) = db
+            .query_one_raw(statement(
+                "SELECT request_digest, response_json, policy_digest FROM scope_vcs_push_receipts
+             WHERE ticket_id = $1 AND repo_id = $2 AND incarnation_id = $3
+               AND author_id = $4 AND view_id = $5
+               AND retry_until_unix >= EXTRACT(EPOCH FROM clock_timestamp())::BIGINT",
+                vec![
+                    self.ticket_id.into(),
+                    repo_id.into(),
+                    incarnation_id.into(),
+                    author_id.into(),
+                    self.view.as_str().into(),
+                ],
+            ))
+            .await?
+        else {
+            return Ok(None);
+        };
+        if row.try_get::<String>("", "policy_digest")? != policy_digest {
+            return Err(PostgresError::conflict(
+                "repository visibility policy changed since the push",
+            ));
+        }
+        if row.try_get::<String>("", "request_digest")? != self.request_digest {
+            return Err(PostgresError::conflict(
+                "upload ticket was used for a different change",
+            ));
+        }
+        decode_json(row.try_get("", "response_json")?).map(Some)
+    }
+
+    async fn consume(
+        &self,
+        tx: &DatabaseTransaction,
+        commit: &NativeCommit,
+        response: &ApplyResponse,
+    ) -> Result<(), PostgresError> {
+        let inserted = tx
+            .execute_raw(statement(
+                "WITH consumed AS (
+                DELETE FROM scope_vcs_upload_tickets
+                WHERE ticket_id = $1 AND repo_id = $2 AND incarnation_id = $3
+                  AND author_id = $4 AND view_id = $5 AND policy_digest = $6
+                  AND expires_at_unix >= EXTRACT(EPOCH FROM clock_timestamp())::BIGINT
+                RETURNING ticket_id, repo_id, incarnation_id, author_id, view_id, policy_digest
+             )
+             INSERT INTO scope_vcs_push_receipts (
+                ticket_id, repo_id, incarnation_id, author_id, view_id, policy_digest,
+                request_digest, response_json, retry_until_unix
+             )
+             SELECT ticket_id, repo_id, incarnation_id, author_id, view_id, policy_digest,
+                    $7, $8, EXTRACT(EPOCH FROM clock_timestamp())::BIGINT + $9
+             FROM consumed",
+                vec![
+                    self.ticket_id.into(),
+                    commit.repo_id.as_str().into(),
+                    commit.incarnation_id.as_str().into(),
+                    commit.author_id.as_str().into(),
+                    self.view.as_str().into(),
+                    commit.policy_digest.as_str().into(),
+                    self.request_digest.as_str().into(),
+                    encode_json(response)?.into(),
+                    RECEIPT_TTL_SECONDS.into(),
+                ],
+            ))
+            .await?
+            .rows_affected();
+        if inserted != 1 {
+            return Err(PostgresError::conflict(
+                "upload ticket expired or was already used",
+            ));
+        }
+        Ok(())
     }
 }

@@ -1,12 +1,13 @@
 use super::{
     client::NativeRemote,
+    marker::WorkspaceMarker,
     store::{NativeStore, ZoneState},
 };
 use anyhow::Context;
 use scope_domain::views::{ViewId, Views, ZoneId};
 use scope_vcs::{
     ChangeId, HashDomain, MAIN_REF, ObjectId, OpenRequest, OpenResponse, PublishedSlabDescriptor,
-    SyncRequest, UnionEntry, WireObject, ZoneManifest, union_view_manifests,
+    SyncCheckout, SyncRequest, UnionEntry, WireObject, ZoneManifest, union_view_manifests,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -33,7 +34,30 @@ pub(super) struct FetchStats {
 
 pub(super) struct Synced {
     pub change_id: Option<ChangeId>,
+    pub frontier: BTreeMap<ZoneId, u64>,
+    pub policy_digest: Option<String>,
     pub delta_changes: BTreeSet<ChangeId>,
+}
+
+impl Synced {
+    pub(super) fn set_marker(self, marker: &mut WorkspaceMarker) {
+        marker.frontier = self.frontier;
+        marker.change_id = self.change_id;
+        marker.policy_digest = self.policy_digest;
+    }
+
+    pub(super) fn opened(response: OpenResponse) -> Self {
+        Self {
+            frontier: response
+                .zones
+                .into_iter()
+                .map(|zone| (zone.zone, zone.head_seq))
+                .collect(),
+            change_id: response.change_id,
+            policy_digest: response.policy_digest,
+            delta_changes: BTreeSet::new(),
+        }
+    }
 }
 
 pub(super) struct ViewContext<'a> {
@@ -48,14 +72,20 @@ impl ViewContext<'_> {
         self.views.is_full(self.view)
     }
 
-    pub(super) fn open(&self, stats: &mut FetchStats) -> anyhow::Result<OpenResponse> {
+    pub(super) fn open(
+        &self,
+        stats: &mut FetchStats,
+        expected_policy: Option<&str>,
+    ) -> anyhow::Result<Synced> {
         let response = self.remote.open(self.view, &head_open_request())?;
-        self.store
-            .check_incarnation(response.incarnation_id.as_deref())?;
-        self.check_view_zones(response.zones.iter().map(|summary| &summary.zone))?;
+        if expected_policy.is_some() && response.policy_digest.as_deref() != expected_policy {
+            anyhow::bail!(
+                "repository visibility policy changed; clone again with scope clone --native"
+            );
+        }
         self.install_open(&response)?;
         self.fetch_slabs(&response.published_slabs, stats)?;
-        Ok(response)
+        Ok(Synced::opened(response))
     }
 
     fn check_view_zones<'a>(
@@ -75,56 +105,83 @@ impl ViewContext<'_> {
     }
 
     pub(super) fn install_open(&self, response: &OpenResponse) -> anyhow::Result<()> {
-        let single_zone = response.zones.len() == 1;
-        let mut opened_frontier = BTreeMap::new();
+        self.store
+            .check_incarnation(response.incarnation_id.as_deref())?;
+        if response.repo_id != self.store.repo_id || &response.view != self.view {
+            anyhow::bail!("Scope returned a different repository or view during checkout");
+        }
+        self.check_view_zones(response.zones.iter().map(|summary| &summary.zone))?;
+        let mut states = BTreeMap::new();
         for summary in &response.zones {
-            opened_frontier.insert(summary.zone.clone(), summary.head_seq);
             let manifest = match (
                 summary.manifest_id,
                 response.inline_manifests.get(&summary.zone),
             ) {
-                (Some(id), Some(bytes)) => {
-                    if ObjectId::hash(HashDomain::Manifest, bytes) != id {
-                        anyhow::bail!("zone {} manifest does not match its hash", summary.zone);
-                    }
-                    Some(
-                        ZoneManifest::decode_canonical(bytes)
-                            .with_context(|| format!("decode zone {} manifest", summary.zone))?,
-                    )
+                (Some(id), Some(bytes)) if ObjectId::hash(HashDomain::Manifest, bytes) == id => {
+                    ZoneManifest::decode_canonical(bytes)
+                        .with_context(|| format!("decode zone {} manifest", summary.zone))?
                 }
-                (None, _) => Some(ZoneManifest::empty()),
-                (Some(_), None) => None,
+                (None, None) => ZoneManifest::empty(),
+                _ => anyhow::bail!(
+                    "zone {} manifest is missing or does not match its hash",
+                    summary.zone
+                ),
             };
-            self.store.update_zone_state(&summary.zone, |current| {
-                if !ZoneState::should_replace_with(
-                    current.as_ref(),
-                    summary.head_seq,
-                    self.complete(),
-                ) {
-                    return Ok((None, ()));
-                }
-                let Some(manifest) = manifest else {
-                    anyhow::bail!("Scope did not send the {} zone manifest", summary.zone);
-                };
-                let preserved_change = if single_zone {
-                    response.change_id
-                } else {
-                    current
-                        .filter(|existing| existing.head_seq == summary.head_seq)
-                        .and_then(|existing| existing.last_change_id)
-                };
-                let state = ZoneState::from_manifest(
-                    summary.head_seq,
-                    self.complete(),
-                    manifest,
-                    preserved_change,
-                );
-                Ok((Some(state), ()))
-            })?;
+            let change = if response.zones.len() == 1 {
+                response.change_id
+            } else {
+                None
+            };
+            let state =
+                ZoneState::from_manifest(summary.head_seq, self.complete(), manifest, change);
+            if states.insert(summary.zone.clone(), state).is_some() {
+                anyhow::bail!("Scope repeated zone {} during checkout", summary.zone);
+            }
         }
-        self.store
-            .record_provenance(&opened_frontier, response.change_id)?;
-        Ok(())
+        self.install_states(states, response.change_id)
+    }
+
+    fn install_states(
+        &self,
+        states: BTreeMap<ZoneId, ZoneState>,
+        change_id: Option<ChangeId>,
+    ) -> anyhow::Result<()> {
+        let lock = self.store.lock_zones()?;
+        let mut writes = Vec::new();
+        let mut frontier = BTreeMap::new();
+        for (zone, mut state) in states {
+            let current = self.store.zone_state(&zone)?;
+            if current
+                .as_ref()
+                .is_some_and(|cached| cached.head_seq > state.head_seq)
+            {
+                anyhow::bail!("zone {zone} advanced in the shared cache during checkout; retry");
+            }
+            frontier.insert(zone.clone(), state.head_seq);
+            if ZoneState::should_replace_with(current.as_ref(), state.head_seq, state.complete) {
+                if let Some(cached) = current.filter(|cached| cached.head_seq == state.head_seq) {
+                    state.last_change_id = state.last_change_id.or(cached.last_change_id);
+                }
+                writes.push((zone, state));
+            } else if let Some(cached) = current {
+                let visible =
+                    |entry: &&scope_vcs::ZoneEntry| self.views.shows(self.view, &entry.path, &zone);
+                if cached
+                    .entries
+                    .iter()
+                    .filter(visible)
+                    .ne(state.entries.iter().filter(visible))
+                {
+                    anyhow::bail!(
+                        "cached files disagree with the manifest for zone {zone}; clone again into a fresh store"
+                    );
+                }
+            }
+        }
+        for (zone, state) in writes {
+            self.store.write_zone_state(&zone, &state)?;
+        }
+        self.store.record_locked(&lock, &frontier, change_id)
     }
 
     pub(super) fn fetch_slabs(
@@ -174,13 +231,53 @@ impl ViewContext<'_> {
         needs_open(self.store, self.views, self.view)
     }
 
-    pub(super) fn sync(&self, stats: &mut FetchStats) -> anyhow::Result<Synced> {
+    pub(super) fn sync(
+        &self,
+        stats: &mut FetchStats,
+        marker: &WorkspaceMarker,
+    ) -> anyhow::Result<Synced> {
+        if self.needs_open()? {
+            return self.open(stats, marker.policy_digest.as_deref());
+        }
+        let checkout = marker
+            .incarnation_id
+            .as_ref()
+            .zip(marker.policy_digest.as_ref())
+            .map(|(incarnation, policy)| SyncCheckout {
+                incarnation_id: incarnation.clone(),
+                policy_digest: policy.clone(),
+                frontier: marker.frontier.clone(),
+            });
+        let mut states = {
+            let _lock = self.store.lock_zones()?;
+            self.store
+                .view_zone_states(self.views, self.view)?
+                .into_iter()
+                .map(|(zone, state)| {
+                    let state = state.unwrap_or_else(|| ZoneState {
+                        complete: self.complete(),
+                        ..ZoneState::default()
+                    });
+                    if self.complete() && !state.complete {
+                        anyhow::bail!("zone {zone} changed in the shared cache; retry checkout");
+                    }
+                    Ok((zone, state))
+                })
+                .collect::<anyhow::Result<BTreeMap<_, _>>>()?
+        };
         let mut delta_changes = BTreeSet::new();
+        let mut snapshot_id = None;
+        let mut policy_digest = None;
         loop {
-            let frontier = self.store.frontier(self.views, self.view)?;
+            let frontier = states
+                .iter()
+                .map(|(zone, state)| (zone.clone(), state.head_seq))
+                .collect::<BTreeMap<_, _>>();
             let response = self.remote.sync(
                 self.view,
                 &SyncRequest {
+                    snapshot_id: snapshot_id.clone(),
+                    checkout: checkout.clone(),
                     ref_name: MAIN_REF.to_string(),
                     frontier: frontier.clone(),
                     include_objects: true,
@@ -189,58 +286,58 @@ impl ViewContext<'_> {
             self.store
                 .check_incarnation(response.incarnation_id.as_deref())?;
             self.check_view_zones(response.frontier.keys())?;
+            if snapshot_id.is_some()
+                && (snapshot_id != response.snapshot_id || policy_digest != response.policy_digest)
+            {
+                anyhow::bail!("Scope changed snapshots during sync; retry");
+            }
+            if response.refresh_required {
+                let Some(checkout) = &checkout else {
+                    anyhow::bail!(
+                        "this checkout requires a fresh snapshot; run scope workspace sync"
+                    );
+                };
+                if response.policy_digest.as_ref() != Some(&checkout.policy_digest)
+                    || response.incarnation_id.as_ref() != Some(&checkout.incarnation_id)
+                {
+                    anyhow::bail!(
+                        "repository policy or incarnation changed; clone again with scope clone --native"
+                    );
+                }
+                return self.open(stats, Some(&checkout.policy_digest));
+            }
             self.install_wire_objects(&response.objects, stats)?;
             self.fetch_slabs(&response.published_slabs, stats)?;
-            let mut advanced = false;
-            for (zone, head) in &response.frontier {
-                let previous = frontier.get(zone).copied().unwrap_or(0);
-                let zone_deltas = response
-                    .deltas
-                    .get(zone)
-                    .map(Vec::as_slice)
-                    .unwrap_or_default();
-                let zone_advanced = self.store.update_zone_state(zone, |current| {
-                    let mut state = current.unwrap_or(ZoneState {
-                        complete: self.complete(),
-                        ..ZoneState::default()
-                    });
-                    if state.head_seq > *head {
-                        return Ok((None, state.head_seq > previous));
-                    }
-                    if state.head_seq == *head {
-                        if state.head_seq > previous {
-                            return Ok((None, true));
-                        }
-                        return Ok((None, false));
-                    }
-                    if state.head_seq != previous {
-                        anyhow::bail!("zone {zone} changed locally during sync; run it again");
-                    }
-                    for delta in zone_deltas {
+            for (zone, state) in &mut states {
+                if let Some(deltas) = response.deltas.get(zone) {
+                    for delta in deltas {
                         state.apply(delta, self.complete())?;
+                        delta_changes.insert(delta.change_id);
                     }
-                    if state.head_seq != *head {
-                        anyhow::bail!("Scope sent an incomplete delta chain for zone {zone}");
-                    }
-                    let moved = state.head_seq > previous;
-                    Ok((Some(state), moved))
-                })?;
-                for delta in zone_deltas {
-                    delta_changes.insert(delta.change_id);
                 }
-                advanced |= zone_advanced;
+                if state.head_seq != response.frontier[zone] {
+                    anyhow::bail!("Scope sent an incomplete delta chain for zone {zone}");
+                }
             }
             if !response.has_more {
-                self.store
-                    .record_provenance(&response.frontier, response.change_id)?;
+                self.install_states(states, response.change_id)?;
                 return Ok(Synced {
                     change_id: response.change_id,
+                    frontier: response.frontier,
+                    policy_digest: response.policy_digest,
                     delta_changes,
                 });
             }
-            if !advanced {
+            if response.frontier == frontier {
                 anyhow::bail!("Scope reported more sync history without advancing the frontier");
             }
+            if response.snapshot_id.is_none() {
+                anyhow::bail!(
+                    "Scope did not identify the sync snapshot; retry with an updated server"
+                );
+            }
+            snapshot_id = response.snapshot_id;
+            policy_digest = response.policy_digest;
         }
     }
 
@@ -310,8 +407,11 @@ pub(super) fn snapshot(
     let mut manifests = BTreeMap::new();
     for (zone, state) in store.view_zone_states(views, view)? {
         let Some(state) = state else {
-            continue;
+            anyhow::bail!("zone {zone} is missing from the shared cache; retry checkout");
         };
+        if views.is_full(view) && !state.complete {
+            anyhow::bail!("zone {zone} changed in the shared cache; retry checkout");
+        }
         frontier.insert(zone.clone(), state.head_seq);
         manifests.insert(zone, state.manifest()?);
     }

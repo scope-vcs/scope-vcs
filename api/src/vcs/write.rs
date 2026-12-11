@@ -11,8 +11,9 @@ use crate::{
     state::AppState,
 };
 use scope_domain::{repository::RepositoryIncarnation, views::ZoneId};
-use scope_postgres::db::{NativeCommit, NativeUploadTicket, NativeZoneCommit};
+use scope_postgres::db::{NativeCommit, NativePushAttempt, NativeUploadTicket, NativeZoneCommit};
 use scope_vcs::{ApplyRequest, ApplyResponse, ChangeId, DeltaOp, PrepareRequest, PrepareResponse};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     time::{SystemTime, UNIX_EPOCH},
@@ -78,20 +79,6 @@ pub(super) async fn notify_repo_change(
             &record.name,
         );
     }
-}
-
-pub(super) async fn current_frontier(
-    state: &AppState,
-    repo: &NativeRepo,
-) -> Result<BTreeMap<ZoneId, u64>, ApiError> {
-    Ok(state
-        .metadata
-        .native_vcs()
-        .zone_heads(&repo.repo_id, &repo.zones)
-        .await?
-        .into_iter()
-        .map(|(zone, head)| (zone, head.head_seq))
-        .collect())
 }
 
 pub(super) async fn prepare(
@@ -178,26 +165,50 @@ pub(super) async fn apply(
     validate_message(&request.message)?;
     let zone_ops = paths::zone_ops(&repo.repo_config, &repo.view, &request.ops)?;
     let uploads = Uploads::verify(request.uploaded_objects)?;
+    let canonical = serde_json::to_vec(&(
+        &request.message,
+        &zone_ops,
+        uploads.blobs().keys().collect::<Vec<_>>(),
+    ))
+    .map_err(ApiError::internal)?;
+    let attempt = NativePushAttempt {
+        ticket_id: &request.ticket_id,
+        view: &repo.view,
+        request_digest: hex::encode(Sha256::digest(canonical)),
+    };
     let store = state.metadata.native_vcs();
     let ticket = store
         .upload_ticket(&request.ticket_id)
         .await?
         .filter(|ticket| {
             ticket.repo_id == repo.repo_id
+                && ticket.incarnation_id == repo.incarnation_id
                 && ticket.view == repo.view
                 && ticket.author_id == writer.author_id
-        })
-        .ok_or_else(|| ApiError::not_found("upload ticket not found"))?;
-    if ticket.incarnation_id != repo.incarnation_id {
-        return Err(ApiError::not_found("upload ticket not found"));
-    }
+        });
+    let now = unix_now()?;
+    let ticket = match ticket {
+        Some(ticket) if ticket.expires_at_unix >= now => ticket,
+        missing_or_expired => {
+            return store
+                .push_receipt(
+                    &attempt,
+                    &repo.repo_id,
+                    &repo.incarnation_id,
+                    &writer.author_id,
+                    &repo.policy_digest,
+                )
+                .await?
+                .ok_or_else(|| match missing_or_expired {
+                    Some(_) => ApiError::conflict("upload ticket expired; prepare again"),
+                    None => ApiError::not_found("upload ticket not found"),
+                });
+        }
+    };
     if ticket.policy_digest != repo.policy_digest {
         return Err(ApiError::conflict(
             "repository visibility policy changed since prepare; prepare again",
         ));
-    }
-    if ticket.expires_at_unix < unix_now()? {
-        return Err(ApiError::conflict("upload ticket expired; prepare again"));
     }
     let to_store =
         objects::verify_possession(state, (&repo.repo_id, None), &zone_ops, &uploads).await?;
@@ -213,16 +224,14 @@ pub(super) async fn apply(
             ops,
         });
     }
-    let mut response = commit_zones(
+    commit_zones(
         state,
         &writer,
         (request.message, unix_now()?),
         (zones, to_store),
-        Some(ticket.ticket_id),
+        Some(attempt),
     )
-    .await?;
-    response.frontier = current_frontier(state, repo).await?;
-    Ok(response)
+    .await
 }
 
 pub(super) async fn commit_git_push(
@@ -262,45 +271,44 @@ async fn commit_zones(
     writer: &NativeWriter,
     (message, occurred_at_unix): (String, i64),
     (zones, to_store): (Vec<NativeZoneCommit>, objects::ZoneObjects),
-    consume_ticket: Option<String>,
+    attempt: Option<NativePushAttempt<'_>>,
 ) -> Result<ApplyResponse, ApiError> {
     let repo = &writer.repo;
-    let merged_paths = zones.iter().map(|zone| zone.ops.len()).sum();
     let change_id = random_change_id()?;
     let staged = storage::stage(state, repo.incarnation(), to_store).await?;
     let slabs = staged.slabs.clone();
     let committed = state
         .metadata
         .native_vcs()
-        .commit(NativeCommit {
-            repo_id: repo.repo_id.clone(),
-            incarnation_id: repo.incarnation_id.clone(),
-            repo_config: repo.repo_config.clone(),
-            change_id,
-            author_id: writer.author_id.clone(),
-            message,
-            occurred_at_unix,
-            policy_digest: repo.policy_digest.clone(),
-            zones,
-            slabs: staged.slabs,
-            objects: staged.objects,
-            consume_ticket,
-        })
+        .commit_push(
+            NativeCommit {
+                repo_id: repo.repo_id.clone(),
+                incarnation_id: repo.incarnation_id.clone(),
+                repo_config: repo.repo_config.clone(),
+                change_id,
+                author_id: writer.author_id.clone(),
+                message,
+                occurred_at_unix,
+                policy_digest: repo.policy_digest.clone(),
+                zones,
+                slabs: staged.slabs,
+                objects: staged.objects,
+            },
+            attempt,
+        )
         .await;
-    let committed_zones = match committed {
-        Ok(committed_zones) => committed_zones,
+    let result = match committed {
+        Ok(result) => result,
         Err(error) => {
             storage::discard_unless_ambiguous(state, &slabs, &error).await;
             return Err(error.into());
         }
     };
-    notify_repo_change(state, repo, RepoChangeReason::PushReceived).await;
-    compaction::schedule(state, repo, &committed_zones);
-    Ok(ApplyResponse {
-        change_id,
-        frontier: BTreeMap::new(),
-        committed_zones,
-        merged_paths,
-        policy_digest: repo.policy_digest.clone(),
-    })
+    if result.replayed {
+        storage::discard(state, &slabs).await;
+    } else {
+        notify_repo_change(state, repo, RepoChangeReason::PushReceived).await;
+        compaction::schedule(state, repo, &result.response.committed_zones);
+    }
+    Ok(result.response)
 }

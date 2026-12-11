@@ -124,15 +124,16 @@ pub use maintenance::{
 };
 pub use native_vcs::{
     NativeAnchorQuery, NativeAnchorScope, NativeAnchorTarget, NativeAuthorFilter, NativeChange,
-    NativeChangeQuery, NativeChangeWindow, NativeChangeZone, NativeCommit, NativeDeltaPage,
-    NativeDeltaPageLimit, NativeDeltaSource, NativeExportSnapshot, NativeExportZone,
-    NativeGitAnchor, NativeGitAnchors, NativeHistoryPrune, NativeHistoryRetention,
-    NativeInlineCandidate, NativeInlineReplacement, NativeMainState, NativeManifestChunkMeta,
-    NativeManifestIndex, NativeMergeHistory, NativeObjectLocation, NativeObjectPayload,
-    NativeObjectWrite, NativePathState, NativePendingSlab, NativePolicyRules,
-    NativeRequestRevision, NativeRequestUpload, NativeRotationCursor, NativeSlabRecord,
-    NativeSlabWrite, NativeStoredObject, NativeUploadTicket, NativeZoneCommit, NativeZoneFrontier,
-    NativeZoneHead, NativeZoneOps, NativeZoneSeqs, compose_ops, native_state_key,
+    NativeChangeQuery, NativeChangeWindow, NativeChangeZone, NativeCheckoutSnapshot, NativeCommit,
+    NativeDeltaPage, NativeDeltaPageLimit, NativeDeltaSource, NativeExportSnapshot,
+    NativeExportZone, NativeGitAnchor, NativeGitAnchors, NativeHistoryPrune,
+    NativeHistoryRetention, NativeInlineCandidate, NativeInlineReplacement, NativeMainState,
+    NativeManifestChunkMeta, NativeManifestIndex, NativeMergeHistory, NativeObjectLocation,
+    NativeObjectPayload, NativeObjectWrite, NativePathState, NativePendingSlab, NativePolicyRules,
+    NativePushAttempt, NativePushResult, NativeRequestRevision, NativeRequestUpload,
+    NativeRotationCursor, NativeSlabRecord, NativeSlabWrite, NativeStoredObject,
+    NativeUploadTicket, NativeZoneCommit, NativeZoneFrontier, NativeZoneHead, NativeZoneOps,
+    NativeZoneSeqs, compose_ops, native_state_key,
 };
 pub use repo_change_notifications::RepoChangeListener;
 pub use repo_collaboration::{

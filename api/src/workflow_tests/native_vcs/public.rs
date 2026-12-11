@@ -5,6 +5,8 @@ async fn native_vcs_anonymous_readers_see_public_files_after_a_native_only_first
     let native = native_with(RepoLifecycleState::AwaitingFirstPush).await;
     let open = OpenRequest::head(false);
     let sync = SyncRequest {
+        snapshot_id: None,
+        checkout: None,
         ref_name: "main".into(),
         frontier: BTreeMap::new(),
         include_objects: true,

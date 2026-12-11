@@ -1,5 +1,6 @@
 mod baseline;
 mod bridge;
+mod m0147_native_push_receipts;
 
 #[cfg(test)]
 pub(crate) use baseline::schema_inventory;
@@ -35,7 +36,10 @@ impl MigratorTrait for Migrator {
 }
 
 fn migration_registry() -> Vec<Box<dyn MigrationTrait>> {
-    vec![Box::new(baseline::Migration)]
+    vec![
+        Box::new(baseline::Migration),
+        Box::new(m0147_native_push_receipts::Migration),
+    ]
 }
 
 #[derive(Clone, Copy, Debug)]

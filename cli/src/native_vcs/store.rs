@@ -154,6 +154,7 @@ struct RepoConfigLabels {
 
 pub(crate) struct NativeStore {
     root: PathBuf,
+    pub(super) repo_id: String,
     incarnation_id: Option<String>,
 }
 
@@ -170,6 +171,7 @@ impl NativeStore {
         fs::create_dir_all(root.join("zones"))?;
         let store = Self {
             root,
+            repo_id: repo_id.to_string(),
             incarnation_id: incarnation_id.map(str::to_string),
         };
         store.ensure_format()?;
@@ -203,6 +205,7 @@ impl NativeStore {
                 "repository was deleted and recreated on the server (incarnation {served}, this checkout has {local}); clone it again with scope clone --native"
             ))
             .into()),
+            (Some(_), None) => anyhow::bail!("Scope did not confirm the repository incarnation; retry"),
             _ => Ok(()),
         }
     }
@@ -309,17 +312,34 @@ impl NativeStore {
         frontier: &BTreeMap<ZoneId, u64>,
         change_id: Option<ChangeId>,
     ) -> anyhow::Result<()> {
+        let lock = self.lock_zones()?;
+        for (zone, seq) in frontier {
+            if self
+                .zone_state(zone)?
+                .is_none_or(|cached| cached.head_seq != *seq)
+            {
+                return Ok(());
+            }
+        }
+        self.record_locked(&lock, frontier, change_id)
+    }
+
+    pub(super) fn record_locked(
+        &self,
+        _lock: &File,
+        frontier: &BTreeMap<ZoneId, u64>,
+        change_id: Option<ChangeId>,
+    ) -> anyhow::Result<()> {
         let Some(change_id) = change_id else {
             return Ok(());
         };
-        let _lock = self.lock_zones()?;
         let mut entries = read_json::<BTreeMap<String, CachedProvenance>>(&self.provenance_path())?
             .unwrap_or_default();
         let key = provenance_key(frontier);
-        let should_write = entries
+        if entries
             .get(&key)
-            .is_none_or(|existing| existing.frontier <= *frontier);
-        if should_write {
+            .is_none_or(|entry| entry.frontier != *frontier || entry.change_id != change_id)
+        {
             entries.insert(
                 key,
                 CachedProvenance {
@@ -365,18 +385,6 @@ impl NativeStore {
             .into_iter()
             .map(|zone| Ok((zone.clone(), self.zone_state(&zone)?)))
             .collect()
-    }
-
-    pub(crate) fn frontier(
-        &self,
-        views: &Views,
-        view: &ViewId,
-    ) -> anyhow::Result<BTreeMap<ZoneId, u64>> {
-        Ok(self
-            .view_zone_states(views, view)?
-            .into_iter()
-            .filter_map(|(zone, state)| state.map(|state| (zone, state.head_seq)))
-            .collect())
     }
 
     pub(crate) fn repo_config(&self) -> anyhow::Result<Option<RepoConfig>> {

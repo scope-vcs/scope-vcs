@@ -51,6 +51,8 @@ pub struct PublishedSlabDescriptor {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenResponse {
     pub protocol_version: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_digest: Option<String>,
     pub repo_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incarnation_id: Option<String>,
@@ -75,7 +77,18 @@ pub struct ManifestChunkPage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncCheckout {
+    pub incarnation_id: String,
+    pub policy_digest: String,
+    pub frontier: BTreeMap<ZoneId, u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout: Option<SyncCheckout>,
     pub ref_name: String,
     #[serde(default)]
     pub frontier: BTreeMap<ZoneId, u64>,
@@ -97,6 +110,12 @@ fn is_false(value: &bool) -> bool {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncResponse {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub refresh_required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incarnation_id: Option<String>,
     pub change_id: Option<ChangeId>,

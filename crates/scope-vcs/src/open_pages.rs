@@ -29,7 +29,12 @@ impl OpenPages {
         match &self.first {
             None => self.first = Some(page),
             Some(first)
-                if first.zones != page.zones || first.incarnation_id != page.incarnation_id =>
+                if first.zones != page.zones
+                    || first.repo_id != page.repo_id
+                    || first.view != page.view
+                    || first.incarnation_id != page.incarnation_id
+                    || first.policy_digest != page.policy_digest
+                    || first.change_id != page.change_id =>
             {
                 return Ok(OpenPage::Moved);
             }

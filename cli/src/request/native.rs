@@ -87,6 +87,7 @@ pub(super) fn start(
         return Err(unsupported("--base"));
     }
     let mut workspace = Workspace::discover(root, &store_base()?)?;
+    workspace.marker.require_settled()?;
     let name = args.name.trim().to_string();
     scope_domain::requests::validate_chosen_request_name(&name)
         .map_err(|error| CliError::usage(error.message))?;
@@ -151,6 +152,7 @@ pub(super) fn push(
         return Err(unsupported("--base-revision"));
     }
     let mut workspace = Workspace::discover(root, &store_base()?)?;
+    workspace.marker.require_settled()?;
     let reference = args
         .target
         .request

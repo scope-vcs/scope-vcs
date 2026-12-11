@@ -164,6 +164,8 @@ pub(super) async fn assert_public_reads_hide(
             "public",
             Some(&member()),
             &SyncRequest {
+                snapshot_id: None,
+                checkout: None,
                 ref_name: "main".into(),
                 frontier: BTreeMap::new(),
                 include_objects: true,
@@ -187,6 +189,8 @@ pub(super) async fn assert_public_reads_hide(
             "public",
             &member(),
             &SyncRequest {
+                snapshot_id: None,
+                checkout: None,
                 ref_name: "main".into(),
                 frontier: opened_frontier,
                 include_objects: true,

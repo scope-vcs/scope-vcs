@@ -141,8 +141,8 @@ export class NativeVcsClient {
     }
   }
 
-  sync({ frontier = {}, includeObjects = false } = {}, started) {
-    return this.request('POST', 'sync', { ref_name: MAIN_REF, frontier, include_objects: includeObjects }, started);
+  sync({ frontier = {}, includeObjects = false, snapshotId } = {}, started) {
+    return this.request('POST', 'sync', { ref_name: MAIN_REF, frontier, include_objects: includeObjects, snapshot_id: snapshotId }, started);
   }
 
   prepare({ ops, expectedZoneSeqs = {} }, started) {
@@ -212,17 +212,22 @@ export class NativeVcsClient {
 
   async syncAll({ frontier = {}, includeObjects = false } = {}, started = performance.now()) {
     let current = { ...frontier };
+    let snapshotId;
     let bytes = 0;
     let ttfbMs = null;
     let last = null;
     const deltas = {};
     const delivered = new Map();
     for (;;) {
-      const page = await this.sync({ frontier: current, includeObjects }, started);
+      const page = await this.sync({ frontier: current, includeObjects, snapshotId }, started);
       if (ttfbMs === null) ttfbMs = page.ttfbMs;
       bytes += page.bytes || 0;
       last = page;
       if (!page.ok) return { ...page, bytes, ttfbMs, frontier: current, deltas, delivered };
+      if ((snapshotId && page.json?.snapshot_id !== snapshotId) || (page.json?.has_more && !page.json.snapshot_id)) {
+        return { ...page, ok: false, error: 'sync snapshot changed or missing', bytes, ttfbMs };
+      }
+      snapshotId = page.json?.snapshot_id;
       const nextFrontier = { ...current, ...(page.json?.frontier || {}) };
       for (const [zone, list] of Object.entries(page.json?.deltas || {})) {
         if (!deltas[zone]) deltas[zone] = [];
@@ -348,7 +353,9 @@ export function frontierOf(response) {
 }
 
 function sameOpenFrontier(first, page) {
-  return first.incarnation_id === page.incarnation_id && JSON.stringify(first.zones) === JSON.stringify(page.zones);
+  return first.repo_id === page.repo_id && first.view === page.view && first.incarnation_id === page.incarnation_id
+    && first.policy_digest === page.policy_digest && first.change_id === page.change_id
+    && JSON.stringify(first.zones) === JSON.stringify(page.zones);
 }
 
 export function assembleOpenPages(pages) {

@@ -1,10 +1,10 @@
 use super::access::NativeRepo;
-use crate::{error::ApiError, state::AppState};
+use crate::error::ApiError;
 use scope_domain::{
     repo_control::REPO_CONTROL_ROOT,
     views::{ViewId, Views, ZoneId},
 };
-use scope_postgres::db::{NativeManifestChunkMeta, NativeManifestIndex};
+use scope_postgres::db::{NativeCheckoutSnapshot, NativeManifestChunkMeta, NativeManifestIndex};
 use scope_vcs::{
     ManifestChunkPage, ObjectId, ZoneFrontierSummary, ZoneManifest, chunked_manifest_root,
     manifest_id,
@@ -53,13 +53,20 @@ pub(super) fn visible_bytes(
     Ok((manifest_id(&shown), shown))
 }
 
-fn parse_cursor(cursor: Option<&str>) -> Result<Option<(ZoneId, usize)>, ApiError> {
+fn parse_cursor(
+    cursor: Option<&str>,
+    snapshot_id: &str,
+) -> Result<Option<(ZoneId, usize)>, ApiError> {
     let Some(cursor) = cursor else {
         return Ok(None);
     };
     let bad =
         || ApiError::bad_request("invalid native manifest cursor; open again without a cursor");
-    let (zone, index) = cursor.rsplit_once(':').ok_or_else(bad)?;
+    let (identity, position) = cursor.split_once(':').ok_or_else(bad)?;
+    if identity != snapshot_id {
+        return Err(manifest_changed());
+    }
+    let (zone, index) = position.rsplit_once(':').ok_or_else(bad)?;
     Ok(Some((
         ZoneId::parse(zone).map_err(|_| bad())?,
         index.parse().map_err(|_| bad())?,
@@ -100,16 +107,14 @@ fn select(
 }
 
 pub(super) async fn page(
-    state: &AppState,
+    snapshot: &NativeCheckoutSnapshot,
+    snapshot_id: &str,
     repo: &NativeRepo,
     cursor: Option<&str>,
     max_entries: u32,
 ) -> Result<ManifestPage, ApiError> {
-    let start = parse_cursor(cursor)?;
-    let store = state.metadata.native_vcs();
-    let indexes = store
-        .zone_manifest_indexes(&repo.repo_id, &repo.zones)
-        .await?;
+    let start = parse_cursor(cursor, snapshot_id)?;
+    let indexes = snapshot.zone_manifest_indexes().await?;
     let views = repo.repo_config.views();
     let full = views.is_full(&repo.view);
     let (selected, next_cursor) = select(
@@ -139,9 +144,7 @@ pub(super) async fn page(
             .iter()
             .map(|&p| chunks[p].key.clone())
             .collect::<Vec<_>>();
-        let mut stored = store
-            .zone_manifest_chunks(&repo.repo_id, &zone, &keys)
-            .await?;
+        let mut stored = snapshot.zone_manifest_chunks(&zone, &keys).await?;
         for position in positions {
             let meta = &chunks[position];
             let bytes = stored.remove(&meta.key).ok_or_else(manifest_changed)?;
@@ -208,6 +211,6 @@ pub(super) async fn page(
         zones,
         inline: BTreeMap::new(),
         chunks,
-        next_cursor,
+        next_cursor: next_cursor.map(|cursor| format!("{snapshot_id}:{cursor}")),
     })
 }

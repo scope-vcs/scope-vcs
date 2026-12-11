@@ -34,12 +34,12 @@ pub(crate) fn sync_workspace(
         view: &view,
     };
     let mut stats = FetchStats::default();
-    let change_id = if context.needs_open()? {
-        context.open(&mut stats)?.change_id
-    } else {
-        context.sync(&mut stats)?.change_id
-    };
+    let synced = context.sync(&mut stats, &workspace.marker)?;
     let (frontier, entries) = context.snapshot()?;
+    if frontier != synced.frontier {
+        anyhow::bail!("the shared cache advanced during sync; retry");
+    }
+    let change_id = synced.change_id;
     context.ensure_objects(&entries, &mut stats)?;
     let report = materialize(
         &workspace.root,
@@ -47,8 +47,7 @@ pub(crate) fn sync_workspace(
         &workspace.marker.files,
         &entries,
     )?;
-    workspace.marker.change_id = change_id;
-    workspace.marker.frontier = frontier.clone();
+    synced.set_marker(&mut workspace.marker);
     workspace.marker.set_files(report.files);
     workspace.marker.save(&workspace.root, &workspace.store)?;
     Ok(SyncReport {

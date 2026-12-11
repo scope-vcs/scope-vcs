@@ -60,7 +60,6 @@ pub struct NativeCommit {
     pub zones: Vec<NativeZoneCommit>,
     pub slabs: Vec<NativeSlabWrite>,
     pub objects: Vec<NativeObjectWrite>,
-    pub consume_ticket: Option<String>,
 }
 
 impl NativeVcsStore {
@@ -119,6 +118,14 @@ pub(in crate::db) async fn commit_in(
     tx: &DatabaseTransaction,
     commit: &NativeCommit,
 ) -> Result<BTreeMap<ZoneId, CommittedZone>, PostgresError> {
+    lock_commit(tx, commit).await?;
+    publish_commit(tx, commit).await
+}
+
+pub(super) async fn lock_commit(
+    tx: &DatabaseTransaction,
+    commit: &NativeCommit,
+) -> Result<(), PostgresError> {
     lock_repository(tx, &commit.repo_id).await?;
     fence_repository(
         tx,
@@ -126,7 +133,13 @@ pub(in crate::db) async fn commit_in(
         &commit.incarnation_id,
         Some(&commit.repo_config),
     )
-    .await?;
+    .await
+}
+
+pub(super) async fn publish_commit(
+    tx: &DatabaseTransaction,
+    commit: &NativeCommit,
+) -> Result<BTreeMap<ZoneId, CommittedZone>, PostgresError> {
     let heads = commit_zones(tx, commit).await?;
     reject_path_overlaps(tx, commit).await?;
     write_slab_rows(
@@ -154,9 +167,6 @@ pub(in crate::db) async fn commit_in(
         .await?;
         let now_unix = u64::try_from(commit.occurred_at_unix).unwrap_or_default();
         super::advance_main(tx, &commit.repo_id, now_unix).await?;
-    }
-    if let Some(ticket) = &commit.consume_ticket {
-        consume_ticket(tx, &commit.repo_id, ticket).await?;
     }
     Ok(heads)
 }
@@ -230,29 +240,6 @@ pub(super) async fn lock_repository(
     ))
     .await?;
     Ok(())
-}
-
-async fn consume_ticket(
-    tx: &DatabaseTransaction,
-    repo_id: &str,
-    ticket_id: &str,
-) -> Result<(), PostgresError> {
-    let deleted = tx
-        .execute_raw(statement(
-            "DELETE FROM scope_vcs_upload_tickets
-             WHERE ticket_id = $1 AND repo_id = $2
-               AND expires_at_unix >= EXTRACT(EPOCH FROM clock_timestamp())::BIGINT",
-            vec![ticket_id.into(), repo_id.into()],
-        ))
-        .await?
-        .rows_affected();
-    if deleted == 1 {
-        Ok(())
-    } else {
-        Err(PostgresError::conflict(
-            "upload ticket expired or was already used",
-        ))
-    }
 }
 
 async fn commit_zone(
