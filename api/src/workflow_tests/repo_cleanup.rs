@@ -115,7 +115,10 @@ async fn native_repo_deletion_keeps_slab_ledger_rows_until_their_bucket_delete_s
             .await
             .is_err()
     );
-    let retained = store.list_all_orphan_slabs(i64::MAX, 10).await.unwrap();
+    let retained = store
+        .expired_pending_slabs(None, i64::MAX, 10)
+        .await
+        .unwrap();
     assert_eq!(retained.len(), 1);
     assert_eq!(retained[0].object_key, slab_key);
     assert!(state.test_object_backend.object(&slab_key).is_some());

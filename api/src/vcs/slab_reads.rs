@@ -291,7 +291,7 @@ mod tests {
             incarnation_id: "inc",
         };
         let zone = ZoneId::parse("public").unwrap();
-        let kek = crate::vcs::storage::zone_kek(&state, repo, &zone);
+        let kek = crate::vcs::storage::zone_kek(&state, repo, &zone).unwrap();
         let mut writer = SlabWriter::new(&kek).unwrap();
         let mut ids = Vec::new();
         for seed in 0..5 {

@@ -287,13 +287,15 @@ fn populate(
         }
         opened.set_marker(&mut marker);
     } else {
-        if frontier
-            .iter()
-            .any(|(zone, head)| marker.frontier.get(zone) != Some(head))
+        let (change_id, policy) = store.provenance_for_frontier(&frontier)?;
+        if policy.is_some()
+            || frontier
+                .iter()
+                .any(|(zone, head)| marker.frontier.get(zone) != Some(head))
         {
-            marker.policy_digest = None;
+            marker.policy_digest = policy;
         }
-        marker.change_id = store.provenance_for_frontier(&frontier)?;
+        marker.change_id = change_id;
         marker.frontier = frontier;
     }
     if let Some(context) = fetch {

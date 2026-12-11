@@ -83,8 +83,13 @@ test('Railway lock timings separate failed waits and maintenance from committed 
   ]);
   assert.equal(measured.observedCommits, 1);
   assert.equal(measured.compactions, 0);
-  assert.equal(measured.valid, true);
+  assert.equal(measured.valid, false);
   const workloads = [{ name: stage.name, repository: fields.repo_id, stages: [stage] }];
   assert.equal(nativeStages(workloads, [])[0].valid, false);
-  assert.equal(nativeStages(workloads, [{ ...event({ wait_us: 8 }), timestamp: stage.startedAt }], true)[0].valid, false);
+  const events = [
+    { ...event({ wait_us: 8 }), timestamp: stage.startedAt },
+    { ...event({ operation: 'compact_inline' }), timestamp: stage.startedAt },
+  ];
+  assert.equal(nativeStages(workloads, events)[0].valid, true);
+  assert.equal(nativeStages(workloads, events, true)[0].valid, false);
 });

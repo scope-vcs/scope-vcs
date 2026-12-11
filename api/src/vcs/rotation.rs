@@ -12,7 +12,8 @@ use std::{collections::BTreeMap, time::Duration};
 
 const ROTATION_ROWS: u64 = 64;
 const ROTATION_BYTES: u64 = 2 * 1024 * 1024;
-const ROTATION_DELAY: Duration = Duration::from_secs(30);
+const ROTATION_DELAY: Duration = Duration::from_secs(1);
+const ROTATION_IDLE: Duration = Duration::from_secs(15 * 60);
 
 type Replacements = BTreeMap<(String, String), Vec<NativeInlineReplacement>>;
 
@@ -77,6 +78,7 @@ pub(crate) async fn rotate_inline_page(
     let (next, objects) = store
         .inline_rotation_page(
             after,
+            state.native_rollout.repos(),
             state.vcs_master_keys.active().key_version(),
             max_rows,
             max_bytes,
@@ -106,6 +108,7 @@ pub(crate) async fn rotate_inline_page(
 
 impl BackgroundWork {
     pub(crate) fn start_inline_rotation(&mut self) {
+        let stopping = self.stopping();
         self.spawn_with_progress(
             BackgroundLoop {
                 name: "native VCS inline key rotation",
@@ -116,19 +119,30 @@ impl BackgroundWork {
                 readiness: Readiness::SchemaRequired,
             },
             NativeRotationCursor::default(),
-            |state, mut after| async move {
-                match rotate_inline_page(&state, &mut after, ROTATION_ROWS, ROTATION_BYTES).await {
-                    Ok(rotated) => {
-                        if rotated > 0 {
-                            tracing::info!(
-                                rotated,
-                                version = state.vcs_master_keys.active().key_version(),
-                                "rotated native VCS inline objects"
-                            );
+            move |state, mut after| {
+                let mut stopped = stopping.clone();
+                async move {
+                    match rotate_inline_page(&state, &mut after, ROTATION_ROWS, ROTATION_BYTES)
+                        .await
+                    {
+                        Ok(rotated) => {
+                            if rotated > 0 {
+                                tracing::info!(
+                                    rotated,
+                                    version = state.vcs_master_keys.active().key_version(),
+                                    "rotated native VCS inline objects"
+                                );
+                            }
+                            if rotated == 0 {
+                                tokio::select! {
+                                    _ = stopped.set() => (),
+                                    _ = tokio::time::sleep(ROTATION_IDLE) => (),
+                                }
+                            }
+                            (after, Ok(()))
                         }
-                        (after, Ok(()))
+                        Err(error) => (after, Err(error)),
                     }
-                    Err(error) => (after, Err(error)),
                 }
             },
         );

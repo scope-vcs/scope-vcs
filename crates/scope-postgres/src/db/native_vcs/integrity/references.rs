@@ -65,14 +65,14 @@ pub(super) async fn check(
 async fn locations(tx: &DatabaseTransaction, report: &mut Report) -> Result<()> {
     let mut rows = Cursor::open(tx, "locations", 512,
         "SELECT o.zone_id, o.object_id, o.size_bytes, o.slab_id,
-                (o.slab_id IS NOT NULL AND s.slab_id IS NULL) AS missing_slab,
+                (o.slab_id IS NOT NULL AND s.incarnation_id IS DISTINCT FROM $2) AS missing_slab,
                 NOT EXISTS (SELECT 1 FROM scope_vcs_path_versions v
                             WHERE (v.repo_id,v.zone_id,v.object_id) = (o.repo_id,o.zone_id,o.object_id))
                 AND NOT EXISTS (SELECT 1 FROM scope_vcs_request_objects p
                                 WHERE (p.repo_id,p.zone_id,p.object_id) = (o.repo_id,o.zone_id,o.object_id))
                 AS unreferenced
          FROM scope_vcs_objects o LEFT JOIN scope_vcs_slabs s USING (repo_id,zone_id,slab_id)
-         WHERE o.repo_id = $1", vec![report.repo_id.as_str().into()]).await?;
+         WHERE o.repo_id = $1", vec![report.repo_id.as_str().into(),report.incarnation_id.as_str().into()]).await?;
     while let Some(row) = rows.next(tx).await? {
         let zone: String = row.try_get("", "zone_id")?;
         let id: String = row.try_get("", "object_id")?;
@@ -392,6 +392,27 @@ async fn requests(
     report: &mut Report,
     config: &RepoConfig,
 ) -> Result<()> {
+    let mut heads = Cursor::open(
+        tx,
+        "missing_heads",
+        512,
+        "SELECT q.id, q.head_oid FROM scope_requests q
+         WHERE q.repo_id = $1 AND q.pushed_at_unix IS NOT NULL
+           AND q.closed_at_unix IS NULL AND q.merged_at_unix IS NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM scope_vcs_request_revisions r
+             WHERE r.repo_id = q.repo_id AND r.request_id = q.id AND r.head_oid = q.head_oid
+           )",
+        vec![report.repo_id.as_str().into()],
+    )
+    .await?;
+    while let Some(row) = heads.next(tx).await? {
+        let request: String = row.try_get("", "id")?;
+        let head: String = row.try_get("", "head_oid")?;
+        report
+            .missing
+            .record(format!("request {request} revision {head}"));
+    }
     let mut misplaced = Cursor::open(
         tx,
         "misplaced_pins",

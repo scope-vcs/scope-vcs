@@ -58,6 +58,7 @@ pub struct Report {
     pub archives_by_key: BTreeMap<u32, u64>,
     pub retired_bytes: u64,
     pub retired_by_key: BTreeMap<u32, u64>,
+    pub previous_incarnation_slabs_by_key: BTreeMap<u32, u64>,
     pub slabs_by_key: BTreeMap<u32, u64>,
     pub missing: Findings,
     pub corrupt: Findings,
@@ -163,6 +164,18 @@ impl NativeVcsStore {
         };
         let config = serde_json::from_value(row.try_get("", "repo_config")?)?;
         references::check(&tx, &mut report, &config).await?;
+        for prior in tx.query_all_raw(statement(
+            "SELECT key_version, count(*) AS copies FROM (
+                SELECT key_version FROM scope_vcs_slabs WHERE repo_id = $1 AND incarnation_id <> $2
+                UNION ALL
+                SELECT key_version FROM scope_vcs_retired_slabs WHERE repo_id = $1 AND incarnation_id <> $2
+             ) previous GROUP BY key_version",
+            vec![repo_id.into(), report.incarnation_id.as_str().into()],
+        )).await? {
+            let version: i16 = prior.try_get("", "key_version")?;
+            let copies: i64 = prior.try_get("", "copies")?;
+            report.previous_incarnation_slabs_by_key.insert(version.try_into()?, copies.try_into()?);
+        }
         let inline = Cursor::open(
             &tx,
             "inline_blobs",
@@ -188,8 +201,8 @@ impl NativeVcsStore {
                 SELECT repo_id, incarnation_id, zone_id, slab_id, object_key, key_version,
                        min_seq, max_seq, compressed_bytes, true, object_ids
                 FROM scope_vcs_retired_slabs WHERE repo_id = $1
-             ) s ORDER BY s.zone_id, s.slab_id",
-            vec![repo_id.into()],
+             ) s WHERE s.incarnation_id = $2 ORDER BY s.zone_id, s.slab_id",
+            vec![repo_id.into(),report.incarnation_id.as_str().into()],
         )
         .await?;
         let archives = Cursor::open(
@@ -205,8 +218,8 @@ impl NativeVcsStore {
             "pending_uploads",
             64,
             "SELECT repo_id, incarnation_id, zone_id, slab_id, object_key
-             FROM scope_vcs_pending_slabs WHERE repo_id = $1",
-            vec![repo_id.into()],
+             FROM scope_vcs_pending_slabs WHERE repo_id = $1 AND incarnation_id = $2 AND NOT reclaiming",
+            vec![repo_id.into(),report.incarnation_id.as_str().into()],
         )
         .await?;
         Ok((

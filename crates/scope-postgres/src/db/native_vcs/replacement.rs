@@ -53,6 +53,7 @@ impl NativeVcsStore {
     pub async fn claim_slab_replacement(
         &self,
         active_version: u32,
+        repos: Vec<String>,
     ) -> Result<Option<NativeSlabReplacement>, PostgresError> {
         let active = i16::try_from(active_version)
             .map_err(|_| PostgresError::invalid_input("slab key version is out of range"))?;
@@ -62,7 +63,8 @@ impl NativeVcsStore {
                 "WITH due AS (
                SELECT q.repo_id, q.incarnation_id FROM scope_vcs_slab_maintenance q
                JOIN scope_repositories r ON r.id = q.repo_id AND r.incarnation_id = q.incarnation_id
-               WHERE q.halted_on IS NULL AND q.next_run_at <= now()
+               WHERE q.repo_id=ANY($2::text[]) AND NOT q.backup_hold
+                 AND q.halted_on IS NULL AND q.next_run_at <= now()
                  AND (q.repack OR q.target_key_version = $1)
                ORDER BY q.next_run_at, q.repo_id LIMIT 1 FOR UPDATE OF q SKIP LOCKED
              )
@@ -70,7 +72,7 @@ impl NativeVcsStore {
              SET attempt = attempt + 1, next_run_at = now() + interval '15 minutes'
              FROM due WHERE q.repo_id = due.repo_id AND q.incarnation_id = due.incarnation_id
              RETURNING q.*, COALESCE(q.target_key_version = $1, false) AS rotate",
-                vec![active.into()],
+                vec![active.into(), repos.into()],
             ))
             .await?
         else {
@@ -171,7 +173,7 @@ impl NativeVcsStore {
         let tx = self.db.begin().await?;
         tx.query_one_raw(statement(
             "SELECT 1 FROM scope_vcs_slab_maintenance WHERE repo_id=$1 AND incarnation_id=$2
-             AND attempt=$3 AND halted_on IS NULL FOR UPDATE",
+             AND attempt=$3 AND halted_on IS NULL AND NOT backup_hold FOR UPDATE",
             vec![
                 source.repo_id.as_str().into(),
                 source.incarnation_id.as_str().into(),
@@ -179,7 +181,9 @@ impl NativeVcsStore {
             ],
         ))
         .await?
-        .ok_or_else(|| PostgresError::conflict("slab replacement lease changed"))?;
+        .ok_or_else(|| {
+            PostgresError::conflict("slab replacement lease changed or backup hold is active")
+        })?;
         lock_repository(&tx, &source.repo_id).await?;
         fence_repository(&tx, &source.repo_id, &source.incarnation_id, None).await?;
         let current = tx

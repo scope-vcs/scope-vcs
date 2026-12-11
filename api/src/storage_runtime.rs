@@ -84,6 +84,7 @@ impl MediaRuntime {
 }
 
 pub(crate) struct NativeVcsRuntime {
+    pub(crate) rollout: Arc<crate::native_rollout::NativeRollout>,
     pub(crate) master_keys: Arc<MasterKeyRing>,
     pub(crate) rotate_inline: bool,
     pub(crate) slab_range_reads: bool,
@@ -169,6 +170,7 @@ impl StorageRuntime {
         let history_window = native_vcs_history_window_from_env()
             .map_err(|error| anyhow::anyhow!("native VCS history retention is invalid: {error}"))?;
         let native_vcs = NativeVcsRuntime {
+            rollout: Arc::new(crate::native_rollout::NativeRollout::from_env()?),
             master_keys: Arc::new(native_vcs_key_ring_from_env(&raw_key)?),
             slab_range_reads: env::parse(env::var, "SCOPE_NATIVE_VCS_SLAB_RANGE_READS")?
                 .unwrap_or(false),
@@ -176,6 +178,11 @@ impl StorageRuntime {
             object_backend: backend.clone(),
             history_window,
         };
+        native_vcs.rollout.record(
+            &native_vcs.master_keys,
+            history_window,
+            native_vcs.rotate_inline,
+        )?;
         let media = MediaRuntime::from_env(&source, &data_dir, &raw_key)?;
         Ok(Self::new(StorageRuntimeParts {
             data_dir,
@@ -203,6 +210,7 @@ impl StorageRuntime {
             runtime_budgets: RuntimeBudgets::from_config(Default::default()),
             cursor_signing_key: Arc::from(b"scope-test-cursor-signing-key".as_slice()),
             native_vcs: NativeVcsRuntime {
+                rollout: Arc::default(),
                 master_keys: Arc::new(native_vcs_key_ring(&[7; 32], |_| Ok(None)).unwrap()),
                 rotate_inline: false,
                 slab_range_reads: true,

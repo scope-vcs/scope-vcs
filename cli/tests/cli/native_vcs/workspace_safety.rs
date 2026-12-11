@@ -480,3 +480,41 @@ fn sync_discards_partial_pages_when_only_policy_changes() {
     assert_eq!(read(marker_path), marker);
     assert_eq!(read(private.join("README.md")), "hello\n");
 }
+
+#[test]
+fn cached_subset_can_refresh_after_another_workspace_advanced_the_store() {
+    let harness = Harness::new();
+    let original = harness.clone_private();
+    harness
+        .repo
+        .lock()
+        .unwrap()
+        .commit(&[("/README.md", Some("cached\n"))], false);
+    harness.run(
+        harness.work.path(),
+        &[
+            "clone",
+            "owner/repo",
+            "other",
+            "--view",
+            "private",
+            "--native",
+        ],
+    );
+    harness.take_log();
+    harness.run(
+        &original,
+        &["workspace", "add", "../public", "--view", "public"],
+    );
+    let public = harness.dir("public");
+    assert!(harness.take_log().is_empty());
+    assert_eq!(read(public.join("README.md")), "cached\n");
+    {
+        let mut repo = harness.repo.lock().unwrap();
+        repo.public_floor = 2;
+        repo.commit(&[("/README.md", Some("current\n"))], false);
+    }
+    harness.run(&public, &["workspace", "sync"]);
+    assert!(harness.take_log().contains(&"open public".to_owned()));
+    assert_eq!(read(public.join("README.md")), "current\n");
+}

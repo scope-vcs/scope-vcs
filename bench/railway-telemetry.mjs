@@ -269,10 +269,11 @@ export function nativeStages(workloads, events, capped = false) {
       const waits = timingSummary(samples.filter(event => event.operation === 'commit'), 'wait_us');
       const committed = (operation) => locks.find((row) => row.operation === operation && row.outcome === 'committed');
       const writes = committed('commit');
+      const compactions = committed('compact_inline')?.count ?? 0;
       return {
         name, repository, concurrency: stage.concurrency, targetRate: stage.targetRate,
-        valid: !capped && (writes?.count ?? 0) === stage.stats.ok,
-        commits: stage.stats.ok, observedCommits: writes?.count ?? 0, compactions: committed('compact_inline')?.count ?? 0,
+        valid: !capped && writes?.count === stage.stats.ok && (name !== 'native-maintenance' || compactions > 0),
+        commits: stage.stats.ok, observedCommits: writes?.count ?? 0, compactions,
         committedMs: stage.latency.committedMs, waitUs: waits, holdUs: writes?.holdUs, queryUs: writes?.queryUs,
       };
     }));
@@ -477,7 +478,7 @@ function parseJsonLines(value) {
 
 function telemetryMarkdown(report) {
   const measuredRows = report.nativeStages.map((row) =>
-    `| ${row.name}${row.valid ? '' : ' (incomplete logs)'} | ${row.targetRate ?? row.concurrency} | ${row.observedCommits}/${row.commits} | ${row.compactions} | ${row.committedMs?.p95 ?? 'n/a'} | ${row.committedMs?.p99 ?? 'n/a'} | ${row.waitUs?.p95 ?? 'n/a'} | ${row.holdUs?.p95 ?? 'n/a'} | ${row.queryUs?.p95 ?? 'n/a'} |`,
+    `| ${row.name}${row.valid ? '' : ' (excluded)'} | ${row.targetRate ?? row.concurrency} | ${row.observedCommits}/${row.commits} | ${row.compactions} | ${row.committedMs?.p95 ?? 'n/a'} | ${row.committedMs?.p99 ?? 'n/a'} | ${row.waitUs?.p95 ?? 'n/a'} | ${row.holdUs?.p95 ?? 'n/a'} | ${row.queryUs?.p95 ?? 'n/a'} |`,
   ).join('\n');
   const segmentRows = Object.entries(report.services).flatMap(([service, data]) =>
     Object.entries(data.gitSegmentSummary.phases).map(([phase, summary]) =>
@@ -526,7 +527,7 @@ function telemetryMarkdown(report) {
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 ${measuredRows}
 
-Exclude incomplete stages. Check the log limit and clock skew if a query reached its cap or commit counts differ. A maintenance stage needs a committed compaction during its measurement window.
+Exclude stages with incomplete logs or missing maintenance. Check the log limit and clock skew if a query reached its cap or commit counts differ. A maintenance stage needs a committed compaction during its measurement window.
 
 ` : ''}## Native repository locks\n\n| Service | Repository | Operation | Outcome | Count | Begin p95 µs | Wait p95 µs | Wait p99 µs | Hold p95 µs | Hold p99 µs | Query p95 µs |\n|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|\n${lockRows}\n\nBegin includes pool acquisition. Wait includes the advisory lock round trip. Hold ends at commit acknowledgement or when the client drops an unfinished transaction. Aborted holds exclude asynchronous rollback. Wait percentiles include cancelled lock attempts. Slab replacements, request merges, revision uploads and pin changes can also hold this lock without a timing event. Query time sums statement round trips while holding the lock and excludes commit. For maintenance runs, check for committed compact_inline events during the measured stage.\n\n## Git segment phases\n\n| Service | Kind/phase | Count | Failures | Duration p95 us | Blocked p95 us | Bytes |\n|---|---|---:|---:|---:|---:|---:|\n${segmentRows}\n\n## Git segment pressure and cleanup\n\n| Service | Peak active ingests | Peak buffered bytes | Minimum disk free bytes | Uploading last | Ready last | Published last | Peak orphans |\n|---|---:|---:|---:|---:|---:|---:|---:|\n${segmentPressureRows}\n\n## Git materialization outcomes\n\n| Service | Cache/path | Count | Duration p95 ms |\n|---|---|---:|---:|\n${materializationRows}\n\n## Git materialization phases\n\n| Service | Operation | Count | Failures | Duration p95 ms | Summed service ms | Bytes |\n|---|---|---:|---:|---:|---:|---:|\n${gitOperationRows}\n\n## Compaction scheduler\n\n| Service | Count | Outcomes | Queue delay p95 ms | Max attempts | Total p95 ms |\n|---|---:|---|---:|---:|---:|\n${compactionRows}\n\n## Capacity rejections\n\n| Service | Operation | Count |\n|---|---|---:|\n${rejectionRows}\n\n## Runtime resources\n\n| Service | Peak CPU cores | Peak RSS MiB |\n|---|---:|---:|\n${resourceRows}\n\n## Object storage\n\n| Service | Operation | Count | Failures | Latency p95 µs | Latency p99 µs | Requests | Transferred bytes | Returned blob bytes | Service-time MiB/s |\n|---|---|---:|---:|---:|---:|---:|---:|---:|---:|\n${objectRows}\n`;
 }

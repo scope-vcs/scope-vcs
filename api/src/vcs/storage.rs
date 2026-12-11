@@ -100,13 +100,17 @@ pub(super) fn open_inline(
     Ok(payload)
 }
 
-pub(super) fn zone_kek(state: &AppState, repo: Incarnation<'_>, zone: &ZoneId) -> ZoneKek {
-    derive_zone_kek(
-        state.vcs_master_keys.active(),
-        repo.repo_id,
-        repo.incarnation_id,
-        zone,
-    )
+pub(super) fn zone_kek(
+    state: &AppState,
+    repo: Incarnation<'_>,
+    zone: &ZoneId,
+) -> Result<ZoneKek, ApiError> {
+    let version = if state.native_rollout.allows(repo.repo_id) {
+        state.vcs_master_keys.active().key_version()
+    } else {
+        1
+    };
+    reader_kek(&state.vcs_master_keys, repo, zone, version)
 }
 
 pub(super) fn reader_kek(
@@ -160,7 +164,7 @@ pub(super) async fn stage(
     if total <= INLINE_UPLOAD_LIMIT_BYTES {
         let mut objects = Vec::new();
         for (zone, blobs) in blobs {
-            let kek = zone_kek(state, repo, &zone);
+            let kek = zone_kek(state, repo, &zone)?;
             for (object_id, bytes) in blobs {
                 objects.push(NativeObjectWrite {
                     zone: zone.clone(),
@@ -192,7 +196,7 @@ async fn stage_slabs(
     staged: &mut StagedObjects,
 ) -> Result<(), ApiError> {
     for (zone, objects) in blobs {
-        let kek = zone_kek(state, repo, &zone);
+        let kek = zone_kek(state, repo, &zone)?;
         let sizes = objects
             .iter()
             .map(|(id, bytes)| (*id, bytes.len() as u64))

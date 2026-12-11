@@ -77,6 +77,13 @@ impl MasterKeyRing {
         }
     }
 
+    pub fn versions(&self) -> Vec<u32> {
+        let mut versions = self.readers.keys().copied().collect::<Vec<_>>();
+        versions.push(self.active.key_version());
+        versions.sort_unstable();
+        versions
+    }
+
     pub fn active(&self) -> &MasterKey {
         &self.active
     }

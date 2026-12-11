@@ -72,6 +72,7 @@ pub(crate) fn routes() -> Router<AppState> {
 
 #[cfg(test)]
 tokio::task_local! {
+    pub(crate) static SYNC_PAGE_SIZE: usize;
     pub(crate) static AFTER_CHECKOUT_SNAPSHOT: std::cell::Cell<Option<futures_util::future::BoxFuture<'static, ()>>>;
 }
 

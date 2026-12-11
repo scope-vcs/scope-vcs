@@ -137,6 +137,8 @@ impl ZoneState {
 struct CachedProvenance {
     frontier: BTreeMap<ZoneId, u64>,
     change_id: ChangeId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    policy_digest: Option<String>,
 }
 
 fn provenance_key(frontier: &BTreeMap<ZoneId, u64>) -> String {
@@ -311,6 +313,7 @@ impl NativeStore {
         &self,
         frontier: &BTreeMap<ZoneId, u64>,
         change_id: Option<ChangeId>,
+        policy_digest: Option<&str>,
     ) -> anyhow::Result<()> {
         let lock = self.lock_zones()?;
         for (zone, seq) in frontier {
@@ -321,7 +324,7 @@ impl NativeStore {
                 return Ok(());
             }
         }
-        self.record_locked(&lock, frontier, change_id)
+        self.record_locked(&lock, frontier, change_id, policy_digest)
     }
 
     pub(super) fn record_locked(
@@ -329,6 +332,7 @@ impl NativeStore {
         _lock: &File,
         frontier: &BTreeMap<ZoneId, u64>,
         change_id: Option<ChangeId>,
+        policy_digest: Option<&str>,
     ) -> anyhow::Result<()> {
         let Some(change_id) = change_id else {
             return Ok(());
@@ -336,15 +340,17 @@ impl NativeStore {
         let mut entries = read_json::<BTreeMap<String, CachedProvenance>>(&self.provenance_path())?
             .unwrap_or_default();
         let key = provenance_key(frontier);
-        if entries
-            .get(&key)
-            .is_none_or(|entry| entry.frontier != *frontier || entry.change_id != change_id)
-        {
+        if entries.get(&key).is_none_or(|entry| {
+            entry.frontier != *frontier
+                || entry.change_id != change_id
+                || entry.policy_digest.as_deref() != policy_digest
+        }) {
             entries.insert(
                 key,
                 CachedProvenance {
                     frontier: frontier.clone(),
                     change_id,
+                    policy_digest: policy_digest.map(str::to_owned),
                 },
             );
             write_json(&self.provenance_path(), &entries)?;
@@ -355,7 +361,7 @@ impl NativeStore {
     pub(crate) fn provenance_for_frontier(
         &self,
         frontier: &BTreeMap<ZoneId, u64>,
-    ) -> anyhow::Result<Option<ChangeId>> {
+    ) -> anyhow::Result<(Option<ChangeId>, Option<String>)> {
         let _lock = self.lock_zones()?;
         let entries = read_json::<BTreeMap<String, CachedProvenance>>(&self.provenance_path())?
             .unwrap_or_default();
@@ -363,16 +369,28 @@ impl NativeStore {
             .get(&provenance_key(frontier))
             .filter(|entry| entry.frontier == *frontier)
         {
-            return Ok(Some(found.change_id));
+            return Ok((Some(found.change_id), found.policy_digest.clone()));
         }
+        let mut policies = entries
+            .values()
+            .filter(|entry| {
+                frontier
+                    .iter()
+                    .all(|(zone, head)| entry.frontier.get(zone) == Some(head))
+            })
+            .filter_map(|entry| entry.policy_digest.as_ref());
+        let policy = policies
+            .next()
+            .filter(|first| policies.all(|other| other == *first))
+            .cloned();
         if frontier.len() == 1
             && let Some((zone, head)) = frontier.iter().next()
             && let Some(state) = self.zone_state(zone)?
             && state.head_seq == *head
         {
-            return Ok(state.last_change_id);
+            return Ok((state.last_change_id, policy));
         }
-        Ok(None)
+        Ok((None, policy))
     }
 
     pub(crate) fn view_zone_states(
@@ -479,12 +497,16 @@ mod tests {
         };
         store.write_zone_state(&zone, &state).unwrap();
         let frontier = BTreeMap::from([(zone.clone(), 3)]);
-        store.record_provenance(&frontier, Some(change)).unwrap();
+        store
+            .record_provenance(&frontier, Some(change), Some("verified"))
+            .unwrap();
         assert_eq!(store.zone_state(&zone).unwrap(), Some(state));
         assert_eq!(
             store.provenance_for_frontier(&frontier).unwrap(),
-            Some(change)
+            (Some(change), Some("verified".into()))
         );
+        let stale = BTreeMap::from([(zone, 2)]);
+        assert_eq!(store.provenance_for_frontier(&stale).unwrap(), (None, None));
     }
 
     #[test]
