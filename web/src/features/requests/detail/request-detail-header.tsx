@@ -18,6 +18,7 @@ import {
   requestPublicChecksNote,
   requestStateMark,
 } from './request-labels'
+import { FeedbackLabel } from '../public-requests'
 import { RequestStateMark } from './request-state-mark'
 
 const DETAIL_CLASS = 'text-sm leading-6 text-muted-foreground'
@@ -29,6 +30,7 @@ export function RequestDetailHeader({
   checks,
   detail: { asker, author, author_record: authorRecord, claimer, closer, links, request },
   params,
+  ownerInvitation,
   stateActions,
 }: {
   actions: ReactNode
@@ -37,6 +39,7 @@ export function RequestDetailHeader({
   checks: RequestChecksResponse
   detail: RequestDetailResponse
   params: RepoParams
+  ownerInvitation?: boolean
   stateActions: ReactNode
 }) {
   const closed = request.closed_at_unix !== null
@@ -45,10 +48,11 @@ export function RequestDetailHeader({
   return (
     <header className="request-detail-header px-(--app-inset) pb-2 pt-3 min-[701px]:pt-6">
       <nav aria-label="Request navigation" className="mb-3 min-[701px]:hidden">{backLink}</nav>
+      {ownerInvitation && <FeedbackLabel />}
       <h1 className="min-w-0 break-words text-[28px] font-semibold leading-[1.15] tracking-[-0.025em] sm:text-[30px]">
         {request.title}
       </h1>
-      <div className="request-detail-header-state mt-4">
+      {!ownerInvitation && <div className="request-detail-header-state mt-4">
         <div className="flex min-w-0 items-center gap-2">
           <RequestStateMark mark={requestStateMark(request)} />
           <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5">
@@ -75,7 +79,7 @@ export function RequestDetailHeader({
           </div>
         </div>
         <div className="request-detail-header-actions">{stateActions}</div>
-      </div>
+      </div>}
       <div className="request-detail-header-facts mt-2">
         <div className="request-detail-header-meta min-w-0 text-xs leading-5 text-muted-foreground">
           {request.ask ? (
@@ -125,6 +129,7 @@ export function RequestDetailHeader({
           {request.change && !closed ? (
             <span className="request-detail-header-branch truncate font-mono" title={request.change.branch_name}>{request.change.branch_name}</span>
           ) : null}
+          {ownerInvitation && activity}
           {publicNote ? <PublicChecksLabel note={publicNote} /> : null}
         </div>
         <div className="request-detail-header-actions">{actions}</div>

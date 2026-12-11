@@ -139,7 +139,7 @@ test('public repository exposes only its projected source', async () => {
       .getByRole('navigation', { name: 'Primary' })
       .getByRole('link', { name: 'Requests', exact: true })
       .click()
-    await page.getByRole('complementary', { name: 'Requests workspace' }).waitFor()
+    await assertPageHeading(page, 'No open public requests')
     const codeReturnRequests = []
     const recordCodeReturnRequest = (request) => {
       if (request.url().includes('/_serverFn/')) {
