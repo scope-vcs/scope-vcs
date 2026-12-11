@@ -129,7 +129,10 @@ OBJECT_DIR="$DATA_DIR/objects"
 KEY_FILE="$DATA_DIR/object-key.txt"
 MEDIA_KEY_FILE="$DATA_DIR/media-key.txt"
 MEDIA_OBJECT_DIR="$DATA_DIR/media-objects"
-LOCAL_CARGO_TARGET_DIR=""
+LOCAL_BIN_DIR=""
+if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+  LOCAL_BIN_DIR="${SCOPE_DEV_PREBUILT_DIR:-}"
+fi
 SERVICES=(media-worker media api web expiry)
 source "$ROOT/dev/local-stack.sh"
 
@@ -351,11 +354,11 @@ EOF
   cat >> "$runner" <<'EOF'
 if [[ "${SCOPE_DEV_MAINTENANCE_ONLY:-0}" == "1" ]]; then
 EOF
-  printf '  exec %q apply\n' "$LOCAL_CARGO_TARGET_DIR/debug/scope-maintenance" >> "$runner"
+  printf '  exec %q apply\n' "$LOCAL_BIN_DIR/scope-maintenance" >> "$runner"
   cat >> "$runner" <<'EOF'
 fi
 EOF
-  printf 'exec %q\n' "$LOCAL_CARGO_TARGET_DIR/debug/api" >> "$runner"
+  printf 'exec %q\n' "$LOCAL_BIN_DIR/api" >> "$runner"
 }
 
 write_media_worker_runner() {
@@ -372,7 +375,7 @@ export SCOPE_MEDIA_OBJECT_STORE_DIR="$MEDIA_OBJECT_DIR"
 export SCOPE_MEDIA_ENCRYPTION_KEY="\$(tr -d '\\r\\n' < "$MEDIA_KEY_FILE")"
 EOF
   printf 'export DATABASE_URL=%q\n' "$database_url" >> "$runner"
-  printf 'exec %q\n' "$LOCAL_CARGO_TARGET_DIR/debug/scope-media-worker" >> "$runner"
+  printf 'exec %q\n' "$LOCAL_BIN_DIR/scope-media-worker" >> "$runner"
   chmod +x "$runner"
 }
 
@@ -427,22 +430,24 @@ build_local_services() {
     packages+=(-p scope-media-worker)
     binaries+=(scope-media-worker)
   fi
-  LOCAL_CARGO_TARGET_DIR="$(cd "$ROOT" && ./dev/cargo-target-dir Cargo.toml)"
   python3 "$ROOT/dev/local-identity.py" build-start "$ROOT" "$STATE_DIR"
-  (
-    cd "$ROOT"
-    cargo build --locked --features api/local-dev "${packages[@]}"
-  )
+  if [[ -z "$LOCAL_BIN_DIR" ]]; then
+    LOCAL_BIN_DIR="$(cd "$ROOT" && ./dev/cargo-target-dir Cargo.toml)/debug"
+    (
+      cd "$ROOT"
+      cargo build --locked --features api/local-dev "${packages[@]}"
+    )
+  fi
   local binary
   for binary in "${binaries[@]}"; do
-    if [[ ! -x "$LOCAL_CARGO_TARGET_DIR/debug/$binary" ]]; then
-      echo "local build did not produce $LOCAL_CARGO_TARGET_DIR/debug/$binary" >&2
+    if [[ ! -x "$LOCAL_BIN_DIR/$binary" ]]; then
+      echo "missing or non-executable local stack binary: $LOCAL_BIN_DIR/$binary" >&2
       exit 1
     fi
   done
-  local services=("api=$LOCAL_CARGO_TARGET_DIR/debug/api")
+  local services=("api=$LOCAL_BIN_DIR/api")
   if (( WITH_MEDIA )); then
-    services+=("media-worker=$LOCAL_CARGO_TARGET_DIR/debug/scope-media-worker")
+    services+=("media-worker=$LOCAL_BIN_DIR/scope-media-worker")
   fi
   if [[ "${SCOPE_DEV_HEADLESS_E2E:-0}" != "1" ]]; then
     services+=(web)
@@ -465,7 +470,10 @@ wait_http() {
 
 doctor() {
   local tool
-  for tool in cargo curl flock git node npm openssl pnpm python3 setsid ss; do
+  if [[ -z "$LOCAL_BIN_DIR" ]]; then
+    assert_command cargo
+  fi
+  for tool in curl flock git node npm openssl python3 setsid ss; do
     assert_command "$tool"
   done
   if (( WITH_MEDIA )); then
@@ -479,6 +487,7 @@ doctor() {
   issuer="$(get_clerk_issuer)"
   dev_email="$(get_dev_user_email)"
   if [[ "${SCOPE_DEV_HEADLESS_E2E:-0}" != "1" ]]; then
+    assert_command pnpm
     secret_key="$(read_dotenv_value "$WEB_ENV_FILE" "CLERK_SECRET_KEY")"
     if [[ -z "$secret_key" || "$secret_key" != sk_test_* ]]; then
       echo "web/.env.local must define a Clerk development secret key (sk_test_)" >&2

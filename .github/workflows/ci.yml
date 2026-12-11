@@ -18,9 +18,9 @@ jobs:
     outputs:
       backend_selected: ${{ steps.plan.outputs.backend_selected }}
       web: ${{ steps.plan.outputs.web }}
-      cli: ${{ steps.plan.outputs.cli }}
+      media_worker: ${{ steps.plan.outputs.media_worker }}
+      cli_validation: ${{ steps.plan.outputs.cli == 'true' || steps.plan.outputs.api == 'true' }}
       cli_distribution: ${{ steps.plan.outputs.cli_distribution }}
-      media_smoke: ${{ steps.plan.outputs.api == 'true' || steps.plan.outputs.media_worker == 'true' }}
     steps:
       - name: Checkout revision
         timeout-minutes: 1
@@ -89,39 +89,70 @@ jobs:
           SCOPE_REQUIRE_POSTGRES_CLUSTER: '1'
         run: ./dev/checks/ops
 
-  validation:
-    name: Validate selected components
+  backend:
+    name: Backend validation
     needs: plan
-    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    if: needs.plan.outputs.backend_selected == 'true'
+    uses: ./.github/workflows/scope-api-ci.yml
+
+  media-worker:
+    name: Media worker image
+    needs: plan
+    if: needs.plan.outputs.media_worker == 'true'
     permissions:
       contents: read
       packages: write
-    uses: ./.github/workflows/validate.yml
+    uses: ./.github/workflows/scope-media-worker-image.yml
     with:
-      backend: ${{ needs.plan.outputs.backend_selected }}
-      web: ${{ needs.plan.outputs.web }}
-      cli: ${{ needs.plan.outputs.cli }}
-      cli_distribution: ${{ needs.plan.outputs.cli_distribution }}
-      media_smoke: ${{ needs.plan.outputs.media_smoke }}
-      release_sha: ${{ github.sha }}
+      source_sha: ${{ github.sha }}
+
+  web:
+    name: Web validation
+    needs: plan
+    if: needs.plan.outputs.web == 'true'
+    uses: ./.github/workflows/scope-web-ci.yml
+
+  cli:
+    name: CLI validation
+    needs: plan
+    if: needs.plan.outputs.cli_validation == 'true'
+    uses: ./.github/workflows/scope-cli-build.yml
+    with:
+      validate_targets: >-
+        ${{ needs.plan.outputs.cli_distribution == 'true' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.actor != 'dependabot[bot]' }}
+
+  integration:
+    name: Integration validation
+    needs: plan
+    if: needs.plan.outputs.web == 'true' || needs.plan.outputs.cli_validation == 'true' || needs.plan.outputs.backend_selected == 'true'
+    uses: ./.github/workflows/scope-integration-ci.yml
+    with:
+      run_web: ${{ needs.plan.outputs.web == 'true' }}
+      run_cli: ${{ needs.plan.outputs.cli_validation == 'true' }}
+      run_media_smoke: ${{ needs.plan.outputs.backend_selected == 'true' }}
     secrets: inherit
 
   required-pr-checks:
     name: Required PR checks
-    needs: [plan, policy, ops, validation]
-    if: ${{ always() }}
+    needs: [plan, policy, ops, backend, media-worker, web, cli, integration]
+    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Require successful planning and validation
+      - name: Reject cancelled validation
+        if: cancelled()
+        run: exit 1
+      - name: Require successful planning and all selected checks
         env:
-          POLICY_RESULT: ${{ needs.policy.result }}
-          OPS_RESULT: ${{ needs.ops.result }}
-          PLAN_RESULT: ${{ needs.plan.result }}
-          VALIDATION_RESULT: ${{ needs.validation.result }}
-        run: |
-          echo "Planning: $PLAN_RESULT; validation: $VALIDATION_RESULT"
-          test "$POLICY_RESULT" = success
-          test "$OPS_RESULT" = success
-          test "$PLAN_RESULT" = success
-          test "$VALIDATION_RESULT" = success
+          PASSED: >-
+            ${{ needs.plan.result == 'success' &&
+            needs.policy.result == 'success' && needs.ops.result == 'success' &&
+            (needs.plan.outputs.backend_selected != 'true' || needs.backend.result == 'success') &&
+            (needs.plan.outputs.media_worker != 'true' || needs.media-worker.result == 'success') &&
+            (needs.plan.outputs.web != 'true' || needs.web.result == 'success') &&
+            (needs.plan.outputs.cli_validation != 'true' || needs.cli.result == 'success') &&
+            ((needs.plan.outputs.web != 'true' && needs.plan.outputs.cli_validation != 'true' &&
+            needs.plan.outputs.backend_selected != 'true') || needs.integration.result == 'success') }}
+        run: test "$PASSED" = true

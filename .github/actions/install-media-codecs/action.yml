@@ -6,6 +6,7 @@ runs:
     - id: plan
       shell: bash
       run: |
+        sudo bash .github/scripts/use-ubuntu-apt-sources.sh
         sudo apt-get update
         packages=$(apt-get install --simulate --no-install-recommends ffmpeg libheif-examples | grep '^Inst' | sort | sha256sum | cut -c1-16)
         prefix="media-codec-debs-${ImageOS:?}-${ImageVersion:?}-"

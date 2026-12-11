@@ -98,9 +98,7 @@
         "LICENSE",
         "NOTICE",
         ".github/deployment-services.json",
-        ".github/workflows/ci.yml",
-        ".github/workflows/validate.yml",
-        ".github/workflows/validate-server.yml"
+        ".github/workflows/ci.yml"
       ],
       "prefixes": [
         "legal/"
@@ -115,7 +113,10 @@
         "deploy/scripts/run-bounded-image-builds.sh",
         "deploy/scripts/merge-prepared-release.mjs",
         ".github/actions/install-reviewed-git/action.yml",
-        ".github/workflows/warm-ci-caches.yml"
+        ".github/workflows/warm-ci-caches.yml",
+        "deploy/scripts/plan-production-deployment.mjs",
+        "deploy/scripts/activate-cli-release.mjs",
+        "deploy/scripts/reuse-cli-release.sh"
       ],
       "prefixes": []
     },
@@ -125,6 +126,7 @@
         "dev/scope-dev",
         "dev/cargo-target-dir",
         "media-worker/Dockerfile",
+        "api/Cargo.toml",
         "Cargo.lock",
         "Cargo.toml",
         "rust-toolchain.toml",
@@ -257,7 +259,6 @@
         "deploy/scripts/cli-release-manifest.mjs"
       ],
       "prefixes": [
-        "api/",
         "cli/",
         "crates/"
       ]

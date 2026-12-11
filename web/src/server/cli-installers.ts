@@ -59,7 +59,13 @@ export function cliInstallerResponse(
     })
     release = null
   }
-  if (!release) {
+  const published = release
+    ? targets.filter(({ artifact, os }) =>
+        (os === 'windows') === (pathname === '/install.ps1') &&
+        Object.hasOwn(release.artifacts, artifact),
+      )
+    : []
+  if (!release || published.length === 0) {
     return new Response('The Scope CLI installer is not available here.\n', {
       status: 503,
       headers: { 'cache-control': 'no-store' },
@@ -70,7 +76,7 @@ export function cliInstallerResponse(
     /\/$/,
     '',
   )
-  const script = installer.script(apiOrigin, release, targets)
+  const script = installer.script(apiOrigin, release, published)
   return new Response(request.method === 'HEAD' ? null : script, {
     headers: {
       'cache-control': 'no-store',

@@ -17,6 +17,7 @@ node --test \
   deploy/scripts/plan-production-deployment.test.mjs \
   deploy/scripts/preview-environment.test.mjs \
   bench/*.test.mjs \
+  deploy/scripts/activate-cli-release.test.mjs \
   deploy/scripts/deploy-production-railway.test.mjs \
   deploy/scripts/railway-artifact.test.mjs \
   deploy/scripts/extract-railway-release.test.mjs \

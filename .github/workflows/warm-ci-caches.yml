@@ -43,7 +43,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      builds: ${{ steps.select.outputs.builds }}
+      backend: ${{ steps.select.outputs.backend }}
+      cli: ${{ steps.select.outputs.cli }}
+      media: ${{ steps.select.outputs.media }}
     steps:
       - name: Find pushed files that change a build cache
         id: select
@@ -53,16 +55,32 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BEFORE: ${{ github.event.before }}
         run: |
-          builds=false
+          backend=false cli=false media=false
           if [[ "$EVENT_NAME" == push ]]; then
-            builds=true
             if [[ "$BEFORE" =~ ^[0-9a-f]{40}$ && ! "$BEFORE" =~ ^0+$ ]] &&
               files="$(gh api "repos/$REPOSITORY/compare/$BEFORE...$GITHUB_SHA" --jq '.files[].filename')" &&
-              ! grep -Eq '(^|/)Cargo\.(lock|toml)$|^cli/distribution/targets\.json$|^rust-toolchain\.toml$|^\.github/actions/install-rust/|^media-worker/Dockerfile$|^dev/checks/(backend|cli)$|^\.github/workflows/(warm-ci-caches|rust-workspace-checks|scope-api-ci|scope-cli-build|scope-media-worker-image)\.yml$|^deploy/scripts/deployment-components\.mjs$|^\.github/scripts/select-cli-distribution-targets\.mjs$' <<< "$files"; then
-              builds=false
+              [[ -n "$files" && $(wc -l <<< "$files") -lt 300 ]]; then
+              while IFS= read -r file; do
+                case "$file" in
+                  rust-toolchain.toml|Cargo.toml|crates/*/Cargo.toml|.github/workflows/warm-ci-caches.yml)
+                    backend=true cli=true media=true ;;
+                  .github/actions/install-rust/*)
+                    backend=true cli=true ;;
+                  cli/Cargo.*|cli/distribution/targets.json|dev/checks/cli|.github/workflows/scope-cli-build.yml|.github/scripts/select-cli-distribution-targets.mjs)
+                    cli=true ;;
+                  Cargo.lock|*/Cargo.toml)
+                    backend=true media=true ;;
+                  dev/checks/backend|.github/workflows/rust-workspace-checks.yml|.github/workflows/scope-api-ci.yml|deploy/scripts/deployment-components.mjs)
+                    backend=true ;;
+                  media-worker/Dockerfile|.github/workflows/scope-media-worker-image.yml)
+                    media=true ;;
+                esac
+              done <<< "$files"
+            else
+              backend=true cli=true media=true
             fi
           fi
-          echo "builds=$builds" >> "$GITHUB_OUTPUT"
+          printf 'backend=%s\ncli=%s\nmedia=%s\n' "$backend" "$cli" "$media" >> "$GITHUB_OUTPUT"
 
   postgres:
     name: PostgreSQL test package cache
@@ -138,10 +156,10 @@ jobs:
 
   backend:
     needs: changed
-    if: needs.changed.outputs.builds == 'true'
+    if: needs.changed.outputs.backend == 'true'
     name: Backend caches
     concurrency:
-      group: warm-ci-caches-backend-${{ needs.changed.outputs.builds == 'true' && 'selected' || github.run_id }}
+      group: warm-ci-caches-backend-${{ needs.changed.outputs.backend == 'true' && 'selected' || github.run_id }}
       cancel-in-progress: true
     uses: ./.github/workflows/scope-api-ci.yml
     with:
@@ -149,10 +167,10 @@ jobs:
 
   cli:
     needs: changed
-    if: needs.changed.outputs.builds == 'true'
+    if: needs.changed.outputs.cli == 'true'
     name: CLI caches
     concurrency:
-      group: warm-ci-caches-cli-${{ needs.changed.outputs.builds == 'true' && 'selected' || github.run_id }}
+      group: warm-ci-caches-cli-${{ needs.changed.outputs.cli == 'true' && 'selected' || github.run_id }}
       cancel-in-progress: true
     uses: ./.github/workflows/scope-cli-build.yml
     with:
@@ -161,10 +179,10 @@ jobs:
 
   media-worker-image:
     needs: changed
-    if: needs.changed.outputs.builds == 'true'
+    if: needs.changed.outputs.media == 'true'
     name: Media worker image cache
     concurrency:
-      group: warm-ci-caches-media-worker-image-${{ needs.changed.outputs.builds == 'true' && 'selected' || github.run_id }}
+      group: warm-ci-caches-media-worker-image-${{ needs.changed.outputs.media == 'true' && 'selected' || github.run_id }}
       cancel-in-progress: true
     permissions:
       contents: read

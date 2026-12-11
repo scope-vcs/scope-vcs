@@ -37,34 +37,31 @@ export function companionBinaries(component) {
   return deploymentComponent(component).artifact.companions ?? [];
 }
 
-function cargoReleaseBuild(manifestPath, binaries) {
-  return {
-    args: ['build', '--release', '--locked', '--manifest-path', manifestPath,
-      ...binaries.flatMap(({ source }) => ['--bin', source])],
-    binaries,
-  };
-}
-
-export function cargoReleaseBuilds(component) {
+function buildBackendComponent(component, outputDirectory) {
   const { artifact, runtimeConfig } = deploymentComponent(component);
   if (artifact.kind !== 'binary') throw new Error(`Component ${component} has no prebuilt binary.`);
-  return [
-    cargoReleaseBuild(`${dirname(runtimeConfig)}/Cargo.toml`, [
-      { source: artifact.sourceBinary, release: artifact.binary },
-      ...(artifact.maintenance ? [{ source: artifact.maintenance.binary, release: artifact.maintenance.binary }] : []),
-    ]),
-    ...companionBinaries(component).map(({ binary, manifestPath }) =>
-      cargoReleaseBuild(manifestPath, [{ source: binary, release: binary }])),
+  const companions = companionBinaries(component);
+  const binaries = [
+    { source: artifact.sourceBinary, release: artifact.binary },
+    ...(artifact.maintenance ? [{ source: artifact.maintenance.binary, release: artifact.maintenance.binary }] : []),
+    ...companions.map(({ binary }) => ({ source: binary, release: binary })),
   ];
-}
-
-export function buildBackendComponent(component, outputDirectory, { run = execFileSync, root = sourceRoot } = {}) {
-  const builds = cargoReleaseBuilds(component);
-  for (const { args } of builds) run('cargo', args, { cwd: root, stdio: 'inherit' });
-  const metadata = run('cargo', ['metadata', '--locked', '--no-deps', '--format-version', '1'], { cwd: root, encoding: 'utf8' });
-  const release = resolve(JSON.parse(metadata).target_directory, 'release');
+  const metadata = JSON.parse(execFileSync('cargo', ['metadata', '--locked', '--no-deps', '--format-version', '1'], {
+    cwd: sourceRoot, encoding: 'utf8',
+  }));
+  const manifests = new Set([`${dirname(runtimeConfig)}/Cargo.toml`, ...companions.map(({ manifestPath }) => manifestPath)]);
+  const packages = [...manifests].map(path => {
+    const member = metadata.packages.find(pkg => pkg.manifest_path === resolve(sourceRoot, path));
+    if (!member) throw new Error(`Deployment manifest ${path} is not a workspace member.`);
+    return member.name;
+  });
+  execFileSync('cargo', ['build', '--release', '--locked',
+    ...packages.flatMap(name => ['--package', name]),
+    ...binaries.flatMap(({ source }) => ['--bin', source]),
+  ], { cwd: sourceRoot, stdio: 'inherit' });
+  const release = resolve(metadata.target_directory, 'release');
   mkdirSync(outputDirectory, { recursive: true });
-  for (const binary of builds.flatMap(({ binaries }) => binaries)) {
+  for (const binary of binaries) {
     const destination = resolve(outputDirectory, binary.release);
     copyFileSync(resolve(release, binary.source), destination);
     chmodSync(destination, 0o755);

@@ -27,7 +27,7 @@ jobs:
         run: node deploy/scripts/check-production-backups.mjs
 
   ci-duration:
-    name: Check pull request CI duration
+    name: Check CI and release performance
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -49,6 +49,6 @@ jobs:
           script: |
             const { reportCiDuration } = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/ci-duration.mjs`);
             await reportCiDuration({
-              github, ...context.repo,
+              github, ...context.repo, summary: core.summary,
               runUrl: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
             });

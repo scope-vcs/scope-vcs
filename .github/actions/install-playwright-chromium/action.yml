@@ -36,6 +36,7 @@ runs:
       shell: bash
       working-directory: web
       run: |
+        sudo bash ../.github/scripts/use-ubuntu-apt-sources.sh
         packages="$HOME/.cache/playwright-debs"
         mkdir -p "$packages"
         sudo find /var/cache/apt/archives -maxdepth 1 -name '*.deb' -delete
