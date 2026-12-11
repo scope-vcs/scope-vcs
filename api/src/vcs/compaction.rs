@@ -189,7 +189,11 @@ async fn reclaim_pending(
     Ok(reclaimed)
 }
 
-async fn reclaim(state: &AppState, orphans: Vec<NativeSlabRecord>) -> Result<usize, ApiError> {
+async fn reclaim(
+    state: &AppState,
+    orphans: Vec<NativeSlabRecord>,
+    retired: bool,
+) -> Result<usize, ApiError> {
     let store = state.metadata.native_vcs();
     let mut reclaimed = 0;
     for slab in orphans {
@@ -202,8 +206,16 @@ async fn reclaim(state: &AppState, orphans: Vec<NativeSlabRecord>) -> Result<usi
         ) {
             continue;
         }
-        storage::delete_stored_slab(state, &slab.object_key).await?;
-        if store.delete_orphan_slab_row(&slab).await? {
+        let Some(claim) = store.claim_slab_deletion(&slab, retired).await? else {
+            continue;
+        };
+        tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            storage::delete_stored_slab(state, &slab.object_key),
+        )
+        .await
+        .map_err(|_| ApiError::infrastructure_unavailable("native slab deletion timed out"))??;
+        if claim.finish().await? {
             reclaimed += 1;
         }
     }
@@ -224,7 +236,13 @@ async fn reclaim_expired(
         Some(repo_id) => store.list_orphan_slabs(repo_id, older_than_unix).await?,
         None => store.list_all_orphan_slabs(older_than_unix, batch).await?,
     };
-    Ok(reclaim_pending(state, pending, older_than_unix).await? + reclaim(state, orphans).await?)
+    Ok(reclaim_pending(state, pending, older_than_unix).await?
+        + reclaim(state, orphans, false).await?)
+}
+
+pub(crate) async fn reclaim_retired_slabs(state: &AppState) -> Result<usize, ApiError> {
+    let retired = state.metadata.native_vcs().expired_retired_slabs().await?;
+    reclaim(state, retired, true).await
 }
 
 pub(crate) async fn reclaim_orphan_slabs(
@@ -389,6 +407,7 @@ pub(super) fn schedule(
 
 impl BackgroundWork {
     pub(crate) fn start_native_vcs_maintenance(&mut self) {
+        self.start_slab_replacement();
         self.spawn(
             BackgroundLoop {
                 name: "native VCS history archive",

@@ -555,3 +555,293 @@ async fn native_vcs_slabs_of_a_deleted_repository_are_reclaimed_from_the_ledger(
             .is_empty()
     );
 }
+
+async fn replacement_candidate() -> (Native, String) {
+    let native = native().await;
+    let big = large(300 * 1024, 31);
+    native
+        .push(
+            "public",
+            &member(),
+            &[upsert("/old.bin", &big), upsert("/live.txt", b"live")],
+            vec![upload(&big), upload(b"live")],
+        )
+        .await;
+    let original = native
+        .open("public", &member())
+        .await
+        .published_slabs
+        .remove(0);
+    native.push_public("/old.bin", b"small").await;
+    native.push_public("/next.txt", b"next").await;
+    native
+        .state
+        .metadata
+        .admin()
+        .execute_for_tests(&format!(
+            "UPDATE scope_vcs_slabs SET created_at_unix = 1;
+         INSERT INTO scope_vcs_slab_maintenance (repo_id, incarnation_id, repack, delete_retired)
+         SELECT id, incarnation_id, true, true FROM scope_repositories WHERE id = '{TEST_REPO_ID}'"
+        ))
+        .await
+        .unwrap();
+    (native, original.slab_id)
+}
+
+#[tokio::test]
+async fn native_vcs_slab_replacement_retries_after_upload_and_honors_readers_and_holds() {
+    use crate::vcs::{compaction::reclaim_retired_slabs, replacement::replace_one};
+
+    let (native, old_id) = replacement_candidate().await;
+    let state = &native.state;
+    let db = state.metadata.admin();
+    assert_eq!(native.prune_public().await.objects, 1);
+    db.execute_for_tests(
+        "CREATE FUNCTION interrupt_swap() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN RAISE EXCEPTION 'interrupted swap'; END $$;
+         CREATE TRIGGER interrupt BEFORE INSERT ON scope_vcs_retired_slabs
+             FOR EACH ROW EXECUTE FUNCTION interrupt_swap()",
+    )
+    .await
+    .unwrap();
+    assert!(replace_one(state).await.is_err());
+    assert_eq!(state.test_object_backend.object_count(), 2);
+    assert_eq!(reclaim_all_orphan_slabs(state, i64::MAX).await.unwrap(), 1);
+    assert_eq!(
+        native
+            .slab_objects("public", &member(), "public", &old_id)
+            .await,
+        vec![frame(b"live")]
+    );
+    db.execute_for_tests(
+        "DROP TRIGGER interrupt ON scope_vcs_retired_slabs;
+         UPDATE scope_vcs_slab_maintenance SET next_run_at = now()",
+    )
+    .await
+    .unwrap();
+    replace_one(state).await.unwrap();
+
+    let mut open = native.open("public", &member()).await;
+    assert_eq!(open.published_slabs.len(), 1);
+    let current = open.published_slabs.remove(0);
+    assert_ne!(current.slab_id, old_id);
+    assert_eq!(reclaim_all_orphan_slabs(state, i64::MAX).await.unwrap(), 0);
+    assert_eq!(reclaim_retired_slabs(state).await.unwrap(), 0);
+    for id in [&old_id, &current.slab_id] {
+        assert_eq!(
+            native.slab_objects("public", &member(), "public", id).await,
+            vec![frame(b"live")]
+        );
+    }
+    let store = state.metadata.native_vcs();
+    let sync = store
+        .published_slabs(
+            TEST_REPO_ID,
+            open.incarnation_id.as_deref().unwrap(),
+            &[zone("public")],
+            Some(std::slice::from_ref(&old_id)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sync.len(), 1);
+    assert!(sync[0].compressed_bytes > current.compressed_bytes);
+
+    db.execute_for_tests(
+        "UPDATE scope_vcs_retired_slabs SET retired_at = now() - interval '25 hours';
+         UPDATE scope_vcs_slab_maintenance SET backup_hold = true",
+    )
+    .await
+    .unwrap();
+    assert_eq!(reclaim_retired_slabs(state).await.unwrap(), 0);
+    assert_eq!(state.test_object_backend.object_count(), 2);
+    assert!(
+        store
+            .claim_slab_deletion(&sync[0], true)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    db.execute_for_tests("UPDATE scope_vcs_slab_maintenance SET backup_hold = false")
+        .await
+        .unwrap();
+    let claim = store
+        .claim_slab_deletion(&sync[0], true)
+        .await
+        .unwrap()
+        .unwrap();
+    drop(claim);
+    db.execute_for_tests("UPDATE scope_vcs_slab_maintenance SET backup_hold = true")
+        .await
+        .unwrap();
+    assert_eq!(reclaim_retired_slabs(state).await.unwrap(), 0);
+    db.execute_for_tests("UPDATE scope_vcs_slab_maintenance SET backup_hold = false")
+        .await
+        .unwrap();
+    state
+        .object_backend
+        .delete(&sync[0].object_key)
+        .await
+        .unwrap();
+    assert_eq!(reclaim_retired_slabs(state).await.unwrap(), 1);
+    assert_eq!(state.test_object_backend.object_count(), 1);
+    assert_eq!(
+        native.slab("public", &member(), "public", &old_id).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        native
+            .objects("public", &member(), vec![blob_id(b"live")])
+            .await,
+        vec![frame(b"live")]
+    );
+}
+
+#[tokio::test]
+async fn native_vcs_slab_replacement_retries_membership_changes_and_halts_on_corruption() {
+    let (native, old_id) = replacement_candidate().await;
+    let state = &native.state;
+    let store = state.metadata.native_vcs();
+    let db = state.metadata.admin();
+    let job = store.claim_slab_replacement(1).await.unwrap().unwrap();
+    assert_eq!(job.objects.len(), 2);
+    assert!(store.claim_slab_replacement(1).await.unwrap().is_none());
+    native.prune_public().await;
+    assert!(store.finish_slab_replacement(&job, None).await.is_err());
+    let retry = store.claim_slab_replacement(1).await.unwrap().unwrap();
+    assert_eq!(retry.objects.len(), 1);
+    db.execute_for_tests("UPDATE scope_vcs_slab_maintenance SET next_run_at = now()")
+        .await
+        .unwrap();
+    let key = &job.source.object_key;
+    let original = state.test_object_backend.object(key).unwrap();
+    let mut corrupt = original.to_vec();
+    corrupt[0] ^= 1;
+    state.object_backend.put(key, corrupt.into()).await.unwrap();
+    assert!(crate::vcs::replacement::replace_one(state).await.is_err());
+    db.execute_for_tests("UPDATE scope_vcs_slab_maintenance SET next_run_at = now()")
+        .await
+        .unwrap();
+    assert!(store.claim_slab_replacement(1).await.unwrap().is_none());
+    state.object_backend.put(key, original).await.unwrap();
+    assert_eq!(
+        native
+            .slab_objects("public", &member(), "public", &old_id)
+            .await,
+        vec![frame(b"live")]
+    );
+}
+
+#[tokio::test]
+async fn native_vcs_slab_rotation_keeps_dense_request_only_data_unpublished() {
+    use scope_vcs::{MasterKey, SlabReader, derive_zone_kek};
+
+    let native = native().await;
+    native.seed_main().await;
+    let request_id = native.start_request_id(&owner(), "draft", "private").await;
+    let draft = large(300 * 1024, 47);
+    native
+        .revise_files(
+            ("private", &owner()),
+            &request_id,
+            &[("/draft.bin", &draft)],
+        )
+        .await;
+    let state = &native.state;
+    let store = state.metadata.native_vcs();
+    state
+        .metadata
+        .admin()
+        .execute_for_tests(&format!(
+            "INSERT INTO scope_vcs_slab_maintenance (repo_id, incarnation_id, target_key_version)
+         SELECT id, incarnation_id, 2 FROM scope_repositories WHERE id = '{TEST_REPO_ID}'"
+        ))
+        .await
+        .unwrap();
+    assert!(store.claim_slab_replacement(1).await.unwrap().is_none());
+    let job = store.claim_slab_replacement(2).await.unwrap().unwrap();
+    let source = &job.source;
+    let zone_key = |master: &MasterKey| {
+        derive_zone_kek(
+            master,
+            &source.repo_id,
+            &source.incarnation_id,
+            &source.zone,
+        )
+    };
+    let new_master = MasterKey::derive_from_root(&[42; 32], 2);
+    let write = crate::vcs::replacement::prepare(
+        state,
+        &job,
+        zone_key(state.vcs_master_keys.active()),
+        zone_key(&new_master),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    store
+        .finish_slab_replacement(&job, Some(&write))
+        .await
+        .unwrap();
+    let stored = store
+        .stored_objects(TEST_REPO_ID, &[zone("public")], &[blob_id(&draft)], false)
+        .await
+        .unwrap();
+    let scope_postgres::db::NativeObjectLocation::Slab { object_key, .. } = &stored[0].location
+    else {
+        panic!("draft lost its slab location")
+    };
+    let bytes = state.test_object_backend.object(object_key).unwrap();
+    let reader = SlabReader::open(&bytes, &zone_key(&new_master)).unwrap();
+    assert_eq!(reader.read_object(&blob_id(&draft)).unwrap(), Some(draft));
+    for id in [&source.slab_id, &write.slab_id] {
+        assert_eq!(
+            native.slab("public", &member(), "public", id).await,
+            StatusCode::NOT_FOUND
+        );
+    }
+}
+
+#[tokio::test]
+async fn request_publication_during_rotation_keeps_the_new_slab_published() {
+    let mut native = native().await;
+    native.seed_main().await;
+    let request = native
+        .start_request_id(&owner(), "rotation", "private")
+        .await;
+    let bytes = large(300 * 1024, 53);
+    native
+        .revise_files(("private", &owner()), &request, &[("/publish.bin", &bytes)])
+        .await;
+    native.restart_with_writer("2");
+    let state = &native.state;
+    state
+        .metadata
+        .admin()
+        .execute_for_tests(&format!(
+            "INSERT INTO scope_vcs_slab_maintenance (repo_id, incarnation_id, target_key_version)
+         SELECT id, incarnation_id, 2 FROM scope_repositories WHERE id = '{TEST_REPO_ID}'"
+        ))
+        .await
+        .unwrap();
+    let store = state.metadata.native_vcs();
+    let job = store.claim_slab_replacement(2).await.unwrap().unwrap();
+    assert_eq!(job.source.max_seq, 0);
+    let (status, body) = native.submit_and_merge(&request).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    crate::vcs::replacement::complete(state, job).await.unwrap();
+    assert_eq!(
+        native
+            .objects("public", &member(), vec![blob_id(&bytes)])
+            .await,
+        vec![frame(&bytes)]
+    );
+    let report =
+        crate::native_integrity::check(&store, TEST_REPO_ID, state.object_backend.as_ref(), |v| {
+            state.vcs_master_keys.get(v)
+        })
+        .await
+        .unwrap();
+    assert!(report.verified(), "{report:?}");
+    assert_eq!(report.retired_by_key[&1], 1);
+    assert_eq!(report.slabs_by_key[&2], 1);
+}

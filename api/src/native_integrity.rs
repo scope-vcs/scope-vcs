@@ -47,8 +47,13 @@ pub(crate) async fn check<'a>(
         check_inline(&mut report, inline, &key);
     }
     while let Some(slab) = snapshot.next_slab().await? {
-        report.slab_bytes += slab.record.compressed_bytes;
-        *report.slabs_by_key.entry(slab.key_version).or_default() += 1;
+        if slab.retired {
+            report.retired_bytes += slab.record.compressed_bytes;
+            *report.retired_by_key.entry(slab.key_version).or_default() += 1;
+        } else {
+            report.slab_bytes += slab.record.compressed_bytes;
+            *report.slabs_by_key.entry(slab.key_version).or_default() += 1;
+        }
         check_slab(&mut report, slab, backend, &key).await;
     }
     while let Some(location) = snapshot.next_archive().await? {
@@ -207,7 +212,7 @@ async fn check_slab<'a>(
 ) {
     let record = &slab.record;
     let label = format!("{} slab {}", record.zone, record.slab_id);
-    if slab.members.is_empty() {
+    if !slab.retired && slab.members.is_empty() {
         report.unreferenced.record(label.clone());
     }
     if record.incarnation_id != report.incarnation_id
@@ -264,8 +269,8 @@ async fn check_slab<'a>(
             Some(size) if size != bytes.len() as u64 => {
                 report.corrupt.record(format!("{label} blob {id} size"))
             }
-            None => report.unreferenced.record(format!("{label} member {id}")),
-            Some(_) => {}
+            None if !slab.retired => report.unreferenced.record(format!("{label} member {id}")),
+            _ => {}
         }
     });
     if let Err(error) = result {

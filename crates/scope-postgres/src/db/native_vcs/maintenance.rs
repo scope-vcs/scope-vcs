@@ -20,6 +20,16 @@ pub struct NativePendingSlab {
     pub object_key: String,
 }
 
+fn slab_identity(slab: &NativeSlabRecord) -> Vec<sea_orm::Value> {
+    vec![
+        slab.repo_id.as_str().into(),
+        slab.incarnation_id.as_str().into(),
+        slab.zone.as_str().into(),
+        slab.slab_id.as_str().into(),
+        slab.object_key.as_str().into(),
+    ]
+}
+
 impl NativeVcsStore {
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_inline_objects"))]
     pub async fn inline_objects(
@@ -167,6 +177,11 @@ impl NativeVcsStore {
                     "SELECT {SLAB_COLUMNS} FROM scope_vcs_slabs slab
                      WHERE {scope} AND slab.created_at_unix < $1
                        AND NOT EXISTS (
+                         SELECT 1 FROM scope_vcs_slab_maintenance q
+                         WHERE q.repo_id = slab.repo_id AND q.incarnation_id = slab.incarnation_id
+                           AND (q.backup_hold OR q.halted_on = slab.object_key)
+                       )
+                       AND NOT EXISTS (
                          SELECT 1 FROM scope_vcs_objects object
                          WHERE object.repo_id = slab.repo_id AND object.zone_id = slab.zone_id
                            AND object.slab_id = slab.slab_id
@@ -182,33 +197,71 @@ impl NativeVcsStore {
             .collect()
     }
 
-    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_delete_orphan_slab_row"))]
-    pub async fn delete_orphan_slab_row(
+    pub async fn expired_retired_slabs(&self) -> Result<Vec<NativeSlabRecord>, PostgresError> {
+        self.db
+            .query_all_raw(statement(
+                &format!(
+                    "SELECT {SLAB_COLUMNS} FROM scope_vcs_retired_slabs slab
+                WHERE retired_at < now() - interval '24 hours'
+                  AND EXISTS (
+                    SELECT 1 FROM scope_vcs_slab_maintenance q
+                    WHERE q.repo_id = slab.repo_id AND q.incarnation_id = slab.incarnation_id
+                      AND q.delete_retired AND NOT q.backup_hold AND q.halted_on IS DISTINCT FROM slab.object_key
+                  )
+                ORDER BY retired_at LIMIT 16"
+                ),
+                vec![],
+            ))
+            .await?
+            .iter()
+            .map(NativeSlabRecord::from_row)
+            .collect()
+    }
+
+    pub async fn claim_slab_deletion(
         &self,
         slab: &NativeSlabRecord,
-    ) -> Result<bool, PostgresError> {
-        let deleted = self
-            .db
-            .execute_raw(statement(
-                "DELETE FROM scope_vcs_slabs slab
-                 WHERE slab.repo_id = $1 AND slab.incarnation_id = $2 AND slab.zone_id = $3
-                   AND slab.slab_id = $4 AND slab.object_key = $5
-                   AND NOT EXISTS (
-                     SELECT 1 FROM scope_vcs_objects object
-                     WHERE object.repo_id = slab.repo_id AND object.zone_id = slab.zone_id
-                       AND object.slab_id = slab.slab_id
-                   )",
+        retired: bool,
+    ) -> Result<Option<SlabDeletion>, PostgresError> {
+        let tx = self.db.begin().await?;
+        let (table, permission) = if retired {
+            (
+                "scope_vcs_retired_slabs",
+                "q.delete_retired AND slab.retired_at < now() - interval '24 hours'",
+            )
+        } else {
+            tx.execute_raw(statement(
+                "INSERT INTO scope_vcs_slab_maintenance (repo_id, incarnation_id)
+                 VALUES ($1, $2) ON CONFLICT DO NOTHING",
                 vec![
                     slab.repo_id.as_str().into(),
                     slab.incarnation_id.as_str().into(),
-                    slab.zone.as_str().into(),
-                    slab.slab_id.as_str().into(),
-                    slab.object_key.as_str().into(),
                 ],
             ))
-            .await?
-            .rows_affected();
-        Ok(deleted == 1)
+            .await?;
+            ("scope_vcs_slabs", "TRUE")
+        };
+        let claimed = tx
+            .query_one_raw(statement(
+                &format!(
+                    "SELECT 1 FROM scope_vcs_slab_maintenance q JOIN {table} slab
+                 ON slab.repo_id=q.repo_id AND slab.incarnation_id=q.incarnation_id
+                 WHERE q.repo_id=$1 AND q.incarnation_id=$2 AND NOT q.backup_hold
+                   AND q.halted_on IS DISTINCT FROM $5
+                   AND slab.zone_id=$3 AND slab.slab_id=$4 AND slab.object_key=$5 AND {permission}
+                   AND NOT EXISTS (
+                     SELECT 1 FROM scope_vcs_objects object
+                     WHERE object.repo_id=$1 AND object.zone_id=$3 AND object.slab_id=$4
+                   ) FOR UPDATE OF q, slab SKIP LOCKED"
+                ),
+                slab_identity(slab),
+            ))
+            .await?;
+        Ok(claimed.map(|_| SlabDeletion {
+            tx,
+            slab: slab.clone(),
+            table,
+        }))
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_record_pending_slab"))]
@@ -331,5 +384,34 @@ impl NativeVcsStore {
                 })
             })
             .collect()
+    }
+}
+
+pub struct SlabDeletion {
+    tx: sea_orm::DatabaseTransaction,
+    slab: NativeSlabRecord,
+    table: &'static str,
+}
+
+impl SlabDeletion {
+    pub async fn finish(self) -> Result<bool, PostgresError> {
+        let table = self.table;
+        let deleted = self
+            .tx
+            .execute_raw(statement(
+                &format!(
+                    "WITH deleted AS (
+                   DELETE FROM {table} WHERE repo_id=$1 AND incarnation_id=$2
+                     AND zone_id=$3 AND slab_id=$4 AND object_key=$5 RETURNING compressed_bytes
+                 )
+                 UPDATE scope_vcs_slab_maintenance q
+                 SET bytes_reclaimed = bytes_reclaimed + deleted.compressed_bytes
+                 FROM deleted WHERE q.repo_id=$1 AND q.incarnation_id=$2"
+                ),
+                slab_identity(&self.slab),
+            ))
+            .await?;
+        self.tx.commit().await?;
+        Ok(deleted.rows_affected() == 1)
     }
 }
