@@ -13,7 +13,7 @@ use scope_domain::views::ZoneId;
 use scope_postgres::db::{
     NativeHistoryPrune, NativeHistoryRetention, NativePendingSlab, NativeSlabRecord,
 };
-use scope_vcs::{CommittedZone, ObjectId, slab_storage_key};
+use scope_vcs::{CommittedZone, slab_storage_key};
 use std::{
     collections::{BTreeMap, HashSet},
     sync::{Mutex, OnceLock, PoisonError},
@@ -110,6 +110,7 @@ async fn compact_inline_objects_with_limits(
         return Ok(CompactionReport::default());
     }
     let kek = storage::zone_kek(state, repo, zone);
+    let keys = state.vcs_master_keys.clone();
     let owned_repo_id = repo_id.to_string();
     let owned_incarnation_id = incarnation_id.to_string();
     let sealed = tokio::task::spawn_blocking(move || {
@@ -117,10 +118,10 @@ async fn compact_inline_objects_with_limits(
             repo_id: &owned_repo_id,
             incarnation_id: &owned_incarnation_id,
         };
-        let mut objects = BTreeMap::<ObjectId, Vec<u8>>::new();
-        for (id, sealed) in inline {
-            objects.insert(id, storage::open_inline(&kek, repo, &id, &sealed)?);
-        }
+        let items = inline
+            .into_iter()
+            .map(|(id, sealed)| (kek.zone().clone(), id, sealed));
+        let objects = storage::open_inline_batch(&keys, repo, items)?;
         storage::seal_slabs(&kek, objects).map_err(storage::vcs_error)
     })
     .await

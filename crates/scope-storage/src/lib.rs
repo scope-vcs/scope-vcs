@@ -7,7 +7,7 @@ mod memory;
 mod objects;
 mod s3;
 
-pub use backend::{MultipartUpload, ObjectBackend, RemoteReader, UploadedPart};
+pub use backend::{MultipartUpload, ObjectBackend, ObjectRange, RemoteReader, UploadedPart};
 pub use envelope::{ENCODING_VERSION, EncryptionKey};
 pub use error::{BackendError, BackendErrorKind, EnvelopeError};
 pub use file::FileBackend;

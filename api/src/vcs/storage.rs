@@ -1,6 +1,8 @@
+pub(super) use super::slab_reads::open_slab;
 use super::{access::NativeRepo, objects::ZoneObjects};
 use crate::{error::ApiError, state::AppState};
 use axum::body::Bytes;
+use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use scope_domain::views::ZoneId;
 use scope_postgres::{
     db::{
@@ -12,13 +14,11 @@ use scope_postgres::{
 use scope_storage::BackendErrorKind;
 pub(super) use scope_vcs::Incarnation;
 use scope_vcs::{
-    INLINE_UPLOAD_LIMIT_BYTES, ObjectId, SealedSlab, SlabReader, SlabWriter, VcsError, ZoneKek,
-    blob_id, derive_zone_kek, open_inline_object, seal_inline_object, slab_storage_key,
+    INLINE_UPLOAD_LIMIT_BYTES, MasterKeyRing, ObjectId, SealedSlab, SlabWriter, VcsError, ZoneKek,
+    blob_id, derive_zone_kek, inline_key_version, open_inline_object, seal_inline_object,
+    slab_storage_key,
 };
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
-use tokio::io::AsyncReadExt as _;
-
-const MAX_SLAB_READ_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Default)]
 pub(super) struct StagedObjects {
@@ -30,7 +30,7 @@ pub(super) fn vcs_error(error: VcsError) -> ApiError {
     ApiError::internal_message(format!("native VCS storage failed: {error}"))
 }
 
-fn backend_error(error: impl std::fmt::Display) -> ApiError {
+pub(super) fn backend_error(error: impl std::fmt::Display) -> ApiError {
     ApiError::infrastructure_unavailable(format!("native VCS object storage failed: {error}"))
 }
 
@@ -99,11 +99,49 @@ pub(super) fn open_inline(
 
 pub(super) fn zone_kek(state: &AppState, repo: Incarnation<'_>, zone: &ZoneId) -> ZoneKek {
     derive_zone_kek(
-        &state.vcs_master_key,
+        state.vcs_master_keys.active(),
         repo.repo_id,
         repo.incarnation_id,
         zone,
     )
+}
+
+pub(super) fn reader_kek(
+    keys: &MasterKeyRing,
+    repo: Incarnation<'_>,
+    zone: &ZoneId,
+    version: u32,
+) -> Result<ZoneKek, ApiError> {
+    let key = keys.get(version).ok_or_else(|| {
+        ApiError::internal_message(format!("native VCS key version {version} is unavailable"))
+    })?;
+    Ok(derive_zone_kek(
+        key,
+        repo.repo_id,
+        repo.incarnation_id,
+        zone,
+    ))
+}
+
+pub(super) fn open_inline_batch(
+    keys: &MasterKeyRing,
+    repo: Incarnation<'_>,
+    items: impl IntoIterator<Item = (ZoneId, ObjectId, Vec<u8>)>,
+) -> Result<BTreeMap<ObjectId, Vec<u8>>, ApiError> {
+    let mut opened = BTreeMap::new();
+    let mut keks = BTreeMap::new();
+    for (zone, id, sealed) in items {
+        let version = inline_key_version(&sealed).map_err(vcs_error)?;
+        let kek = match keks.entry((zone, version)) {
+            Entry::Vacant(entry) => {
+                let kek = reader_kek(keys, repo, &entry.key().0, version)?;
+                entry.insert(kek)
+            }
+            Entry::Occupied(entry) => entry.into_mut(),
+        };
+        opened.insert(id, open_inline(kek, repo, &id, &sealed)?);
+    }
+    Ok(opened)
 }
 
 pub(super) async fn stage(
@@ -292,48 +330,6 @@ pub(super) fn seal_slabs(
     Ok(sealed)
 }
 
-pub(super) async fn read_slab_bytes(
-    state: &AppState,
-    object_key: &str,
-) -> Result<Vec<u8>, ApiError> {
-    let reader = state
-        .object_backend
-        .read(object_key)
-        .await
-        .map_err(backend_error)?;
-    let mut bytes = Vec::new();
-    reader
-        .take(MAX_SLAB_READ_BYTES)
-        .read_to_end(&mut bytes)
-        .await
-        .map_err(backend_error)?;
-    Ok(bytes)
-}
-
-pub(super) async fn open_slab(
-    state: &AppState,
-    repo: Incarnation<'_>,
-    slab: &SlabRef,
-    wanted: Vec<ObjectId>,
-) -> Result<BTreeMap<ObjectId, Vec<u8>>, ApiError> {
-    let bytes = read_slab_bytes(state, &slab.object_key).await?;
-    let kek = zone_kek(state, repo, &slab.zone);
-    tokio::task::spawn_blocking(move || {
-        let reader = SlabReader::open(bytes.as_slice(), &kek)?;
-        let mut objects = BTreeMap::new();
-        for (id, payload) in reader.read_objects(&wanted)? {
-            if blob_id(&payload) != id {
-                return Err(VcsError::Integrity("slab blob"));
-            }
-            objects.insert(id, payload);
-        }
-        Ok(objects)
-    })
-    .await
-    .map_err(|error| ApiError::internal_message(format!("slab task failed: {error}")))?
-    .map_err(vcs_error)
-}
-
 pub(super) async fn locate(
     state: &AppState,
     repo: Incarnation<'_>,
@@ -351,7 +347,6 @@ pub(super) async fn locate(
     let store = state.metadata.native_vcs();
     let mut bytes = store.inline_object_bytes(repo_id, &inline).await?;
     let mut moved = BTreeMap::<ZoneId, Vec<ObjectId>>::new();
-    let mut keks = BTreeMap::new();
     let mut sealed_items = Vec::new();
     let mut sealed_bytes = 0_usize;
     for (zone, id) in inline {
@@ -359,38 +354,27 @@ pub(super) async fn locate(
             moved.entry(zone).or_default().push(id);
             continue;
         };
-        keks.entry(zone.clone())
-            .or_insert_with(|| zone_kek(state, repo, &zone));
         sealed_bytes = sealed_bytes.saturating_add(sealed.len());
         sealed_items.push((zone, id, sealed));
     }
-    if sealed_bytes > 256 * 1024 {
+    located.inline = if sealed_bytes > 256 * 1024 {
         let owned_repo_id = repo.repo_id.to_string();
         let owned_incarnation_id = repo.incarnation_id.to_string();
-        let opened = tokio::task::spawn_blocking(move || {
+        let keys = state.vcs_master_keys.clone();
+        tokio::task::spawn_blocking(move || {
             let repo = Incarnation {
                 repo_id: &owned_repo_id,
                 incarnation_id: &owned_incarnation_id,
             };
-            let mut opened = Vec::with_capacity(sealed_items.len());
-            for (zone, id, sealed) in sealed_items {
-                let kek = &keks[&zone];
-                opened.push((id, open_inline(kek, repo, &id, &sealed)?));
-            }
-            Ok::<_, ApiError>(opened)
+            open_inline_batch(&keys, repo, sealed_items)
         })
         .await
         .map_err(|error| {
             ApiError::internal_message(format!("inline decrypt task failed: {error}"))
-        })??;
-        located.inline.extend(opened);
+        })??
     } else {
-        for (zone, id, sealed) in sealed_items {
-            located
-                .inline
-                .insert(id, open_inline(&keks[&zone], repo, &id, &sealed)?);
-        }
-    }
+        open_inline_batch(&state.vcs_master_keys, repo, sealed_items)?
+    };
     for (zone, ids) in moved {
         for object in store
             .stored_objects(repo_id, std::slice::from_ref(&zone), &ids, published_only)
@@ -480,8 +464,11 @@ pub(super) async fn load_zone_objects(
     }
     let located = locate(state, repo, chosen.into_values().collect(), published_only).await?;
     let mut loaded = located.inline;
-    for (slab, wanted) in located.slabs {
-        loaded.extend(open_slab(state, repo, &slab, wanted).await?);
+    let mut reads = stream::iter(located.slabs)
+        .map(|(slab, wanted)| async move { open_slab(state, repo, &slab, wanted, false).await })
+        .buffer_unordered(4);
+    while let Some(objects) = reads.try_next().await? {
+        loaded.extend(objects);
     }
     Ok(loaded)
 }

@@ -8,7 +8,7 @@ use chacha20poly1305::{
     aead::{Aead, KeyInit, Payload},
 };
 use scope_domain::views::ZoneId;
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
 
 pub(crate) const KEY_BYTES: usize = 32;
 pub(crate) const NONCE_BYTES: usize = 12;
@@ -41,6 +41,44 @@ impl fmt::Debug for MasterKey {
         f.debug_struct("MasterKey")
             .field("key_version", &self.key_version)
             .finish_non_exhaustive()
+    }
+}
+
+pub struct MasterKeyRing {
+    active: MasterKey,
+    readers: BTreeMap<u32, MasterKey>,
+}
+
+impl MasterKeyRing {
+    pub fn new(
+        active_version: u32,
+        keys: impl IntoIterator<Item = MasterKey>,
+    ) -> Result<Self, VcsError> {
+        let mut readers = BTreeMap::new();
+        for key in keys {
+            if !(1..=i16::MAX as u32).contains(&key.key_version) {
+                return Err(VcsError::Malformed("native key version"));
+            }
+            if readers.insert(key.key_version, key).is_some() {
+                return Err(VcsError::Malformed("duplicate native key version"));
+            }
+        }
+        let active = readers
+            .remove(&active_version)
+            .ok_or(VcsError::Malformed("missing active native key"))?;
+        Ok(Self { active, readers })
+    }
+
+    pub fn get(&self, version: u32) -> Option<&MasterKey> {
+        if version == self.active.key_version {
+            Some(&self.active)
+        } else {
+            self.readers.get(&version)
+        }
+    }
+
+    pub fn active(&self) -> &MasterKey {
+        &self.active
     }
 }
 

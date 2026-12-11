@@ -43,8 +43,10 @@ pub struct AppState {
     pub(crate) cursor_signing_key: Arc<[u8]>,
     pub(crate) git_public_url: Arc<str>,
     pub(crate) dependency_graphs: Arc<DependencyGraphCache>,
+    pub(crate) slab_reads: Arc<crate::vcs::SlabReads>,
     pub(crate) native_vcs_history: crate::config::NativeHistoryWindow,
-    pub(crate) vcs_master_key: Arc<scope_vcs::MasterKey>,
+    pub(crate) vcs_master_keys: Arc<scope_vcs::MasterKeyRing>,
+    pub(crate) rotate_inline: bool,
     pub(crate) object_backend: Arc<dyn scope_storage::ObjectBackend>,
     #[cfg(test)]
     pub(crate) test_object_backend: Arc<scope_storage::MemoryBackend>,
@@ -178,8 +180,12 @@ impl AppState {
             cursor_signing_key: storage.cursor_signing_key,
             git_public_url: Arc::from(git_public_url),
             dependency_graphs: Arc::default(),
+            slab_reads: Arc::new(crate::vcs::SlabReads::new(
+                storage.native_vcs.slab_range_reads,
+            )),
             native_vcs_history: storage.native_vcs.history_window,
-            vcs_master_key: storage.native_vcs.master_key,
+            vcs_master_keys: storage.native_vcs.master_keys,
+            rotate_inline: storage.native_vcs.rotate_inline,
             object_backend: storage.native_vcs.object_backend,
             #[cfg(test)]
             test_object_backend: storage.test_object_backend,
@@ -231,6 +237,7 @@ impl AppState {
             auth_cache: AuthCache::default(),
             repo_events: RepoChangeBus::default(),
             dependency_graphs: Arc::default(),
+            slab_reads: Arc::new(crate::vcs::SlabReads::new(true)),
             data_dir: Arc::new(data_dir),
             _test_data_dir: Some(test_data_dir),
             ..self.clone()

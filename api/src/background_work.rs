@@ -139,6 +139,9 @@ impl BackgroundWork {
         self.start_github_check_reconciliation();
         self.start_clerk_user_deletion();
         self.start_native_vcs_maintenance();
+        if self.state.rotate_inline {
+            self.start_inline_rotation();
+        }
         self.start_request_check_recovery();
         self.start_request_auto_merge();
         self.start_dependency_analysis();

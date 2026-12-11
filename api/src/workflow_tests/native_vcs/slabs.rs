@@ -1,5 +1,7 @@
 use super::*;
 use crate::vcs::compaction::{CompactionReport, compact_inline_objects, reclaim_all_orphan_slabs};
+use crate::vcs::rotation::rotate_inline_page;
+use scope_postgres::db::{NativeInlineReplacement, NativeRotationCursor};
 use scope_vcs::{
     OBJECT_FRAMES_VERSION, OBJECT_FRAMES_VERSION_HEADER, OBJECT_FRAMES_VERSION_V2, ObjectId,
     ObjectsRequest, decode_object_frames, slab_storage_key,
@@ -14,6 +16,25 @@ pub(super) fn large(len: usize, seed: u8) -> Vec<u8> {
 }
 
 impl Native {
+    fn restart_with_writer(&mut self, version: &str) {
+        let keys = format!(
+            r#"[{{"version":2,"key":"{}"}}]"#,
+            BASE64.encode([19_u8; 32])
+        );
+        let settings = [
+            ("SCOPE_NATIVE_VCS_KEYS", keys.as_str()),
+            ("SCOPE_NATIVE_VCS_ACTIVE_KEY_VERSION", version),
+        ];
+        self.state.vcs_master_keys = Arc::new(
+            crate::storage_runtime::native_vcs_key_ring(
+                &[7; 32],
+                scope_service_runtime::env::fixed(&settings),
+            )
+            .unwrap(),
+        );
+        self.app = router(self.state.clone());
+    }
+
     async fn framed(
         &self,
         method: &str,
@@ -106,7 +127,7 @@ pub(super) fn sorted(mut frames: Frames) -> Frames {
 
 #[tokio::test]
 async fn native_vcs_large_pushes_seal_encrypted_zone_slabs_readable_only_by_zone_readers() {
-    let native = native().await;
+    let mut native = native().await;
     let public_blob = large(300 * 1024, 3);
     let private_blob = large(20 * 1024, 7);
     let pushed = native
@@ -135,6 +156,7 @@ async fn native_vcs_large_pushes_seal_encrypted_zone_slabs_readable_only_by_zone
             .contains_bytes(&public_blob[..4096])
     );
 
+    native.restart_with_writer("2");
     let public_sync = native.sync("public", &member(), true).await;
     assert!(public_sync.objects.is_empty());
     assert_eq!(public_sync.published_slabs.len(), 1);
@@ -250,7 +272,7 @@ async fn native_vcs_object_fetches_return_inline_and_slab_objects_in_one_call() 
 
 #[tokio::test]
 async fn native_vcs_compaction_moves_inline_objects_into_slabs_with_identical_reads() {
-    let native = native().await;
+    let mut native = native().await;
     let files = [b"one\n".to_vec(), b"two\n".to_vec(), b"three\n".to_vec()];
     native
         .push(
@@ -269,6 +291,15 @@ async fn native_vcs_compaction_moves_inline_objects_into_slabs_with_identical_re
     assert_eq!(before.len(), 3);
     assert_eq!(native.state.test_object_backend.object_count(), 0);
 
+    native.restart_with_writer("2");
+    let rotated = rotate_inline_page(&native.state, &mut NativeRotationCursor::default(), 1, 1024)
+        .await
+        .unwrap();
+    assert_eq!(rotated, 1);
+    assert_eq!(
+        native.objects("public", &member(), ids.clone()).await,
+        before
+    );
     let public = zone("public");
     let incarnation = native.incarnation().await;
     let skipped =
@@ -289,6 +320,7 @@ async fn native_vcs_compaction_moves_inline_objects_into_slabs_with_identical_re
     assert_eq!(native.state.test_object_backend.object_count(), 1);
     assert!(!native.state.test_object_backend.contains_bytes(b"three\n"));
 
+    native.restart_with_writer("1");
     assert_eq!(native.objects("public", &member(), ids).await, before);
     let synced = native.sync("public", &member(), true).await;
     assert!(synced.objects.is_empty());
@@ -300,6 +332,14 @@ async fn native_vcs_compaction_moves_inline_objects_into_slabs_with_identical_re
         ),
         (1, 1)
     );
+    let key = slab_storage_key(
+        TEST_REPO_ID,
+        &incarnation,
+        &public,
+        &synced.published_slabs[0].slab_id,
+    );
+    let sealed = native.state.test_object_backend.object(&key).unwrap();
+    assert_eq!(scope_vcs::slab_key_version(&sealed).unwrap(), 2);
     let slab = native
         .slab_objects(
             "public",
@@ -313,6 +353,133 @@ async fn native_vcs_compaction_moves_inline_objects_into_slabs_with_identical_re
         .await
         .unwrap();
     assert_eq!(again, CompactionReport::default());
+}
+
+#[tokio::test]
+async fn inline_rotation_reports_a_corrupt_row_without_blocking_healthy_objects() {
+    let mut native = native().await;
+    native.push_public("/first", b"first").await;
+    native.push_public("/second", b"second").await;
+    let public = zone("public");
+    let store = native.state.metadata.native_vcs();
+    let original = store
+        .inline_objects(TEST_REPO_ID, &public, 2, 1024)
+        .await
+        .unwrap();
+    let incarnation = native.incarnation().await;
+    store
+        .replace_inline_objects(
+            scope_vcs::Incarnation {
+                repo_id: TEST_REPO_ID,
+                incarnation_id: &incarnation,
+            },
+            vec![NativeInlineReplacement {
+                zone: public.clone(),
+                object_id: original[0].0,
+                original: original[0].1.clone(),
+                replacement: vec![0],
+            }],
+        )
+        .await
+        .unwrap();
+    native.restart_with_writer("2");
+    let mut cursor = NativeRotationCursor::default();
+    assert!(
+        rotate_inline_page(&native.state, &mut cursor, 2, 1024)
+            .await
+            .is_err()
+    );
+    let result = store
+        .inline_objects(TEST_REPO_ID, &public, 2, 1024)
+        .await
+        .unwrap();
+    assert_eq!(result[0].1, [0]);
+    assert_eq!(scope_vcs::inline_key_version(&result[1].1).unwrap(), 2);
+    assert_eq!(
+        rotate_inline_page(&native.state, &mut cursor, 2, 1024)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn inline_rotation_resumes_after_restart_and_rejects_stale_batches() {
+    let mut native = native().await;
+    let files = [b"first".as_slice(), b"second"];
+    native
+        .push(
+            "public",
+            &member(),
+            &[upsert("/a", files[0]), upsert("/b", files[1])],
+            files.iter().map(|bytes| upload(bytes)).collect(),
+        )
+        .await;
+    let store = native.state.metadata.native_vcs();
+    let public = zone("public");
+    let old = store
+        .inline_objects(TEST_REPO_ID, &public, 2, 1024)
+        .await
+        .unwrap();
+    let before = native.sync("public", &member(), true).await;
+    let legacy = native.state.clone();
+    native.restart_with_writer("2");
+    let rotated = rotate_inline_page(
+        &native.state,
+        &mut NativeRotationCursor::default(),
+        2,
+        old[0].1.len() as u64,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rotated, 1);
+    let partial = store
+        .inline_objects(TEST_REPO_ID, &public, 2, 1024)
+        .await
+        .unwrap();
+    assert_eq!(scope_vcs::inline_key_version(&partial[0].1).unwrap(), 2);
+    assert_eq!(partial[1], old[1]);
+    assert!(
+        rotate_inline_page(&legacy, &mut NativeRotationCursor::default(), 2, 1024)
+            .await
+            .is_err()
+    );
+
+    let incarnation = native.incarnation().await;
+    let repo = scope_vcs::Incarnation {
+        repo_id: TEST_REPO_ID,
+        incarnation_id: &incarnation,
+    };
+    let stale = old
+        .into_iter()
+        .map(|(object_id, original)| NativeInlineReplacement {
+            zone: public.clone(),
+            object_id,
+            original,
+            replacement: vec![0],
+        })
+        .collect();
+    assert!(store.replace_inline_objects(repo, stale).await.is_err());
+    assert_eq!(
+        store
+            .inline_objects(TEST_REPO_ID, &public, 2, 1024)
+            .await
+            .unwrap(),
+        partial
+    );
+
+    native.restart_with_writer("2");
+    assert_eq!(native.sync("public", &member(), true).await, before);
+    let resumed = rotate_inline_page(&native.state, &mut NativeRotationCursor::default(), 1, 1024)
+        .await
+        .unwrap();
+    assert_eq!(resumed, 1);
+    let repeated = rotate_inline_page(&native.state, &mut NativeRotationCursor::default(), 2, 1024)
+        .await
+        .unwrap();
+    assert_eq!(repeated, 0);
+    native.restart_with_writer("1");
+    assert_eq!(native.sync("public", &member(), true).await, before);
 }
 
 #[tokio::test]

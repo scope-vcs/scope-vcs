@@ -1,5 +1,5 @@
 use crate::{
-    backend::{MultipartUpload, ObjectBackend, RemoteReader, UploadedPart},
+    backend::{MultipartUpload, ObjectBackend, ObjectRange, RemoteReader, UploadedPart, range_len},
     error::BackendError,
 };
 use async_trait::async_trait;
@@ -7,12 +7,13 @@ use aws_sdk_s3::{
     Client,
     config::{BehaviorVersion, Credentials, Region, SharedCredentialsProvider, retry::RetryConfig},
     error::SdkError,
-    operation::get_object::GetObjectError,
+    operation::get_object::{GetObjectError, GetObjectOutput},
     primitives::ByteStream,
     types::{CompletedMultipartUpload, CompletedPart},
 };
 use bytes::Bytes;
-use std::{error::Error, future::Future, sync::Arc, time::Duration};
+use std::{error::Error, future::Future, ops::Range, sync::Arc, time::Duration};
+use tokio::io::AsyncReadExt as _;
 
 const REMOTE_READ_ATTEMPTS: usize = 3;
 
@@ -35,6 +36,34 @@ pub struct S3Backend {
 }
 
 impl S3Backend {
+    async fn get(&self, key: &str, range: Option<String>) -> Result<GetObjectOutput, BackendError> {
+        retry_remote_read(
+            || {
+                self.client
+                    .get_object()
+                    .bucket(self.bucket.as_ref())
+                    .key(key)
+                    .set_range(range.clone())
+                    .customize()
+                    .config_override(
+                        aws_sdk_s3::config::Builder::new()
+                            .retry_config(RetryConfig::standard().with_max_attempts(1)),
+                    )
+                    .send()
+            },
+            is_retryable_get_error,
+            tokio::time::sleep,
+        )
+        .await
+        .map_err(|error| {
+            if is_missing_object(&error) {
+                BackendError::not_found(format!("object {key} not found"))
+            } else {
+                s3_request_error("get object", key, error)
+            }
+        })
+    }
+
     pub fn new(settings: S3Settings) -> Result<Self, BackendError> {
         if settings.endpoint.trim().is_empty()
             || settings.bucket.trim().is_empty()
@@ -106,6 +135,7 @@ where
         match operation().await {
             Ok(value) => return Ok(value),
             Err(error) if attempt < REMOTE_READ_ATTEMPTS && retryable(&error) => {
+                tracing::debug!(attempt, "retrying S3 object read");
                 sleep(remote_read_delay(attempt)).await;
                 attempt += 1;
             }
@@ -278,31 +308,19 @@ impl ObjectBackend for S3Backend {
     }
 
     async fn read(&self, key: &str) -> Result<RemoteReader, BackendError> {
-        let response = retry_remote_read(
-            || {
-                self.client
-                    .get_object()
-                    .bucket(self.bucket.as_ref())
-                    .key(key)
-                    .customize()
-                    .config_override(
-                        aws_sdk_s3::config::Builder::new()
-                            .retry_config(RetryConfig::standard().with_max_attempts(1)),
-                    )
-                    .send()
-            },
-            is_retryable_get_error,
-            tokio::time::sleep,
-        )
-        .await
-        .map_err(|error| {
-            if is_missing_object(&error) {
-                BackendError::not_found(format!("object {key} not found"))
-            } else {
-                s3_request_error("get object", key, error)
-            }
-        })?;
+        let response = self.get(key, None).await?;
         Ok(Box::pin(response.body.into_async_read()))
+    }
+
+    async fn read_range(
+        &self,
+        key: &str,
+        range: Range<u64>,
+    ) -> Result<Option<ObjectRange>, BackendError> {
+        let len = range_len(&range)?;
+        let bounds = format!("{}-{}", range.start, range.end - 1);
+        let response = self.get(key, Some(format!("bytes={bounds}"))).await?;
+        range_response(response, &bounds, range.end, len).await
     }
 
     async fn delete(&self, key: &str) -> Result<(), BackendError> {
@@ -327,6 +345,50 @@ impl ObjectBackend for S3Backend {
     }
 }
 
+async fn range_response(
+    response: GetObjectOutput,
+    bounds: &str,
+    end: u64,
+    len: usize,
+) -> Result<Option<ObjectRange>, BackendError> {
+    let Some(content_range) = response.content_range() else {
+        if response
+            .content_length()
+            .is_some_and(|size| size <= len as i64)
+        {
+            return Err(BackendError::new("S3 range response omitted Content-Range"));
+        }
+        return Ok(None);
+    };
+    let total_bytes = content_range
+        .strip_prefix(&format!("bytes {bounds}/"))
+        .and_then(|size| size.parse::<u64>().ok())
+        .filter(|size| *size >= end)
+        .ok_or_else(|| BackendError::new("S3 returned an invalid content range"))?;
+    if response
+        .content_length()
+        .is_some_and(|size| size != len as i64)
+    {
+        return Err(BackendError::new("S3 returned an invalid range length"));
+    }
+    let mut bytes = Vec::with_capacity(len);
+    response
+        .body
+        .into_async_read()
+        .take(len as u64 + 1)
+        .read_to_end(&mut bytes)
+        .await?;
+    if bytes.len() != len {
+        return Err(BackendError::new(
+            "S3 returned an incomplete or oversized range",
+        ));
+    }
+    Ok(Some(ObjectRange {
+        bytes: bytes.into(),
+        total_bytes,
+    }))
+}
+
 fn is_missing_object(error: &GetObjectSdkError) -> bool {
     let SdkError::ServiceError(error) = error else {
         return false;
@@ -339,6 +401,28 @@ mod tests {
     use super::*;
     use aws_sdk_s3::{config::http::HttpResponse, error::ErrorMetadata, primitives::SdkBody};
     use std::io;
+
+    #[tokio::test]
+    async fn range_response_rejects_shifted_and_truncated_data() {
+        let response = |range: &str, bytes: &'static [u8]| {
+            GetObjectOutput::builder()
+                .content_range(range)
+                .body(ByteStream::from_static(bytes))
+                .build()
+        };
+        let read = |response| range_response(response, "2-4", 5, 3);
+        let exact = read(response("bytes 2-4/9", b"abc"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(exact.total_bytes, 9);
+        assert_eq!(exact.bytes, b"abc"[..]);
+        assert!(read(response("bytes 3-5/9", b"abc")).await.is_err());
+        assert!(read(response("bytes 2-4/9", b"ab")).await.is_err());
+        assert!(read(response("bytes 2-4/9", b"abcd")).await.is_err());
+        let ignored = GetObjectOutput::builder().content_length(9).build();
+        assert!(read(ignored).await.unwrap().is_none());
+    }
 
     fn service_error(code: &str, status: u16) -> GetObjectSdkError {
         let error = GetObjectError::generic(ErrorMetadata::builder().code(code).build());
