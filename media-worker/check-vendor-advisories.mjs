@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { appendAdvisorySummary } from './advisory-summary.mjs';
 
 export function checkVendorAdvisories(sbom, response, vendor) {
   assert.equal(sbom?.bomFormat, 'CycloneDX');
@@ -30,6 +31,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const response = JSON.parse(readFileSync(process.argv[3], 'utf8'));
     const vendor = JSON.parse(readFileSync(new URL('./codec-vendor.cdx.json', import.meta.url), 'utf8'));
     const { vulnerabilities, fixable } = checkVendorAdvisories(sbom, response, vendor);
+    appendAdvisorySummary('Source-built libheif (OSV)', [
+      ['Without a published fix', vulnerabilities.filter(item => !fixable.includes(item)).map(item => item.id)],
+      ['With a published fix', fixable.map(item => item.id)],
+    ]);
     for (const vulnerability of vulnerabilities) {
       console.log(`${vulnerability.id}: ${vulnerability.summary ?? 'no summary'}${fixable.includes(vulnerability) ? ' (fix available)' : ' (no published fix)'}`);
     }

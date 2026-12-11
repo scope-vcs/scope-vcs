@@ -115,6 +115,7 @@ ARG EXPAT_VERSION=2.9.0-1~deb13u1
 ARG BROTLI_VERSION=1.1.0-2+deb13u1
 ARG ZLIB_VERSION=1:1.3.dfsg+really1.3.1-1+deb13u1
 ARG ZSTD_VERSION=1.5.7+dfsg-1+deb13u1
+ARG SHADOW_VERSION=1:4.17.4-2+deb13u1
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -132,6 +133,8 @@ RUN apt-get update \
         "libbrotli1=${BROTLI_VERSION}" \
         "zlib1g=${ZLIB_VERSION}" \
         "libzstd1=${ZSTD_VERSION}" \
+        "login.defs=${SHADOW_VERSION}" \
+        "passwd=${SHADOW_VERSION}" \
     && rm -rf /var/lib/apt/lists/* \
     && echo /opt/libheif/lib > /etc/ld.so.conf.d/libheif.conf \
     && mkdir -p /tmp/scope-media-worker /scope/licenses \

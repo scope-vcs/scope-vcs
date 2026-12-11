@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { actionableFindings } from './scan-report.mjs';
 
@@ -20,6 +24,32 @@ test('blocks fixed high and critical findings across OS and language packages', 
 test('allows a complete clean report and retains unfixed findings without blocking', () => {
   assert.deepEqual(actionableFindings(report()), []);
   assert.deepEqual(actionableFindings(report([finding({ FixedVersion: '' }), finding({ FixedVersion: undefined })])), []);
+});
+
+test('summarizes unique advisories by severity and fix status without changing the gate', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'scope-scan-report-'));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const path = join(dir, 'report.json');
+  const summary = join(dir, 'summary.md');
+  const run = (findings) => {
+    writeFileSync(path, JSON.stringify(report(findings)));
+    return spawnSync(process.execPath, [new URL('./scan-report.mjs', import.meta.url).pathname, path], {
+      env: { ...process.env, GITHUB_STEP_SUMMARY: summary },
+    }).status;
+  };
+  assert.equal(run([
+    finding({ FixedVersion: ' ' }),
+    finding({ FixedVersion: undefined, PkgName: 'openssl' }),
+    finding({ Severity: 'CRITICAL', FixedVersion: '', VulnerabilityID: 'bad|id\n# injected' }),
+    finding({ Severity: 'LOW', VulnerabilityID: 'CVE-2026-0002' }),
+  ]), 0);
+  const text = readFileSync(summary, 'utf8');
+  assert.match(text, /HIGH without a listed fix.*1.*CVE-2026-0001/);
+  assert.match(text, /CRITICAL without a listed fix.*1/);
+  assert.doesNotMatch(text, /injected|CVE-2026-0002/);
+
+  assert.equal(run([finding(), finding({ PkgName: 'openssl' })]), 1);
+  assert.match(readFileSync(summary, 'utf8'), /HIGH with a listed fix.*1.*CVE-2026-0001/);
 });
 
 test('does not suppress fixable kernel-header findings', () => {

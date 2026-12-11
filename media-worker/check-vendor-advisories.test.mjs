@@ -25,20 +25,30 @@ test('affected advisory with no published fix is retained', () => {
 });
 
 test('affected advisory with a published fix fails the gate', () => {
-  const response = { vulns: [advisory([{ introduced: 'abc' }, { fixed: 'def' }])] };
+  const response = { vulns: [
+    advisory([{ introduced: 'abc' }, { fixed: 'def' }]),
+    { ...advisory([{ introduced: 'abc' }]), id: 'OSV-open', summary: '# injected' },
+  ] };
   const dir = mkdtempSync(join(tmpdir(), 'scope-vendor-advisories-'));
   try {
     const sbomPath = join(dir, 'sbom.json');
     const responsePath = join(dir, 'response.json');
+    const summaryPath = join(dir, 'summary.md');
+    writeFileSync(summaryPath, 'Image results\n\n');
     writeFileSync(sbomPath, JSON.stringify(sbom));
     writeFileSync(responsePath, JSON.stringify(response));
     const result = spawnSync(process.execPath, [
       new URL('./check-vendor-advisories.mjs', import.meta.url).pathname,
       sbomPath,
       responsePath,
-    ], { encoding: 'utf8' });
+    ], { encoding: 'utf8', env: { ...process.env, GITHUB_STEP_SUMMARY: summaryPath } });
     assert.equal(result.status, 1);
     assert.match(result.stdout, /1 with a published fix/);
+    const summary = readFileSync(summaryPath, 'utf8');
+    assert.match(summary, /^Image results/);
+    assert.match(summary, /Without a published fix.*1.*OSV-open/);
+    assert.match(summary, /With a published fix.*1.*OSV-test/);
+    assert.doesNotMatch(summary, /injected/);
   } finally {
     rmSync(dir, { recursive: true });
   }
