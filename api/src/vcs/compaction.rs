@@ -250,7 +250,13 @@ pub(crate) async fn reclaim_orphan_slabs(
     repo_id: &str,
     older_than_unix: i64,
 ) -> Result<usize, ApiError> {
-    reclaim_expired(state, Some(repo_id), older_than_unix, i64::MAX as u64).await
+    reclaim_expired(
+        state,
+        Some(repo_id),
+        older_than_unix,
+        ORPHAN_SLAB_SWEEP_BATCH,
+    )
+    .await
 }
 
 pub(crate) async fn reclaim_all_orphan_slabs(

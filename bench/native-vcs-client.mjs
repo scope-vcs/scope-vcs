@@ -145,8 +145,10 @@ export class NativeVcsClient {
     return this.request('POST', 'sync', { ref_name: MAIN_REF, frontier, include_objects: includeObjects, snapshot_id: snapshotId }, started);
   }
 
-  prepare({ ops, expectedZoneSeqs = {} }, started) {
-    return this.request('POST', 'prepare', { expected_zone_seqs: expectedZoneSeqs, ops }, started);
+  prepare({ ops, expectedZoneSeqs = {}, expectedIncarnationId }, started) {
+    return this.request('POST', 'prepare', {
+      expected_zone_seqs: expectedZoneSeqs, expected_incarnation_id: expectedIncarnationId, ops,
+    }, started);
   }
 
   apply({ ticketId, ops, message, uploads = [] }, started) {
@@ -277,16 +279,17 @@ export class NativeVcsClient {
     };
   }
 
-  async push({ changes, message, expectedZoneSeqs = {} }, started = performance.now()) {
+  async push({ changes, message, expectedZoneSeqs = {}, expectedIncarnationId }, started = performance.now()) {
     const staged = stageChanges(changes);
     const ops = staged.map(({ op }) => op);
-    const prepared = await this.prepare({ ops, expectedZoneSeqs }, started);
-    if (!prepared.ok) return { ...prepared, stage: 'prepare' };
+    const prepared = await this.prepare({ ops, expectedZoneSeqs, expectedIncarnationId }, started);
+    if (!prepared.ok) return { ...prepared, stage: 'prepare', prepareMs: prepared.durationMs };
     const missing = new Set(prepared.json?.missing_object_ids || []);
     const uploads = uniqueUploads(staged.filter(({ upload }) => upload && missing.has(upload.objectId)));
     const applied = await this.apply({ ticketId: prepared.json.ticket_id, ops, message, uploads }, started);
     return {
       ...applied, stage: 'apply', prepare: prepared, uploadedObjects: uploads.length,
+      prepareMs: prepared.durationMs, applyMs: applied.durationMs - prepared.durationMs,
       uploadedBytes: uploads.reduce((total, { bytes }) => total + bytes.length, 0),
       bytes: prepared.bytes + applied.bytes, ttfbMs: prepared.ttfbMs,
     };

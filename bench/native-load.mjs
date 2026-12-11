@@ -4,10 +4,11 @@ import { join, relative, sep } from 'node:path';
 import { performance } from 'node:perf_hooks';
 
 import { NativeVcsClient, frontierOf } from './native-vcs-client.mjs';
+import { CONTENTION_WORKLOADS } from './repository-mode.mjs';
 import { WRITE_DELTA_FILE_BYTES } from './write-shape.mjs';
 
 export const NATIVE_PROTOCOL = 'native';
-export const NATIVE_WORKLOADS = new Set(['warm-fetch', 'incremental-fetch', 'full-clone', 'push-persistence']);
+export const NATIVE_WORKLOADS = new Set(['warm-fetch', 'incremental-fetch', 'full-clone', 'push-persistence', ...CONTENTION_WORKLOADS]);
 export const NATIVE_READ_VIEW = 'public';
 const SEED_BATCH_BYTES = 32 * 1024 * 1024;
 export const SEED_BATCH_MAX_OPS = 100_000;
@@ -151,7 +152,7 @@ export async function nativeSync(config, endpoint, pair, scheduledAt = performan
   }
   const durationMs = performance.now() - scheduledAt;
   return nativeSample(result, {
-    ok: !error, error, durationMs, completionMs: durationMs, logicalBytes,
+    ok: !error, error, durationMs, completionMs: durationMs, syncMs: durationMs, logicalBytes,
     historyDepth: pair.fixture.historyDepth, byteSource: 'native-request-and-response',
   });
 }
@@ -165,7 +166,7 @@ export async function nativeClone(config, endpoint, fixture, scheduledAt = perfo
     result = { ok: false, status: null, bytes: 0, durationMs, completionMs: durationMs, ttfbMs: durationMs, error: error.message };
   }
   return nativeSample(result, {
-    logicalBytes: fixture.logicalBytes, historyDepth: fixture.historyDepth, byteSource: 'native-request-and-response',
+    cloneMs: result.durationMs, logicalBytes: fixture.logicalBytes, historyDepth: fixture.historyDepth, byteSource: 'native-request-and-response',
   });
 }
 
@@ -176,12 +177,16 @@ export function nativeOperationFor(name, context, helpers) {
     pairs,
     (pair) => nativeSync(config, endpointFor(config, pair.fixture, routeKey(worker, iteration)), pair, scheduledAt),
   );
-  if (name === 'incremental-fetch') return (worker, iteration, scheduledAt) => withResource(writes, async (fixture) => {
+  if (name === 'incremental-fetch') return (worker, iteration, scheduledAt = performance.now()) => withResource(writes, async (fixture) => {
     const key = routeKey(worker, iteration);
     const pair = context.fetchClients.find((client) => client.fixture === fixture);
     if (!pair) throw new Error(`missing native fetch client for ${fixture.owner}/${fixture.repo}`);
     const pushed = await nativePush(config, endpointFor(config, fixture, `${key}:push`), fixture, iteration, scheduledAt);
-    return pushed.ok ? nativeSync(config, endpointFor(config, fixture, `${key}:fetch`), pair, scheduledAt, true) : pushed;
+    if (!pushed.ok) return pushed;
+    const syncStarted = performance.now();
+    const result = await nativeSync(config, endpointFor(config, fixture, `${key}:fetch`), pair, syncStarted, true);
+    const durationMs = performance.now() - scheduledAt;
+    return { ...result, durationMs, completionMs: durationMs, ttfbMs: pushed.ttfbMs, pushMs: pushed.durationMs };
   });
   if (name === 'full-clone') return (worker, iteration, scheduledAt) => {
     const fixture = read();

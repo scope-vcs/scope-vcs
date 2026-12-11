@@ -8,7 +8,7 @@ use super::{
 use crate::{db::NativeVcsStore, error::PostgresError};
 use scope_domain::{policy::ScopePath, views::ZoneId};
 use scope_vcs::CommittedZone;
-use sea_orm::{ConnectionTrait, DatabaseTransaction, TransactionTrait};
+use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use std::collections::{BTreeMap, BTreeSet};
 
 impl NativeVcsStore {
@@ -18,8 +18,19 @@ impl NativeVcsStore {
         rebuild: NativeCommit,
         purged: BTreeMap<ZoneId, Vec<ScopePath>>,
     ) -> Result<BTreeMap<ZoneId, CommittedZone>, PostgresError> {
-        let tx = self.db.begin().await?;
-        lock_repository(&tx, &rebuild.repo_id).await?;
+        let views = rebuild.repo_config.views();
+        let stale = views
+            .iter()
+            .map(|definition| &definition.id)
+            .filter(|view| {
+                views
+                    .view_zones(view)
+                    .iter()
+                    .any(|zone| purged.contains_key(zone))
+            })
+            .map(|view| view.as_str().to_string())
+            .collect::<Vec<_>>();
+        let tx = self.begin_locked(&rebuild.repo_id, "rebuild").await?;
         fence_repository(
             &tx,
             &rebuild.repo_id,
@@ -57,20 +68,8 @@ impl NativeVcsStore {
                 purge_paths(&tx, &rebuild.repo_id, zone, paths, rebuild.occurred_at_unix).await?,
             );
         }
-        let views = rebuild.repo_config.views();
-        let stale = views
-            .iter()
-            .map(|definition| &definition.id)
-            .filter(|view| {
-                views
-                    .view_zones(view)
-                    .iter()
-                    .any(|zone| purged.contains_key(zone))
-            })
-            .map(|view| view.as_str().to_string())
-            .collect::<Vec<_>>();
         if !stale.is_empty() {
-            forget_view_anchors(&tx, &rebuild.repo_id, stale).await?;
+            forget_view_anchors(&*tx, &rebuild.repo_id, stale).await?;
         }
         let heads = commit_zones(&tx, &rebuild).await?;
         write_slab_rows(

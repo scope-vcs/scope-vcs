@@ -1,5 +1,5 @@
 use super::{
-    commit::{NativeSlabWrite, clear_pending_slabs, fence_repository, lock_repository},
+    commit::{NativeSlabWrite, clear_pending_slabs, fence_repository},
     retention::NativeHistoryRetention,
     rows::{object_id, seq, seq_column, statement, zone},
     web_reads::zone_entries_at,
@@ -10,7 +10,7 @@ use crate::{
 };
 use scope_domain::views::ZoneId;
 use scope_vcs::{DeltaOp, ObjectId, ZoneEntry, blob_id};
-use sea_orm::{ConnectionTrait, DatabaseTransaction, QueryResult, TransactionTrait};
+use sea_orm::{ConnectionTrait, DatabaseTransaction, QueryResult};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -242,8 +242,7 @@ impl NativeVcsStore {
         if &slab.zone != zone || blob_id(&candidate.encode()?) != digest {
             return Err(inconsistent());
         }
-        let tx = self.db.begin().await?;
-        lock_repository(&tx, repo).await?;
+        let tx = self.begin_locked(repo, "archive").await?;
         fence_repository(&tx, repo, &candidate.incarnation_id, None).await?;
         let head = tx
             .query_one_raw(statement(
@@ -343,8 +342,7 @@ impl NativeVcsStore {
     ) -> Result<(), PostgresError> {
         let repo = location.repo_id.as_str();
         let zone = &location.zone;
-        let tx = self.db.begin().await?;
-        lock_repository(&tx, repo).await?;
+        let tx = self.begin_locked(repo, "archive").await?;
         fence_repository(&tx, repo, &location.incarnation_id, None).await?;
         let first = location.first_seq;
         let last = location.last_seq;

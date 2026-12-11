@@ -1,5 +1,5 @@
 use super::{
-    commit::{NativeCommit, lock_commit, publish_commit},
+    commit::{NativeCommit, fence_repository, overlap_query, publish_commit},
     rows::{seq, statement, zone, zone_ids},
 };
 use crate::{
@@ -11,7 +11,7 @@ use crate::{
 };
 use scope_domain::views::{ViewId, ZoneId};
 use scope_vcs::ApplyResponse;
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement, TransactionTrait};
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement};
 use std::collections::BTreeMap;
 
 const RECEIPT_TTL_SECONDS: i64 = 24 * 60 * 60;
@@ -51,9 +51,17 @@ impl NativeVcsStore {
                 DatabaseBackend::Postgres,
                 "WITH expired AS (
                      DELETE FROM scope_vcs_push_receipts
-                     WHERE retry_until_unix < EXTRACT(EPOCH FROM statement_timestamp())::BIGINT
+                     WHERE ticket_id IN (
+                         SELECT ticket_id FROM scope_vcs_push_receipts
+                         WHERE retry_until_unix < EXTRACT(EPOCH FROM statement_timestamp())::BIGINT
+                         ORDER BY retry_until_unix LIMIT 256 FOR UPDATE SKIP LOCKED
+                     )
                  )
-                 DELETE FROM scope_vcs_upload_tickets WHERE expires_at_unix < $1",
+                 DELETE FROM scope_vcs_upload_tickets WHERE ticket_id IN (
+                     SELECT ticket_id FROM scope_vcs_upload_tickets
+                     WHERE expires_at_unix < $1 ORDER BY expires_at_unix
+                     LIMIT 256 FOR UPDATE SKIP LOCKED
+                 )",
                 [now_unix.into()],
             ))
             .await?;
@@ -135,12 +143,19 @@ impl NativeVcsStore {
         commit: NativeCommit,
         attempt: Option<NativePushAttempt<'_>>,
     ) -> Result<NativePushResult, PostgresError> {
-        let tx = self.db.begin().await?;
-        lock_commit(&tx, &commit).await?;
+        let overlap = overlap_query(&commit);
+        let tx = self.begin_locked(&commit.repo_id, "commit").await?;
+        fence_repository(
+            &tx,
+            &commit.repo_id,
+            &commit.incarnation_id,
+            Some(&commit.repo_config),
+        )
+        .await?;
         if let Some(attempt) = &attempt
             && let Some(response) = attempt
                 .receipt(
-                    &tx,
+                    &*tx,
                     &commit.repo_id,
                     &commit.incarnation_id,
                     &commit.author_id,
@@ -154,7 +169,7 @@ impl NativeVcsStore {
                 replayed: true,
             });
         }
-        let committed_zones = publish_commit(&tx, &commit).await?;
+        let committed_zones = publish_commit(&tx, &commit, overlap).await?;
         let mut response = ApplyResponse {
             change_id: commit.change_id,
             frontier: BTreeMap::new(),

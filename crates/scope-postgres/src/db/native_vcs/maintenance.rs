@@ -1,5 +1,5 @@
 use super::{
-    commit::{NativeSlabWrite, clear_pending_slabs, fence_repository, lock_repository},
+    commit::{NativeSlabWrite, clear_pending_slabs, fence_repository},
     reads::PUBLISHED,
     rows::{NativeSlabRecord, SLAB_COLUMNS, object_id, statement, zone},
 };
@@ -10,6 +10,9 @@ use crate::{
 use scope_domain::views::ZoneId;
 use scope_vcs::ObjectId;
 use sea_orm::{ConnectionTrait, TransactionTrait};
+
+const RECLAIM_BATCH: i64 = 256;
+const SLAB_KEY_PATTERN: &str = "^vcs/slabs/v1/([0-9a-f]{32}/){3}[0-9a-f]{32}[.]slab$";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativePendingSlab {
@@ -86,8 +89,7 @@ impl NativeVcsStore {
         let key_version = i16::try_from(slab.key_version)
             .map_err(|_| PostgresError::invalid_input("slab key version is out of range"))?;
         let hex = ids.iter().map(ObjectId::to_hex).collect::<Vec<_>>();
-        let tx = self.db.begin().await?;
-        lock_repository(&tx, repo_id).await?;
+        let tx = self.begin_locked(repo_id, "compact_inline").await?;
         fence_repository(&tx, repo_id, incarnation_id, None).await?;
         tx.execute_raw(statement(
             "INSERT INTO scope_vcs_slabs (
@@ -143,7 +145,7 @@ impl NativeVcsStore {
         repo_id: &str,
         older_than_unix: i64,
     ) -> Result<Vec<NativeSlabRecord>, PostgresError> {
-        self.orphan_slabs(Some(repo_id), older_than_unix, i64::MAX)
+        self.orphan_slabs(Some(repo_id), older_than_unix, RECLAIM_BATCH)
             .await
     }
 
@@ -176,6 +178,8 @@ impl NativeVcsStore {
                 &format!(
                     "SELECT {SLAB_COLUMNS} FROM scope_vcs_slabs slab
                      WHERE {scope} AND slab.created_at_unix < $1
+                       AND slab.object_key ~ '{SLAB_KEY_PATTERN}'
+                       AND right(slab.object_key, 37) = slab.slab_id || '.slab'
                        AND NOT EXISTS (
                          SELECT 1 FROM scope_vcs_slab_maintenance q
                          WHERE q.repo_id = slab.repo_id AND q.incarnation_id = slab.incarnation_id
@@ -304,8 +308,7 @@ impl NativeVcsStore {
         slab: &NativePendingSlab,
         cutoff_unix: i64,
     ) -> Result<bool, PostgresError> {
-        let tx = self.db.begin().await?;
-        lock_repository(&tx, &slab.repo_id).await?;
+        let tx = self.begin_locked(&slab.repo_id, "claim_pending").await?;
         let claimed = tx
             .execute_raw(statement(
                 "UPDATE scope_vcs_pending_slabs pending SET reclaiming = TRUE
@@ -341,7 +344,9 @@ impl NativeVcsStore {
     ) -> Result<Vec<NativePendingSlab>, PostgresError> {
         let mut values = vec![
             older_than_unix.into(),
-            u64_to_i64(limit, "pending slab limit")?.into(),
+            u64_to_i64(limit, "pending slab limit")?
+                .min(RECLAIM_BATCH)
+                .into(),
         ];
         let scope = match repo_id {
             Some(repo_id) => {
@@ -357,6 +362,8 @@ impl NativeVcsStore {
                             pending.slab_id, pending.object_key
                      FROM scope_vcs_pending_slabs pending
                      WHERE {scope} AND pending.created_at_unix < $1
+                       AND pending.object_key ~ '{SLAB_KEY_PATTERN}'
+                       AND right(pending.object_key, 37) = pending.slab_id || '.slab'
                        AND NOT EXISTS (
                          SELECT 1 FROM scope_vcs_history_segments h WHERE h.object_key = pending.object_key
                        )

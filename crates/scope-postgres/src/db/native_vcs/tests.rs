@@ -305,6 +305,29 @@ async fn native_vcs_rejects_stale_heads_and_missing_deletes() {
         .await
         .unwrap_err();
     assert_eq!(missing_delete.kind, PostgresErrorKind::InvalidInput);
+    let rebased = vcs
+        .commit(commit(
+            vec![
+                zone_commit("public", 0, vec![upsert("/b.txt", b"b1")]),
+                zone_commit("private", 0, vec![upsert("/secret/b.txt", b"s1")]),
+            ],
+            Vec::new(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(rebased, heads(&[("public", 2), ("private", 1)]));
+    let paths = vcs
+        .path_versions_at(REPO, &zone("public"), &[path("/a.txt"), path("/b.txt")], 2)
+        .await
+        .unwrap();
+    assert_eq!(
+        paths[&path("/a.txt")].entry.as_ref().unwrap().object_id,
+        blob_id(b"a1")
+    );
+    assert_eq!(
+        paths[&path("/b.txt")].entry.as_ref().unwrap().object_id,
+        blob_id(b"b1")
+    );
 }
 
 #[tokio::test]

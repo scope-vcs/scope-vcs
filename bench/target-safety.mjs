@@ -16,6 +16,14 @@ export function assertSafeTarget(target, kind = 'loadtest') {
   }
 }
 
+export function assertRailwayPreview(target, kind) {
+  const url = new URL(target);
+  if (kind !== 'preview' || url.protocol !== 'https:' || !url.hostname.endsWith('.up.railway.app')) {
+    throw new Error('contention workloads require a Railway preview target');
+  }
+  assertSafeTarget(target, kind);
+}
+
 function hostnameMatchesKind(hostname, kind) {
   const labels = hostname.split('.');
   if (kind === 'preview') {

@@ -18,7 +18,10 @@ use scope_vcs::{
     blob_id, derive_zone_kek, inline_key_version, open_inline_object, seal_inline_object,
     slab_storage_key,
 };
-use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::{
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    time::Instant,
+};
 
 #[derive(Default)]
 pub(super) struct StagedObjects {
@@ -234,11 +237,13 @@ pub(super) async fn upload_slab(
             object_key: object_key.clone(),
         })
         .await?;
-    if let Err(error) = state
+    let started = Instant::now();
+    let result = state
         .object_backend
         .put(&object_key, Bytes::from(slab.bytes))
-        .await
-    {
+        .await;
+    record_slab_io("native_put", started, compressed_bytes, result.is_ok());
+    if let Err(error) = result {
         delete_slab(state, &object_key).await;
         return Err(backend_error(error));
     }
@@ -305,7 +310,10 @@ pub(super) async fn delete_slab(state: &AppState, object_key: &str) {
 }
 
 pub(super) async fn delete_stored_slab(state: &AppState, object_key: &str) -> Result<(), ApiError> {
-    match state.object_backend.delete(object_key).await {
+    let started = Instant::now();
+    let result = state.object_backend.delete(object_key).await;
+    record_slab_io("native_delete", started, 0, result.is_ok());
+    match result {
         Err(error) if error.kind() != BackendErrorKind::NotFound => Err(backend_error(error)),
         _ => Ok(()),
     }
@@ -471,6 +479,16 @@ pub(super) async fn load_zone_objects(
         loaded.extend(objects);
     }
     Ok(loaded)
+}
+
+fn record_slab_io(operation: &str, started: Instant, bytes: u64, success: bool) {
+    tracing::info!(
+        operation,
+        bytes,
+        elapsed_us = started.elapsed().as_micros(),
+        success,
+        "object store operation timing"
+    );
 }
 
 #[cfg(test)]

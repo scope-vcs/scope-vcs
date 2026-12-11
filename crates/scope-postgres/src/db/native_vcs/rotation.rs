@@ -1,5 +1,5 @@
 use super::{
-    commit::{fence_repository, lock_repository},
+    commit::fence_repository,
     rows::{object_id, statement, zone},
 };
 use crate::{
@@ -11,7 +11,7 @@ use crate::{
 };
 use scope_domain::views::ZoneId;
 use scope_vcs::{Incarnation, ObjectId};
-use sea_orm::{ConnectionTrait, TransactionTrait};
+use sea_orm::ConnectionTrait;
 
 #[derive(Clone, Default)]
 pub struct NativeRotationCursor {
@@ -121,8 +121,7 @@ impl NativeVcsStore {
             originals.push(item.original);
             updated.push(item.replacement);
         }
-        let tx = self.db.begin().await?;
-        lock_repository(&tx, repo.repo_id).await?;
+        let tx = self.begin_locked(repo.repo_id, "rotate_inline").await?;
         fence_repository(&tx, repo.repo_id, repo.incarnation_id, None).await?;
         let changed = tx
             .execute_raw(statement(
