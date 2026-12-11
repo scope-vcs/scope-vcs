@@ -11,6 +11,7 @@ mod manifests;
 mod object_rows;
 mod reads;
 mod rebuild;
+mod replacement;
 mod requests;
 mod retention;
 mod rotation;
@@ -43,6 +44,7 @@ pub use reads::{
     NativeStoredObject, NativeZoneFrontier, NativeZoneHead,
 };
 pub(super) use rebuild::release_request_objects;
+pub use replacement::NativeSlabReplacement;
 pub(super) use requests::{
     Frontier, REPOSITORY_FRONTIERS_JSON, frontiers_from_json, latest_request_revision,
     lineage_contains, main_oid, mains_from_frontiers, record_request_revision, repin_request_head,

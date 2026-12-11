@@ -11,6 +11,7 @@ mod paths;
 mod read;
 mod rebuild;
 mod redaction;
+pub(crate) mod replacement;
 pub(crate) mod request_merge;
 pub(crate) mod request_reads;
 pub(crate) mod request_tree;

@@ -343,6 +343,7 @@ impl NativeVcsStore {
         repo_id: &str,
         zone: &ZoneId,
         slab_id: &str,
+        incarnation_id: &str,
     ) -> Result<Vec<ObjectId>, PostgresError> {
         self.db
             .query_all_raw(statement(
@@ -350,9 +351,15 @@ impl NativeVcsStore {
                     "SELECT object.object_id FROM scope_vcs_objects object
                      WHERE object.repo_id = $1 AND object.zone_id = $2 AND object.slab_id = $3
                        AND {PUBLISHED}
-                     ORDER BY object.object_id"
+                     UNION ALL
+                     SELECT object.object_id FROM scope_vcs_retired_slabs retired
+                     JOIN scope_vcs_objects object ON object.repo_id = retired.repo_id
+                       AND object.zone_id = retired.zone_id AND object.object_id = ANY(retired.object_ids)
+                     WHERE retired.repo_id = $1 AND retired.zone_id = $2 AND retired.slab_id = $3
+                       AND retired.incarnation_id = $4 AND {PUBLISHED}
+                     ORDER BY object_id"
                 ),
-                vec![repo_id.into(), zone.as_str().into(), slab_id.into()],
+                vec![repo_id.into(), zone.as_str().into(), slab_id.into(), incarnation_id.into()],
             ))
             .await?
             .into_iter()
@@ -409,12 +416,24 @@ impl NativeVcsStore {
             incarnation_id.into(),
             zone_ids(zones).into(),
         ];
-        let filter = match slab_ids {
+        let (filter, retired) = match slab_ids {
             Some(ids) => {
                 values.push(ids.to_vec().into());
-                "AND slab_id = ANY($4::text[])"
+                (
+                    "AND slab_id = ANY($4::text[])",
+                    format!(
+                        "UNION ALL SELECT {SLAB_COLUMNS} FROM scope_vcs_retired_slabs retired
+                     WHERE repo_id = $1 AND incarnation_id = $2 AND zone_id = ANY($3::text[])
+                       AND slab_id = ANY($4::text[]) AND max_seq > 0
+                       AND EXISTS (
+                         SELECT 1 FROM scope_vcs_objects object
+                         WHERE object.repo_id = retired.repo_id AND object.zone_id = retired.zone_id
+                           AND object.object_id = ANY(retired.object_ids) AND {PUBLISHED}
+                       )"
+                    ),
+                )
             }
-            None => "",
+            None => ("", String::new()),
         };
         self.db
             .query_all_raw(statement(
@@ -428,6 +447,7 @@ impl NativeVcsStore {
                            AND object.zone_id = scope_vcs_slabs.zone_id
                            AND object.slab_id = scope_vcs_slabs.slab_id AND {PUBLISHED}
                        )
+                     {retired}
                      ORDER BY zone_id, min_seq, slab_id"
                 ),
                 values,
@@ -450,6 +470,9 @@ impl NativeVcsStore {
             .query_one_raw(statement(
                 &format!(
                     "SELECT {SLAB_COLUMNS} FROM scope_vcs_slabs
+                     WHERE repo_id = $1 AND incarnation_id = $2 AND zone_id = $3
+                       AND slab_id = $4 AND max_seq > 0
+                     UNION ALL SELECT {SLAB_COLUMNS} FROM scope_vcs_retired_slabs
                      WHERE repo_id = $1 AND incarnation_id = $2 AND zone_id = $3
                        AND slab_id = $4 AND max_seq > 0"
                 ),

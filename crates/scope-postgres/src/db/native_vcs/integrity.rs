@@ -56,6 +56,8 @@ pub struct Report {
     pub logical_bytes: u64,
     pub inline_by_key: BTreeMap<u32, u64>,
     pub archives_by_key: BTreeMap<u32, u64>,
+    pub retired_bytes: u64,
+    pub retired_by_key: BTreeMap<u32, u64>,
     pub slabs_by_key: BTreeMap<u32, u64>,
     pub missing: Findings,
     pub corrupt: Findings,
@@ -139,6 +141,7 @@ pub struct Slab {
     pub record: NativeSlabRecord,
     pub key_version: u32,
     pub members: BTreeMap<String, u64>,
+    pub retired: bool,
 }
 
 impl NativeVcsStore {
@@ -175,10 +178,17 @@ impl NativeVcsStore {
             1,
             "SELECT s.*, COALESCE((
                SELECT jsonb_object_agg(o.object_id, o.size_bytes)
-               FROM scope_vcs_objects o WHERE o.repo_id = s.repo_id
-                 AND o.zone_id = s.zone_id AND o.slab_id = s.slab_id
-             ), '{}'::jsonb) AS members
-             FROM scope_vcs_slabs s WHERE s.repo_id = $1 ORDER BY s.zone_id, s.slab_id",
+               FROM scope_vcs_objects o WHERE o.repo_id = s.repo_id AND o.zone_id = s.zone_id
+                 AND (CASE WHEN s.retired THEN o.object_id = ANY(s.object_ids) ELSE o.slab_id = s.slab_id END)
+             ), '{}'::jsonb) AS members FROM (
+                SELECT repo_id, incarnation_id, zone_id, slab_id, object_key, key_version,
+                       min_seq, max_seq, compressed_bytes, false AS retired, NULL::text[] AS object_ids
+                FROM scope_vcs_slabs WHERE repo_id = $1
+                UNION ALL
+                SELECT repo_id, incarnation_id, zone_id, slab_id, object_key, key_version,
+                       min_seq, max_seq, compressed_bytes, true, object_ids
+                FROM scope_vcs_retired_slabs WHERE repo_id = $1
+             ) s ORDER BY s.zone_id, s.slab_id",
             vec![repo_id.into()],
         )
         .await?;
@@ -232,6 +242,7 @@ impl Snapshot {
         Ok(Some(Slab {
             record: NativeSlabRecord::from_row(&row)?,
             key_version: u32::try_from(row.try_get::<i16>("", "key_version")?)?,
+            retired: row.try_get("", "retired")?,
             members: serde_json::from_value(row.try_get("", "members")?)?,
         }))
     }

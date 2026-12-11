@@ -424,7 +424,7 @@ pub(super) async fn slab(
         .await?
         .ok_or_else(not_found)?;
     let referenced = store
-        .slab_object_ids(&repo.repo_id, &zone, &record.slab_id)
+        .slab_object_ids(&repo.repo_id, &zone, &record.slab_id, &repo.incarnation_id)
         .await?;
     if referenced.is_empty() {
         return Err(not_found());
