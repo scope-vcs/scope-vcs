@@ -15,8 +15,10 @@ pub(crate) mod request_reads;
 pub(crate) mod request_tree;
 mod requests;
 mod revisions;
+pub(crate) mod rotation;
 #[cfg(any(test, feature = "local-dev"))]
 pub(crate) mod seed;
+mod slab_reads;
 mod storage;
 pub(crate) mod web;
 mod write;
@@ -66,6 +68,7 @@ pub(crate) fn routes() -> Router<AppState> {
 }
 
 pub(crate) use requests::{child_facts as stack_child_facts, current_policy};
+pub(crate) use slab_reads::SlabReads;
 
 pub(crate) async fn load_dependency_objects(
     state: &AppState,

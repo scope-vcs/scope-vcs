@@ -43,12 +43,11 @@ pub fn seal_inline_object(
     Ok(sealed)
 }
 
-pub fn open_inline_object(
-    kek: &ZoneKek,
-    repo: Incarnation<'_>,
-    object_id: &ObjectId,
-    sealed: &[u8],
-) -> Result<Vec<u8>, VcsError> {
+pub fn inline_key_version(sealed: &[u8]) -> Result<u32, VcsError> {
+    inline_header(sealed).map(|(version, _)| version)
+}
+
+fn inline_header(sealed: &[u8]) -> Result<(u32, &[u8]), VcsError> {
     let (&version, rest) = sealed
         .split_first()
         .ok_or(VcsError::Malformed("inline object"))?;
@@ -58,7 +57,17 @@ pub fn open_inline_object(
     let (key_version, rest) = rest
         .split_first_chunk::<4>()
         .ok_or(VcsError::Malformed("inline object"))?;
-    if u32::from_be_bytes(*key_version) != kek.key_version() {
+    Ok((u32::from_be_bytes(*key_version), rest))
+}
+
+pub fn open_inline_object(
+    kek: &ZoneKek,
+    repo: Incarnation<'_>,
+    object_id: &ObjectId,
+    sealed: &[u8],
+) -> Result<Vec<u8>, VcsError> {
+    let (key_version, rest) = inline_header(sealed)?;
+    if key_version != kek.key_version() {
         return Err(VcsError::Authentication("inline object"));
     }
     let (nonce, ciphertext) = rest

@@ -68,7 +68,14 @@ fn tampering_with_frames_index_or_footer_is_detected() {
     let mut writer = SlabWriter::new(&kek).unwrap();
     let payload = b"payload bytes".repeat(100);
     writer.append(blob_id(&payload), &payload).unwrap();
+    let mislabeled = blob_id(b"different bytes");
+    writer.append(mislabeled, &payload).unwrap();
     let sealed = writer.seal().unwrap();
+    let reader = SlabReader::open(&sealed.bytes, &kek).unwrap();
+    assert_eq!(
+        reader.read_objects(&[blob_id(&payload), mislabeled]).err(),
+        Some(VcsError::Integrity("slab blob"))
+    );
 
     let mut frame_tampered = sealed.bytes.clone();
     frame_tampered[100] ^= 1;

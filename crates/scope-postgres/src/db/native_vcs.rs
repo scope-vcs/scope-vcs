@@ -11,6 +11,7 @@ mod reads;
 mod rebuild;
 mod requests;
 mod retention;
+mod rotation;
 mod rows;
 #[cfg(test)]
 mod tests;
@@ -46,6 +47,7 @@ pub(super) use requests::{
 };
 pub use requests::{NativeRequestRevision, NativeRequestUpload, NativeZoneOps, compose_ops};
 pub use retention::{NativeHistoryPrune, NativeHistoryRetention, NativeMergeHistory};
+pub use rotation::{NativeInlineCandidate, NativeInlineReplacement, NativeRotationCursor};
 pub use rows::NativeSlabRecord;
 pub use tickets::NativeUploadTicket;
 pub(super) use web_reads::{

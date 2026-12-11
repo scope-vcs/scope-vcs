@@ -1,11 +1,14 @@
-use crate::{BackendError, MultipartUpload, ObjectBackend, RemoteReader, UploadedPart};
+use crate::{
+    BackendError, MultipartUpload, ObjectBackend, ObjectRange, RemoteReader, UploadedPart,
+    backend::range_len,
+};
 use async_trait::async_trait;
 use bytes::Bytes;
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
+use std::{ops::Range, path::PathBuf};
 use tokio::{
     fs::{self, File, OpenOptions},
-    io::AsyncWriteExt,
+    io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
 };
 
 #[derive(Clone, Debug)]
@@ -252,6 +255,26 @@ impl ObjectBackend for FileBackend {
         let path = self.object_path(key)?;
         let file = File::open(path).await?;
         Ok(Box::pin(file))
+    }
+
+    async fn read_range(
+        &self,
+        key: &str,
+        range: Range<u64>,
+    ) -> Result<Option<ObjectRange>, BackendError> {
+        let len = range_len(&range)?;
+        let mut file = File::open(self.object_path(key)?).await?;
+        let total_bytes = file.metadata().await?.len();
+        if range.end > total_bytes {
+            return Err(BackendError::new("range exceeds object length"));
+        }
+        file.seek(std::io::SeekFrom::Start(range.start)).await?;
+        let mut bytes = vec![0; len];
+        file.read_exact(&mut bytes).await?;
+        Ok(Some(ObjectRange {
+            bytes: bytes.into(),
+            total_bytes,
+        }))
     }
 
     async fn delete(&self, key: &str) -> Result<(), BackendError> {

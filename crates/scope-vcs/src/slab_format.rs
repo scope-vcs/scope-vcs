@@ -30,6 +30,13 @@ pub(crate) struct SlabHeader {
     pub(crate) wrapped_key: WrappedSlabKey,
 }
 
+pub fn slab_key_version(bytes: &[u8]) -> Result<u32, VcsError> {
+    let header = bytes
+        .get(..HEADER_BYTES)
+        .ok_or(VcsError::Malformed("slab header"))?;
+    Ok(SlabHeader::decode(header)?.key_version)
+}
+
 impl SlabHeader {
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut writer = ByteWriter::with_capacity(HEADER_BYTES);

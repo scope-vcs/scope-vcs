@@ -8,11 +8,13 @@ use crate::{
 use scope_media_storage::{MediaStorage, MediaStorageSettings};
 use scope_service_runtime::env;
 use scope_storage::{EncryptedObjectStore, EncryptionKey, ObjectBackend, ObjectStore};
-use scope_vcs::MasterKey;
+use scope_vcs::{MasterKey, MasterKeyRing};
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::Semaphore;
 
-const VCS_MASTER_KEY_VERSION: u32 = 1;
+const NATIVE_KEYS: &str = "SCOPE_NATIVE_VCS_KEYS";
+const NATIVE_ACTIVE_KEY_VERSION: &str = "SCOPE_NATIVE_VCS_ACTIVE_KEY_VERSION";
+const ROTATE_INLINE: &str = "SCOPE_NATIVE_VCS_ROTATE_INLINE";
 const MAX_MEDIA_STORAGE_OPERATIONS_ENV: &str = "SCOPE_MEDIA_MAX_STORAGE_OPERATIONS";
 const MAX_MEDIA_CONCURRENT_UPLOADS_ENV: &str = "SCOPE_MEDIA_MAX_CONCURRENT_UPLOADS";
 const MAX_MEDIA_CONCURRENT_READS_ENV: &str = "SCOPE_MEDIA_MAX_CONCURRENT_READS";
@@ -82,23 +84,52 @@ impl MediaRuntime {
 }
 
 pub(crate) struct NativeVcsRuntime {
-    pub(crate) master_key: Arc<MasterKey>,
+    pub(crate) master_keys: Arc<MasterKeyRing>,
+    pub(crate) rotate_inline: bool,
+    pub(crate) slab_range_reads: bool,
     pub(crate) object_backend: Arc<dyn ObjectBackend>,
     pub(crate) history_window: NativeHistoryWindow,
 }
 
-impl NativeVcsRuntime {
-    fn new(
-        raw_key: &[u8; 32],
-        object_backend: Arc<dyn ObjectBackend>,
-        history_window: NativeHistoryWindow,
-    ) -> Self {
-        Self {
-            master_key: Arc::new(MasterKey::derive_from_root(raw_key, VCS_MASTER_KEY_VERSION)),
-            object_backend,
-            history_window,
+pub fn native_vcs_key_ring_from_env(root: &[u8; 32]) -> anyhow::Result<MasterKeyRing> {
+    native_vcs_key_ring(root, env::var)
+}
+
+pub(crate) fn native_vcs_key_ring(
+    root: &[u8; 32],
+    lookup: impl Fn(&str) -> anyhow::Result<Option<String>>,
+) -> anyhow::Result<MasterKeyRing> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct NativeKey {
+        version: u32,
+        key: String,
+    }
+
+    let active = env::parse(&lookup, NATIVE_ACTIVE_KEY_VERSION)?.unwrap_or(1);
+    let mut keys = vec![MasterKey::derive_from_root(root, 1)];
+    if let Some(configured) = lookup(NATIVE_KEYS)? {
+        let extra: Vec<NativeKey> = serde_json::from_str(&configured).map_err(|_| {
+            anyhow::anyhow!("{NATIVE_KEYS} must be a JSON array of version and key pairs")
+        })?;
+        for entry in extra {
+            let raw: [u8; 32] = STANDARD
+                .decode(entry.key)
+                .ok()
+                .and_then(|bytes| bytes.try_into().ok())
+                .ok_or_else(|| {
+                    anyhow::anyhow!("{NATIVE_KEYS} requires base64-encoded 32-byte keys")
+                })?;
+            anyhow::ensure!(
+                &raw != root,
+                "{NATIVE_KEYS} must use independent native keys"
+            );
+            keys.push(MasterKey::derive_from_root(&raw, entry.version));
         }
     }
+    Ok(MasterKeyRing::new(active, keys)?)
 }
 
 pub(crate) enum StorageSource {
@@ -137,7 +168,14 @@ impl StorageRuntime {
         discard_stale_git_dirs(&data_dir);
         let history_window = native_vcs_history_window_from_env()
             .map_err(|error| anyhow::anyhow!("native VCS history retention is invalid: {error}"))?;
-        let native_vcs = NativeVcsRuntime::new(&raw_key, backend.clone(), history_window);
+        let native_vcs = NativeVcsRuntime {
+            master_keys: Arc::new(native_vcs_key_ring_from_env(&raw_key)?),
+            slab_range_reads: env::parse(env::var, "SCOPE_NATIVE_VCS_SLAB_RANGE_READS")?
+                .unwrap_or(false),
+            rotate_inline: env::parse(env::var, ROTATE_INLINE)?.unwrap_or(false),
+            object_backend: backend.clone(),
+            history_window,
+        };
         let media = MediaRuntime::from_env(&source, &data_dir, &raw_key)?;
         Ok(Self::new(StorageRuntimeParts {
             data_dir,
@@ -164,11 +202,13 @@ impl StorageRuntime {
             object_store,
             runtime_budgets: RuntimeBudgets::from_config(Default::default()),
             cursor_signing_key: Arc::from(b"scope-test-cursor-signing-key".as_slice()),
-            native_vcs: NativeVcsRuntime::new(
-                &[7_u8; 32],
-                object_backend.clone(),
-                NativeHistoryWindow::default(),
-            ),
+            native_vcs: NativeVcsRuntime {
+                master_keys: Arc::new(native_vcs_key_ring(&[7; 32], |_| Ok(None)).unwrap()),
+                rotate_inline: false,
+                slab_range_reads: true,
+                object_backend: object_backend.clone(),
+                history_window: NativeHistoryWindow::default(),
+            },
             media: MediaRuntime::for_tests(),
         });
         storage.test_object_backend = object_backend;
@@ -234,4 +274,34 @@ fn cursor_signing_key(shared_root_key: &[u8]) -> anyhow::Result<Arc<[u8]>> {
     let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(shared_root_key)?;
     mac.update(CURSOR_KEY_DERIVATION_CONTEXT);
     Ok(Arc::from(mac.finalize().into_bytes().to_vec()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    #[test]
+    fn native_key_configuration_rejects_ambiguous_or_unreadable_writers_without_logging_keys() {
+        let raw = STANDARD.encode([19_u8; 32]);
+        let entry = format!(r#"{{"version":2,"key":"{raw}"}}"#);
+        for configured in [
+            "[]".to_string(),
+            format!("[{entry},{entry}]"),
+            format!(r#"[{entry},{{"version":1,"key":"{raw}"}}]"#),
+            format!(r#"[{entry},{{"version":32768,"key":"{raw}"}}]"#),
+            format!(r#"[{{"version":2,"key":"{raw}!"}}]"#),
+            format!(r#"[{{"version":2,"{raw}":"invalid"}}]"#),
+        ] {
+            let lookup = [
+                (NATIVE_KEYS, configured.as_str()),
+                (NATIVE_ACTIVE_KEY_VERSION, "2"),
+            ];
+            let result = native_vcs_key_ring(&[7; 32], env::fixed(&lookup));
+            let Err(error) = result else {
+                panic!("invalid key configuration was accepted")
+            };
+            assert!(!format!("{error:?}").contains(&raw));
+        }
+    }
 }

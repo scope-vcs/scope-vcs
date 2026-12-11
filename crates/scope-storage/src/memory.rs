@@ -1,7 +1,10 @@
-use crate::{BackendError, MultipartUpload, ObjectBackend, RemoteReader, UploadedPart};
+use crate::{
+    BackendError, MultipartUpload, ObjectBackend, ObjectRange, RemoteReader, UploadedPart,
+    backend::range_len,
+};
 use async_trait::async_trait;
 use bytes::Bytes;
-use std::{collections::HashMap, sync::Mutex};
+use std::{collections::HashMap, ops::Range, sync::Mutex};
 
 #[derive(Default)]
 pub struct MemoryBackend {
@@ -114,6 +117,27 @@ impl ObjectBackend for MemoryBackend {
             .cloned()
             .ok_or_else(|| BackendError::not_found(format!("object {key} not found")))?;
         Ok(Box::pin(std::io::Cursor::new(bytes)))
+    }
+
+    async fn read_range(
+        &self,
+        key: &str,
+        range: Range<u64>,
+    ) -> Result<Option<ObjectRange>, BackendError> {
+        range_len(&range)?;
+        let state = self.state();
+        let bytes = state
+            .objects
+            .get(key)
+            .ok_or_else(|| BackendError::not_found(format!("object {key} not found")))?;
+        let total_bytes = bytes.len() as u64;
+        if range.end > total_bytes {
+            return Err(BackendError::new("range exceeds object length"));
+        }
+        Ok(Some(ObjectRange {
+            bytes: bytes.slice(range.start as usize..range.end as usize),
+            total_bytes,
+        }))
     }
 
     async fn delete(&self, key: &str) -> Result<(), BackendError> {

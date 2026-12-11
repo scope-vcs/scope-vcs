@@ -32,6 +32,12 @@ async fn native_vcs_rebuild_moves_reclassified_paths_into_their_new_zone() {
     let before = native.sync("public", &member(), true).await;
     assert!(before.objects.iter().any(|object| object.bytes == secret));
     let slab_id = before.published_slabs[0].slab_id.clone();
+    assert_eq!(
+        native
+            .objects("public", &member(), vec![blob_id(&big)])
+            .await,
+        [frame(&big)]
+    );
 
     native
         .set_rules(&[

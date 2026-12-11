@@ -33,8 +33,8 @@ pub use frames::{
     decode_object_frames, encode_object_frames, object_frames_header,
 };
 pub use id::{ChangeId, FileMode, HashDomain, ObjectId, blob_id};
-pub use inline::{Incarnation, open_inline_object, seal_inline_object};
-pub use keys::{MasterKey, ZoneKek, derive_zone_kek, slab_storage_key};
+pub use inline::{Incarnation, inline_key_version, open_inline_object, seal_inline_object};
+pub use keys::{MasterKey, MasterKeyRing, ZoneKek, derive_zone_kek, slab_storage_key};
 pub use line_merge::line_changes;
 pub use manifest::{ZoneEntry, ZoneManifest};
 pub use manifest_chunks::{
@@ -48,7 +48,8 @@ pub use oid::{native_empty_main_oid, native_main_oid, native_revision_oid};
 pub use open_pages::{DEFAULT_OPEN_PAGE_ENTRIES, OpenPage, OpenPages};
 pub use policy::policy_digest;
 pub use slab::{SealedSlab, SlabWriter};
-pub use slab_reader::SlabReader;
+pub use slab_format::slab_key_version;
+pub use slab_reader::{SlabDirectory, SlabLayout, SlabReader};
 pub use unified_diff::{TextMetrics, UNIFIED_DIFF_CONTEXT_LINES, text_metrics, unified_diff};
 pub use union::{UnionEntry, union_view_manifests};
 pub use upload::{
