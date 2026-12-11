@@ -3,6 +3,7 @@ use crate::{
     error::{ApiError, ErrorKind},
     http::{
         repos::{get_file_content, get_owner_repositories},
+        request_backlog::request_backlog,
         request_checks::get_request_checks,
         request_discussions::{list_discussions, list_replies},
         request_review::{comparison::get_request_revision_file_diff, list_request_revisions},
@@ -23,6 +24,7 @@ use serde_json::{Value, json};
 pub(super) enum Operation {
     RepoList,
     RequestList,
+    RequestBacklog,
     RequestShow,
     RequestDiff,
     RequestCi,
@@ -43,9 +45,10 @@ impl From<ApiError> for ToolError {
 }
 
 impl Operation {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::RepoList,
         Self::RequestList,
+        Self::RequestBacklog,
         Self::RequestShow,
         Self::RequestDiff,
         Self::RequestCi,
@@ -64,6 +67,7 @@ impl Operation {
         match self {
             Self::RepoList => "repo_list",
             Self::RequestList => "request_list",
+            Self::RequestBacklog => "request_backlog",
             Self::RequestShow => "request_show",
             Self::RequestDiff => "request_diff",
             Self::RequestCi => "request_ci",
@@ -77,6 +81,7 @@ impl Operation {
         match self {
             Self::RepoList
             | Self::RequestList
+            | Self::RequestBacklog
             | Self::RequestShow
             | Self::RequestDiff
             | Self::RequestCi
@@ -93,6 +98,9 @@ impl Operation {
             }
             Self::RequestList => {
                 "List contribution requests in a repository you can read, newest first. Pass next_cursor back as cursor for the next page."
+            }
+            Self::RequestBacklog => {
+                "List requests in the repository backlog, oldest first by default. Pass next_cursor back as cursor for the next page."
             }
             Self::RequestShow => {
                 "Show one request: title, description, state, author, base, head commit, and line counts."
@@ -132,6 +140,20 @@ impl Operation {
                 properties["repo"] = repo;
                 properties["name"] =
                     json!({ "type": "string", "description": "Only the request with this name" });
+                (properties, json!(["repo"]))
+            }
+            Self::RequestBacklog => {
+                let mut properties = page;
+                properties["repo"] = repo;
+                properties["working"] = json!({
+                    "type": "string", "enum": ["nobody", "me", "anyone"],
+                    "description": "Filter by who is working on the request. Anyone includes unassigned requests.",
+                    "default": "anyone",
+                });
+                properties["sort"] =
+                    json!({ "type": "string", "enum": ["oldest", "newest"], "default": "oldest" });
+                properties["view"] = json!({ "type": "string", "description": "Limit results to requests visible through this view" });
+                properties["search"] = json!({ "type": "string", "description": "Search by title, ask text, request handle, or issue number" });
                 (properties, json!(["repo"]))
             }
             Self::RequestShow | Self::RequestCi => (
@@ -199,6 +221,9 @@ impl Operation {
                 let (owner, repo) = repository(&args)?;
                 to_value(list_requests(state, Path((owner, repo)), query(&args)?, viewer).await)
             }
+            Self::RequestBacklog => to_value(
+                request_backlog(state, Path(repository(&args)?), query(&args)?, viewer).await,
+            ),
             Self::RequestShow => {
                 to_value(get_request(state, Path(request_path(&args)?), viewer).await)
             }

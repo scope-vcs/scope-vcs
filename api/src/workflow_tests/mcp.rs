@@ -371,3 +371,79 @@ async fn request_diff_sends_hunks_and_explains_revisions_from_before_native_stor
         );
     }
 }
+
+#[tokio::test]
+async fn request_backlog_matches_http_for_filtered_pages_and_view_access() {
+    let (state, app) = signed_in_app().await;
+    let resource = public_mcp_resource().unwrap();
+    grant(
+        &state,
+        OWNER_AGENT,
+        TEST_CLERK_USER_ID,
+        &["read"],
+        &resource,
+    );
+    grant(&state, OUTSIDER_AGENT, OUTSIDER_ID, &["read"], &resource);
+    let owner = bearer_header();
+    for (title, view) in [
+        ("Retry sync", "public"),
+        ("Retry downloads", "public"),
+        ("Retry uploads", "public"),
+        ("Fix login", "public"),
+        ("Retry imports", "private"),
+    ] {
+        let response = requests::open_ask(&app, &owner, title, Some(view)).await;
+        expect_json(response, StatusCode::OK).await;
+    }
+    let attached = api_request(
+        app.clone(),
+        "POST",
+        "/v1/repos/owner/repo/requests/r-1/change",
+        Some(&owner),
+        Some(r#"{"name":"retry-sync"}"#),
+    )
+    .await;
+    expect_json(attached, StatusCode::OK).await;
+
+    let call = async |agent: &str, args: Value| {
+        let response = rpc(&app, Some(agent), &[], legacy_call("request_backlog", args)).await;
+        expect_json(response, StatusCode::OK).await["result"].clone()
+    };
+    let mine = call(OWNER_AGENT, json!({"repo": TEST_REPO_ID, "working": "me"})).await;
+    assert_eq!(mine["structuredContent"]["total"], 1);
+    assert_eq!(mine["structuredContent"]["requests"][0]["handle"], "r-1");
+    let public = call(
+        OUTSIDER_AGENT,
+        json!({"repo": TEST_REPO_ID, "working": "anyone"}),
+    )
+    .await;
+    assert_eq!(public["structuredContent"]["total"], 4);
+    assert_eq!(public["structuredContent"]["requests"][0]["handle"], "r-1");
+
+    let mut args = json!({
+        "repo": TEST_REPO_ID, "working": "nobody", "sort": "newest",
+        "view": "public", "search": "Retry", "limit": 1,
+    });
+    let mut path = format!(
+        "/v1/repos/{TEST_REPO_ID}/requests/backlog?working=nobody&sort=newest&view=public&search=Retry&limit=1"
+    );
+    for title in ["Retry uploads", "Retry downloads"] {
+        let http = expect_json(get(app.clone(), &path, Some(&owner)).await, StatusCode::OK).await;
+        let page = call(OWNER_AGENT, args.clone()).await;
+        assert_eq!(page["structuredContent"], http);
+        assert_eq!(http["total"], 2);
+        assert_eq!(http["requests"][0]["title"], title);
+        if let Some(cursor) = http["next_cursor"].as_str() {
+            args["cursor"] = json!(cursor);
+            path.push_str(&format!("&cursor={cursor}"));
+        }
+    }
+
+    let denied = call(
+        OUTSIDER_AGENT,
+        json!({"repo": TEST_REPO_ID, "view": "private"}),
+    )
+    .await;
+    assert_eq!(denied["isError"], true);
+    assert!(denied["structuredContent"]["requests"].is_null());
+}

@@ -139,7 +139,12 @@ async fn an_asked_request_shows_its_ask_to_everyone_and_its_draft_change_to_its_
     );
 }
 
-async fn open_ask(app: &axum::Router, bearer: &str, title: &str, view: Option<&str>) -> Response {
+pub(crate) async fn open_ask(
+    app: &axum::Router,
+    bearer: &str,
+    title: &str,
+    view: Option<&str>,
+) -> Response {
     let body = serde_json::json!({ "title": title, "text_markdown": "", "view": view });
     api_request(
         app.clone(),
