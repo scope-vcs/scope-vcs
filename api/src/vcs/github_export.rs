@@ -8,8 +8,9 @@ use scope_domain::{
     repo_config::RepoConfig,
     repository::RepoRecord,
     requests::{
-        CheckCommitBase, GitHubBranch, GitHubCheckTarget, GitHubTestedCommit, Request, RequestBase,
-        RequestCheckEvaluation, check_commit_message,
+        CheckCommitBase, GitHubBranch, GitHubCheckTarget, GitHubTestedCommit,
+        REQUEST_STACK_MAX_ANCESTORS, Request, RequestBase, RequestCheckEvaluation,
+        check_commit_message,
     },
     views::Views,
 };
@@ -126,19 +127,66 @@ async fn native_revision(
         .ok_or_else(|| ApiError::conflict("request revision has no native revision"))
 }
 
-async fn tested_tip(
+fn github_tip(
+    author: Option<String>,
+    revision: NativeRequestRevision,
+) -> Result<RequestTip, ApiError> {
+    let git_ref = GitHubBranch::Request(revision.request_id.clone()).git_ref();
+    RequestTip::new(git_ref, author.unwrap_or_default(), revision)
+        .ok_or_else(|| ApiError::conflict("request id is not a valid Git ref"))
+}
+
+async fn pinned_carrier_tips(
     state: &AppState,
     repo: &NativeRepo,
-    (request, revision): (&Request, NativeRequestRevision),
-    main: Option<&NativeMainState>,
+    request: &Request,
+    mut revision: NativeRequestRevision,
+) -> Result<Vec<RequestTip>, ApiError> {
+    let requests = state.metadata.requests();
+    let mut author = request.author_user_id.clone();
+    let mut tips = Vec::new();
+    loop {
+        let pinned = requests
+            .request_revision(&revision.request_id, &revision.revision_id)
+            .await?
+            .ok_or_else(|| ApiError::conflict("request revision is unavailable"))?;
+        let parent = pinned.base.parent_request_id().map(str::to_owned);
+        tips.push(github_tip(author, revision)?.stacked_on(parent));
+        let RequestBase::Request {
+            request_id,
+            revision_id,
+            head_oid,
+        } = pinned.base
+        else {
+            return Ok(tips);
+        };
+        if tips.len() > REQUEST_STACK_MAX_ANCESTORS as usize {
+            return Err(ApiError::conflict(
+                "request stack exceeds the ancestor limit",
+            ));
+        }
+        let parent = requests
+            .request_by_id(&request_id)
+            .await?
+            .filter(|parent| parent.repo_id == repo.repo_id && parent.view == request.view)
+            .ok_or_else(|| ApiError::conflict("request parent is unavailable"))?;
+        revision = native_revision(state, &parent, &revision_id).await?;
+        if revision.head_oid != head_oid || !revision.authorized(&repo.repo_config, &request.view) {
+            return Err(ApiError::conflict(
+                "request parent revision no longer matches its pin or view",
+            ));
+        }
+        author = parent.author_user_id;
+    }
+}
+
+async fn check_tip(
+    state: &AppState,
+    repo: &NativeRepo,
+    request: &Request,
+    revision: NativeRequestRevision,
+    main: &NativeMainState,
 ) -> Result<Option<RequestTip>, ApiError> {
-    let git_ref = GitHubBranch::Request(request.id.clone()).git_ref();
-    let author = request.author_user_id.clone().unwrap_or_default();
-    let Some(main) = main else {
-        return RequestTip::new(git_ref, author, revision)
-            .map(Some)
-            .ok_or_else(|| ApiError::conflict("request id is not a valid Git ref"));
-    };
     let (ops, overlay) = match &request.change()?.base {
         RequestBase::Main { .. } => (revision.zone_ops.clone(), Some(&revision.base_ops)),
         RequestBase::Request { .. } => (revision.tree_ops(), None),
@@ -154,25 +202,35 @@ async fn tested_tip(
         message: check_commit_message(&request.id, &revision.head_oid),
         ..revision
     };
-    RequestTip::new(git_ref, author, check)
-        .map(|tip| Some(tip.with_blobs(blobs)))
-        .ok_or_else(|| ApiError::conflict("request id is not a valid Git ref"))
+    Ok(Some(
+        github_tip(request.author_user_id.clone(), check)?.with_blobs(blobs),
+    ))
 }
 
-async fn export_tip(
+async fn project_request(
     state: &AppState,
-    (record, github_repository_id): (&RepoRecord, u64),
-    config: RepoConfig,
-    tip: RequestTip,
-) -> Result<(ExportedRepo, String), ApiError> {
-    let git_ref = tip.git_ref().to_string();
-    let exported = export(state, (record, github_repository_id), config, &[tip]).await?;
+    destination: (&RepoRecord, u64),
+    repo: NativeRepo,
+    (request, revision_id): (&Request, &str),
+    main: Option<&NativeMainState>,
+) -> Result<Option<(ExportedRepo, String)>, ApiError> {
+    let revision = native_revision(state, request, revision_id).await?;
+    let tips = match main {
+        None => pinned_carrier_tips(state, &repo, request, revision).await?,
+        Some(main) => match check_tip(state, &repo, request, revision, main).await? {
+            Some(tip) => vec![tip],
+            None => return Ok(None),
+        },
+    };
+    let exported = export(state, destination, repo.repo_config, &tips).await?;
     let oid = exported
-        .ref_heads
-        .get(&git_ref)
-        .cloned()
-        .ok_or_else(|| ApiError::conflict("the request could not be exported to Git"))?;
-    Ok((exported, oid))
+        .request_tips
+        .get(&request.id)
+        .filter(|_| exported.request_tips.len() == tips.len())
+        .ok_or_else(|| ApiError::conflict("the request stack could not be exported to Git"))?
+        .oid
+        .clone();
+    Ok(Some((exported, oid)))
 }
 
 pub(crate) async fn tested_commit(
@@ -197,12 +255,12 @@ pub(crate) async fn tested_commit(
                 .ok_or_else(|| ApiError::conflict("native main is empty"))?,
         ),
     };
-    let revision = native_revision(state, request, revision_id).await?;
-    let Some(tip) = tested_tip(state, &repo, (request, revision), main.as_ref()).await? else {
+    let destination = (record, connection.github_repository_id);
+    let target = (request, revision_id);
+    let Some((_, oid)) = project_request(state, destination, repo, target, main.as_ref()).await?
+    else {
         return Ok(GitHubTestedCommit::Conflict);
     };
-    let exporting = (record, connection.github_repository_id);
-    let (_, oid) = export_tip(state, exporting, config, tip).await?;
     Ok(match main {
         None => GitHubTestedCommit::Export { oid },
         Some(main) => GitHubTestedCommit::CheckCommit {
@@ -228,13 +286,13 @@ pub(crate) async fn export_tested(
             _ => return Ok(ExportedTested::MainMoved),
         },
     };
-    let revision = native_revision(state, request, &evaluation.revision_id).await?;
-    let Some(tip) = tested_tip(state, &repo, (request, revision), main.as_ref()).await? else {
-        return Ok(ExportedTested::Untestable);
-    };
-    let exporting = (record, github_repository_id);
-    let (exported, oid) = export_tip(state, exporting, config, tip).await?;
-    Ok(ExportedTested::Exported(Box::new(exported), oid))
+    let target = (request, evaluation.revision_id.as_str());
+    let destination = (record, github_repository_id);
+    let tested = project_request(state, destination, repo, target, main.as_ref()).await?;
+    Ok(match tested {
+        Some((exported, oid)) => ExportedTested::Exported(Box::new(exported), oid),
+        None => ExportedTested::Untestable,
+    })
 }
 
 pub(crate) async fn main_workflow_files(

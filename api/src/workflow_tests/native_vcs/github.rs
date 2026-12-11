@@ -250,12 +250,70 @@ async fn native_full_view_requests_test_their_exported_commit_on_github_and_clea
 
     github.report(&evaluation.tested_oid, "success").await;
     assert_eq!(github.checks(&request_id).await["outcome"], "clear");
+    let child = github
+        .native
+        .start_stacked(&request_id, &revised, "queued")
+        .await;
+    github
+        .native
+        .revise_files(
+            ("private", &owner()),
+            &child,
+            &[("/docs/ci.md", b"child\n")],
+        )
+        .await;
+    github.native.submit(&owner(), &child).await;
+    let queued = github.evaluation(&child).await.tested_oid;
     let (status, merged) = github.native.merge_request(&request_id).await;
     assert_eq!(status, StatusCode::OK, "{merged}");
-    assert_eq!(github.pass().await, 2);
+    github.pass().await;
+    assert_eq!(
+        github.fake.branch_head(&format!("scope/requests/{child}")),
+        Some(queued)
+    );
     let main = github.fake.branch_head("main").unwrap();
     assert_eq!(github.file(&main, "docs/ci.md"), Some("ci\n".to_string()));
     assert_eq!(github.fake.branch_head(&branch), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stacked_carriers_descend_from_the_tested_parent_when_edits_overlap() {
+    let github = connected(&[REQUIRED_CHECK], true).await;
+    let native = &github.native;
+    let author = owner();
+    let view = ("private", author.as_str());
+    let submit = async |id: &str, text: &[u8]| {
+        let revision = native.revise_files(view, id, &[("/README.md", text)]).await;
+        native.submit(&author, id).await;
+        (revision, github.evaluation(id).await.tested_oid)
+    };
+    let bottom = native.start_request_id(&author, "bottom", "private").await;
+    let (first, bottom_oid) = submit(&bottom, b"bottom").await;
+    github.pass().await;
+
+    let delete = request_parity::delete("/secret/key.txt");
+    native.push("private", &author, &[delete], vec![]).await;
+    let middle = native.start_stacked(&bottom, &first, "middle").await;
+    let (second, middle_oid) = submit(&middle, b"middle").await;
+    github.pass().await;
+    let top = native.start_stacked(&middle, &second, "top").await;
+    let (_, top_oid) = submit(&top, b"top").await;
+
+    native
+        .revise_files(view, &middle, &[("/later", b"later")])
+        .await;
+    github.pass().await;
+    let branch = format!("scope/requests/{top}");
+    assert_eq!(github.fake.branch_head(&branch).as_ref(), Some(&top_oid));
+    for (oid, parent) in [(&top_oid, &middle_oid), (&middle_oid, &bottom_oid)] {
+        let actual = github.git(&["rev-parse", &format!("{oid}^")]).unwrap();
+        assert_eq!(actual.trim(), parent);
+    }
+    assert_eq!(github.file(&top_oid, "README.md").as_deref(), Some("top"));
+    assert_eq!(github.file(&top_oid, "secret/key.txt"), None);
+    assert_eq!(github.file(&top_oid, "later"), None);
+    github.report(&top_oid, "success").await;
+    assert_eq!(github.checks(&top).await["outcome"], "clear");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

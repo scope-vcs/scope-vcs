@@ -112,10 +112,6 @@ impl RequestTip {
         Self { blobs, ..self }
     }
 
-    pub(crate) fn git_ref(&self) -> &str {
-        &self.git_ref
-    }
-
     pub(crate) fn base(&self) -> &ZoneSeqs {
         &self.revision.base_zone_seqs
     }
@@ -443,8 +439,11 @@ async fn export(
             continue;
         }
         let planned = (&plan, &snapshot, anchors);
-        let parent = tip.parent.as_deref().and_then(|id| planned_tips.get(id));
-        let parent = parent.map(|parent| parent.git_ref.clone());
+        let parent = tip
+            .parent
+            .as_deref()
+            .and_then(|id| planned_tips.get(id))
+            .copied();
         let Some(request) = plan::plan_request(state, &repo, planned, tip, parent).await? else {
             continue;
         };

@@ -332,7 +332,7 @@ pub(super) async fn plan_request(
     repo: &NativeRepo,
     (plan, snapshot, anchors): (&Plan, &NativeExportSnapshot, &Anchors),
     tip: &RequestTip,
-    stacked_on: Option<String>,
+    stacked_on: Option<&RequestTip>,
 ) -> Result<Option<PlannedRequest>, ApiError> {
     let git_ref = tip.git_ref.as_str();
     let commit = |base, content| PlannedRequest {
@@ -348,35 +348,41 @@ pub(super) async fn plan_request(
         },
         blobs: tip.blobs.clone(),
     };
-    if let Some(parent) = stacked_on {
+    if let Some(parent) = stacked_on
+        && tip.base() == parent.base()
+        && tip.revision.base_ops == parent.revision.tree_ops()
+    {
         let edits = visible_edits(repo, &tip.revision.zone_ops);
-        return Ok(Some(commit(Parent::Request(parent), Content::Edits(edits))));
+        return Ok(Some(commit(
+            Parent::Request(parent.git_ref.clone()),
+            Content::Edits(edits),
+        )));
     }
-    let base = normalized(repo, &tip.revision.base_zone_seqs);
+
+    let base = normalized(repo, tip.base());
     let parent = plan.base_of(&base);
-    let anchor = parent
-        .is_none()
-        .then(|| anchors.exact.get(&native_state_key(&base)))
-        .flatten();
-    let bridged = anchor.is_some() || parent.is_some_and(|parent| plan.is_existing(parent));
-    let tree = if parent.is_none() || bridged {
-        match tree_at(state, repo, snapshot, (git_ref, &base)).await? {
-            Some(tree) => Some(tree),
-            None => return Ok(None),
-        }
+    let tree = if stacked_on.is_some() || parent.is_none_or(|p| plan.is_existing(p)) {
+        let Some(tree) = tree_at(state, repo, snapshot, (git_ref, &base)).await? else {
+            return Ok(None);
+        };
+        Some(tree)
     } else {
         None
     };
-    let (base, tree) = match (parent, anchor) {
-        (Some(parent), _) => (Parent::Commit(parent), tree),
-        (None, Some(anchor)) => (
+    let (base, tree) = if let Some(parent) = stacked_on {
+        (Parent::Request(parent.git_ref.clone()), tree)
+    } else if let Some(parent) = parent {
+        (Parent::Commit(parent), tree)
+    } else if let Some(anchor) = anchors.exact.get(&native_state_key(&base)) {
+        (
             Parent::Snapshot(existing_commit(git_ref, anchor, tree.clone())),
             tree,
-        ),
-        (None, None) => (
+        )
+    } else {
+        (
             Parent::Snapshot(snapshot_commit(git_ref, tree.unwrap_or_default())),
             None,
-        ),
+        )
     };
     let edits = visible_edits(repo, &tip.revision.tree_ops());
     let content = match tree {
