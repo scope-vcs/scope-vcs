@@ -1,7 +1,6 @@
 use super::storage::{self, Incarnation};
 use crate::{
     background_work::{BackgroundLoop, BackgroundWork, Cadence, Readiness},
-    config::non_empty_env,
     error::ApiError,
     state::AppState,
 };
@@ -12,8 +11,8 @@ use std::{collections::BTreeMap, time::Duration};
 use tokio::io::AsyncReadExt;
 
 impl BackgroundWork {
-    pub(super) fn start_slab_replacement(&mut self) {
-        if non_empty_env("SCOPE_NATIVE_VCS_REPLACE_SLABS").as_deref() == Some("true") {
+    pub(crate) fn start_slab_replacement(&mut self, replace: bool, delete: bool) {
+        if replace {
             self.spawn(
                 BackgroundLoop {
                     name: "native VCS slab replacement",
@@ -26,7 +25,7 @@ impl BackgroundWork {
                 |state| async move { replace_one(&state).await },
             );
         }
-        if non_empty_env("SCOPE_NATIVE_VCS_DELETE_RETIRED_SLABS").as_deref() == Some("true") {
+        if delete {
             self.spawn(
                 BackgroundLoop {
                     name: "native VCS retired slab deletion",
@@ -45,7 +44,10 @@ impl BackgroundWork {
 pub(crate) async fn replace_one(state: &AppState) -> Result<(), ApiError> {
     let store = state.metadata.native_vcs();
     let Some(job) = store
-        .claim_slab_replacement(state.vcs_master_keys.active().key_version())
+        .claim_slab_replacement(
+            state.vcs_master_keys.active().key_version(),
+            state.native_rollout.repos(),
+        )
         .await?
     else {
         return Ok(());
@@ -65,7 +67,7 @@ pub(crate) async fn complete(state: &AppState, job: NativeSlabReplacement) -> Re
         &job.source.zone,
         job.source_version,
     )?;
-    let target_kek = storage::zone_kek(state, repo, &job.source.zone);
+    let target_kek = storage::zone_kek(state, repo, &job.source.zone)?;
     let write = prepare(state, &job, source_kek, target_kek).await?;
     store.finish_slab_replacement(&job, write.as_ref()).await?;
     tracing::info!(

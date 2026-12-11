@@ -139,6 +139,10 @@ impl BackgroundWork {
         self.start_github_check_reconciliation();
         self.start_clerk_user_deletion();
         self.start_native_vcs_maintenance();
+        self.start_slab_replacement(
+            self.state.native_rollout.replace_slabs,
+            self.state.native_rollout.delete_retired,
+        );
         if self.state.rotate_inline {
             self.start_inline_rotation();
         }

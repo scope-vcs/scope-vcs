@@ -41,6 +41,7 @@ impl NativeVcsStore {
     pub async fn inline_rotation_page(
         &self,
         after: &NativeRotationCursor,
+        repos: Vec<String>,
         active_version: u32,
         max_rows: u64,
         max_bytes: u64,
@@ -51,7 +52,7 @@ impl NativeVcsStore {
                 "WITH page AS (
                 SELECT repo_id, zone_id, object_id, size_bytes, inline_bytes
                 FROM scope_vcs_objects
-                WHERE storage_kind = 'inline' AND (repo_id, zone_id, object_id) > ($1, $2, $3)
+                WHERE storage_kind = 'inline' AND repo_id=ANY($7::text[]) AND (repo_id, zone_id, object_id) > ($1, $2, $3)
                   AND substring(inline_bytes FROM 2 FOR 4) <> $6
                 ORDER BY repo_id, zone_id, object_id LIMIT $4
              ), sized AS (
@@ -70,7 +71,7 @@ impl NativeVcsStore {
                     after.object_id.as_str().into(),
                     u64_to_i64(max_rows, "rotation row limit")?.into(),
                     u64_to_i64(max_bytes, "rotation byte limit")?.into(),
-                    active_version.to_be_bytes().to_vec().into(),
+                    active_version.to_be_bytes().to_vec().into(), repos.into(),
                 ],
             ))
             .await?;

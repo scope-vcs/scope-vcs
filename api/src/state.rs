@@ -44,6 +44,7 @@ pub struct AppState {
     pub(crate) git_public_url: Arc<str>,
     pub(crate) dependency_graphs: Arc<DependencyGraphCache>,
     pub(crate) slab_reads: Arc<crate::vcs::SlabReads>,
+    pub(crate) native_rollout: Arc<crate::native_rollout::NativeRollout>,
     pub(crate) native_vcs_history: crate::config::NativeHistoryWindow,
     pub(crate) vcs_master_keys: Arc<scope_vcs::MasterKeyRing>,
     pub(crate) rotate_inline: bool,
@@ -183,6 +184,7 @@ impl AppState {
             slab_reads: Arc::new(crate::vcs::SlabReads::new(
                 storage.native_vcs.slab_range_reads,
             )),
+            native_rollout: storage.native_vcs.rollout,
             native_vcs_history: storage.native_vcs.history_window,
             vcs_master_keys: storage.native_vcs.master_keys,
             rotate_inline: storage.native_vcs.rotate_inline,

@@ -138,13 +138,18 @@ impl ViewContext<'_> {
                 anyhow::bail!("Scope repeated zone {} during checkout", summary.zone);
             }
         }
-        self.install_states(states, response.change_id)
+        self.install_states(
+            states,
+            response.change_id,
+            response.policy_digest.as_deref(),
+        )
     }
 
     fn install_states(
         &self,
         states: BTreeMap<ZoneId, ZoneState>,
         change_id: Option<ChangeId>,
+        policy_digest: Option<&str>,
     ) -> anyhow::Result<()> {
         let lock = self.store.lock_zones()?;
         let mut writes = Vec::new();
@@ -181,7 +186,8 @@ impl ViewContext<'_> {
         for (zone, state) in writes {
             self.store.write_zone_state(&zone, &state)?;
         }
-        self.store.record_locked(&lock, &frontier, change_id)
+        self.store
+            .record_locked(&lock, &frontier, change_id, policy_digest)
     }
 
     pub(super) fn fetch_slabs(
@@ -320,7 +326,11 @@ impl ViewContext<'_> {
                 }
             }
             if !response.has_more {
-                self.install_states(states, response.change_id)?;
+                self.install_states(
+                    states,
+                    response.change_id,
+                    response.policy_digest.as_deref(),
+                )?;
                 return Ok(Synced {
                     change_id: response.change_id,
                     frontier: response.frontier,

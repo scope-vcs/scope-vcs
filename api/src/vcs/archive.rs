@@ -94,7 +94,7 @@ async fn publish(state: &AppState, segment: NativeHistorySegment) -> Result<(), 
         repo_id: &segment.repo_id,
         incarnation_id: &segment.incarnation_id,
     };
-    let kek = storage::zone_kek(state, repo, &segment.zone);
+    let kek = storage::zone_kek(state, repo, &segment.zone)?;
     let raw = segment.encode()?;
     let digest = blob_id(&raw);
     let sealed = tokio::task::spawn_blocking(move || {
@@ -148,6 +148,22 @@ pub(super) async fn maintain(
             .await?
             .first()
     {
+        let Some(restore) = state.native_rollout.verified(
+            &location.repo_id,
+            &location.incarnation_id,
+            state.vcs_master_keys.active().key_version(),
+        ) else {
+            return Ok(false);
+        };
+        if restore
+            .archived_through
+            .get(zone.as_str())
+            .copied()
+            .unwrap_or_default()
+            < location.last_seq
+        {
+            return Ok(false);
+        }
         let bytes = read_segment(state, location).await?;
         let verified = store.verify_history_segment(location, &bytes).await?;
         verify_references(state, &verified).await?;

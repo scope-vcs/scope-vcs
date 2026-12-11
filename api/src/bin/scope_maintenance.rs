@@ -75,6 +75,44 @@ Restore in isolation
      recovered commit to the incident. Compare with RTO and RPO. Repeat after
      changes to archives, placement or encryption.
 
+Maintenance rollout
+  Use SCOPE_NATIVE_VCS_MAINTENANCE_REPOS for an explicit comma-separated pilot.
+  Empty selects no repositories. Keep version 1 available. Install additional
+  reader keys on every service and restore tool before switching writers.
+  For each deployment, export the structured startup events and run
+  node bench/native-replicas.mjs DEPLOYMENT_ID REPLICA_ID... < startup.ndjson
+  Check the expected writer, reader versions, cohort and keep windows. Stop on
+  unexpected floor changes, missing data or hash mismatches.
+
+  Set SCOPE_NATIVE_VCS_ACTIVE_KEY_VERSION to change the pilot writer.
+  SCOPE_NATIVE_VCS_ROTATE_INLINE and SCOPE_NATIVE_VCS_REPLACE_SLABS enable
+  independent workers. In scope_vcs_slab_maintenance set repack or
+  target_key_version for the pilot repo_id and incarnation_id. Set backup_hold
+  and commit it before taking the database snapshot. This prevents a slab
+  swap from racing the backup. Claims already committed to the pending
+  deletion ledger are outside that snapshot's retained set and will finish.
+  Investigate halted_on before clearing it. Enable
+  SCOPE_NATIVE_VCS_HISTORY_ARCHIVE only after all readers support it.
+
+  Pair each native-check inventory with view digests in a JSON document
+  { "inventory": REPORT, "views": { "VIEW": DIGESTS } }. For every view
+  compare SHA-256 hex digests of canonical checkout, history, request_diffs,
+  merge_bases and git_export results, using those names as DIGESTS keys.
+  Include empty results. Record writer_version, captured_at_unix (seconds at
+  the start of the backup) and the full array of views in BACKUP. Use
+  node bench/native-restore.mjs SOURCE RESTORED BACKUP
+  after a verified isolated restore. Supply the resulting array through
+  SCOPE_NATIVE_VCS_VERIFIED_RESTORES. Treat it as an operator attestation.
+  SCOPE_NATIVE_VCS_HISTORY_EVICT still requires verified segment coverage.
+  SCOPE_NATIVE_VCS_DELETE_RETIRED_SLABS also requires delete_retired, a
+  released backup_hold and a restore from after the slab retired.
+
+  Disable eviction, deletion, rotation and replacement before reverting a
+  writer. Retain every key needed by live, archived, pending or retired
+  objects, old readers and all retained backups. Never use the inventory of
+  one repository to authorize removing a shared key. The inventory counts
+  previous incarnations separately without checking their old object bytes.
+
 Rollback
   Deploy compatible readers to every API, worker and restore tool before
   writing the first segment. Once a segment exists, keep archive-aware

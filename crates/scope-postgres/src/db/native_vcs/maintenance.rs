@@ -33,6 +33,20 @@ fn slab_identity(slab: &NativeSlabRecord) -> Vec<sea_orm::Value> {
     ]
 }
 
+async fn ensure_maintenance_row(
+    db: &impl ConnectionTrait,
+    repo_id: &str,
+    incarnation_id: &str,
+) -> Result<(), PostgresError> {
+    db.execute_raw(statement(
+        "INSERT INTO scope_vcs_slab_maintenance (repo_id, incarnation_id)
+         VALUES ($1, $2) ON CONFLICT DO NOTHING",
+        vec![repo_id.into(), incarnation_id.into()],
+    ))
+    .await?;
+    Ok(())
+}
+
 impl NativeVcsStore {
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_inline_objects"))]
     pub async fn inline_objects(
@@ -201,12 +215,21 @@ impl NativeVcsStore {
             .collect()
     }
 
-    pub async fn expired_retired_slabs(&self) -> Result<Vec<NativeSlabRecord>, PostgresError> {
+    pub async fn expired_retired_slabs(
+        &self,
+        approvals: serde_json::Value,
+    ) -> Result<Vec<NativeSlabRecord>, PostgresError> {
         self.db
             .query_all_raw(statement(
                 &format!(
                     "SELECT {SLAB_COLUMNS} FROM scope_vcs_retired_slabs slab
                 WHERE retired_at < now() - interval '24 hours'
+                  AND EXISTS (
+                    SELECT FROM jsonb_to_recordset($1::jsonb)
+                      AS approved(repo_id text,incarnation_id text,captured_at_unix bigint)
+                    WHERE approved.repo_id=slab.repo_id AND approved.incarnation_id=slab.incarnation_id
+                      AND retired_at < to_timestamp(approved.captured_at_unix)
+                  )
                   AND EXISTS (
                     SELECT 1 FROM scope_vcs_slab_maintenance q
                     WHERE q.repo_id = slab.repo_id AND q.incarnation_id = slab.incarnation_id
@@ -214,7 +237,7 @@ impl NativeVcsStore {
                   )
                 ORDER BY retired_at LIMIT 16"
                 ),
-                vec![],
+                vec![approvals.into()],
             ))
             .await?
             .iter()
@@ -226,7 +249,7 @@ impl NativeVcsStore {
         &self,
         slab: &NativeSlabRecord,
         retired: bool,
-    ) -> Result<Option<SlabDeletion>, PostgresError> {
+    ) -> Result<bool, PostgresError> {
         let tx = self.db.begin().await?;
         let (table, permission) = if retired {
             (
@@ -234,15 +257,7 @@ impl NativeVcsStore {
                 "q.delete_retired AND slab.retired_at < now() - interval '24 hours'",
             )
         } else {
-            tx.execute_raw(statement(
-                "INSERT INTO scope_vcs_slab_maintenance (repo_id, incarnation_id)
-                 VALUES ($1, $2) ON CONFLICT DO NOTHING",
-                vec![
-                    slab.repo_id.as_str().into(),
-                    slab.incarnation_id.as_str().into(),
-                ],
-            ))
-            .await?;
+            ensure_maintenance_row(&tx, &slab.repo_id, &slab.incarnation_id).await?;
             ("scope_vcs_slabs", "TRUE")
         };
         let claimed = tx
@@ -261,11 +276,28 @@ impl NativeVcsStore {
                 slab_identity(slab),
             ))
             .await?;
-        Ok(claimed.map(|_| SlabDeletion {
-            tx,
-            slab: slab.clone(),
-            table,
-        }))
+        if claimed.is_none() {
+            return Ok(false);
+        }
+        let result = tx.execute_raw(statement(
+            &format!(
+                "WITH removed AS (
+                   DELETE FROM {table} WHERE repo_id=$1 AND incarnation_id=$2
+                     AND zone_id=$3 AND slab_id=$4 AND object_key=$5
+                   RETURNING compressed_bytes, repo_id, incarnation_id, zone_id, slab_id, object_key
+                 ), queued AS (
+                   INSERT INTO scope_vcs_pending_slabs
+                     (repo_id, incarnation_id, zone_id, slab_id, object_key, created_at_unix, reclaiming)
+                   SELECT repo_id, incarnation_id, zone_id, slab_id, object_key, 0, TRUE FROM removed
+                 )
+                 UPDATE scope_vcs_slab_maintenance q
+                 SET bytes_reclaimed = bytes_reclaimed + removed.compressed_bytes
+                 FROM removed WHERE q.repo_id=$1 AND q.incarnation_id=$2"
+            ),
+            slab_identity(slab),
+        )).await?;
+        tx.commit().await?;
+        Ok(result.rows_affected() == 1)
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_record_pending_slab"))]
@@ -308,13 +340,19 @@ impl NativeVcsStore {
         slab: &NativePendingSlab,
         cutoff_unix: i64,
     ) -> Result<bool, PostgresError> {
+        ensure_maintenance_row(self.db.as_ref(), &slab.repo_id, &slab.incarnation_id).await?;
         let tx = self.begin_locked(&slab.repo_id, "claim_pending").await?;
         let claimed = tx
             .execute_raw(statement(
                 "UPDATE scope_vcs_pending_slabs pending SET reclaiming = TRUE
                  WHERE pending.object_key = $1 AND pending.repo_id = $3
                    AND pending.zone_id = $4 AND pending.slab_id = $5
-                   AND (pending.reclaiming OR pending.created_at_unix < $2)
+                   AND pending.incarnation_id = $6
+                   AND (pending.reclaiming OR (pending.created_at_unix < $2 AND EXISTS (
+                     SELECT 1 FROM scope_vcs_slab_maintenance q
+                     WHERE q.repo_id = $3 AND q.incarnation_id = $6 AND NOT q.backup_hold
+                     FOR SHARE SKIP LOCKED
+                   )))
                    AND NOT EXISTS (SELECT 1 FROM scope_vcs_history_segments WHERE object_key = $1)
                    AND NOT EXISTS (
                      SELECT 1 FROM scope_vcs_slabs slab
@@ -327,6 +365,7 @@ impl NativeVcsStore {
                     slab.repo_id.as_str().into(),
                     slab.zone.as_str().into(),
                     slab.slab_id.as_str().into(),
+                    slab.incarnation_id.as_str().into(),
                 ],
             ))
             .await?
@@ -362,6 +401,11 @@ impl NativeVcsStore {
                             pending.slab_id, pending.object_key
                      FROM scope_vcs_pending_slabs pending
                      WHERE {scope} AND pending.created_at_unix < $1
+                       AND (pending.reclaiming OR NOT EXISTS (
+                         SELECT 1 FROM scope_vcs_slab_maintenance q
+                         WHERE (q.repo_id, q.incarnation_id) = (pending.repo_id, pending.incarnation_id)
+                           AND q.backup_hold
+                       ))
                        AND pending.object_key ~ '{SLAB_KEY_PATTERN}'
                        AND right(pending.object_key, 37) = pending.slab_id || '.slab'
                        AND NOT EXISTS (
@@ -391,34 +435,5 @@ impl NativeVcsStore {
                 })
             })
             .collect()
-    }
-}
-
-pub struct SlabDeletion {
-    tx: sea_orm::DatabaseTransaction,
-    slab: NativeSlabRecord,
-    table: &'static str,
-}
-
-impl SlabDeletion {
-    pub async fn finish(self) -> Result<bool, PostgresError> {
-        let table = self.table;
-        let deleted = self
-            .tx
-            .execute_raw(statement(
-                &format!(
-                    "WITH deleted AS (
-                   DELETE FROM {table} WHERE repo_id=$1 AND incarnation_id=$2
-                     AND zone_id=$3 AND slab_id=$4 AND object_key=$5 RETURNING compressed_bytes
-                 )
-                 UPDATE scope_vcs_slab_maintenance q
-                 SET bytes_reclaimed = bytes_reclaimed + deleted.compressed_bytes
-                 FROM deleted WHERE q.repo_id=$1 AND q.incarnation_id=$2"
-                ),
-                slab_identity(&self.slab),
-            ))
-            .await?;
-        self.tx.commit().await?;
-        Ok(deleted.rows_affected() == 1)
     }
 }

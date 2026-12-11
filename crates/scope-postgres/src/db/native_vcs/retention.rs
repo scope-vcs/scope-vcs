@@ -208,7 +208,8 @@ impl NativeVcsStore {
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_history_candidates"))]
     pub async fn history_archive_candidates(
         &self,
-        evict: bool,
+        repos: Vec<String>,
+        approvals: serde_json::Value,
         retention: NativeHistoryRetention,
         limit: u64,
     ) -> Result<Vec<(String, ZoneId)>, PostgresError> {
@@ -218,11 +219,15 @@ impl NativeVcsStore {
                  FROM scope_vcs_zone_frontiers frontier
                  CROSS JOIN LATERAL (
                    SELECT COALESCE(MAX(last_seq), frontier.history_floor_seq) AS base,
-                          bool_or(NOT evicted) AS pending
-                   FROM scope_vcs_history_segments
-                   WHERE repo_id = frontier.repo_id AND zone_id = frontier.zone_id
+                          bool_or(NOT evicted AND last_seq <=
+                            (proof.archived_through ->> frontier.zone_id)::bigint) AS pending
+                   FROM scope_vcs_history_segments seg
+                   LEFT JOIN jsonb_to_recordset($4::jsonb) AS proof(
+                     repo_id text, incarnation_id text, archived_through jsonb
+                   ) USING (repo_id, incarnation_id)
+                   WHERE seg.repo_id = frontier.repo_id AND seg.zone_id = frontier.zone_id
                  ) archive
-                 WHERE ($4 AND archive.pending) OR (
+                 WHERE frontier.repo_id = ANY($5::text[]) AND (archive.pending OR (
                    frontier.head_seq - archive.base > GREATEST($1, 1)
                    AND EXISTS (
                      SELECT 1 FROM scope_vcs_delta_log delta
@@ -231,14 +236,15 @@ impl NativeVcsStore {
                        AND delta.zone_seq = archive.base + 1
                        AND delta.occurred_at_unix < $2
                    )
-                 )
+                 ))
                  ORDER BY frontier.head_seq - archive.base DESC, frontier.repo_id, frontier.zone_id
                  LIMIT $3",
                 vec![
                     u64_to_i64(retention.keep_seqs, "history retention")?.into(),
                     retention.older_than_unix.into(),
                     u64_to_i64(limit, "history archive batch")?.into(),
-                    evict.into(),
+                    approvals.into(),
+                    repos.into(),
                 ],
             ))
             .await?

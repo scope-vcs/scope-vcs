@@ -201,7 +201,15 @@ pub(super) async fn sync(
     repo: NativeRepo,
     request: SyncRequest,
 ) -> Result<SyncResponse, ApiError> {
-    sync_with_limits(state, repo, request, DEFAULT_SYNC_LIMITS).await
+    let limits = DEFAULT_SYNC_LIMITS;
+    #[cfg(test)]
+    let limits = SyncLimits {
+        max_deltas: super::SYNC_PAGE_SIZE
+            .try_with(|limit| *limit)
+            .unwrap_or(limits.max_deltas),
+        ..limits
+    };
+    sync_with_limits(state, repo, request, limits).await
 }
 
 pub(super) async fn sync_with_limits(

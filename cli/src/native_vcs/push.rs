@@ -254,9 +254,11 @@ fn settle_with_server(
             workspace.marker.change_id = Some(applied.change_id);
             workspace.marker.policy_digest =
                 (!applied.policy_digest.is_empty()).then(|| applied.policy_digest.clone());
-            workspace
-                .store
-                .record_provenance(&applied.frontier, Some(applied.change_id))?;
+            workspace.store.record_provenance(
+                &applied.frontier,
+                Some(applied.change_id),
+                workspace.marker.policy_digest.as_deref(),
+            )?;
             return Ok(());
         }
     }

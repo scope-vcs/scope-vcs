@@ -140,3 +140,34 @@ async fn native_checkout_pages_reject_changed_heads_and_policy_and_offer_safe_re
         StatusCode::CONFLICT
     );
 }
+
+#[tokio::test]
+async fn unfinished_sync_keeps_its_original_head_across_a_push() {
+    let repo = native().await;
+    repo.push_public("/one", b"one").await;
+    repo.push_public("/two", b"two").await;
+    let target = repo.sync("public", &member(), false).await;
+    let first = crate::vcs::SYNC_PAGE_SIZE
+        .scope(1, repo.sync("public", &member(), false))
+        .await;
+    assert!(first.has_more);
+    assert_eq!(first.frontier[&zone("public")], 1);
+    assert!(first.change_id.is_none());
+    repo.push_public("/three", b"three").await;
+    let request = SyncRequest {
+        ref_name: "main".into(),
+        frontier: first.frontier,
+        snapshot_id: first.snapshot_id,
+        include_objects: false,
+        checkout: None,
+    };
+    let last: SyncResponse = repo.ok("sync", "public", &member(), &request).await;
+    assert!(!last.has_more);
+    assert_eq!(last.snapshot_id, request.snapshot_id);
+    assert_eq!(last.change_id, target.change_id);
+    assert_eq!(last.frontier, target.frontier);
+    assert_eq!(
+        last.deltas[&zone("public")],
+        target.deltas[&zone("public")][1..]
+    );
+}

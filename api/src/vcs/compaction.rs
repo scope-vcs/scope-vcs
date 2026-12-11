@@ -107,7 +107,7 @@ async fn compact_inline_objects_with_limits(
     if inline.is_empty() || (total < min_inline_bytes && (inline.len() as u64) < max_objects) {
         return Ok(CompactionReport::default());
     }
-    let kek = storage::zone_kek(state, repo, zone);
+    let kek = storage::zone_kek(state, repo, zone)?;
     let keys = state.vcs_master_keys.clone();
     let owned_repo_id = repo_id.to_string();
     let owned_incarnation_id = incarnation_id.to_string();
@@ -206,16 +206,16 @@ async fn reclaim(
         ) {
             continue;
         }
-        let Some(claim) = store.claim_slab_deletion(&slab, retired).await? else {
+        if !store.claim_slab_deletion(&slab, retired).await? {
             continue;
-        };
+        }
         tokio::time::timeout(
             std::time::Duration::from_secs(15),
             storage::delete_stored_slab(state, &slab.object_key),
         )
         .await
         .map_err(|_| ApiError::infrastructure_unavailable("native slab deletion timed out"))??;
-        if claim.finish().await? {
+        if store.delete_pending_slab(&slab.object_key).await? {
             reclaimed += 1;
         }
     }
@@ -241,7 +241,17 @@ async fn reclaim_expired(
 }
 
 pub(crate) async fn reclaim_retired_slabs(state: &AppState) -> Result<usize, ApiError> {
-    let retired = state.metadata.native_vcs().expired_retired_slabs().await?;
+    let approvals = state
+        .native_rollout
+        .backups(state.vcs_master_keys.active().key_version());
+    if approvals.is_empty() {
+        return Ok(0);
+    }
+    let retired = state
+        .metadata
+        .native_vcs()
+        .expired_retired_slabs(serde_json::to_value(approvals).map_err(ApiError::internal)?)
+        .await?;
     reclaim(state, retired, true).await
 }
 
@@ -279,7 +289,7 @@ pub(crate) async fn archive_zone_history(
     zone: &ZoneId,
     window: NativeHistoryWindow,
 ) -> Result<bool, ApiError> {
-    if !window.archive {
+    if !window.archive || !state.native_rollout.allows(repo_id) {
         return Ok(false);
     }
     super::archive::maintain(state, repo_id, zone, retention(window)?, window.evict).await
@@ -292,10 +302,22 @@ pub(crate) async fn sweep_history(
     if !window.archive {
         return Ok(0);
     }
+    let approvals = if window.evict {
+        state
+            .native_rollout
+            .backups(state.vcs_master_keys.active().key_version())
+    } else {
+        Vec::new()
+    };
     let candidates = state
         .metadata
         .native_vcs()
-        .history_archive_candidates(window.evict, retention(window)?, HISTORY_ARCHIVE_BATCH)
+        .history_archive_candidates(
+            state.native_rollout.repos(),
+            serde_json::to_value(approvals).map_err(ApiError::internal)?,
+            retention(window)?,
+            HISTORY_ARCHIVE_BATCH,
+        )
         .await?;
     let mut processed = 0;
     let mut failure = None;
@@ -413,7 +435,6 @@ pub(super) fn schedule(
 
 impl BackgroundWork {
     pub(crate) fn start_native_vcs_maintenance(&mut self) {
-        self.start_slab_replacement();
         self.spawn(
             BackgroundLoop {
                 name: "native VCS history archive",
