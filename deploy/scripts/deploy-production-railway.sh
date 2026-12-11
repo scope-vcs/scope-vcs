@@ -22,7 +22,8 @@ production_environment_id="$(jq -er '.environments.production.environmentId' "$m
 
 components_in_dependency_order="$(jq -r --slurpfile release "$prepared_release" --argjson selected "$selected_components" '
   .services | keys_unsorted[] | . as $component
-  | select($release[0].components[$component] != null and ($selected | index($component)) != null)
+  | select(($selected | index($component)) != null)
+  | if $release[0].components[$component] == null then error("Missing prepared image for \($component)") else . end
 ' "$manifest_path")"
 [[ -n "$components_in_dependency_order" ]] || { echo 'The prepared release holds none of the selected services.' >&2; exit 2; }
 mapfile -t components <<< "$components_in_dependency_order"

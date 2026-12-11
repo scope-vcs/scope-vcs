@@ -1,8 +1,9 @@
-use std::process::Command;
+#[path = "cli/support/command.rs"]
+mod command;
 
 #[test]
 fn version_reports_package_build_and_protocol_identity() {
-    let output = Command::new(env!("CARGO_BIN_EXE_scope"))
+    let output = command::scope_command(&std::env::current_dir().unwrap())
         .arg("--version")
         .output()
         .unwrap();

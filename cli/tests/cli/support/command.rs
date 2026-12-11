@@ -5,7 +5,9 @@ use std::{
 };
 
 pub(crate) fn scope_command(cwd: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_scope"));
+    let binary =
+        std::env::var_os("SCOPE_TEST_BINARY").unwrap_or_else(|| env!("CARGO_BIN_EXE_scope").into());
+    let mut command = Command::new(binary);
     command.current_dir(cwd);
     command.env(
         "SCOPE_API_URL",

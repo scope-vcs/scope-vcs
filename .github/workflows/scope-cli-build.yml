@@ -63,9 +63,7 @@ jobs:
           cache-bin: false
           shared-key: cli-checks
           save-if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
-          workspaces: |
-            cli -> target
-            . -> target
+          workspaces: cli
 
       - name: Install cargo tools
         run: ./dev/install-cargo-tools.sh
@@ -99,9 +97,7 @@ jobs:
           cache-bin: false
           shared-key: cli-checks
           save-if: false
-          workspaces: |
-            cli -> target
-            . -> target
+          workspaces: cli
 
       - name: Check host bundle and installer
         run: ./dev/checks/cli-bundle
@@ -110,6 +106,7 @@ jobs:
     name: ${{ matrix.label }} / ${{ matrix.smoke && 'native checks' || 'build only' }}
     env:
       SCOPE_BUILD_SHA: ${{ github.sha }}
+      TEST_PROFILE: ${{ matrix.profile == 'release' && 'distribution-test' || matrix.profile }}
       CROSS_CONFIG: ${{ github.workspace }}/Cross.toml
     needs: prepare
     if: inputs.validate_targets
@@ -161,14 +158,13 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: Cache Rust dependencies
+        if: matrix.profile != 'release'
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          cache-bin: ${{ matrix.builder == 'cross' }}
+          cache-bin: false
           shared-key: cli-build-${{ matrix.profile }}-${{ matrix.target }}
-          save-if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && matrix.profile != 'release' }}
-          workspaces: |
-            cli -> target
-            . -> target
+          save-if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+          workspaces: cli
 
       - name: Install cross
         if: matrix.builder == 'cross'
@@ -190,21 +186,23 @@ jobs:
         if: matrix.smoke
         shell: bash
         run: >
-          cargo test --manifest-path cli/Cargo.toml --profile "${{ matrix.profile }}" --locked
+          cargo test --manifest-path cli/Cargo.toml --profile "$TEST_PROFILE" --locked
           --target "${{ matrix.target }}" --no-run --test version --test licenses --lib
 
       - name: Test portable command contracts
         if: matrix.smoke
+        env:
+          SCOPE_TEST_BINARY: ${{ github.workspace }}/cli/${{ matrix.binary }}
         shell: bash
         run: >
-          cargo test --manifest-path cli/Cargo.toml --profile "${{ matrix.profile }}" --locked
+          cargo test --manifest-path cli/Cargo.toml --profile "$TEST_PROFILE" --locked
           --target "${{ matrix.target }}" --test version --test licenses
 
       - name: Test authentication boundaries, progress, and cancellation without native credential stores
         if: matrix.smoke
         shell: bash
         run: >
-          cargo test --manifest-path cli/Cargo.toml --profile "${{ matrix.profile }}" --locked
+          cargo test --manifest-path cli/Cargo.toml --profile "$TEST_PROFILE" --locked
           --target "${{ matrix.target }}" --lib -- auth::tests git_credential::tests login::tests progress::
 
       - name: Verify release identity
@@ -250,6 +248,7 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: cli/dist/${{ matrix.artifact }}
+          compression-level: 0
           if-no-files-found: error
 
   native-artifact-checks:

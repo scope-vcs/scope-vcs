@@ -49,9 +49,9 @@ test("changes select the required deployment lanes", () => {
     ],
     ["web-only changes deploy only web", ["web/src/routes/+page.svelte"], { web: true }],
     [
-      "API implementation changes validate CLI without rebuilding distribution targets",
+      "API implementation changes do not publish an unchanged CLI",
       ["api/src/main.rs"],
-      { api: true, web: true, "cli-release": true },
+      { api: true, web: true },
     ],
     [
       "contract generator inputs and generated artifacts run the backend contract gate",
@@ -118,7 +118,7 @@ test("changes select the required deployment lanes", () => {
     ],
     [
       "orchestration workflow changes exercise every lane",
-      [".github/workflows/validate.yml"],
+      [".github/workflows/ci.yml"],
       allLanes,
     ],
     [

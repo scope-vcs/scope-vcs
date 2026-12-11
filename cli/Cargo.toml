@@ -70,6 +70,10 @@ inherits = "release"
 lto = false
 codegen-units = 16
 
+[profile.distribution-test]
+inherits = "release-check"
+opt-level = 0
+
 [lints.rust]
 unreachable_pub = "warn"
 unsafe_code = "warn"

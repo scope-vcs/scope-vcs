@@ -96,6 +96,7 @@ jobs:
     with:
       source_sha: ${{ github.sha }}
       prepare_backend: true
+      prepare_media_worker: true
       prepare_web: true
       media_worker_image: ${{ needs.media-worker.outputs.image_ref }}
     secrets: inherit

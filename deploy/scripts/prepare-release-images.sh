@@ -27,6 +27,9 @@ if [[ "${PREPARE_BACKEND:-0}" == 1 ]]; then
     fi
     components+=("$component")
   done
+fi
+
+if [[ "${PREPARE_MEDIA_WORKER:-0}" == 1 ]]; then
   [[ "${MEDIA_WORKER_IMAGE:-}" =~ ^ghcr\.io/scope-vcs/scope-media-worker@sha256:[0-9a-f]{64}$ ]] || {
     echo 'Media worker requires an immutable image digest.' >&2
     exit 2
@@ -48,10 +51,12 @@ if ((${#components[@]} == 0)); then
   exit 2
 fi
 
-export SCOPE_IMAGE_DEPENDENCY_EPOCH="$(date -u +%G-W%V)"
+export SCOPE_IMAGE_DEPENDENCY_EPOCH
+SCOPE_IMAGE_DEPENDENCY_EPOCH="$(date -u +%G-W%V)"
 if [[ "${PREPARE_BACKEND:-0}" == 1 ]]; then
   [[ -d .railway-prepared/api ]] || { echo 'Backend preparation requires the API image context.' >&2; exit 2; }
-  export SCOPE_GIT_BUILD_CACHE_REF="$(node deploy/scripts/railway-artifact.mjs image-repository api):git-buildcache"
+  export SCOPE_GIT_BUILD_CACHE_REF
+  SCOPE_GIT_BUILD_CACHE_REF="$(node deploy/scripts/railway-artifact.mjs image-repository api):git-buildcache"
   git_version="$(jq -er '.git.version' dev/tool-versions.json)"
   git_source_sha256="$(jq -er '.git.sourceSha256' dev/tool-versions.json)"
   cp dev/install-git.sh .railway-prepared/api/install-git.sh
@@ -72,7 +77,7 @@ for component in "${components[@]}"; do
 done
 bash deploy/scripts/run-bounded-image-builds.sh deploy/scripts/prepare-railway-artifact.sh "${components[@]}"
 
-if [[ "${PREPARE_BACKEND:-0}" == 1 ]]; then
+if [[ "${PREPARE_MEDIA_WORKER:-0}" == 1 ]]; then
   components+=(media-worker)
   fragments+=("$media_fragment")
 fi

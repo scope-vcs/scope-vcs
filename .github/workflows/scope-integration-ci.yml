@@ -23,16 +23,109 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  SCOPE_DEV_PREBUILT_DIR: ${{ github.workspace }}/.tmp/integration-bin
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
-  web-smoke:
-    name: Seeded local stack browser smoke
+  stack-build:
+    name: Build local stack
     if: >-
-      inputs.run_web &&
+      (inputs.run_web || inputs.run_cli || inputs.run_media_smoke) &&
       (github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository &&
       github.actor != 'dependabot[bot]'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: ./.github/actions/install-rust
+        with:
+          toolchain: 1.100.0
+
+      - name: Cache Rust dependencies for the local stack
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          cache-bin: false
+          cache-on-failure: true
+          shared-key: web-smoke
+          save-if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+
+      - name: Build local stack binaries
+        env:
+          WITH_MEDIA: ${{ inputs.run_cli || inputs.run_media_smoke }}
+        run: |
+          packages=(-p api)
+          binaries=(api scope-maintenance)
+          if [[ "$WITH_MEDIA" == true ]]; then
+            packages+=(-p scope-media-worker)
+            binaries+=(scope-media-worker)
+          fi
+          cargo build --locked --features api/local-dev "${packages[@]}"
+          mkdir "$RUNNER_TEMP/integration-stack"
+          for binary in "${binaries[@]}"; do
+            strip --strip-debug -o "$RUNNER_TEMP/integration-stack/$binary" "target/debug/$binary"
+          done
+
+      - name: Upload local stack binaries
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: integration-stack
+          path: ${{ runner.temp }}/integration-stack
+          compression-level: 1
+          if-no-files-found: error
+          retention-days: 1
+
+  journey-cli:
+    name: Build journey CLI
+    if: >-
+      (inputs.run_web || inputs.run_cli || inputs.run_media_smoke) &&
+      (github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: ./.github/actions/install-rust
+        with:
+          toolchain: 1.100.0
+
+      - name: Restore CLI dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          cache-bin: false
+          shared-key: cli-checks
+          save-if: false
+          workspaces: cli
+
+      - name: Build scope-cli
+        run: |
+          cargo build --manifest-path cli/Cargo.toml --locked --bin scope
+          strip --strip-debug cli/target/debug/scope
+
+      - name: Upload journey CLI
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: integration-cli
+          path: cli/target/debug/scope
+          compression-level: 1
+          if-no-files-found: error
+          retention-days: 1
+
+  web-smoke:
+    name: Seeded local stack browser smoke
+    needs: stack-build
+    if: inputs.run_web
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     services:
@@ -53,18 +146,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install Rust
-        uses: ./.github/actions/install-rust
+      - name: Download local stack binaries
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          toolchain: 1.100.0
+          name: integration-stack
+          path: ${{ env.SCOPE_DEV_PREBUILT_DIR }}
 
-      - name: Cache Rust dependencies for the local stack
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          cache-bin: false
-          cache-on-failure: true
-          shared-key: web-smoke
-          save-if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+      - name: Restore executable permissions
+        run: chmod +x "$SCOPE_DEV_PREBUILT_DIR"/*
 
       - name: Enable pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
@@ -176,11 +265,8 @@ jobs:
 
   cli-media:
     name: Seeded local stack CLI and media
-    if: >-
-      (inputs.run_cli || inputs.run_media_smoke) &&
-      (github.event_name != 'pull_request' ||
-      (github.event.pull_request.head.repo.full_name == github.repository &&
-      github.actor != 'dependabot[bot]'))
+    needs: stack-build
+    if: inputs.run_cli || inputs.run_media_smoke
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     services:
@@ -212,35 +298,29 @@ jobs:
       - name: Install media codecs
         uses: ./.github/actions/install-media-codecs
 
+      - name: Download local stack binaries
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: integration-stack
+          path: ${{ env.SCOPE_DEV_PREBUILT_DIR }}
+
+      - name: Restore executable permissions
+        run: chmod +x "$SCOPE_DEV_PREBUILT_DIR"/*
+
       - name: Install Rust
+        if: inputs.run_cli
         uses: ./.github/actions/install-rust
         with:
           toolchain: 1.100.0
 
-      - name: Cache Rust dependencies for the local stack
-        if: ${{ !inputs.run_cli }}
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          cache-bin: false
-          shared-key: web-smoke
-          save-if: false
-
-      - name: Cache Rust dependencies for CLI integration
+      - name: Restore CLI dependencies
         if: inputs.run_cli
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           cache-bin: false
-          cache-on-failure: true
-          shared-key: cli-e2e
-          save-if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
-          workspaces: |
-            . -> target
-            cli -> target
-
-      - name: Enable pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
-        with:
-          package_json_file: web/package.json
+          shared-key: cli-checks
+          save-if: false
+          workspaces: cli
 
       - name: Install Node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
@@ -262,10 +342,6 @@ jobs:
           clerk_payload="$(printf '%s' "$clerk_host" | base64 | tr '/+' '_-' | tr -d '=\n')"
           printf 'VITE_CLERK_PUBLISHABLE_KEY=pk_test_%s\n' \
             "$clerk_payload" > web/.env.local
-
-      - name: Build scope-cli
-        if: inputs.run_cli
-        run: cargo build --manifest-path cli/Cargo.toml --locked --bin scope
 
       - name: Start seeded local stack
         id: stack
@@ -340,11 +416,7 @@ jobs:
 
   journey:
     name: Signed-in contribution journey
-    if: >-
-      (inputs.run_web || inputs.run_cli || inputs.run_media_smoke) &&
-      (github.event_name != 'pull_request' ||
-      (github.event.pull_request.head.repo.full_name == github.repository &&
-      github.actor != 'dependabot[bot]'))
+    needs: [stack-build, journey-cli]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     services:
@@ -371,20 +443,20 @@ jobs:
       - name: Verify CLI Git version
         run: node dev/check-git-version.mjs
 
-      - name: Install Rust
-        uses: ./.github/actions/install-rust
+      - name: Download local stack binaries
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          toolchain: 1.100.0
+          name: integration-stack
+          path: ${{ env.SCOPE_DEV_PREBUILT_DIR }}
 
-      - name: Restore Rust dependencies
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - name: Download journey CLI
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          cache-bin: false
-          shared-key: cli-e2e
-          save-if: false
-          workspaces: |
-            . -> target
-            cli -> target
+          name: integration-cli
+          path: ${{ env.SCOPE_DEV_PREBUILT_DIR }}
+
+      - name: Restore executable permissions
+        run: chmod +x "$SCOPE_DEV_PREBUILT_DIR"/*
 
       - name: Enable pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0

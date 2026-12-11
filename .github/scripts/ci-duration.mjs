@@ -26,6 +26,7 @@ export function slowJobs(runs) {
 }
 
 function median(values) {
+  if (!values.length) return undefined;
   const sorted = [...values].sort((left, right) => left - right);
   const middle = Math.floor(sorted.length / 2);
   return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
@@ -64,7 +65,7 @@ export async function recentPullRequestRuns({ github, owner, repo, since }) {
       });
       const recorded = {
         url: run.html_url,
-        startedAt: run.run_started_at,
+        startedAt: run.created_at,
         jobs: jobs.map(job => ({ name: job.name, conclusion: job.conclusion, completedAt: job.completed_at })),
       };
       for (const job of recorded.jobs) seen.add(job.name);
@@ -82,9 +83,53 @@ async function latestWorkflowChange({ github, owner, repo }) {
   return data[0].commit.committer.date;
 }
 
-export async function reportCiDuration({ github, owner, repo, runUrl }) {
+async function releaseSample({ github, owner, repo }) {
+  const { data } = await github.rest.actions.listWorkflowRuns({
+    owner, repo, workflow_id: 'release.yml', branch: 'main', status: 'completed', per_page: PAGE_SIZE,
+  });
+  const releases = [];
+  for (const run of data.workflow_runs) {
+    if (!['success', 'failure'].includes(run.conclusion)) continue;
+    if (run.conclusion === 'success') {
+      const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
+        owner, repo, run_id: run.id, per_page: 100,
+      });
+      if (!jobs.some(job => job.name === 'Deploy production' && job.conclusion === 'success')) continue;
+    }
+    releases.push(run);
+    if (releases.length === 20) break;
+  }
+  return releases;
+}
+
+function timingSummary(runs, releases) {
+  const times = runs.flatMap(run => successfulJobs(run)
+    .filter(job => job.name === 'Required PR checks')
+    .map(job => (Date.parse(job.completedAt) - Date.parse(run.startedAt)) / 1000))
+    .sort((a, b) => a - b);
+  const shipped = releases.filter(run => run.conclusion === 'success');
+  const firstPass = shipped.filter(run => run.run_attempt === 1).length;
+  const releaseTimes = shipped.map(run => (Date.parse(run.updated_at) - Date.parse(run.created_at)) / 1000);
+  const minutes = seconds => Number.isFinite(seconds) ? (seconds / 60).toFixed(1) + ' min' : 'Pending';
+  return [
+    '| Measure | Observed | Target |',
+    '| --- | --- | --- |',
+    `| Median CI | ${minutes(median(times))} | < 4 min |`,
+    `| 90th percentile CI | ${minutes(times[Math.ceil(times.length * 0.9) - 1])} | < 6 min |`,
+    `| Median release | ${minutes(median(releaseTimes))} | < 15 min |`,
+    `| Released on first attempt | ${releases.length ? (100 * firstPass / releases.length).toFixed(1) + '%' : 'Pending'} | ≥ 95% |`,
+    '',
+    `CI includes ${times.length} first-attempt successes since the last workflow change. ` +
+    `Of ${releases.length} recent releases excluding cancellations and no-ops, ${shipped.length} shipped. Release duration includes reruns.`,
+  ].join('\n');
+}
+
+export async function reportCiDuration({ github, owner, repo, runUrl, summary }) {
   const since = await latestWorkflowChange({ github, owner, repo });
-  const jobs = slowJobs(await recentPullRequestRuns({ github, owner, repo, since }));
+  const runs = await recentPullRequestRuns({ github, owner, repo, since });
+  const jobs = slowJobs(runs);
+  const releases = await releaseSample({ github, owner, repo });
+  await summary.addRaw(timingSummary(runs, releases)).write();
   if (!jobs.length) return null;
   return reportIssue({ github, owner, repo, title: ISSUE_TITLE, body: durationIssueBody(jobs, runUrl) });
 }

@@ -134,3 +134,9 @@ test('production refuses account tokens, preview targets and empty releases befo
   assert.notEqual(empty.status, 0);
   assert.deepEqual(empty.events, []);
 });
+
+test('a missing selected image stops the release before migration or partial deployment', (t) => {
+  const result = release(t, ['api'], { selected: ['api', 'web', 'cli-release'] });
+  assert.notEqual(result.status, 0);
+  assert.deepEqual(result.events, []);
+});

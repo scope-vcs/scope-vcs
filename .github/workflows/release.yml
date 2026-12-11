@@ -2,7 +2,8 @@ name: Release
 
 on:
   schedule:
-    - cron: '0 15 * * 1-5'
+    - cron: '0 10,16 * * 1-5'
+      timezone: America/Chicago
   workflow_dispatch:
     inputs:
       scope:
@@ -31,6 +32,8 @@ jobs:
       backend_selected: ${{ steps.plan.outputs.backend_selected }}
       web: ${{ steps.plan.outputs.web }}
       cli: ${{ steps.plan.outputs.cli }}
+      media_worker: ${{ steps.plan.outputs.media_worker }}
+      cli_validation: ${{ steps.plan.outputs.cli == 'true' || steps.plan.outputs.api == 'true' }}
       selected: ${{ steps.plan.outputs.selected }}
     steps:
       - name: Require main for releases
@@ -99,45 +102,99 @@ jobs:
           SCOPE_REQUIRE_POSTGRES_CLUSTER: '1'
         run: ./dev/checks/ops
 
-  validation:
-    name: Validate selected components
+  dependency-advisories:
+    name: Dependency advisories
     needs: plan
-    if: ${{ needs.plan.outputs.selected != '[]' }}
-    permissions:
-      contents: read
-      packages: write
-    uses: ./.github/workflows/validate.yml
-    with:
-      backend: ${{ needs.plan.outputs.backend_selected }}
-      web: ${{ needs.plan.outputs.web }}
-      cli: ${{ needs.plan.outputs.cli }}
-      release_sha: ${{ github.sha }}
-      release: true
-      validate_server: false
-    secrets: inherit
+    if: needs.plan.outputs.selected != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout release revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
-  server-validation:
-    name: Validate server components
-    needs: plan
-    if: ${{ needs.plan.outputs.selected != '[]' }}
+      - name: Install Rust
+        uses: ./.github/actions/install-rust
+        with:
+          toolchain: 1.100.0
+
+      - name: Enable pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+        with:
+          package_json_file: web/package.json
+
+      - name: Install Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 26
+
+      - name: Install cargo tools
+        run: ./dev/install-cargo-tools.sh
+
+      - name: Check dependency advisories
+        run: node .github/scripts/main-advisories.mjs "$RUNNER_TEMP/dependency-advisories.json"
+
+  backend:
+    name: Backend validation
+    needs: [plan, policy, ops, dependency-advisories]
+    if: needs.plan.outputs.backend_selected == 'true'
+    uses: ./.github/workflows/scope-api-ci.yml
+    with:
+      build_release_artifact: true
+
+  media-worker:
+    name: Media worker image
+    needs: [plan, policy, ops, dependency-advisories]
+    if: needs.plan.outputs.media_worker == 'true'
     permissions:
       contents: read
       packages: write
-    uses: ./.github/workflows/validate-server.yml
+    uses: ./.github/workflows/scope-media-worker-image.yml
     with:
-      backend: ${{ needs.plan.outputs.backend_selected }}
-      web: ${{ needs.plan.outputs.web }}
-      release_sha: ${{ github.sha }}
-      release: true
+      source_sha: ${{ github.sha }}
+      publish: true
+      scan: true
+
+  web:
+    name: Web validation
+    needs: [plan, policy, ops, dependency-advisories]
+    if: needs.plan.outputs.web == 'true'
+    uses: ./.github/workflows/scope-web-ci.yml
+    with:
+      build_release_artifact: true
+
+  cli:
+    name: CLI validation
+    needs: [plan, policy, ops, dependency-advisories]
+    if: needs.plan.outputs.cli_validation == 'true'
+    uses: ./.github/workflows/scope-cli-build.yml
+    with:
+      validate_targets: ${{ needs.plan.outputs.cli == 'true' }}
+      distribution_mode: release
+
+  integration:
+    name: Integration validation
+    needs: [plan, policy, ops, dependency-advisories]
+    if: needs.plan.outputs.web == 'true' || needs.plan.outputs.cli_validation == 'true' || needs.plan.outputs.backend_selected == 'true'
+    uses: ./.github/workflows/scope-integration-ci.yml
+    with:
+      run_web: ${{ needs.plan.outputs.web == 'true' }}
+      run_cli: ${{ needs.plan.outputs.cli_validation == 'true' }}
+      run_media_smoke: ${{ needs.plan.outputs.backend_selected == 'true' }}
     secrets: inherit
 
   release-preparation:
     name: Prepare Railway artifacts
-    needs: [plan, server-validation]
+    needs: [plan, backend, media-worker, web]
     if: >-
       !cancelled() &&
       github.ref == 'refs/heads/main' &&
-      needs.server-validation.result == 'success' &&
+      needs.plan.result == 'success' &&
+      (needs.plan.outputs.backend_selected != 'true' || needs.backend.result == 'success') &&
+      (needs.plan.outputs.media_worker != 'true' || needs.media-worker.result == 'success') &&
+      (needs.plan.outputs.web != 'true' || needs.web.result == 'success') &&
       (needs.plan.outputs.backend_selected == 'true' || needs.plan.outputs.web == 'true')
     permissions:
       actions: read
@@ -148,35 +205,67 @@ jobs:
     with:
       source_sha: ${{ github.sha }}
       prepare_backend: ${{ needs.plan.outputs.backend_selected == 'true' }}
+      prepare_media_worker: ${{ needs.plan.outputs.media_worker == 'true' }}
       prepare_web: ${{ needs.plan.outputs.web == 'true' }}
-      media_worker_image: ${{ needs.server-validation.outputs.media_worker_image || '' }}
+      media_worker_image: ${{ needs.media-worker.outputs.image_ref }}
     secrets: inherit
 
-  cli-release:
-    name: CLI release
-    needs: [plan, policy, ops, validation]
-    if: >-
-      !cancelled() && github.ref == 'refs/heads/main' &&
-      needs.policy.result == 'success' && needs.ops.result == 'success' &&
-      needs.validation.result == 'success' &&
-      needs.plan.outputs.cli == 'true'
+  cli-preparation:
+    name: Attest CLI artifacts
+    needs: [plan, cli]
+    if: needs.plan.outputs.cli == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       actions: read
+      contents: read
       attestations: write
-      contents: write
       id-token: write
-    uses: ./.github/workflows/publish-cli.yml
-    secrets: inherit
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download artifacts
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          run-id: ${{ github.run_id }}
+          github-token: ${{ github.token }}
+          pattern: scope-*
+          path: cli/dist
+          merge-multiple: true
+
+      - name: Write the release manifest
+        shell: bash
+        run: node deploy/scripts/cli-release-manifest.mjs "$GITHUB_SHA" cli/dist cli/dist/cli-release.json
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            cli/dist/scope-*
+            cli/dist/cli-release.json
+
+      - name: Retain the attested CLI files
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: prepared-cli-${{ github.sha }}
+          path: cli/dist
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
 
   production-deploy:
     name: Deploy production
-    needs: [plan, policy, ops, validation, release-preparation, cli-release]
+    needs: [plan, policy, ops, dependency-advisories, cli, integration, cli-preparation, release-preparation]
     if: >-
       !cancelled() && github.ref == 'refs/heads/main' &&
-      needs.policy.result == 'success' && needs.ops.result == 'success' &&
-      needs.validation.result == 'success' &&
-      needs.release-preparation.result == 'success' &&
-      (needs.cli-release.result == 'success' || needs.cli-release.result == 'skipped')
+      needs.plan.result == 'success' && needs.policy.result == 'success' &&
+      needs.ops.result == 'success' && needs.dependency-advisories.result == 'success' &&
+      (needs.plan.outputs.cli_validation != 'true' || needs.cli.result == 'success') &&
+      (needs.plan.outputs.cli != 'true' || needs.cli-preparation.result == 'success') &&
+      needs.integration.result == 'success' && needs.release-preparation.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     environment: production
@@ -231,15 +320,6 @@ jobs:
           SCOPE_DEPLOYMENT_EVIDENCE_PATH: production-deployments.ndjson
         run: bash deploy/scripts/deploy-production-railway.sh
 
-      - name: Add the CLI release once the web that serves it is verified
-        if: needs.cli-release.result == 'success'
-        env:
-          TAG: ${{ needs.cli-release.outputs.tag }}
-        run: >-
-          jq -cn --arg sourceSha "$GITHUB_SHA" --arg evidenceId "$TAG"
-          '{component: "cli-release", sourceSha: $sourceSha, provider: "github-release", evidenceId: $evidenceId}'
-          >> production-deployments.ndjson
-
       - name: Record each service that deployed
         if: always()
         env:
@@ -250,9 +330,22 @@ jobs:
             --file production-deployments.ndjson \
             --log-url "$LOG_URL"
 
+  cli-release:
+    name: CLI release
+    needs: [plan, production-deploy]
+    if: >-
+      !cancelled() && needs.production-deploy.result == 'success' && needs.plan.outputs.cli == 'true'
+    permissions:
+      actions: read
+      attestations: read
+      contents: write
+      deployments: write
+    uses: ./.github/workflows/publish-cli.yml
+    secrets: inherit
+
   scheduled-failure-report:
     name: Report a failed scheduled release
-    needs: [plan, policy, ops, validation, server-validation, release-preparation, cli-release, production-deploy]
+    needs: [plan, policy, ops, dependency-advisories, backend, media-worker, web, cli, integration, cli-preparation, release-preparation, production-deploy, cli-release]
     if: ${{ failure() && github.event_name == 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
