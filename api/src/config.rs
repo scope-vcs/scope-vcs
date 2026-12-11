@@ -55,6 +55,7 @@ fn git_public_url(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct NativeHistoryWindow {
+    pub(crate) prune: bool,
     pub(crate) keep_seqs: u64,
     pub(crate) keep_seconds: i64,
 }
@@ -62,6 +63,7 @@ pub(crate) struct NativeHistoryWindow {
 impl Default for NativeHistoryWindow {
     fn default() -> Self {
         Self {
+            prune: false,
             keep_seqs: DEFAULT_NATIVE_VCS_HISTORY_KEEP_SEQS as u64,
             keep_seconds: (DEFAULT_NATIVE_VCS_HISTORY_KEEP_DAYS as i64) * 24 * 60 * 60,
         }
@@ -77,7 +79,10 @@ pub(crate) fn native_vcs_history_window_from_env() -> anyhow::Result<NativeHisto
         SCOPE_NATIVE_VCS_HISTORY_KEEP_DAYS_ENV,
         DEFAULT_NATIVE_VCS_HISTORY_KEEP_DAYS,
     )?;
+    let prune = env::parse(env::var, "SCOPE_NATIVE_VCS_HISTORY_PRUNE")?.unwrap_or(false);
+    tracing::info!(prune, keep_seqs, keep_days, "native VCS history policy");
     Ok(NativeHistoryWindow {
+        prune,
         keep_seqs: u64::try_from(keep_seqs)?,
         keep_seconds: i64::try_from(keep_days)?.saturating_mul(24 * 60 * 60),
     })
