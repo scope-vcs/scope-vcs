@@ -222,7 +222,7 @@ pub(super) async fn zone_entries_at(
                WHERE repo_id = $1 AND zone_id = $2 AND zone_seq <= $3
                ORDER BY path, zone_seq DESC
              ) AS version
-             WHERE NOT deleted",
+             WHERE NOT deleted ORDER BY path COLLATE \"C\"",
             vec![
                 repo_id.into(),
                 zone_id.as_str().into(),

@@ -259,6 +259,7 @@ impl NativeVcsStore {
                  WHERE pending.object_key = $1 AND pending.repo_id = $3
                    AND pending.zone_id = $4 AND pending.slab_id = $5
                    AND (pending.reclaiming OR pending.created_at_unix < $2)
+                   AND NOT EXISTS (SELECT 1 FROM scope_vcs_history_segments WHERE object_key = $1)
                    AND NOT EXISTS (
                      SELECT 1 FROM scope_vcs_slabs slab
                      WHERE slab.repo_id = $3 AND slab.zone_id = $4 AND slab.slab_id = $5
@@ -303,6 +304,9 @@ impl NativeVcsStore {
                             pending.slab_id, pending.object_key
                      FROM scope_vcs_pending_slabs pending
                      WHERE {scope} AND pending.created_at_unix < $1
+                       AND NOT EXISTS (
+                         SELECT 1 FROM scope_vcs_history_segments h WHERE h.object_key = pending.object_key
+                       )
                        AND NOT EXISTS (
                          SELECT 1 FROM scope_vcs_slabs slab
                          WHERE slab.repo_id = pending.repo_id

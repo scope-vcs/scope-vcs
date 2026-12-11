@@ -1,6 +1,7 @@
 mod baseline;
 mod bridge;
 mod m0147_native_push_receipts;
+mod m0148_native_history;
 
 #[cfg(test)]
 pub(crate) use baseline::schema_inventory;
@@ -39,6 +40,7 @@ fn migration_registry() -> Vec<Box<dyn MigrationTrait>> {
     vec![
         Box::new(baseline::Migration),
         Box::new(m0147_native_push_receipts::Migration),
+        Box::new(m0148_native_history::Migration),
     ]
 }
 

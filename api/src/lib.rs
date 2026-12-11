@@ -2,6 +2,7 @@ mod after_commit;
 pub mod app;
 mod background_work;
 pub mod maintenance_http;
+pub mod native_integrity;
 pub mod state;
 
 pub(crate) mod auth;

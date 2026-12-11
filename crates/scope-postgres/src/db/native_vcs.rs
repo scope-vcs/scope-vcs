@@ -1,9 +1,11 @@
 mod anchors;
+mod archive;
 mod commit;
 mod deltas;
 mod git_export;
 mod github;
 mod history;
+pub mod integrity;
 mod maintenance;
 mod manifests;
 mod object_rows;
@@ -22,6 +24,7 @@ pub use anchors::{
     NativeAnchorQuery, NativeAnchorScope, NativeAnchorTarget, NativeGitAnchor, NativeGitAnchors,
     NativeZoneSeqs, native_state_key,
 };
+pub use archive::{NativeArchiveLocation, NativeHistoryCoverage, NativeHistorySegment};
 pub(super) use commit::commit_in;
 pub use commit::{
     NativeCommit, NativeObjectPayload, NativeObjectWrite, NativeSlabWrite, NativeZoneCommit,

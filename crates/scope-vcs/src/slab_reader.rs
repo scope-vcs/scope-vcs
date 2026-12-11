@@ -148,6 +148,31 @@ impl SlabDirectory {
         Ok((!dense && ranges.len() <= MAX_FRAME_RANGES).then_some(ranges))
     }
 
+    fn read_frame(
+        &self,
+        index: u32,
+        chunks: &[(u64, impl AsRef<[u8]>)],
+    ) -> Result<Vec<u8>, VcsError> {
+        let frame = self.frames[index as usize];
+        let (start, bytes) = chunks
+            .iter()
+            .rev()
+            .find(|(offset, _)| *offset <= frame.offset)
+            .ok_or(VcsError::Malformed("slab range"))?;
+        let sealed = read_range(
+            bytes.as_ref(),
+            frame.offset - start,
+            frame.stored_len as usize,
+        )?;
+        let stored = self.key.open(
+            frame_nonce(index),
+            &frame_aad(&self.slab_id, index, frame.encoding),
+            sealed,
+            "slab frame",
+        )?;
+        decode(frame.encoding, &stored, frame.raw_len as usize)
+    }
+
     pub fn read_objects(
         &self,
         ids: &[ObjectId],
@@ -163,24 +188,7 @@ impl SlabDirectory {
         }
         let mut objects = BTreeMap::new();
         for (index, located) in by_frame {
-            let frame = self.frames[index as usize];
-            let (start, bytes) = chunks
-                .iter()
-                .rev()
-                .find(|(offset, _)| *offset <= frame.offset)
-                .ok_or(VcsError::Malformed("slab range"))?;
-            let sealed = read_range(
-                bytes.as_ref(),
-                frame.offset - start,
-                frame.stored_len as usize,
-            )?;
-            let stored = self.key.open(
-                frame_nonce(index),
-                &frame_aad(&self.slab_id, index, frame.encoding),
-                sealed,
-                "slab frame",
-            )?;
-            let raw = decode(frame.encoding, &stored, frame.raw_len as usize)?;
+            let raw = self.read_frame(index, chunks)?;
             for (id, location) in located {
                 let payload = slice_object(&raw, &location)?;
                 if blob_id(&payload) != id {
@@ -227,6 +235,34 @@ impl<'a> SlabReader<'a> {
 
     pub fn locate(&self, id: &ObjectId) -> Option<SlabObjectLocation> {
         self.directory.locate(id)
+    }
+
+    pub fn visit_blobs(&self, mut visit: impl FnMut(ObjectId, &[u8])) -> Result<(), VcsError> {
+        let mut members = self.directory.objects.clone();
+        members.sort_unstable_by_key(|(_, location)| {
+            (
+                location.frame_index,
+                location.offset_in_frame,
+                location.length,
+            )
+        });
+        let mut members = members.into_iter().peekable();
+        for index in 0..self.directory.frames.len() as u32 {
+            let frame = self.directory.read_frame(index, &[(0, self.bytes)])?;
+            let mut offset = 0;
+            while let Some((id, location)) = members.next_if(|(_, loc)| loc.frame_index == index) {
+                if location.offset_in_frame as usize != offset {
+                    return Err(VcsError::Integrity("slab object layout"));
+                }
+                let end = offset + location.length as usize;
+                visit(id, &frame[offset..end]);
+                offset = end;
+            }
+            if offset != frame.len() {
+                return Err(VcsError::Integrity("slab frame coverage"));
+            }
+        }
+        Ok(())
     }
 
     pub fn read_object(&self, id: &ObjectId) -> Result<Option<Vec<u8>>, VcsError> {

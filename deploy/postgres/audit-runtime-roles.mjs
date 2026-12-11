@@ -74,7 +74,7 @@ BEGIN
         OR EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace
           AND CASE
             WHEN c.relkind = 'S' THEN has_sequence_privilege(r.oid, c.oid, 'USAGE,SELECT,UPDATE')
-            WHEN c.relkind IN ('r', 'p') THEN
+            WHEN c.relkind IN ('r', 'p', 'v') THEN
               has_table_privilege(r.oid, c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
               OR has_any_column_privilege(r.oid, c.oid, 'SELECT,INSERT,UPDATE,REFERENCES')
             ELSE false END))) THEN
@@ -111,7 +111,7 @@ BEGIN
       CONTINUE;
     END IF;
     FOR relation IN SELECT c.oid, c.relname FROM pg_class c
-      WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p') LOOP
+      WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v') LOOP
       FOREACH permission IN ARRAY ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'] LOOP
         expected := COALESCE((policy -> role_name -> relation.relname) ? permission, false);
         actual := has_table_privilege(role_name, relation.oid, permission);

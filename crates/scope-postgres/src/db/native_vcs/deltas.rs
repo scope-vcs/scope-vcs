@@ -149,14 +149,14 @@ async fn read_deltas(
                 "WITH candidate AS (
                    SELECT zone_seq, change_id, parent_seq, author_id, message, occurred_at_unix,
                           ops_json, has_other_zones, ARRAY(
-                            SELECT other.zone_id FROM scope_vcs_delta_log other
+                            SELECT other.zone_id FROM scope_vcs_history other
                             WHERE other.repo_id = log.repo_id AND other.repo_seq = log.repo_seq
                               AND other.change_id = log.change_id AND other.zone_id <> log.zone_id
                               AND jsonb_array_length(other.ops_json) > 0
                           ) AS sibling_zones,
                           jsonb_array_length(ops_json)::BIGINT AS op_count,
                           (octet_length(ops_json::text) + octet_length(message) + 256)::BIGINT AS row_bytes
-                   FROM scope_vcs_delta_log log
+                   FROM scope_vcs_history log
                    WHERE repo_id = $1 AND zone_id = $2 AND zone_seq > $3
                      AND zone_seq <= $4
                    ORDER BY zone_seq

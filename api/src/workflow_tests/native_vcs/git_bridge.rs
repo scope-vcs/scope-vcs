@@ -1,5 +1,6 @@
 use super::*;
 use std::{path::PathBuf, process::Output};
+mod restore;
 mod stacks;
 
 struct GitBridge {

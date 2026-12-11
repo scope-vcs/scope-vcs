@@ -75,6 +75,23 @@ impl SlabReads {
     }
 }
 
+pub(super) async fn read_slab_bytes(
+    backend: &dyn ObjectBackend,
+    key: &str,
+) -> Result<Vec<u8>, ApiError> {
+    let reader = backend.read(key).await.map_err(backend_error)?;
+    let mut bytes = Vec::new();
+    reader
+        .take(MAX_SLAB_READ_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(backend_error)?;
+    if bytes.len() as u64 > MAX_SLAB_READ_BYTES {
+        return Err(vcs_error(VcsError::Integrity("slab length")));
+    }
+    Ok(bytes)
+}
+
 struct SlabIo<'a> {
     backend: &'a dyn ObjectBackend,
     slab: &'a SlabRef,
@@ -133,21 +150,9 @@ impl<'a> SlabIo<'a> {
         wanted: Vec<ObjectId>,
     ) -> Result<Blobs, ApiError> {
         self.requests += 1;
-        let reader = self
-            .backend
-            .read(&self.slab.object_key)
-            .await
-            .map_err(backend_error)?;
-        let mut bytes = Vec::new();
-        reader
-            .take(MAX_SLAB_READ_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .await
-            .map_err(backend_error)?;
+        let bytes = read_slab_bytes(self.backend, &self.slab.object_key).await?;
         self.transferred += bytes.len() as u64;
-        if bytes.len() as u64 > MAX_SLAB_READ_BYTES
-            || (self.total != 0 && self.total != bytes.len() as u64)
-        {
+        if self.total != 0 && self.total != bytes.len() as u64 {
             return Err(vcs_error(VcsError::Integrity("slab length")));
         }
         self.total = bytes.len() as u64;

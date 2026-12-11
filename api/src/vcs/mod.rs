@@ -1,4 +1,5 @@
 mod access;
+mod archive;
 pub(crate) mod compaction;
 pub(crate) mod git_bridge;
 pub(crate) mod git_export;

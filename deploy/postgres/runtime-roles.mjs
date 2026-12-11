@@ -13,7 +13,7 @@ const repositoryTables = names(`repositories repository_invites repository_invit
   github_workflow_runs github_workflow_run_reads github_run_import_counts
   github_run_imports github_issue_imports github_workflow_jobs github_workflow_job_logs github_workflow_job_reads github_workflow_job_log_reads
   github_webhook_deliveries
-  vcs_delta_log vcs_git_anchors vcs_github_commits vcs_main_states vcs_manifest_chunks vcs_objects
+  vcs_delta_log vcs_history_segments vcs_git_anchors vcs_github_commits vcs_main_states vcs_manifest_chunks vcs_objects
   vcs_path_versions vcs_pending_slabs vcs_request_objects vcs_request_revisions vcs_slabs
   vcs_push_receipts vcs_upload_tickets vcs_zone_frontiers vcs_zone_manifests`);
 const collaborationTables = names(`request_discussion_read_states request_discussion_replies
@@ -26,7 +26,7 @@ const collaborationTables = names(`request_discussion_read_states request_discus
 const authTables = names(`auth_identities cli_browser_logins cli_device_logins cli_exchange_grants
   cli_session_retired_tokens cli_sessions clerk_user_deletions users`);
 export const tables = [...mediaTables, ...repositoryTables, ...collaborationTables, ...authTables,
-  'seaql_migrations'].sort();
+  'scope_vcs_history', 'seaql_migrations'].sort();
 const crud = ['SELECT', 'INSERT', 'UPDATE', 'DELETE'];
 function policy(write, read = []) {
   return Object.fromEntries([
@@ -36,7 +36,7 @@ function policy(write, read = []) {
   ]);
 }
 export const grants = {
-  scope_api: policy([...repositoryTables, ...collaborationTables, ...authTables, ...mediaTables]),
+  scope_api: policy([...repositoryTables, ...collaborationTables, ...authTables, ...mediaTables], names('vcs_history')),
   scope_media_worker: policy(mediaTables, names('repositories requests')),
 };
 export const retiredRoles = ['scope_run_worker', 'scope_media_api'];
@@ -95,7 +95,7 @@ END $attributes$;`,
     `SELECT format('REVOKE ALL (%s) ON TABLE public.%I FROM PUBLIC, ${roles.join(', ')}',
       string_agg(quote_ident(a.attname), ', ' ORDER BY a.attnum), c.relname)
       FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid
-      WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p')
+      WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v')
         AND a.attnum > 0 AND NOT a.attisdropped GROUP BY c.relname \\gexec`,
     `REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC, ${roles.join(', ')};`,
     `SELECT format('REVOKE ALL ON ROUTINE %s FROM PUBLIC, ${roles.join(', ')}', p.oid::regprocedure)
@@ -103,7 +103,7 @@ END $attributes$;`,
       AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass
         AND d.objid = p.oid AND d.deptype = 'e') \\gexec`,
     `SELECT format('ALTER TABLE public.%I OWNER TO scope_migrator', relname)
-      FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p')
+      FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p', 'v')
         AND relowner <> 'scope_migrator'::regrole ORDER BY relname \\gexec`,
     `SELECT format('ALTER SEQUENCE public.%I OWNER TO scope_migrator', relname)
       FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'S'

@@ -16,7 +16,7 @@ pub(super) fn large(len: usize, seed: u8) -> Vec<u8> {
 }
 
 impl Native {
-    fn restart_with_writer(&mut self, version: &str) {
+    pub(super) fn restart_with_writer(&mut self, version: &str) {
         let keys = format!(
             r#"[{{"version":2,"key":"{}"}}]"#,
             BASE64.encode([19_u8; 32])
