@@ -193,6 +193,7 @@ impl Native {
         &self,
     ) -> scope_postgres::db::NativeHistoryPrune {
         let window = crate::config::NativeHistoryWindow {
+            prune: true,
             keep_seqs: 1,
             keep_seconds: -3600,
         };

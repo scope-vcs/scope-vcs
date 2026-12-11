@@ -256,6 +256,9 @@ pub(crate) async fn prune_zone_history(
     zone: &ZoneId,
     window: NativeHistoryWindow,
 ) -> Result<Option<NativeHistoryPrune>, ApiError> {
+    if !window.prune {
+        return Ok(None);
+    }
     prune_retained(state, repo_id, zone, retention(window)?).await
 }
 
@@ -288,6 +291,9 @@ pub(crate) async fn sweep_history(
     state: &AppState,
     window: NativeHistoryWindow,
 ) -> Result<usize, ApiError> {
+    if !window.prune {
+        return Ok(0);
+    }
     let retention = retention(window)?;
     let candidates = state
         .metadata
