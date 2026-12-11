@@ -7,6 +7,7 @@ use scope_vcs::{
 };
 use serde::{Serialize, de::DeserializeOwned};
 
+mod archive;
 mod backends;
 mod checkout;
 mod dependencies;

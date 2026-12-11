@@ -1,7 +1,5 @@
 use super::{
-    commit::lock_repository,
     reads::NativePathState,
-    rebuild::drop_unreferenced_objects,
     rows::{path_entry, seq, seq_column, statement, zone},
 };
 use crate::{
@@ -9,8 +7,8 @@ use crate::{
     error::PostgresError,
 };
 use scope_domain::{policy::ScopePath, views::ZoneId};
-use sea_orm::{ConnectionTrait, TransactionTrait, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use sea_orm::ConnectionTrait;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NativeHistoryRetention {
@@ -76,12 +74,16 @@ impl NativeVcsStore {
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_prune_history"))]
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn prune_zone_history(
         &self,
         repo_id: &str,
         zone: &ZoneId,
         retention: NativeHistoryRetention,
     ) -> Result<Option<NativeHistoryPrune>, PostgresError> {
+        use super::{commit::lock_repository, rebuild::drop_unreferenced_objects};
+        use sea_orm::{TransactionTrait, Value};
+        use std::collections::BTreeSet;
         let tx = self.db.begin().await?;
         lock_repository(&tx, repo_id).await?;
         let Some(row) = tx
@@ -204,8 +206,9 @@ impl NativeVcsStore {
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_history_candidates"))]
-    pub async fn history_prune_candidates(
+    pub async fn history_archive_candidates(
         &self,
+        evict: bool,
         retention: NativeHistoryRetention,
         limit: u64,
     ) -> Result<Vec<(String, ZoneId)>, PostgresError> {
@@ -213,22 +216,29 @@ impl NativeVcsStore {
             .query_all_raw(statement(
                 "SELECT frontier.repo_id, frontier.zone_id
                  FROM scope_vcs_zone_frontiers frontier
-                 WHERE frontier.head_seq - frontier.history_floor_seq > GREATEST($1, 1)
+                 CROSS JOIN LATERAL (
+                   SELECT COALESCE(MAX(last_seq), frontier.history_floor_seq) AS base,
+                          bool_or(NOT evicted) AS pending
+                   FROM scope_vcs_history_segments
+                   WHERE repo_id = frontier.repo_id AND zone_id = frontier.zone_id
+                 ) archive
+                 WHERE ($4 AND archive.pending) OR (
+                   frontier.head_seq - archive.base > GREATEST($1, 1)
                    AND EXISTS (
                      SELECT 1 FROM scope_vcs_delta_log delta
                      WHERE delta.repo_id = frontier.repo_id
                        AND delta.zone_id = frontier.zone_id
-                       AND delta.zone_seq > frontier.history_floor_seq
-                       AND delta.zone_seq <= frontier.head_seq - GREATEST($1, 1)
+                       AND delta.zone_seq = archive.base + 1
                        AND delta.occurred_at_unix < $2
                    )
-                 ORDER BY frontier.head_seq - frontier.history_floor_seq DESC,
-                          frontier.repo_id, frontier.zone_id
+                 )
+                 ORDER BY frontier.head_seq - archive.base DESC, frontier.repo_id, frontier.zone_id
                  LIMIT $3",
                 vec![
                     u64_to_i64(retention.keep_seqs, "history retention")?.into(),
                     retention.older_than_unix.into(),
-                    u64_to_i64(limit, "history prune batch")?.into(),
+                    u64_to_i64(limit, "history archive batch")?.into(),
+                    evict.into(),
                 ],
             ))
             .await?

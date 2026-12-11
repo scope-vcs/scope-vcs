@@ -192,20 +192,20 @@ impl Native {
     pub(in crate::workflow_tests) async fn prune_public(
         &self,
     ) -> scope_postgres::db::NativeHistoryPrune {
-        let window = crate::config::NativeHistoryWindow {
-            prune: true,
-            keep_seqs: 1,
-            keep_seconds: -3600,
-        };
-        crate::vcs::compaction::prune_zone_history(
-            &self.state,
-            TEST_REPO_ID,
-            &zone("public"),
-            window,
-        )
-        .await
-        .unwrap()
-        .unwrap()
+        self.state
+            .metadata
+            .native_vcs()
+            .prune_zone_history(
+                TEST_REPO_ID,
+                &zone("public"),
+                scope_postgres::db::NativeHistoryRetention {
+                    keep_seqs: 1,
+                    older_than_unix: i64::MAX,
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap()
     }
 
     pub(in crate::workflow_tests) async fn seed_main(&self) {

@@ -36,6 +36,20 @@ impl NativeVcsStore {
                 )));
             }
         }
+        if !purged.is_empty() {
+            tx.execute_raw(statement(
+                "UPDATE scope_vcs_delta_log d SET ops_json = h.ops_json, archived_ops_hash = NULL
+                 FROM scope_vcs_history h WHERE d.repo_id = $1 AND d.archived_ops_hash IS NOT NULL
+                   AND (h.repo_id,h.zone_id,h.zone_seq) = (d.repo_id,d.zone_id,d.zone_seq)",
+                vec![rebuild.repo_id.as_str().into()],
+            ))
+            .await?;
+            tx.execute_raw(statement(
+                "DELETE FROM scope_vcs_history_segments WHERE repo_id = $1",
+                vec![rebuild.repo_id.as_str().into()],
+            ))
+            .await?;
+        }
         let mut dropped = BTreeMap::new();
         for (zone, paths) in &purged {
             dropped.insert(

@@ -10,9 +10,7 @@ use crate::{
     state::AppState,
 };
 use scope_domain::views::ZoneId;
-use scope_postgres::db::{
-    NativeHistoryPrune, NativeHistoryRetention, NativePendingSlab, NativeSlabRecord,
-};
+use scope_postgres::db::{NativeHistoryRetention, NativePendingSlab, NativeSlabRecord};
 use scope_vcs::{CommittedZone, slab_storage_key};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -28,8 +26,8 @@ const COMPACT_MAX_BYTES: u64 = 64 * 1024 * 1024;
 const ORPHAN_SLAB_GRACE_SECONDS: i64 = 60 * 60;
 const ORPHAN_SLAB_SWEEP_BATCH: u64 = 256;
 const ORPHAN_SLAB_SWEEP_INTERVAL: Duration = Duration::from_secs(10 * 60);
-const HISTORY_PRUNE_BATCH: u64 = 64;
-const HISTORY_PRUNE_INTERVAL: Duration = Duration::from_secs(60 * 60);
+const HISTORY_ARCHIVE_BATCH: u64 = 64;
+const HISTORY_ARCHIVE_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CompactionReport {
@@ -251,66 +249,42 @@ fn retention(window: NativeHistoryWindow) -> Result<NativeHistoryRetention, ApiE
     })
 }
 
-pub(crate) async fn prune_zone_history(
+pub(crate) async fn archive_zone_history(
     state: &AppState,
     repo_id: &str,
     zone: &ZoneId,
     window: NativeHistoryWindow,
-) -> Result<Option<NativeHistoryPrune>, ApiError> {
-    if !window.prune {
-        return Ok(None);
+) -> Result<bool, ApiError> {
+    if !window.archive {
+        return Ok(false);
     }
-    prune_retained(state, repo_id, zone, retention(window)?).await
-}
-
-async fn prune_retained(
-    state: &AppState,
-    repo_id: &str,
-    zone: &ZoneId,
-    retention: NativeHistoryRetention,
-) -> Result<Option<NativeHistoryPrune>, ApiError> {
-    let pruned = state
-        .metadata
-        .native_vcs()
-        .prune_zone_history(repo_id, zone, retention)
-        .await?;
-    if let Some(pruned) = pruned {
-        tracing::info!(
-            repo_id,
-            %zone,
-            floor_seq = pruned.floor_seq,
-            path_versions = pruned.path_versions,
-            deltas = pruned.deltas,
-            objects = pruned.objects,
-            "native VCS history pruned"
-        );
-    }
-    Ok(pruned)
+    super::archive::maintain(state, repo_id, zone, retention(window)?, window.evict).await
 }
 
 pub(crate) async fn sweep_history(
     state: &AppState,
     window: NativeHistoryWindow,
 ) -> Result<usize, ApiError> {
-    if !window.prune {
+    if !window.archive {
         return Ok(0);
     }
-    let retention = retention(window)?;
     let candidates = state
         .metadata
         .native_vcs()
-        .history_prune_candidates(retention, HISTORY_PRUNE_BATCH)
+        .history_archive_candidates(window.evict, retention(window)?, HISTORY_ARCHIVE_BATCH)
         .await?;
-    let mut pruned = 0;
+    let mut processed = 0;
+    let mut failure = None;
     for (repo_id, zone) in candidates {
-        if prune_retained(state, &repo_id, &zone, retention)
-            .await?
-            .is_some()
-        {
-            pruned += 1;
+        match archive_zone_history(state, &repo_id, &zone, window).await {
+            Ok(changed) => processed += usize::from(changed),
+            Err(error) => {
+                tracing::error!(%repo_id, %zone, ?error, "native archive failed");
+                failure = Some(error);
+            }
         }
     }
-    Ok(pruned)
+    failure.map_or(Ok(processed), Err)
 }
 
 pub(crate) async fn sweep_orphan_slabs(state: &AppState) -> Result<(), ApiError> {
@@ -368,7 +342,11 @@ async fn maintain(
             COMPACT_MAX_BYTES,
         )
         .await?;
-        prune_zone_history(state, repo_id, zone, state.native_vcs_history).await?;
+        if let Err(error) =
+            archive_zone_history(state, repo_id, zone, state.native_vcs_history).await
+        {
+            tracing::error!(repo_id, %zone, ?error, "native archive failed");
+        }
     }
     reclaim_orphan_slabs(state, repo_id, unix_now()? - ORPHAN_SLAB_GRACE_SECONDS).await?;
     Ok(())
@@ -413,16 +391,16 @@ impl BackgroundWork {
     pub(crate) fn start_native_vcs_maintenance(&mut self) {
         self.spawn(
             BackgroundLoop {
-                name: "native VCS history prune",
+                name: "native VCS history archive",
                 cadence: Cadence::Fixed {
-                    period: HISTORY_PRUNE_INTERVAL,
+                    period: HISTORY_ARCHIVE_INTERVAL,
                     missed_ticks: MissedTickBehavior::Delay,
                 },
                 readiness: Readiness::Ungated,
             },
             |state| async move {
-                let pruned = sweep_history(&state, state.native_vcs_history).await?;
-                tracing::info!(pruned, "native VCS history prune completed");
+                let processed = sweep_history(&state, state.native_vcs_history).await?;
+                tracing::debug!(processed, "native VCS history archive completed");
                 Ok(())
             },
         );

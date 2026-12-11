@@ -27,7 +27,7 @@ pub struct NativeExportSnapshot {
     pub changes: Vec<NativeChange>,
 }
 
-const RETAINED: &str = "FROM scope_vcs_delta_log log
+const RETAINED: &str = "FROM scope_vcs_history log
      JOIN scope_vcs_zone_frontiers frontier
        ON frontier.repo_id = log.repo_id AND frontier.zone_id = log.zone_id
      WHERE log.repo_id = $1 AND log.zone_id = ANY($2::text[])
@@ -98,7 +98,7 @@ impl NativeVcsStore {
                 "SELECT frontier.zone_id, frontier.head_seq, frontier.history_floor_seq,
                         frontier.policy_digest,
                         COALESCE((
-                          SELECT MIN(log.parent_seq) FROM scope_vcs_delta_log log
+                          SELECT MIN(log.parent_seq) FROM scope_vcs_history log
                           WHERE log.repo_id = frontier.repo_id AND log.zone_id = frontier.zone_id
                             AND log.zone_seq > frontier.history_floor_seq
                             AND log.zone_seq <= frontier.head_seq

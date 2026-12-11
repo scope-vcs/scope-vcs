@@ -55,7 +55,8 @@ fn git_public_url(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct NativeHistoryWindow {
-    pub(crate) prune: bool,
+    pub(crate) archive: bool,
+    pub(crate) evict: bool,
     pub(crate) keep_seqs: u64,
     pub(crate) keep_seconds: i64,
 }
@@ -63,7 +64,8 @@ pub(crate) struct NativeHistoryWindow {
 impl Default for NativeHistoryWindow {
     fn default() -> Self {
         Self {
-            prune: false,
+            archive: false,
+            evict: false,
             keep_seqs: DEFAULT_NATIVE_VCS_HISTORY_KEEP_SEQS as u64,
             keep_seconds: (DEFAULT_NATIVE_VCS_HISTORY_KEEP_DAYS as i64) * 24 * 60 * 60,
         }
@@ -79,10 +81,22 @@ pub(crate) fn native_vcs_history_window_from_env() -> anyhow::Result<NativeHisto
         SCOPE_NATIVE_VCS_HISTORY_KEEP_DAYS_ENV,
         DEFAULT_NATIVE_VCS_HISTORY_KEEP_DAYS,
     )?;
-    let prune = env::parse(env::var, "SCOPE_NATIVE_VCS_HISTORY_PRUNE")?.unwrap_or(false);
-    tracing::info!(prune, keep_seqs, keep_days, "native VCS history policy");
+    let archive = env::parse(env::var, "SCOPE_NATIVE_VCS_HISTORY_ARCHIVE")?.unwrap_or(false);
+    let evict = env::parse(env::var, "SCOPE_NATIVE_VCS_HISTORY_EVICT")?.unwrap_or(false);
+    anyhow::ensure!(
+        !evict || archive,
+        "native history eviction requires archival"
+    );
+    tracing::info!(
+        archive,
+        evict,
+        keep_seqs,
+        keep_days,
+        "native VCS history policy"
+    );
     Ok(NativeHistoryWindow {
-        prune,
+        archive,
+        evict,
         keep_seqs: u64::try_from(keep_seqs)?,
         keep_seconds: i64::try_from(keep_days)?.saturating_mul(24 * 60 * 60),
     })

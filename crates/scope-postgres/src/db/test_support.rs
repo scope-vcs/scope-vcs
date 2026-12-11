@@ -614,3 +614,12 @@ fn quote_pg_ident(identifier: &str) -> String {
     );
     format!("\"{}\"", identifier.replace('"', "\"\""))
 }
+
+#[cfg(feature = "test-support")]
+impl MetadataStore {
+    pub fn leased_test_database_url(&self) -> Option<&str> {
+        self._test_schema
+            .as_ref()
+            .map(|lease| lease.database_url.as_str())
+    }
+}

@@ -197,7 +197,7 @@ async fn native_closed_requests_reopen_with_pinned_objects_or_refuse_when_purged
 
 #[tokio::test]
 async fn native_history_survives_both_maintenance_paths_by_default() {
-    use crate::vcs::compaction::{prune_zone_history, sweep_history};
+    use crate::vcs::compaction::{archive_zone_history, sweep_history};
 
     let native = native().await;
     native.push_public("/a.txt", b"original").await;
@@ -210,10 +210,9 @@ async fn native_history_survives_both_maintenance_paths_by_default() {
     let public = zone("public");
     assert_eq!(sweep_history(&native.state, eligible).await.unwrap(), 0);
     assert!(
-        prune_zone_history(&native.state, TEST_REPO_ID, &public, eligible)
+        !archive_zone_history(&native.state, TEST_REPO_ID, &public, eligible)
             .await
             .unwrap()
-            .is_none()
     );
     let sync = native.sync("public", &member(), true).await;
     assert_eq!(sync.deltas[&public].len(), 2);

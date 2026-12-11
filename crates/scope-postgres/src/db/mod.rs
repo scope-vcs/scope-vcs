@@ -122,18 +122,20 @@ use locks::acquire_aggregate_lock;
 pub use maintenance::{
     apply_maintenance_migrations, migration_plan, migration_preflight, verify_schema,
 };
+pub use native_vcs::integrity as native_integrity;
 pub use native_vcs::{
-    NativeAnchorQuery, NativeAnchorScope, NativeAnchorTarget, NativeAuthorFilter, NativeChange,
-    NativeChangeQuery, NativeChangeWindow, NativeChangeZone, NativeCheckoutSnapshot, NativeCommit,
-    NativeDeltaPage, NativeDeltaPageLimit, NativeDeltaSource, NativeExportSnapshot,
-    NativeExportZone, NativeGitAnchor, NativeGitAnchors, NativeHistoryPrune,
-    NativeHistoryRetention, NativeInlineCandidate, NativeInlineReplacement, NativeMainState,
-    NativeManifestChunkMeta, NativeManifestIndex, NativeMergeHistory, NativeObjectLocation,
-    NativeObjectPayload, NativeObjectWrite, NativePathState, NativePendingSlab, NativePolicyRules,
-    NativePushAttempt, NativePushResult, NativeRequestRevision, NativeRequestUpload,
-    NativeRotationCursor, NativeSlabRecord, NativeSlabWrite, NativeStoredObject,
-    NativeUploadTicket, NativeZoneCommit, NativeZoneFrontier, NativeZoneHead, NativeZoneOps,
-    NativeZoneSeqs, compose_ops, native_state_key,
+    NativeAnchorQuery, NativeAnchorScope, NativeAnchorTarget, NativeArchiveLocation,
+    NativeAuthorFilter, NativeChange, NativeChangeQuery, NativeChangeWindow, NativeChangeZone,
+    NativeCheckoutSnapshot, NativeCommit, NativeDeltaPage, NativeDeltaPageLimit, NativeDeltaSource,
+    NativeExportSnapshot, NativeExportZone, NativeGitAnchor, NativeGitAnchors,
+    NativeHistoryCoverage, NativeHistoryPrune, NativeHistoryRetention, NativeHistorySegment,
+    NativeInlineCandidate, NativeInlineReplacement, NativeMainState, NativeManifestChunkMeta,
+    NativeManifestIndex, NativeMergeHistory, NativeObjectLocation, NativeObjectPayload,
+    NativeObjectWrite, NativePathState, NativePendingSlab, NativePolicyRules, NativePushAttempt,
+    NativePushResult, NativeRequestRevision, NativeRequestUpload, NativeRotationCursor,
+    NativeSlabRecord, NativeSlabWrite, NativeStoredObject, NativeUploadTicket, NativeZoneCommit,
+    NativeZoneFrontier, NativeZoneHead, NativeZoneOps, NativeZoneSeqs, compose_ops,
+    native_state_key,
 };
 pub use repo_change_notifications::RepoChangeListener;
 pub use repo_collaboration::{

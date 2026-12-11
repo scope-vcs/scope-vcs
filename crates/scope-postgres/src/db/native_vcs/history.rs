@@ -55,7 +55,7 @@ pub(super) const CHANGE_COLUMNS: &str = "zone_id, zone_seq, repo_seq, change_id,
      message, occurred_at_unix, ops_json, other_zones";
 
 pub(super) const OTHER_ZONES: &str = "(log.has_other_zones OR EXISTS (
-       SELECT 1 FROM scope_vcs_delta_log other
+       SELECT 1 FROM scope_vcs_history other
        WHERE other.repo_id = log.repo_id AND other.change_id = log.change_id
          AND other.repo_seq = log.repo_seq AND other.zone_id <> ALL($2::text[])
          AND jsonb_array_length(other.ops_json) > 0
@@ -118,7 +118,7 @@ impl NativeVcsStore {
                      CROSS JOIN LATERAL (
                        SELECT zone_seq, repo_seq, change_id, author_id, message,
                               occurred_at_unix, ops_json, {OTHER_ZONES}
-                       FROM scope_vcs_delta_log log
+                       FROM scope_vcs_history log
                        WHERE log.repo_id = $1 AND log.zone_id = wanted.zone_id
                          AND ($3::BIGINT IS NULL OR log.repo_seq < $3)
                          AND ($4::BIGINT IS NULL OR log.repo_seq > $4)
@@ -169,7 +169,7 @@ impl NativeVcsStore {
                 DatabaseBackend::Postgres,
                 format!(
                     "SELECT {CHANGE_COLUMNS} FROM (
-                       SELECT log.*, {OTHER_ZONES} FROM scope_vcs_delta_log log
+                       SELECT log.*, {OTHER_ZONES} FROM scope_vcs_history log
                        WHERE log.repo_id = $1 AND log.zone_id = ANY($2::text[])
                          AND log.change_id = $3
                      ) AS log
