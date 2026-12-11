@@ -33,6 +33,8 @@ import { loadMoreRequestChildren } from './request-state-resource'
 import { RequestStackContext } from './request-stack-context'
 import { RequestChecksSection } from '../checks/request-checks-section'
 import { RequestCiApproval } from '../checks/request-ci-approval'
+import { isOwnerAsk } from '../public-request-model'
+import { PublicAskActions } from '../public-requests'
 import { RequestDetailHeader } from './request-detail-header'
 import { requestAskerName, requestDetailSections } from './request-detail-model'
 import { RequestDetailsMenu } from './request-details'
@@ -141,6 +143,8 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
   }
   const { asker, request } = state.detail
   const sections = requestDetailSections(state.detail)
+  const publicAsk = viewerId === null && live.repo.access.actor === 'Public' &&
+    request.state === 'Asked' && request.change === null ? request.ask : null
   const serverDescription = request.description_markdown
   const activity = {
     identity: request.permissions.can_view_activity
@@ -245,7 +249,7 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
               ) : null}
               <RequestMoreMenu
                 actions={requestActions}
-                changeCommands={sections.changeCommands}
+                changeCommands={publicAsk ? null : sections.changeCommands}
                 disabled={requestActions.pending !== null || autoMerge.pending !== null}
                 key={request.id}
                 params={params}
@@ -272,6 +276,7 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
           checks={checks.checks}
           detail={state.detail}
           params={params}
+          ownerInvitation={publicAsk !== null && isOwnerAsk(live.repo.owner_handle, publicAsk.origin, asker)}
           stateActions={
             <>
               {sections.checks ? <RequestCiApproval controller={checks} key={identity} /> : null}
@@ -310,6 +315,7 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
             description={description}
             onSave={saveDescription}
           />
+          {publicAsk && <PublicAskActions cloneUrl={live.repo.git_remote_url} key={identity} params={params} request={request} />}
           <div className="min-w-0">{children}</div>
         </div>
       </Entrance>

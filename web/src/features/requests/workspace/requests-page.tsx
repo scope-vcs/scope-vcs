@@ -1,5 +1,7 @@
 import type { RepoParams } from '@/api/types'
-import type { RequestQueueItemResponse } from '@/api/types.generated'
+import type { RequestQueueItemResponse, RequestQueueSection } from '@/api/types.generated'
+import { PendingSurface } from '@/components/pending-surface'
+import { Button } from '@/components/ui/button'
 import { useAuth } from '@clerk/tanstack-react-start'
 import { useParams } from '@tanstack/react-router'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
@@ -11,6 +13,7 @@ import { RepoViewingAsPicker, useViewingAs } from '../../repo-detail/use-viewing
 import { REQUEST_ASKS_SIDEBAR_QUERY } from '../backlog/request-backlog-model'
 import { loadMoreRequestBacklog, requestBacklogIdentity } from '../backlog/request-backlog-resource'
 import { useRequestBacklog } from '../backlog/use-request-backlog'
+import { PublicRequests } from '../public-requests'
 import { REQUEST_QUEUE_SECTION_ORDER } from './request-list-model'
 import {
   loadMoreRequestQueue,
@@ -40,6 +43,7 @@ export function RequestsPage({ children, params }: { children: ReactNode; params
       identity={scope}
       maintainer={repo.access.actor !== 'Public'}
       params={params}
+      publicCloneUrl={isLoaded && !userId && repo.access.actor === 'Public' && repo.lifecycle_state === 'Ready' ? repo.git_remote_url : null}
       version={String(repo.change_version)}
     >
       {children}
@@ -52,12 +56,14 @@ function RequestWorkspaceContent({
   identity: scope,
   maintainer,
   params,
+  publicCloneUrl,
   version,
 }: {
   children: ReactNode
   identity: string | null
   maintainer: boolean
   params: RepoParams
+  publicCloneUrl: string | null
   version: string
 }) {
   const selectedId = useParams({ strict: false, select: (value) => value.requestId })
@@ -124,6 +130,34 @@ function RequestWorkspaceContent({
     if (!value) setFocus(false)
   }
 
+  function loadMore(section: RequestQueueSection) {
+    if (identity) void loadMoreRequestQueue(identity, section, load)
+  }
+
+  if (publicCloneUrl && !selectedId) {
+    if (queue.error || asks.error) {
+      return (
+        <div className="p-6 text-sm" role="alert">
+          Could not load requests.{' '}
+          <Button onClick={queue.error ? queue.retry : asks.retry} size="sm" variant="secondary">Try again</Button>
+        </div>
+      )
+    }
+    if (!pages || !asks.value) return <PendingSurface label="Loading requests" />
+    return (
+      <PublicRequests
+        asks={asks.value}
+        cloneUrl={publicCloneUrl}
+        loading={queue.refreshing}
+        loadingAsks={loadingMoreAsks}
+        onLoadMore={loadMore}
+        onLoadMoreAsks={loadMoreAsks}
+        pages={pages}
+        params={params}
+      />
+    )
+  }
+
   return (
     <RequestWorkspaceShell
       collapsed={collapsed || focus}
@@ -152,9 +186,7 @@ function RequestWorkspaceContent({
           onCollapsedChange={changeCollapsed}
           onFocusToggle={toggleFocus}
           onRailOpen={openedRail}
-          onLoadMore={(section) => {
-            if (identity) void loadMoreRequestQueue(identity, section, load)
-          }}
+          onLoadMore={loadMore}
           onRetry={queue.retry}
           pages={pages}
           params={params}

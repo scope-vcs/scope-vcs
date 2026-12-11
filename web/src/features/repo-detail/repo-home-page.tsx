@@ -6,8 +6,10 @@ import { PendingSurface } from '@/components/pending-surface'
 import { RepoPrimaryActionButton } from '@/components/repo-primary-action'
 import { Button } from '@/components/ui/button'
 import type { CachedResource } from '@/lib/use-cached-resource'
+import { useAuth } from '@clerk/tanstack-react-start'
 import { Link } from '@tanstack/react-router'
 import { Code, FileQuestion, TriangleAlert } from 'lucide-react'
+import { AskForFeedbackDialog } from './ask-for-feedback-dialog'
 import { CloneButton, RepoCloneDropdown } from './repo-clone-dropdown'
 import { useRepoViews } from './repo-layout-context'
 import { hasRepositoryAbout, RepositoryAbout } from './repository-about'
@@ -37,6 +39,7 @@ export function RepoHomePage({
   selectedPath: string | null
 }) {
   const { options, view } = useViewingAs()
+  const { isSignedIn, userId } = useAuth()
   const views = useRepoViews()
   const ready = repo.lifecycle_state === 'Ready'
 
@@ -46,6 +49,13 @@ export function RepoHomePage({
         actions={(
           <>
             {options.length > 1 ? <RepoViewingAsPicker /> : <ViewingAsStatus name={views.name(view)} />}
+            {isSignedIn && ready && repo.access.actor === 'Owner' && views.anyone && (
+              <AskForFeedbackDialog
+                key={`${userId}:${repo.id}:${views.anyone}`}
+                publicView={views.anyone}
+                repo={`${repo.owner_handle}/${repo.name}`}
+              />
+            )}
             {ready && (content.value ? (
               <RepoCloneDropdown
                 cloneRemoteUrl={content.value.clone_remote_url}
