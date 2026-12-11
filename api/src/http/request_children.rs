@@ -23,7 +23,7 @@ pub(crate) async fn get(
     let after_id = query
         .cursor
         .as_deref()
-        .map(super::requests::parse_request_list_cursor)
+        .map(super::requests::parse_request_id_cursor)
         .transpose()?;
     let user = crate::auth::scope::optional_scope_user(&state, &headers).await?;
     let snapshot = state
@@ -34,7 +34,7 @@ pub(crate) async fn get(
             &repo_name,
             &request_id,
             user.as_ref().map(|user| user.id.as_str()),
-            after_id.as_deref(),
+            after_id,
             query.limit.unwrap_or(REQUEST_LIST_DEFAULT_PAGE_SIZE),
         )
         .await?;

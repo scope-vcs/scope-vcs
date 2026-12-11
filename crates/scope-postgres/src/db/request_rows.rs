@@ -10,11 +10,11 @@ use {
 };
 
 mod list;
+pub use list::{RequestListCursor, RequestListPageQuery, RequestListRow};
 pub(super) use list::{
     RequestListModel, RequestListReader, request_list_condition, request_list_page,
     request_list_projection, request_list_rows,
 };
-pub use list::{RequestListPageQuery, RequestListRow};
 
 pub(super) async fn request_by_id<C>(
     conn: &C,

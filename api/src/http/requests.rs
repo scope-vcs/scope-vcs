@@ -35,7 +35,7 @@ use scope_domain::{
         RequestViewer, StartRequestInput, request_actor_role, validate_start_request_view,
     },
 };
-use scope_postgres::db::RepositoryReadPolicy;
+use scope_postgres::db::{RepositoryReadPolicy, RequestListCursor};
 use serde::Deserialize;
 
 mod access;
@@ -70,7 +70,7 @@ pub(crate) async fn list_requests(
 ) -> Result<Json<RequestListResponse>, ApiError> {
     let (repo, viewer_user_id) =
         repo_metadata_and_access(&state, &viewer, &owner, &repo_name).await?;
-    let after_id = query
+    let after = query
         .cursor
         .as_deref()
         .map(parse_request_list_cursor)
@@ -87,7 +87,7 @@ pub(crate) async fn list_requests(
             viewer_user_id: viewer_user_id.as_deref(),
             access: repo.access.clone(),
             views: &repo.views,
-            after_id: after_id.as_deref(),
+            after,
             name: query.name.as_deref(),
             limit: (limit + 1) as u64,
         })
@@ -95,9 +95,10 @@ pub(crate) async fn list_requests(
     let has_more = requests.len() > limit;
     requests.truncate(limit);
     let next_cursor = if has_more {
-        requests
-            .last()
-            .map(|request| encode_request_list_cursor(&request.id))
+        requests.last().map(|request| match after {
+            Some(RequestListCursor::LegacyId(_)) => format!("v1:{}", request.id),
+            _ => format!("v2:{}:{}", request.created_at_unix, request.id),
+        })
     } else {
         None
     };
@@ -125,16 +126,26 @@ pub(crate) async fn list_requests(
     }))
 }
 
-pub(crate) fn parse_request_list_cursor(value: &str) -> Result<String, ApiError> {
+fn parse_request_list_cursor(value: &str) -> Result<RequestListCursor<'_>, ApiError> {
+    let Some(position) = value.strip_prefix("v2:") else {
+        return parse_request_id_cursor(value).map(RequestListCursor::LegacyId);
+    };
+    let invalid = || ApiError::bad_request("invalid request list cursor");
+    let (timestamp, id) = position.split_once(':').ok_or_else(invalid)?;
+    if !timestamp.bytes().all(|byte| byte.is_ascii_digit()) || id.is_empty() || id.contains(':') {
+        return Err(invalid());
+    }
+    Ok(RequestListCursor::Created {
+        created_at_unix: timestamp.parse().map_err(|_| invalid())?,
+        id,
+    })
+}
+
+pub(super) fn parse_request_id_cursor(value: &str) -> Result<&str, ApiError> {
     value
         .strip_prefix("v1:")
         .filter(|id| !id.is_empty() && !id.contains(':'))
-        .map(str::to_string)
         .ok_or_else(|| ApiError::bad_request("invalid request list cursor"))
-}
-
-fn encode_request_list_cursor(last_id: &str) -> String {
-    format!("v1:{last_id}")
 }
 
 pub(crate) async fn get_request(
