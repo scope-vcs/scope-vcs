@@ -4,7 +4,7 @@ import { PendingSurface } from '@/components/pending-surface'
 import { RelativeTimestamp } from '@/components/timestamp'
 import { Button } from '@/components/ui/button'
 import { Popover } from '@/components/ui/popover'
-import { TextSkeleton } from '@/components/ui/text-skeleton'
+import { TextSkeleton } from '@/components/ui/skeleton'
 import { formatUnixDayLabel, unixCalendarDay } from '@/lib/date-format'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { useHydrated } from '@/lib/use-hydrated'
@@ -70,9 +70,8 @@ function RequestActivityTimelinePanel({
   })
   if (resource.status === 'failed') {
     return (
-      <PanelState className="min-h-40" tone="error">
+      <PanelState className="min-h-40" onRetry={resource.retry} tone="error">
         <span>{resource.error}</span>
-        <Button onClick={resource.retry} size="sm" variant="secondary">Retry</Button>
       </PanelState>
     )
   }

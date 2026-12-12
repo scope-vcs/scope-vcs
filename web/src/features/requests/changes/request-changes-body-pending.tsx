@@ -1,5 +1,5 @@
 import { PendingSurface } from '@/components/pending-surface'
-import { TextSkeleton, type TextSkeletonLength } from '@/components/ui/text-skeleton'
+import { TextSkeleton, type TextSkeletonLength } from '@/components/ui/skeleton'
 import { DiffSkeleton } from '@/features/review/diff-skeleton'
 
 const PENDING_CHANGES: { id: string; length: TextSkeletonLength }[] = [

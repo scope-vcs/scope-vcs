@@ -1,11 +1,7 @@
 import { createApiClient } from '@/api/client'
 import { noContent } from '@/api/http'
-import type {
-  CompleteBrowserCliLoginInput,
-  CompleteCliLoginInput,
-  RevokeCliSessionInput,
-} from './cli-login-input'
-import { ApiRouteTemplates, buildApiPath } from './types.generated'
+import { apiPath } from './paths'
+import { ApiRouteTemplates } from './types.generated'
 import {
   BrowserLoginCompleteResponseValidator,
   CliExchangeGrantResponseValidator,
@@ -13,25 +9,46 @@ import {
   DeviceLoginCompleteResponseValidator,
 } from './validators.generated'
 
-export async function completeCliLoginForRequest(
-  data: CompleteCliLoginInput,
-) {
+export type CompleteCliLoginInput = { code: string }
+export type CompleteBrowserCliLoginInput = { requestId: string }
+export type RevokeCliSessionInput = { sessionId: string }
+
+export function parseCompleteCliLoginInput(input: unknown): CompleteCliLoginInput {
+  const code = (input as Partial<CompleteCliLoginInput> | null)?.code
+  const normalized = typeof code === 'string'
+    ? code.trim().replaceAll('-', '').replace(/\s/g, '').toUpperCase()
+    : ''
+  if (!normalized) {
+    throw new Error('CLI login code is required.')
+  }
+  return { code: normalized }
+}
+
+export function parseCompleteBrowserCliLoginInput(input: unknown): CompleteBrowserCliLoginInput {
+  return { requestId: prefixedId((input as Partial<CompleteBrowserCliLoginInput> | null)?.requestId, 'cli_browser_', 'CLI browser login request is invalid.') }
+}
+
+export function parseRevokeCliSessionInput(input: unknown): RevokeCliSessionInput {
+  return { sessionId: prefixedId((input as Partial<RevokeCliSessionInput> | null)?.sessionId, 'cli_sess_', 'CLI session is invalid.') }
+}
+
+function prefixedId(value: unknown, prefix: string, message: string) {
+  const id = typeof value === 'string' ? value.trim() : ''
+  if (!id.startsWith(prefix)) throw new Error(message)
+  return id
+}
+
+export async function completeCliLoginForRequest(data: CompleteCliLoginInput) {
   return createApiClient().post(
-    buildApiPath(ApiRouteTemplates.cliDeviceLoginComplete, {
-      user_code: data.code,
-    }),
+    apiPath(ApiRouteTemplates.cliDeviceLoginComplete, { user_code: data.code }),
     DeviceLoginCompleteResponseValidator,
     { auth: 'required' },
   )
 }
 
-export async function completeBrowserCliLoginForRequest(
-  data: CompleteBrowserCliLoginInput,
-) {
+export async function completeBrowserCliLoginForRequest(data: CompleteBrowserCliLoginInput) {
   return createApiClient().post(
-    buildApiPath(ApiRouteTemplates.cliBrowserLoginComplete, {
-      request_id: data.requestId,
-    }),
+    apiPath(ApiRouteTemplates.cliBrowserLoginComplete, { request_id: data.requestId }),
     BrowserLoginCompleteResponseValidator,
     { auth: 'required' },
   )
@@ -46,18 +63,12 @@ export async function createCliExchangeGrantForRequest() {
 }
 
 export async function listCliSessionsForRequest() {
-  return createApiClient().get(
-    ApiRouteTemplates.cliSessions,
-    CliSessionsResponseValidator,
-    { auth: 'required' },
-  )
+  return createApiClient().get(ApiRouteTemplates.cliSessions, CliSessionsResponseValidator, { auth: 'required' })
 }
 
 export async function revokeCliSessionForRequest(data: RevokeCliSessionInput) {
   return createApiClient().delete(
-    buildApiPath(ApiRouteTemplates.cliSessionById, {
-      session_id: data.sessionId,
-    }),
+    apiPath(ApiRouteTemplates.cliSessionById, { session_id: data.sessionId }),
     noContent,
     { auth: 'required' },
   )

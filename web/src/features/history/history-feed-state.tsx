@@ -1,7 +1,6 @@
 import { PanelState } from '@/components/empty-state'
 import { PendingSurface } from '@/components/pending-surface'
-import { Button } from '@/components/ui/button'
-import { TextSkeleton } from '@/components/ui/text-skeleton'
+import { TextSkeleton } from '@/components/ui/skeleton'
 import type { ReactNode } from 'react'
 import type { useHistoryFeed } from './history-feed'
 
@@ -19,9 +18,8 @@ export function HistoryFeedState({
 }) {
   if (resource.status === 'failed') {
     return (
-      <PanelState tone="error">
+      <PanelState onRetry={resource.retry} tone="error">
         <span>{resource.error}</span>
-        <Button onClick={resource.retry} size="sm" variant="secondary">Retry</Button>
       </PanelState>
     )
   }

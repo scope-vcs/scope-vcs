@@ -1,5 +1,5 @@
 import { createApiClient } from '@/api/client'
-import { parseRepoParams } from '@/api/repo-params'
+import { parseRepoParams } from '@/api/input-primitives'
 import {
   loadRepoGitHubWorkflowJobLogForRequest,
   loadRepoGitHubWorkflowRunForRequest,

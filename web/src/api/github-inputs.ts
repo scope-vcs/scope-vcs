@@ -13,7 +13,7 @@ import type {
   SetRepoGitHubRunImportCountInput,
   StartRepoGitHubIssueImportInput,
 } from './types'
-import { parseRepoParams } from './repo-params'
+import { parseRepoParams, requiredText } from './input-primitives'
 import { parseViewId } from './repo-views'
 
 export const GITHUB_RUN_IMPORT_MAX_COUNT = 1000
@@ -151,12 +151,6 @@ export function parseSetRepoGitHubReviewBotsInput(input: unknown): SetRepoGitHub
     throw new Error('Review bots must be a list of GitHub logins.')
   }
   return { ...params, bots: bots.map(({ login, required }) => ({ login, required })) }
-}
-
-function requiredText(value: unknown, message: string) {
-  const text = typeof value === 'string' ? value.trim() : ''
-  if (!text) throw new Error(message)
-  return text
 }
 
 function positiveId(value: unknown, message: string) {

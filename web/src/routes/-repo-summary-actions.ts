@@ -1,6 +1,6 @@
 import { isNotFoundError } from '@/api/http'
 import { loadRepoLiveStateForRequest } from '@/api/repo-detail'
-import { parseRepoParams } from '@/api/repo-params'
+import { parseRepoParams } from '@/api/input-primitives'
 import type { RepoParams } from '@/api/types'
 import {
   acceptRepoSummary,

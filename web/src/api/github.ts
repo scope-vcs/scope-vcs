@@ -15,19 +15,8 @@ import type {
   SetRepoGitHubRunImportCountInput,
   StartRepoGitHubIssueImportInput,
 } from './types'
-import type {
-  GitHubAuthorizeResponse,
-  GitHubChecksResponse,
-  GitHubConnectionResponse,
-  GitHubConnectionTestResponse,
-  GitHubSetupResponse,
-  GitHubWorkflowJobLogResponse,
-  GitHubWorkflowRunDetailResponse,
-  GitHubWorkflowRunsResponse,
-  GitHubWorkflowNamesResponse,
-} from './types.generated'
-import { repoRoute } from './paths'
-import { ApiRouteTemplates, buildApiPath } from './types.generated'
+import { apiPath } from './paths'
+import { ApiRouteTemplates } from './types.generated'
 import {
   GitHubAuthorizeResponseValidator,
   GitHubChecksResponseValidator,
@@ -43,9 +32,9 @@ import {
 export async function loadRepoGitHubConnectionForRequest(
   data: RepoParams,
   signal?: AbortSignal,
-): Promise<GitHubConnectionResponse> {
+) {
   return createApiClient().get(
-    repoRoute(ApiRouteTemplates.repoGitHub, data),
+    apiPath(ApiRouteTemplates.repoGitHub, data),
     GitHubConnectionResponseValidator,
     { auth: 'required', signal },
   )
@@ -57,9 +46,9 @@ export function currentWebOrigin() {
 
 export async function startRepoGitHubAuthorizationForRequest(
   data: RepoGitHubAuthorizeInput,
-): Promise<GitHubAuthorizeResponse> {
+) {
   return createApiClient().post(
-    repoRoute(ApiRouteTemplates.repoGitHubAuthorize, data),
+    apiPath(ApiRouteTemplates.repoGitHubAuthorize, data),
     GitHubAuthorizeResponseValidator,
     { auth: 'required', body: { web_origin: data.web_origin } },
   )
@@ -67,7 +56,7 @@ export async function startRepoGitHubAuthorizationForRequest(
 
 export async function completeGitHubSetupForRequest(
   data: GitHubSetupInput,
-): Promise<GitHubSetupResponse> {
+) {
   return createApiClient().post(
     ApiRouteTemplates.githubSetup,
     GitHubSetupResponseValidator,
@@ -83,9 +72,9 @@ function changeRepoGitHub(
   template: string,
   data: RepoParams,
   body?: unknown,
-): Promise<GitHubConnectionResponse> {
+) {
   return createApiClient()[method](
-    repoRoute(template, data),
+    apiPath(template, data),
     GitHubConnectionResponseValidator,
     { auth: 'required', body },
   )
@@ -122,9 +111,9 @@ export async function disconnectRepoGitHubForRequest(data: RepoParams) {
 
 export async function testRepoGitHubConnectionForRequest(
   data: RepoParams,
-): Promise<GitHubConnectionTestResponse> {
+) {
   return createApiClient().post(
-    repoRoute(ApiRouteTemplates.repoGitHubConnectionTest, data),
+    apiPath(ApiRouteTemplates.repoGitHubConnectionTest, data),
     GitHubConnectionTestResponseValidator,
     { auth: 'required' },
   )
@@ -133,9 +122,9 @@ export async function testRepoGitHubConnectionForRequest(
 export async function loadRepoGitHubChecksForRequest(
   data: RepoParams,
   signal?: AbortSignal,
-): Promise<GitHubChecksResponse> {
+) {
   return createApiClient().get(
-    repoRoute(ApiRouteTemplates.repoGitHubChecks, data),
+    apiPath(ApiRouteTemplates.repoGitHubChecks, data),
     GitHubChecksResponseValidator,
     { auth: 'required', signal },
   )
@@ -172,13 +161,9 @@ export async function startRepoGitHubIssueImportForRequest(data: StartRepoGitHub
 export async function loadRepoGitHubWorkflowRunsForRequest(
   data: RepoGitHubWorkflowRunsInput,
   api: ApiClient = createApiClient(),
-): Promise<GitHubWorkflowRunsResponse> {
-  const query = new URLSearchParams()
-  if (data.workflow) query.set('workflow', data.workflow)
-  if (data.after) query.set('after', data.after)
-  const suffix = query.size ? `?${query}` : ''
+) {
   return api.get(
-    `${repoRoute(ApiRouteTemplates.repoGitHubWorkflowRuns, data)}${suffix}`,
+    apiPath(ApiRouteTemplates.repoGitHubWorkflowRuns, data, { workflow: data.workflow, after: data.after }),
     GitHubWorkflowRunsResponseValidator,
     { auth: 'optional' },
   )
@@ -187,9 +172,9 @@ export async function loadRepoGitHubWorkflowRunsForRequest(
 export async function loadRepoGitHubWorkflowNamesForRequest(
   data: RepoParams,
   api: ApiClient = createApiClient(),
-): Promise<GitHubWorkflowNamesResponse> {
+) {
   return api.get(
-    repoRoute(ApiRouteTemplates.repoGitHubWorkflowNames, data),
+    apiPath(ApiRouteTemplates.repoGitHubWorkflowNames, data),
     GitHubWorkflowNamesResponseValidator,
     { auth: 'optional' },
   )
@@ -197,13 +182,9 @@ export async function loadRepoGitHubWorkflowNamesForRequest(
 
 export async function loadRepoGitHubWorkflowRunForRequest(
   data: RunActionInput,
-): Promise<GitHubWorkflowRunDetailResponse> {
+) {
   return createApiClient().get(
-    buildApiPath(ApiRouteTemplates.repoGitHubWorkflowRun, {
-      owner: data.owner,
-      repo: data.repo,
-      run_id: data.run_id,
-    }),
+    apiPath(ApiRouteTemplates.repoGitHubWorkflowRun, data),
     GitHubWorkflowRunDetailResponseValidator,
     { auth: 'optional' },
   )
@@ -211,14 +192,9 @@ export async function loadRepoGitHubWorkflowRunForRequest(
 
 export async function loadRepoGitHubWorkflowJobLogForRequest(
   data: RepoGitHubWorkflowJobLogInput,
-): Promise<GitHubWorkflowJobLogResponse> {
+) {
   return createApiClient().get(
-    buildApiPath(ApiRouteTemplates.repoGitHubWorkflowJobLog, {
-      owner: data.owner,
-      repo: data.repo,
-      run_id: data.run_id,
-      job_id: data.job_id,
-    }),
+    apiPath(ApiRouteTemplates.repoGitHubWorkflowJobLog, data),
     GitHubWorkflowJobLogResponseValidator,
     { auth: 'optional' },
   )

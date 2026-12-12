@@ -1,49 +1,33 @@
 import { createApiClient } from '@/api/client'
-import { requestRoute } from '@/api/paths'
+import { apiPath } from '@/api/paths'
 import type { RequestParams } from '@/api/types'
 import type {
   AuthorizeRequestAutoMergeRequest,
   CancelRequestAutoMergeRequest,
-  RequestAutoMergeResponse,
 } from '@/api/types.generated'
 import { ApiRouteTemplates } from '@/api/types.generated'
-import {
-  RequestAutoMergeResponseValidator,
-} from '@/api/validators.generated'
+import { RequestAutoMergeResponseValidator } from '@/api/validators.generated'
 
-export type AuthorizeRequestAutoMergeInput = RequestParams &
-  AuthorizeRequestAutoMergeRequest
+export type AuthorizeRequestAutoMergeInput = RequestParams & AuthorizeRequestAutoMergeRequest
 
-export type CancelRequestAutoMergeInput = RequestParams &
-  CancelRequestAutoMergeRequest
+export type CancelRequestAutoMergeInput = RequestParams & CancelRequestAutoMergeRequest
 
-export async function authorizeRequestAutoMergeForRequest(
-  input: AuthorizeRequestAutoMergeInput,
-): Promise<RequestAutoMergeResponse> {
+export async function authorizeRequestAutoMergeForRequest({
+  expected_head_oid,
+  expected_revision_id,
+  ...input
+}: AuthorizeRequestAutoMergeInput) {
   return createApiClient().post(
-    requestRoute(ApiRouteTemplates.repoRequestAutoMerge, input),
+    apiPath(ApiRouteTemplates.repoRequestAutoMerge, input),
     RequestAutoMergeResponseValidator,
-    {
-      auth: 'required',
-      body: {
-        expected_head_oid: input.expected_head_oid,
-        expected_revision_id: input.expected_revision_id,
-      } satisfies AuthorizeRequestAutoMergeRequest,
-    },
+    { auth: 'required', body: { expected_head_oid, expected_revision_id } },
   )
 }
 
-export async function cancelRequestAutoMergeForRequest(
-  input: CancelRequestAutoMergeInput,
-): Promise<RequestAutoMergeResponse> {
+export async function cancelRequestAutoMergeForRequest({ expected_intent_id, ...input }: CancelRequestAutoMergeInput) {
   return createApiClient().delete(
-    requestRoute(ApiRouteTemplates.repoRequestAutoMerge, input),
+    apiPath(ApiRouteTemplates.repoRequestAutoMerge, input),
     RequestAutoMergeResponseValidator,
-    {
-      auth: 'required',
-      body: {
-        expected_intent_id: input.expected_intent_id,
-      } satisfies CancelRequestAutoMergeRequest,
-    },
+    { auth: 'required', body: { expected_intent_id } },
   )
 }

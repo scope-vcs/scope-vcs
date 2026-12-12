@@ -3,8 +3,8 @@ import {
   createCliExchangeGrantForRequest,
   listCliSessionsForRequest,
   revokeCliSessionForRequest,
+  parseRevokeCliSessionInput,
 } from '@/api/cli-login'
-import { parseRevokeCliSessionInput } from '@/api/cli-login-input'
 import { ApplicationTopbar } from '@/components/application-topbar'
 import { AppShell } from '@/components/app-shell'
 import { CopyableCodeBlock } from '@/components/copyable-code-block'

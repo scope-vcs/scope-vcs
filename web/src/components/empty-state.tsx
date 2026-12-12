@@ -1,3 +1,4 @@
+import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import type { ReactNode } from 'react'
 
@@ -51,12 +52,14 @@ export function PanelState({
   busy,
   children,
   className,
+  onRetry,
   role,
   tone = 'muted',
 }: {
   busy?: boolean
   children: ReactNode
   className?: string
+  onRetry?: () => void
   role?: 'alert'
   tone?: 'error' | 'muted'
 }) {
@@ -71,6 +74,7 @@ export function PanelState({
       role={role}
     >
       {children}
+      {onRetry && <Button onClick={onRetry} size="sm" type="button" variant="secondary">Retry</Button>}
     </div>
   )
 }

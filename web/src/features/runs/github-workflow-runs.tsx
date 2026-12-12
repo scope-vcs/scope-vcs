@@ -10,7 +10,7 @@ import { WorkbenchBar, WorkbenchBody, WorkbenchPane } from '@/components/page-he
 import { RelativeTimestamp } from '@/components/timestamp'
 import { Button } from '@/components/ui/button'
 import { Select } from '@/components/ui/select'
-import { TextSkeleton } from '@/components/ui/text-skeleton'
+import { TextSkeleton } from '@/components/ui/skeleton'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { cn } from '@/lib/utils'
 import { useAuth } from '@clerk/tanstack-react-start'

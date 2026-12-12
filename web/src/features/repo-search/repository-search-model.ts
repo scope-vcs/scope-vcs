@@ -6,7 +6,6 @@ import type {
   RequestQueueItemResponse,
 } from '../../api/types.generated'
 import { displayRouteFilePath } from '../../lib/route-file'
-import { matchingRepositoryFiles } from '../repo-detail/repository-file-navigation'
 import type { RepositoryVersion } from '../repo-detail/repository-version'
 
 export type RepositorySearchFilter = 'all' | 'requests' | 'asks' | 'updates' | 'visibility' | 'files'
@@ -125,4 +124,14 @@ export function repositorySearchGroups({
     })
   }
   return groups.filter((group) => group.rows.length > 0)
+}
+
+type RepositoryPath = { path: string }
+
+const REPOSITORY_FILE_MATCH_LIMIT = 100
+
+function matchingRepositoryFiles<T extends RepositoryPath>(files: readonly T[], query: string) {
+  const needle = query.trim().toLowerCase()
+  const matches = files.filter((file) => displayRouteFilePath(file.path).toLowerCase().includes(needle))
+  return { shown: matches.slice(0, REPOSITORY_FILE_MATCH_LIMIT), total: matches.length }
 }

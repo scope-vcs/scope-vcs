@@ -1,9 +1,16 @@
 import { cn } from '@/lib/utils'
 import { clsx } from 'clsx'
 import { ChevronRight } from 'lucide-react'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react'
 import type { AnsiTone, LogStyle } from './run-log-ansi'
-import { logBlocks } from './run-log-blocks'
 import { lineByNumber, visibleLogLines, type LogLine } from './run-log-lines'
 import { logLinePieces, type LogMatch } from './run-log-search'
 
@@ -275,4 +282,16 @@ export function RunLogPlaceholder() {
       ))}
     </div>
   )
+}
+
+const LOG_BLOCK_LINES = 200
+
+type LogBlock<Line> = { start: number; lines: Line[] }
+
+function logBlocks<Line>(lines: readonly Line[]): LogBlock<Line>[] {
+  const blocks: LogBlock<Line>[] = []
+  for (let start = 0; start < lines.length; start += LOG_BLOCK_LINES) {
+    blocks.push({ start, lines: lines.slice(start, start + LOG_BLOCK_LINES) })
+  }
+  return blocks
 }

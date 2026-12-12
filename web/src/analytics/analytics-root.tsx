@@ -8,16 +8,11 @@ import { useHydrated } from '@/lib/use-hydrated'
 import {
   analyticsBootstrapResource,
   loadAnalyticsBootstrap,
-} from './bootstrap'
-import {
   applyAnalyticsIdentityTransition,
   type AnalyticsEventContext,
-} from './client-identity'
+} from './bootstrap'
 import { installBrowserDiagnostics } from './browser-diagnostics'
-import {
-  expectedIdentityKey,
-  resolveAnalyticsIdentity,
-} from './identity'
+import { expectedIdentityKey, resolveAnalyticsIdentity } from './identity'
 import { pageViewProperties } from './privacy'
 import { analyticsRouteForId } from './routes'
 

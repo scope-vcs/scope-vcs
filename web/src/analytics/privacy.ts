@@ -1,9 +1,5 @@
 import { safeFrontendErrorFrames, safeFrontendErrorName } from './error-location'
-import type { CaptureResult, Properties, Property } from './types'
-import {
-  analyticsRouteForName,
-  type AnalyticsRoute,
-} from './routes'
+import { analyticsRouteForName, type AnalyticsRoute } from './routes'
 
 const transportPropertyNames = [
   '$user_id',
@@ -46,26 +42,33 @@ export function pageViewProperties(
   route: AnalyticsRoute,
   context: PageViewContext,
 ): Properties {
+  const search = new URLSearchParams(context.search)
+  return pageProperties(route, context.origin, (name) => search.get(name), context.referrer)
+}
+
+function pageProperties(
+  route: AnalyticsRoute,
+  origin: string,
+  campaignValue: (name: string) => Property,
+  referrerValue: Property,
+): Properties {
   const properties: Properties = {
-    $current_url: `${context.origin}${route.path}`,
-    $host: new URL(context.origin).host,
+    $current_url: `${origin}${route.path}`,
+    $host: new URL(origin).host,
     $pathname: route.path,
     route_name: route.name,
   }
-  const referrer = externalReferrer(context.referrer, context.origin)
+  for (const propertyName of campaignPropertyNames) {
+    const value = campaignValue(propertyName)
+    if (typeof value === 'string' && campaignValuePattern.test(value)) {
+      properties[propertyName] = value
+    }
+  }
+  const referrer = typeof referrerValue === 'string' ? externalReferrer(referrerValue, origin) : null
   if (referrer) {
     properties.$referrer = referrer.origin
     properties.$referring_domain = referrer.host
   }
-
-  const search = new URLSearchParams(context.search)
-  for (const propertyName of campaignPropertyNames) {
-    const value = search.get(propertyName)
-    if (value && campaignValuePattern.test(value)) {
-      properties[propertyName] = value
-    }
-  }
-
   return properties
 }
 
@@ -98,32 +101,19 @@ export function sanitizeCapture(
 
   if (capture.event !== '$pageview') return null
 
-  const routeName = capture.properties.route_name
-  if (typeof routeName !== 'string') return null
-
-  const route = analyticsRouteForName(routeName)
+  const route = safeRoute(capture.properties.route_name)
   if (!route) return null
 
-  const origin = new URL(siteOrigin).origin
-  const properties: Properties = {
-    ...transportProperties(capture.properties),
-    $current_url: `${origin}${route.path}`,
-    $host: new URL(origin).host,
-    $pathname: route.path,
-    route_name: route.name,
-  }
-
-  copyCampaignProperties(capture.properties, properties)
-  copyExternalReferrer(capture.properties, properties, origin)
-
-  return withoutPersonMutations(capture, properties)
+  return finalizeCapture(capture, pageProperties(
+    route,
+    new URL(siteOrigin).origin,
+    (name) => capture.properties[name],
+    capture.properties.$referrer,
+  ))
 }
 
-function withoutPersonMutations(
-  capture: CaptureResult,
-  properties: Properties,
-) {
-  const sanitized = { ...capture, properties }
+function finalizeCapture(capture: CaptureResult, properties: Properties) {
+  const sanitized = { ...capture, properties: { ...transportProperties(capture.properties), ...properties } }
   delete sanitized.$set
   delete sanitized.$set_once
   delete sanitized.$unset
@@ -169,8 +159,7 @@ function sanitizeFrontendError(capture: CaptureResult) {
 
   const errorName = safeFrontendErrorName(capture.properties.error_name)
   const errorFrames = safeFrontendErrorFrames(capture.properties.error_frames)
-  return withoutPersonMutations(capture, {
-    ...transportProperties(capture.properties),
+  return finalizeCapture(capture, {
     error_kind: errorKind,
     error_origin: errorOrigin,
     ...errorName && { error_name: errorName },
@@ -194,8 +183,7 @@ function sanitizeWebVital(capture: CaptureResult) {
     return null
   }
 
-  return withoutPersonMutations(capture, {
-    ...transportProperties(capture.properties),
+  return finalizeCapture(capture, {
     metric,
     route_name: route.name,
     value,
@@ -221,8 +209,7 @@ function sanitizeRunLogTiming(capture: CaptureResult) {
     return null
   }
 
-  return withoutPersonMutations(capture, {
-    ...transportProperties(capture.properties),
+  return finalizeCapture(capture, {
     duration_ms: durationMs,
     log_bytes: logBytes,
     log_source: logSource,
@@ -242,8 +229,7 @@ function sanitizeMarketingCtaClick(capture: CaptureResult) {
     return null
   }
 
-  return withoutPersonMutations(capture, {
-    ...transportProperties(capture.properties),
+  return finalizeCapture(capture, {
     action,
     platform,
     route_name: route.name,
@@ -264,30 +250,6 @@ function safeRoute(routeName: Property) {
     : null
 }
 
-function copyCampaignProperties(source: Properties, target: Properties) {
-  for (const propertyName of campaignPropertyNames) {
-    const value = source[propertyName]
-    if (typeof value === 'string' && campaignValuePattern.test(value)) {
-      target[propertyName] = value
-    }
-  }
-}
-
-function copyExternalReferrer(
-  source: Properties,
-  target: Properties,
-  siteOrigin: string,
-) {
-  const value = source.$referrer
-  if (typeof value !== 'string') return
-
-  const referrer = externalReferrer(value, siteOrigin)
-  if (!referrer) return
-
-  target.$referrer = referrer.origin
-  target.$referring_domain = referrer.host
-}
-
 function externalReferrer(referrer: string, siteOrigin: string) {
   if (!referrer) return null
 
@@ -301,4 +263,17 @@ function externalReferrer(referrer: string, siteOrigin: string) {
 
 function isPostHogProperty(value: Property): value is Property {
   return value !== undefined
+}
+
+export type Property = unknown
+export type Properties = Record<string, Property>
+
+export type CaptureResult = {
+  event: string
+  properties: Properties
+  uuid: string
+  timestamp?: string
+  $set?: Properties
+  $set_once?: Properties
+  $unset?: string[]
 }

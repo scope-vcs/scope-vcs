@@ -1,17 +1,9 @@
-import type { ReactNode } from 'react'
-import { useMemo, useState } from 'react'
+import { type ReactNode, useMemo, useState } from 'react'
 import { Button } from '@/components/ui/button'
-import { BlockSkeleton } from '@/components/ui/block-skeleton'
-import { TextSkeleton, type TextSkeletonLength } from '@/components/ui/text-skeleton'
+import { BlockSkeleton, TextSkeleton, type TextSkeletonLength } from '@/components/ui/skeleton'
 import { VisibilityBadge, VisibilityLegend } from '@/components/visibility-badge'
 import { cn } from '@/lib/utils'
-import {
-  ChevronDown,
-  ChevronRight,
-  File,
-  Folder,
-  FolderOpen,
-} from 'lucide-react'
+import { ChevronDown, ChevronRight, File, Folder, FolderOpen } from 'lucide-react'
 import {
   buildFileSystemTree,
   ancestorFolderKeys,

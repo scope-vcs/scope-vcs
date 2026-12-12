@@ -1,15 +1,10 @@
 import { forceSignedOut } from '@/auth-mode'
-import {
-  ClerkFailed,
-  ClerkLoaded,
-  ClerkLoading,
-  SignIn,
-  SignUp,
-} from '@clerk/tanstack-react-start'
+import { ClerkFailed, ClerkLoaded, ClerkLoading, SignIn, SignUp } from '@clerk/tanstack-react-start'
 import { AuthFailureState, type AuthAction } from './auth-failure-state'
 import { AuthLayout } from './auth-layout'
-import { AuthLoadingState } from './auth-loading-state'
 import { Entrance } from '@/components/entrance'
+import { PendingSurface } from '@/components/pending-surface'
+import { BlockSkeleton } from '@/components/ui/skeleton'
 
 const authFormAppearance = {
   options: { elevation: 'flush' },
@@ -50,5 +45,21 @@ export function ClerkAuthRoute({ action }: { action: AuthAction }) {
         </>
       )}
     </AuthLayout>
+  )
+}
+
+function AuthLoadingState({ label }: { label: string }) {
+  return (
+    <PendingSurface
+      className="min-h-[220px] w-full"
+      label={label}
+      onRetry={() => window.location.reload()}
+    >
+      <div className="space-y-3">
+        <BlockSkeleton className="h-11 w-full" />
+        <BlockSkeleton className="h-11 w-full" />
+        <BlockSkeleton className="h-11 w-full" />
+      </div>
+    </PendingSurface>
   )
 }

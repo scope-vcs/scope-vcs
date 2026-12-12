@@ -1,6 +1,7 @@
+import { useCopiedFlag, writeClipboard } from '@/lib/clipboard'
 import { cn } from '@/lib/utils'
 import { Search } from 'lucide-react'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import type { LogLine } from './run-log-lines'
 import { findLogMatches, type LogMatch } from './run-log-search'
 import type { RunLogFocus } from './run-log-text'
@@ -135,19 +136,10 @@ const TOOL_BUTTON_CLASS =
   'inline-flex h-7 shrink-0 items-center rounded-md px-2 text-xs text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-45 aria-pressed:bg-muted aria-pressed:text-foreground'
 
 function CopyButton({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false)
-
-  useEffect(() => {
-    if (!copied) return
-    const timer = setTimeout(() => setCopied(false), COPY_CONFIRMATION_MS)
-    return () => clearTimeout(timer)
-  }, [copied])
+  const [copied, setCopied] = useCopiedFlag(COPY_CONFIRMATION_MS)
 
   async function handleCopy() {
-    try {
-      await navigator.clipboard.writeText(text)
-      setCopied(true)
-    } catch {}
+    if (await writeClipboard(text)) setCopied(true)
   }
 
   return (

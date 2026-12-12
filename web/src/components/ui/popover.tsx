@@ -1,6 +1,13 @@
 import { cn } from '@/lib/utils'
-import { autoPopoverOffset } from '../popover-position'
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from 'react'
 
 type PopoverTriggerProps = {
   'aria-controls': string
@@ -119,4 +126,24 @@ export function Popover({
       )}
     </div>
   )
+}
+
+const VIEWPORT_GUTTER = 16
+
+function autoPopoverOffset({
+  anchorLeft,
+  anchorWidth,
+  panelWidth,
+  viewportWidth,
+}: {
+  anchorLeft: number
+  anchorWidth: number
+  panelWidth: number
+  viewportWidth: number
+}) {
+  const lastPanelLeft = viewportWidth - VIEWPORT_GUTTER - panelWidth
+  if (anchorLeft <= lastPanelLeft) return Math.max(VIEWPORT_GUTTER, anchorLeft) - anchorLeft
+  const endAligned = anchorLeft + anchorWidth - panelWidth
+  if (endAligned >= VIEWPORT_GUTTER && endAligned <= lastPanelLeft) return endAligned - anchorLeft
+  return Math.max(VIEWPORT_GUTTER, lastPanelLeft) - anchorLeft
 }

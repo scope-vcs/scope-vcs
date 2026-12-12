@@ -1,7 +1,6 @@
 import { WorkbenchBar, WorkbenchBody, WorkbenchPane } from '@/components/page-header'
 import { PendingSurface } from '@/components/pending-surface'
-import { BlockSkeleton } from '@/components/ui/block-skeleton'
-import { TextSkeleton, type TextSkeletonLength } from '@/components/ui/text-skeleton'
+import { BlockSkeleton, TextSkeleton, type TextSkeletonLength } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import {
   RUN_HISTORY_ROW_CLASS,

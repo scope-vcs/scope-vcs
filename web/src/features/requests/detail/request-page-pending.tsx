@@ -1,7 +1,10 @@
 import { PendingSurface } from '@/components/pending-surface'
-import { BlockSkeleton } from '@/components/ui/block-skeleton'
-import { LineSkeleton, type LineSkeletonLength } from '@/components/ui/line-skeleton'
-import { TextSkeleton } from '@/components/ui/text-skeleton'
+import {
+  BlockSkeleton,
+  TextSkeleton,
+  LineSkeleton,
+  type LineSkeletonLength,
+} from '@/components/ui/skeleton'
 import { useAuth } from '@clerk/tanstack-react-start'
 import { useParams } from '@tanstack/react-router'
 import { REQUEST_DISCUSSION_CONTENT_CLASS } from './request-content-layout'

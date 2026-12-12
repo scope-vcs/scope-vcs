@@ -1,5 +1,5 @@
 import { loadHistoryPageForRequest } from '@/api/history'
-import { parseRepoViewInput } from '@/api/repo-params'
+import { parseRepoViewInput } from '@/api/input-primitives'
 import { createServerFn } from '@tanstack/react-start'
 import { getRequest } from '@tanstack/react-start/server'
 

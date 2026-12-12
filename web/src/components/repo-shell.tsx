@@ -1,23 +1,14 @@
 import type { RepoParams } from '@/api/types'
-import type { RepoSummaryResponse } from '@/api/types.generated'
-import {
-  ApplicationTopbar,
-  type TopbarItem,
-} from '@/components/application-topbar'
+import type { RepoSummaryResponse, RepositoryActor } from '@/api/types.generated'
+import { ApplicationTopbar, type TopbarItem } from '@/components/application-topbar'
 import { AppShell } from '@/components/app-shell'
-import { BlockSkeleton } from '@/components/ui/block-skeleton'
-import {
-  activeRepoSection,
-  pendingRepoSections,
-  repoSectionsForActor,
-} from '@/components/repo-section-model'
+import { BlockSkeleton } from '@/components/ui/skeleton'
 import { repoResourceScope } from '@/features/repo-detail/repo-resource-scope'
 import { RepositorySearch } from '@/features/repo-search/repository-search'
 import { RepositorySearchProvider } from '@/features/repo-search/repository-search-context'
-import { useRequestReturnLocation } from '@/features/requests/detail/use-request-return-location'
 import { useAuth } from '@clerk/tanstack-react-start'
 import { Link, useLocation, useRouter } from '@tanstack/react-router'
-import type { ReactNode } from 'react'
+import { type ReactNode, useState } from 'react'
 
 export function RepoShell({
   children,
@@ -97,4 +88,53 @@ export function RepoShell({
     </AppShell>
     </RepositorySearchProvider>
   )
+}
+
+type RepoSection = 'home' | 'requests' | 'runs' | 'settings'
+
+const REPO_SECTIONS = [
+  { key: 'home', label: 'Home', to: '/$owner/$repo' },
+  { key: 'requests', label: 'Requests', to: '/$owner/$repo/requests' },
+  { key: 'runs', label: 'Runs', to: '/$owner/$repo/runs' },
+  { key: 'settings', label: 'Settings', to: '/$owner/$repo/settings' },
+] as const
+
+type RepoRoute = (typeof REPO_SECTIONS)[number]['to']
+
+function repoSectionsForActor(actor: RepositoryActor) {
+  return actor === 'Public'
+    ? REPO_SECTIONS.filter(({ key }) => key !== 'runs' && key !== 'settings')
+    : REPO_SECTIONS
+}
+
+function pendingRepoSections(signedIn: boolean) {
+  return signedIn ? REPO_SECTIONS : repoSectionsForActor('Public')
+}
+
+function activeRepoSection(
+  matches: (route: RepoRoute) => boolean,
+): RepoSection {
+  if (matches('/$owner/$repo/settings')) return 'settings'
+  if (matches('/$owner/$repo/runs')) return 'runs'
+  if (matches('/$owner/$repo/requests')) return 'requests'
+  return 'home'
+}
+
+function useRequestReturnLocation(scope: string | null, requestsPath: string) {
+  const location = useLocation()
+  const [remembered, setRemembered] = useState<{
+    scope: string | null
+    location: typeof location | null
+  }>({ scope: null, location: null })
+  const inRequests = location.pathname === requestsPath || location.pathname.startsWith(`${requestsPath}/`)
+  const selected = scope && inRequests && location.pathname !== requestsPath && location.pathname !== `${requestsPath}/`
+    ? location
+    : null
+
+  if (remembered.scope !== scope || (inRequests && remembered.location !== selected)) {
+    const next = { scope, location: selected }
+    setRemembered(next)
+    return next.location
+  }
+  return remembered.location
 }

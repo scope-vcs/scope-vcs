@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import type { CaptureResult } from './types'
-import { sanitizeCapture } from './privacy'
+import { type CaptureResult, sanitizeCapture } from './privacy'
 
 const siteOrigin = 'https://scopevcs.com'
 
@@ -109,4 +108,3 @@ test('frontend errors retain only fixed classification, safe code locations, and
     assert.equal(unsafe?.properties.error_name, undefined, errorName)
   }
 })
-

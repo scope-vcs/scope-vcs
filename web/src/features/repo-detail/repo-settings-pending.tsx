@@ -1,8 +1,7 @@
 import { WorkbenchBar, WorkbenchBody, WorkbenchPane } from '@/components/page-header'
 import { PendingSurface } from '@/components/pending-surface'
 import { Button } from '@/components/ui/button'
-import { BlockSkeleton } from '@/components/ui/block-skeleton'
-import { TextSkeleton } from '@/components/ui/text-skeleton'
+import { BlockSkeleton, TextSkeleton } from '@/components/ui/skeleton'
 import { HistoryFeedSkeleton } from '@/features/history/history-feed-state'
 import { useParams } from '@tanstack/react-router'
 import {

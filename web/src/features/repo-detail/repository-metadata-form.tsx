@@ -3,13 +3,6 @@ import { resourceErrorMessage } from '@/lib/use-cached-resource'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useEffect, useReducer, useState, type SubmitEvent } from 'react'
-import {
-  acceptMetadataSave,
-  reconcileMetadataDraft,
-  repositoryMetadata,
-  type MetadataDraft,
-  type RepositoryMetadata,
-} from './repository-metadata-draft'
 import { REPOSITORY_DETAIL_FIELDS, RepositoryDetailsSection } from './repo-settings-sections'
 
 type Metadata = RepositoryMetadata
@@ -144,4 +137,33 @@ function metadataDraftReducer(current: MetadataDraft, action: DraftAction): Meta
     case 'use-incoming':
       return { ...current, value: current.source, conflict: false }
   }
+}
+
+type RepositoryMetadata = { description: string; website_url: string }
+type MetadataDraft = {
+  source: RepositoryMetadata
+  value: RepositoryMetadata
+  conflict: boolean
+}
+
+function repositoryMetadata(value: { description: string | null; website_url: string | null }): RepositoryMetadata {
+  return { description: value.description ?? '', website_url: value.website_url ?? '' }
+}
+
+function sameMetadata(left: RepositoryMetadata, right: RepositoryMetadata) {
+  return left.description === right.description && left.website_url === right.website_url
+}
+
+function reconcileMetadataDraft(current: MetadataDraft, incoming: RepositoryMetadata): MetadataDraft {
+  if (sameMetadata(current.source, incoming)) return current
+  const dirty = !sameMetadata(current.source, current.value)
+  return {
+    source: incoming,
+    value: dirty ? current.value : incoming,
+    conflict: dirty && !sameMetadata(current.value, incoming),
+  }
+}
+
+function acceptMetadataSave(saved: RepositoryMetadata): MetadataDraft {
+  return { source: saved, value: saved, conflict: false }
 }

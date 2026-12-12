@@ -6,31 +6,27 @@ import type {
   GitHubConnectionTestResultResponse,
   GitHubReviewBotRequest,
   ViewId,
+  GitHubDisconnectReasonResponse,
 } from '@/api/types.generated'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { TextSkeleton } from '@/components/ui/text-skeleton'
+import { TextSkeleton } from '@/components/ui/skeleton'
 import type { CachedResource } from '@/lib/use-cached-resource'
 import { cn } from '@/lib/utils'
-import { LoaderCircle, Plug } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { LoaderCircle, Plug, CircleCheck, CircleX } from 'lucide-react'
+import { useState, type ReactNode, useId } from 'react'
 import { openGitHubAuthorization } from '../github/github-authorization'
-import { CiStrip } from './repo-ci-ledger'
-import {
-  githubConnectionKey,
-  githubConnectionView,
-  githubVisibilityView,
-  githubWithheldRequestsText,
-} from './repo-github-connection-model'
-import { RepoGitHubConnectionTestResults } from './repo-github-connection-test'
+import { CiStrip, CiLedgerNote, CiLedgerRow } from './repo-ci-ledger'
 import { RepoGitHubImports } from './repo-github-imports'
-import { RepoGitHubMainPublication } from './repo-github-main-publication'
 import { RepoGitHubWorkflows } from './repo-github-workflows'
 import { useRepoViews } from './repo-layout-context'
 import { RepoRequiredChecks } from './repo-required-checks'
 import { RepoReviewBots } from './repo-review-bots'
 import { CiSection } from './repo-settings-sections'
 import { useSettingsAction } from './use-settings-action'
+import type { RepoViews } from '../../api/repo-views'
+import { formatUnixDateUtc, formatUnixMonthDay } from '../../lib/date-format'
+import { Switch } from '@/components/ui/switch'
 
 type RepoCiSectionProps = {
   checks: CachedResource<GitHubChecksResponse>
@@ -252,4 +248,177 @@ function CiHeader({
       {actions && <div className="flex items-center gap-1.5">{actions}</div>}
     </div>
   )
+}
+
+function githubConnectionKey(github: GitHubConnectionResponse | null) {
+  const connection = github?.connection
+  return connection
+    ? `${connection.github_full_name}:${connection.connected_at_unix}:${connection.disconnected?.at_unix ?? ''}`
+    : null
+}
+
+type GitHubConnectionView =
+  | { kind: 'unconfigured' }
+  | { kind: 'not_connected' }
+  | { kind: 'connected'; name: string; url: string; handle: string | null; detail: string }
+  | { kind: 'disconnected'; name: string; url: string; reason: string }
+
+function githubConnectionView(github: GitHubConnectionResponse): GitHubConnectionView {
+  if (!github.configured) return { kind: 'unconfigured' }
+  const connection = github.connection
+  if (!connection) return { kind: 'not_connected' }
+  const name = connection.github_full_name
+  const url = connection.github_url
+  if (connection.disconnected) {
+    return { kind: 'disconnected', name, url, reason: disconnectReason(connection.disconnected.reason) }
+  }
+  const handle = connection.connected_by?.handle ?? null
+  const by = handle ? ` by @${handle}` : ''
+  return {
+    kind: 'connected',
+    name,
+    url,
+    handle,
+    detail: `Connected${by} on ${formatUnixDateUtc(connection.connected_at_unix)} UTC.`,
+  }
+}
+
+type GitHubVisibilityView =
+  | { kind: 'public' }
+  | { kind: 'unconfirmed'; canConfirm: boolean }
+
+function githubVisibilityView(github: GitHubConnectionResponse): GitHubVisibilityView | null {
+  const connection = github.connection
+  if (!github.configured || !connection || connection.disconnected || !connection.public_on_github) {
+    return null
+  }
+  return connection.public_confirmed
+    ? { kind: 'public' }
+    : { kind: 'unconfirmed', canConfirm: github.can_confirm_public }
+}
+
+function githubWithheldRequestsText(views: Pick<RepoViews, 'anyone' | 'name'>) {
+  return views.anyone ? `requests outside the ${views.name(views.anyone)} view` : 'requests'
+}
+
+function disconnectReason(reason: GitHubDisconnectReasonResponse) {
+  switch (reason) {
+    case 'app_uninstalled':
+      return 'The Scope GitHub App was uninstalled from the GitHub account.'
+    case 'installation_suspended':
+      return 'The Scope GitHub App was suspended on the GitHub account.'
+    case 'repository_removed':
+      return 'The repository was removed from the Scope GitHub App installation.'
+  }
+}
+
+function RepoGitHubConnectionTestResults({
+  onDismiss,
+  results,
+}: {
+  onDismiss: () => void
+  results: GitHubConnectionTestResultResponse[]
+}) {
+  return (
+    <CiStrip className="items-start">
+      <ul aria-label="Connection test results" aria-live="polite" className="grid min-w-0 flex-1 gap-1">
+        {results.map((result) => (
+          <li className="flex gap-2 leading-5" key={result.step}>
+            {result.passed
+              ? <CircleCheck aria-label="Passed" className="mt-0.5 size-4 shrink-0 text-success-strong" />
+              : <CircleX aria-label="Failed" className="mt-0.5 size-4 shrink-0 text-danger-strong" />}
+            <span className={result.passed ? 'text-muted-foreground' : 'text-foreground'}>{result.message}</span>
+          </li>
+        ))}
+      </ul>
+      <Button className="h-7" onClick={onDismiss} size="sm" type="button" variant="ghost">Dismiss</Button>
+    </CiStrip>
+  )
+}
+
+function RepoGitHubMainPublication({
+  github,
+  setEnabled,
+}: {
+  github: GitHubConnectionResponse
+  setEnabled: (enabled: boolean) => Promise<unknown>
+}) {
+  const { act, errorAlert, pending } = useSettingsAction<'publish'>()
+  const blockedReasonId = useId()
+  const view = githubMainPublicationView(github)
+  if (!view) return null
+  const { summary } = view
+  return (
+    <CiLedgerRow
+      action={(
+        <Switch
+          aria-describedby={view.blockedReason ? blockedReasonId : undefined}
+          aria-label="Publish main to GitHub"
+          checked={view.enabled}
+          disabled={pending !== null || view.blockedReason !== null}
+          onCheckedChange={(enabled) =>
+            void act('publish', 'Publishing could not change', () => setEnabled(enabled))}
+          type="button"
+        />
+      )}
+      label="Publish main"
+      value={(
+        <span aria-live="polite" className="flex min-w-0 items-center gap-2">
+          {summary.commit && <span className="font-mono text-xs text-foreground">{summary.commit}</span>}
+          <span className={summary.failed ? 'text-danger-strong' : undefined}>{summary.text}</span>
+        </span>
+      )}
+    >
+      {view.blockedReason && <CiLedgerNote id={blockedReasonId}>{view.blockedReason}</CiLedgerNote>}
+      {view.attempt && (
+        <CiLedgerNote role={view.attempt.failed ? 'alert' : undefined} tone={view.attempt.failed ? 'danger' : 'muted'}>
+          {view.attempt.text}
+        </CiLedgerNote>
+      )}
+      {errorAlert && <div className="col-span-full sm:col-start-2">{errorAlert}</div>}
+    </CiLedgerRow>
+  )
+}
+
+const MAIN_PUBLICATION_NOT_ALLOWED =
+  'Only a maintainer who reads the full view and can change file visibility can turn this on.'
+const MAIN_PUBLICATION_UNCONFIRMED =
+  'This GitHub repository is public and not confirmed. Allow it above before publishing main.'
+
+type GitHubMainPublicationView = {
+  enabled: boolean
+  blockedReason: string | null
+  summary: { commit: string | null; text: string; failed: boolean }
+  attempt: { text: string; failed: boolean } | null
+}
+
+function githubMainPublicationView(
+  github: GitHubConnectionResponse,
+): GitHubMainPublicationView | null {
+  const connection = github.connection
+  if (!github.configured || !connection || connection.disconnected) return null
+  const publication = connection.main_publication
+  const latest = publication.latest
+  const summary = !latest
+    ? { commit: null, text: publication.enabled ? 'On' : 'Off', failed: false }
+    : {
+      commit: latest.commit_oid.slice(0, 7),
+      text: latest.state === 'succeeded'
+        ? formatUnixMonthDay(latest.updated_at_unix, false)
+        : latest.state === 'failed' ? 'Failed' : 'Publishing',
+      failed: latest.state === 'failed',
+    }
+  const attempt = !latest?.error
+    ? null
+    : latest.state === 'failed'
+      ? { text: latest.error, failed: true }
+      : { text: `The last attempt failed: ${latest.error}`, failed: false }
+  const blockedReason = publication.enabled
+    ? null
+    : !github.can_publish_main
+      ? MAIN_PUBLICATION_NOT_ALLOWED
+      : !connection.public_confirmed
+        ? MAIN_PUBLICATION_UNCONFIRMED
+        : null
+  return { enabled: publication.enabled, blockedReason, summary, attempt }
 }

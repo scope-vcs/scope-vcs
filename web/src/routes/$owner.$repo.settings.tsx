@@ -5,7 +5,7 @@ import {
   parseUpdateRepoMemberInput,
   parseUpdateRepoMetadataInput,
 } from '@/api/repo-inputs'
-import { parseRepoParams } from '@/api/repo-params'
+import { parseRepoParams } from '@/api/input-primitives'
 import {
   createRepoInviteForRequest,
   createRepoInviteLinkForRequest,

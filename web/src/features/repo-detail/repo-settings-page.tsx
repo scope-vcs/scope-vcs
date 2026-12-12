@@ -33,20 +33,13 @@ import { resourceErrorMessage, type CachedResource } from '@/lib/use-cached-reso
 import { ShieldCheck } from 'lucide-react'
 import { useNavigate, useRouter } from '@tanstack/react-router'
 import { useReducer, useState, type ReactNode } from 'react'
-import {
-  RepositoryMembersSection,
-} from './repo-members-section'
+import { RepositoryMembersSection } from './repo-members-section'
 import { MemberAccessSummary } from './repo-member-permissions'
 import { RepoCiSection } from './repo-ci-section'
 import { RepositoryMetadataForm } from './repository-metadata-form'
 import { AccessSection, DangerZoneSection } from './repo-settings-sections'
 import { useRepoLayout, useRepoSummaryRetention, useRepoViews } from './repo-layout-context'
 import { RepositoryViewsSection } from './repo-views-section'
-import {
-  initialRepoSettingsPageState,
-  repoSettingsPageReducer,
-} from './repo-settings-state'
-import { mutateSettings } from './settings-mutation'
 
 export function RepoSettingsPage({
   createInvite,
@@ -288,4 +281,43 @@ export function RepoSettingsPage({
       )}
     </>
   )
+}
+
+type RepoSettingsPageState = {
+  deleteError: string | null
+  deleteTarget: RepoSummaryResponse | null
+}
+
+type RepoSettingsPageAction =
+  | { type: 'deleteFailed'; message: string }
+  | { type: 'deleteStarted'; repo: RepoSummaryResponse }
+  | { type: 'deleteTargetChanged'; repo: RepoSummaryResponse | null }
+
+const initialRepoSettingsPageState: RepoSettingsPageState = {
+  deleteError: null,
+  deleteTarget: null,
+}
+
+function repoSettingsPageReducer(
+  state: RepoSettingsPageState,
+  action: RepoSettingsPageAction,
+): RepoSettingsPageState {
+  switch (action.type) {
+    case 'deleteFailed':
+      return { ...state, deleteError: action.message }
+    case 'deleteStarted':
+      return { ...state, deleteError: null, deleteTarget: action.repo }
+    case 'deleteTargetChanged':
+      return { ...state, deleteTarget: action.repo }
+  }
+}
+
+async function mutateSettings<T>(
+  mutation: Promise<T>,
+  refresh: () => Promise<unknown>,
+  onRefreshError: () => void,
+): Promise<T> {
+  const result = await mutation
+  void Promise.resolve().then(refresh).catch(onRefreshError)
+  return result
 }

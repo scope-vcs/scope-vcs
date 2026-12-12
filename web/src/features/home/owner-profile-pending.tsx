@@ -1,6 +1,6 @@
 import { PageHeader } from '@/components/page-header'
 import { ApplicationPendingShell } from '@/components/application-pending-shell'
-import { TextSkeleton, type TextSkeletonLength } from '@/components/ui/text-skeleton'
+import { TextSkeleton, type TextSkeletonLength } from '@/components/ui/skeleton'
 
 const REPOSITORY_LENGTHS: TextSkeletonLength[] = ['medium', 'short', 'long', 'medium']
 const PENDING_REPOSITORIES = Array.from({ length: 12 }, (_, row) => ({

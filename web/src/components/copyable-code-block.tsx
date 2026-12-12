@@ -1,14 +1,8 @@
 import { Button } from '@/components/ui/button'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { Check, Copy } from 'lucide-react'
-import { useEffect, useState } from 'react'
-import { toast } from 'sonner'
+import { copyText, useCopiedFlag } from '@/lib/clipboard'
 
 export function CopyableCodeBlock({
   className,
@@ -21,26 +15,11 @@ export function CopyableCodeBlock({
   onCopy?: () => void
   value: string
 }) {
-  const [copied, setCopied] = useState(false)
-
-  useEffect(() => {
-    if (!copied) {
-      return
-    }
-
-    const timeout = window.setTimeout(() => setCopied(false), 1200)
-    return () => window.clearTimeout(timeout)
-  }, [copied])
+  const [copied, setCopied] = useCopiedFlag(1200)
 
   async function copyToClipboard() {
-    try {
-      await navigator.clipboard.writeText(value)
-    } catch {
-      toast.error('Copy failed')
-      return
-    }
+    if (!(await copyText(value))) return
     setCopied(true)
-    toast.success('Copied')
     onCopy?.()
   }
 

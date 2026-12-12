@@ -1,7 +1,4 @@
-import type {
-  GitHubWorkflowJobLogResponse,
-  GitHubWorkflowJobResponse,
-} from '@/api/types.generated'
+import type { GitHubWorkflowJobLogResponse, GitHubWorkflowJobResponse } from '@/api/types.generated'
 import { Button } from '@/components/ui/button'
 import { useCachedResource, useRetryOnReconnect } from '@/lib/use-cached-resource'
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
@@ -23,8 +20,10 @@ import { lineByAnchor, lineByNumber, logLinesText, type LogLine } from './run-lo
 import { RunLogPlaceholder, RunLogText, type RunLogFocus } from './run-log-text'
 import { observeRunLogFetching, useRunLogPaintTiming } from './run-log-timing'
 import { RunLogTools, useRunLogSearch } from './run-log-tools'
-import { RunJobHeading } from './run-job-header'
-import { RunStepRow } from './run-step-row'
+import { runJobShortName } from './run-job-tree-model'
+import { RunStatusIcon } from './run-status-icon'
+import { cn } from '@/lib/utils'
+import { ChevronRight } from 'lucide-react'
 
 const LINK_CLASS = 'underline underline-offset-2 hover:text-foreground'
 const NO_LINES: readonly LogLine[] = []
@@ -243,4 +242,77 @@ function LogNote({ children }: { children: ReactNode }) {
 function anchorFocus(link: RunJobLink | null): FocusRequest {
   const anchor = link?.line ?? null
   return anchor === null ? null : { kind: 'anchor', anchor }
+}
+
+function RunJobHeading({
+  detail,
+  name,
+  state,
+  tools,
+}: {
+  detail: ReactNode
+  name: string
+  state: string
+  tools: ReactNode
+}) {
+  return (
+    <div className="flex min-h-12 flex-none flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b border-border py-2 pl-4 pr-3">
+      <span className="flex min-w-0 items-center gap-2.5 max-lg:sr-only">
+        <RunStatusIcon state={state} />
+        <h2 className="min-w-0 break-words text-[15px] font-semibold leading-5" title={name}>{runJobShortName(name)}</h2>
+      </span>
+      {detail ? <span className="min-w-0 text-xs text-muted-foreground">{detail}</span> : null}
+      {tools ? <div className="ml-auto flex min-w-0 items-center gap-1 max-sm:w-full">{tools}</div> : null}
+    </div>
+  )
+}
+
+function RunStepRow({
+  children,
+  completedAt,
+  name,
+  onToggle,
+  open,
+  panelId,
+  startedAt,
+  state,
+}: {
+  children: ReactNode
+  completedAt: number | null
+  name: string
+  onToggle: () => void
+  open: boolean
+  panelId: string
+  startedAt: number | null
+  state: string
+}) {
+  return (
+    <li className="border-b border-border">
+      <button
+        aria-controls={panelId}
+        aria-expanded={open}
+        className={cn(
+          'sticky top-0 z-10 grid h-9 w-full grid-cols-[0.875rem_0.875rem_minmax(0,1fr)_auto] items-center gap-2.5 bg-background px-4 text-left outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
+          open && 'border-b border-border bg-card',
+        )}
+        onClick={onToggle}
+        type="button"
+      >
+        <ChevronRight
+          aria-hidden="true"
+          className={cn('size-3.5 text-muted-foreground transition-transform', open && 'rotate-90')}
+        />
+        <RunStatusIcon state={state} />
+        <span className="truncate text-[13.5px] font-medium">{name}</span>
+        <span className="flex items-center gap-2.5 text-xs text-muted-foreground">
+          {state === 'skipped' ? 'Skipped' : <RunDuration end={completedAt} start={startedAt} />}
+        </span>
+      </button>
+      {open ? (
+        <section aria-label={`${name} output`} className="scroll-mt-9 bg-card" id={panelId}>
+          {children}
+        </section>
+      ) : null}
+    </li>
+  )
 }

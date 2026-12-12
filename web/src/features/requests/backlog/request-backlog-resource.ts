@@ -1,4 +1,4 @@
-import type { RequestBacklogQuery } from '../../../api/request-backlog-input'
+import type { RequestBacklogQuery } from '../../../api/request-inputs'
 import type { RequestBacklogPageResponse, ViewId } from '../../../api/types.generated'
 import { replaceEqualDeep } from '../../../lib/structural-sharing'
 import { createRepoResource, repoResourceKey } from '../../repo-detail/repo-resource'

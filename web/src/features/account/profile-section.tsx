@@ -1,6 +1,5 @@
 import { Button } from '@/components/ui/button'
-import { BlockSkeleton } from '@/components/ui/block-skeleton'
-import { TextSkeleton } from '@/components/ui/text-skeleton'
+import { BlockSkeleton, TextSkeleton } from '@/components/ui/skeleton'
 import { useAuth, useClerk, useUser } from '@clerk/tanstack-react-start'
 import { Check, LogOut } from 'lucide-react'
 import { useEffect, useRef } from 'react'

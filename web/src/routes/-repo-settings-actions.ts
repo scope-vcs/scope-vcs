@@ -6,7 +6,7 @@ import {
 } from '@/api/github'
 import { parseRepoGitHubAuthorizeInput } from '@/api/github-inputs'
 import { loadOptionalResource } from '@/api/http'
-import { parseRepoParams } from '@/api/repo-params'
+import { parseRepoParams } from '@/api/input-primitives'
 import { loadRepoCollaborationForRequest } from '@/api/repo-settings'
 import type { RepoParams } from '@/api/types'
 import type { RepoSettingsData } from '@/features/repo-detail/repo-settings-resource'

@@ -1,7 +1,6 @@
 import { NavigationSearch } from '@/components/navigation-search'
 import { Button } from '@/components/ui/button'
-import { BlockSkeleton } from '@/components/ui/block-skeleton'
-import { TextSkeleton } from '@/components/ui/text-skeleton'
+import { BlockSkeleton, TextSkeleton } from '@/components/ui/skeleton'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { VisibilityBadge } from '@/components/visibility-badge'
 import { cn } from '@/lib/utils'

@@ -1,9 +1,8 @@
 import { serverLog } from './log'
 import { isIP } from 'node:net'
-import { sanitizeCapture } from '../analytics/privacy'
-import type { CaptureResult } from '../analytics/types'
-import type { AnalyticsServerConfig } from './analytics-runtime-config'
+import { sanitizeCapture, type CaptureResult } from '../analytics/privacy'
 import { publicRequestOrigin } from './public-origin'
+import type { AnalyticsEnvironment, AnalyticsRuntimeConfig } from '../analytics/bootstrap'
 
 const MAX_REQUEST_BYTES = 1024 * 1024
 const MAX_RESPONSE_BYTES = 64 * 1024
@@ -242,4 +241,131 @@ async function readBoundedStream(
     offset += chunk.byteLength
   }
   return body
+}
+
+export async function analyticsEndpointResponse(
+  request: Request,
+  options: AnalyticsProxyOptions = {},
+) {
+  const url = new URL(request.url)
+  if (url.pathname !== '/e' && !url.pathname.startsWith('/e/')) return null
+
+  const config = getAnalyticsServerConfig(url, options.runtime)
+  if (url.pathname === '/e/config') {
+    if (request.method !== 'GET') return methodNotAllowed('GET')
+    return Response.json(publicAnalyticsConfig(config), {
+      headers: { 'cache-control': 'no-store' },
+    })
+  }
+
+  if (url.pathname !== '/e/e/') return endpointResponse('Not found.', 404)
+  if (request.method !== 'POST') return methodNotAllowed('POST')
+  if (!config) return endpointResponse('Not found.', 404)
+  return proxyAnalyticsCapture(request, config, options)
+}
+
+function methodNotAllowed(method: string) {
+  const response = endpointResponse('Method not allowed.', 405)
+  response.headers.set('allow', method)
+  return response
+}
+
+function endpointResponse(message: string, status: number) {
+  return new Response(message, {
+    headers: { 'cache-control': 'no-store' },
+    status,
+  })
+}
+
+type RuntimeEnvironment = Readonly<Record<string, string | undefined>>
+
+type AnalyticsServerConfig = AnalyticsRuntimeConfig & {
+  token: string
+  upstreamUrl: string
+}
+
+const DEFAULT_POSTHOG_HOST = 'https://us.i.posthog.com'
+
+function getAnalyticsServerConfig(
+  requestUrl: string | URL,
+  runtime: RuntimeEnvironment = process.env,
+): AnalyticsServerConfig | null {
+  const environment = analyticsEnvironment(runtime.SCOPE_ANALYTICS_ENVIRONMENT)
+  const origin = canonicalOrigin(runtime.SCOPE_ANALYTICS_ORIGIN)
+  const token = trimmed(runtime.POSTHOG_PROJECT_TOKEN)
+  const upstreamUrl = captureUpstreamUrl(runtime.POSTHOG_HOST)
+
+  if (
+    !environment ||
+    !origin ||
+    !token ||
+    !upstreamUrl ||
+    publicRequestOrigin(requestUrl, runtime.RAILWAY_ENVIRONMENT_ID) !== origin ||
+    !deploymentMatches(environment, runtime.RAILWAY_ENVIRONMENT_NAME)
+  ) {
+    return null
+  }
+
+  return {
+    environment,
+    release: trimmed(runtime.SCOPE_ANALYTICS_RELEASE),
+    token,
+    upstreamUrl,
+  }
+}
+
+function publicAnalyticsConfig(
+  config: AnalyticsServerConfig | null,
+): AnalyticsRuntimeConfig | null {
+  return config && { environment: config.environment, release: config.release }
+}
+
+function analyticsEnvironment(value: string | undefined): AnalyticsEnvironment | null {
+  const normalized = trimmed(value)
+  return normalized === 'production' || normalized === 'test' ? normalized : null
+}
+
+function canonicalOrigin(value: string | undefined) {
+  const normalized = trimmed(value)
+  if (!normalized) return null
+
+  const url = httpUrl(normalized)
+  return url && url.pathname === '/' ? url.origin : null
+}
+
+function captureUpstreamUrl(value: string | undefined) {
+  const url = httpUrl(trimmed(value) ?? DEFAULT_POSTHOG_HOST)
+  return url && `${url.origin}${url.pathname.replace(/\/+$/, '')}/e/`
+}
+
+function httpUrl(value: string) {
+  try {
+    const url = new URL(value)
+    if (
+      (url.protocol !== 'https:' && url.protocol !== 'http:') ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash
+    ) {
+      return null
+    }
+    return url
+  } catch {
+    return null
+  }
+}
+
+function deploymentMatches(
+  environment: AnalyticsEnvironment,
+  railwayEnvironment: string | undefined,
+) {
+  const railway = trimmed(railwayEnvironment)
+  if (!railway) return true
+  return environment === 'production' ? railway === 'production' : railway !== 'production'
+}
+
+function trimmed(value: string | undefined) {
+  const result = value?.trim()
+  return result === undefined || result === '' ? null : result
 }

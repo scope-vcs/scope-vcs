@@ -1,9 +1,8 @@
 import { createApiClient } from '@/api/client'
-import { requestRoute } from '@/api/paths'
+import { apiPath } from '@/api/paths'
 import type { RequestParams } from '@/api/types'
 import {
   ApiRouteTemplates,
-  buildApiPath,
   type FinishRequestAttachmentRequest,
   type PrepareRequestAttachmentRequest,
   type RetryRequestAttachmentRequest,
@@ -28,7 +27,7 @@ export function loadRequestAttachments(
   signal?: AbortSignal,
 ) {
   return createApiClient().get(
-    requestRoute(ApiRouteTemplates.repoRequestAttachments, input),
+    apiPath(ApiRouteTemplates.repoRequestAttachments, input),
     RequestAttachmentListResponseValidator,
     { auth: 'optional', signal },
   )
@@ -39,54 +38,32 @@ export function loadRequestAttachmentLimits(
   signal?: AbortSignal,
 ) {
   return createApiClient().get(
-    requestRoute(ApiRouteTemplates.repoRequestAttachmentLimits, input),
+    apiPath(ApiRouteTemplates.repoRequestAttachmentLimits, input),
     RequestAttachmentLimitsResponseValidator,
     { auth: 'optional', signal },
   )
 }
 
-export function prepareRequestAttachment(input: PrepareAttachmentInput) {
+export function prepareRequestAttachment({ owner, repo, request_id, ...body }: PrepareAttachmentInput) {
   return createApiClient().post(
-    requestRoute(ApiRouteTemplates.repoRequestAttachmentPrepare, input),
+    apiPath(ApiRouteTemplates.repoRequestAttachmentPrepare, { owner, repo, request_id }),
     PrepareRequestAttachmentResponseValidator,
-    {
-      auth: 'required',
-      body: {
-        declared_media_type: input.declared_media_type,
-        filename: input.filename,
-        operation_id: input.operation_id,
-        sha256: input.sha256,
-        size_bytes: input.size_bytes,
-        target: input.target,
-      },
-    },
+    { auth: 'required', body },
   )
 }
 
-export function finishRequestAttachment(input: FinishAttachmentInput) {
+export function finishRequestAttachment({ parts, upload_id, ...input }: FinishAttachmentInput) {
   return createApiClient().post(
-    attachmentRoute(ApiRouteTemplates.repoRequestAttachmentFinish, input),
+    apiPath(ApiRouteTemplates.repoRequestAttachmentFinish, input),
     RequestAttachmentResponseValidator,
-    {
-      auth: 'required',
-      body: { parts: input.parts, upload_id: input.upload_id },
-    },
+    { auth: 'required', body: { parts, upload_id } },
   )
 }
 
 export function retryRequestAttachment(input: RetryAttachmentInput) {
   return createApiClient().post(
-    attachmentRoute(ApiRouteTemplates.repoRequestAttachmentRetry, input),
+    apiPath(ApiRouteTemplates.repoRequestAttachmentRetry, input),
     RequestAttachmentResponseValidator,
     { auth: 'required', body: { operation_id: input.operation_id } },
   )
-}
-
-function attachmentRoute(template: string, input: RequestAttachmentActionInput) {
-  return buildApiPath(template, {
-    attachment_id: input.attachment_id,
-    owner: input.owner,
-    repo: input.repo,
-    request_id: input.request_id,
-  })
 }

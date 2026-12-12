@@ -1,7 +1,7 @@
 import { FileWorkbench } from '@/components/file-workbench'
 import { WorkbenchBar, WorkbenchPane } from '@/components/page-header'
 import { PendingSurface } from '@/components/pending-surface'
-import { BlockSkeleton } from '@/components/ui/block-skeleton'
+import { BlockSkeleton } from '@/components/ui/skeleton'
 import { CloneButton } from './repo-clone-dropdown'
 import { useLocation } from '@tanstack/react-router'
 import { useState } from 'react'

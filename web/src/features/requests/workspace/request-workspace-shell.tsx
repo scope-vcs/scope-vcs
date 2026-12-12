@@ -1,11 +1,12 @@
 import { type CSSProperties, type ReactNode, useId, useState } from 'react'
-import {
-  requestWorkspaceWidthFromDrag,
-  requestWorkspaceWidthFromKey,
-} from './request-workspace-width'
 import { PaneResizeHandle } from '@/components/pane-resize-handle'
 import { WorkbenchPane } from '@/components/page-header'
-import { FILE_PANE_MAX_WIDTH } from '@/components/file-workbench-width'
+import {
+  FILE_PANE_MAX_WIDTH,
+  clampFilePaneWidth,
+  filePaneKeyboardWidth,
+  FILE_PANE_MIN_WIDTH,
+} from '@/components/file-workbench-width'
 import './request-workspace-sidebar.css'
 
 type RequestWorkspaceShellProps = {
@@ -72,4 +73,53 @@ export function RequestWorkspaceShell({
       </div>
     </WorkbenchPane>
   )
+}
+
+const COLLAPSE_DRAG_THRESHOLD = 150
+const REOPEN_DRAG_DISTANCE = 32
+
+type RequestWorkspaceWidthState = {
+  collapsed: boolean
+  width: number
+}
+
+type RequestWorkspaceWidthDrag = {
+  startedCollapsed: boolean
+  width: number
+}
+
+function requestWorkspaceWidthFromDrag(
+  start: RequestWorkspaceWidthDrag,
+  movement: number,
+): RequestWorkspaceWidthState | null {
+  if (start.startedCollapsed) {
+    if (movement < REOPEN_DRAG_DISTANCE) return null
+    return {
+      collapsed: false,
+      width: clampFilePaneWidth(FILE_PANE_MIN_WIDTH + movement - REOPEN_DRAG_DISTANCE),
+    }
+  }
+
+  const nextWidth = start.width + movement
+  if (nextWidth < COLLAPSE_DRAG_THRESHOLD) {
+    return { collapsed: true, width: start.width }
+  }
+  if (nextWidth < FILE_PANE_MIN_WIDTH) return null
+  return { collapsed: false, width: clampFilePaneWidth(nextWidth) }
+}
+
+function requestWorkspaceWidthFromKey(
+  state: RequestWorkspaceWidthState,
+  key: string,
+): RequestWorkspaceWidthState | null {
+  if (state.collapsed) {
+    if (key === 'ArrowRight') return { collapsed: false, width: FILE_PANE_MIN_WIDTH }
+    if (key === 'End') return { collapsed: false, width: FILE_PANE_MAX_WIDTH }
+    return null
+  }
+  if (key === 'ArrowLeft' && state.width === FILE_PANE_MIN_WIDTH) {
+    return { collapsed: true, width: state.width }
+  }
+  const width = filePaneKeyboardWidth(state.width, key)
+  return width === null ? null : { collapsed: false, width }
 }

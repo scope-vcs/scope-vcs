@@ -56,14 +56,7 @@ export default defineConfig(({ mode }) => {
           brotli: true,
           gzip: true,
         },
-        plugins: [
-          './src/server/readiness-endpoint.ts',
-          './src/server/analytics-endpoint.ts',
-          './src/server/cli-installers-endpoint.ts',
-          './src/server/compress-responses.ts',
-          './src/server/secure-responses.ts',
-          './src/server/telemetry-shutdown-plugin.ts',
-        ],
+        plugins: ['./src/server/nitro-plugin.ts'],
       }),
     ],
   }

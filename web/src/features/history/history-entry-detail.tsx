@@ -1,5 +1,4 @@
 import { PanelState } from '@/components/empty-state'
-import { Button } from '@/components/ui/button'
 import { PendingSurface } from '@/components/pending-surface'
 import { AbsoluteTimestamp } from '@/components/timestamp'
 import type { CachedResource } from '@/lib/use-cached-resource'
@@ -13,13 +12,13 @@ import {
   historyEntryKindLabel,
 } from './history-row-labels'
 import type { HistoryVisibilityChange } from './changed-paths-model'
-import { ViewsChanges } from './views-changes'
-import { NativeCommits } from './history-native-commits'
 import { useRepoViews } from '@/features/repo-detail/repo-layout-context'
-import type { HistoryEntryDetailResponse } from '@/api/types.generated'
+import type { HistoryEntryDetailResponse, ViewsTransition } from '@/api/types.generated'
 import type { RepoViews } from '@/api/repo-views'
 import type { ReactNode } from 'react'
 import { Entrance } from '@/components/entrance'
+import { shortOid } from '../../lib/short-oid'
+import { viewsTransitionChanges } from './views-transition-model'
 
 export function HistoryEntryDetailPanel(props: ChangedFilesProps & {
   resource: CachedResource<HistoryEntryDetailResponse>
@@ -39,9 +38,8 @@ export function HistoryEntryDetailPanel(props: ChangedFilesProps & {
   }
   if (resource.status === 'failed') {
     return (
-      <PanelState tone="error">
+      <PanelState onRetry={onRetryDetail} tone="error">
         <span>{resource.error}</span>
-        <Button onClick={onRetryDetail} size="sm" variant="secondary">Retry</Button>
       </PanelState>
     )
   }
@@ -90,4 +88,75 @@ function metadataItems(
     },
     count === '' ? null : { key: 'count', node: count },
   ].filter((item) => item !== null)
+}
+
+function NativeCommits({ detail }: { detail: HistoryEntryDetailResponse }) {
+  const views = useRepoViews()
+  const rows = historyNativeCommitRows(detail)
+  if (rows.length === 0) return null
+  const heading = historyNativeCommitsHeading(detail, views)
+  return (
+    <section aria-label={heading} className="border-b border-border">
+      <h2 className="px-(--app-inset) pt-3 pb-1 text-sm font-medium">{heading}</h2>
+      <ol className="divide-y divide-border">
+        {rows.map((row) => (
+          <li className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 px-(--app-inset) py-2 text-xs" key={row.oid}>
+            <span className="select-all font-mono text-xs text-muted-foreground" title={row.oid}>
+              {row.shortOid}
+            </span>
+            <span className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+              <span className="min-w-0 break-words text-foreground">{row.title}</span>
+              <span className="min-w-0 break-words text-muted-foreground">
+                {row.author} · {row.fileCount}
+              </span>
+            </span>
+          </li>
+        ))}
+      </ol>
+    </section>
+  )
+}
+
+type HistoryNativeCommitRow = {
+  oid: string
+  shortOid: string
+  title: string
+  author: string
+  fileCount: string
+}
+
+function historyNativeCommitsHeading(
+  detail: Pick<HistoryEntryDetailResponse, 'native_commits'>,
+  views: Pick<RepoViews, 'name'>,
+) {
+  return detail.native_commits
+    ? `Original request commits from the ${views.name(detail.native_commits.view)} view`
+    : 'Request commits'
+}
+
+function historyNativeCommitRows(
+  detail: Pick<HistoryEntryDetailResponse, 'native_commits'>,
+): HistoryNativeCommitRow[] {
+  return (detail.native_commits?.commits ?? []).map((commit) => ({
+    oid: commit.oid,
+    shortOid: shortOid(commit.oid),
+    title: historyCommitTitle(commit),
+    author: commit.author,
+    fileCount: `${commit.files.length} ${commit.files.length === 1 ? 'file' : 'files'}`,
+  }))
+}
+
+function ViewsChanges({ transition }: { transition: ViewsTransition | null }) {
+  const changes = transition ? viewsTransitionChanges(transition) : []
+  if (changes.length === 0) return null
+  return (
+    <section aria-label="Views changes" className="border-b border-border">
+      <h2 className="px-(--app-inset) pt-3 pb-1 text-sm font-medium">Views changes</h2>
+      <ul className="divide-y divide-border">
+        {changes.map((change) => (
+          <li className="px-(--app-inset) py-2 text-xs" key={change}>{change}</li>
+        ))}
+      </ul>
+    </section>
+  )
 }

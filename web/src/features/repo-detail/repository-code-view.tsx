@@ -4,8 +4,6 @@ import { FileWorkbench } from '@/components/file-workbench'
 import { PendingSurface } from '@/components/pending-surface'
 import { isRepositoryHtmlPath } from '@/components/repository-html'
 import type { RepositoryHtmlMode } from '@/components/repository-html-renderer'
-import { RepositoryHtmlModeToggle } from '@/components/repository-html-mode-toggle'
-import { Button } from '@/components/ui/button'
 import { Popover } from '@/components/ui/popover'
 import { useWorkspaceTabs } from '@/components/use-workspace-tabs'
 import { VisibilityBadge } from '@/components/visibility-badge'
@@ -18,18 +16,9 @@ import {
 } from '@/components/workspace-tab-model'
 import { formatBytes } from '@/lib/format-bytes'
 import type { CachedResource } from '@/lib/use-cached-resource'
-import {
-  displayRouteFilePath,
-  routeFileName,
-  selectedRouteFilePath,
-} from '@/lib/route-file'
-import { FileQuestion, Info, TriangleAlert } from 'lucide-react'
-import {
-  useLayoutEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react'
+import { displayRouteFilePath, routeFileName, selectedRouteFilePath } from '@/lib/route-file'
+import { FileQuestion, Info, TriangleAlert, Code, Eye } from 'lucide-react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
   readRepositorySourceScroll,
   writeRepositorySourceScroll,
@@ -40,11 +29,19 @@ import {
   SourceTabStripSkeleton,
 } from './repository-code-skeletons'
 import { RepositoryFileContent } from './repository-file-content'
-import { RepositoryFileNavigator } from './repository-file-navigator'
 import type { RepoFile } from './repo-file-highlight'
 import type { RepositoryVersion } from './repository-version'
 import { useViewingAs } from './use-viewing-as'
 import { Entrance } from '@/components/entrance'
+import { ToggleGroup, ToggleGroupItem } from '../../components/ui/toggle-group'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '../../components/ui/tooltip'
+import { FileSystemTree } from '@/components/file-system-tree'
+import type { RepoFileResponse } from '@/api/types.generated'
 
 const CODE_TAB_SET_ID = 'repository-code-files'
 
@@ -166,12 +163,9 @@ function FileNavigatorError({
   retry: () => void
 }) {
   return (
-    <PanelState role="alert" tone="error">
+    <PanelState onRetry={retry} role="alert" tone="error">
       <TriangleAlert className="size-5" />
       <span>{error}</span>
-      <Button onClick={retry} size="sm" type="button" variant="secondary">
-        Retry
-      </Button>
     </PanelState>
   )
 }
@@ -381,12 +375,9 @@ function SourceContent({
 
   if (error) {
     return (
-      <PanelState role="alert" tone="error">
+      <PanelState onRetry={retry} role="alert" tone="error">
         <TriangleAlert className="size-5" />
         <span>{error}</span>
-        <Button onClick={retry} size="sm" type="button" variant="secondary">
-          Retry
-        </Button>
       </PanelState>
     )
   }
@@ -452,4 +443,80 @@ function workspaceTabItem(path: string): WorkspaceTabItem {
     label: routeFileName(path),
     title: displayRouteFilePath(path),
   }
+}
+
+const modeItemClassName =
+  'h-6 w-[26px] rounded-sm p-0 aria-checked:bg-foreground/20 aria-checked:text-foreground aria-checked:hover:bg-foreground/20 dark:aria-checked:hover:bg-foreground/20'
+
+function RepositoryHtmlModeToggle({
+  mode,
+  onSelect,
+  path,
+}: {
+  mode: RepositoryHtmlMode
+  onSelect: (mode: RepositoryHtmlMode) => void
+  path: string
+}) {
+  return (
+    <TooltipProvider>
+      <ToggleGroup
+        aria-label={`${displayRouteFilePath(path)} display mode`}
+        className="rounded-md p-0.5"
+        onValueChange={(value) => {
+          if (value === 'preview' || value === 'source') onSelect(value)
+        }}
+        type="single"
+        value={mode}
+      >
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <ToggleGroupItem aria-label="Preview" className={modeItemClassName} value="preview">
+              <Eye aria-hidden="true" className="size-3.5" />
+            </ToggleGroupItem>
+          </TooltipTrigger>
+          <TooltipContent>Preview</TooltipContent>
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <ToggleGroupItem aria-label="Source" className={modeItemClassName} value="source">
+              <Code aria-hidden="true" className="size-3.5" />
+            </ToggleGroupItem>
+          </TooltipTrigger>
+          <TooltipContent>Source</TooltipContent>
+        </Tooltip>
+      </ToggleGroup>
+    </TooltipProvider>
+  )
+}
+
+function RepositoryFileNavigator({
+  files,
+  onSelectFile,
+  selectedPath,
+  showVisibility,
+}: {
+  files: RepoFileResponse[]
+  onSelectFile: (path: string, pinned: boolean) => void
+  selectedPath: string | null
+  showVisibility: boolean
+}) {
+  if (files.length === 0) {
+    return <p className="px-2 py-4 text-xs text-muted-foreground">No files yet.</p>
+  }
+
+  return (
+    <>
+      <div className="mb-2 flex items-baseline justify-between gap-2 px-2 text-xs">
+        <h2 className="font-medium">Files</h2>
+        <span className="text-muted-foreground">{files.length}</span>
+      </div>
+      <FileSystemTree
+        files={files}
+        onActivateFile={(file) => onSelectFile(file.path, true)}
+        onSelectFile={(file) => onSelectFile(file.path, false)}
+        selectedFilePath={selectedPath}
+        showVisibility={showVisibility}
+      />
+    </>
+  )
 }

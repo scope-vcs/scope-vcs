@@ -1,6 +1,5 @@
 import { BoundedDelivery } from './delivery'
-import { createPrivacyBoundary } from './privacy'
-import type { Properties } from './types'
+import { createPrivacyBoundary, type Properties } from './privacy'
 
 export class AnalyticsClient {
   private readonly delivery = new BoundedDelivery()

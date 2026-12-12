@@ -8,7 +8,7 @@ import {
   loadRepoViewDependencyFileForRequest,
 } from '@/api/repo-detail'
 import { isNotFoundError } from '@/api/http'
-import { parseRepoParams } from '@/api/repo-params'
+import { parseRepoParams } from '@/api/input-primitives'
 import {
   parseRepoDependencyFileInput,
   parseRepoDependencyReachabilityInput,

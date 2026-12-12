@@ -8,17 +8,8 @@ import type {
   UpdateRepoMemberInput,
   UpdateRepoMetadataInput,
 } from './types'
-import type {
-  AcceptRepositoryInviteResponse,
-  RepositoryCollaborationResponse,
-  RepositoryInviteResponse,
-  RepositoryInviteLandingResponse,
-  RepositoryInviteLinkResponse,
-  RepositoryMemberResponse,
-  RepoSummaryResponse,
-} from './types.generated'
-import { repoRoute } from './paths'
-import { ApiRouteTemplates, buildApiPath } from './types.generated'
+import { apiPath } from './paths'
+import { ApiRouteTemplates } from './types.generated'
 import {
   AcceptRepositoryInviteResponseValidator,
   DeleteRepoResponseValidator,
@@ -30,146 +21,85 @@ import {
   RepositoryMemberResponseValidator,
 } from './validators.generated'
 
-export async function updateRepoMetadataForRequest(
-  data: UpdateRepoMetadataInput,
-): Promise<RepoSummaryResponse> {
+export async function updateRepoMetadataForRequest({ owner, repo, ...body }: UpdateRepoMetadataInput) {
   return createApiClient().patch(
-    repoRoute(ApiRouteTemplates.repoMetadata, data),
+    apiPath(ApiRouteTemplates.repoMetadata, { owner, repo }),
     RepoSummaryResponseValidator,
-    {
-      auth: 'required',
-      body: { description: data.description, website_url: data.website_url },
-    },
+    { auth: 'required', body },
   )
 }
 
 export async function deleteRepoForRequest(data: RepoParams) {
-  return createApiClient().delete(
-    repoRoute(ApiRouteTemplates.repo, data),
-    DeleteRepoResponseValidator,
-    { auth: 'required' },
-  )
+  return createApiClient().delete(apiPath(ApiRouteTemplates.repo, data), DeleteRepoResponseValidator, { auth: 'required' })
 }
 
-export async function loadRepoCollaborationForRequest(
-  data: RepoParams,
-  signal?: AbortSignal,
-): Promise<RepositoryCollaborationResponse> {
+export async function loadRepoCollaborationForRequest(data: RepoParams, signal?: AbortSignal) {
   return createApiClient().get(
-    repoRoute(ApiRouteTemplates.repoMembers, data),
+    apiPath(ApiRouteTemplates.repoMembers, data),
     RepositoryCollaborationResponseValidator,
     { auth: 'required', signal },
   )
 }
 
-export async function createRepoInviteForRequest(
-  data: CreateRepoInviteInput,
-): Promise<RepositoryInviteResponse> {
+export async function createRepoInviteForRequest({ owner, repo, ...body }: CreateRepoInviteInput) {
   return createApiClient().post(
-    repoRoute(ApiRouteTemplates.repoInvites, data),
+    apiPath(ApiRouteTemplates.repoInvites, { owner, repo }),
     RepositoryInviteResponseValidator,
-    {
-      auth: 'required',
-      body: {
-        email: data.email,
-        permissions: data.permissions,
-      },
-    },
+    { auth: 'required', body },
   )
 }
 
-export async function updateRepoMemberForRequest(
-  data: UpdateRepoMemberInput,
-): Promise<RepositoryMemberResponse> {
+export async function updateRepoMemberForRequest({ permissions, ...data }: UpdateRepoMemberInput) {
   return createApiClient().patch(
-    buildApiPath(ApiRouteTemplates.repoMember, {
-      owner: data.owner,
-      repo: data.repo,
-      member_user_id: data.member_user_id,
-    }),
+    apiPath(ApiRouteTemplates.repoMember, data),
     RepositoryMemberResponseValidator,
-    {
-      auth: 'required',
-      body: {
-        permissions: data.permissions,
-      },
-    },
+    { auth: 'required', body: { permissions } },
   )
 }
 
-export async function deleteRepoMemberForRequest(
-  data: DeleteRepoMemberInput,
-): Promise<RepositoryMemberResponse> {
+export async function deleteRepoMemberForRequest(data: DeleteRepoMemberInput) {
   return createApiClient().delete(
-    buildApiPath(ApiRouteTemplates.repoMember, {
-      owner: data.owner,
-      repo: data.repo,
-      member_user_id: data.member_user_id,
-    }),
+    apiPath(ApiRouteTemplates.repoMember, data),
     RepositoryMemberResponseValidator,
     { auth: 'required' },
   )
 }
 
-export async function deleteRepoInviteForRequest(
-  data: RepoInviteInput,
-): Promise<RepositoryInviteResponse> {
+export async function deleteRepoInviteForRequest(data: RepoInviteInput) {
   return createApiClient().delete(
-    buildApiPath(ApiRouteTemplates.repoInvite, {
-      owner: data.owner,
-      repo: data.repo,
-      invite_id: data.invite_id,
-    }),
+    apiPath(ApiRouteTemplates.repoInvite, data),
     RepositoryInviteResponseValidator,
     { auth: 'required' },
   )
 }
 
-export async function createRepoInviteLinkForRequest(
-  data: RepoInviteInput,
-): Promise<RepositoryInviteLinkResponse> {
+export async function createRepoInviteLinkForRequest(data: RepoInviteInput) {
   return createApiClient().post(
-    buildApiPath(ApiRouteTemplates.repoInviteLinks, {
-      owner: data.owner,
-      repo: data.repo,
-      invite_id: data.invite_id,
-    }),
+    apiPath(ApiRouteTemplates.repoInviteLinks, data),
     RepositoryInviteLinkResponseValidator,
     { auth: 'required' },
   )
 }
 
-export async function sendRepoInviteEmailForRequest(
-  data: RepoInviteInput,
-): Promise<RepositoryInviteResponse> {
+export async function sendRepoInviteEmailForRequest(data: RepoInviteInput) {
   return createApiClient().post(
-    buildApiPath(ApiRouteTemplates.repoInviteEmails, {
-      owner: data.owner,
-      repo: data.repo,
-      invite_id: data.invite_id,
-    }),
+    apiPath(ApiRouteTemplates.repoInviteEmails, data),
     RepositoryInviteResponseValidator,
     { auth: 'required' },
   )
 }
 
-export async function loadRepoInviteForRequest(
-  data: RepoInviteTokenInput,
-): Promise<RepositoryInviteLandingResponse> {
+export async function loadRepoInviteForRequest(data: RepoInviteTokenInput) {
   return createApiClient().get(
-    buildApiPath(ApiRouteTemplates.repositoryInvite, { token: data.token }),
+    apiPath(ApiRouteTemplates.repositoryInvite, data),
     RepositoryInviteLandingResponseValidator,
     { auth: 'optional' },
   )
 }
 
-export async function acceptRepoInviteForRequest(
-  data: RepoInviteTokenInput,
-): Promise<AcceptRepositoryInviteResponse> {
+export async function acceptRepoInviteForRequest(data: RepoInviteTokenInput) {
   return createApiClient().post(
-    buildApiPath(ApiRouteTemplates.repositoryInviteAccept, {
-      token: data.token,
-    }),
+    apiPath(ApiRouteTemplates.repositoryInviteAccept, data),
     AcceptRepositoryInviteResponseValidator,
     { auth: 'required' },
   )

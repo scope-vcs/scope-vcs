@@ -1,5 +1,5 @@
 import { createApiClient } from '@/api/client'
-import { requestRoute } from '@/api/paths'
+import { apiPath } from '@/api/paths'
 import type { RequestParams } from '@/api/types'
 import { ApiRouteTemplates } from '@/api/types.generated'
 import {
@@ -7,6 +7,7 @@ import {
   RequestCloseResponseValidator,
   RequestInviteeMutationResponseValidator,
   RequestMutationResponseValidator,
+  type ApiValidator,
 } from '@/api/validators.generated'
 import type { RequestCloseCommand } from './request-close-model'
 
@@ -28,81 +29,39 @@ export type RequestActionResult = {
   synchronizationError?: string
 }
 
-export async function performRequestActionForRequest(
-  input: RequestActionInput,
-): Promise<RequestActionResult> {
-  const api = createApiClient()
-  const mutationOptions = { auth: 'required' as const }
+const REQUEST_ACTION_ROUTES = {
+  submit: ['post', ApiRouteTemplates.repoRequestSubmit, RequestMutationResponseValidator],
+  reopen: ['post', ApiRouteTemplates.repoRequestReopen, RequestMutationResponseValidator],
+  merge: ['post', ApiRouteTemplates.repoRequestMerge, RequestMutationResponseValidator],
+  start_work: ['post', ApiRouteTemplates.repoRequestWork, RequestMutationResponseValidator],
+  release_work: ['delete', ApiRouteTemplates.repoRequestWork, RequestMutationResponseValidator],
+  add_invitee: ['put', ApiRouteTemplates.repoRequestInvitees, RequestInviteeMutationResponseValidator],
+  remove_invitee: ['delete', ApiRouteTemplates.repoRequestInvitees, RequestInviteeMutationResponseValidator],
+  leave: ['delete', ApiRouteTemplates.repoRequestInviteesMe, LeaveRequestResponseValidator],
+} as const satisfies Record<
+  Exclude<RequestActionCommand['action'], 'close'>,
+  readonly ['delete' | 'post' | 'put', string, ApiValidator<unknown>]
+>
 
-  switch (input.action) {
-    case 'submit':
-      await api.post(
-        requestRoute(ApiRouteTemplates.repoRequestSubmit, input),
-        RequestMutationResponseValidator,
-        { ...mutationOptions, body: {} },
-      )
-      return { deleted: false }
-    case 'reopen':
-      await api.post(
-        requestRoute(ApiRouteTemplates.repoRequestReopen, input),
-        RequestMutationResponseValidator,
-        mutationOptions,
-      )
-      return { deleted: false }
-    case 'merge':
-      await api.post(
-        requestRoute(ApiRouteTemplates.repoRequestMerge, input),
-        RequestMutationResponseValidator,
-        { ...mutationOptions, body: { expected_head_oid: input.expected_head_oid } },
-      )
-      return { deleted: false }
-    case 'close': {
-      const path = requestRoute(ApiRouteTemplates.repoRequest, input)
-      const query = new URLSearchParams({
-        ...(input.reason ? { reason: input.reason } : {}),
-        ...(input.named_request ? { named_request: input.named_request } : {}),
-      })
-      const result = await api.delete(
-        query.size > 0 ? `${path}?${query}` : path,
-        RequestCloseResponseValidator,
-        mutationOptions,
-      )
-      return { deleted: result.deleted }
-    }
-    case 'start_work':
-      await api.post(
-        requestRoute(ApiRouteTemplates.repoRequestWork, input),
-        RequestMutationResponseValidator,
-        mutationOptions,
-      )
-      return { deleted: false }
-    case 'release_work':
-      await api.delete(
-        requestRoute(ApiRouteTemplates.repoRequestWork, input),
-        RequestMutationResponseValidator,
-        mutationOptions,
-      )
-      return { deleted: false }
-    case 'add_invitee':
-      await api.put(
-        requestRoute(ApiRouteTemplates.repoRequestInvitees, input),
-        RequestInviteeMutationResponseValidator,
-        { ...mutationOptions, body: { handle: input.handle } },
-      )
-      return { deleted: false }
-    case 'remove_invitee':
-      await api.delete(
-        requestRoute(ApiRouteTemplates.repoRequestInvitees, input),
-        RequestInviteeMutationResponseValidator,
-        { ...mutationOptions, body: { handle: input.handle } },
-      )
-      return { deleted: false }
-    case 'leave':
-      await api.delete(
-        requestRoute(ApiRouteTemplates.repoRequestInviteesMe, input),
-        LeaveRequestResponseValidator,
-        mutationOptions,
-      )
-      return { deleted: false }
+export async function performRequestActionForRequest(input: RequestActionInput): Promise<RequestActionResult> {
+  const api = createApiClient()
+  if (input.action === 'close') {
+    const result = await api.delete(
+      apiPath(ApiRouteTemplates.repoRequest, input, { reason: input.reason, named_request: input.named_request }),
+      RequestCloseResponseValidator,
+      { auth: 'required' },
+    )
+    return { deleted: result.deleted }
   }
+  const [method, template, validator]: readonly ['delete' | 'post' | 'put', string, ApiValidator<unknown>] =
+    REQUEST_ACTION_ROUTES[input.action]
+  await api[method](apiPath(template, input), validator, { auth: 'required', body: requestActionBody(input) })
+  return { deleted: false }
+}
+
+function requestActionBody(input: RequestActionInput) {
+  if (input.action === 'submit') return {}
+  if (input.action === 'merge') return { expected_head_oid: input.expected_head_oid }
+  if (input.action === 'add_invitee' || input.action === 'remove_invitee') return { handle: input.handle }
+  return undefined
 }
