@@ -8,12 +8,8 @@ fn seed_user() -> DevSeedUser {
     }
 }
 
-fn native_state() -> AppState {
-    AppState::test_state()
-}
-
 async fn seeded() -> AppState {
-    let state = native_state();
+    let state = AppState::test_state();
     seed(&state, seed_user()).await.unwrap();
     seed(&state, seed_user()).await.unwrap();
     state

@@ -61,21 +61,13 @@ async fn connection(state: &AppState) -> serde_json::Value {
 }
 
 async fn add_member(state: &AppState) -> String {
-    let subject = "user_github_member";
-    let email = "github-member@example.com";
-    let id = scope_postgres::db::scope_user_id_for_auth_identity("clerk", subject);
-    insert_test_user(state, test_user(&id, "github-member", email)).await;
-    mutate_test_repo(state, |repo| {
-        repo.collaboration.members.push(test_repository_member(
-            TEST_REPO_ID,
-            id,
-            RepositoryMemberPermissions::read_only(
-                scope_domain::views::ViewId::parse("private").unwrap(),
-            ),
-        ));
-    })
-    .await;
-    bearer_header_for(subject, email)
+    let identity = (
+        "user_github_member",
+        "github-member",
+        "github-member@example.com",
+    );
+    let permissions = RepositoryMemberPermissions::read_only(view("private"));
+    add_test_member(state, identity, permissions).await
 }
 
 #[tokio::test]

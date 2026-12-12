@@ -23,7 +23,7 @@ async fn custom_views_define_label_assign_and_read_through_git() {
 
     let frontier = repo.frontier().await;
     let agent_head = repo.remote_main("agent", &member).await;
-    set_config(
+    set_test_config(
         repo.state(),
         with_docs(agent_config("Agents", &["public"]), "public"),
     )
@@ -34,7 +34,7 @@ async fn custom_views_define_label_assign_and_read_through_git() {
     assert_eq!(repo.remote_main("agent", &member).await, agent_head);
     assert_eq!(repo.frontier().await, frontier);
 
-    set_config(repo.state(), with_docs(agent_and_ops_config(), "public")).await;
+    set_test_config(repo.state(), with_docs(agent_and_ops_config(), "public")).await;
     repo.pull("agent", &member).await;
     assert_eq!(
         repo.ok(

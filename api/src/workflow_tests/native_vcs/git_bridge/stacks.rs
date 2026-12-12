@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::json;
 
-impl GitBridge {
+impl ViewRepo {
     async fn start_stacked_on(&self, parent_id: &str, name: &str) -> String {
         let native = &self.native;
         native.submit(&owner(), parent_id).await;
@@ -17,13 +17,6 @@ impl GitBridge {
         });
         let body = json!({"name": name, "view": "private", "base": base});
         native.start_with(&owner(), body).await
-    }
-
-    async fn fetch_requests(&self, dir: &str, bearer: Option<&str>, view: &str) {
-        let remote = self.url(view);
-        let refspec = "+refs/requests/*:refs/remotes/scope/*";
-        self.ok(dir, bearer, &["fetch", "--quiet", &remote, refspec])
-            .await;
     }
 
     async fn request_refs(&self, bearer: Option<&str>, view: &str) -> String {
@@ -43,7 +36,7 @@ impl GitBridge {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn git_stacked_requests_build_on_their_parent_and_require_restacking() {
-    let bridge = GitBridge::start(native().await).await;
+    let bridge = ViewRepo::serve(native().await).await;
     bridge.native.seed_main().await;
     let bearer = owner();
     let push = |refspec: &'static str| bridge.push_ok("work", &bearer, "private", refspec);
@@ -155,7 +148,7 @@ async fn git_stacked_requests_build_on_their_parent_and_require_restacking() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn git_request_refs_reach_only_readers_of_their_view() {
-    let bridge = GitBridge::start(native().await).await;
+    let bridge = ViewRepo::serve(native().await).await;
     bridge.native.seed_main().await;
     bridge
         .native
@@ -224,7 +217,7 @@ async fn git_request_refs_reach_only_readers_of_their_view() {
     assert!(!objects.contains("secret"), "{objects}");
 }
 
-impl GitBridge {
+impl ViewRepo {
     async fn stacked_branches(&self) -> (String, String, String) {
         let bearer = owner();
         let push = |refspec: &'static str| self.push_ok("work", &bearer, "private", refspec);
@@ -280,7 +273,7 @@ impl GitBridge {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn git_restack_onto_main_reparents_a_child_of_a_closed_parent() {
-    let bridge = GitBridge::start(native().await).await;
+    let bridge = ViewRepo::serve(native().await).await;
     bridge.native.seed_main().await;
     let (parent_id, child_id, parent_tip) = bridge.stacked_branches().await;
     let before = bridge.request_change(&child_id).await;

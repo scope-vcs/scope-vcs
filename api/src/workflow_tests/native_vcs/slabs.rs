@@ -1,4 +1,5 @@
 use super::*;
+use crate::error::ApiError;
 use crate::vcs::compaction::{CompactionReport, compact_inline_objects, reclaim_all_orphan_slabs};
 use crate::vcs::rotation::rotate_inline_page;
 use scope_postgres::db::{NativeInlineReplacement, NativeRotationCursor, NativeSlabReplacement};
@@ -41,6 +42,40 @@ impl Native {
     pub(super) async fn sql(&self, query: &str) {
         let db = self.state.metadata.admin();
         db.execute_for_tests(query).await.unwrap();
+    }
+
+    async fn maintenance(&self, assignments: &str) {
+        let query = format!("UPDATE scope_vcs_slab_maintenance SET {assignments}");
+        self.sql(&query).await;
+    }
+
+    fn blobs(&self) -> &scope_storage::MemoryBackend {
+        &self.state.test_object_backend
+    }
+
+    async fn public_inline(&self) -> Vec<(ObjectId, Vec<u8>)> {
+        let store = self.state.metadata.native_vcs();
+        let public = zone("public");
+        store
+            .inline_objects(TEST_REPO_ID, &public, 2, 1024)
+            .await
+            .unwrap()
+    }
+
+    pub(super) async fn compact_public(&self, min_age: u64) -> CompactionReport {
+        let incarnation = self.incarnation().await;
+        let (state, public) = (&self.state, zone("public"));
+        let compacted = compact_inline_objects(state, TEST_REPO_ID, &incarnation, &public, min_age);
+        compacted.await.unwrap()
+    }
+
+    pub(super) async fn public_slab(&self, slab_id: &str) -> Frames {
+        self.slab_objects("public", &member(), "public", slab_id)
+            .await
+    }
+
+    async fn public_slab_status(&self, slab_id: &str) -> StatusCode {
+        self.slab("public", &member(), "public", slab_id).await
     }
 
     pub(super) async fn schedule_key_rotation(&self) {
@@ -138,6 +173,11 @@ impl Native {
     }
 }
 
+async fn rotate(state: &AppState, max_rows: u64, max_bytes: u64) -> Result<usize, ApiError> {
+    let cursor = &mut NativeRotationCursor::default();
+    rotate_inline_page(state, cursor, max_rows, max_bytes).await
+}
+
 pub(super) fn frame(contents: &[u8]) -> (ObjectId, Vec<u8>) {
     (blob_id(contents), contents.to_vec())
 }
@@ -158,19 +198,9 @@ async fn native_vcs_large_pushes_seal_encrypted_zone_slabs_readable_only_by_zone
     ];
     let pushed = native.push_files("private", &owner(), &files).await;
     assert_eq!(pushed.merged_paths, 2);
-    assert_eq!(native.state.test_object_backend.object_count(), 2);
-    assert!(
-        !native
-            .state
-            .test_object_backend
-            .contains_bytes(&private_blob[..4096])
-    );
-    assert!(
-        !native
-            .state
-            .test_object_backend
-            .contains_bytes(&public_blob[..4096])
-    );
+    assert_eq!(native.blobs().object_count(), 2);
+    assert!(!native.blobs().contains_bytes(&private_blob[..4096]));
+    assert!(!native.blobs().contains_bytes(&public_blob[..4096]));
 
     native.restart_with_writer("2");
     let public_sync = native.sync("public", &member(), true).await;
@@ -179,9 +209,7 @@ async fn native_vcs_large_pushes_seal_encrypted_zone_slabs_readable_only_by_zone
     let public_slab = public_sync.published_slabs[0].clone();
     assert_eq!(public_slab.zone, zone("public"));
     assert_eq!((public_slab.min_seq, public_slab.max_seq), (1, 1));
-    let served = native
-        .slab_objects("public", &member(), "public", &public_slab.slab_id)
-        .await;
+    let served = native.public_slab(&public_slab.slab_id).await;
     assert_eq!(served, vec![frame(&public_blob)]);
 
     let full = native.open("private", &owner()).await;
@@ -200,6 +228,7 @@ async fn native_vcs_large_pushes_seal_encrypted_zone_slabs_readable_only_by_zone
         ("public", "public", private_slab.slab_id.as_str()),
         ("public", "public", "0000"),
         ("public", "not a zone", public_slab.slab_id.as_str()),
+        ("private", "private", private_slab.slab_id.as_str()),
     ] {
         assert_eq!(
             native.slab(view, &member(), zone_name, slab_id).await,
@@ -207,12 +236,6 @@ async fn native_vcs_large_pushes_seal_encrypted_zone_slabs_readable_only_by_zone
             "{view} {zone_name}"
         );
     }
-    assert_eq!(
-        native
-            .slab("private", &member(), "private", &private_slab.slab_id)
-            .await,
-        StatusCode::NOT_FOUND
-    );
 }
 
 #[tokio::test]
@@ -225,19 +248,9 @@ async fn native_vcs_object_fetches_return_inline_and_slab_objects_in_one_call() 
     native.push_files("private", &owner(), files).await;
     native.push_public("/assets/big.bin", &big).await;
     let unknown = blob_id(b"never stored");
-    let fetched = native
-        .objects(
-            "private",
-            &owner(),
-            vec![
-                blob_id(&readme),
-                blob_id(&big),
-                blob_id(&secret),
-                unknown,
-                blob_id(&readme),
-            ],
-        )
-        .await;
+    let ids = [&readme, &big, &secret].map(|bytes| blob_id(bytes));
+    let requested = [&ids[..], &[unknown, ids[0]]].concat();
+    let fetched = native.objects("private", &owner(), requested).await;
     assert_eq!(
         fetched,
         sorted(vec![frame(&readme), frame(&big), frame(&secret)])
@@ -283,70 +296,39 @@ async fn native_vcs_compaction_moves_inline_objects_into_slabs_with_identical_re
     let ids = files.iter().map(|bytes| blob_id(bytes)).collect::<Vec<_>>();
     let before = native.objects("public", &member(), ids.clone()).await;
     assert_eq!(before.len(), 3);
-    assert_eq!(native.state.test_object_backend.object_count(), 0);
+    assert_eq!(native.blobs().object_count(), 0);
 
     native.restart_with_writer("2");
-    let rotated = rotate_inline_page(&native.state, &mut NativeRotationCursor::default(), 1, 1024)
-        .await
-        .unwrap();
-    assert_eq!(rotated, 1);
+    assert_eq!(rotate(&native.state, 1, 1024).await.unwrap(), 1);
     assert_eq!(
         native.objects("public", &member(), ids.clone()).await,
         before
     );
-    let public = zone("public");
-    let incarnation = native.incarnation().await;
-    let skipped =
-        compact_inline_objects(&native.state, TEST_REPO_ID, &incarnation, &public, u64::MAX)
-            .await
-            .unwrap();
+    let skipped = native.compact_public(u64::MAX).await;
     assert_eq!(skipped, CompactionReport::default());
-    let report = compact_inline_objects(&native.state, TEST_REPO_ID, &incarnation, &public, 0)
-        .await
-        .unwrap();
-    assert_eq!(
-        report,
-        CompactionReport {
-            slabs: 1,
-            objects: 3
-        }
-    );
-    assert_eq!(native.state.test_object_backend.object_count(), 1);
-    assert!(!native.state.test_object_backend.contains_bytes(b"three\n"));
+    let report = native.compact_public(0).await;
+    assert_eq!((report.slabs, report.objects), (1, 3));
+    assert_eq!(native.blobs().object_count(), 1);
+    assert!(!native.blobs().contains_bytes(b"three\n"));
 
     native.restart_with_writer("1");
     assert_eq!(native.objects("public", &member(), ids).await, before);
     let synced = native.sync("public", &member(), true).await;
     assert!(synced.objects.is_empty());
     assert_eq!(synced.published_slabs.len(), 1);
-    assert_eq!(
-        (
-            synced.published_slabs[0].min_seq,
-            synced.published_slabs[0].max_seq
-        ),
-        (1, 1)
-    );
+    let published = &synced.published_slabs[0];
+    assert_eq!((published.min_seq, published.max_seq), (1, 1));
+    let incarnation = native.incarnation().await;
     let key = slab_storage_key(
         TEST_REPO_ID,
         &incarnation,
-        &public,
-        &synced.published_slabs[0].slab_id,
+        &zone("public"),
+        &published.slab_id,
     );
-    let sealed = native.state.test_object_backend.object(&key).unwrap();
+    let sealed = native.blobs().object(&key).unwrap();
     assert_eq!(scope_vcs::slab_key_version(&sealed).unwrap(), 2);
-    let slab = native
-        .slab_objects(
-            "public",
-            &member(),
-            "public",
-            &synced.published_slabs[0].slab_id,
-        )
-        .await;
-    assert_eq!(slab, before);
-    let again = compact_inline_objects(&native.state, TEST_REPO_ID, &incarnation, &public, 0)
-        .await
-        .unwrap();
-    assert_eq!(again, CompactionReport::default());
+    assert_eq!(native.public_slab(&published.slab_id).await, before);
+    assert_eq!(native.compact_public(0).await, CompactionReport::default());
 }
 
 #[tokio::test]
@@ -356,10 +338,7 @@ async fn inline_rotation_reports_a_corrupt_row_without_blocking_healthy_objects(
     native.push_public("/second", b"second").await;
     let public = zone("public");
     let store = native.state.metadata.native_vcs();
-    let original = store
-        .inline_objects(TEST_REPO_ID, &public, 2, 1024)
-        .await
-        .unwrap();
+    let original = native.public_inline().await;
     let incarnation = native.incarnation().await;
     store
         .replace_inline_objects(
@@ -383,10 +362,7 @@ async fn inline_rotation_reports_a_corrupt_row_without_blocking_healthy_objects(
             .await
             .is_err()
     );
-    let result = store
-        .inline_objects(TEST_REPO_ID, &public, 2, 1024)
-        .await
-        .unwrap();
+    let result = native.public_inline().await;
     assert_eq!(result[0].1, [0]);
     assert_eq!(scope_vcs::inline_key_version(&result[1].1).unwrap(), 2);
     assert_eq!(
@@ -405,35 +381,18 @@ async fn inline_rotation_resumes_after_restart_and_rejects_stale_batches() {
         .await;
     let store = native.state.metadata.native_vcs();
     let public = zone("public");
-    let old = store
-        .inline_objects(TEST_REPO_ID, &public, 2, 1024)
-        .await
-        .unwrap();
+    let old = native.public_inline().await;
     let before = native.sync("public", &member(), true).await;
     let mut legacy = native.state.clone();
     legacy.native_rollout =
         Arc::new(crate::native_rollout::NativeRollout::parse(Some(TEST_REPO_ID), None).unwrap());
     native.restart_with_writer("2");
-    let rotated = rotate_inline_page(
-        &native.state,
-        &mut NativeRotationCursor::default(),
-        2,
-        old[0].1.len() as u64,
-    )
-    .await
-    .unwrap();
-    assert_eq!(rotated, 1);
-    let partial = store
-        .inline_objects(TEST_REPO_ID, &public, 2, 1024)
-        .await
-        .unwrap();
+    let first_only = old[0].1.len() as u64;
+    assert_eq!(rotate(&native.state, 2, first_only).await.unwrap(), 1);
+    let partial = native.public_inline().await;
     assert_eq!(scope_vcs::inline_key_version(&partial[0].1).unwrap(), 2);
     assert_eq!(partial[1], old[1]);
-    assert!(
-        rotate_inline_page(&legacy, &mut NativeRotationCursor::default(), 2, 1024)
-            .await
-            .is_err()
-    );
+    assert!(rotate(&legacy, 2, 1024).await.is_err());
 
     let incarnation = native.incarnation().await;
     let repo = scope_vcs::Incarnation {
@@ -450,24 +409,12 @@ async fn inline_rotation_resumes_after_restart_and_rejects_stale_batches() {
         })
         .collect();
     assert!(store.replace_inline_objects(repo, stale).await.is_err());
-    assert_eq!(
-        store
-            .inline_objects(TEST_REPO_ID, &public, 2, 1024)
-            .await
-            .unwrap(),
-        partial
-    );
+    assert_eq!(native.public_inline().await, partial);
 
     native.restart_with_writer("2");
     assert_eq!(native.sync("public", &member(), true).await, before);
-    let resumed = rotate_inline_page(&native.state, &mut NativeRotationCursor::default(), 1, 1024)
-        .await
-        .unwrap();
-    assert_eq!(resumed, 1);
-    let repeated = rotate_inline_page(&native.state, &mut NativeRotationCursor::default(), 2, 1024)
-        .await
-        .unwrap();
-    assert_eq!(repeated, 0);
+    assert_eq!(rotate(&native.state, 1, 1024).await.unwrap(), 1);
+    assert_eq!(rotate(&native.state, 2, 1024).await.unwrap(), 0);
     native.restart_with_writer("1");
     assert_eq!(native.sync("public", &member(), true).await, before);
 }
@@ -478,7 +425,7 @@ async fn native_vcs_slabs_of_a_deleted_repository_are_reclaimed_from_the_ledger(
     let incarnation = native.incarnation().await;
     let big = large(300 * 1024, 41);
     native.push_public("/assets/big.bin", &big).await;
-    assert_eq!(native.state.test_object_backend.object_count(), 1);
+    assert_eq!(native.blobs().object_count(), 1);
     native
         .app
         .delete("/v1/repos/owner/repo", &owner())
@@ -488,44 +435,18 @@ async fn native_vcs_slabs_of_a_deleted_repository_are_reclaimed_from_the_ledger(
     let store = native.state.metadata.native_vcs();
     let ledger = store.list_all_orphan_slabs(i64::MAX, 10).await.unwrap();
     assert_eq!(ledger.len(), 1);
-    assert_eq!(
-        (
-            ledger[0].repo_id.as_str(),
-            ledger[0].incarnation_id.as_str()
-        ),
-        (TEST_REPO_ID, incarnation.as_str())
-    );
-    assert_eq!(
-        ledger[0].object_key,
-        slab_storage_key(
-            TEST_REPO_ID,
-            &incarnation,
-            &zone("public"),
-            &ledger[0].slab_id
-        )
-    );
-    assert!(
-        native
-            .state
-            .test_object_backend
-            .object(&ledger[0].object_key)
-            .is_some()
-    );
-    assert_eq!(reclaim_all_orphan_slabs(&native.state, 0).await.unwrap(), 0);
-    assert_eq!(native.state.test_object_backend.object_count(), 1);
-    assert_eq!(
-        reclaim_all_orphan_slabs(&native.state, i64::MAX)
-            .await
-            .unwrap(),
-        1
-    );
-    assert_eq!(native.state.test_object_backend.object_count(), 0);
-    assert!(
-        !native
-            .state
-            .test_object_backend
-            .contains_bytes(&big[..4096])
-    );
+    let orphan = &ledger[0];
+    assert_eq!(orphan.repo_id, TEST_REPO_ID);
+    assert_eq!(orphan.incarnation_id, incarnation);
+    let key = slab_storage_key(TEST_REPO_ID, &incarnation, &zone("public"), &orphan.slab_id);
+    assert_eq!(orphan.object_key, key);
+    assert!(native.blobs().object(&orphan.object_key).is_some());
+    let reclaim = |age| reclaim_all_orphan_slabs(&native.state, age);
+    assert_eq!(reclaim(0).await.unwrap(), 0);
+    assert_eq!(native.blobs().object_count(), 1);
+    assert_eq!(reclaim(i64::MAX).await.unwrap(), 1);
+    assert_eq!(native.blobs().object_count(), 0);
+    assert!(!native.blobs().contains_bytes(&big[..4096]));
     assert!(
         store
             .list_all_orphan_slabs(i64::MAX, 10)
@@ -579,20 +500,13 @@ async fn native_vcs_slab_replacement_retries_after_upload_and_honors_readers_and
         )
         .await;
     assert!(replace_one(state).await.is_err());
-    assert_eq!(state.test_object_backend.object_count(), 2);
+    assert_eq!(native.blobs().object_count(), 2);
     assert_eq!(reclaim_all_orphan_slabs(state, i64::MAX).await.unwrap(), 1);
-    assert_eq!(
-        native
-            .slab_objects("public", &member(), "public", &old_id)
-            .await,
-        vec![frame(b"live")]
-    );
+    assert_eq!(native.public_slab(&old_id).await, vec![frame(b"live")]);
     native
-        .sql(
-            "DROP TRIGGER interrupt ON scope_vcs_retired_slabs;
-         UPDATE scope_vcs_slab_maintenance SET next_run_at = now()",
-        )
+        .sql("DROP TRIGGER interrupt ON scope_vcs_retired_slabs")
         .await;
+    native.maintenance("next_run_at = now()").await;
     replace_one(state).await.unwrap();
 
     let mut open = native.open("public", &member()).await;
@@ -602,10 +516,7 @@ async fn native_vcs_slab_replacement_retries_after_upload_and_honors_readers_and
     assert_eq!(reclaim_all_orphan_slabs(state, i64::MAX).await.unwrap(), 0);
     assert_eq!(reclaim_retired_slabs(state).await.unwrap(), 0);
     for id in [&old_id, &current.slab_id] {
-        assert_eq!(
-            native.slab_objects("public", &member(), "public", id).await,
-            vec![frame(b"live")]
-        );
+        assert_eq!(native.public_slab(id).await, vec![frame(b"live")]);
     }
     let store = state.metadata.native_vcs();
     let sync = store
@@ -621,17 +532,13 @@ async fn native_vcs_slab_replacement_retries_after_upload_and_honors_readers_and
     assert!(sync[0].compressed_bytes > current.compressed_bytes);
 
     native
-        .sql(
-            "UPDATE scope_vcs_retired_slabs SET retired_at = now() - interval '25 hours';
-         UPDATE scope_vcs_slab_maintenance SET backup_hold = true",
-        )
+        .sql("UPDATE scope_vcs_retired_slabs SET retired_at = now() - interval '25 hours'")
         .await;
+    native.maintenance("backup_hold = true").await;
     assert_eq!(reclaim_retired_slabs(state).await.unwrap(), 0);
-    assert_eq!(state.test_object_backend.object_count(), 2);
+    assert_eq!(native.blobs().object_count(), 2);
     assert!(!store.claim_slab_deletion(&sync[0], true).await.unwrap());
-    native
-        .sql("UPDATE scope_vcs_slab_maintenance SET backup_hold = false")
-        .await;
+    native.maintenance("backup_hold = false").await;
     let approvals = serde_json::to_value(state.native_rollout.backups(1)).unwrap();
     assert_eq!(store.expired_retired_slabs(approvals).await.unwrap(), sync);
     assert!(store.claim_slab_deletion(&sync[0], true).await.unwrap());
@@ -640,11 +547,9 @@ async fn native_vcs_slab_replacement_retries_after_upload_and_honors_readers_and
         .delete(&sync[0].object_key)
         .await
         .unwrap();
-    native
-        .sql("UPDATE scope_vcs_slab_maintenance SET backup_hold = true")
-        .await;
+    native.maintenance("backup_hold = true").await;
     assert_eq!(
-        native.slab("public", &member(), "public", &old_id).await,
+        native.public_slab_status(&old_id).await,
         StatusCode::NOT_FOUND
     );
     let pending = store
@@ -653,9 +558,9 @@ async fn native_vcs_slab_replacement_retries_after_upload_and_honors_readers_and
         .unwrap();
     assert_eq!(pending[0].object_key, sync[0].object_key);
     assert_eq!(reclaim_all_orphan_slabs(state, i64::MAX).await.unwrap(), 1);
-    assert_eq!(state.test_object_backend.object_count(), 1);
+    assert_eq!(native.blobs().object_count(), 1);
     assert_eq!(
-        native.slab("public", &member(), "public", &old_id).await,
+        native.public_slab_status(&old_id).await,
         StatusCode::NOT_FOUND
     );
     assert_eq!(
@@ -675,37 +580,26 @@ async fn native_vcs_slab_replacement_retries_membership_changes_and_halts_on_cor
     let job = native.claim_replacement(1).await.unwrap();
     assert_eq!(job.objects.len(), 2);
     native
-        .sql("UPDATE scope_vcs_slab_maintenance SET backup_hold = true, next_run_at = now()")
+        .maintenance("backup_hold = true, next_run_at = now()")
         .await;
     assert!(store.finish_slab_replacement(&job, None).await.is_err());
     assert!(native.claim_replacement(1).await.is_none());
-    native
-        .sql("UPDATE scope_vcs_slab_maintenance SET backup_hold = false")
-        .await;
+    native.maintenance("backup_hold = false").await;
     native.prune_public().await;
     assert!(store.finish_slab_replacement(&job, None).await.is_err());
     let retry = native.claim_replacement(1).await.unwrap();
     assert_eq!(retry.objects.len(), 1);
-    native
-        .sql("UPDATE scope_vcs_slab_maintenance SET next_run_at = now()")
-        .await;
+    native.maintenance("next_run_at = now()").await;
     let key = &job.source.object_key;
-    let original = state.test_object_backend.object(key).unwrap();
+    let original = native.blobs().object(key).unwrap();
     let mut corrupt = original.to_vec();
     corrupt[0] ^= 1;
     state.object_backend.put(key, corrupt.into()).await.unwrap();
     assert!(crate::vcs::replacement::replace_one(state).await.is_err());
-    native
-        .sql("UPDATE scope_vcs_slab_maintenance SET next_run_at = now()")
-        .await;
+    native.maintenance("next_run_at = now()").await;
     assert!(native.claim_replacement(1).await.is_none());
     state.object_backend.put(key, original).await.unwrap();
-    assert_eq!(
-        native
-            .slab_objects("public", &member(), "public", &old_id)
-            .await,
-        vec![frame(b"live")]
-    );
+    assert_eq!(native.public_slab(&old_id).await, vec![frame(b"live")]);
 }
 
 #[tokio::test]
@@ -759,14 +653,11 @@ async fn native_vcs_slab_rotation_keeps_dense_request_only_data_unpublished() {
     else {
         panic!("draft lost its slab location")
     };
-    let bytes = state.test_object_backend.object(object_key).unwrap();
+    let bytes = native.blobs().object(object_key).unwrap();
     let reader = SlabReader::open(&bytes, &zone_key(&new_master)).unwrap();
     assert_eq!(reader.read_object(&blob_id(&draft)).unwrap(), Some(draft));
     for id in [&source.slab_id, &write.slab_id] {
-        assert_eq!(
-            native.slab("public", &member(), "public", id).await,
-            StatusCode::NOT_FOUND
-        );
+        assert_eq!(native.public_slab_status(id).await, StatusCode::NOT_FOUND);
     }
 }
 

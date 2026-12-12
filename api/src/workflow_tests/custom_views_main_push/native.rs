@@ -1,4 +1,4 @@
-use super::super::custom_views::{ViewRepo, assign_member, text, zone};
+use super::super::custom_views::assign_member;
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

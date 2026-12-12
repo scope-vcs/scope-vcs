@@ -16,16 +16,16 @@ impl NativeStackFixture {
         let native = native().await;
         native.seed_main().await;
         let state = native.state.clone();
-        let parent_id = start_private_request(&state, "stack-parent", None).await;
+        let parent_id = native
+            .start_request_id(&owner(), "stack-parent", "private")
+            .await;
         let parent = revise(&native, &parent_id, &[("/parent.txt", b"parent layer\n")]).await;
-        submit_request(router(state.clone()), &parent_id, &bearer_header()).await;
-        let base = serde_json::json!({
-            "kind": "request", "request_id": parent_id,
-            "revision_id": parent.revision_id, "head_oid": parent.head_oid,
-        });
-        let child_id = start_private_request(&state, "stack-child", Some(base)).await;
+        native.submit(&owner(), &parent_id).await;
+        let child_id = native
+            .start_stacked(&parent_id, &parent, "stack-child")
+            .await;
         let child = revise(&native, &child_id, &[("/child.txt", b"child layer\n")]).await;
-        submit_request(router(state.clone()), &child_id, &bearer_header()).await;
+        native.submit(&owner(), &child_id).await;
         state.check_refreshes.settled().await;
         Self {
             native,

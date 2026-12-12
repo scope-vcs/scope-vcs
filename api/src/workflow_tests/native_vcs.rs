@@ -12,7 +12,6 @@ mod backends;
 mod checkout;
 mod dependencies;
 mod git_bridge;
-mod github;
 mod payload_trimming;
 mod policy;
 mod public;
@@ -27,13 +26,10 @@ mod web;
 pub(super) const MEMBER_SUBJECT: &str = "user_native_member";
 pub(super) const MEMBER_EMAIL: &str = "native-member@example.com";
 
+#[derive(Clone)]
 pub(super) struct Native {
     pub(super) state: AppState,
     pub(super) app: axum::Router,
-}
-
-pub(super) fn zone(raw: &str) -> ZoneId {
-    ZoneId::parse(raw).unwrap()
 }
 
 pub(super) fn native_config() -> RepoConfig {
@@ -49,31 +45,20 @@ pub(super) fn native_config() -> RepoConfig {
 pub(super) async fn native_with(lifecycle: RepoLifecycleState) -> Native {
     let state = test_state_with_repo();
     cache_test_jwks(&state);
-    let member_id = scope_postgres::db::scope_user_id_for_auth_identity("clerk", MEMBER_SUBJECT);
-    insert_test_user(
-        &state,
-        test_user(member_id.clone(), "native-member", MEMBER_EMAIL),
-    )
-    .await;
+    let pusher = RepositoryMemberPermissions {
+        can_push: true,
+        can_change_file_visibility: false,
+        view: view("public"),
+    };
+    let identity = (MEMBER_SUBJECT, "native-member", MEMBER_EMAIL);
+    add_test_member(&state, identity, pusher).await;
     mutate_test_repo(&state, move |repo| {
         repo.repo_config = native_config();
         repo.bump_content_version();
         repo.record.lifecycle_state = lifecycle;
-        repo.collaboration.members.push(test_repository_member(
-            TEST_REPO_ID,
-            member_id,
-            RepositoryMemberPermissions {
-                can_push: true,
-                can_change_file_visibility: false,
-                view: ViewId::parse("public").unwrap(),
-            },
-        ));
     })
     .await;
-    Native {
-        app: router(state.clone()),
-        state,
-    }
+    Native::of(state)
 }
 
 pub(super) async fn native() -> Native {
@@ -105,6 +90,13 @@ pub(super) fn upload(contents: &[u8]) -> UploadedObject {
 }
 
 impl Native {
+    pub(super) fn of(state: AppState) -> Self {
+        Self {
+            app: router(state.clone()),
+            state,
+        }
+    }
+
     pub(super) async fn call(
         &self,
         method: &str,
