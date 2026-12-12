@@ -13,7 +13,7 @@ use scope_domain::{
     github::account::GitHubAccount,
     requests::{
         OpenNativeAskFacts, OpenNativeAskInput, OpenRequestFromAskFacts, OpenRequestFromAskInput,
-        Request, RequestAskOrigin, StartRequestMutation, open_native_ask_request,
+        Request, RequestAskOrigin, RequestTimelineMutation, open_native_ask_request,
         open_request_from_ask, request_actor_role,
     },
     views::ViewId,
@@ -45,7 +45,7 @@ impl RequestStore {
     pub async fn open_request_from_ask(
         &self,
         command: OpenRequestFromAskCommand,
-    ) -> Result<StartRequestMutation, PostgresError> {
+    ) -> Result<RequestTimelineMutation, PostgresError> {
         let OpenRequestFromAskCommand { mut input, asker } = command;
         let RequestAskOrigin::GitHubIssue {
             github_account_id,
@@ -93,7 +93,7 @@ impl RequestStore {
     pub async fn open_native_ask_request(
         &self,
         command: OpenNativeAskCommand,
-    ) -> Result<StartRequestMutation, PostgresError> {
+    ) -> Result<RequestTimelineMutation, PostgresError> {
         let tx = self.db.begin().await?;
         lock_repository(&tx, &command.repo_id, RepositoryLock::Work).await?;
         acquire_aggregate_lock(&tx, "request-start", &command.repo_id).await?;

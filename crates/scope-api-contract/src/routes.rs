@@ -1,7 +1,9 @@
 macro_rules! define_route {
-    ($constant:ident, $path:literal $(, $builder:ident($($arg:ident: $ty:ty),* $(,)?))?) => {
+    (@arg_type) => { &str };
+    (@arg_type $ty:ty) => { $ty };
+    ($constant:ident, $path:literal $(, $builder:ident($($arg:ident $(: $ty:ty)?),* $(,)?))?) => {
         pub const $constant: &str = $path;
-        $(pub fn $builder($($arg: $ty),*) -> String {
+        $(pub fn $builder($($arg: define_route!(@arg_type $($ty)?)),*) -> String {
             format!($path, $($arg = path_segment(&$arg.to_string())),*)
         })?
     };
@@ -10,12 +12,14 @@ macro_rules! define_route {
 macro_rules! routes {
     (
         exported { $($constant:ident = $path:literal => $web:literal
-            $(, $builder:ident($($arg:ident: $ty:ty),* $(,)?))?;)* }
+            $(, $builder:ident($($arg:ident $(: $ty:ty)?),* $(,)?))?;)* }
         internal { $($internal:ident = $internal_path:literal
-            $(, $internal_builder:ident($($internal_arg:ident: $internal_ty:ty),* $(,)?))?;)* }
+            $(, $internal_builder:ident($($internal_arg:ident $(: $internal_ty:ty)?),* $(,)?))?;)* }
     ) => {
-        $(define_route!($constant, $path $(, $builder($($arg: $ty),*))?);)*
-        $(define_route!($internal, $internal_path $(, $internal_builder($($internal_arg: $internal_ty),*))?);)*
+        $(define_route!($constant, $path $(, $builder($($arg $(: $ty)?),*))?);)*
+        $(define_route!(
+            $internal, $internal_path $(, $internal_builder($($internal_arg $(: $internal_ty)?),*))?
+        );)*
         pub const WEB_ROUTE_TEMPLATES: &[(&str, &str)] = &[$(($web, $constant)),*];
         pub const ROUTE_TEMPLATES: &[&str] = &[$($constant,)* $($internal,)*];
     };
@@ -34,12 +38,9 @@ routes! {
         CLI_SESSION_BY_ID = "/v1/cli/sessions/{session_id}" => "cliSessionById";
         REPOS = "/v1/repos" => "repos";
         OWNER_REPOSITORIES = "/v1/users/{handle}/repos"
-            => "ownerRepositories",
-            owner_repositories(handle: &str);
-        REPO = "/v1/repos/{owner}/{repo}" => "repo", repo(owner: &str, repo: &str);
-        REPO_CONFIG = "/v1/repos/{owner}/{repo}/config"
-            => "repoConfig",
-            repo_config(owner: &str, repo: &str);
+            => "ownerRepositories", owner_repositories(handle);
+        REPO = "/v1/repos/{owner}/{repo}" => "repo", repo(owner, repo);
+        REPO_CONFIG = "/v1/repos/{owner}/{repo}/config" => "repoConfig", repo_config(owner, repo);
         REPO_METADATA = "/v1/repos/{owner}/{repo}/metadata" => "repoMetadata";
         REPO_GITHUB = "/v1/repos/{owner}/{repo}/github" => "repoGitHub";
         REPO_GITHUB_AUTHORIZE = "/v1/repos/{owner}/{repo}/github/authorize" => "repoGitHubAuthorize";
@@ -72,100 +73,72 @@ routes! {
             => "repoGitHubIssueImport";
         GITHUB_SETUP = "/v1/github/setup" => "githubSetup";
         REPO_DEPENDENCY_FILE = "/v1/repos/{owner}/{repo}/dependencies/file"
-            => "repoDependencyFile",
-            repo_dependency_file(owner: &str, repo: &str);
+            => "repoDependencyFile", repo_dependency_file(owner, repo);
         REPO_DEPENDENCY_CLOSURE = "/v1/repos/{owner}/{repo}/dependencies/closure"
-            => "repoDependencyClosure",
-            repo_dependency_closure(owner: &str, repo: &str);
+            => "repoDependencyClosure", repo_dependency_closure(owner, repo);
         REPO_DEPENDENCY_REACHABILITY = "/v1/repos/{owner}/{repo}/dependencies/reachability"
-            => "repoDependencyReachability",
-            repo_dependency_reachability(owner: &str, repo: &str);
+            => "repoDependencyReachability", repo_dependency_reachability(owner, repo);
         REPO_DEPENDENCY_WHAT_IF = "/v1/repos/{owner}/{repo}/dependencies/what-if"
-            => "repoDependencyWhatIf",
-            repo_dependency_what_if(owner: &str, repo: &str);
+            => "repoDependencyWhatIf", repo_dependency_what_if(owner, repo);
         REPO_DEPENDENCY_PROJECTIONS = "/v1/repos/{owner}/{repo}/dependencies/projections"
-            => "repoDependencyProjections",
-            repo_dependency_projections(owner: &str, repo: &str);
+            => "repoDependencyProjections", repo_dependency_projections(owner, repo);
         REPO_VIEW_DEPENDENCY_FILE = "/v1/repos/{owner}/{repo}/views/{view}/dependencies/file"
-            => "repoViewDependencyFile",
-            repo_view_dependency_file(owner: &str, repo: &str, view: &str);
+            => "repoViewDependencyFile", repo_view_dependency_file(owner, repo, view);
         REPO_PUSH_INTENTS = "/v1/repos/{owner}/{repo}/push-intents"
-            => "repoPushIntents",
-            repo_push_intents(owner: &str, repo: &str);
+            => "repoPushIntents", repo_push_intents(owner, repo);
         REPO_REQUESTS = "/v1/repos/{owner}/{repo}/requests"
-            => "repoRequests",
-            repo_requests(owner: &str, repo: &str);
+            => "repoRequests", repo_requests(owner, repo);
         REPO_REQUEST_QUEUE = "/v1/repos/{owner}/{repo}/requests/queue"
-            => "repoRequestQueue",
-            repo_request_queue(owner: &str, repo: &str);
+            => "repoRequestQueue", repo_request_queue(owner, repo);
         REPO_REQUEST_QUEUE_BOOTSTRAP = "/v1/repos/{owner}/{repo}/requests/queue/bootstrap"
             => "repoRequestQueueBootstrap";
-        REPO_REQUEST_BACKLOG = "/v1/repos/{owner}/{repo}/requests/backlog"
-            => "repoRequestBacklog";
+        REPO_REQUEST_BACKLOG = "/v1/repos/{owner}/{repo}/requests/backlog" => "repoRequestBacklog";
         REPO_REQUEST_ASKS = "/v1/repos/{owner}/{repo}/requests/asks"
-            => "repoRequestAsks",
-            repo_request_asks(owner: &str, repo: &str);
+            => "repoRequestAsks", repo_request_asks(owner, repo);
         REPO_REQUEST_ATTENTION = "/v1/repos/{owner}/{repo}/requests/{request_id}/attention"
-            => "repoRequestAttention",
-            repo_request_attention(owner: &str, repo: &str, request_id: &str);
+            => "repoRequestAttention", repo_request_attention(owner, repo, request_id);
         REPO_REQUEST = "/v1/repos/{owner}/{repo}/requests/{request_id}"
-            => "repoRequest",
-            repo_request(owner: &str, repo: &str, request_id: &str);
+            => "repoRequest", repo_request(owner, repo, request_id);
         REPO_REQUEST_CHILDREN = "/v1/repos/{owner}/{repo}/requests/{request_id}/children" => "repoRequestChildren";
         REPO_REQUEST_STATE = "/v1/repos/{owner}/{repo}/requests/{request_id}/state"
-            => "repoRequestState",
-            repo_request_state(owner: &str, repo: &str, request_id: &str);
+            => "repoRequestState", repo_request_state(owner, repo, request_id);
         REPO_REQUEST_SUBMIT = "/v1/repos/{owner}/{repo}/requests/{request_id}/submit"
-            => "repoRequestSubmit",
-            repo_request_submit(owner: &str, repo: &str, request_id: &str);
+            => "repoRequestSubmit", repo_request_submit(owner, repo, request_id);
         REPO_REQUEST_MERGE = "/v1/repos/{owner}/{repo}/requests/{request_id}/merge"
-            => "repoRequestMerge",
-            repo_request_merge(owner: &str, repo: &str, request_id: &str);
+            => "repoRequestMerge", repo_request_merge(owner, repo, request_id);
         REPO_REQUEST_REOPEN = "/v1/repos/{owner}/{repo}/requests/{request_id}/reopen"
-            => "repoRequestReopen",
-            repo_request_reopen(owner: &str, repo: &str, request_id: &str);
+            => "repoRequestReopen", repo_request_reopen(owner, repo, request_id);
         REPO_REQUEST_AUTO_MERGE = "/v1/repos/{owner}/{repo}/requests/{request_id}/auto-merge"
-            => "repoRequestAutoMerge",
-            repo_request_auto_merge(owner: &str, repo: &str, request_id: &str);
+            => "repoRequestAutoMerge", repo_request_auto_merge(owner, repo, request_id);
         REPO_REQUEST_CHECKS = "/v1/repos/{owner}/{repo}/requests/{request_id}/checks"
-            => "repoRequestChecks",
-            repo_request_checks(owner: &str, repo: &str, request_id: &str);
+            => "repoRequestChecks", repo_request_checks(owner, repo, request_id);
         REPO_REQUEST_CHECKS_APPROVE = "/v1/repos/{owner}/{repo}/requests/{request_id}/checks/approve"
-            => "repoRequestChecksApprove",
-            repo_request_checks_approve(owner: &str, repo: &str, request_id: &str);
+            => "repoRequestChecksApprove", repo_request_checks_approve(owner, repo, request_id);
         REPO_REQUEST_DEPENDENCIES = "/v1/repos/{owner}/{repo}/requests/{request_id}/dependencies"
-            => "repoRequestDependencies",
-            repo_request_dependencies(owner: &str, repo: &str, request_id: &str);
+            => "repoRequestDependencies", repo_request_dependencies(owner, repo, request_id);
         REPO_REQUEST_WORK = "/v1/repos/{owner}/{repo}/requests/{request_id}/work"
-            => "repoRequestWork",
-            repo_request_work(owner: &str, repo: &str, request_id: &str);
+            => "repoRequestWork", repo_request_work(owner, repo, request_id);
         REPO_REQUEST_CHANGE = "/v1/repos/{owner}/{repo}/requests/{request_id}/change"
-            => "repoRequestChange",
-            repo_request_change(owner: &str, repo: &str, request_id: &str);
+            => "repoRequestChange", repo_request_change(owner, repo, request_id);
         REPO_REQUEST_LINKS = "/v1/repos/{owner}/{repo}/requests/{request_id}/links"
-            => "repoRequestLinks",
-            repo_request_links(owner: &str, repo: &str, request_id: &str);
+            => "repoRequestLinks", repo_request_links(owner, repo, request_id);
         REPO_REQUEST_RATINGS = "/v1/repos/{owner}/{repo}/requests/{request_id}/ratings"
-            => "repoRequestRatings",
-            repo_request_ratings(owner: &str, repo: &str, request_id: &str);
+            => "repoRequestRatings", repo_request_ratings(owner, repo, request_id);
         REPO_REQUEST_INVITEES = "/v1/repos/{owner}/{repo}/requests/{request_id}/invitees"
-            => "repoRequestInvitees",
-            repo_request_invitees(owner: &str, repo: &str, request_id: &str);
+            => "repoRequestInvitees", repo_request_invitees(owner, repo, request_id);
         REPO_REQUEST_INVITEES_ME = "/v1/repos/{owner}/{repo}/requests/{request_id}/invitees/me"
-            => "repoRequestInviteesMe",
-            repo_request_invitees_me(owner: &str, repo: &str, request_id: &str);
+            => "repoRequestInviteesMe", repo_request_invitees_me(owner, repo, request_id);
         REPO_REQUEST_ATTACHMENTS = "/v1/repos/{owner}/{repo}/requests/{request_id}/attachments"
-            => "repoRequestAttachments",
-            repo_request_attachments(owner: &str, repo: &str, request_id: &str);
+            => "repoRequestAttachments", repo_request_attachments(owner, repo, request_id);
         REPO_REQUEST_ATTACHMENT_LIMITS = "/v1/repos/{owner}/{repo}/requests/{request_id}/attachments/limits"
             => "repoRequestAttachmentLimits",
-            repo_request_attachment_limits(owner: &str, repo: &str, request_id: &str);
+            repo_request_attachment_limits(owner, repo, request_id);
         REPO_REQUEST_ATTACHMENT_PREPARE = "/v1/repos/{owner}/{repo}/requests/{request_id}/attachments/prepare"
             => "repoRequestAttachmentPrepare",
-            repo_request_attachment_prepare(owner: &str, repo: &str, request_id: &str);
+            repo_request_attachment_prepare(owner, repo, request_id);
         REPO_REQUEST_ATTACHMENT = "/v1/repos/{owner}/{repo}/requests/{request_id}/attachments/{attachment_id}"
             => "repoRequestAttachment",
-            repo_request_attachment(owner: &str, repo: &str, request_id: &str, attachment_id: &str);
+            repo_request_attachment(owner, repo, request_id, attachment_id);
         REPO_REQUEST_ATTACHMENT_FINISH = "/v1/repos/{owner}/{repo}/requests/{request_id}/attachments/{attachment_id}/finish"
             => "repoRequestAttachmentFinish",
             repo_request_attachment_finish(
@@ -203,14 +176,12 @@ routes! {
         REPO_FILE_CONTENT = "/v1/repos/{owner}/{repo}/files/content" => "repoFileContent";
         REPO_LANGUAGES = "/v1/repos/{owner}/{repo}/languages" => "repoLanguages";
         REPO_REQUEST_REVISION_CONTEXT = "/v1/repos/{owner}/{repo}/requests/{request_id}/revision-context"
-            => "repoRequestRevisionContext",
-            repo_request_revision_context(owner: &str, repo: &str, request_id: &str);
+            => "repoRequestRevisionContext", repo_request_revision_context(owner, repo, request_id);
         REPO_REQUEST_REVISION_FILE_DIFF = "/v1/repos/{owner}/{repo}/requests/{request_id}/changes/{revision_id}/file-diff"
             => "repoRequestRevisionFileDiff",
-            repo_request_revision_file_diff(owner: &str, repo: &str, request_id: &str, revision_id: &str);
+            repo_request_revision_file_diff(owner, repo, request_id, revision_id);
         REPO_REQUEST_REVISIONS = "/v1/repos/{owner}/{repo}/requests/{request_id}/changes"
-            => "repoRequestRevisions",
-            repo_request_revisions(owner: &str, repo: &str, request_id: &str);
+            => "repoRequestRevisions", repo_request_revisions(owner, repo, request_id);
         REPO_REQUEST_REVISION_COMMIT_FILE_DIFF = "/v1/repos/{owner}/{repo}/requests/{request_id}/changes/{revision_id}/commits/{commit_oid}/file-diff"
             => "repoRequestRevisionCommitFileDiff",
             repo_request_revision_commit_file_diff(
@@ -237,7 +208,7 @@ routes! {
         REPO_REQUEST_ACTIVITY = "/v1/repos/{owner}/{repo}/requests/{request_id}/activity"
             => "repoRequestActivity";
         REPO_EVENTS = "/v1/repos/{owner}/{repo}/events" => "repoEvents";
-        REPO_HISTORY = "/v1/repos/{owner}/{repo}/history" => "repoHistory", repo_history(owner: &str, repo: &str);
+        REPO_HISTORY = "/v1/repos/{owner}/{repo}/history" => "repoHistory", repo_history(owner, repo);
         REPO_HISTORY_ENTRY = "/v1/repos/{owner}/{repo}/history/{entry_id}" => "repoHistoryEntry";
         REPO_HISTORY_ENTRY_FILE_DIFF = "/v1/repos/{owner}/{repo}/history/{entry_id}/file-diff"
             => "repoHistoryEntryFileDiff";
@@ -249,44 +220,38 @@ routes! {
         REPO_MEMBER = "/v1/repos/{owner}/{repo}/members/{member_user_id}" => "repoMember";
         REPOSITORY_INVITE = "/v1/repository-invites/{token}" => "repositoryInvite";
         REPOSITORY_INVITE_ACCEPT = "/v1/repository-invites/{token}/accept" => "repositoryInviteAccept";
-        GIT_REPO = "/git/{view}/{org}/{repo}" => "gitRepo", git_repo(view: &str, org: &str, repo: &str);
+        GIT_REPO = "/git/{view}/{org}/{repo}" => "gitRepo", git_repo(view, org, repo);
     }
     internal {
         HEALTH = "/healthz";
         READINESS = "/readyz";
         MCP = "/mcp";
         MCP_PROTECTED_RESOURCE_METADATA = "/.well-known/oauth-protected-resource/mcp";
-        CLI_DOWNLOAD = "/cli/downloads/{release}/{artifact}",
-            cli_download(release: &str, artifact: &str);
+        CLI_DOWNLOAD = "/cli/downloads/{release}/{artifact}", cli_download(release, artifact);
         CLI_BROWSER_LOGIN = "/v1/cli/browser-login";
         CLI_BROWSER_LOGIN_EXCHANGE = "/v1/cli/browser-login/{request_id}/exchange",
-            cli_browser_login_exchange(request_id: &str);
+            cli_browser_login_exchange(request_id);
         CLI_DEVICE_LOGIN = "/v1/cli/device-login";
         CLI_DEVICE_LOGIN_POLL = "/v1/cli/device-login/{device_code}/poll",
-            cli_device_login_poll(device_code: &str);
+            cli_device_login_poll(device_code);
         CLI_EXCHANGE_GRANTS_EXCHANGE = "/v1/cli/exchange-grants/exchange";
         CLI_SESSION = "/v1/cli/session";
         CLI_SESSION_ROTATION = "/v1/cli/session/rotation";
         GITHUB_WEBHOOKS = "/v1/github/webhooks";
         MEDIA_UPLOAD_PART = "/v1/uploads/{upload_id}/parts/{part_number}",
-            media_upload_part(upload_id: &str, part_number: u32);
+            media_upload_part(upload_id, part_number: u32);
         GIT_INFO_REFS = "/git/{view}/{org}/{repo}/info/refs";
         GIT_RECEIVE_PACK = "/git/{view}/{org}/{repo}/git-receive-pack";
         GIT_UPLOAD_PACK = "/git/{view}/{org}/{repo}/git-upload-pack";
-        VCS_OPEN = "/vcs/v1/{view}/{owner}/{repo}/open",
-            vcs_open(view: &str, owner: &str, repo: &str);
-        VCS_SYNC = "/vcs/v1/{view}/{owner}/{repo}/sync",
-            vcs_sync(view: &str, owner: &str, repo: &str);
-        VCS_PREPARE = "/vcs/v1/{view}/{owner}/{repo}/prepare",
-            vcs_prepare(view: &str, owner: &str, repo: &str);
-        VCS_APPLY = "/vcs/v1/{view}/{owner}/{repo}/apply",
-            vcs_apply(view: &str, owner: &str, repo: &str);
+        VCS_OPEN = "/vcs/v1/{view}/{owner}/{repo}/open", vcs_open(view, owner, repo);
+        VCS_SYNC = "/vcs/v1/{view}/{owner}/{repo}/sync", vcs_sync(view, owner, repo);
+        VCS_PREPARE = "/vcs/v1/{view}/{owner}/{repo}/prepare", vcs_prepare(view, owner, repo);
+        VCS_APPLY = "/vcs/v1/{view}/{owner}/{repo}/apply", vcs_apply(view, owner, repo);
         VCS_SLAB = "/vcs/v1/{view}/{owner}/{repo}/slabs/{zone}/{slab_id}",
-            vcs_slab(view: &str, owner: &str, repo: &str, zone: &str, slab_id: &str);
-        VCS_OBJECTS = "/vcs/v1/{view}/{owner}/{repo}/objects",
-            vcs_objects(view: &str, owner: &str, repo: &str);
+            vcs_slab(view, owner, repo, zone, slab_id);
+        VCS_OBJECTS = "/vcs/v1/{view}/{owner}/{repo}/objects", vcs_objects(view, owner, repo);
         VCS_REQUEST_REVISIONS = "/vcs/v1/{view}/{owner}/{repo}/requests/{request_id}/revisions",
-            vcs_request_revisions(view: &str, owner: &str, repo: &str, request_id: &str);
+            vcs_request_revisions(view, owner, repo, request_id);
         DEV_BENCH_CLI_SESSION = "/v1/dev/bench/cli-session";
         DEV_CLI_SESSION = "/v1/dev/cli-session/{handle}";
     }

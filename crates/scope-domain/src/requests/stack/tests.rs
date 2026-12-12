@@ -1,5 +1,8 @@
 use super::*;
-use crate::requests::{RequestActorRole, RequestCheckContext, fixtures::open_request};
+use crate::requests::{
+    RequestActorRole, RequestAutoMergeStopReason, RequestCheckContext,
+    fixtures::{agent, open_request},
+};
 
 fn parent() -> Request {
     let mut request = open_request();
@@ -42,91 +45,79 @@ fn child(parent: &Request) -> Request {
     child
 }
 
+fn validate(
+    child: &Request,
+    view: &ViewId,
+    ancestors: &[Request],
+    revision: &RequestRevision,
+) -> Result<u32, DomainError> {
+    let base = &child.change().unwrap().base;
+    validate_request_stack_base(
+        &child.id,
+        &child.repo_id,
+        view,
+        base,
+        ancestors,
+        Some(revision),
+    )
+}
+
+fn retarget(
+    child: &Request,
+    parent: &Request,
+    input: RetargetRequestAfterParentMergeInput,
+) -> Result<RequestRetargetMutation, DomainError> {
+    retarget_request_after_parent_merge(child.clone(), parent, input, &Views::builtin())
+}
+
+fn refresh(
+    request: &Request,
+    parent: &Request,
+    facts: RequestParentGitFacts,
+    now_unix: u64,
+) -> RequestStackRefreshMutation {
+    refresh_request_stack(request.clone(), Some(parent), facts, now_unix).unwrap()
+}
+
+fn assert_keeps_child_layer(retargeted: &Request, child: &Request) {
+    let (retargeted, child) = (retargeted.change().unwrap(), child.change().unwrap());
+    assert_eq!(
+        retargeted.base.review_base_oid(),
+        child.base.review_base_oid()
+    );
+    assert_eq!(retargeted.head_oid, child.head_oid);
+    assert_eq!(retargeted.pushed_at_unix, child.pushed_at_unix);
+    assert_eq!(retargeted.base_version, child.base_version + 1);
+}
+
 #[test]
 fn parent_pin_rejects_wrong_revision_view_cycles_and_overdepth() {
     let parent = parent();
     let child = child(&parent);
     let mut revision = revision(&parent);
+    let parents = std::slice::from_ref(&parent);
     assert_eq!(
-        validate_request_stack_base(
-            &child.id,
-            &child.repo_id,
-            &child.view,
-            &child.change().unwrap().base,
-            std::slice::from_ref(&parent),
-            Some(&revision)
-        )
-        .unwrap(),
+        validate(&child, &child.view, parents, &revision).unwrap(),
         2
     );
-    for view in [ViewId::public(), crate::requests::fixtures::agent()] {
+    for view in [ViewId::public(), agent()] {
         let mut same_view_parent = parent.clone();
         same_view_parent.view = view.clone();
-        assert_eq!(
-            validate_request_stack_base(
-                &child.id,
-                &child.repo_id,
-                &view,
-                &child.change().unwrap().base,
-                std::slice::from_ref(&same_view_parent),
-                Some(&revision)
-            )
-            .unwrap(),
-            2
-        );
-        assert!(
-            validate_request_stack_base(
-                &child.id,
-                &child.repo_id,
-                &child.view,
-                &child.change().unwrap().base,
-                std::slice::from_ref(&same_view_parent),
-                Some(&revision)
-            )
-            .is_err()
-        );
+        let same_view = std::slice::from_ref(&same_view_parent);
+        assert_eq!(validate(&child, &view, same_view, &revision).unwrap(), 2);
+        assert!(validate(&child, &child.view, same_view, &revision).is_err());
     }
     revision.id = "stale-revision".into();
-    assert!(
-        validate_request_stack_base(
-            &child.id,
-            &child.repo_id,
-            &child.view,
-            &child.change().unwrap().base,
-            std::slice::from_ref(&parent),
-            Some(&revision)
-        )
-        .is_err()
-    );
+    assert!(validate(&child, &child.view, parents, &revision).is_err());
     revision.id = "parent-revision".into();
-    assert!(
-        validate_request_stack_base(
-            &child.id,
-            &child.repo_id,
-            &ViewId::public(),
-            &child.change().unwrap().base,
-            std::slice::from_ref(&parent),
-            Some(&revision)
-        )
-        .is_err()
-    );
+    assert!(validate(&child, &ViewId::public(), parents, &revision).is_err());
     let mut cycle = parent.clone();
     cycle.change_mut().unwrap().base = RequestBase::Request {
         request_id: child.id.clone(),
         revision_id: "child-revision".into(),
         head_oid: child.change().unwrap().head_oid.clone(),
     };
-    assert!(
-        validate_request_stack_base(
-            &child.id,
-            &child.repo_id,
-            &child.view,
-            &child.change().unwrap().base,
-            &[cycle, child.clone()],
-            Some(&revision)
-        )
-        .is_err()
-    );
+    assert!(validate(&child, &child.view, &[cycle, child.clone()], &revision).is_err());
     let ancestry = |count: usize| {
         (0..count)
             .map(|index| {
@@ -151,28 +142,10 @@ fn parent_pin_rejects_wrong_revision_view_cycles_and_overdepth() {
             .collect::<Vec<_>>()
     };
     assert_eq!(
-        validate_request_stack_base(
-            &child.id,
-            &child.repo_id,
-            &child.view,
-            &child.change().unwrap().base,
-            &ancestry(32),
-            Some(&revision)
-        )
-        .unwrap(),
+        validate(&child, &child.view, &ancestry(32), &revision).unwrap(),
         33
     );
-    assert!(
-        validate_request_stack_base(
-            &child.id,
-            &child.repo_id,
-            &child.view,
-            &child.change().unwrap().base,
-            &ancestry(33),
-            Some(&revision)
-        )
-        .is_err()
-    );
+    assert!(validate(&child, &child.view, &ancestry(33), &revision).is_err());
 }
 
 #[test]
@@ -197,41 +170,12 @@ fn containing_landing_preserves_child_evidence_and_separate_main_ancestor() {
     };
     let mut mismatched = input.clone();
     mismatched.parent_head_oid = "other-parent-head".into();
-    assert!(
-        retarget_request_after_parent_merge(
-            child.clone(),
-            &parent,
-            mismatched,
-            &crate::views::Views::builtin()
-        )
-        .is_err()
-    );
-    let result = retarget_request_after_parent_merge(
-        child.clone(),
-        &parent,
-        input.clone(),
-        &crate::views::Views::builtin(),
-    )
-    .unwrap();
-    assert_eq!(
-        result.request.change().unwrap().base.review_base_oid(),
-        child.change().unwrap().base.review_base_oid()
-    );
-    assert_eq!(
-        result.request.change().unwrap().head_oid,
-        child.change().unwrap().head_oid
-    );
+    assert!(retarget(&child, &parent, mismatched).is_err());
+    let result = retarget(&child, &parent, input.clone()).unwrap();
+    assert_keeps_child_layer(&result.request, &child);
     assert_eq!(
         result.request.change().unwrap().main_ancestor_oid,
         child.change().unwrap().main_ancestor_oid
-    );
-    assert_eq!(
-        result.request.change().unwrap().pushed_at_unix,
-        child.change().unwrap().pushed_at_unix
-    );
-    assert_eq!(
-        result.request.change().unwrap().base_version,
-        child.change().unwrap().base_version + 1
     );
     assert_eq!(
         result.request.change().unwrap().stack_status,
@@ -243,14 +187,13 @@ fn containing_landing_preserves_child_evidence_and_separate_main_ancestor() {
     assert!(!original_context.matches_request(&result.request));
     assert!(result.effects.preserve_auto_merge_intent);
 
-    let squashed = retarget_request_after_parent_merge(
-        child.clone(),
+    let squashed = retarget(
+        &child,
         &parent,
         RetargetRequestAfterParentMergeInput {
             main_contains_pin: false,
             ..input
         },
-        &crate::views::Views::builtin(),
     )
     .unwrap();
     assert_eq!(
@@ -276,23 +219,11 @@ fn parent_refresh_preserves_extensions_and_emits_hard_block_effects() {
         ancestor_blocked: false,
         integration_conflict: false,
     };
-    let unchanged = refresh_request_stack(
-        child.clone(),
-        Some(&parent),
-        clean,
-        child.updated_at_unix + 10,
-    )
-    .unwrap();
+    let unchanged = refresh(&child, &parent, clean, child.updated_at_unix + 10);
     assert_eq!(unchanged.request.updated_at_unix, child.updated_at_unix);
     assert!(!unchanged.effects.reactivate_attention);
     parent.change_mut().unwrap().head_oid = "extension".into();
-    let extension = refresh_request_stack(
-        child.clone(),
-        Some(&parent),
-        clean,
-        child.updated_at_unix + 10,
-    )
-    .unwrap();
+    let extension = refresh(&child, &parent, clean, child.updated_at_unix + 10);
     assert_eq!(
         extension.request.change().unwrap().stack_status,
         RequestStackStatus::ParentExtended
@@ -310,7 +241,7 @@ fn parent_refresh_preserves_extensions_and_emits_hard_block_effects() {
                 ..clean
             },
             RequestStackStatus::ParentRewritten,
-            crate::requests::RequestAutoMergeStopReason::ParentRewritten,
+            RequestAutoMergeStopReason::ParentRewritten,
         ),
         (
             RequestParentGitFacts {
@@ -318,7 +249,7 @@ fn parent_refresh_preserves_extensions_and_emits_hard_block_effects() {
                 ..clean
             },
             RequestStackStatus::AncestorBlocked,
-            crate::requests::RequestAutoMergeStopReason::AncestorBlocked,
+            RequestAutoMergeStopReason::AncestorBlocked,
         ),
         (
             RequestParentGitFacts {
@@ -326,16 +257,15 @@ fn parent_refresh_preserves_extensions_and_emits_hard_block_effects() {
                 ..clean
             },
             RequestStackStatus::IntegrationConflict,
-            crate::requests::RequestAutoMergeStopReason::MergeConflict,
+            RequestAutoMergeStopReason::MergeConflict,
         ),
     ] {
-        let blocked = refresh_request_stack(
-            extension.request.clone(),
-            Some(&parent),
+        let blocked = refresh(
+            &extension.request,
+            &parent,
             facts,
             child.updated_at_unix + 20,
-        )
-        .unwrap();
+        );
         assert_eq!(blocked.request.change().unwrap().stack_status, expected);
         assert_eq!(blocked.effects.stop_auto_merge, Some(stop_reason));
         assert!(blocked.effects.reactivate_attention);
@@ -344,25 +274,18 @@ fn parent_refresh_preserves_extensions_and_emits_hard_block_effects() {
             extension.request.activity_version + 1
         );
         let blocked_activity_version = blocked.request.activity_version;
-        let repaired = refresh_request_stack(
-            blocked.request,
-            Some(&parent),
-            clean,
-            child.updated_at_unix + 30,
-        )
-        .unwrap();
+        let repaired = refresh(&blocked.request, &parent, clean, child.updated_at_unix + 30);
         assert_eq!(repaired.effects.stop_auto_merge, None);
         assert!(!repaired.effects.reactivate_attention);
         assert_eq!(repaired.request.activity_version, blocked_activity_version);
     }
     parent.change_mut().unwrap().stack_depth = 2;
-    let deeper = refresh_request_stack(
-        extension.request.clone(),
-        Some(&parent),
+    let deeper = refresh(
+        &extension.request,
+        &parent,
         clean,
         child.updated_at_unix + 35,
-    )
-    .unwrap();
+    );
     assert_eq!(deeper.request.change().unwrap().stack_depth, 3);
     assert!(!deeper.effects.reactivate_attention);
     assert_eq!(
@@ -370,20 +293,14 @@ fn parent_refresh_preserves_extensions_and_emits_hard_block_effects() {
         extension.request.activity_version
     );
     parent.lifecycle.closed_at_unix = Some(parent.updated_at_unix);
-    let closed = refresh_request_stack(
-        child.clone(),
-        Some(&parent),
-        clean,
-        child.updated_at_unix + 40,
-    )
-    .unwrap();
+    let closed = refresh(&child, &parent, clean, child.updated_at_unix + 40);
     assert_eq!(
         closed.request.change().unwrap().stack_status,
         RequestStackStatus::ParentClosed
     );
     assert_eq!(
         closed.effects.stop_auto_merge,
-        Some(crate::requests::RequestAutoMergeStopReason::ParentClosed)
+        Some(RequestAutoMergeStopReason::ParentClosed)
     );
     assert!(closed.effects.reactivate_attention);
     parent.change_mut().unwrap().stack_depth = REQUEST_STACK_MAX_DEPTH;
@@ -394,7 +311,7 @@ fn parent_refresh_preserves_extensions_and_emits_hard_block_effects() {
 
 #[test]
 fn restricted_parent_landing_requires_current_view_main_and_preserves_saved_layer() {
-    for view in [ViewId::public(), crate::requests::fixtures::agent()] {
+    for view in [ViewId::public(), agent()] {
         for parent_extended in [false, true] {
             for (contained_main, monotonic, expected_status) in [
                 (Some("accepted-view-main"), true, RequestStackStatus::Main),
@@ -434,34 +351,13 @@ fn restricted_parent_landing_requires_current_view_main_and_preserves_saved_laye
                     contained_main_oid: contained_main.map(str::to_string),
                     contained_main_descends_from_ancestor: monotonic,
                 };
-                let result = retarget_request_after_parent_merge(
-                    child.clone(),
-                    &parent,
-                    input.clone(),
-                    &crate::views::Views::builtin(),
-                )
-                .unwrap();
+                let result = retarget(&child, &parent, input.clone()).unwrap();
                 assert_eq!(
                     result.request.change().unwrap().stack_status,
                     expected_status
                 );
                 assert_eq!(result.request.change().unwrap().stack_depth, 1);
-                assert_eq!(
-                    result.request.change().unwrap().base.review_base_oid(),
-                    child.change().unwrap().base.review_base_oid()
-                );
-                assert_eq!(
-                    result.request.change().unwrap().head_oid,
-                    child.change().unwrap().head_oid
-                );
-                assert_eq!(
-                    result.request.change().unwrap().pushed_at_unix,
-                    child.change().unwrap().pushed_at_unix
-                );
-                assert_eq!(
-                    result.request.change().unwrap().base_version,
-                    child.change().unwrap().base_version + 1
-                );
+                assert_keeps_child_layer(&result.request, &child);
                 assert_eq!(result.request.activity_version, child.activity_version + 1);
                 assert_eq!(
                     result.effects.preserve_auto_merge_intent,
@@ -480,14 +376,13 @@ fn restricted_parent_landing_requires_current_view_main_and_preserves_saved_laye
                     }
                 );
                 assert_eq!(
-                    retarget_request_after_parent_merge(
-                        child,
+                    retarget(
+                        &child,
                         &parent,
                         RetargetRequestAfterParentMergeInput {
                             accepted_view_main_oid: None,
                             ..input
-                        },
-                        &crate::views::Views::builtin()
+                        }
                     )
                     .unwrap_err()
                     .message,

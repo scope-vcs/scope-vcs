@@ -1,7 +1,7 @@
 use super::{
     OpenRequestFromAskFacts, OpenRequestFromAskInput, REQUEST_ASK_TEXT_MAX_BYTES,
     REQUEST_TITLE_MAX_BYTES, Request, RequestAsk, RequestAskOrigin, RequestDiscussion,
-    RequestEvent, StartRequestMutation,
+    RequestEvent, RequestTimelineMutation,
     github_review_import::{ImportGitHubDiscussionInput, github_comment_body, github_discussion},
     open_request_from_ask,
 };
@@ -119,7 +119,7 @@ fn request_from_issue(
     views: &Views,
 ) -> Result<ImportedGitHubIssue, DomainError> {
     let now_unix = input.now_unix;
-    let StartRequestMutation {
+    let RequestTimelineMutation {
         mut request,
         event: started,
     } = open_request_from_ask(

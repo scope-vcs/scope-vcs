@@ -15,6 +15,8 @@ mod query;
 mod reachability;
 mod roots;
 #[cfg(test)]
+pub(crate) mod test_helpers;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_insights;

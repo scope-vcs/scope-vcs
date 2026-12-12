@@ -1,16 +1,11 @@
 use super::*;
+use crate::repo_config::fixtures::{file_rules, with_rules, with_views};
+use crate::views::fixtures::{assigned, builtin_with, zone};
 
-fn config(default: ZoneId, rules: Vec<(&str, ZoneId)>) -> RepoConfig {
-    let mut config = RepoConfig::with_default_zone(default);
-    config.files.rules = rules
-        .into_iter()
-        .map(|(path, visibility)| RepoConfigFileRule {
-            path: path.to_string(),
-            zone: visibility,
-        })
-        .collect();
-    config.validate().unwrap();
-    config
+type Rules<'a> = &'a [(&'a str, &'a str)];
+
+fn label(config: &RepoConfig, path: &str) -> ZoneId {
+    config.label_for_path(&ScopePath::parse(path).unwrap())
 }
 
 fn directory<'a>(path: &'a str, file_paths_under: Vec<&'a str>) -> VisibilityTarget<'a> {
@@ -35,60 +30,43 @@ fn file(path: &str) -> VisibilityTarget<'_> {
 
 #[test]
 fn folder_toggle_canonicalizes_subtree_rules() {
-    let public = ZoneId::public();
-    let private = ZoneId::private();
-    let cases = [
+    let cases: [(Rules, _, Rules); 5] = [
         (
-            vec![("/src/private.clone()/**", public.clone())],
+            &[("/src/private.clone()/**", "public")],
             vec!["/src/lib.rs", "/src/private.clone()/key"],
-            vec![("/src/**", public.clone())],
+            &[("/src/**", "public")],
         ),
         (
-            vec![("/src/lib.rs", public.clone())],
+            &[("/src/lib.rs", "public")],
             vec!["/src/lib.rs", "/src/secret.rs"],
-            vec![("/src/**", public.clone())],
+            &[("/src/**", "public")],
         ),
         (
-            vec![("/src/a.rs", public.clone()), ("/src/b.rs", public.clone())],
+            &[("/src/a.rs", "public"), ("/src/b.rs", "public")],
             vec!["/src/a.rs", "/src/b.rs"],
-            vec![],
+            &[],
         ),
         (
-            vec![
-                ("/src/lib.rs", public.clone()),
-                ("/src/secrets/**", private.clone()),
-            ],
+            &[("/src/lib.rs", "public"), ("/src/secrets/**", "private")],
             vec!["/src/lib.rs", "/src/secrets/key"],
-            vec![
-                ("/src/**", public.clone()),
-                ("/src/secrets/**", private.clone()),
-            ],
+            &[("/src/**", "public"), ("/src/secrets/**", "private")],
         ),
         (
-            vec![("/src/**", public), ("/src/secrets/**", private.clone())],
+            &[("/src/**", "public"), ("/src/secrets/**", "private")],
             vec!["/src/lib.rs", "/src/secrets/key"],
-            vec![],
+            &[],
         ),
     ];
     for (rules, paths, expected) in cases {
-        let mut config = config(private.clone(), rules);
+        let mut config = with_rules("private", rules);
         assert!(toggle_visibility_target(&mut config, directory("/src", paths)).changed);
-        assert_eq!(
-            config.files.rules,
-            expected
-                .into_iter()
-                .map(|(path, visibility)| RepoConfigFileRule {
-                    path: path.to_string(),
-                    zone: visibility,
-                })
-                .collect::<Vec<_>>()
-        );
+        assert_eq!(config.files.rules, file_rules(expected));
     }
 }
 
 #[test]
 fn reserved_scope_paths_cannot_be_toggled_public() {
-    let mut config = config(ZoneId::public(), vec![]);
+    let mut config = with_rules("public", &[]);
     let target = VisibilityTarget {
         name: "test.yml",
         path: "/.scope/runs/test.yml",
@@ -109,12 +87,7 @@ fn reserved_scope_paths_cannot_be_toggled_public() {
 
 #[test]
 fn toggling_one_spelling_does_not_expose_another_spelling() {
-    use crate::views::fixtures::{assigned, builtin_with, zone};
-
-    let label =
-        |config: &RepoConfig, path: &str| config.label_for_path(&ScopePath::parse(path).unwrap());
-
-    let mut private_default = config(ZoneId::private(), vec![]);
+    let mut private_default = with_rules("private", &[]);
     assert!(toggle_visibility_target(&mut private_default, file("/Secret.txt")).changed);
     assert_eq!(label(&private_default, "/Secret.txt"), ZoneId::public());
     assert_eq!(label(&private_default, "/secret.txt"), ZoneId::private());
@@ -124,10 +97,13 @@ fn toggling_one_spelling_does_not_expose_another_spelling() {
     );
 
     let agent = zone("agent");
-    let mut custom_config = config(ZoneId::private(), vec![]);
-    custom_config.views = builtin_with(
-        &["public", "private", "agent"],
-        vec![assigned("agent", &["public", "agent"])],
+    let mut custom_config = with_views(
+        builtin_with(
+            &["public", "private", "agent"],
+            vec![assigned("agent", &["public", "agent"])],
+        ),
+        "private",
+        &[],
     );
     assert!(toggle_visibility_target(&mut custom_config, file("/Secret.txt")).changed);
     assert_eq!(label(&custom_config, "/Secret.txt"), agent);
@@ -137,10 +113,7 @@ fn toggling_one_spelling_does_not_expose_another_spelling() {
         "inherited default"
     );
 
-    let mut public_default = config(
-        ZoneId::public(),
-        vec![("/secrets/key.txt", ZoneId::private())],
-    );
+    let mut public_default = with_rules("public", &[("/secrets/key.txt", "private")]);
     assert_eq!(
         label(&public_default, "/Secrets/Key.txt"),
         ZoneId::private()
@@ -160,27 +133,21 @@ fn toggling_one_spelling_does_not_expose_another_spelling() {
         ZoneId::private()
     );
 
-    let (team_a, team_b) = (zone("team-a"), zone("team-b"));
-    let mut conflict_then_private = RepoConfig::with_default_zone(ZoneId::public());
-    conflict_then_private.views = builtin_with(
-        &["public", "team-a", "team-b", "private"],
-        vec![
-            assigned("team-a", &["public", "team-a"]),
-            assigned("team-b", &["public", "team-b"]),
+    let conflict_then_private = with_views(
+        builtin_with(
+            &["public", "team-a", "team-b", "private"],
+            vec![
+                assigned("team-a", &["public", "team-a"]),
+                assigned("team-b", &["public", "team-b"]),
+            ],
+        ),
+        "public",
+        &[
+            ("/secrets/**", "team-a"),
+            ("/Secrets/**", "team-b"),
+            ("/SECRETS/**", "private"),
         ],
     );
-    conflict_then_private.files.rules = [
-        ("/secrets/**", team_a),
-        ("/Secrets/**", team_b),
-        ("/SECRETS/**", ZoneId::private()),
-    ]
-    .into_iter()
-    .map(|(path, zone)| RepoConfigFileRule {
-        path: path.to_string(),
-        zone,
-    })
-    .collect();
-    conflict_then_private.validate().unwrap();
     assert_eq!(
         label(&conflict_then_private, "/sEcReTs/key.txt"),
         ZoneId::private()
@@ -193,37 +160,33 @@ fn toggling_one_spelling_does_not_expose_another_spelling() {
 
 #[test]
 fn an_unrelated_edit_or_rule_order_never_changes_another_paths_label() {
-    let (public, private) = (ZoneId::public(), ZoneId::private());
-    let cases = [
+    let cases: [(&str, Rules); 4] = [
         (
-            private.clone(),
-            vec![
-                ("/secrets/**", public.clone()),
-                ("/SECRETS/**", private.clone()),
+            "private",
+            &[("/secrets/**", "public"), ("/SECRETS/**", "private")],
+        ),
+        (
+            "public",
+            &[
+                ("/a/**", "private"),
+                ("/A/**", "public"),
+                ("/A/b/**", "public"),
             ],
         ),
         (
-            public.clone(),
-            vec![
-                ("/a/**", private.clone()),
-                ("/A/**", public.clone()),
-                ("/A/b/**", public.clone()),
+            "public",
+            &[
+                ("/a/**", "public"),
+                ("/A/**", "private"),
+                ("/A/b/**", "private"),
             ],
         ),
         (
-            public.clone(),
-            vec![
-                ("/a/**", public.clone()),
-                ("/A/**", private.clone()),
-                ("/A/b/**", private.clone()),
-            ],
-        ),
-        (
-            public.clone(),
-            vec![
-                ("/docs/**", public),
-                ("/DOCS/**", private.clone()),
-                ("/docs/guide.md", private),
+            "public",
+            &[
+                ("/docs/**", "public"),
+                ("/DOCS/**", "private"),
+                ("/docs/guide.md", "private"),
             ],
         ),
     ];
@@ -243,28 +206,20 @@ fn an_unrelated_edit_or_rule_order_never_changes_another_paths_label() {
     let labels = |config: &RepoConfig| {
         probes
             .iter()
-            .map(|path| {
-                (
-                    *path,
-                    config.label_for_path(&ScopePath::parse(path).unwrap()),
-                )
-            })
+            .map(|path| (*path, label(config, path)))
             .collect::<Vec<_>>()
     };
     for (default, rules) in cases {
-        let original = config(default.clone(), rules.clone());
-        let reversed = config(default, rules.into_iter().rev().collect());
+        let original = with_rules(default, rules);
+        let reversed = with_rules(default, &rules.iter().copied().rev().collect::<Vec<_>>());
         let expected = labels(&original);
         assert_eq!(labels(&reversed), expected, "{:?}", original.files.rules);
 
         for mut edited in [original, reversed] {
             let unrelated = "/unrelated.txt";
-            let before = edited.label_for_path(&ScopePath::parse(unrelated).unwrap());
+            let before = label(&edited, unrelated);
             assert!(toggle_visibility_target(&mut edited, file(unrelated)).changed);
-            assert_ne!(
-                edited.label_for_path(&ScopePath::parse(unrelated).unwrap()),
-                before
-            );
+            assert_ne!(label(&edited, unrelated), before);
             assert_eq!(labels(&edited), expected, "{:?}", edited.files.rules);
         }
     }

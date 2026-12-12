@@ -1,57 +1,27 @@
+use super::test_helpers::{EdgeSpec, graph as graph_with};
 use super::*;
-use crate::{dependency_analysis::DependencyCheckStatus, repo_config::RepoConfig, views::ViewId};
+use crate::{
+    dependency_analysis::DependencyCheckStatus,
+    repo_config::{RepoConfig, fixtures::zoned_config},
+    views::fixtures::view,
+};
 use DependencyEdgeKind::{Import, TypeImport};
 use DependencyEdgePrecision::{Confirmed, Heuristic};
 
-pub(super) fn config() -> RepoConfig {
-    RepoConfig::parse_json(
-        br#"{
-            "kind": "scope.repo-config",
-            "version": 5,
-            "zones": ["public","partner-sdk","internal"],
-            "views": [
-                {"id":"maintainer","name":"Maintainers","zones":"all","readers":"assigned"},
-                {"id":"public","name":"Public","zones":["public"],"readers":"anyone"},
-                {"id":"partners","name":"Partners","zones":["public","partner-sdk"],"readers":"assigned"}
-            ],
-            "files": {
-                "default": "public",
-                "rules": [
-                    {"path":"/internal/**","zone":"internal"},
-                    {"path":"/partners/**","zone":"partner-sdk"}
-                ]
-            }
-        }"#,
+fn config() -> RepoConfig {
+    zoned_config(
+        &["public", "partner-sdk", "internal"],
+        &[("partners", &["public", "partner-sdk"])],
+        "public",
+        &[
+            ("/internal/**", "internal"),
+            ("/partners/**", "partner-sdk"),
+        ],
     )
-    .unwrap()
 }
 
-pub(super) fn view(id: &str) -> ViewId {
-    ViewId::parse(id).unwrap()
-}
-
-pub(super) fn graph(
-    edges: &[(&str, &str, DependencyEdgeKind, DependencyEdgePrecision)],
-) -> DependencyGraph {
-    DependencyGraph::from_parts(
-        "head",
-        ExtractorVersions::js_ts_default(),
-        Vec::new(),
-        edges
-            .iter()
-            .map(
-                |(source, target, kind, precision)| DependencyGraphEdgeInput {
-                    source_kind: DependencyNodeKind::File,
-                    source_key: (*source).into(),
-                    target_kind: DependencyNodeKind::File,
-                    target_key: (*target).into(),
-                    kind: *kind,
-                    precision: *precision,
-                },
-            )
-            .collect(),
-        Vec::new(),
-    )
+fn graph(edges: &[EdgeSpec<'_>]) -> DependencyGraph {
+    graph_with(&[], edges)
 }
 
 fn divergence(
@@ -59,15 +29,18 @@ fn divergence(
     source: &str,
     full: Option<&str>,
     projected: Option<&str>,
-    kind: DependencyEdgeKind,
 ) -> DivergentResolution {
     DivergentResolution {
         view_id: view(view_id),
         source_path: source.into(),
         full_target: full.map(String::from),
         projected_target: projected.map(String::from),
-        edge_kind: kind,
+        edge_kind: Import,
     }
+}
+
+fn unresolved(view_id: &str, source: &str, full: &str) -> DivergentResolution {
+    divergence(view_id, source, Some(full), None)
 }
 
 #[test]
@@ -106,20 +79,8 @@ fn an_alias_that_only_resolves_through_a_hidden_config_breaks_in_the_narrower_vi
     assert_eq!(
         compare_view_projection(&full, &projected, &config(), &view("public")).unwrap(),
         [
-            divergence(
-                "public",
-                ".scope/RULES.md",
-                Some("src/app.ts"),
-                None,
-                Import
-            ),
-            divergence(
-                "public",
-                "src/app.ts",
-                Some("src/lib/util.ts"),
-                None,
-                Import
-            ),
+            unresolved("public", ".scope/RULES.md", "src/app.ts"),
+            unresolved("public", "src/app.ts", "src/lib/util.ts"),
         ]
     );
 }
@@ -130,46 +91,28 @@ fn projections_are_compared_only_against_a_full_graph_of_the_same_commit() {
     let projected = graph(&[]);
     let mut older = graph(&[]);
     older.commit_oid = "previous".into();
-    let compare = |full: Option<&DependencyGraph>, projected: Option<&DependencyGraph>| {
-        compare_matching_view_projection(
-            full,
-            projected,
-            DependencyCheckStatus::Ready,
-            &config(),
-            &view("public"),
-        )
-        .unwrap()
+    let compare = |full: Option<&DependencyGraph>, projected: Option<&DependencyGraph>, status| {
+        compare_matching_view_projection(full, projected, status, &config(), &view("public"))
+            .unwrap()
     };
+    let ready = DependencyCheckStatus::Ready;
     assert_eq!(
-        compare(Some(&full), Some(&projected)),
-        Some(vec![divergence(
-            "public",
-            "src/app.ts",
-            Some("src/lib/util.ts"),
-            None,
-            Import
-        )])
+        compare(Some(&full), Some(&projected), ready),
+        Some(vec![unresolved("public", "src/app.ts", "src/lib/util.ts")])
     );
-    assert_eq!(compare(Some(&full), Some(&older)), None);
+    assert_eq!(compare(Some(&full), Some(&older), ready), None);
     let mut fallback = graph(&[]);
     fallback.extractor_versions = ExtractorVersions::polyglot_default();
-    assert_eq!(compare(Some(&full), Some(&fallback)), None);
-    assert_eq!(compare(None, Some(&projected)), None);
-    assert_eq!(compare(Some(&full), None), None);
+    assert_eq!(compare(Some(&full), Some(&fallback), ready), None);
+    assert_eq!(compare(None, Some(&projected), ready), None);
+    assert_eq!(compare(Some(&full), None, ready), None);
     for status in [
         DependencyCheckStatus::Pending,
         DependencyCheckStatus::Updating,
         DependencyCheckStatus::Failed,
     ] {
         assert_eq!(
-            compare_matching_view_projection(
-                Some(&full),
-                Some(&projected),
-                status,
-                &config(),
-                &view("public"),
-            )
-            .unwrap(),
+            compare(Some(&full), Some(&projected), status),
             None,
             "{status:?}"
         );
@@ -192,18 +135,11 @@ fn a_hidden_target_is_a_view_crossing_and_never_named_as_a_divergence() {
             "public",
             "src/app.ts",
             None,
-            Some("src/secret.js"),
-            Import
+            Some("src/secret.js")
         )]
     );
     assert_eq!(
         compare_view_projection(&full, &graph(&[]), &config(), &view("partners")).unwrap(),
-        [divergence(
-            "partners",
-            "src/app.ts",
-            Some("partners/deal.ts"),
-            None,
-            Import
-        )]
+        [unresolved("partners", "src/app.ts", "partners/deal.ts")]
     );
 }
