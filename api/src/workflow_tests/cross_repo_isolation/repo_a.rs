@@ -1,4 +1,4 @@
-use super::super::custom_views::{custom_view, member_id, view, zone};
+use super::super::custom_views::{config_with, custom_view, member_id};
 use super::super::native_vcs::{Native, owner};
 use super::super::*;
 use super::Caller;
@@ -7,7 +7,6 @@ use super::seeds::{
 };
 use super::write_bodies::{WriteBodies, write_bodies};
 use scope_api_contract::routes;
-use scope_domain::views::Views;
 
 pub(super) const OUTSIDER_SUBJECT: &str = "user_isolation_outsider";
 pub(super) const OUTSIDER_EMAIL: &str = "isolation-outsider@example.com";
@@ -58,35 +57,11 @@ fn absent_twin(value: &str) -> String {
 }
 
 fn isolation_config() -> RepoConfig {
-    let mut config = repo_config(ZoneId::parse("private").unwrap());
-    let builtin = Views::builtin();
-    config.views = Views::new(
-        builtin
-            .zones()
-            .iter()
-            .cloned()
-            .chain([zone("agent"), zone("ops")])
-            .collect(),
-        builtin
-            .iter()
-            .cloned()
-            .chain([
-                custom_view("agent", "Agent", &[]),
-                custom_view("ops", "Ops", &[]),
-            ])
-            .collect(),
-    )
-    .unwrap();
-    config.files.rules = [("/src/**", "agent"), ("/ops/**", "ops")]
-        .into_iter()
-        .map(
-            |(path, label)| scope_domain::repo_config::RepoConfigFileRule {
-                path: path.to_string(),
-                zone: zone(label),
-            },
-        )
-        .collect();
-    config
+    let views = vec![
+        custom_view("agent", "Agent", &[]),
+        custom_view("ops", "Ops", &[]),
+    ];
+    config_with(views, &[("/src/**", "agent"), ("/ops/**", "ops")])
 }
 
 fn outsider_repo() -> Repository {
@@ -115,7 +90,7 @@ async fn seed_repo_a(state: &AppState) -> String {
     let repo = find_repo(state, TEST_REPO_OWNER, TEST_REPO_NAME)
         .await
         .unwrap();
-    crate::vcs::seed::main_base(state, &repo, &ViewId::parse("private").unwrap())
+    crate::vcs::seed::main_base(state, &repo, &view("private"))
         .await
         .unwrap()
         .main_oid
@@ -134,10 +109,7 @@ async fn seed_repo_b(state: &AppState) {
 }
 
 async fn push_request_revision(state: &AppState, request_id: &str) -> String {
-    let native = Native {
-        state: state.clone(),
-        app: router(state.clone()),
-    };
+    let native = Native::of(state.clone());
     let path = format!("/{PRIVATE_PATH}");
     native
         .revise_files(
@@ -178,7 +150,7 @@ pub(super) async fn repo_a() -> RepoA {
     let mut repo_a_seed = test_repo(&owner_id);
     repo_a_seed.record.description = Some(REPO_DESCRIPTION.to_string());
     repo_a_seed.repo_config = isolation_config();
-    repo_a_seed.policy = Policy::new(ZoneId::parse("private").unwrap());
+    repo_a_seed.policy = Policy::new(zone("private"));
     state
         .metadata
         .admin()
@@ -273,7 +245,7 @@ pub(super) async fn repo_a() -> RepoA {
     let attachment = state.post(prepare, &owner, attachment).ok().await;
     let invite = serde_json::json!({
         "email": INVITE_EMAIL,
-        "permissions": RepositoryMemberPermissions::read_only(scope_domain::views::ViewId::parse("private").unwrap()),
+        "permissions": RepositoryMemberPermissions::read_only(view("private")),
     });
     let invites = format!("/v1/repos/{TEST_REPO_ID}/invites");
     let invite = state.post(&invites, &owner, invite).ok().await;

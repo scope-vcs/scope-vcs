@@ -1,21 +1,8 @@
 use super::{
-    requests::{README, request_uri, revision},
+    requests::{README, paths, repo_uri, request_uri, revision},
     *,
 };
 use serde_json::Value;
-
-pub(super) fn repo_uri(suffix: &str) -> String {
-    format!("/v1/repos/{TEST_REPO_OWNER}/{TEST_REPO_NAME}/{suffix}")
-}
-
-fn paths(files: &Value) -> Vec<String> {
-    files
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|file| file["path"].as_str().unwrap().to_string())
-        .collect()
-}
 
 pub(super) fn delete(path: &str) -> DeltaOp {
     DeltaOp::Delete {

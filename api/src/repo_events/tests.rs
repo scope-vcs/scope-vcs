@@ -153,6 +153,7 @@ fn long_gap_replays_coalesced_changed_keys_instead_of_lagging() {
     let mut recent = RecentRepoChanges::new(0);
     recent.record(&request_state("repo", "req_a", "private"), 10_000);
     recent.record(&request_state("repo", "req_b", "private"), 20_000);
+    recent.record(&request_state("repo", "req_a", "public"), 25_000);
     recent.record(&request_state("repo", "req_a", "private"), 30_000);
     recent.record(&request_state("other", "req_c", "private"), 30_500);
     for position in 0..400 {
@@ -164,23 +165,16 @@ fn long_gap_replays_coalesced_changed_keys_instead_of_lagging() {
     let replay = recent.replay_since("repo", 15_000, now_ms).unwrap();
     assert_eq!(
         replayed_request_ids(&replay),
-        ["req_b@private", "req_a@private", "timeline@399"]
+        [
+            "req_b@private",
+            "req_a@public",
+            "req_a@private",
+            "timeline@399"
+        ]
     );
     assert_eq!(
         replayed_request_ids(&recent.replay_since("repo", 500_000, now_ms).unwrap()),
         Vec::<String>::new()
-    );
-}
-
-#[test]
-fn coalesced_replay_keeps_each_view_of_a_request_separately() {
-    let mut recent = RecentRepoChanges::new(0);
-    recent.record(&request_state("repo", "req_a", "public"), 10_000);
-    recent.record(&request_state("repo", "req_a", "private"), 20_000);
-    let replay = recent.replay_since("repo", 6_000, 600_000).unwrap();
-    assert_eq!(
-        replayed_request_ids(&replay),
-        ["req_a@public", "req_a@private"]
     );
 }
 

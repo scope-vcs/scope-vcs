@@ -203,15 +203,10 @@ async fn native_restore_isolated_drill() {
     assert_eq!(report.slabs_by_key[&2], 1);
     assert_eq!(report.archives_by_key[&2], 1);
     assert_eq!(report.slab_bytes, bytes.len() as u64);
-    let restored = Native {
-        app: router(state.clone()),
-        state,
-    };
+    let restored = Native::of(state);
     assert_eq!(restored.open("private", &owner()).await, owner_view);
     assert_eq!(
-        restored
-            .slab_objects("public", &member(), "public", &original.slab_id)
-            .await,
+        restored.public_slab(&original.slab_id).await,
         vec![slabs::frame(&big)]
     );
     assert_eq!(restored.open("public", &member()).await, member_view);
@@ -260,7 +255,7 @@ async fn native_restore_isolated_drill() {
     assert!(replayed.verified(), "{replayed:?}");
     assert_eq!(replayed.zones["public"].history_floor, 2);
     assert_eq!(replayed.invalidated_request_heads, 1);
-    let bridge = GitBridge::start(restored).await;
+    let bridge = ViewRepo::serve(restored).await;
     bridge.clone_ok("private", Some(&owner()), "full").await;
     bridge.clone_ok("public", Some(&member()), "limited").await;
     assert_eq!(bridge.read("full", "secret/key").as_deref(), Some("hidden"));

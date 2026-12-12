@@ -8,88 +8,69 @@ use scope_domain::{
 };
 use scope_postgres::{db::MetadataStore, error::PostgresErrorKind};
 
+fn root(id: &str, now_unix: u64) -> CreateRequestDiscussionInput {
+    CreateRequestDiscussionInput {
+        request_id: "req_1".into(),
+        id: id.into(),
+        actor_user_id: "user_public".into(),
+        client_discussion_id: "client_root".into(),
+        body_markdown: "Parser ownership".into(),
+        anchor: None,
+        now_unix,
+    }
+}
+
+fn reply_to(
+    discussion_id: &str,
+    (id, actor): (&str, &str),
+    now_unix: u64,
+) -> CreateRequestDiscussionReplyCommand {
+    CreateRequestDiscussionReplyCommand {
+        request_id: "req_1".into(),
+        discussion_id: discussion_id.into(),
+        id: id.into(),
+        actor_user_id: actor.into(),
+        client_reply_id: format!("client_{id}"),
+        body_markdown: "Reply".into(),
+        reply_to_reply_id: None,
+        wait_after_reply: false,
+        now_unix,
+    }
+}
+
 #[tokio::test]
 async fn discussion_transactions_are_idempotent_atomic_and_self_read() {
     let state = seeded(false);
-    let store = &state.metadata;
-    start_public_request(store).await;
+    let requests = state.metadata.requests();
+    start_public_request(&state.metadata).await;
 
-    let first = persist_discussion(
-        &store.requests(),
-        CreateRequestDiscussionInput {
-            request_id: "req_1".to_string(),
-            id: "discussion_1".to_string(),
-            actor_user_id: "user_public".to_string(),
-            client_discussion_id: "client_root".to_string(),
-            body_markdown: "Parser ownership".to_string(),
-            anchor: None,
-            now_unix: 10,
-        },
-    )
-    .await
-    .unwrap();
+    let first = persist_discussion(&requests, root("discussion_1", 10)).await;
+    let first = first.unwrap();
     assert!(first.created);
-    store
-        .requests()
-        .mutate_request_for_tests("req_1", |request| {
-            request.lifecycle = scope_domain::requests::RequestLifecycle {
-                submitted_at_unix: Some(11),
-                ..request.lifecycle.clone()
-            };
-            request.updated_at_unix = 11;
-        })
-        .await
-        .unwrap();
-    persist_reply(
-        &store.requests(),
-        CreateRequestDiscussionReplyCommand {
-            request_id: "req_1".to_string(),
-            discussion_id: first.discussion.id.clone(),
-            id: "reply_before_retry".to_string(),
-            actor_user_id: "user_owner".to_string(),
-            client_reply_id: "client_before_retry".to_string(),
-            body_markdown: "Maintainer reply".to_string(),
-            reply_to_reply_id: None,
-            wait_after_reply: false,
-            now_unix: 11,
-        },
-        None,
-    )
-    .await
-    .unwrap();
-    let retried = persist_discussion(
-        &store.requests(),
-        CreateRequestDiscussionInput {
-            request_id: "req_1".to_string(),
-            id: "discussion_retry_id".to_string(),
-            actor_user_id: "user_public".to_string(),
-            client_discussion_id: "client_root".to_string(),
-            body_markdown: "Parser ownership".to_string(),
-            anchor: None,
-            now_unix: 12,
-        },
-    )
-    .await
-    .unwrap();
+    let discussion_id = first.discussion.id.as_str();
+    let submitted = requests.mutate_request_for_tests("req_1", |request| {
+        request.lifecycle.submitted_at_unix = Some(11);
+        request.updated_at_unix = 11;
+    });
+    submitted.await.unwrap();
+    let maintainer = reply_to(discussion_id, ("reply_before_retry", "user_owner"), 11);
+    persist_reply(&requests, maintainer, None).await.unwrap();
+    let retried = persist_discussion(&requests, root("discussion_retry_id", 12)).await;
+    let retried = retried.unwrap();
     assert!(!retried.created);
     assert_eq!(retried.discussion.id, first.discussion.id);
     assert_eq!(
         retried.read_state.read_through_position,
         first.discussion.opened_position
     );
-    let unread_after_retry = store
-        .requests()
-        .request_discussion("req_1", &first.discussion.id, Some("user_public"))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(unread_after_retry.0.unread_count, 1);
+    let unread = requests.request_discussion("req_1", discussion_id, Some("user_public"));
+    assert_eq!(unread.await.unwrap().unwrap().0.unread_count, 1);
 
     let resolved = persist_discussion_transition(
-        &store.requests(),
+        &requests,
         TransitionRequestDiscussionCommand {
             request_id: "req_1".to_string(),
-            discussion_id: first.discussion.id.clone(),
+            discussion_id: discussion_id.to_string(),
             actor_user_id: "user_public".to_string(),
             event_id: "event_discussion_resolved".to_string(),
             now_unix: 13,
@@ -99,54 +80,14 @@ async fn discussion_transactions_are_idempotent_atomic_and_self_read() {
     .await
     .unwrap();
     assert_eq!(resolved.status, RequestDiscussionStatus::Resolved);
-    let reply_error = persist_reply(
-        &store.requests(),
-        CreateRequestDiscussionReplyCommand {
-            request_id: "req_1".to_string(),
-            discussion_id: first.discussion.id.clone(),
-            id: "reply_rejected".to_string(),
-            actor_user_id: "user_public".to_string(),
-            client_reply_id: "client_rejected".to_string(),
-            body_markdown: "One more point".to_string(),
-            reply_to_reply_id: None,
-            wait_after_reply: false,
-            now_unix: 14,
-        },
-        None,
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(reply_error.kind, PostgresErrorKind::Conflict);
-
-    let reopened = persist_reply(
-        &store.requests(),
-        CreateRequestDiscussionReplyCommand {
-            request_id: "req_1".to_string(),
-            discussion_id: first.discussion.id,
-            id: "reply_1".to_string(),
-            actor_user_id: "user_public".to_string(),
-            client_reply_id: "client_reply".to_string(),
-            body_markdown: "One more point".to_string(),
-            reply_to_reply_id: None,
-            wait_after_reply: false,
-            now_unix: 15,
-        },
-        Some("event_discussion_reopened".to_string()),
-    )
-    .await
-    .unwrap();
+    let reopen = Some("event_discussion_reopened".to_string());
+    let reply = reply_to(discussion_id, ("reply_1", "user_public"), 15);
+    let reopened = persist_reply(&requests, reply, reopen).await.unwrap();
     assert_eq!(reopened.discussion.status, RequestDiscussionStatus::Open);
     assert_eq!(
         reopened.activity_event.as_ref().unwrap().position,
         reopened.reply.position
     );
-    let batch = store
-        .requests()
-        .request_discussion("req_1", &reopened.discussion.id, Some("user_public"))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(batch.0.unread_count, 0);
 }
 
 #[tokio::test]

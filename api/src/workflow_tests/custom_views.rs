@@ -2,9 +2,8 @@ use super::native_vcs::Native;
 use super::*;
 use scope_domain::{
     repo_config::RepoConfigFileRule,
-    views::{ViewDefinition, ViewReaders, ViewZones, Views, ZoneId},
+    views::{ViewDefinition, ViewReaders, ViewZones, Views},
 };
-use std::process::Output;
 
 mod reads;
 
@@ -26,14 +25,6 @@ pub(super) fn member_id() -> String {
 
 pub(super) fn member_bearer() -> String {
     bearer_header_for(MEMBER_SUBJECT, MEMBER_EMAIL)
-}
-
-pub(super) fn view(id: &str) -> ViewId {
-    ViewId::parse(id).unwrap()
-}
-
-pub(super) fn zone(id: &str) -> ZoneId {
-    ZoneId::parse(id).unwrap()
 }
 
 fn view_reading(id: &str, name: &str, zones: &[&str]) -> ViewDefinition {
@@ -115,22 +106,9 @@ fn with_guide() -> Vec<(&'static str, &'static str)> {
     FILES.iter().copied().chain([GUIDE]).collect()
 }
 
-pub(super) async fn stored_repo(state: &AppState) -> Repository {
-    find_repo(state, TEST_REPO_OWNER, TEST_REPO_NAME)
-        .await
-        .unwrap()
-}
-
 async fn add_member(state: &AppState) {
-    insert_test_user(state, test_user(member_id(), "agent-member", MEMBER_EMAIL)).await;
-    mutate_test_repo(state, |repo| {
-        repo.collaboration.members.push(test_repository_member(
-            TEST_REPO_ID,
-            member_id(),
-            member_permissions(false, false),
-        ));
-    })
-    .await;
+    let identity = (MEMBER_SUBJECT, "agent-member", MEMBER_EMAIL);
+    add_test_member(state, identity, member_permissions(false, false)).await;
 }
 
 pub(super) async fn assign_member(state: &AppState, member_view: &str, can_push: bool) {
@@ -145,214 +123,17 @@ pub(super) async fn assign_member(state: &AppState, member_view: &str, can_push:
     state.patch(uri, &bearer_header(), permissions).ok().await;
 }
 
-pub(super) async fn set_config(state: &AppState, config: RepoConfig) {
-    mutate_test_repo(state, move |repo| {
-        repo.policy = scope_domain::policy::Policy::new(config.files.default.clone());
-        repo.repo_config = config;
-        repo.bump_content_version();
-    })
-    .await;
-}
-
-pub(super) fn text(output: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    )
-}
-
-pub(super) struct ViewRepo {
-    pub(super) native: Native,
-    origin: String,
-    _server: TestServer,
-    root: tempfile::TempDir,
-}
-
-pub(super) async fn seeded(config: RepoConfig, files: &[(&str, &str)]) -> AppState {
-    let state = test_state_with_repo();
-    cache_test_jwks(&state);
-    set_config(&state, config).await;
-    seed_main(&state, "initial", files).await;
-    state
-}
-
 pub(super) async fn agent_state() -> AppState {
     let config = with_docs(agent_config("Agent", &["public"]), "public");
-    let state = seeded(config, &with_guide()).await;
+    let state = configured_state(config).await;
+    seed_main(&state, "initial", &with_guide()).await;
     add_member(&state).await;
     assign_member(&state, "agent", false).await;
     state
 }
 
-impl TestClient for ViewRepo {
-    fn app(&self) -> axum::Router {
-        self.native.app.clone()
-    }
-}
-
 impl ViewRepo {
-    pub(super) async fn serve(state: AppState) -> Self {
-        let (origin, server) = spawn_test_server(&state).await;
-        Self {
-            native: Native {
-                app: router(state.clone()),
-                state,
-            },
-            origin,
-            _server: server,
-            root: tempfile::tempdir().unwrap(),
-        }
-    }
-
     pub(super) async fn agent() -> Self {
-        Self::serve(agent_state().await).await
-    }
-
-    pub(super) fn state(&self) -> &AppState {
-        &self.native.state
-    }
-
-    pub(super) fn url(&self, git_view: &str) -> String {
-        format!("{}/git/{git_view}/{TEST_REPO_ID}", self.origin)
-    }
-
-    pub(super) fn dir(&self, name: &str) -> std::path::PathBuf {
-        self.root.path().join(name)
-    }
-
-    pub(super) async fn git(&self, dir: &str, bearer: Option<&str>, args: &[&str]) -> Output {
-        let mut command = std::process::Command::new("git");
-        command
-            .current_dir(self.root.path())
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .args(["-c", "user.name=View Tester"])
-            .args(["-c", "user.email=view-tester@example.com"])
-            .args(["-c", "commit.gpgsign=false", "-c", "credential.helper="]);
-        if let Some(bearer) = bearer {
-            command
-                .arg("-c")
-                .arg(format!("http.extraHeader=Authorization: {bearer}"));
-        }
-        if !dir.is_empty() {
-            command.arg("-C").arg(self.dir(dir));
-        }
-        command.args(args);
-        tokio::task::spawn_blocking(move || command.output().unwrap())
-            .await
-            .unwrap()
-    }
-
-    pub(super) async fn ok(&self, dir: &str, bearer: Option<&str>, args: &[&str]) -> String {
-        let output = self.git(dir, bearer, args).await;
-        assert!(output.status.success(), "git {args:?}: {}", text(&output));
-        String::from_utf8_lossy(&output.stdout).trim().to_string()
-    }
-
-    pub(super) async fn clone(&self, git_view: &str, bearer: Option<&str>, dir: &str) -> Output {
-        let url = self.url(git_view);
-        self.git("", bearer, &["clone", "--quiet", &url, dir]).await
-    }
-
-    pub(super) async fn clone_ok(&self, git_view: &str, bearer: Option<&str>, dir: &str) {
-        let cloned = self.clone(git_view, bearer, dir).await;
-        assert!(cloned.status.success(), "{}", text(&cloned));
-    }
-
-    pub(super) async fn commit(&self, dir: &str, files: &[(&str, &str)], message: &str) -> String {
-        for (path, contents) in files {
-            let path = self.dir(dir).join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, contents).unwrap();
-        }
-        self.ok(dir, None, &["add", "-A"]).await;
-        self.ok(dir, None, &["commit", "--quiet", "-m", message])
-            .await;
-        self.ok(dir, None, &["rev-parse", "HEAD"]).await
-    }
-
-    pub(super) async fn push(
-        &self,
-        dir: &str,
-        bearer: &str,
-        git_view: &str,
-        refspec: &str,
-    ) -> Output {
-        let url = self.url(git_view);
-        self.git(dir, Some(bearer), &["push", &url, refspec]).await
-    }
-
-    pub(super) async fn push_ok(&self, dir: &str, bearer: &str, git_view: &str, refspec: &str) {
-        let pushed = self.push(dir, bearer, git_view, refspec).await;
-        assert!(pushed.status.success(), "{}", text(&pushed));
-    }
-
-    pub(super) async fn pull(&self, dir: &str, bearer: &str) {
-        self.ok(dir, Some(bearer), &["pull", "--quiet", "--ff-only"])
-            .await;
-    }
-
-    pub(super) async fn files(&self, dir: &str) -> Vec<String> {
-        self.ok(dir, None, &["ls-files"])
-            .await
-            .lines()
-            .map(str::to_string)
-            .collect()
-    }
-
-    pub(super) fn read(&self, dir: &str, path: &str) -> Option<String> {
-        fs::read_to_string(self.dir(dir).join(path)).ok()
-    }
-
-    pub(super) async fn has_object(&self, dir: &str, oid: &str) -> bool {
-        self.git(dir, None, &["cat-file", "-e", oid])
-            .await
-            .status
-            .success()
-    }
-
-    pub(super) async fn remote_main(&self, git_view: &str, bearer: &str) -> String {
-        let url = self.url(git_view);
-        let listed = self
-            .ok("", Some(bearer), &["ls-remote", &url, "refs/heads/main"])
-            .await;
-        listed.split_whitespace().next().unwrap().to_string()
-    }
-
-    pub(super) async fn native_main(&self, main_view: &str) -> String {
-        let zones = stored_repo(self.state())
-            .await
-            .repo_config
-            .views()
-            .view_zones(&view(main_view))
-            .into_iter()
-            .collect::<Vec<_>>();
-        self.state()
-            .metadata
-            .native_vcs()
-            .main_oid(TEST_REPO_ID, &zones)
-            .await
-            .unwrap()
-            .unwrap()
-    }
-
-    pub(super) async fn frontier(&self) -> BTreeMap<ZoneId, u64> {
-        self.native
-            .sync("private", &bearer_header(), false)
-            .await
-            .frontier
-    }
-
-    pub(super) async fn change(&self, request_id: &str) -> serde_json::Value {
-        let uri = format!("/v1/repos/{TEST_REPO_ID}/requests/{request_id}");
-        self.get(uri, &bearer_header()).ok().await["request"]["change"].clone()
-    }
-
-    pub(super) async fn fetch_requests(&self, dir: &str, bearer: &str, git_view: &str) {
-        let url = self.url(git_view);
-        let refspec = "+refs/requests/*:refs/remotes/scope/*";
-        self.ok(dir, Some(bearer), &["fetch", "--quiet", &url, refspec])
-            .await;
+        Self::serve(Native::of(agent_state().await)).await
     }
 }

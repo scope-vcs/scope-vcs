@@ -1,3 +1,4 @@
+use super::requests::{paths, repo_uri};
 use super::*;
 use serde_json::Value;
 
@@ -32,19 +33,6 @@ impl Native {
         )
         .await;
     }
-}
-
-fn repo_uri(suffix: &str) -> String {
-    format!("/v1/repos/{TEST_REPO_OWNER}/{TEST_REPO_NAME}/{suffix}")
-}
-
-fn paths(files: &Value) -> Vec<String> {
-    files
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|file| file["path"].as_str().unwrap().to_string())
-        .collect()
 }
 
 fn entry_ids(page: &Value) -> Vec<String> {
