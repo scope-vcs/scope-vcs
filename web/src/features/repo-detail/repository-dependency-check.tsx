@@ -14,7 +14,7 @@ import {
 import { useAuth } from '@clerk/tanstack-react-start'
 import { useNavigate } from '@tanstack/react-router'
 import { Network } from 'lucide-react'
-import { useCallback, useState } from 'react'
+import { useCallback, useState, type ReactNode } from 'react'
 import { CiLedgerNote, CiLedgerRow, CiPill, CiStrip } from './repo-ci-ledger'
 import { useRepoViews } from './repo-layout-context'
 import {
@@ -28,11 +28,9 @@ import {
   type DependencyClosureSummary,
 } from './repository-dependency-closure-model'
 import {
-  repositoryDependencyClosureIdentity,
+  dependencyResourceKey,
   repositoryDependencyClosureResource,
-  repositoryDependencyProjectionsIdentity,
   repositoryDependencyProjectionsResource,
-  repositoryDependencyWhatIfIdentity,
   repositoryDependencyWhatIfResource,
 } from './repository-dependency-map-resources'
 import { projectionsPresentation, type ProjectionsPresentation } from './repository-dependency-projections-model'
@@ -181,24 +179,19 @@ function ViewBoundariesLedgerRow({
   return (
     <CiLedgerRow
       action={(
-        <Dialog>
-          <DialogTrigger asChild>
-            <Button disabled={summary === null} size="sm" type="button" variant="secondary">Inspect</Button>
-          </DialogTrigger>
+        <DependencyDialogButton disabled={summary === null} label="Inspect">
           {summary && (
-            <DialogContent className="max-w-[660px]">
-              <ViewBoundariesDialogBody
-                activeSimulation={activeSimulation}
-                onResetSimulation={onResetSimulation}
-                onSelectFilePath={onSelectFilePath}
-                onSimulateMove={onSimulateMove}
-                projections={projections}
-                summary={summary}
-                views={views}
-              />
-            </DialogContent>
+            <ViewBoundariesDialogBody
+              activeSimulation={activeSimulation}
+              onResetSimulation={onResetSimulation}
+              onSelectFilePath={onSelectFilePath}
+              onSimulateMove={onSimulateMove}
+              projections={projections}
+              summary={summary}
+              views={views}
+            />
           )}
-        </Dialog>
+        </DependencyDialogButton>
       )}
       label="View boundaries"
       value={presentation.kind === 'failed' ? (
@@ -268,24 +261,19 @@ function RuleSimulatorLedgerRow({
           {submittedMove && (
             <Button className="h-7 px-2" onClick={onReset} size="sm" type="button" variant="ghost">Reset</Button>
           )}
-          <Dialog>
-            <DialogTrigger asChild>
-              <Button size="sm" type="button" variant="secondary">Simulate</Button>
-            </DialogTrigger>
-            <DialogContent className="max-w-[660px]">
-              <RuleSimulatorDialogBody
-                error={activeSimulation?.error ?? null}
-                initialMove={submittedMove}
-                onReset={onReset}
-                onSelectFilePath={onSelectFilePath}
-                onSimulate={onSimulate}
-                pending={pending}
-                result={result}
-                summary={summary}
-                views={views}
-              />
-            </DialogContent>
-          </Dialog>
+          <DependencyDialogButton label="Simulate">
+            <RuleSimulatorDialogBody
+              error={activeSimulation?.error ?? null}
+              initialMove={submittedMove}
+              onReset={onReset}
+              onSelectFilePath={onSelectFilePath}
+              onSimulate={onSimulate}
+              pending={pending}
+              result={result}
+              summary={summary}
+              views={views}
+            />
+          </DependencyDialogButton>
         </div>
       )}
       label="Rule simulator"
@@ -334,19 +322,14 @@ function CoverageGapsLedgerRow({
   return (
     <CiLedgerRow
       action={gapCount > 0 ? (
-        <Dialog>
-          <DialogTrigger asChild>
-            <Button size="sm" type="button" variant="secondary">Inspect</Button>
-          </DialogTrigger>
-          <DialogContent className="max-w-[660px]">
-            <CoverageGapsDialogBody
-              analyzedFileCount={summary.analyzedFileCount}
-              gaps={summary.gaps}
-              onSelectFilePath={onSelectFilePath}
-              unsupportedFileCount={unsupportedCount}
-            />
-          </DialogContent>
-        </Dialog>
+        <DependencyDialogButton label="Inspect">
+          <CoverageGapsDialogBody
+            analyzedFileCount={summary.analyzedFileCount}
+            gaps={summary.gaps}
+            onSelectFilePath={onSelectFilePath}
+            unsupportedFileCount={unsupportedCount}
+          />
+        </DependencyDialogButton>
       ) : null}
       label="Coverage gaps"
       value={(
@@ -362,6 +345,25 @@ function CoverageGapsLedgerRow({
         </>
       )}
     />
+  )
+}
+
+function DependencyDialogButton({
+  children,
+  disabled,
+  label,
+}: {
+  children: ReactNode
+  disabled?: boolean
+  label: string
+}) {
+  return (
+    <Dialog>
+      <DialogTrigger asChild>
+        <Button disabled={disabled} size="sm" type="button" variant="secondary">{label}</Button>
+      </DialogTrigger>
+      {children && <DialogContent className="max-w-[660px]">{children}</DialogContent>}
+    </Dialog>
   )
 }
 
@@ -385,7 +387,7 @@ function useRepositoryDependencyClosure({
 }) {
   const views = useRepoViews()
   const { owner, repo: repoName } = params
-  const identity = reader ? repositoryDependencyClosureIdentity(repo, reader.viewerId) : null
+  const identity = reader ? dependencyResourceKey(repo, reader.viewerId) : null
   const load = useCallback((signal: AbortSignal) => loadRepositoryDependencyClosure({
     data: { owner, repo: repoName },
     signal,
@@ -421,7 +423,7 @@ function useRepositoryDependencyProjections({
   repo: ReadableRepoSummary
 }): ProjectionsPresentation | null {
   const { owner, repo: repoName } = params
-  const identity = reader ? repositoryDependencyProjectionsIdentity(repo, reader.viewerId) : null
+  const identity = reader ? dependencyResourceKey(repo, reader.viewerId) : null
   const load = useCallback((signal: AbortSignal) => loadRepositoryDependencyProjections({
     data: { owner, repo: repoName },
     signal,
@@ -456,7 +458,7 @@ function useRepositoryDependencyWhatIf({
   const views = useRepoViews()
   const { owner, repo: repoName } = params
   const identity = reader && move
-    ? repositoryDependencyWhatIfIdentity(repo, reader.viewerId, move.path, move.targetZone)
+    ? dependencyResourceKey(repo, reader.viewerId, 'what-if', move.path, move.targetZone)
     : null
   const load = useCallback((signal: AbortSignal) => {
     if (move === null) throw new Error('No visibility change was submitted.')

@@ -1,8 +1,4 @@
-import type { CreateRepoInviteInput } from '@/api/types'
-import type {
-  RepositoryInviteResponse,
-  RepositoryMemberPermissions,
-} from '@/api/types.generated'
+import type { RepositoryMemberPermissions } from '@/api/types.generated'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { resourceErrorMessage } from '@/lib/use-cached-resource'
@@ -14,6 +10,7 @@ import { notEmailedNotice } from './repo-invite-model'
 import { defaultPermissions } from './repo-member-permission-model'
 import { PermissionEditor } from './repo-member-permissions'
 import { useRepoLayout, useRepoViews } from './repo-layout-context'
+import type { RepoCollaborationActions } from './repo-members-section'
 
 export function InviteMemberDialog({
   createInvite,
@@ -21,9 +18,7 @@ export function InviteMemberDialog({
   open,
   repoLabel,
 }: {
-  createInvite: (
-    input: Omit<CreateRepoInviteInput, 'owner' | 'repo'>,
-  ) => Promise<RepositoryInviteResponse>
+  createInvite: RepoCollaborationActions['createInvite']
   onOpenChange: (open: boolean) => void
   open: boolean
   repoLabel: string

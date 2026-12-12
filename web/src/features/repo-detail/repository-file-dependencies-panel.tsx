@@ -13,7 +13,7 @@ import { Network } from 'lucide-react'
 import { useCallback, useId, useState } from 'react'
 import { useRepoViews } from './repo-layout-context'
 import {
-  repositoryDependencyFileIdentity,
+  dependencyResourceKey,
   repositoryDependencyFileResource,
   repositoryViewDependencyFileIdentity,
   repositoryViewDependencyFileResource,
@@ -66,7 +66,7 @@ export function useRepositoryFileDependencies({
   const viewerId = userId ?? null
   const onMain = isLoaded && path !== null && version.kind === 'main' && repo.lifecycle_state === 'Ready'
   const fullView = views.full !== null && view === views.full && views.mayRead(repo.access.view, views.full)
-  const fullIdentity = onMain && fullView ? repositoryDependencyFileIdentity(repo, viewerId, path) : null
+  const fullIdentity = onMain && fullView ? dependencyResourceKey(repo, viewerId, path) : null
   const viewIdentity = onMain && !fullView ? repositoryViewDependencyFileIdentity(repo, viewerId, view, path) : null
   const { owner, repo: repoName } = params
   const loadFull = useCallback((signal: AbortSignal) => {

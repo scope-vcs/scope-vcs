@@ -28,11 +28,9 @@ import type { RepoViews } from '../../api/repo-views'
 import { formatUnixDateUtc, formatUnixMonthDay } from '../../lib/date-format'
 import { Switch } from '@/components/ui/switch'
 
-type RepoCiSectionProps = {
-  checks: CachedResource<GitHubChecksResponse>
+export type RepoCiActions = {
   confirmPublic: () => Promise<GitHubConnectionResponse>
   disconnect: () => Promise<GitHubConnectionResponse>
-  github: GitHubConnectionResponse | null
   setMainPublication: (enabled: boolean) => Promise<GitHubConnectionResponse>
   setRequiredChecks: (names: string[]) => Promise<GitHubConnectionResponse>
   setReviewBots: (bots: GitHubReviewBotRequest[]) => Promise<GitHubConnectionResponse>
@@ -43,6 +41,11 @@ type RepoCiSectionProps = {
   startIssueImport: (view: ViewId) => Promise<GitHubConnectionResponse>
   startRunImport: () => Promise<GitHubConnectionResponse>
   testConnection: () => Promise<GitHubConnectionTestResponse>
+}
+
+type RepoCiSectionProps = RepoCiActions & {
+  checks: CachedResource<GitHubChecksResponse>
+  github: GitHubConnectionResponse | null
 }
 
 export function RepoCiSection(props: RepoCiSectionProps) {

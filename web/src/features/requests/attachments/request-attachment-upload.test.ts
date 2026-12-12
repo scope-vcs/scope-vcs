@@ -20,8 +20,8 @@ const target = { discussion_id: null, kind: 'Discussion' } as const
 
 test.beforeEach(resetRequestAttachmentDraftManager)
 
-test('uploads with the server concurrency bound and replaces the pending reference', async () => {
-  const original = globalThis.XMLHttpRequest
+test('uploads with the server concurrency bound and replaces the pending reference', async (t) => {
+  restoreXhr(t)
   let inFlight = 0
   let peakInFlight = 0
   const uploadedParts: number[] = []
@@ -29,135 +29,67 @@ test('uploads with the server concurrency bound and replaces the pending referen
     inFlight += 1
     peakInFlight = Math.max(peakInFlight, inFlight)
     await new Promise((resolve) => setTimeout(resolve, 5))
-    const partNumber = Number(request.url.split('/').at(-1))
-    uploadedParts.push(partNumber)
+    const receipt = partReceipt(request, part)
+    uploadedParts.push(receipt.part_number)
     inFlight -= 1
-    request.respond(200, {
-      part_number: partNumber,
-      sha256: `part-${partNumber}`,
-      size_bytes: part.size,
-    })
+    request.respond(200, receipt)
+  })
+  const key = 'multipart-draft'
+  const localId = addDraftFile(key, 'abcdefghijkl', 'walkthrough.mp4', 'video/mp4')
+  setRequestAttachmentDraftText(key, `[walkthrough](${requestAttachmentMarkdownReference(localId)})`)
+  let finishedParts: Array<{ part_number: number }> = []
+
+  await uploadDraft(key, localId, {
+    prepare: async () => prepared('attachment-final', { grant: 'upload-grant', upload_id: 'upload-one' }),
+    finish: async (input) => {
+      finishedParts = input.parts
+      return { id: 'attachment-final' }
+    },
   })
 
-  try {
-    const key = 'multipart-draft'
-    const [attachment] = addRequestAttachmentDraftFiles(
-      key,
-      [new File(['abcdefghijkl'], 'walkthrough.mp4', { type: 'video/mp4' })],
-    )
-    assert.ok(attachment)
-    setRequestAttachmentDraftText(
-      key,
-      `[walkthrough](${requestAttachmentMarkdownReference(attachment.localId)})`,
-    )
-    let finishedParts: Array<{ part_number: number }> = []
-    const actions: AttachmentUploadActions = {
-      prepare: async () => ({
-        attachment: { id: 'attachment-final' },
-        transfer: {
-          acknowledged_parts: [],
-          expires_at_unix: Math.floor(Date.now() / 1_000) + 300,
-          grant: 'upload-grant',
-          max_concurrent_parts: 2,
-          media_base_url: 'https://media.example.test',
-          preferred_part_bytes: 4,
-          upload_id: 'upload-one',
-        },
-      }),
-      finish: async (input) => {
-        finishedParts = input.parts
-        return { id: 'attachment-final' }
-      },
-    }
-
-    await uploadRequestAttachment({
-      hashFile,
-      actions,
-      draftKey: key,
-      localId: attachment.localId,
-      params: { owner: 'scope', repo: 'vcs', request_id: 'request-one' },
-      target: { discussion_id: null, kind: 'Discussion' },
-    })
-
-    assert.equal(peakInFlight, 2)
-    assert.deepEqual(uploadedParts.sort((left, right) => left - right), [1, 2, 3])
-    assert.deepEqual(finishedParts.map((part) => part.part_number), [1, 2, 3])
-    const draft = readRequestAttachmentDraft(key)
-    assert.equal(draft.attachments[0]?.status, 'uploaded')
-    assert.equal(draft.attachments[0].attachmentId, 'attachment-final')
-    assert.equal(
-      draft.text,
-      `[walkthrough](${requestAttachmentMarkdownReference('attachment-final')})`,
-    )
-  } finally {
-    globalThis.XMLHttpRequest = original
-  }
+  assert.equal(peakInFlight, 2)
+  assert.deepEqual(uploadedParts.sort((left, right) => left - right), [1, 2, 3])
+  assert.deepEqual(finishedParts.map((part) => part.part_number), [1, 2, 3])
+  const draft = readRequestAttachmentDraft(key)
+  assert.equal(draft.attachments[0]?.status, 'uploaded')
+  assert.equal(draft.attachments[0].attachmentId, 'attachment-final')
+  assert.equal(draft.text, `[walkthrough](${requestAttachmentMarkdownReference('attachment-final')})`)
 })
 
-test('reauthorizes an expired transfer and reconciles acknowledged parts', async () => {
-  const original = globalThis.XMLHttpRequest
+test('reauthorizes an expired transfer and reconciles acknowledged parts', async (t) => {
+  restoreXhr(t)
   const grants: string[] = []
   installFakeXhr(async (request, part) => {
     const grant = request.authorization.replace('Bearer ', '')
     grants.push(grant)
-    const partNumber = Number(request.url.split('/').at(-1))
-    request.respond(grant === 'expired' ? 401 : 200, {
-      part_number: partNumber,
-      sha256: `part-${partNumber}`,
-      size_bytes: part.size,
-    })
+    request.respond(grant === 'expired' ? 401 : 200, partReceipt(request, part))
+  })
+  const key = 'renewal-draft'
+  const localId = addDraftFile(key, 'abcdefgh', 'screen.png')
+  let prepareCalls = 0
+  let finishCalls = 0
+
+  await uploadDraft(key, localId, {
+    prepare: async () => {
+      prepareCalls += 1
+      return prepared('attachment-renewed', {
+        acknowledged_parts: prepareCalls === 1 ? [] : [{ part_number: 1, sha256: 'part-1', size_bytes: 4 }],
+        grant: prepareCalls === 1 ? 'expired' : 'renewed',
+        max_concurrent_parts: 1,
+        upload_id: 'upload-renewed',
+      })
+    },
+    finish: async (input) => {
+      finishCalls += 1
+      assert.deepEqual(input.parts.map((part) => part.part_number), [1, 2])
+      return { id: 'attachment-renewed' }
+    },
   })
 
-  try {
-    const key = 'renewal-draft'
-    const [attachment] = addRequestAttachmentDraftFiles(
-      key,
-      [new File(['abcdefgh'], 'screen.png', { type: 'image/png' })],
-    )
-    assert.ok(attachment)
-    let prepareCalls = 0
-    let finishCalls = 0
-    const actions: AttachmentUploadActions = {
-      prepare: async () => {
-        prepareCalls += 1
-        return {
-          attachment: { id: 'attachment-renewed' },
-          transfer: {
-            acknowledged_parts: prepareCalls === 1
-              ? []
-              : [{ part_number: 1, sha256: 'part-1', size_bytes: 4 }],
-            expires_at_unix: Math.floor(Date.now() / 1_000) + 300,
-            grant: prepareCalls === 1 ? 'expired' : 'renewed',
-            max_concurrent_parts: 1,
-            media_base_url: 'https://media.example.test',
-            preferred_part_bytes: 4,
-            upload_id: 'upload-renewed',
-          },
-        }
-      },
-      finish: async (input) => {
-        finishCalls += 1
-        assert.deepEqual(input.parts.map((part) => part.part_number), [1, 2])
-        return { id: 'attachment-renewed' }
-      },
-    }
-
-    await uploadRequestAttachment({
-      hashFile,
-      actions,
-      draftKey: key,
-      localId: attachment.localId,
-      params: { owner: 'scope', repo: 'vcs', request_id: 'request-one' },
-      target: { discussion_id: null, kind: 'Discussion' },
-    })
-
-    assert.equal(prepareCalls, 2)
-    assert.equal(finishCalls, 1)
-    assert.deepEqual(grants, ['expired', 'renewed'])
-    assert.equal(readRequestAttachmentDraft(key).attachments[0]?.status, 'uploaded')
-  } finally {
-    globalThis.XMLHttpRequest = original
-  }
+  assert.equal(prepareCalls, 2)
+  assert.equal(finishCalls, 1)
+  assert.deepEqual(grants, ['expired', 'renewed'])
+  assert.equal(readRequestAttachmentDraft(key).attachments[0]?.status, 'uploaded')
 })
 
 type FakeRequest = {
@@ -170,33 +102,30 @@ type FakeRequest = {
 
 test('rotates an expired operation and persists the replacement before retrying', async () => {
   const key = 'expired-operation-draft'
-  const [attachment] = addRequestAttachmentDraftFiles(key, [new File(['data'], 'photo.png', { type: 'image/png' })])
-  assert.ok(attachment)
+  const localId = addDraftFile(key, 'data', 'photo.png')
   const operations: string[] = []
-  const actions: AttachmentUploadActions = {
-    prepare: async (input) => {
-      operations.push(input.operation_id)
-      if (operations.length === 1) throw new HttpError(409, {
-        code: 'attachment_upload_expired', message: 'expired', retryable: false,
-      })
-      assert.equal(readRequestAttachmentDraft(key).attachments[0]?.operationId, input.operation_id)
-      return {
-        attachment: { id: 'fresh-attachment' },
-        transfer: {
-          acknowledged_parts: [{ part_number: 1, sha256: 'part-1', size_bytes: 4 }],
-          expires_at_unix: Math.floor(Date.now() / 1000) + 300,
-          grant: 'fresh', max_concurrent_parts: 1, preferred_part_bytes: 4,
-          media_base_url: 'https://media.example.test', upload_id: 'fresh-upload',
-        },
-      }
-    },
-    finish: async () => ({ id: 'fresh-attachment' }),
-  }
   await uploadRequestAttachment({
-    actions, draftKey: key, localId: attachment.localId,
+    actions: {
+      prepare: async (input) => {
+        operations.push(input.operation_id)
+        if (operations.length === 1) throw new HttpError(409, {
+          code: 'attachment_upload_expired', message: 'expired', retryable: false,
+        })
+        assert.equal(readRequestAttachmentDraft(key).attachments[0]?.operationId, input.operation_id)
+        return prepared('fresh-attachment', {
+          acknowledged_parts: [{ part_number: 1, sha256: 'part-1', size_bytes: 4 }],
+          grant: 'fresh',
+          max_concurrent_parts: 1,
+          upload_id: 'fresh-upload',
+        })
+      },
+      finish: async () => ({ id: 'fresh-attachment' }),
+    },
+    draftKey: key,
+    hashFile,
+    localId,
     params: { owner: 'scope', repo: 'vcs', request_id: 'request' },
     target: { discussion_id: null, kind: 'Description' },
-    hashFile,
   })
   assert.equal(operations.length, 2)
   assert.notEqual(operations[0], operations[1])
@@ -267,26 +196,37 @@ function partReceipt(request: FakeRequest, part: Blob) {
   return { part_number: partNumber, sha256: `part-${partNumber}`, size_bytes: part.size }
 }
 
+type PreparedUpload = Awaited<ReturnType<AttachmentUploadActions['prepare']>>
+
+function prepared(attachmentId: string, transfer: Partial<PreparedUpload['transfer']> = {}): PreparedUpload {
+  return {
+    attachment: { id: attachmentId },
+    transfer: {
+      acknowledged_parts: [],
+      expires_at_unix: Math.floor(Date.now() / 1_000) + 300,
+      grant: 'grant',
+      max_concurrent_parts: 2,
+      media_base_url: 'https://media.example.test',
+      preferred_part_bytes: 4,
+      upload_id: attachmentId,
+      ...transfer,
+    },
+  }
+}
+
 function singlePartActions(uploadId: string): AttachmentUploadActions {
   return {
-    prepare: async () => ({
-      attachment: { id: `${uploadId}-attachment` },
-      transfer: {
-        acknowledged_parts: [],
-        expires_at_unix: Math.floor(Date.now() / 1_000) + 300,
-        grant: 'grant',
-        max_concurrent_parts: 2,
-        media_base_url: 'https://media.example.test',
-        preferred_part_bytes: 4,
-        upload_id: uploadId,
-      },
-    }),
+    prepare: async () => prepared(`${uploadId}-attachment`, { upload_id: uploadId }),
     finish: async () => ({ id: `${uploadId}-attachment` }),
   }
 }
 
-function addDraftFile(key: string, contents = 'abcd') {
-  const [attachment] = addRequestAttachmentDraftFiles(key, [new File([contents], `${key}.png`, { type: 'image/png' })])
+function uploadDraft(key: string, localId: string, actions = singlePartActions(key)) {
+  return uploadRequestAttachment({ actions, draftKey: key, hashFile, localId, params, target })
+}
+
+function addDraftFile(key: string, contents = 'abcd', name = `${key}.png`, type = 'image/png') {
+  const [attachment] = addRequestAttachmentDraftFiles(key, [new File([contents], name, { type })])
   assert.ok(attachment)
   return attachment.localId
 }
@@ -295,9 +235,13 @@ async function settle() {
   for (let index = 0; index < 20; index += 1) await new Promise((resolve) => setImmediate(resolve))
 }
 
-function useFakeTimers(t: TestContext) {
+function restoreXhr(t: TestContext) {
   const original = globalThis.XMLHttpRequest
   t.after(() => { globalThis.XMLHttpRequest = original })
+}
+
+function useFakeTimers(t: TestContext) {
+  restoreXhr(t)
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
   t.mock.method(Math, 'random', () => 1)
 }
@@ -324,7 +268,7 @@ for (const [name, fail] of retryableFailures) {
     const key = `retry-${name}`
     const localId = addDraftFile(key)
 
-    const upload = uploadRequestAttachment({ actions: singlePartActions(key), draftKey: key, hashFile, localId, params, target })
+    const upload = uploadDraft(key, localId)
     await settle()
     assert.equal(send.mock.callCount(), 1)
     t.mock.timers.tick(499)
@@ -346,7 +290,7 @@ for (const status of [400, 403, 404, 413]) {
     const key = `terminal-${status}`
     const localId = addDraftFile(key)
 
-    await uploadRequestAttachment({ actions: singlePartActions(key), draftKey: key, hashFile, localId, params, target })
+    await uploadDraft(key, localId)
 
     assert.equal(send.mock.callCount(), 1)
     const draft = readRequestAttachmentDraft(key).attachments[0]
@@ -356,8 +300,7 @@ for (const status of [400, 403, 404, 413]) {
 }
 
 test('caps part uploads across the tab and frees slots when uploads are cancelled', async (t) => {
-  const original = globalThis.XMLHttpRequest
-  t.after(() => { globalThis.XMLHttpRequest = original })
+  restoreXhr(t)
   const open: Array<{ part: Blob; request: FakeRequest }> = []
   let peakOpen = 0
   const send = t.mock.fn(async (request: FakeRequest, part: Blob) => {
@@ -371,8 +314,7 @@ test('caps part uploads across the tab and frees slots when uploads are cancelle
     }
   }
   const files = ['first', 'second', 'third', 'queued'].map((key) => ({ key, localId: addDraftFile(key, 'abcdefgh') }))
-  const uploads = files.map(({ key, localId }) =>
-    uploadRequestAttachment({ actions: singlePartActions(key), draftKey: key, hashFile, localId, params, target }))
+  const uploads = files.map(({ key, localId }) => uploadDraft(key, localId))
   await settle()
   assert.equal(send.mock.callCount(), 4)
 
@@ -394,8 +336,7 @@ test('caps part uploads across the tab and frees slots when uploads are cancelle
   assert.deepEqual(readRequestAttachmentDraft('queued').attachments, [])
 
   const later = ['later-one', 'later-two'].map((key) => ({ key, localId: addDraftFile(key, 'abcdefgh') }))
-  const laterUploads = later.map(({ key, localId }) =>
-    uploadRequestAttachment({ actions: singlePartActions(key), draftKey: key, hashFile, localId, params, target }))
+  const laterUploads = later.map(({ key, localId }) => uploadDraft(key, localId))
   await settle()
   assert.equal(open.length, 4)
   respondToOpen()
