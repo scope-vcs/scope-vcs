@@ -1,10 +1,9 @@
-use super::native_vcs::{Native, native, owner, zone};
+use super::native_vcs::{Native, native, owner};
+use super::requests::start_test_request;
 use super::*;
-use scope_domain::requests::SubmitRequestInput;
 use scope_domain::requests::{
-    RecordRequestRevisionInput, RequestActorRole, RequestRevisionGitFacts, StartRequestInput,
+    RecordRequestRevisionInput, RequestRevisionGitFacts, SubmitRequestInput,
 };
-use scope_domain::views::ViewId;
 
 const AUTO_REQUEST_ID: &str = "req_auto_merge";
 const AUTO_REQUEST_NAME: &str = "auto-merge";
@@ -20,104 +19,48 @@ fn auto_merge_route(request_id: &str) -> String {
 async fn open_request_with_revision(
     request_id: &str,
     author_user_id: String,
-    author_role: RequestActorRole,
     view: ViewId,
 ) -> (AppState, String) {
     let state = test_state_with_readme().await;
     cache_test_jwks(&state);
     if author_user_id != test_owner_id() {
-        insert_test_user(
-            &state,
-            test_user(&author_user_id, "auto-merge-public", PUBLIC_AUTO_EMAIL),
-        )
-        .await;
+        let user = test_user(&author_user_id, "auto-merge-public", PUBLIC_AUTO_EMAIL);
+        insert_test_user(&state, user).await;
     }
-    let repo = find_repo(&state, TEST_REPO_OWNER, TEST_REPO_NAME)
-        .await
-        .unwrap();
-    let main_oid = crate::vcs::seed::main_base(&state, &repo, &view)
-        .await
-        .unwrap()
-        .main_oid;
-    state
-        .metadata
-        .requests()
-        .start_request(StartRequestInput {
-            base: scope_domain::requests::RequestBase::Main {
-                review_base_oid: main_oid.clone(),
-            },
-            id: request_id.to_string(),
-            repo_id: TEST_REPO_ID.to_string(),
-            name: request_id.replace('_', "-"),
-            author_user_id: author_user_id.clone(),
-            title: Some("Auto merge request".to_string()),
-            author_role,
-            author_view: scope_domain::views::ViewId::parse("private").unwrap(),
-            view,
-            main_ancestor_oid: main_oid,
-            event_id: format!("event_{request_id}_started"),
-            now_unix: 2,
-        })
-        .await
-        .unwrap();
-    let revision_id =
-        record_revision(&state, request_id, &author_user_id, None, SECOND_HEAD, 1, 3).await;
-    crate::use_cases::request_lifecycle::persist_submission(
-        &state.metadata.requests(),
-        SubmitRequestInput {
-            request_id: request_id.to_string(),
-            actor_user_id: author_user_id,
-            event_id: format!("event_{request_id}_submitted"),
-            now_unix: 4,
-        },
-    )
-    .await
-    .unwrap();
-    (state, revision_id)
-}
-
-async fn open_owner_request(request_id: &str) -> (AppState, String) {
-    open_request_with_revision(
-        request_id,
-        test_owner_id(),
-        RequestActorRole::Owner,
-        ViewId::parse("private").unwrap(),
-    )
-    .await
-}
-
-async fn record_revision(
-    state: &AppState,
-    request_id: &str,
-    actor_user_id: &str,
-    expected_old_head_oid: Option<&str>,
-    new_head_oid: &str,
-    position: u8,
-    now_unix: u64,
-) -> String {
-    let event_id = format!("event_{request_id}_revision_{position}");
-    state
-        .metadata
-        .requests()
+    let repo = find_repo(&state, TEST_REPO_OWNER, TEST_REPO_NAME).await;
+    let main = crate::vcs::seed::main_base(&state, &repo.unwrap(), &view).await;
+    let main_oid = main.unwrap().main_oid;
+    start_test_request(&state, request_id, &author_user_id, view, (&main_oid, 2)).await;
+    let revision_id = format!("event_{request_id}_revision_1");
+    let requests = state.metadata.requests();
+    requests
         .record_request_revision(RecordRequestRevisionInput {
             new_base: None,
             new_base_stack_depth: None,
             request_id: request_id.to_string(),
-            actor_user_id: actor_user_id.to_string(),
-            expected_old_head_oid: expected_old_head_oid.map(str::to_string),
-            new_head_oid: new_head_oid.to_string(),
+            actor_user_id: author_user_id.clone(),
+            expected_old_head_oid: None,
+            new_head_oid: SECOND_HEAD.to_string(),
             git_facts: RequestRevisionGitFacts {
                 contains_old_head: true,
                 contained_main_oid: None,
                 contained_main_descends_from_base: false,
             },
-            event_id: event_id.clone(),
+            event_id: revision_id.clone(),
             body: None,
-            now_unix,
+            now_unix: 3,
         })
         .await
         .unwrap();
-    event_id
+    let submission = SubmitRequestInput {
+        request_id: request_id.to_string(),
+        actor_user_id: author_user_id,
+        event_id: format!("event_{request_id}_submitted"),
+        now_unix: 4,
+    };
+    let submitted = crate::use_cases::request_lifecycle::persist_submission(&requests, submission);
+    submitted.await.unwrap();
+    (state, revision_id)
 }
 
 async fn authorize(
@@ -223,7 +166,9 @@ impl NativeAutoMerge {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn authorization_is_bound_to_the_exact_revision_and_only_the_current_intent_cancels() {
-    let (mut state, revision_id) = open_owner_request(AUTO_REQUEST_ID).await;
+    let private = view("private");
+    let (mut state, revision_id) =
+        open_request_with_revision(AUTO_REQUEST_ID, test_owner_id(), private).await;
     let (analytics, recording) = scope_product_analytics::ProductAnalytics::recording();
     state.product_analytics = analytics;
     let app = router(state.clone());
@@ -360,36 +305,22 @@ async fn only_someone_who_may_merge_can_enable_auto_merge() {
         ("req_public_auto_merge", true, false),
         ("req_auto_merge_narrower", false, true),
     ] {
-        let (author_user_id, author_role) = if actor_authors_request {
-            (actor_id.clone(), RequestActorRole::Public)
+        let author_user_id = if actor_authors_request {
+            actor_id.clone()
         } else {
-            (test_owner_id(), RequestActorRole::Owner)
+            test_owner_id()
         };
-        let (state, revision_id) = open_request_with_revision(
-            request_id,
-            author_user_id,
-            author_role,
-            ViewId::parse("public").unwrap(),
-        )
-        .await;
+        let public = view("public");
+        let (state, revision_id) =
+            open_request_with_revision(request_id, author_user_id, public.clone()).await;
         if !actor_authors_request {
-            insert_test_user(
-                &state,
-                test_user(&actor_id, "auto-merge-member", PUBLIC_AUTO_EMAIL),
-            )
-            .await;
-            mutate_test_repo(&state, |repo| {
-                repo.collaboration.members.push(test_repository_member(
-                    TEST_REPO_ID,
-                    actor_id.clone(),
-                    RepositoryMemberPermissions {
-                        can_push: true,
-                        can_change_file_visibility: false,
-                        view: ViewId::parse("public").unwrap(),
-                    },
-                ));
-            })
-            .await;
+            let identity = (PUBLIC_AUTO_SUBJECT, "auto-merge-member", PUBLIC_AUTO_EMAIL);
+            let pusher = RepositoryMemberPermissions {
+                can_push: true,
+                can_change_file_visibility: false,
+                view: public,
+            };
+            add_test_member(&state, identity, pusher).await;
         }
         let app = router(state.clone());
         let actor_bearer = bearer_header_for(PUBLIC_AUTO_SUBJECT, PUBLIC_AUTO_EMAIL);

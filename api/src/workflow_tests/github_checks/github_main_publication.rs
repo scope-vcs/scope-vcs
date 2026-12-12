@@ -1,6 +1,5 @@
-use super::super::fake_github::{
-    INSTALLATION_ID, InstallationState, WEBHOOK_SECRET, github_api, github_json, webhook,
-};
+use super::super::fake_github::{github_api, github_json};
+use super::super::native_vcs::requests::KEY;
 use super::carrier_pull_requests::{opted_in_request, pull_request_pass};
 use super::*;
 use crate::use_cases::github::pull_requests::run_due_github_pull_requests;
@@ -75,6 +74,9 @@ async fn an_authorized_main_push_reaches_github_main_only_while_publishing_is_on
     assert_eq!(latest["state"], "succeeded");
     assert_eq!(latest["commit_oid"], published);
     assert_eq!(latest["error"], serde_json::Value::Null);
+    let private_key = github_file(fake, "refs/heads/main", "secret/key.txt");
+    assert_eq!(private_key.unwrap().as_bytes(), KEY);
+    let first_github_main = fake.branch_head("main").unwrap();
 
     set_publication(state, false).ok().await;
     main.push("after publishing\n").await;
@@ -84,18 +86,20 @@ async fn an_authorized_main_push_reaches_github_main_only_while_publishing_is_on
     set_publication(state, true).ok().await;
     assert_eq!(push_pass(state, unix_now()).await, 1);
     assert_eq!(main.github_readme().as_deref(), Some("after publishing\n"));
-    fake.installation_states
-        .lock()
-        .unwrap()
-        .insert(INSTALLATION_ID, InstallationState::Uninstalled);
-    let uninstalled = webhook(
-        state,
-        "installation",
-        serde_json::json!({ "action": "deleted", "installation": { "id": INSTALLATION_ID } }),
-        WEBHOOK_SECRET,
-    )
-    .await;
-    assert_eq!(uninstalled.status(), StatusCode::NO_CONTENT);
+    let github_main = fake.branch_head("main").unwrap();
+    let ancestry = [
+        "merge-base",
+        "--is-ancestor",
+        &first_github_main,
+        &github_main,
+    ];
+    run_git(Some(&fake.repository_path()), &ancestry, "fast-forward").unwrap();
+    let repositories = state.metadata.repositories();
+    let record = repositories.repository_record(TEST_REPO_ID).await;
+    let record = record.unwrap().unwrap();
+    let exported = crate::vcs::github_export::export_main(state, &record, GITHUB_REPOSITORY_ID);
+    assert_eq!(exported.await.unwrap().main_oid(), Some(&github_main));
+    uninstall_github(state, fake).await;
     assert_eq!(publication(state).await["enabled"], false);
     main.push("while disconnected\n").await;
     assert_eq!(push_pass(state, unix_now()).await, 0);
@@ -198,6 +202,13 @@ async fn a_merged_carrier_waits_for_github_to_recognize_its_exact_head() {
     )
     .unwrap();
     let previous = fake.branch_head("main").unwrap();
+    let carrier_ancestry = ["merge-base", "--is-ancestor", &previous, &tested];
+    run_git(
+        Some(&fake.repository_path()),
+        &carrier_ancestry,
+        "carrier descends from published main",
+    )
+    .unwrap();
     push_pass(state, unix_now()).await;
     let published = fake.branch_head("main").unwrap();
     assert_eq!(fake.branch_head("main^1"), Some(previous));
@@ -290,11 +301,13 @@ async fn a_missing_carrier_object_does_not_block_main_publication() {
 async fn squashed_publication_includes_each_reviewed_head_since_the_last_anchor() {
     let first = opted_in_request().await;
     let (state, fake) = (&first.state, &first.fake);
-    let native = Native {
-        state: state.clone(),
-        app: first.native.app.clone(),
-    };
-    let second = OwnerRequest::start(native, fake.clone(), ("private", owner()), "other").await;
+    let second = OwnerRequest::start(
+        first.native.clone(),
+        fake.clone(),
+        ("private", owner()),
+        "other",
+    )
+    .await;
     second.revise_files(&[("/other.txt", b"other")]).await;
     second.native.submit(&owner(), &second.request_id).await;
     set_publication(state, true).ok().await;

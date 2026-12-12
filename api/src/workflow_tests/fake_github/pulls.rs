@@ -36,13 +36,9 @@ pub(crate) struct FakePulls {
     pub(crate) comments: Mutex<Vec<(u64, String)>>,
     bot_comments: Mutex<HashMap<(u64, String), String>>,
     reactions: Mutex<Vec<(u64, Value)>>,
-    person_comments: Mutex<Vec<(u64, Value)>>,
-    comment_reactions: Mutex<Vec<(u64, Value)>>,
     reviews: Mutex<Vec<(u64, Value)>>,
     pub(crate) forbidden: AtomicBool,
-    pub(crate) forbidden_by_an_ip_allow_list: AtomicBool,
     pub(crate) rate_limited_once: AtomicBool,
-    pub(crate) writes_unreachable: AtomicBool,
     pub(crate) before_lookup: Mutex<Option<LookupHook>>,
 }
 
@@ -89,18 +85,6 @@ impl FakePulls {
         self.reactions.lock().unwrap().push((number, reaction));
     }
 
-    fn with_reaction_counts(&self, mut comment: Value) -> Value {
-        let reactions = self.comment_reactions.lock().unwrap();
-        let count = |content: &str| {
-            reactions
-                .iter()
-                .filter(|(on, reaction)| comment["id"] == *on && reaction["content"] == content)
-                .count()
-        };
-        comment["reactions"] = json!({ "+1": count("+1"), "eyes": count("eyes") });
-        comment
-    }
-
     pub(crate) fn review_as(&self, number: u64, review_id: u64, login: &str, commit: &str) {
         let review = json!({ "id": review_id, "user": { "login": login }, "commit_id": commit });
         self.reviews.lock().unwrap().push((number, review));
@@ -130,39 +114,28 @@ impl FakePulls {
         let bots = bots.map(|(index, ((_, login), body))| {
             comment(BOT_COMMENT_IDS + index as u64, body, login)
         });
-        let person_comments = self.person_comments.lock().unwrap();
-        let people = person_comments.iter().filter(|(on, _)| *on == number);
-        let people = people.map(|(_, comment)| comment.clone());
-        let all = app.chain(bots).chain(people);
-        all.map(|comment| self.with_reaction_counts(comment))
-            .collect()
+        let all = app.chain(bots);
+        all.map(|mut comment| {
+            comment["reactions"] = json!({ "+1": 0, "eyes": 0 });
+            comment
+        })
+        .collect()
     }
 
     pub(crate) fn pull(&self, number: u64) -> Value {
         self.pulls.lock().unwrap()[number as usize - 1].clone()
     }
 
-    fn refused_write(&self) -> Option<Response> {
-        if self.writes_unreachable.load(Ordering::SeqCst) {
-            return Some(StatusCode::NOT_FOUND.into_response());
-        }
-        self.refused()
-    }
-
     fn refused(&self) -> Option<Response> {
         if self.rate_limited_once.swap(false, Ordering::SeqCst) {
             return Some(rate_limited(4_102_444_800u64, "API rate limit exceeded"));
         }
-        let text = if self.forbidden.load(Ordering::SeqCst) {
-            "Resource not accessible by integration"
-        } else if self.forbidden_by_an_ip_allow_list.load(Ordering::SeqCst) {
-            "Although you appear to have the correct authorization credentials, the `octo` \
-             organization has an IP allow list enabled, and your IP address is not permitted \
-             to access this resource."
-        } else {
-            return None;
-        };
-        Some(message(StatusCode::FORBIDDEN, text))
+        self.forbidden.load(Ordering::SeqCst).then(|| {
+            message(
+                StatusCode::FORBIDDEN,
+                "Resource not accessible by integration",
+            )
+        })
     }
 }
 
@@ -254,10 +227,6 @@ pub(super) fn routes() -> Router<Arc<FakeGitHub>> {
             read(reactions),
         )
         .route(
-            "/repos/{owner}/{name}/issues/comments/{comment_id}/reactions",
-            read(comment_reactions),
-        )
-        .route(
             "/repos/{owner}/{name}/pulls",
             get(list_pulls).post(create_pull),
         )
@@ -289,10 +258,6 @@ fn reactions(h: &Hit) -> Response {
     FakePulls::listed(&h.fake.pulls.reactions, h.id("number"), h)
 }
 
-fn comment_reactions(h: &Hit) -> Response {
-    FakePulls::listed(&h.fake.pulls.comment_reactions, h.id("comment_id"), h)
-}
-
 async fn list_pulls(h: Hit) -> Response {
     let hook = h.fake.pulls.before_lookup.lock().unwrap().take();
     if let Some(hook) = hook {
@@ -321,7 +286,7 @@ async fn list_pulls(h: Hit) -> Response {
 }
 
 async fn create_pull(h: Hit, Json(body): Json<Value>) -> Response {
-    if let Some(refused) = h.fake.pulls.refused_write() {
+    if let Some(refused) = h.fake.pulls.refused() {
         return refused;
     }
     let (head, base) = (
@@ -342,7 +307,7 @@ fn pull(h: &Hit) -> Response {
 }
 
 async fn update_pull(h: Hit, Json(body): Json<Value>) -> Response {
-    if let Some(refused) = h.fake.pulls.refused_write() {
+    if let Some(refused) = h.fake.pulls.refused() {
         return refused;
     }
     let pull = h.fake.pulls.edit(h.id("number"), |pull| {
@@ -370,9 +335,6 @@ fn issue(h: &Hit) -> Response {
 
 async fn comments(h: Hit) -> Response {
     let number = h.id("number");
-    if let Some(answer) = super::issues::comments_answer(&h, number) {
-        return answer;
-    }
     if let Some(refused) = h.fake.pulls.refused() {
         return refused;
     }
@@ -380,7 +342,7 @@ async fn comments(h: Hit) -> Response {
 }
 
 async fn add_comment(h: Hit, Json(body): Json<Value>) -> Response {
-    if let Some(refused) = h.fake.pulls.refused_write() {
+    if let Some(refused) = h.fake.pulls.refused() {
         return refused;
     }
     let comment = body["body"].as_str().unwrap().to_string();

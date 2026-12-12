@@ -18,7 +18,7 @@ pub(super) async fn create_owner_request_at(
         state,
         request_id,
         test_owner_id(),
-        ViewId::parse("private").unwrap(),
+        view("private"),
         head_oid,
         created_at_unix,
     )
@@ -35,7 +35,7 @@ pub(crate) async fn create_public_request(
         state,
         request_id,
         author_user_id,
-        ViewId::parse("public").unwrap(),
+        view("public"),
         head_oid,
         2,
     )
@@ -87,7 +87,7 @@ pub(crate) async fn open_asked_request(state: &AppState) {
                     text_markdown: "Sign-in gives up before the server answers.".to_string(),
                     asked_at_unix: 1,
                 },
-                view: ViewId::parse("public").unwrap(),
+                view: view("public"),
                 event_id: "event_req_asked_started".to_string(),
                 now_unix: 2,
             },
@@ -103,6 +103,42 @@ pub(crate) async fn open_asked_request(state: &AppState) {
         .unwrap();
 }
 
+pub(crate) async fn start_test_request(
+    state: &AppState,
+    request_id: &str,
+    author_user_id: &str,
+    view: ViewId,
+    (base_oid, now_unix): (&str, u64),
+) {
+    let (author_role, title) = if author_user_id == test_owner_id() {
+        (RequestActorRole::Owner, "Owner request")
+    } else {
+        (RequestActorRole::Public, "Public request")
+    };
+    let input = StartRequestInput {
+        base: scope_domain::requests::RequestBase::Main {
+            review_base_oid: base_oid.to_string(),
+        },
+        id: request_id.to_string(),
+        repo_id: TEST_REPO_ID.to_string(),
+        name: request_id.replace('_', "-"),
+        author_user_id: author_user_id.to_string(),
+        title: Some(title.to_string()),
+        author_role,
+        author_view: ViewId::parse("private").unwrap(),
+        view,
+        main_ancestor_oid: base_oid.to_string(),
+        event_id: format!("event_{request_id}_started"),
+        now_unix,
+    };
+    state
+        .metadata
+        .requests()
+        .start_request(input)
+        .await
+        .unwrap();
+}
+
 async fn create_request(
     state: &AppState,
     request_id: &str,
@@ -111,32 +147,11 @@ async fn create_request(
     head_oid: &str,
     created_at_unix: u64,
 ) {
-    let (role, title) = if scope_domain::views::Views::builtin().is_full(&view) {
-        (RequestActorRole::Owner, "Owner request")
-    } else {
-        (RequestActorRole::Public, "Public request")
-    };
-    let requests = state.metadata.requests();
-    requests
-        .start_request(StartRequestInput {
-            base: scope_domain::requests::RequestBase::Main {
-                review_base_oid: (REQUEST_HEAD.to_string()).clone(),
-            },
-            id: request_id.to_string(),
-            repo_id: TEST_REPO_ID.to_string(),
-            name: request_id.replace('_', "-"),
-            author_user_id: author_user_id.clone(),
-            title: Some(title.to_string()),
-            author_role: role,
-            author_view: scope_domain::views::ViewId::parse("private").unwrap(),
-            view,
-            main_ancestor_oid: REQUEST_HEAD.to_string(),
-            event_id: format!("event_{request_id}_started"),
-            now_unix: created_at_unix,
-        })
-        .await
-        .unwrap();
-    requests
+    let base = (REQUEST_HEAD, created_at_unix);
+    start_test_request(state, request_id, &author_user_id, view, base).await;
+    state
+        .metadata
+        .requests()
         .record_working_request_upload(RecordWorkingRequestUploadInput {
             request_id: request_id.to_string(),
             actor_user_id: author_user_id,

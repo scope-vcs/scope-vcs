@@ -1,7 +1,6 @@
 use super::*;
 
-pub(super) mod check_sources;
-pub(super) mod issues;
+mod check_sources;
 mod pulls;
 use crate::github::{GitHubApp, config::GitHubAppConfig};
 use axum::{
@@ -18,7 +17,7 @@ use std::{
     collections::HashMap,
     sync::{
         Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
     },
 };
 
@@ -67,31 +66,14 @@ pub(super) struct FakeGitHub {
     pub(super) installation_repositories: Mutex<Vec<(u64, Value)>>,
     pub(super) installation_states: Mutex<BTreeMap<u64, InstallationState>>,
     pub(super) token_mints: AtomicUsize,
-    installation_listings: AtomicUsize,
-    pub(super) revoke_at_listing: Mutex<Option<usize>>,
     pub(super) check_runs: Mutex<HashMap<String, Vec<Value>>>,
     pub(super) check_run_reads: AtomicUsize,
-    pub(super) check_runs_unavailable: AtomicBool,
-    pub(super) check_runs_rate_limited_until: Mutex<Option<u64>>,
     pub(super) client_clock_unix: Arc<std::sync::atomic::AtomicU64>,
-    workflow_runs: Mutex<HashMap<String, Vec<Value>>>,
-    pub(super) workflow_run_unavailable: AtomicBool,
-    workflow_jobs: Mutex<HashMap<u64, Vec<Value>>>,
-    pub(super) job_list_reads: AtomicUsize,
-    pub(super) job_list_unavailable: AtomicBool,
-    job_logs: Mutex<HashMap<u64, Option<String>>>,
-    pub(super) job_log_reads: AtomicUsize,
-    pub(super) job_log_bytes_served: AtomicUsize,
-    pub(super) run_list_reads: AtomicUsize,
-    pub(super) run_list_unavailable: AtomicBool,
     pull_reviews: Mutex<HashMap<u64, Value>>,
     review_comments: Mutex<HashMap<u64, Value>>,
     collaborator_permissions: Mutex<HashMap<String, Option<(&'static str, u64)>>>,
     pub(super) permission_reads: AtomicUsize,
-    review_threads: Mutex<HashMap<String, Value>>,
     pub(super) pulls: pulls::FakePulls,
-    pub(super) check_sources: check_sources::FakeCheckSources,
-    pub(super) issues: issues::FakeIssues,
     git_root: GitRoot,
 }
 
@@ -159,12 +141,7 @@ impl FromRequestParts<Arc<FakeGitHub>> for Hit {
             .map(|AxumPath(path)| path)
             .map_err(|_| StatusCode::BAD_REQUEST)?;
         for (key, value) in &path {
-            let valid = match key.as_str() {
-                "id" | "number" | "comment_id" => value.parse::<u64>().is_ok(),
-                "attempt" => value.parse::<u32>().is_ok(),
-                _ => true,
-            };
-            if !valid {
+            if matches!(key.as_str(), "id" | "number") && value.parse::<u64>().is_err() {
                 return Err(StatusCode::BAD_REQUEST);
             }
         }
@@ -204,19 +181,11 @@ impl Hit {
             .ok()
     }
 
-    fn number(&self, name: &str) -> usize {
-        self.query[name].parse().unwrap()
-    }
-
     fn number_or(&self, name: &str, default: usize) -> usize {
         self.query
             .get(name)
             .and_then(|value| value.parse().ok())
             .unwrap_or(default)
-    }
-
-    fn page<T>(&self, items: impl IntoIterator<Item = T>) -> Vec<T> {
-        paged(items, self.number("page"), self.number("per_page"))
     }
 
     fn first_page<T>(&self, items: impl FnOnce() -> Vec<T>) -> Vec<T> {
@@ -329,11 +298,6 @@ impl FakeGitHub {
             .then(|| String::from_utf8(output.stdout).unwrap().trim().to_string())
     }
 
-    fn repository_workflow_runs(&self, full_name: &str) -> Vec<Value> {
-        let runs = self.workflow_runs.lock().unwrap();
-        runs.get(full_name).cloned().unwrap_or_default()
-    }
-
     pub(super) fn report_check_runs(&self, commit_oid: &str, runs: Vec<Value>) {
         let mut reported = self.check_runs.lock().unwrap();
         reported.insert(commit_oid.to_string(), runs);
@@ -357,22 +321,9 @@ impl FakeGitHub {
                 "/repos/{owner}/{name}/commits/{sha}/check-runs",
                 get(check_runs),
             )
-            .route("/repos/{owner}/{name}/actions/runs", get(workflow_runs))
-            .route("/repos/{owner}/{name}/actions/runs/{id}", get(workflow_run))
-            .route(
-                "/repos/{owner}/{name}/actions/runs/{id}/attempts/{attempt}/jobs",
-                get(jobs),
-            )
-            .route("/repos/{owner}/{name}/actions/jobs/{id}", get(job))
-            .route(
-                "/repos/{owner}/{name}/actions/jobs/{id}/logs",
-                get(job_log_location),
-            )
-            .route("/job-logs/{id}", get(job_log))
             .merge(reviews::routes())
             .merge(pulls::routes())
             .merge(check_sources::routes())
-            .merge(issues::routes())
             .with_state(self);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -409,7 +360,10 @@ async fn installation(h: Hit) -> Response {
         Some(InstallationState::Suspended) => Some("2026-10-01T00:00:00Z"),
         None => None,
     };
-    let permissions = h.fake.check_sources.permissions.lock().unwrap().clone();
+    let permissions = json!({
+        "actions": "read", "checks": "read", "contents": "write", "issues": "read",
+        "metadata": "read", "pull_requests": "write", "workflows": "write",
+    });
     reply(json!({ "id": id, "suspended_at": suspended_at, "permissions": permissions }))
 }
 
@@ -423,12 +377,7 @@ async fn installation_token(h: Hit) -> Json<Value> {
 }
 
 async fn installation_repositories(h: Hit) -> Json<Value> {
-    let installation_id = h.installation().unwrap();
-    let listing = h.fake.installation_listings.fetch_add(1, Ordering::SeqCst) + 1;
-    if *h.fake.revoke_at_listing.lock().unwrap() == Some(listing) {
-        h.fake.installation_repositories.lock().unwrap().clear();
-    }
-    listed(&h.fake.installation_repositories, installation_id)
+    listed(&h.fake.installation_repositories, h.installation().unwrap())
 }
 
 async fn check_runs(h: Hit) -> Response {
@@ -436,106 +385,11 @@ async fn check_runs(h: Hit) -> Response {
     assert_eq!(h.bearer(), format!("installation-token-{INSTALLATION_ID}"));
     assert_eq!(h.query["filter"], "all");
     h.fake.check_run_reads.fetch_add(1, Ordering::SeqCst);
-    if h.fake.check_runs_unavailable.load(Ordering::SeqCst) {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    }
-    if let Some(reset) = *h.fake.check_runs_rate_limited_until.lock().unwrap() {
-        return rate_limited(reset, "API rate limit exceeded for installation ID 7.");
-    }
     let runs = h.first_page(|| {
         let runs = h.fake.check_runs.lock().unwrap();
         runs.get(&h.path["sha"]).cloned().unwrap_or_default()
     });
     reply(json!({ "total_count": runs.len(), "check_runs": runs }))
-}
-
-async fn workflow_runs(h: Hit) -> Response {
-    let runs = h.fake.repository_workflow_runs(&h.full_name());
-    let (page, per_page) = (h.number("page"), h.number("per_page"));
-    let runs = if h.query.contains_key("branch") {
-        let (branch, head_sha) = (h.query["branch"].as_str(), h.query["head_sha"].as_str());
-        let matching = |run: &Value| run["head_branch"] == branch && run["head_sha"] == head_sha;
-        runs.into_iter()
-            .filter(|run| page == 1 && matching(run))
-            .collect::<Vec<_>>()
-    } else {
-        h.fake.run_list_reads.fetch_add(1, Ordering::SeqCst);
-        if h.fake.run_list_unavailable.load(Ordering::SeqCst) {
-            return message(StatusCode::BAD_GATEWAY, "Server Error");
-        }
-        let mut runs = runs;
-        runs.sort_by_key(|run| std::cmp::Reverse(run["id"].as_u64()));
-        paged(runs, page, per_page)
-    };
-    reply(json!({ "total_count": runs.len(), "workflow_runs": runs }))
-}
-
-async fn workflow_run(h: Hit) -> Response {
-    if h.fake.workflow_run_unavailable.load(Ordering::SeqCst) {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    }
-    let runs = h.fake.repository_workflow_runs(&h.full_name());
-    found(runs.into_iter().find(|run| run["id"] == h.id("id")))
-}
-
-async fn jobs(h: Hit) -> Response {
-    h.fake.job_list_reads.fetch_add(1, Ordering::SeqCst);
-    if h.fake.job_list_unavailable.load(Ordering::SeqCst) {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    }
-    let jobs = h.first_page(|| {
-        let jobs = h.fake.workflow_jobs.lock().unwrap();
-        jobs.get(&h.id("id")).cloned().unwrap_or_default()
-    });
-    reply(json!({ "total_count": jobs.len(), "jobs": jobs }))
-}
-
-async fn job(h: Hit) -> Response {
-    let jobs = h.fake.workflow_jobs.lock().unwrap();
-    found(
-        jobs.values()
-            .flatten()
-            .find(|job| job["id"] == h.id("id"))
-            .cloned(),
-    )
-}
-
-async fn job_log_location(h: Hit) -> impl IntoResponse {
-    let location = format!("/job-logs/{}", h.id("id"));
-    (
-        StatusCode::FOUND,
-        [(axum::http::header::LOCATION, location)],
-    )
-}
-
-async fn job_log(h: Hit) -> Response {
-    h.fake.job_log_reads.fetch_add(1, Ordering::SeqCst);
-    let range = h
-        .headers
-        .get(axum::http::header::RANGE)
-        .and_then(|range| range.to_str().ok())
-        .and_then(|range| range.strip_prefix("bytes="))
-        .and_then(|range| range.split_once('-'))
-        .map(|(start, end)| (start.parse::<usize>().unwrap(), end.parse().ok()));
-    let bytes = match h.fake.job_logs.lock().unwrap().get(&h.id("id")).cloned() {
-        Some(Some(log)) => log.into_bytes(),
-        Some(None) => return StatusCode::GONE.into_response(),
-        None => return StatusCode::NOT_FOUND.into_response(),
-    };
-    let served = &h.fake.job_log_bytes_served;
-    let Some((start, end)) = range else {
-        served.fetch_add(bytes.len(), Ordering::SeqCst);
-        return bytes.into_response();
-    };
-    if start >= bytes.len() {
-        return StatusCode::RANGE_NOT_SATISFIABLE.into_response();
-    }
-    let last = end.unwrap_or(bytes.len() - 1).min(bytes.len() - 1);
-    let part = bytes[start..=last].to_vec();
-    served.fetch_add(part.len(), Ordering::SeqCst);
-    let content_range = format!("bytes {start}-{last}/{}", bytes.len());
-    let headers = [(axum::http::header::CONTENT_RANGE, content_range)];
-    (StatusCode::PARTIAL_CONTENT, headers, part).into_response()
 }
 
 pub(super) async fn webhook(state: &AppState, event: &str, body: Value, secret: &str) -> Response {

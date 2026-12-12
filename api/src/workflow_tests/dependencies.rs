@@ -1,5 +1,6 @@
 use super::native_vcs::{Native, manifest_paths, owner};
 use super::*;
+use crate::dependency_analysis::analyze_claim_for_tests;
 use scope_domain::{
     dependency_analysis::{
         AnalyzerOutput, DEPENDENCY_ANALYZER_VERSION, DependencyEdge, DependencyEdgeKind,
@@ -8,26 +9,13 @@ use scope_domain::{
     dependency_graph::DependencyGraph,
     repo_config::RepoConfigFileRule,
 };
-use scope_postgres::db::DependencyCompletion;
+use scope_postgres::db::{DependencyAnalysisClaim, DependencyCompletion};
 
 const A: &str = "import { value } from './b';\nexport const shown = value;\n";
 const B: &str = "import { secret } from '../internal/c';\nexport const value = secret;\n";
 const C: &str = "export const secret = 42;\n";
 const DEPENDENCIES: &str = "/v1/repos/owner/repo/dependencies";
 const CLOSURE: &str = "/v1/repos/owner/repo/dependencies/closure";
-
-async fn native_state(config: RepoConfig) -> AppState {
-    let state = test_state_with_repo();
-    cache_test_jwks(&state);
-    mutate_test_repo(&state, move |repo| {
-        config.validate().unwrap();
-        repo.policy = Policy::new(config.files.default.clone());
-        repo.repo_config = config;
-        repo.bump_content_version();
-    })
-    .await;
-    state
-}
 
 async fn seed(state: &AppState, message: &str, files: &[(&str, &str)]) -> String {
     let paths = files
@@ -40,31 +28,20 @@ async fn seed(state: &AppState, message: &str, files: &[(&str, &str)]) -> String
         .map(|(path, (_, content))| (path.as_str(), *content))
         .collect::<Vec<_>>();
     seed_main(state, message, &files).await;
-    main_oid(state).await
-}
-
-async fn main_oid(state: &AppState) -> String {
-    state
-        .metadata
-        .native_vcs()
-        .main_state(TEST_REPO_ID)
-        .await
-        .unwrap()
-        .unwrap()
-        .main_oid
+    native_main_oid(state).await
 }
 
 fn internal_private_config() -> RepoConfig {
-    let mut config = repo_config(ZoneId::parse("public").unwrap());
+    let mut config = repo_config(zone("public"));
     config.files.rules.push(RepoConfigFileRule {
         path: "/internal/**".to_string(),
-        zone: ZoneId::parse("private").unwrap(),
+        zone: zone("private"),
     });
     config
 }
 
 async fn dependency_fixture() -> AppState {
-    let state = native_state(internal_private_config()).await;
+    let state = configured_state(internal_private_config()).await;
     let files = [("src/b.ts", B), ("internal/c.ts", C), ("src/a.ts", A)];
     seed(&state, "add dependency fixture", &files).await;
     state
@@ -96,22 +73,30 @@ fn map_output() -> AnalyzerOutput {
     output
 }
 
+pub(super) async fn claim_analysis(state: &AppState, now: u64) -> Option<DependencyAnalysisClaim> {
+    let jobs = state.metadata.jobs();
+    let claim = jobs.claim_dependency_analysis(
+        "dependency-test",
+        DEPENDENCY_ANALYZER_VERSION,
+        now,
+        60,
+        &[],
+    );
+    claim.await.unwrap()
+}
+
+pub(super) async fn analyze_main(state: &AppState) -> DependencyAnalysisClaim {
+    let claim = claim_analysis(state, unix_now()).await;
+    let claim = claim.expect("each new main enqueues dependency analysis");
+    assert_eq!(claim.head_oid, native_main_oid(state).await);
+    analyze_claim_for_tests(state, claim.clone()).await.unwrap();
+    claim
+}
+
 async fn complete_analysis(state: &AppState, output: AnalyzerOutput) -> String {
     let now = unix_now();
-    let claim = state
-        .metadata
-        .jobs()
-        .claim_dependency_analysis(
-            "dependency-map-test",
-            DEPENDENCY_ANALYZER_VERSION,
-            now,
-            60,
-            &[],
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(claim.head_oid, main_oid(state).await);
+    let claim = claim_analysis(state, now).await.unwrap();
+    assert_eq!(claim.head_oid, native_main_oid(state).await);
     let graph = DependencyGraph::from_analysis(
         &StoredDependencyAnalysis::from_output(&claim.head_oid, output).unwrap(),
     );
@@ -128,23 +113,13 @@ async fn complete_analysis(state: &AppState, output: AnalyzerOutput) -> String {
 }
 
 async fn add_read_only_member(state: &AppState) -> String {
-    let member_id =
-        scope_postgres::db::scope_user_id_for_auth_identity("clerk", "dependency_member");
-    let member = test_user(
-        &member_id,
+    let identity = (
+        "dependency_member",
         "dependency-member",
         "dependency-member@example.com",
     );
-    insert_test_user(state, member).await;
-    mutate_test_repo(state, |repo| {
-        repo.collaboration.members.push(test_repository_member(
-            TEST_REPO_ID,
-            &member_id,
-            RepositoryMemberPermissions::read_only(ViewId::parse("private").unwrap()),
-        ));
-    })
-    .await;
-    bearer_header_for("dependency_member", "dependency-member@example.com")
+    let permissions = RepositoryMemberPermissions::read_only(view("private"));
+    add_test_member(state, identity, permissions).await
 }
 
 #[tokio::test]
@@ -175,19 +150,7 @@ async fn dependency_closure_is_persisted_and_maintainer_only() {
     let outsider = state.get(CLOSURE, &outsider).expect(StatusCode::NOT_FOUND);
     assert!(!outsider.await.to_string().contains("internal/c.ts"));
     assert!(
-        state
-            .metadata
-            .jobs()
-            .claim_dependency_analysis(
-                "after-read",
-                DEPENDENCY_ANALYZER_VERSION,
-                unix_now() + 2,
-                60,
-                &[]
-            )
-            .await
-            .unwrap()
-            .is_none(),
+        claim_analysis(&state, unix_now() + 2).await.is_none(),
         "reading a closure matrix must not enqueue another analysis"
     );
 

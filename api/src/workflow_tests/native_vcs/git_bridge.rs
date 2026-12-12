@@ -1,128 +1,10 @@
 use super::*;
-use std::{path::PathBuf, process::Output};
 mod restore;
 mod stacks;
 
-struct GitBridge {
-    native: Native,
-    origin: String,
-    _server: TestServer,
-    root: tempfile::TempDir,
-}
-
-fn text(output: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    )
-}
-
-impl GitBridge {
-    async fn start(native: Native) -> Self {
-        let (origin, server) = spawn_test_server(&native.state).await;
-        Self {
-            native,
-            origin,
-            _server: server,
-            root: tempfile::tempdir().unwrap(),
-        }
-    }
-
-    fn url(&self, view: &str) -> String {
-        format!(
-            "{}/git/{view}/{TEST_REPO_OWNER}/{TEST_REPO_NAME}",
-            self.origin
-        )
-    }
-
-    fn dir(&self, name: &str) -> PathBuf {
-        self.root.path().join(name)
-    }
-
-    async fn git(&self, dir: &str, bearer: Option<&str>, args: &[&str]) -> Output {
-        let mut command = std::process::Command::new("git");
-        command
-            .current_dir(self.root.path())
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .args([
-                "-c",
-                "user.name=Git Tester",
-                "-c",
-                "user.email=tester@example.com",
-            ])
-            .args(["-c", "commit.gpgsign=false", "-c", "credential.helper="]);
-        if let Some(bearer) = bearer {
-            command
-                .arg("-c")
-                .arg(format!("http.extraHeader=Authorization: {bearer}"));
-        }
-        if !dir.is_empty() {
-            command.arg("-C").arg(self.dir(dir));
-        }
-        command.args(args);
-        tokio::task::spawn_blocking(move || command.output().unwrap())
-            .await
-            .unwrap()
-    }
-
-    async fn ok(&self, dir: &str, bearer: Option<&str>, args: &[&str]) -> String {
-        let output = self.git(dir, bearer, args).await;
-        assert!(output.status.success(), "git {args:?}: {}", text(&output));
-        String::from_utf8_lossy(&output.stdout).trim().to_string()
-    }
-
-    async fn clone(&self, view: &str, bearer: Option<&str>, dir: &str) -> Output {
-        let url = self.url(view);
-        self.git("", bearer, &["clone", "--quiet", &url, dir]).await
-    }
-
-    async fn commit(&self, dir: &str, files: &[(&str, &str)], message: &str) {
-        for (path, contents) in files {
-            let path = self.dir(dir).join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, contents).unwrap();
-        }
-        self.ok(dir, None, &["add", "-A"]).await;
-        self.ok(dir, None, &["commit", "--quiet", "-m", message])
-            .await;
-    }
-
-    async fn clone_ok(&self, view: &str, bearer: Option<&str>, dir: &str) {
-        let cloned = self.clone(view, bearer, dir).await;
-        assert!(cloned.status.success(), "{}", text(&cloned));
-    }
-
-    async fn push(&self, dir: &str, bearer: &str, view: &str, refspec: &str) -> Output {
-        let url = self.url(view);
-        self.git(dir, Some(bearer), &["push", &url, refspec]).await
-    }
-
-    async fn push_ok(&self, dir: &str, bearer: &str, view: &str, refspec: &str) {
-        let pushed = self.push(dir, bearer, view, refspec).await;
-        assert!(pushed.status.success(), "{}", text(&pushed));
-    }
-
-    async fn push_err(&self, (dir, bearer, view): (&str, &str, &str), refspec: &str, reason: &str) {
-        let pushed = self.push(dir, bearer, view, refspec).await;
-        let output = text(&pushed);
-        assert!(!pushed.status.success(), "{output}");
-        assert!(output.contains(reason), "{output}");
-    }
-
-    fn read(&self, dir: &str, path: &str) -> Option<String> {
-        fs::read_to_string(self.dir(dir).join(path)).ok()
-    }
-
-    async fn frontier(&self) -> BTreeMap<ZoneId, u64> {
-        self.native.sync("private", &owner(), false).await.frontier
-    }
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn git_first_push_initializes_native_repo_and_clones_respect_views() {
-    let bridge = GitBridge::start(native_with(RepoLifecycleState::AwaitingFirstPush).await).await;
+    let bridge = ViewRepo::serve(native_with(RepoLifecycleState::AwaitingFirstPush).await).await;
     let anonymous = bridge.clone("public", None, "early").await;
     assert!(!anonymous.status.success(), "{}", text(&anonymous));
 
@@ -194,7 +76,7 @@ async fn git_first_push_initializes_native_repo_and_clones_respect_views() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn git_push_and_pull_fast_forward_across_native_writes() {
-    let bridge = GitBridge::start(native().await).await;
+    let bridge = ViewRepo::serve(native().await).await;
     let readme = b"version one\n".to_vec();
     bridge
         .native
@@ -299,7 +181,7 @@ async fn git_push_and_pull_fast_forward_across_native_writes() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn restricted_git_pushes_cannot_touch_private_or_control_paths() {
-    let bridge = GitBridge::start(native().await).await;
+    let bridge = ViewRepo::serve(native().await).await;
     let member = member();
     bridge.native.seed_main().await;
     bridge.clone_ok("public", Some(&member), "member").await;
@@ -359,7 +241,7 @@ async fn restricted_git_pushes_cannot_touch_private_or_control_paths() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn git_pushes_to_request_refs_record_mergeable_native_revisions() {
-    let bridge = GitBridge::start(native().await).await;
+    let bridge = ViewRepo::serve(native().await).await;
     bridge.native.seed_main().await;
     let request_id = bridge
         .native

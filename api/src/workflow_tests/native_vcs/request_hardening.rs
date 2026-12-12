@@ -1,19 +1,10 @@
 use super::{
-    requests::{KEY, README, changed_paths, request_uri},
+    requests::{README, changed_paths, request_uri},
     slabs::{frame, large},
     *,
 };
-use crate::{
-    use_cases::request_checks::checks_view,
-    vcs::compaction::compact_inline_objects,
-    workflow_tests::{
-        fake_github::{GITHUB_REPOSITORY_ID, check_run, deliver_event},
-        github_checks::{REQUIRED_CHECK, connect_github},
-    },
-};
 use scope_postgres::db::NativeObjectLocation;
 use serde_json::{Value, json};
-use std::time::Duration;
 
 #[tokio::test]
 async fn native_request_drafts_never_reach_published_objects_slabs_or_possession() {
@@ -43,25 +34,19 @@ async fn native_request_drafts_never_reach_published_objects_slabs_or_possession
             .is_empty()
     );
 
-    let incarnation = native.incarnation().await;
-    let public = zone("public");
-    let report = compact_inline_objects(&native.state, TEST_REPO_ID, &incarnation, &public, 0)
-        .await
-        .unwrap();
+    let report = native.compact_public(0).await;
     assert_eq!(report.objects, 1);
     let synced = native.sync("public", &member(), true).await;
     assert_eq!(synced.published_slabs.len(), 1);
     for slab in &synced.published_slabs {
-        let frames = native
-            .slab_objects("public", &member(), "public", &slab.slab_id)
-            .await;
+        let frames = native.public_slab(&slab.slab_id).await;
         assert_eq!(frames, vec![frame(README)]);
     }
     let stored = native
         .state
         .metadata
         .native_vcs()
-        .stored_objects(TEST_REPO_ID, &[public], &ids, false)
+        .stored_objects(TEST_REPO_ID, &[zone("public")], &ids, false)
         .await
         .unwrap();
     assert_eq!(stored.len(), 2);
@@ -148,74 +133,4 @@ async fn native_request_reviews_follow_current_policy_and_redact_hidden_revision
     let full = native.changes(&owner(), &request_id, "").await;
     assert_eq!(changed_paths(&full), ["plans/secret.md"]);
     assert_eq!(full["comparison"]["head_oid"], json!(second.head_oid));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn native_requests_with_a_github_connection_wait_for_github_checks_before_merging() {
-    let mut native = native().await;
-    let github = connect_github(&mut native.state, &[REQUIRED_CHECK]).await;
-    native.app = router(native.state.clone());
-    native.seed_main().await;
-    let request_id = native
-        .start_request_id(&owner(), "connected", "private")
-        .await;
-    let revised = native
-        .revise_files(
-            ("private", &owner()),
-            &request_id,
-            &[("/docs/ci.md", b"ci\n")],
-        )
-        .await;
-    native.submit(&owner(), &request_id).await;
-    native.state.check_refreshes.settled().await;
-    let recovering = native
-        .state
-        .metadata
-        .requests()
-        .requests_needing_check_recovery(None, 100)
-        .await
-        .unwrap();
-    assert!(recovering.iter().all(|request| request.id != request_id));
-    let repo = native
-        .state
-        .metadata
-        .repositories()
-        .repository_record(TEST_REPO_ID)
-        .await
-        .unwrap()
-        .unwrap();
-    let request = native
-        .state
-        .metadata
-        .requests()
-        .request_by_id(&request_id)
-        .await
-        .unwrap()
-        .unwrap();
-    let view = checks_view(&native.state, &repo, &request).await.unwrap();
-    let evaluation = view.evaluation.unwrap();
-    assert!(evaluation.asks_github(), "{evaluation:?}");
-    assert_ne!(evaluation.tested_oid, revised.head_oid);
-    let pending = tokio::time::timeout(Duration::from_secs(60), native.merge_request(&request_id))
-        .await
-        .unwrap();
-    assert_ne!(pending.0, StatusCode::OK, "{}", pending.1);
-    let tested = evaluation.tested_oid.clone();
-    let run = check_run(1, REQUIRED_CHECK, &tested, Some("success"));
-    github.report_check_runs(&tested, vec![run]);
-    let subject = json!({ "id": 1, "head_sha": tested });
-    deliver_event(
-        &native.state,
-        "check_run",
-        "completed",
-        GITHUB_REPOSITORY_ID,
-        subject,
-    )
-    .await;
-    let merged = tokio::time::timeout(Duration::from_secs(60), native.merge_request(&request_id))
-        .await
-        .unwrap();
-    assert_eq!(merged.0, StatusCode::OK, "{}", merged.1);
-    assert_eq!(native.main_file("/docs/ci.md").await.unwrap(), b"ci\n");
-    assert_eq!(native.main_file("/secret/key.txt").await.unwrap(), KEY);
 }

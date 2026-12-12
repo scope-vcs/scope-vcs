@@ -7,7 +7,7 @@ mod queue_changes;
 pub(super) use asks::open_ask;
 pub(super) use helpers::{
     closed_fixture, create_owner_request, create_public_request, open_asked_request, open_fixture,
-    start_private_request, start_private_request_resolving,
+    start_private_request, start_private_request_resolving, start_test_request,
 };
 
 use scope_postgres::db::AddRequestInviteeCommand;
@@ -105,7 +105,7 @@ async fn private_request_reads_use_the_native_main_head() {
     let repo = find_repo(&state, TEST_REPO_OWNER, TEST_REPO_NAME)
         .await
         .unwrap();
-    let head_oid = crate::vcs::seed::main_base(&state, &repo, &ViewId::parse("private").unwrap())
+    let head_oid = crate::vcs::seed::main_base(&state, &repo, &view("private"))
         .await
         .unwrap()
         .main_oid;

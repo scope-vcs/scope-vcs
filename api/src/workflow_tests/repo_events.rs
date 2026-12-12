@@ -218,7 +218,7 @@ async fn public_repo_stream_drops_private_request_identifiers() {
         "req_private_stream".to_string(),
         "discussion_private".to_string(),
         2,
-        ViewId::parse("private").unwrap(),
+        view("private"),
     )]);
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(250), stream.next())
@@ -239,7 +239,7 @@ async fn public_repo_stream_drops_private_request_identifiers() {
         "req_public_stream".to_string(),
         "discussion_ready".to_string(),
         2,
-        ViewId::parse("public").unwrap(),
+        view("public"),
     )]);
     let ready = next_event(&mut stream).await;
     assert!(ready.contains("discussion_ready"));
@@ -249,7 +249,7 @@ async fn public_repo_stream_drops_private_request_identifiers() {
         "req_public_stream".to_string(),
         "discussion_open".to_string(),
         3,
-        ViewId::parse("public").unwrap(),
+        view("public"),
     )]);
     let visible = next_event(&mut stream).await;
     assert!(visible.contains("req_public_stream"));

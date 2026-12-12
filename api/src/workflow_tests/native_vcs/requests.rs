@@ -27,13 +27,21 @@ pub(in crate::workflow_tests) fn revision(
     }
 }
 
-pub(in crate::workflow_tests) fn changed_paths(changes: &Value) -> Vec<String> {
-    let mut paths = changes["comparison"]["files"]
+pub(in crate::workflow_tests) fn repo_uri(suffix: &str) -> String {
+    format!("/v1/repos/{TEST_REPO_OWNER}/{TEST_REPO_NAME}/{suffix}")
+}
+
+pub(in crate::workflow_tests) fn paths(files: &Value) -> Vec<String> {
+    files
         .as_array()
         .unwrap()
         .iter()
         .map(|file| file["path"].as_str().unwrap().to_string())
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+pub(in crate::workflow_tests) fn changed_paths(changes: &Value) -> Vec<String> {
+    let mut paths = paths(&changes["comparison"]["files"]);
     paths.sort_unstable();
     paths
 }

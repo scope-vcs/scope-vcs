@@ -1,4 +1,4 @@
-use super::custom_views::{ViewRepo, member_bearer, text};
+use super::custom_views::member_bearer;
 use super::*;
 
 mod privacy;

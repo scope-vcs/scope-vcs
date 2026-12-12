@@ -13,7 +13,7 @@ async fn create_invite(state: &AppState) -> (String, String) {
             &bearer_header(),
             serde_json::json!({
                 "email": INVITED_EMAIL,
-                "permissions": RepositoryMemberPermissions::read_only(scope_domain::views::ViewId::parse("private").unwrap()),
+                "permissions": RepositoryMemberPermissions::read_only(view("private")),
             }),
         )
         .ok()
@@ -160,9 +160,7 @@ async fn an_expired_invite_reads_as_expired_everywhere_and_can_be_replaced() {
         repo_id: TEST_REPO_ID.into(),
         invited_email: INVITED_EMAIL.into(),
         invited_email_normalized: INVITED_EMAIL.into(),
-        permissions: RepositoryMemberPermissions::read_only(
-            scope_domain::views::ViewId::parse("private").unwrap(),
-        ),
+        permissions: RepositoryMemberPermissions::read_only(view("private")),
         invited_by_user_id: test_owner_id(),
         link_hashes: vec![token_hash(token)],
         created_at_unix: now - 700,
