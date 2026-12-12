@@ -20,9 +20,6 @@ export function CliAccessSection({ action, children }: { action: ReactNode; chil
         <h2 className="text-lg font-semibold tracking-tight" id="cli-access-title">Terminal sessions</h2>
         {action}
       </div>
-      <p className="mb-4 text-[13px] leading-5 text-muted-foreground">
-        Run <code>scope login</code> in a terminal or create a one-time login command for a trusted agent or remote shell.
-      </p>
       {children}
     </section>
   )
@@ -35,7 +32,6 @@ export function AccountDataSection({ onDelete }: { onDelete?: () => void }) {
       <Link className="flex items-center justify-between gap-3 border-y border-border py-4 hover:bg-muted" hash="how-long-it-is-kept" to="/privacy">
         <span className="text-sm font-medium">
           Privacy and retention
-          <span className="mt-1 block text-[13px] font-normal text-muted-foreground">See how long Scope keeps your data.</span>
         </span>
         <ChevronRight aria-hidden className="size-4 shrink-0" />
       </Link>

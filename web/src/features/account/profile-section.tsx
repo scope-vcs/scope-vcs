@@ -76,10 +76,7 @@ export function ProfileSection() {
           to="/$owner"
         >
           <span className="text-sm font-medium">
-            Repository access
-            <span className="mt-1 block text-[13px] font-normal text-muted-foreground">
-              Choose a repository to manage views and members in its settings.
-            </span>
+            Your repositories
           </span>
           <ChevronRight aria-hidden className="size-4 shrink-0" />
         </Link>

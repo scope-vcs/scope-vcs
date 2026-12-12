@@ -24,11 +24,7 @@ export function RepositoryViewsSection({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Views and access</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {owner && !ready
-              ? 'Invite members after the first Scope push is applied.'
-              : 'Open a view to see which files its readers can access.'}
-          </p>
+          {owner && !ready && <p className="mt-1 text-sm">Invitations open after the first push.</p>}
         </div>
         {owner && ready && members && (
           <Button asChild>
@@ -49,17 +45,18 @@ export function RepositoryViewsSection({
                 className="group flex items-center gap-3 py-3 wrap-anywhere hover:bg-muted/60"
                 params={params}
                 search={viewingAsSearch(view.id, repo.access.view)}
-                to="/$owner/$repo"
+                to="/$owner/$repo/code"
               >
                 <Icon className="size-4 shrink-0 text-muted-foreground" />
-                <div className="flex min-w-0 flex-1 flex-col gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+                <div className="grid min-w-0 flex-1 gap-1 sm:grid-cols-[1fr_1.6fr_1.2fr] sm:items-center sm:gap-4">
                   <div className="min-w-0">
                     <ViewLabel view={view} />
-                    <p className="text-muted-foreground">{viewFiles(view, views)}</p>
                   </div>
-                  <span className="text-[13px] text-muted-foreground sm:max-w-[45%] sm:text-right">
+                  <span>{viewFiles(view, views)}</span>
+                  <span className="text-[13px] sm:text-right">
                     {publicView ? 'Anyone' : readers
-                      ? ['@' + repo.owner_handle, ...readers.map((member) => '@' + member.handle)].join(', ')
+                      ? readers.length > 2 ? `@${repo.owner_handle} and ${readers.length} members`
+                        : ['@' + repo.owner_handle, ...readers.map((member) => '@' + member.handle)].join(', ')
                       : 'Assigned members'}
                   </span>
                 </div>

@@ -28,8 +28,7 @@ export function MarketingLandingPage(props: CliInstallState) {
         <main className="mx-auto max-w-[1040px] outline-none" id="main-content" tabIndex={-1}>
           <section className="landing-hero text-center">
             <h1>Share part of a repository.<br /><span className="text-success-strong">Keep the rest private.</span></h1>
-            <p>Choose the files someone can see. They propose a fix and you decide what merges.</p>
-            <div className="flex flex-wrap items-center justify-center gap-2">
+            <div className="mt-7 flex flex-wrap items-center justify-center gap-2">
               <Button asChild className="h-11 sm:px-5">
                 <a
                   href="#install"
@@ -39,7 +38,7 @@ export function MarketingLandingPage(props: CliInstallState) {
                 </a>
               </Button>
               <Button asChild className="h-11 sm:px-5" variant="ghost">
-                <a href={sourceUrl}>Explore Scope <ArrowUpRight aria-hidden /></a>
+                <a href={sourceUrl}>Scope source code <ArrowUpRight aria-hidden /></a>
               </Button>
             </div>
           </section>

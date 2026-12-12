@@ -31,7 +31,7 @@ export function SettingsSection({
 
 export function RepositoryDetailsSection({ children }: { children: ReactNode }) {
   return (
-    <SettingsSection description="These details are public." title="Repository details">
+    <SettingsSection title="Public repository details">
       {children}
     </SettingsSection>
   )

@@ -6,7 +6,7 @@ import { PageContent, PageHeader } from '@/components/page-header'
 import { Button } from '@/components/ui/button'
 import { useHomeFlash } from '@/lib/home-flash'
 import { Link } from '@tanstack/react-router'
-import { ArrowRight, CheckCircle2, ChevronRight, Plus, X } from 'lucide-react'
+import { CheckCircle2, Plus, X } from 'lucide-react'
 import { useState } from 'react'
 import { FirstRepositoryWalkthrough } from './first-repository-walkthrough'
 
@@ -26,9 +26,7 @@ export function OwnerProfilePage({ state, preview }: { state: ProfileState; prev
           <div className="flex flex-wrap items-start justify-between gap-4">
             <PageHeader
               title={dashboard ? 'Your repositories' : `@${handle}`}
-              description={dashboard
-                ? `Signed in as @${handle}`
-                : hasMemberAccess ? 'Repositories you can access' : 'Public repositories'}
+              description={dashboard ? undefined : hasMemberAccess ? 'Repositories you can access' : 'Public repositories'}
             />
             {dashboard && repositories.length > 0 && (
               <Button aria-expanded={creating} onClick={() => setCreating(!creating)} type="button">
@@ -63,21 +61,9 @@ export function OwnerProfilePage({ state, preview }: { state: ProfileState; prev
             </p>
           )}
           {dashboard && (
-            <section>
-              <h2 className="mb-3 text-lg font-semibold tracking-tight">Your public profile</h2>
-              <Link
-                className="flex items-center justify-between gap-3 border-y border-border py-4 hover:bg-muted"
-                params={{ owner: handle }}
-                search={{ preview: 'public' }}
-                to="/$owner"
-              >
-                <span className="min-w-0 font-medium">
-                  @{handle}
-                  <span className="mt-1 block text-[13px] font-normal text-muted-foreground">See what signed-out visitors can discover.</span>
-                </span>
-                <ChevronRight aria-hidden className="size-4 shrink-0" />
-              </Link>
-            </section>
+            <Link className="text-sm text-muted-foreground hover:underline" params={{ owner: handle }} search={{ preview: 'public' }} to="/$owner">
+              Preview your public profile
+            </Link>
           )}
         </div>
       </PageContent>
@@ -92,19 +78,20 @@ function RepoListRow({ repo }: { repo: RepoSummaryResponse }) {
   const view = repo.views.find(candidate => candidate.id === repo.access.view)
   const search = isPublic && view ? { view: view.id } : {}
   return (
-    <li className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-4">
+    <li className="relative flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-4">
       <div className="min-w-0 flex-[1_1_14rem]">
-        <Link className="font-semibold hover:underline" params={params} search={search} to="/$owner/$repo">
+        <Link className="font-semibold after:absolute after:inset-0 hover:underline" params={params} search={search} to="/$owner/$repo">
           {repo.name}
         </Link>
         {repo.description && <p className="mt-1 text-sm leading-5">{repo.description}</p>}
-        <p className="mt-1 text-[13px] text-muted-foreground">
-          {waiting && 'Waiting for its first push · '}
-          {!isPublic && repo.access.actor}
-          {view && <span>{!isPublic && ' · '}{view.name} view</span>}
-        </p>
+        {!isPublic && (
+          <p className="mt-1 text-[13px] text-muted-foreground">
+            {waiting ? 'Waiting for the first push' : repo.access.actor}
+            {view && ` · ${view.name} view`}
+          </p>
+        )}
       </div>
-      <div className="flex max-w-full flex-wrap items-center gap-x-4 gap-y-2">
+      <div className="relative flex max-w-full flex-wrap items-center gap-x-4 gap-y-2">
         {!waiting && repo.open_request_count > 0 && (
           <Link className="text-[13px] text-success-strong hover:underline" params={params} search={search} to="/$owner/$repo/requests">
             {repo.open_request_count} open {repo.open_request_count === 1 ? 'request' : 'requests'}
@@ -115,11 +102,9 @@ function RepoListRow({ repo }: { repo: RepoSummaryResponse }) {
             Settings
           </Link>
         )}
-        <Button asChild size="sm" variant={waiting ? 'default' : 'secondary'}>
-          <Link params={params} search={search} to="/$owner/$repo">
-            {waiting ? 'Finish setup' : isPublic ? 'Explore' : 'Open'} <ArrowRight aria-hidden />
-          </Link>
-        </Button>
+        {waiting && (
+          <Button asChild size="sm"><Link params={params} search={search} to="/$owner/$repo">Finish setup</Link></Button>
+        )}
       </div>
     </li>
   )

@@ -19,7 +19,6 @@ export function FirstRepositoryWalkthrough({
   const steps = [
     {
       title: 'Install Scope',
-      instruction: 'Run the installer in your terminal. Already installed? Skip to the next step.',
       content: (
         <CliInstallCommand
           commands={cliInstallCommands}
@@ -31,22 +30,22 @@ export function FirstRepositoryWalkthrough({
     },
     {
       title: 'Connect your Git repository',
-      instruction: 'Run this in your existing Git checkout. Choose a name and sign in if prompted. Scope creates a private repository and adds the remote.',
+      instruction: 'In your Git checkout, run this to create a private repository and add its remote.',
       content: <CopyableCodeBlock copyLabel="Copy init command" value="scope init" />,
     },
     {
       title: 'Check what you’ll push',
-      instruction: 'Commit the files you want to publish. Check the latest commit and your local visibility rules. New repositories start with files visible only in the full view.',
+      instruction: 'Commit your changes first. Only the full view can read them by default.',
       content: <CopyableCodeBlock copyLabel="Copy review commands" value={'git show --stat HEAD\nscope visibility show'} />,
     },
     {
       title: 'Push your first version',
-      instruction: 'Review the destination in the terminal before you confirm. This publishes your committed work to main. Keep the default visibility rules for the first push.',
+      instruction: 'Keep the default visibility rules. Confirm the destination before publishing to main.',
       content: <CopyableCodeBlock copyLabel="Copy push command" value="scope push --main" />,
     },
     {
       title: 'Verify the shared view',
-      instruction: 'Open the repository and switch from the full view to the view you plan to share. Check its files, then open Settings to review access before inviting anyone.',
+      instruction: 'In Code, select the view and check its files. Invite people from Settings.',
       content: owner ? (
         <Button asChild>
           <Link params={{ owner }} reloadDocument to="/$owner">Refresh repositories <ArrowRight /></Link>
@@ -64,9 +63,6 @@ export function FirstRepositoryWalkthrough({
   return (
     <section aria-labelledby="first-repository-title" className="mx-auto max-w-[700px] scroll-mt-6 outline-none" id="install" tabIndex={-1}>
       <h2 className="text-2xl font-semibold tracking-tight" id="first-repository-title">Set up a repository</h2>
-      <p className="mt-2 text-sm leading-6 text-muted-foreground">
-        Start private. Check what others can see before you share.
-      </p>
       <ol className="mt-5 divide-y divide-border border-y border-border">
         {steps.map(({ title, instruction, content }, index) => (
           <li key={title}>
@@ -85,7 +81,7 @@ export function FirstRepositoryWalkthrough({
               </button>
             </h3>
             <div className="space-y-4 pb-5" hidden={current !== index} id={`setup-step-${index}`}>
-              <p className="max-w-[68ch] text-sm leading-6 text-muted-foreground">{instruction}</p>
+              {instruction && <p className="text-sm leading-6">{instruction}</p>}
               {content}
               {index < steps.length - 1 && (
                 <Button
