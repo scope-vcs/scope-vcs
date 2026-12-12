@@ -1,5 +1,6 @@
 import type { RepoParams } from '@/api/types'
 import type { RequestQueueItemResponse } from '@/api/types.generated'
+import { invalidateRepoResources } from '../../repo-detail/repo-resource'
 import { updateRequestAttention } from '@/routes/-request-workspace-actions'
 import { useNavigate } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
@@ -16,6 +17,7 @@ import type { RequestQueuePages } from './request-list-model'
 import { requestQueueResource } from './request-queue-cache'
 
 export function useRequestAttentionActions(
+  scope: string | null,
   identity: string | null,
   params: RepoParams,
   loadedPages: RequestQueuePages | undefined,
@@ -37,13 +39,14 @@ export function useRequestAttentionActions(
   }
 
   function open(requestId?: string) {
+    const search = (current: { view?: string }) => ({ view: current.view })
     return requestId
-      ? navigate({ to: '/$owner/$repo/requests/$requestId', params: { ...params, requestId } })
-      : navigate({ to: '/$owner/$repo/requests', params })
+      ? navigate({ to: '/$owner/$repo/requests/$requestId', params: { ...params, requestId }, search, resetScroll: false })
+      : navigate({ to: '/$owner/$repo/requests', params, search, resetScroll: false })
   }
 
   async function mutate(requestId: string, command: RequestAttentionCommand, version: number) {
-    if (!identity) return null
+    if (!scope || !identity) return null
     setError(null)
     try {
       return await updateRequestAttention({
@@ -55,7 +58,7 @@ export function useRequestAttentionActions(
       toast.error(message)
       return null
     } finally {
-      requestQueueResource.invalidate(identity)
+      invalidateRepoResources(scope, [{ topic: 'requestList' }, { topic: 'request', requestId }])
     }
   }
 
@@ -69,7 +72,7 @@ export function useRequestAttentionActions(
       confirmed: null,
     }
     const loaded = requestQueueResource.peek(identity)?.pages
-    const before = loaded ? applyAttentionMoves(loaded, moves).active.requests : []
+    const before = loaded ? applyAttentionMoves(loaded, moves).active.requests.filter((row) => row.attention.group === 'needs_you') : []
     setMoves((current) => [...current.filter((entry) => entry.item.request.id !== requestId), move])
     let movedOnTo: { id: string | undefined } | null = null
     if (command.action !== 'restore' && selectedId === requestId) {
@@ -105,7 +108,7 @@ export function useRequestAttentionActions(
       inFlight.current = false
       setPendingId(null)
     }
-    if (result && command.action === 'claim') await open(requestId)
+    if (result && command.action === 'claim' && selectedRef.current !== requestId) await open(requestId)
   }
 
   return { act, error, moves, pendingId }

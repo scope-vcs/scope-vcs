@@ -1,4 +1,5 @@
 import { Button } from '@/components/ui/button'
+import { compactDiscussionSummary } from '../discussion/discussion-preview-text'
 import { Check, Pencil } from 'lucide-react'
 import { useRef, useState, useId, useLayoutEffect } from 'react'
 import { RequestAttachmentEditor } from '../attachments/request-attachment-editor'
@@ -19,14 +20,18 @@ export function RequestDescription({
   const [editorMinHeight, setEditorMinHeight] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
   const renderedRef = useRef<HTMLDivElement>(null)
+  const [full, setFull] = useState(false)
+  const body = description || (ask?.text ?? '')
+  const long = body.length > 175 || body.split('\n').length > 3
+  const preview = compactDiscussionSummary(body)
   const editing = editorMinHeight !== null
 
   return (
-    <section className="relative min-w-0 max-w-[calc(52rem+2*var(--app-inset))] px-(--app-inset) pb-6">
+    <section className="relative min-w-0 max-w-[calc(52rem+2*var(--app-inset))] pb-1">
       {canEdit && !editing ? (
         <Button
           aria-label="Edit description"
-          className="absolute top-0 right-3 text-muted-foreground lg:right-5"
+          className="absolute top-0 right-0 text-muted-foreground"
           onClick={() => {
             setError(null)
             setEditorMinHeight(renderedRef.current?.offsetHeight ?? 0)
@@ -62,23 +67,30 @@ export function RequestDescription({
             }
             return false
           }}
-          placeholder="Explain the intent, approach, and how this request was tested."
+          placeholder="What changed?"
           submitIcon={<Check className="size-3.5" />}
           submitLabel="Save"
           target="description"
         />
       ) : (
         <div className={canEdit ? 'pr-9' : undefined} ref={renderedRef}>
-          {description ? (
-            <RequestDiscussionMarkdown priorityAttachments={2} source={description} />
-          ) : ask ? (
-            <RequestDiscussionMarkdown priorityAttachments={2} source={ask.text} />
+          {long && !full ? (
+            <p className="text-[14.5px] leading-relaxed text-foreground [overflow-wrap:anywhere]">
+              {preview.length > 175 ? preview.slice(0, 175).trimEnd() + '…' : preview}
+            </p>
+          ) : body ? (
+            <RequestDiscussionMarkdown priorityAttachments={2} source={body} />
           ) : (
             <p className="text-sm leading-6 text-muted-foreground">
               No description yet.
             </p>
           )}
         </div>
+      )}
+      {!editing && long && (
+        <button aria-expanded={full} className="mt-1 inline-flex items-center gap-1 rounded py-1 text-[13px] font-medium hover:underline" onClick={() => setFull(!full)} type="button">
+          {full ? 'Show less' : 'Read more'}
+        </button>
       )}
       {ask && (description || editing) ? <RequestOriginalAsk asker={ask.asker} text={ask.text} /> : null}
     </section>

@@ -345,6 +345,24 @@ export function RequestAttachmentEditor({
         ref={fileInputRef}
         type="file"
       />
+      {editsDescription && (
+        <div className="flex flex-wrap gap-x-4 text-xs">
+          {['What I tested', 'Not tested'].map((heading) => {
+            const section = `## ${heading}`
+            if (draft.text.split('\n').includes(section)) return null
+            return (
+              <button className="py-2 font-medium hover:underline" disabled={pending} key={heading} onClick={() => {
+                const textarea = textareaRef.current
+                if (!textarea) return
+                const end = textarea.value.length
+                textarea.setRangeText(`${end ? '\n\n' : ''}${section}\n\n`, end, end, 'end')
+                setRequestAttachmentDraftText(draftKey, textarea.value)
+                textarea.focus()
+              }} type="button">+ {heading}</button>
+            )
+          })}
+        </div>
+      )}
       {alert ? <p className="mt-2 text-sm text-destructive" role="alert">{alert}</p> : null}
       {staleDescription ? <StaleDescriptionNotice currentDescription={initialText} /> : null}
       {actions}

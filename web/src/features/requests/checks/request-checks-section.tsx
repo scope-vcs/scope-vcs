@@ -1,5 +1,6 @@
 import type { RepoParams } from '@/api/types'
 import type { RequestChecksResponse } from '@/api/types.generated'
+import { shortOid } from '@/lib/short-oid'
 import { cn } from '@/lib/utils'
 import type { ReactNode } from 'react'
 import {
@@ -13,7 +14,6 @@ import {
 } from './request-check-rows'
 import { RequestReviewBots } from './request-review-bots'
 import { requestCheckEvaluationNote, requestChecksWorkflowWarning } from '../detail/request-labels'
-import { CHECKS_SECTION_CLASS } from './request-checks-pending'
 import './request-checks.css'
 import { Popover } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
@@ -47,10 +47,10 @@ export function RequestChecksSection({
   return (
     <section
       aria-label={activeChecks ? 'CI' : 'Dependency changes'}
-      className={CHECKS_SECTION_CLASS}
+      className="request-checks py-2"
     >
       <div className="request-checks-line pt-2.5 text-[13px] leading-5">
-        {summary ? <RequestCheckTrack params={params} summary={summary} /> : null}
+        {summary && activeChecks?.head_oid ? <RequestCheckTrack head={activeChecks.head_oid} params={params} summary={summary} /> : null}
         {activeChecks ? <RequestReviewBots bots={reviewBots} pullRequest={pullRequest} /> : null}
         {extraItem}
       </div>
@@ -94,7 +94,7 @@ export function RequestChecksSection({
   )
 }
 
-function RequestCheckTrack({ params, summary }: { params: RepoParams; summary: RequestChecksSummary }) {
+function RequestCheckTrack({ head, params, summary }: { head: string; params: RepoParams; summary: RequestChecksSummary }) {
   const { status } = summary
   const label = status?.text
   const labelClass = cn('shrink-0 font-medium', status?.tone === 'danger' && 'text-danger-strong')
@@ -104,7 +104,15 @@ function RequestCheckTrack({ params, summary }: { params: RepoParams; summary: R
       align="auto"
       className="max-h-[min(26rem,60vh)] w-[min(22rem,calc(100vw-2rem))] overflow-y-auto"
       label="CI jobs"
-      renderPanel={() => <RequestCheckWorkflows params={params} rows={requestListedChecks(summary)} />}
+      renderPanel={() => (
+        <>
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2 text-xs text-muted-foreground">
+            Repository CI
+            <code title={head}>Head {shortOid(head)}</code>
+          </div>
+          <RequestCheckWorkflows params={params} rows={requestListedChecks(summary)} />
+        </>
+      )}
       renderTrigger={(props) => (
         <button
           {...props}
@@ -172,9 +180,9 @@ function ResultRow({ params, row }: { params: RepoParams; row: RequestCheckRow }
         <span className={cn('block break-words', row.tone === 'inert' && 'text-muted-foreground')}>{row.leaf}</span>
         {row.parents.length ? <span className="block break-words text-xs text-muted-foreground">{row.parents.join(' / ')}</span> : null}
       </span>
-      {row.reason || row.tone === 'inert' ? (
-        <span className={cn('shrink-0 text-xs', row.tone === 'danger' ? 'text-danger-strong' : 'text-muted-foreground')}>{row.reason ?? row.state}</span>
-      ) : null}
+      <span className={cn('shrink-0 text-xs text-muted-foreground', row.tone === 'danger' && 'text-danger-strong')}>
+        {row.reason ?? row.state}
+      </span>
       <ChevronRight aria-hidden="true" className={cn('size-3 shrink-0', row.run ? 'opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100' : 'invisible')} />
     </>
   )

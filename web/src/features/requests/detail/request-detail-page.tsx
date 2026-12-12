@@ -12,25 +12,22 @@ import type { RateRequestInput } from '@/api/requests'
 import { EmptyState } from '@/components/empty-state'
 import { PageContent } from '@/components/page-header'
 import { Button } from '@/components/ui/button'
-import { Link } from '@tanstack/react-router'
-import { ArrowLeft, ShieldQuestion, UserRound, UserRoundMinus, CirclePlay } from 'lucide-react'
+import { Link, useNavigate } from '@tanstack/react-router'
+import { ShieldQuestion, Eye, MessageSquare, CirclePlay } from 'lucide-react'
 import {
   type ReactNode,
-  useLayoutEffect,
   useMemo,
   useState,
   useId,
-  useCallback,
-  useSyncExternalStore,
 } from 'react'
-import { mainScrollContainer } from '@/components/main-content'
+import { RequestSnoozeMenu } from '../workspace/request-snooze-menu'
 import type { RequestActionCommand, RequestActionResult } from './request-actions-api'
 import type {
   AuthorizeRequestAutoMergeInput,
   CancelRequestAutoMergeInput,
 } from '../checks/request-auto-merge-api'
 import { loadRequestChildrenForViewer } from '@/routes/-request-state-actions'
-import { loadMoreRequestChildren } from './request-state-resource'
+import { currentRequestChecks, loadMoreRequestChildren } from './request-state-resource'
 import { RequestStackContext } from './request-stack-context'
 import { RequestChecksSection } from '../checks/request-checks-section'
 import { isOwnerAsk } from '../public-request-model'
@@ -46,6 +43,7 @@ import type { RequestActivityPage } from '../discussion/request-discussion-types
 import { RequestActivityTimeline } from './request-activity-timeline'
 import { RequestDescription } from './request-description'
 import type { UpdateDescriptionInput } from '../discussion/request-discussion-api'
+import { RequestContribution } from './request-contribution'
 import { RequestLifecycleActions } from './request-lifecycle-actions'
 import { RequestMoreMenu } from './request-more-menu'
 import { useRequestActions } from './use-request-actions'
@@ -64,7 +62,6 @@ import {
   useRepositoryRequestDependencyDiff,
 } from '../../repo-detail/repository-request-dependency-diff'
 import './request-detail.css'
-import { Entrance } from '@/components/entrance'
 import { RequestConfirmDialog } from './request-confirm-dialog'
 import {
   requestChecksWorkflowWarning,
@@ -96,6 +93,7 @@ export function RequestUnavailablePage({ params }: { params: RepoParams }) {
 }
 
 type RequestDetailPageProps = {
+  discussionOpen: boolean
   childrenError: string | null
   approveChecks: (expectedHeadOid: string) => Promise<RequestChecksResponse>
   authorizeAutoMerge: (input: Pick<
@@ -129,6 +127,7 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
     cancelAutoMerge,
     children,
     childrenError,
+    discussionOpen,
     attachmentActions,
     state,
     stateError,
@@ -190,26 +189,30 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
     repo: params.repo,
     request_id: request.id,
   }), [params.owner, params.repo, request.id])
-  const [lifecycleBar, setLifecycleBar] = useState<HTMLDivElement | null>(null)
-  const actionClearance = useElementHeight(lifecycleBar)
-  useLayoutEffect(() => {
-    const main = mainScrollContainer()
-    if (!main) return
-    main.style.setProperty('--request-action-clearance', `${actionClearance}px`)
-    return () => {
-      main.style.removeProperty('--request-action-clearance')
-    }
-  }, [actionClearance])
+  const navigate = useNavigate()
+  const selected = workspace?.selected?.request.id === request.id ? workspace.selected : null
+  const routeParams = { ...params, requestId: request.id }
+  const head = request.change?.head_oid
+  const matchingChecks = currentRequestChecks(state)
+  const revision = state.auto_merge
+  const reviewRevision = head && state.viewer && live.repo.access.actor !== 'Public' &&
+    revision.request_id === request.id && revision.head_oid === head && revision.revision_id
+    ? { head, id: revision.revision_id, storageKey: `scope.review:${identity}` }
+    : null
+  function toggleDiscussion() {
+    void navigate({
+      to: '/$owner/$repo/requests/$requestId',
+      params: routeParams,
+      search: (current) => ({ view: current.view, stack: current.stack, talk: discussionOpen ? undefined : true }),
+      resetScroll: false,
+    })
+  }
   const dependencyDiff = useRepositoryRequestDependencyDiff({
     params,
     repo: live.repo,
     request,
     viewerId,
   })
-  const canClaim = workspace?.selected?.attention.reason === 'unclaimed' &&
-    workspace.selected.attention.can_claim
-  const canRelease = workspace?.selected?.attention.can_release ?? false
-
   async function saveDescription(nextDescription: string, expectedDescription: string) {
     await updateDescription({
       ...requestParams,
@@ -227,17 +230,10 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
       requestId={request.id}
       viewerId={viewerId ?? 'anonymous'}
     >
-      <Entrance className="w-full">
+      <div className="min-w-0">
         <RequestDetailHeader
           actions={
             <>
-              {sections.changes ? (
-                <RequestChangesMenu
-                  activity={activity}
-                  diffStat={request.closed_at_unix === null ? state.detail.diff_stat : null}
-                  params={{ ...params, requestId: request.id }}
-                />
-              ) : null}
               <RequestDetailsMenu
                 actions={requestActions}
                 key={identity}
@@ -245,20 +241,8 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
                 onRate={rateRequest}
                 params={requestParams}
                 ratingsIdentity={identity}
-                request={request}
+                detail={state.detail}
               />
-              {canClaim ? (
-                <Button onClick={workspace.claim} size="sm" type="button" variant="secondary">
-                  <UserRound />
-                  I’ll review this
-                </Button>
-              ) : null}
-              {canRelease ? (
-                <Button onClick={workspace?.release} size="sm" type="button" variant="secondary">
-                  <UserRoundMinus />
-                  Release
-                </Button>
-              ) : null}
               <RequestMoreMenu
                 actions={requestActions}
                 changeCommands={publicAsk ? null : sections.changeCommands}
@@ -273,64 +257,89 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
           activity={activity.identity ? (
             <RequestActivityTimeline
               activity={activity}
-              params={{ ...params, requestId: request.id }}
+              params={routeParams}
             />
           ) : null}
-          backLink={(
-            <Link
-              className="flex w-fit items-center gap-1.5 rounded py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-              params={params}
-              to="/$owner/$repo/requests"
-            >
-              <ArrowLeft aria-hidden="true" className="size-3.5" /> Requests
-            </Link>
-          )}
-          checks={checks.checks}
+          checks={matchingChecks}
           detail={state.detail}
           params={params}
           ownerInvitation={publicAsk !== null && isOwnerAsk(live.repo.owner_handle, publicAsk.origin, asker)}
-          stateActions={
-            <>
-              {sections.checks ? <RequestCiApproval controller={checks} key={identity} /> : null}
+        />
+        <div className="review-body">
+          {requestActions.error || autoMerge.error || stateError ? (
+            <p
+              className="border-b border-border px-(--app-inset) py-2 text-sm text-danger-strong"
+              role="alert"
+            >
+              {requestActions.error ?? autoMerge.error ?? stateError}
+            </p>
+          ) : null}
+          <RequestResolvedBy params={params} progress={sections.resolution} requests={state.detail.links.resolved_by} />
+          <RequestStackContext key={request.id} detail={state.detail} params={params} childrenLoading={childrenLoading} childrenError={childrenError} onLoadChildren={() => { void loadChildren() }} />
+          <div className="min-w-0 pt-4">
+            <RequestDescription
+              ask={request.ask ? { asker: asker && requestAskerName(asker), text: request.ask.text_markdown } : null}
+              canEdit={request.permissions.can_edit_identity}
+              description={description}
+              onSave={saveDescription}
+            />
+            {publicAsk && <PublicAskActions cloneUrl={live.repo.git_remote_url} key={identity} params={params} request={request} />}
+          </div>
+          {sections.checks && !matchingChecks && (
+            <p className="py-2 text-xs text-warning-strong">No CI results for this head.</p>
+          )}
+          <RequestChecksSection
+            checks={sections.checks ? matchingChecks : null}
+            error={sections.checks ? checks.error : null}
+            extraItem={dependencyDiff ? <RepositoryRequestDependencyDiffTrigger diff={dependencyDiff} /> : null}
+            extraPanel={dependencyDiff ? <RepositoryRequestDependencyDiffPanel diff={dependencyDiff} /> : null}
+            params={params}
+          />
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1">
+              <Button aria-expanded={discussionOpen} onClick={toggleDiscussion} size="sm" variant="ghost">
+                <MessageSquare /> Discussion
+              </Button>
+              {sections.changes && (
+                <RequestChangesMenu
+                  activity={activity}
+                  key={reviewRevision?.storageKey}
+                  revision={reviewRevision}
+                  diffStat={state.detail.diff_stat}
+                  params={routeParams}
+                />
+              )}
+            </div>
+            <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
+              {workspace && selected?.attention.can_set_aside && (
+                <RequestSnoozeMenu
+                  disabled={workspace.pending}
+                  onCustomSnooze={workspace.customSnooze}
+                  onSnooze={(until_unix) => workspace.act({ action: 'snooze', until_unix })}
+                  requestId={request.id}
+                />
+              )}
+              {workspace && selected?.attention.can_restore && (
+                <Button disabled={workspace.pending} onClick={() => workspace.act({ action: 'restore' })} size="sm">Restore</Button>
+              )}
+              {workspace && selected?.attention.can_claim && (
+                <Button disabled={workspace.pending} onClick={() => workspace.act({ action: 'claim' })} size="sm"><Eye /> Claim review</Button>
+              )}
+              {state.viewer && (live.repo.access.actor === 'Public' || request.author_user_id === state.viewer.id) && (
+                <RequestContribution detail={state.detail} params={params} scope={scope} viewer={state.viewer.id} />
+              )}
+              {sections.checks && matchingChecks && <RequestCiApproval controller={checks} />}
               <RequestLifecycleActions
                 actions={requestActions}
                 autoMerge={autoMerge}
-                className="fixed inset-x-0 bottom-0 z-30 justify-end border-t border-border bg-background px-(--app-inset) py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] min-[701px]:static min-[701px]:border-0 min-[701px]:bg-transparent min-[701px]:p-0"
-                ref={setLifecycleBar}
                 request={request}
                 viewerId={state.viewer?.id ?? 'anonymous'}
               />
-            </>
-          }
-        />
-        {requestActions.error || autoMerge.error || stateError ? (
-          <p
-            className="border-b border-border px-(--app-inset) py-2 text-sm text-danger-strong"
-            role="alert"
-          >
-            {requestActions.error ?? autoMerge.error ?? stateError}
-          </p>
-        ) : null}
-        <RequestResolvedBy params={params} progress={sections.resolution} requests={state.detail.links.resolved_by} />
-        <RequestStackContext key={request.id} detail={state.detail} params={params} childrenLoading={childrenLoading} childrenError={childrenError} onLoadChildren={() => { void loadChildren() }} />
-        <RequestChecksSection
-          checks={sections.checks ? checks.checks : null}
-          error={sections.checks ? checks.error : null}
-          extraItem={dependencyDiff ? <RepositoryRequestDependencyDiffTrigger diff={dependencyDiff} /> : null}
-          extraPanel={dependencyDiff ? <RepositoryRequestDependencyDiffPanel diff={dependencyDiff} /> : null}
-          params={params}
-        />
-        <div className="min-w-0 pt-4">
-          <RequestDescription
-            ask={request.ask ? { asker: asker && requestAskerName(asker), text: request.ask.text_markdown } : null}
-            canEdit={request.permissions.can_edit_identity}
-            description={description}
-            onSave={saveDescription}
-          />
-          {publicAsk && <PublicAskActions cloneUrl={live.repo.git_remote_url} key={identity} params={params} request={request} />}
-          <div className="min-w-0">{children}</div>
+            </div>
+          </div>
+          {discussionOpen && <div className="mt-3 min-w-0 border-t border-border">{children}</div>}
         </div>
-      </Entrance>
+      </div>
     </RequestAttachmentProvider>
   )
 }
@@ -428,17 +437,4 @@ function ResolutionProgress({ progress }: { progress: RequestResolutionProgress 
       <span className="tabular-nums">{progress.label}</span>
     </p>
   )
-}
-
-function useElementHeight(element: HTMLElement | null) {
-  const subscribe = useCallback(
-    (notify: () => void) => {
-      if (!element) return () => {}
-      const observer = new ResizeObserver(notify)
-      observer.observe(element)
-      return () => observer.disconnect()
-    },
-    [element],
-  )
-  return useSyncExternalStore(subscribe, () => element?.getBoundingClientRect().height ?? 0, () => 0)
 }

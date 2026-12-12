@@ -1,10 +1,12 @@
+import type { RequestAttentionCommand } from './request-attention-api'
 import { createContext, use, type ReactNode } from 'react'
 import type { RequestQueueItemResponse } from '@/api/types.generated'
 
 type RequestWorkspaceContextValue = {
   selected: RequestQueueItemResponse | null
-  claim: () => void
-  release: () => void
+  act: (command: RequestAttentionCommand) => void
+  pending: boolean
+  customSnooze: () => void
 }
 
 const RequestWorkspaceContext = createContext<RequestWorkspaceContextValue | null>(null)

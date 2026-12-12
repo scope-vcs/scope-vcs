@@ -87,6 +87,11 @@ function appendChildren(value: RequestStateValue, page: RequestChildrenPageRespo
   }
 }
 
+export function currentRequestChecks({ detail: { request }, checks }: RequestStateResponse) {
+  const head = request.change?.head_oid
+  return head && checks.request_id === request.id && checks.head_oid === head ? checks : null
+}
+
 export function reconcileRequestState(
   identity: string,
   snapshot: ReturnType<typeof requestStateResource.getSnapshot>,

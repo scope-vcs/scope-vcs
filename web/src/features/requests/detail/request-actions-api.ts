@@ -12,6 +12,8 @@ import {
 import type { RequestCloseCommand } from './request-close-model'
 
 export type RequestActionCommand =
+  | { action: 'attach_change'; name: string }
+  | { action: 'rename'; title: string }
   | { action: 'add_invitee'; handle: string }
   | ({ action: 'close' } & Partial<RequestCloseCommand>)
   | { action: 'leave' }
@@ -30,6 +32,8 @@ export type RequestActionResult = {
 }
 
 const REQUEST_ACTION_ROUTES = {
+  attach_change: ['post', ApiRouteTemplates.repoRequestChange, RequestMutationResponseValidator],
+  rename: ['patch', ApiRouteTemplates.repoRequest, RequestMutationResponseValidator],
   submit: ['post', ApiRouteTemplates.repoRequestSubmit, RequestMutationResponseValidator],
   reopen: ['post', ApiRouteTemplates.repoRequestReopen, RequestMutationResponseValidator],
   merge: ['post', ApiRouteTemplates.repoRequestMerge, RequestMutationResponseValidator],
@@ -40,7 +44,7 @@ const REQUEST_ACTION_ROUTES = {
   leave: ['delete', ApiRouteTemplates.repoRequestInviteesMe, LeaveRequestResponseValidator],
 } as const satisfies Record<
   Exclude<RequestActionCommand['action'], 'close'>,
-  readonly ['delete' | 'post' | 'put', string, ApiValidator<unknown>]
+  readonly ['delete' | 'post' | 'put' | 'patch', string, ApiValidator<unknown>]
 >
 
 export async function performRequestActionForRequest(input: RequestActionInput): Promise<RequestActionResult> {
@@ -53,13 +57,15 @@ export async function performRequestActionForRequest(input: RequestActionInput):
     )
     return { deleted: result.deleted }
   }
-  const [method, template, validator]: readonly ['delete' | 'post' | 'put', string, ApiValidator<unknown>] =
+  const [method, template, validator]: readonly ['delete' | 'post' | 'put' | 'patch', string, ApiValidator<unknown>] =
     REQUEST_ACTION_ROUTES[input.action]
   await api[method](apiPath(template, input), validator, { auth: 'required', body: requestActionBody(input) })
   return { deleted: false }
 }
 
 function requestActionBody(input: RequestActionInput) {
+  if (input.action === 'attach_change') return { name: input.name }
+  if (input.action === 'rename') return { title: input.title }
   if (input.action === 'submit') return {}
   if (input.action === 'merge') return { expected_head_oid: input.expected_head_oid }
   if (input.action === 'add_invitee' || input.action === 'remove_invitee') return { handle: input.handle }

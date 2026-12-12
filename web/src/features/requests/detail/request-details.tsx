@@ -1,6 +1,7 @@
 import type { RequestParams } from '@/api/types'
 import type {
   RequestChangeResponse,
+  RequestDetailResponse,
   RequestRatingResponse,
   RequestRatingsResponse,
   RequestSummaryResponse,
@@ -8,14 +9,19 @@ import type {
 import type { RateRequestInput } from '@/api/requests'
 import { AbsoluteTimestamp } from '@/components/timestamp'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { Popover } from '@/components/ui/popover'
 import { shortOid } from '@/lib/short-oid'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { ChevronDown, Copy, SlidersHorizontal } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { copyText } from '@/lib/clipboard'
 import { useRepoViews } from '../../repo-detail/repo-layout-context'
 import { requestAuthorRoleLabel, requestViewLabel } from './request-labels'
+import { useRequestWorkspace } from '../workspace/request-workspace-context'
+import { actorHandle } from './request-actor'
+import { authorRecordSummary } from './request-author-record-model'
+import { RequestAuthorRecordSummary } from './request-author-record'
 import { DetailsRow } from './request-details-layout'
 import { requestShowsInvitees } from './request-lifecycle-model'
 import { RequestInvitees } from './request-invitees'
@@ -29,7 +35,7 @@ type RequestDetailsProps = {
   onRate: (input: RateRequestInput) => Promise<RequestRatingResponse>
   params: RequestParams
   ratingsIdentity: string
-  request: RequestSummaryResponse
+  detail: RequestDetailResponse
 }
 
 export function RequestDetailsMenu(props: RequestDetailsProps) {
@@ -51,7 +57,10 @@ export function RequestDetailsMenu(props: RequestDetailsProps) {
   )
 }
 
-function RequestDetails({ actions, loadRatings, onRate, params, ratingDraft, ratingsIdentity, request }: RequestDetailsProps & { ratingDraft: RatingDraft }) {
+function RequestDetails({ actions, loadRatings, onRate, params, ratingDraft, ratingsIdentity, detail }: RequestDetailsProps & { ratingDraft: RatingDraft }) {
+  const { request, author, author_record: record } = detail
+  const workspace = useRequestWorkspace()
+  const attention = workspace?.selected?.request.id === request.id ? workspace.selected.attention : null
   const views = useRepoViews()
   const ratings = useCachedResource({
     fallbackError: 'Participant ratings are unavailable.',
@@ -62,12 +71,21 @@ function RequestDetails({ actions, loadRatings, onRate, params, ratingDraft, rat
   return (
     <div className="divide-y divide-border text-xs">
       <DetailsGroup>
+        {request.permissions.can_edit_identity && <EditTitle actions={actions} key={request.title} request={request} />}
         {!request.ask || request.author_user_id ? (
           <DetailsRow label="Author">{requestAuthorRoleLabel(request)}</DetailsRow>
         ) : null}
+        {record && <DetailsRow label="Track record"><RequestAuthorRecordSummary handle={actorHandle(author)} summary={authorRecordSummary(record)} /></DetailsRow>}
         <DetailsRow label="View">{requestViewLabel(request, views)}</DetailsRow>
         <DetailsRow label="Submitted"><AbsoluteTimestamp value={request.submitted_at_unix} /></DetailsRow>
       </DetailsGroup>
+
+      {workspace && attention && (attention.can_release || attention.can_set_aside) && (
+        <div className="flex flex-wrap gap-2 p-2">
+          {attention.can_release && <Button disabled={workspace.pending} onClick={() => workspace.act({ action: 'release' })} size="sm" type="button" variant="ghost">Release review</Button>}
+          {attention.can_set_aside && <Button disabled={workspace.pending} onClick={() => workspace.act({ action: 'settle' })} size="sm" type="button" variant="ghost">Set aside</Button>}
+        </div>
+      )}
 
       {requestShowsInvitees(request, views) ? (
         <DetailsGroup>
@@ -75,7 +93,9 @@ function RequestDetails({ actions, loadRatings, onRate, params, ratingDraft, rat
         </DetailsGroup>
       ) : null}
 
-      {request.change && request.permissions.can_read_change ? <ChangeDetails change={request.change} /> : null}
+      {request.change && request.permissions.can_read_change && (
+        <ChangeDetails change={request.change} detail={detail} />
+      )}
 
       <DetailsGroup>
         {ratings.value ? (
@@ -95,25 +115,34 @@ function RequestDetails({ actions, loadRatings, onRate, params, ratingDraft, rat
   )
 }
 
-function ChangeDetails({ change }: { change: RequestChangeResponse }) {
+function ChangeDetails({ change, detail }: { change: RequestChangeResponse; detail: RequestDetailResponse }) {
+  const { request, stack_navigation: { parent } } = detail
   const reviewBase = change.base.kind === 'main' ? change.base.review_base_oid : change.base.head_oid
-  const checkout = `git fetch origin\ngit switch --track origin/${change.branch_name}`
   return (
     <DetailsGroup>
+      <DetailsRow action={<CopyButton label="branch" value={change.branch_name} />} label="Branch">
+        <code title={change.branch_name}>{change.branch_name}</code>
+      </DetailsRow>
       <DetailsRow action={<CopyButton label="head commit" value={change.head_oid} />} label="Head">
         <code className="font-mono">{shortOid(change.head_oid)}</code>
       </DetailsRow>
       <DetailsRow action={<CopyButton label="review base commit" value={reviewBase} />} label="Review base">
         <code className="font-mono">{shortOid(reviewBase)}</code>
       </DetailsRow>
+      {parent?.kind === 'available' && change.base.kind === 'request' && (
+        <DetailsRow action={<CopyButton label="current base commit" value={parent.request.head_oid} />} label="Base now">
+          <code title={parent.request.handle}>{shortOid(parent.request.head_oid)}</code>
+        </DetailsRow>
+      )}
       <DetailsRow label="Main ancestor">
         <code className="font-mono">{shortOid(change.main_ancestor_oid)}</code>
         {change.main_ancestor_oid === reviewBase ? <span className="ml-1.5 text-muted-foreground">same as base</span> : null}
       </DetailsRow>
-      <div className="mt-1.5 flex min-w-0 items-center gap-1 rounded-md bg-muted py-1 pr-1 pl-2">
-        <code className="min-w-0 flex-1 truncate font-mono" title={checkout}>git switch --track origin/{change.branch_name}</code>
-        <CopyButton label="checkout commands" value={checkout} />
-      </div>
+      {request.permissions.can_pull_branch && change.pushed_at_unix !== null && (
+        <Button className="mt-1" onClick={() => void copyText(`scope request checkout --request ${request.id}`)} size="sm" type="button" variant="ghost">
+          <Copy /> Copy checkout command
+        </Button>
+      )}
     </DetailsGroup>
   )
 }
@@ -127,5 +156,18 @@ function CopyButton({ label, value }: { label: string; value: string }) {
     <Button aria-label={`Copy ${label}`} onClick={() => void copyText(value)} size="icon-xs" title={`Copy ${label}`} type="button" variant="ghost">
       <Copy />
     </Button>
+  )
+}
+
+function EditTitle({ actions, request }: { actions: RequestActionController; request: RequestSummaryResponse }) {
+  const [title, setTitle] = useState(request.title)
+  return (
+    <form className="mb-2 flex items-center gap-2" onSubmit={(event) => {
+      event.preventDefault()
+      if (title.trim() !== request.title && !actions.pending) void actions.run({ action: 'rename', title })
+    }}>
+      <Input aria-label="Request title" className="h-8" onChange={(event) => setTitle(event.target.value)} required value={title} />
+      <Button disabled={!title.trim() || title.trim() === request.title || actions.pending !== null} size="sm" type="submit" variant="secondary">Rename</Button>
+    </form>
   )
 }

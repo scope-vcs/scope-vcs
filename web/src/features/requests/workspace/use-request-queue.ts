@@ -1,8 +1,14 @@
-import { useCallback, useEffect } from 'react'
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
+import type { RepoParams } from '@/api/types'
+import type { ViewId } from '@/api/types.generated'
+import { requestQueueLoaders } from '@/routes/-request-workspace-actions'
+import { requestStateIdentity, requestStateResource } from '../detail/request-state-resource'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { invalidateRepoResources } from '../../repo-detail/repo-resource'
-import { nextRequestAttentionAt } from './request-list-model'
-import { refreshRequestQueue, requestQueueResource, type RequestQueueLoaders } from './request-queue-cache'
+import { nextRequestAttentionAt, REQUEST_QUEUE_SECTION_ORDER, type RequestQueuePages } from './request-list-model'
+import { refreshRequestQueue, requestQueueIdentity, requestQueueResource, type RequestQueueLoaders } from './request-queue-cache'
+
+export const QUEUE_SEARCH_LIMIT = 200
 
 export function useRequestQueue(
   scope: string | null,
@@ -24,4 +30,37 @@ export function useRequestQueue(
     return () => window.clearTimeout(timer)
   }, [expiry, identity, scope])
   return current
+}
+
+function findItem(pages: RequestQueuePages | undefined, requestId?: string) {
+  if (!pages || !requestId) return null
+  for (const section of REQUEST_QUEUE_SECTION_ORDER) {
+    const item = pages[section].requests.find((row) => row.request.id === requestId)
+    if (item) return item
+  }
+  return null
+}
+
+export function useSelectedQueueItem(
+  pages: RequestQueuePages | undefined,
+  selectedId: string | undefined,
+  scope: string | null,
+  params: RepoParams,
+  view: ViewId,
+  version: string,
+) {
+  const item = findItem(pages, selectedId)
+  const key = !item && selectedId && scope && pages && (
+    pages.active.next_cursor || pages.unclaimed.next_cursor || pages.set_aside.next_cursor
+  ) ? requestStateIdentity(scope, selectedId) : null
+  const request = useSyncExternalStore(
+    useCallback((notify) => key ? requestStateResource.subscribe(key, notify) : () => {}, [key]),
+    () => key ? requestStateResource.peek(key)?.state?.detail.request : null,
+    () => null,
+  )
+  const search = request?.state === 'Open' ? Array.from(request.title).slice(0, QUEUE_SEARCH_LIMIT).join('') : null
+  const identity = scope && search ? requestQueueIdentity(scope, view, search) : null
+  const load = useMemo(() => requestQueueLoaders(params, view, search), [params, view, search])
+  const narrowed = useRequestQueue(scope, identity, version, load)
+  return item ?? findItem(narrowed.value?.pages, selectedId)
 }

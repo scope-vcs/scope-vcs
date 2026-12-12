@@ -16,6 +16,7 @@ import {
   authorizeRequestAutoMergeForRequest,
   cancelRequestAutoMergeForRequest,
 } from '@/features/requests/checks/request-auto-merge-api'
+import type { RequestStackNodeResponse } from '@/api/types.generated'
 import type { RequestActionCommand } from '@/features/requests/detail/request-actions-api'
 import {
   loadRequestActivityForRequest,
@@ -23,18 +24,20 @@ import {
 } from '@/features/requests/discussion/request-discussion-api'
 import { useRequestState } from '@/features/requests/detail/request-state-context'
 import { requestRatingsResource } from '@/features/requests/detail/request-ratings-resource'
-import { reconcileRequestState, requestStateResource } from '@/features/requests/detail/request-state-resource'
+import { getCurrentViewerId } from '@/lib/viewer-state'
+import { RequestStackChoices } from '@/features/requests/detail/request-stack-context'
+import { afterStackMerge } from '@/features/requests/detail/request-stack-model'
+import { reconcileRequestState, requestStateIdentity, requestStateResource } from '@/features/requests/detail/request-state-resource'
 import { RequestDetailPage } from '@/features/requests/detail/request-detail-page'
 import { RequestDetailPagePending } from '@/features/requests/detail/request-page-pending'
-import { loadRequestDiscussionRoute } from '@/routes/-request-discussion-loader'
-import { runRequestAction } from '@/routes/-request-state-actions'
+import { loadRequestStateForViewer, runRequestAction } from '@/routes/-request-state-actions'
 import { requestParamsForRoute } from '@/features/requests/detail/request-route-data'
 import { useRepoLayout } from '@/features/repo-detail/repo-layout-context'
 import { requestAttachmentActions } from '@/routes/-request-attachment-actions'
 import { repoSummaryIdentity, repoSummaryResource } from '@/features/repo-detail/repo-summary-resource'
 import { createFileRoute, Outlet, useRouter } from '@tanstack/react-router'
 import { createServerFn } from '@tanstack/react-start'
-import { useCallback, useMemo } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 
 const loadActivity = createServerFn({ method: 'GET' })
   .validator(parseRequestParams)
@@ -65,25 +68,12 @@ const rateRequest = createServerFn({ method: 'POST' })
   .handler(({ data }) => rateRequestForRequest(data))
 
 export const Route = createFileRoute('/$owner/$repo/requests/$requestId/_discussion')({
-  loaderDeps: ({ search }) => ({ discussion: search.discussion }),
-  loader: async ({ deps, params, parentMatchPromise }) => {
-    const page = (await parentMatchPromise).loaderData
-    if (!page) throw new Error('Request state is unavailable.')
-    return {
-      discussionAvailable: page.discussionAvailable ?? loadRequestDiscussionRoute(
-        requestParamsForRoute(params),
-        page.scope,
-        page.viewerId,
-        deps.discussion,
-      ),
-      scope: page.scope,
-    }
-  },
   pendingComponent: RequestDetailPagePending,
   component: RequestDiscussionLayout,
 })
 
 function RequestDiscussionLayout() {
+  const search = Route.useSearch()
   const params = Route.useParams()
   const page = useRequestState()
   const live = useRepoLayout()
@@ -101,7 +91,14 @@ function RequestDiscussionLayout() {
     }),
     [params.owner, params.repo, params.requestId],
   )
+  const children = page.state?.detail.stack_navigation.children
+  const [choices, setChoices] = useState<{ identity: string; open: RequestStackNodeResponse[]; more: boolean } | null>(null)
+  if (choices && choices.identity !== page.identity) setChoices(null)
+
   const performAction = useCallback(async (command: RequestActionCommand) => {
+    const origin = router.history.location
+    const stillHere = () => router.history.location === origin && getCurrentViewerId() === page.viewerId
+    const following = command.action === 'merge' ? children : null
     let result
     try {
       result = await runRequestAction({ data: { ...requestParams, ...command } })
@@ -118,7 +115,27 @@ function RequestDiscussionLayout() {
       } else {
         requestStateResource.invalidate(page.identity)
         repoSummaryResource.invalidate(repoSummaryIdentity(repoParams))
+        for (const node of following?.requests ?? []) {
+          requestStateResource.invalidate(requestStateIdentity(page.scope, node.id))
+        }
         await router.invalidate({ sync: true })
+        if (!following?.requests.length) return result
+        const continuation = await afterStackMerge(following, stillHere, async (id) => {
+          const identity = requestStateIdentity(page.scope, id)
+          const data = { ...repoParams, request_id: id }
+          const loaded = await requestStateResource.load(identity, '', (signal) => loadRequestStateForViewer(data, page.viewerId, signal))
+          return loaded.state?.detail.request
+        })
+        if (continuation?.next) {
+          await navigate({
+            to: '/$owner/$repo/requests/$requestId',
+            params: { ...repoParams, requestId: continuation.next.id },
+            search: (current) => ({ view: current.view }),
+            resetScroll: false,
+          })
+        } else if (continuation?.open.length) {
+          setChoices({ ...continuation, identity: page.identity })
+        }
       }
       return result
     } catch {
@@ -127,7 +144,7 @@ function RequestDiscussionLayout() {
         synchronizationError: 'The update completed, but the latest request state could not be reloaded. Refresh this page.',
       }
     }
-  }, [navigate, repoParams, requestParams, router, page.identity])
+  }, [children, navigate, repoParams, requestParams, router, page.identity, page.scope, page.viewerId])
   const rateParticipant = useCallback(async (input: RateRequestInput) => {
     const rating = await rateRequest({ data: input })
     requestRatingsResource.invalidate(page.identity)
@@ -136,8 +153,10 @@ function RequestDiscussionLayout() {
 
   if (!page.state) return null
 
-  return (
+  const detail = (
     <RequestDetailPage
+      key={page.identity}
+      discussionOpen={Boolean(search.talk ?? search.discussion)}
       childrenError={page.childrenError}
       approveChecks={(expectedHeadOid) =>
         approveChecks({ data: { ...requestParams, expected_head_oid: expectedHeadOid } })}
@@ -177,5 +196,11 @@ function RequestDiscussionLayout() {
     >
       <Outlet />
     </RequestDetailPage>
+  )
+  return (
+    <>
+      {detail}
+      {choices && <RequestStackChoices requests={choices.open} more={choices.more} params={repoParams} onClose={() => setChoices(null)} />}
+    </>
   )
 }

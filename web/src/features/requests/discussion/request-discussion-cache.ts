@@ -9,7 +9,6 @@ export type RequestDiscussionState = {
   error: string | null
   loadingMore: boolean
   projectedHead: string | null
-  scrollTop: number
 }
 
 const DISCUSSION_PAGE_MAX = 100
@@ -44,7 +43,6 @@ function requestDiscussionState(page: RequestDiscussionPage): RequestDiscussionS
     error: null,
     loadingMore: false,
     projectedHead: null,
-    scrollTop: 0,
   }
 }
 
@@ -138,15 +136,6 @@ export async function syncRequestDiscussionProjections(
   } finally {
     if (projectionRequests.get(key) === request) projectionRequests.delete(key)
   }
-}
-
-export function readRequestDiscussionScroll(key: string) {
-  return requestDiscussionResource.peek(key)?.scrollTop ?? 0
-}
-
-export function writeRequestDiscussionScroll(key: string, scrollTop: number) {
-  const state = requestDiscussionResource.peek(key)
-  if (state) requestDiscussionResource.write(key, { ...state, scrollTop })
 }
 
 function retainsDiscussion(state: RequestDiscussionState, discussionId: string | undefined) {

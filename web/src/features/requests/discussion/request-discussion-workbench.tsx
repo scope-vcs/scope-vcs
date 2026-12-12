@@ -1,14 +1,11 @@
 import type { RequestParams } from '@/api/types'
 import type { RequestActorSummaryResponse, RequestSummaryResponse } from '@/api/types.generated'
 import { EmptyState } from '@/components/empty-state'
-import { mainScrollContainer } from '@/components/main-content'
 import { Button } from '@/components/ui/button'
 import { CircleAlert, LoaderCircle, MessageSquare } from 'lucide-react'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import {
-  readRequestDiscussionScroll,
   requestDiscussionCacheKey,
-  writeRequestDiscussionScroll,
   type RequestDiscussionState,
 } from './request-discussion-cache'
 import { RequestDiscussionComposer } from './request-discussion-composer'
@@ -77,15 +74,6 @@ function RetainedRequestDiscussion({
   })
   const [activeComposer, setActiveComposer] = useState<string | null>(null)
   const closeComposer = useCallback(() => setActiveComposer(null), [])
-
-  useEffect(() => {
-    const scrollContainer = mainScrollContainer()
-    if (!scrollContainer) return
-    scrollContainer.scrollTop = readRequestDiscussionScroll(store.cacheKey)
-    return () => {
-      writeRequestDiscussionScroll(store.cacheKey, scrollContainer.scrollTop)
-    }
-  }, [store.cacheKey])
 
   useEffect(() => {
     if (!focusedDiscussionId) return
