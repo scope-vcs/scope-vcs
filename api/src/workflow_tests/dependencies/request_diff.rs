@@ -30,19 +30,8 @@ async fn push_leaking_revision(native: &Native, request_id: &str) -> String {
         .head_oid
 }
 
-async fn read_request_diff(
-    state: &AppState,
-    request_id: &str,
-    authorization: Option<&str>,
-) -> Response {
-    api_request(
-        router(state.clone()),
-        "GET",
-        &format!("/v1/repos/owner/repo/requests/{request_id}/dependencies"),
-        authorization,
-        None,
-    )
-    .await
+fn diff_uri(request_id: &str) -> String {
+    format!("/v1/repos/owner/repo/requests/{request_id}/dependencies")
 }
 
 fn edge_pairs(edges: &serde_json::Value) -> Vec<(String, String)> {
@@ -81,11 +70,8 @@ async fn request_dependency_diff_reports_added_edges_and_new_crossings() {
     let request_id =
         crate::workflow_tests::requests::start_private_request(state, REQUEST_NAME, None).await;
     let owner = bearer_header();
-    let before_push = expect_json(
-        read_request_diff(state, &request_id, Some(&owner)).await,
-        StatusCode::OK,
-    )
-    .await;
+    let uri = diff_uri(&request_id);
+    let before_push = state.get(&uri, &owner).ok().await;
     assert_eq!(before_push["status"], "Pending", "{before_push}");
     assert_eq!(before_push["diff"], serde_json::Value::Null);
 
@@ -93,10 +79,10 @@ async fn request_dependency_diff_reports_added_edges_and_new_crossings() {
     let file = tempfile::NamedTempFile::new().unwrap();
     let mut blocked = state.clone();
     blocked.data_dir = Arc::new(file.path().to_path_buf());
-    let read = |state| read_request_diff(state, &request_id, Some(&owner));
-    let failed = expect_json(read(&blocked).await, StatusCode::OK).await;
+    let read = |state: &AppState| state.get(&uri, &owner).ok();
+    let failed = read(&blocked).await;
     assert_eq!(failed["status"], "Failed");
-    let ready = expect_json(read(state).await, StatusCode::OK).await;
+    let ready = read(state).await;
     assert_eq!(ready["status"], "Ready", "{ready}");
     assert_eq!(ready["error"], serde_json::Value::Null);
     let diff = &ready["diff"];
@@ -126,53 +112,38 @@ async fn request_dependency_diff_reports_added_edges_and_new_crossings() {
         serde_json::json!(["src/b.ts"])
     );
 
-    assert_eq!(
-        expect_json(read(&blocked).await, StatusCode::OK).await,
-        ready
-    );
+    assert_eq!(read(&blocked).await, ready);
     set_test_file_zones(state, &[]).await;
-    let relabeled = expect_json(read(state).await, StatusCode::OK).await;
+    let relabeled = read(state).await;
     assert_eq!(finding_pairs(&relabeled["diff"]["new_crossings"]), []);
     let next = native
         .revise_files(("private", &owner), &request_id, &[("/src/a.ts", A_SECRET)])
         .await;
-    let updated = expect_json(read(state).await, StatusCode::OK).await;
+    let updated = read(state).await;
     assert_eq!(updated["diff"]["head_commit_oid"], next.head_oid);
 
     let outsider = bearer_header_for("dependency_outsider", "dependency-outsider@example.com");
-    let response = read_request_diff(state, &request_id, Some(&outsider)).await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    assert!(
-        !response_json(response)
-            .await
-            .to_string()
-            .contains("internal/c.ts")
-    );
-    assert_eq!(
-        read_request_diff(state, "req_missing", Some(&owner))
-            .await
-            .status(),
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        read_request_diff(state, &request_id, None).await.status(),
-        StatusCode::UNAUTHORIZED
-    );
+    let response = state.get(&uri, &outsider).expect(StatusCode::NOT_FOUND);
+    assert!(!response.await.to_string().contains("internal/c.ts"));
+    state
+        .get(diff_uri("req_missing"), &owner)
+        .expect_status(StatusCode::NOT_FOUND)
+        .await;
+    state
+        .get(&uri, None)
+        .expect_status(StatusCode::UNAUTHORIZED)
+        .await;
 }
 
 async fn start_public_view_request(state: &AppState) -> String {
-    let started = expect_json(
-        api_request(
-            router(state.clone()),
-            "POST",
-            &format!("/v1/repos/{TEST_REPO_ID}/requests"),
-            Some(&bearer_header()),
-            Some(&serde_json::json!({ "name": REQUEST_NAME, "view": "public" }).to_string()),
+    let started = state
+        .post(
+            format!("/v1/repos/{TEST_REPO_ID}/requests"),
+            &bearer_header(),
+            serde_json::json!({ "name": REQUEST_NAME, "view": "public" }),
         )
-        .await,
-        StatusCode::OK,
-    )
-    .await;
+        .ok()
+        .await;
     assert_eq!(started["request"]["view"], "public", "{started}");
     started["request"]["id"].as_str().unwrap().to_string()
 }
@@ -199,12 +170,9 @@ async fn public_view_request_diff_sees_hidden_files_from_full_main() {
     let base_oid = main_oid(state).await;
     let request_id = start_public_view_request(state).await;
     let head_oid = push_public_view_import_of_hidden_file(&native, &request_id).await;
+    let read = || state.get(diff_uri(&request_id), &bearer_header()).ok();
 
-    let ready = expect_json(
-        read_request_diff(state, &request_id, Some(&bearer_header())).await,
-        StatusCode::OK,
-    )
-    .await;
+    let ready = read().await;
 
     assert_eq!(ready["status"], "Ready", "{ready}");
     let diff = &ready["diff"];
@@ -231,29 +199,17 @@ async fn public_view_request_diff_sees_hidden_files_from_full_main() {
         &[("internal/c.ts", "export const secret = 7;")],
     )
     .await;
-    let ready = expect_json(
-        read_request_diff(state, &request_id, Some(&bearer_header())).await,
-        StatusCode::OK,
-    )
-    .await;
+    let ready = read().await;
     assert_eq!(ready["diff"]["base_commit_oid"], moved);
     assert_eq!(ready["diff"]["head_commit_oid"], head_oid);
     let (status, merged) = native.submit_and_merge(&request_id).await;
     assert_eq!(status, StatusCode::OK, "{merged}");
     assert_eq!(merged["request"]["state"], "Merged", "{merged}");
     assert_ne!(main_oid(state).await, base_oid);
-    let after_merge = expect_json(
-        read_request_diff(state, &request_id, Some(&bearer_header())).await,
-        StatusCode::OK,
-    )
-    .await;
+    let after_merge = read().await;
     assert_eq!(after_merge, ready);
     native.prune_public().await;
-    let pruned = expect_json(
-        read_request_diff(state, &request_id, Some(&bearer_header())).await,
-        StatusCode::OK,
-    )
-    .await;
+    let pruned = read().await;
     assert_eq!(pruned["status"], "Failed");
     assert!(pruned["diff"].is_null());
 }

@@ -122,37 +122,17 @@ async fn discussion_ids(request: &OwnerRequest) -> Vec<String> {
 }
 
 async fn timeline_discussions(request: &OwnerRequest) -> Vec<serde_json::Value> {
-    let page = expect_json(
-        api_request(
-            router(request.state.clone()),
-            "GET",
-            &format!(
-                "/v1/repos/{TEST_REPO_ID}/requests/{}/timeline",
-                request.request_id
-            ),
-            Some(&bearer_header()),
-            None,
-        )
-        .await,
-        StatusCode::OK,
-    )
-    .await;
+    let uri = format!(
+        "/v1/repos/{TEST_REPO_ID}/requests/{}/timeline",
+        request.request_id
+    );
+    let page = request.state.get(uri, &bearer_header()).ok().await;
     page["discussions"].as_array().unwrap().clone()
 }
 
 async fn listed_status(request: &OwnerRequest) -> serde_json::Value {
-    let listed = expect_json(
-        api_request(
-            router(request.state.clone()),
-            "GET",
-            &format!("/v1/repos/{TEST_REPO_ID}/requests"),
-            Some(&bearer_header()),
-            None,
-        )
-        .await,
-        StatusCode::OK,
-    )
-    .await;
+    let uri = format!("/v1/repos/{TEST_REPO_ID}/requests");
+    let listed = request.state.get(uri, &bearer_header()).ok().await;
     listed["requests"][0]["mergeability"]["status"].clone()
 }
 
@@ -295,18 +275,15 @@ async fn an_unresolved_bot_discussion_blocks_the_merge_until_it_is_resolved() {
     );
 
     let discussion_id = discussion_ids(&request).await.remove(0);
-    let resolved = api_request(
-        router(request.state.clone()),
-        "POST",
-        &format!(
-            "/v1/repos/{TEST_REPO_ID}/requests/{}/threads/{}/resolve",
-            request.request_id, discussion_id
-        ),
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
-    assert_eq!(resolved.status(), StatusCode::OK);
+    let uri = format!(
+        "/v1/repos/{TEST_REPO_ID}/requests/{}/threads/{}/resolve",
+        request.request_id, discussion_id
+    );
+    request
+        .state
+        .post(uri, &bearer_header(), None)
+        .expect_status(StatusCode::OK)
+        .await;
     assert_eq!(bot_states(&request).await.1, "Ready".to_string());
 }
 

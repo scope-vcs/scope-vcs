@@ -15,7 +15,7 @@ async fn authorize(
     body: serde_json::Value,
 ) -> BTreeMap<String, String> {
     let body = expect_json(
-        authorize_response(state, bearer, body).await,
+        github_api(state, "POST", "/authorize", bearer, Some(body)).await,
         StatusCode::OK,
     )
     .await;
@@ -26,42 +26,32 @@ async fn authorize(
     query
 }
 
-async fn authorize_response(state: &AppState, bearer: &str, body: serde_json::Value) -> Response {
-    github_api(state, "POST", "/authorize", bearer, Some(body)).await
-}
-
-async fn setup(state: &AppState, bearer: &str, setup_state: &str, code: &str) -> Response {
-    api_request(
-        router(state.clone()),
-        "POST",
-        "/v1/github/setup",
-        Some(bearer),
-        Some(&serde_json::json!({ "state": setup_state, "code": code }).to_string()),
-    )
-    .await
+async fn setup(state: &AppState, bearer: &str, setup_state: &str) -> serde_json::Value {
+    state
+        .post(
+            "/v1/github/setup",
+            bearer,
+            serde_json::json!({ "state": setup_state, "code": GOOD_CODE }),
+        )
+        .ok()
+        .await
 }
 
 async fn grant(state: &AppState) -> String {
     let setup_state = setup_state(state, &bearer_header()).await;
-    let body = expect_json(
-        setup(state, &bearer_header(), &setup_state, GOOD_CODE).await,
-        StatusCode::OK,
-    )
-    .await;
+    let body = setup(state, &bearer_header(), &setup_state).await;
     body["grant"].as_str().unwrap().to_string()
 }
 
-async fn connect(state: &AppState, bearer: &str, grant: &str, repository_id: u64) -> Response {
-    github_api(
-        state,
-        "POST",
-        "",
-        bearer,
-        Some(serde_json::json!({
-            "grant": grant,
-            "github_repository_id": repository_id,
-            "run_import_count": 50,
-        })),
+async fn connect(state: &AppState, bearer: &str, grant: &str) -> serde_json::Value {
+    let body = serde_json::json!({
+        "grant": grant,
+        "github_repository_id": GITHUB_REPOSITORY_ID,
+        "run_import_count": 50,
+    });
+    expect_json(
+        github_api(state, "POST", "", bearer, Some(body)).await,
+        StatusCode::OK,
     )
     .await
 }
@@ -74,26 +64,17 @@ async fn add_member(state: &AppState) -> String {
     let subject = "user_github_member";
     let email = "github-member@example.com";
     let id = scope_postgres::db::scope_user_id_for_auth_identity("clerk", subject);
-    state
-        .metadata
-        .auth()
-        .insert_user_for_tests(test_user(&id, "github-member", email))
-        .await
-        .unwrap();
-    state
-        .metadata
-        .repositories()
-        .mutate_repository_for_tests(TEST_REPO_ID, |repo| {
-            repo.collaboration.members.push(test_repository_member(
-                TEST_REPO_ID,
-                id,
-                RepositoryMemberPermissions::read_only(
-                    scope_domain::views::ViewId::parse("private").unwrap(),
-                ),
-            ));
-        })
-        .await
-        .unwrap();
+    insert_test_user(state, test_user(&id, "github-member", email)).await;
+    mutate_test_repo(state, |repo| {
+        repo.collaboration.members.push(test_repository_member(
+            TEST_REPO_ID,
+            id,
+            RepositoryMemberPermissions::read_only(
+                scope_domain::views::ViewId::parse("private").unwrap(),
+            ),
+        ));
+    })
+    .await;
     bearer_header_for(subject, email)
 }
 
@@ -108,11 +89,7 @@ async fn a_maintainer_connects_through_github_setup() {
 
     let member = add_member(&state).await;
     let setup_state = setup_state(&state, &member).await;
-    let body = expect_json(
-        setup(&state, &member, &setup_state, GOOD_CODE).await,
-        StatusCode::OK,
-    )
-    .await;
+    let body = setup(&state, &member, &setup_state).await;
     assert_eq!(body["owner_handle"], "owner");
     assert_eq!(body["repo_name"], "repo");
     assert_eq!(body["run_import_count"], 50);
@@ -128,11 +105,7 @@ async fn a_maintainer_connects_through_github_setup() {
     );
     let grant = body["grant"].as_str().unwrap();
 
-    let connected = expect_json(
-        connect(&state, &member, grant, GITHUB_REPOSITORY_ID).await,
-        StatusCode::OK,
-    )
-    .await;
+    let connected = connect(&state, &member, grant).await;
     assert_eq!(connected["configured"], true);
     assert_eq!(connected["connection"]["github_full_name"], "octo/checks");
     assert_eq!(
@@ -168,11 +141,7 @@ async fn a_maintainer_connects_through_github_setup() {
         }
     );
 
-    expect_json(
-        connect(&state, &member, grant, GITHUB_REPOSITORY_ID).await,
-        StatusCode::OK,
-    )
-    .await;
+    connect(&state, &member, grant).await;
     assert_eq!(fake.token_mints.load(Ordering::SeqCst), 1);
 }
 
@@ -212,11 +181,7 @@ async fn a_public_github_repository_connects_only_with_a_confirmation_from_who_m
 
     let member = add_member(&state).await;
     let setup_state = setup_state(&state, &member).await;
-    let member_grant = expect_json(
-        setup(&state, &member, &setup_state, GOOD_CODE).await,
-        StatusCode::OK,
-    )
-    .await["grant"]
+    let member_grant = setup(&state, &member, &setup_state).await["grant"]
         .as_str()
         .unwrap()
         .to_string();
@@ -247,11 +212,7 @@ async fn a_public_github_repository_connects_only_with_a_confirmation_from_who_m
 async fn a_maintainer_disconnects() {
     let (state, _fake) = github_state().await;
     let grant = grant(&state).await;
-    expect_json(
-        connect(&state, &bearer_header(), &grant, GITHUB_REPOSITORY_ID).await,
-        StatusCode::OK,
-    )
-    .await;
+    connect(&state, &bearer_header(), &grant).await;
     let body = github_json(&state, "DELETE", "").await;
     assert_eq!(
         body,
@@ -267,11 +228,7 @@ async fn webhooks_disconnect_links_github_confirms_are_gone() {
     let grant = grant(&state).await;
     let installation = serde_json::json!({ "id": INSTALLATION_ID });
 
-    expect_json(
-        connect(&state, &bearer_header(), &grant, GITHUB_REPOSITORY_ID).await,
-        StatusCode::OK,
-    )
-    .await;
+    connect(&state, &bearer_header(), &grant).await;
     let forged = webhook(
         &state,
         "installation",
@@ -323,11 +280,7 @@ async fn webhooks_disconnect_links_github_confirms_are_gone() {
             INSTALLATION_ID,
             github_repository(GITHUB_REPOSITORY_ID, "octo/checks"),
         )];
-        expect_json(
-            connect(&state, &bearer_header(), &grant, GITHUB_REPOSITORY_ID).await,
-            StatusCode::OK,
-        )
-        .await;
+        connect(&state, &bearer_header(), &grant).await;
         match take_away {
             Some(installation_state) => {
                 fake.installation_states

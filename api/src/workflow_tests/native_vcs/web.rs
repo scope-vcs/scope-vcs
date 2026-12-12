@@ -20,16 +20,15 @@ impl Native {
     }
 
     async fn seed_web_files(&self) {
-        self.push(
+        self.push_files(
             "private",
             &owner(),
             &[
-                upsert("/README.md", README),
-                upsert("/README.html", LANDING),
-                upsert("/src/lib.rs", LIB),
-                upsert("/secret/key.txt", KEY),
+                ("/README.md", README),
+                ("/README.html", LANDING),
+                ("/src/lib.rs", LIB),
+                ("/secret/key.txt", KEY),
             ],
-            vec![upload(README), upload(LANDING), upload(LIB), upload(KEY)],
         )
         .await;
     }
@@ -140,30 +139,19 @@ async fn native_web_reads_serve_each_view_only_its_zones() {
 async fn native_history_hides_changes_and_files_outside_the_view() {
     let native = native().await;
     let first = native
-        .push(
+        .push_files(
             "private",
             &owner(),
-            &[upsert("/README.md", README), upsert("/secret/key.txt", KEY)],
-            vec![upload(README), upload(KEY)],
+            &[("/README.md", README), ("/secret/key.txt", KEY)],
         )
         .await;
     let rotated = b"rotated private key\n";
     let hidden = native
-        .push(
-            "private",
-            &owner(),
-            &[upsert("/secret/key.txt", rotated)],
-            vec![upload(rotated)],
-        )
+        .push_files("private", &owner(), &[("/secret/key.txt", rotated)])
         .await;
     let edited = b"# edited public readme\n";
     let last = native
-        .push(
-            "public",
-            &member(),
-            &[upsert("/README.md", edited)],
-            vec![upload(edited)],
-        )
+        .push_files("public", &member(), &[("/README.md", edited)])
         .await;
 
     let full = native

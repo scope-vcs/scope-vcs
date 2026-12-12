@@ -50,31 +50,26 @@ pub(super) async fn native_with(lifecycle: RepoLifecycleState) -> Native {
     let state = test_state_with_repo();
     cache_test_jwks(&state);
     let member_id = scope_postgres::db::scope_user_id_for_auth_identity("clerk", MEMBER_SUBJECT);
-    state
-        .metadata
-        .auth()
-        .insert_user_for_tests(test_user(member_id.clone(), "native-member", MEMBER_EMAIL))
-        .await
-        .unwrap();
-    state
-        .metadata
-        .repositories()
-        .mutate_repository_for_tests(TEST_REPO_ID, move |repo| {
-            repo.repo_config = native_config();
-            repo.bump_content_version();
-            repo.record.lifecycle_state = lifecycle;
-            repo.collaboration.members.push(test_repository_member(
-                TEST_REPO_ID,
-                member_id,
-                RepositoryMemberPermissions {
-                    can_push: true,
-                    can_change_file_visibility: false,
-                    view: ViewId::parse("public").unwrap(),
-                },
-            ));
-        })
-        .await
-        .unwrap();
+    insert_test_user(
+        &state,
+        test_user(member_id.clone(), "native-member", MEMBER_EMAIL),
+    )
+    .await;
+    mutate_test_repo(&state, move |repo| {
+        repo.repo_config = native_config();
+        repo.bump_content_version();
+        repo.record.lifecycle_state = lifecycle;
+        repo.collaboration.members.push(test_repository_member(
+            TEST_REPO_ID,
+            member_id,
+            RepositoryMemberPermissions {
+                can_push: true,
+                can_change_file_visibility: false,
+                view: ViewId::parse("public").unwrap(),
+            },
+        ));
+    })
+    .await;
     Native {
         app: router(state.clone()),
         state,
@@ -117,12 +112,10 @@ impl Native {
         bearer: Option<&str>,
         body: Option<String>,
     ) -> (StatusCode, Vec<u8>) {
-        let response = api_request(self.app.clone(), method, uri, bearer, body.as_deref()).await;
-        let status = response.status();
-        let body = to_bytes(response.into_body(), 64 * 1024 * 1024)
+        self.app
+            .request(method, uri, bearer, body.as_deref())
+            .bytes_with_limit(64 * 1024 * 1024)
             .await
-            .unwrap();
-        (status, body.to_vec())
     }
 
     pub(super) async fn post<T: Serialize>(
@@ -210,6 +203,20 @@ impl Native {
         serde_json::from_slice(&bytes).unwrap()
     }
 
+    pub(super) async fn push_files(
+        &self,
+        view: &str,
+        bearer: &str,
+        files: &[(&str, &[u8])],
+    ) -> ApplyResponse {
+        let ops = files
+            .iter()
+            .map(|(path, contents)| upsert(path, contents))
+            .collect::<Vec<_>>();
+        let uploads = files.iter().map(|(_, contents)| upload(contents)).collect();
+        self.push(view, bearer, &ops, uploads).await
+    }
+
     pub(super) async fn open(&self, view: &str, bearer: &str) -> OpenResponse {
         let request = OpenRequest::head(true);
         self.ok("open", view, bearer, &request).await
@@ -265,17 +272,8 @@ async fn native_vcs_pushes_and_syncs_each_view_through_only_its_zones() {
     let native = native().await;
     let readme = b"# public readme\n".to_vec();
     let key = b"private key material\n".to_vec();
-    let pushed = native
-        .push(
-            "private",
-            &owner(),
-            &[
-                upsert("/README.md", &readme),
-                upsert("/secret/key.txt", &key),
-            ],
-            vec![upload(&readme), upload(&key)],
-        )
-        .await;
+    let files: &[(&str, &[u8])] = &[("/README.md", &readme), ("/secret/key.txt", &key)];
+    let pushed = native.push_files("private", &owner(), files).await;
     assert_eq!(pushed.merged_paths, 2);
     assert_eq!(
         pushed.frontier,
@@ -309,12 +307,7 @@ async fn native_vcs_pushes_and_syncs_each_view_through_only_its_zones() {
 
     let docs = b"member docs\n".to_vec();
     let member_push = native
-        .push(
-            "public",
-            &member(),
-            &[upsert("/docs/a.md", &docs)],
-            vec![upload(&docs)],
-        )
+        .push_files("public", &member(), &[("/docs/a.md", &docs)])
         .await;
     assert_eq!(member_push.frontier, BTreeMap::from([(zone("public"), 2)]));
     let (status, _) = native
@@ -362,12 +355,7 @@ async fn native_vcs_rejects_protected_and_hidden_paths_by_rule_alone() {
     let native = native().await;
     let key = b"key\n".to_vec();
     native
-        .push(
-            "private",
-            &owner(),
-            &[upsert("/secret/key.txt", &key)],
-            vec![upload(&key)],
-        )
+        .push_files("private", &owner(), &[("/secret/key.txt", &key)])
         .await;
     let prepare = |path: &str| PrepareRequest {
         expected_zone_seqs: BTreeMap::new(),
@@ -424,12 +412,7 @@ async fn native_vcs_prepare_never_reveals_private_blobs_to_public_pushers() {
     let native = native().await;
     let secret = b"only the private zone stores these bytes\n".to_vec();
     native
-        .push(
-            "private",
-            &owner(),
-            &[upsert("/secret/key.txt", &secret)],
-            vec![upload(&secret)],
-        )
+        .push_files("private", &owner(), &[("/secret/key.txt", &secret)])
         .await;
     let probe = PrepareRequest {
         expected_zone_seqs: BTreeMap::new(),
@@ -447,12 +430,7 @@ async fn native_vcs_apply_requires_possession_of_every_unpublished_object() {
     let native = native().await;
     let secret = b"hidden private object\n".to_vec();
     native
-        .push(
-            "private",
-            &owner(),
-            &[upsert("/secret/key.txt", &secret)],
-            vec![upload(&secret)],
-        )
+        .push_files("private", &owner(), &[("/secret/key.txt", &secret)])
         .await;
     let ops = [upsert("/docs/copy.txt", &secret)];
     let ticket = native.prepare("public", &member(), &ops).await;
@@ -509,12 +487,7 @@ async fn native_vcs_apply_requires_possession_of_every_unpublished_object() {
     };
     let original: ApplyResponse = native.ok("apply", "public", &member(), &request).await;
     let owner_public = native
-        .push(
-            "public",
-            &owner(),
-            &[upsert("/docs/owner.txt", b"o")],
-            vec![upload(b"o")],
-        )
+        .push_files("public", &owner(), &[("/docs/owner.txt", b"o")])
         .await;
     assert_eq!(owner_public.merged_paths, 1);
 
@@ -547,10 +520,7 @@ async fn native_vcs_apply_requires_possession_of_every_unpublished_object() {
         StatusCode::CONFLICT,
     );
     let reused = b"public now owns a copy\n".to_vec();
-    let first = [upsert("/docs/one.txt", &reused)];
-    native
-        .push("public", &member(), &first, vec![upload(&reused)])
-        .await;
+    native.push_public("/docs/one.txt", &reused).await;
     let second = [upsert("/docs/two.txt", &reused)];
     let prepared = native.prepare("public", &member(), &second).await;
     assert!(prepared.missing_object_ids.is_empty());
@@ -558,17 +528,12 @@ async fn native_vcs_apply_requires_possession_of_every_unpublished_object() {
         .apply_raw("public", &member(), prepared.ticket_id, &second, Vec::new())
         .await;
     assert_eq!(status, StatusCode::OK);
-    native
-        .state
-        .metadata
-        .repositories()
-        .mutate_repository_for_tests(TEST_REPO_ID, |repo| {
-            for member in &mut repo.collaboration.members {
-                member.permissions.can_push = false;
-            }
-        })
-        .await
-        .unwrap();
+    mutate_test_repo(&native.state, |repo| {
+        for member in &mut repo.collaboration.members {
+            member.permissions.can_push = false;
+        }
+    })
+    .await;
     assert_eq!(
         native
             .post("apply", "public", Some(&member()), &request)

@@ -198,12 +198,7 @@ async fn git_push_and_pull_fast_forward_across_native_writes() {
     let readme = b"version one\n".to_vec();
     bridge
         .native
-        .push(
-            "private",
-            &owner(),
-            &[upsert("/README.md", &readme)],
-            vec![upload(&readme)],
-        )
+        .push_files("private", &owner(), &[("/README.md", &readme)])
         .await;
     bridge.clone_ok("private", Some(&owner()), "a").await;
     let first = bridge.ok("a", None, &["rev-parse", "HEAD"]).await;
@@ -220,12 +215,7 @@ async fn git_push_and_pull_fast_forward_across_native_writes() {
     let guide = b"native guide\n".to_vec();
     bridge
         .native
-        .push(
-            "private",
-            &owner(),
-            &[upsert("/docs/guide.md", &guide)],
-            vec![upload(&guide)],
-        )
+        .push_files("private", &owner(), &[("/docs/guide.md", &guide)])
         .await;
     bridge
         .ok("a", Some(&owner()), &["pull", "--quiet", "--ff-only"])

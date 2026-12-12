@@ -50,17 +50,6 @@ impl ObjectBackend for DeleteFailsBackend {
     }
 }
 
-async fn delete_repo(state: &AppState) -> Response {
-    api_request(
-        router(state.clone()),
-        "DELETE",
-        "/v1/repos/owner/repo",
-        Some(&bearer_header()),
-        None,
-    )
-    .await
-}
-
 async fn assert_repo_deleted(state: &AppState) {
     assert!(
         find_repo(state, TEST_REPO_OWNER, TEST_REPO_NAME)
@@ -73,20 +62,18 @@ async fn assert_repo_deleted(state: &AppState) {
 async fn delete_repo_route_requires_owner_and_removes_storage() {
     let state = test_state_with_repo();
     cache_test_jwks(&state);
-    let non_owner = api_request(
-        router(state.clone()),
-        "DELETE",
-        "/v1/repos/owner/repo",
-        Some(&bearer_header_for("user_stranger", "stranger@example.com")),
-        None,
-    )
-    .await;
-    assert_eq!(non_owner.status(), StatusCode::NOT_FOUND);
+    state
+        .delete(
+            "/v1/repos/owner/repo",
+            &bearer_header_for("user_stranger", "stranger@example.com"),
+        )
+        .expect_status(StatusCode::NOT_FOUND)
+        .await;
 
-    let response = delete_repo(&state).await;
-
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = response_json(response).await;
+    let body = state
+        .delete("/v1/repos/owner/repo", &bearer_header())
+        .ok()
+        .await;
     assert_eq!(body["id"], TEST_REPO_ID);
     assert_eq!(body["deleted"], true);
     assert_repo_deleted(&state).await;
@@ -99,9 +86,10 @@ async fn native_repo_deletion_keeps_slab_ledger_rows_until_their_bucket_delete_s
     let big = "slab bytes\n".repeat(32 * 1024);
     seed_main(&state, "initial", &[("/assets/big.txt", big.as_str())]).await;
     assert_eq!(state.test_object_backend.object_count(), 1);
-    let response = delete_repo(&state).await;
-
-    assert_eq!(response.status(), StatusCode::OK);
+    state
+        .delete("/v1/repos/owner/repo", &bearer_header())
+        .expect_status(StatusCode::OK)
+        .await;
     assert_repo_deleted(&state).await;
     let store = state.metadata.native_vcs();
     let ledger = store.list_all_orphan_slabs(i64::MAX, 10).await.unwrap();

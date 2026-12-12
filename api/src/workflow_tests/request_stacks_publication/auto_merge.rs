@@ -9,28 +9,21 @@ async fn authorize_layer(state: &AppState, request_id: &str) -> serde_json::Valu
         .await
         .unwrap()
         .unwrap();
-    expect_json(
-        api_request(
-            router(state.clone()),
-            "POST",
-            &scope_api_contract::routes::repo_request_auto_merge(
+    state
+        .post(
+            scope_api_contract::routes::repo_request_auto_merge(
                 TEST_REPO_OWNER,
                 TEST_REPO_NAME,
                 request_id,
             ),
-            Some(&bearer_header()),
-            Some(
-                &serde_json::json!({
-                    "expected_revision_id": revision.id,
-                    "expected_head_oid": revision.new_head_oid,
-                })
-                .to_string(),
-            ),
+            &bearer_header(),
+            serde_json::json!({
+                "expected_revision_id": revision.id,
+                "expected_head_oid": revision.new_head_oid,
+            }),
         )
-        .await,
-        StatusCode::OK,
-    )
-    .await
+        .ok()
+        .await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

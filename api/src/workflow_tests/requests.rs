@@ -24,10 +24,12 @@ async fn request_list_pages_by_creation_time_and_continues_legacy_id_order() {
     open_fixture(&state, "req_a", 9, "Updated later", "").await;
     let app = router(state);
     let page = async |query: &str| {
-        let uri = format!("/v1/repos/owner/repo/requests?{query}");
-        let response = get(app.clone(), &uri, Some(&bearer_header())).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        response_json(response).await
+        app.get(
+            format!("/v1/repos/owner/repo/requests?{query}"),
+            &bearer_header(),
+        )
+        .ok()
+        .await
     };
 
     let first = page("limit=1").await;
@@ -46,9 +48,7 @@ async fn request_list_pages_by_creation_time_and_continues_legacy_id_order() {
     for cursor in ["v2:4:req:c", "v2:9223372036854775808:req_a"] {
         let uri = format!("/v1/repos/owner/repo/requests?cursor={cursor}");
         assert_eq!(
-            get(app.clone(), &uri, Some(&bearer_header()))
-                .await
-                .status(),
+            app.get(&uri, &bearer_header()).status().await,
             StatusCode::BAD_REQUEST,
             "{cursor}"
         );
@@ -65,32 +65,25 @@ async fn request_lists_and_queues_read_request_metadata() {
         "/v1/repos/owner/repo/requests",
         "/v1/repos/owner/repo/requests/queue?section=unclaimed",
     ] {
-        let response = api_request(app.clone(), "GET", uri, None, None).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        assert!(request_ids(&response_json(response).await).is_empty());
+        assert!(request_ids(&app.get(uri, None).ok().await).is_empty());
     }
 
     create_owner_request(&state, "req_metadata_head", REQUEST_HEAD).await;
-    let submitted = api_request(
-        app.clone(),
-        "POST",
+    app.post(
         "/v1/repos/owner/repo/requests/req_metadata_head/submit",
-        Some(&bearer_header()),
-        Some("{}"),
+        &bearer_header(),
+        "{}",
     )
+    .expect_status(StatusCode::OK)
     .await;
-    assert_eq!(submitted.status(), StatusCode::OK);
 
-    let queue = api_request(
-        app,
-        "GET",
-        "/v1/repos/owner/repo/requests/queue?section=active",
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
-    assert_eq!(queue.status(), StatusCode::OK);
-    let queue = response_json(queue).await;
+    let queue = app
+        .get(
+            "/v1/repos/owner/repo/requests/queue?section=active",
+            &bearer_header(),
+        )
+        .ok()
+        .await;
     assert_eq!(request_ids(&queue), ["req_metadata_head"]);
     let current_main_oid = queue["requests"][0]["request"]["mergeability"]["current_main_oid"]
         .as_str()
@@ -117,16 +110,13 @@ async fn private_request_reads_use_the_native_main_head() {
         .unwrap()
         .main_oid;
 
-    let response = api_request(
-        router(state),
-        "GET",
-        "/v1/repos/owner/repo/requests/req_native_head",
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = response_json(response).await;
+    let body = state
+        .get(
+            "/v1/repos/owner/repo/requests/req_native_head",
+            &bearer_header(),
+        )
+        .ok()
+        .await;
     assert_eq!(
         body["request"]["mergeability"]["current_main_oid"],
         head_oid
@@ -141,16 +131,14 @@ async fn rejected_draft_merge_records_only_a_stable_failure() {
     let (analytics, recording) = scope_product_analytics::ProductAnalytics::recording();
     state.product_analytics = analytics;
 
-    let response = api_request(
-        router(state.clone()),
-        "POST",
-        "/v1/repos/owner/repo/requests/req_draft_merge/merge",
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
-
-    assert_eq!(response.status(), StatusCode::CONFLICT);
+    state
+        .post(
+            "/v1/repos/owner/repo/requests/req_draft_merge/merge",
+            &bearer_header(),
+            None,
+        )
+        .expect_status(StatusCode::CONFLICT)
+        .await;
     assert_eq!(recording.event_names(), ["operation:failure"]);
     assert_eq!(
         recording.property(0, "operation"),
@@ -162,15 +150,14 @@ async fn rejected_draft_merge_records_only_a_stable_failure() {
     );
     assert_eq!(recording.property(0, "request_id"), None);
 
-    let missing = api_request(
-        router(state.clone()),
-        "POST",
-        "/v1/repos/owner/repo/requests/private-filename.rs/merge",
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
-    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    state
+        .post(
+            "/v1/repos/owner/repo/requests/private-filename.rs/merge",
+            &bearer_header(),
+            None,
+        )
+        .expect_status(StatusCode::NOT_FOUND)
+        .await;
     assert_eq!(
         recording.event_names(),
         ["operation:failure", "operation:failure"]
@@ -183,15 +170,13 @@ async fn rejected_draft_merge_records_only_a_stable_failure() {
 
     let app = router(state.clone());
     submit_request(app.clone(), "req_draft_merge", &bearer_header()).await;
-    let unready = api_request(
-        app,
-        "POST",
+    app.post(
         "/v1/repos/owner/repo/requests/req_draft_merge/merge",
-        Some(&bearer_header()),
+        &bearer_header(),
         None,
     )
+    .expect_status(StatusCode::CONFLICT)
     .await;
-    assert_eq!(unready.status(), StatusCode::CONFLICT);
     let names = recording.event_names();
     assert_eq!(names[2..], ["request:request_submit", "operation:failure"]);
     assert_eq!(recording.property(2, "source"), Some("web".into()));
@@ -230,12 +215,7 @@ async fn request_reads_apply_one_viewer_aware_policy_across_lists_and_exact_surf
             "request-unrelated@example.com",
         ),
     ] {
-        state
-            .metadata
-            .auth()
-            .insert_user_for_tests(user)
-            .await
-            .unwrap();
+        insert_test_user(&state, user).await;
     }
 
     create_public_request(&state, "req_never", author_id.clone(), REQUEST_HEAD).await;
@@ -266,88 +246,50 @@ async fn request_reads_apply_one_viewer_aware_policy_across_lists_and_exact_surf
         .unwrap();
 
     let app = router(state);
-    let anonymous_list = response_json(
-        api_request(
-            app.clone(),
-            "GET",
-            "/v1/repos/owner/repo/requests",
-            None,
-            None,
-        )
-        .await,
-    )
-    .await;
+    let anonymous_list = app.get("/v1/repos/owner/repo/requests", None).json().await;
     assert_eq!(request_ids(&anonymous_list), vec!["req_ready_public"]);
     assert_eq!(anonymous_list["requests"][0]["submitted_at_unix"], 4);
 
     let unrelated = bearer_header_for("request_unrelated", "request-unrelated@example.com");
     for suffix in ["req_never", "req_never/timeline", "req_never/activity"] {
         assert_eq!(
-            api_request(
-                app.clone(),
-                "GET",
-                &format!("/v1/repos/owner/repo/requests/{suffix}"),
-                Some(&unrelated),
-                None
+            app.get(
+                format!("/v1/repos/owner/repo/requests/{suffix}"),
+                &unrelated
             )
-            .await
-            .status(),
+            .status()
+            .await,
             StatusCode::NOT_FOUND
         );
     }
     for request_id in ["req_ready_public"] {
         assert_eq!(
-            api_request(
-                app.clone(),
-                "GET",
-                &format!("/v1/repos/owner/repo/requests/{request_id}"),
-                None,
-                None
-            )
-            .await
-            .status(),
+            app.get(format!("/v1/repos/owner/repo/requests/{request_id}"), None)
+                .status()
+                .await,
             StatusCode::OK
         );
     }
     assert_eq!(
-        api_request(
-            app.clone(),
-            "GET",
-            "/v1/repos/owner/repo/requests/req_private_matrix",
-            None,
-            None
-        )
-        .await
-        .status(),
+        app.get("/v1/repos/owner/repo/requests/req_private_matrix", None)
+            .status()
+            .await,
         StatusCode::NOT_FOUND
     );
 
     let invitee = bearer_header_for("request_invitee", "request-invitee@example.com");
-    let invitee_list = response_json(
-        api_request(
-            app.clone(),
-            "GET",
-            "/v1/repos/owner/repo/requests",
-            Some(&invitee),
-            None,
-        )
-        .await,
-    )
-    .await;
+    let invitee_list = app
+        .get("/v1/repos/owner/repo/requests", &invitee)
+        .json()
+        .await;
     assert_eq!(
         request_ids(&invitee_list),
         vec!["req_never", "req_ready_public"]
     );
-    let invitee_detail = api_request(
-        app.clone(),
-        "GET",
-        "/v1/repos/owner/repo/requests/req_never",
-        Some(&invitee),
-        None,
-    )
-    .await;
-    assert_eq!(invitee_detail.status(), StatusCode::OK);
-    let invitee_detail = response_json(invitee_detail).await;
+    let invitee_detail = app
+        .get("/v1/repos/owner/repo/requests/req_never", &invitee)
+        .ok()
+        .await;
     assert_eq!(
         invitee_detail["request"]["invitees"][0]["user"]["handle"],
         "request-invitee"
@@ -373,65 +315,54 @@ async fn request_reads_apply_one_viewer_aware_policy_across_lists_and_exact_surf
         false
     );
 
-    let maintainer_list = response_json(
-        api_request(
-            app.clone(),
-            "GET",
-            "/v1/repos/owner/repo/requests",
-            Some(&bearer_header()),
-            None,
-        )
-        .await,
-    )
-    .await;
+    let maintainer_list = app
+        .get("/v1/repos/owner/repo/requests", &bearer_header())
+        .json()
+        .await;
     assert_eq!(
         request_ids(&maintainer_list),
         vec!["req_private_matrix", "req_ready_public"]
     );
     for request_id in ["req_private_matrix"] {
         assert_eq!(
-            api_request(
-                app.clone(),
-                "GET",
-                &format!("/v1/repos/owner/repo/requests/{request_id}"),
-                Some(&bearer_header()),
-                None
+            app.get(
+                format!("/v1/repos/owner/repo/requests/{request_id}"),
+                &bearer_header()
             )
-            .await
-            .status(),
+            .status()
+            .await,
             StatusCode::OK
         );
     }
     for suffix in ["req_never", "req_never/timeline", "req_never/activity"] {
         assert_eq!(
-            api_request(
-                app.clone(),
-                "GET",
-                &format!("/v1/repos/owner/repo/requests/{suffix}"),
-                Some(&bearer_header()),
-                None
+            app.get(
+                format!("/v1/repos/owner/repo/requests/{suffix}"),
+                &bearer_header()
             )
-            .await
-            .status(),
+            .status()
+            .await,
             StatusCode::NOT_FOUND
         );
     }
     assert_eq!(
-        api_request(
-            app.clone(),
-            "PATCH",
+        app.patch(
             "/v1/repos/owner/repo/requests/req_never",
-            Some(&bearer_header()),
-            Some(r#"{"title":"Maintainer must not see this"}"#)
+            &bearer_header(),
+            r#"{"title":"Maintainer must not see this"}"#
         )
-        .await
-        .status(),
+        .status()
+        .await,
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        api_request(app, "POST", "/v1/repos/owner/repo/requests/req_never/timeline", Some(&bearer_header()), Some(r#"{"body_markdown":"Maintainer must not see this","client_discussion_id":"hidden"}"#))
-        .await
-        .status(),
+        app.post(
+            "/v1/repos/owner/repo/requests/req_never/timeline",
+            &bearer_header(),
+            r#"{"body_markdown":"Maintainer must not see this","client_discussion_id":"hidden"}"#
+        )
+        .status()
+        .await,
         StatusCode::NOT_FOUND
     );
 }
@@ -447,12 +378,7 @@ async fn invitee_routes_enforce_exact_handles_roles_leave_and_private_exclusion(
         test_user(&invitee_id, "invite-target", "invite-target@example.com"),
         test_user(&other_id, "invite-other", "invite-other@example.com"),
     ] {
-        state
-            .metadata
-            .auth()
-            .insert_user_for_tests(user)
-            .await
-            .unwrap();
+        insert_test_user(&state, user).await;
     }
     create_public_request(&state, "req_invites", author_id.clone(), REQUEST_HEAD).await;
     create_owner_request(&state, "req_private_invites", REQUEST_HEAD).await;
@@ -460,57 +386,28 @@ async fn invitee_routes_enforce_exact_handles_roles_leave_and_private_exclusion(
     let author = bearer_header_for("invite_author", "invite-author@example.com");
     let invitee = bearer_header_for("invite_target", "invite-target@example.com");
 
-    let wrong_case = api_request(
-        app.clone(),
-        "PUT",
-        "/v1/repos/owner/repo/requests/req_invites/invitees",
-        Some(&author),
-        Some(r#"{"handle":"Invite-Target"}"#),
-    )
-    .await;
-    assert_eq!(wrong_case.status(), StatusCode::NOT_FOUND);
+    let invitees = "/v1/repos/owner/repo/requests/req_invites/invitees";
+    app.put(invitees, &author, r#"{"handle":"Invite-Target"}"#)
+        .expect_status(StatusCode::NOT_FOUND)
+        .await;
 
-    let added = api_request(
-        app.clone(),
-        "PUT",
-        "/v1/repos/owner/repo/requests/req_invites/invitees",
-        Some(&author),
-        Some(r#"{"handle":"invite-target"}"#),
-    )
-    .await;
-    assert_eq!(added.status(), StatusCode::OK);
-    let added = response_json(added).await;
+    let added = app
+        .put(invitees, &author, r#"{"handle":"invite-target"}"#)
+        .ok()
+        .await;
     assert_eq!(added["invitee"]["user"]["handle"], "invite-target");
     assert_eq!(added["request"]["invitees"].as_array().unwrap().len(), 1);
-    let invitee_manage = api_request(
-        app.clone(),
-        "PUT",
-        "/v1/repos/owner/repo/requests/req_invites/invitees",
-        Some(&invitee),
-        Some(r#"{"handle":"invite-other"}"#),
-    )
-    .await;
-    assert_eq!(invitee_manage.status(), StatusCode::FORBIDDEN);
+    app.put(invitees, &invitee, r#"{"handle":"invite-other"}"#)
+        .expect_status(StatusCode::FORBIDDEN)
+        .await;
 
-    let left = api_request(
-        app.clone(),
-        "DELETE",
-        "/v1/repos/owner/repo/requests/req_invites/invitees/me",
-        Some(&invitee),
-        None,
-    )
-    .await;
-    assert_eq!(left.status(), StatusCode::OK);
+    app.delete(format!("{invitees}/me"), &invitee)
+        .expect_status(StatusCode::OK)
+        .await;
     assert_eq!(
-        api_request(
-            app.clone(),
-            "GET",
-            "/v1/repos/owner/repo/requests/req_invites",
-            Some(&invitee),
-            None
-        )
-        .await
-        .status(),
+        app.get("/v1/repos/owner/repo/requests/req_invites", &invitee)
+            .status()
+            .await,
         StatusCode::NOT_FOUND
     );
 
@@ -527,34 +424,25 @@ async fn invitee_routes_enforce_exact_handles_roles_leave_and_private_exclusion(
         .await
         .unwrap();
 
-    let maintainer_add = api_request(
-        app.clone(),
-        "PUT",
-        "/v1/repos/owner/repo/requests/req_invites/invitees",
-        Some(&bearer_header()),
-        Some(r#"{"handle":"invite-target"}"#),
-    )
-    .await;
-    assert_eq!(maintainer_add.status(), StatusCode::OK);
-    let maintainer_remove = api_request(
-        app.clone(),
+    app.put(invitees, &bearer_header(), r#"{"handle":"invite-target"}"#)
+        .expect_status(StatusCode::OK)
+        .await;
+    app.request(
         "DELETE",
-        "/v1/repos/owner/repo/requests/req_invites/invitees",
-        Some(&bearer_header()),
-        Some(r#"{"handle":"invite-target"}"#),
+        invitees,
+        &bearer_header(),
+        r#"{"handle":"invite-target"}"#,
     )
+    .expect_status(StatusCode::OK)
     .await;
-    assert_eq!(maintainer_remove.status(), StatusCode::OK);
 
-    let private_add = api_request(
-        app,
-        "PUT",
+    app.put(
         "/v1/repos/owner/repo/requests/req_private_invites/invitees",
-        Some(&bearer_header()),
-        Some(r#"{"handle":"invite-target"}"#),
+        &bearer_header(),
+        r#"{"handle":"invite-target"}"#,
     )
+    .expect_status(StatusCode::CONFLICT)
     .await;
-    assert_eq!(private_add.status(), StatusCode::CONFLICT);
 }
 
 fn request_ids(body: &serde_json::Value) -> Vec<&str> {

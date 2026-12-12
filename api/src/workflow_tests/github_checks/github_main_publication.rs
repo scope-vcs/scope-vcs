@@ -1,8 +1,5 @@
-use super::super::{
-    fake_github::{
-        INSTALLATION_ID, InstallationState, WEBHOOK_SECRET, github_api, github_json, webhook,
-    },
-    native_vcs::{upload, upsert},
+use super::super::fake_github::{
+    INSTALLATION_ID, InstallationState, WEBHOOK_SECRET, github_api, github_json, webhook,
 };
 use super::carrier_pull_requests::{opted_in_request, pull_request_pass};
 use super::*;
@@ -31,11 +28,8 @@ async fn scope_main() -> ScopeMain {
 
 impl ScopeMain {
     async fn push(&self, content: &str) -> String {
-        let bytes = content.as_bytes();
-        let ops = [upsert("/README.md", bytes)];
-        self.native
-            .push("private", &owner(), &ops, vec![upload(bytes)])
-            .await;
+        let files = [("/README.md", content.as_bytes())];
+        self.native.push_files("private", &owner(), &files).await;
         native_main_oid(&self.state).await
     }
 
@@ -44,15 +38,15 @@ impl ScopeMain {
     }
 }
 
-pub(super) async fn set_publication(state: &AppState, enabled: bool) -> Response {
+pub(super) fn set_publication(state: &AppState, enabled: bool) -> Call {
+    let body = serde_json::json!({ "enabled": enabled });
     github_api(
         state,
         "PUT",
         "/main-publication",
         &bearer_header(),
-        Some(serde_json::json!({ "enabled": enabled })),
+        Some(body),
     )
-    .await
 }
 
 async fn publication(state: &AppState) -> serde_json::Value {
@@ -72,7 +66,7 @@ async fn an_authorized_main_push_reaches_github_main_only_while_publishing_is_on
     assert_eq!(push_pass(state, unix_now()).await, 0);
     assert_eq!(fake.branch_head("main"), None);
 
-    let enabled = expect_json(set_publication(state, true).await, StatusCode::OK).await;
+    let enabled = set_publication(state, true).ok().await;
     assert_eq!(enabled["connection"]["main_publication"]["enabled"], true);
     let published = main.push("published\n").await;
     assert_eq!(push_pass(state, unix_now()).await, 1);
@@ -82,12 +76,12 @@ async fn an_authorized_main_push_reaches_github_main_only_while_publishing_is_on
     assert_eq!(latest["commit_oid"], published);
     assert_eq!(latest["error"], serde_json::Value::Null);
 
-    expect_json(set_publication(state, false).await, StatusCode::OK).await;
+    set_publication(state, false).ok().await;
     main.push("after publishing\n").await;
     assert_eq!(push_pass(state, unix_now()).await, 0);
     assert_eq!(main.github_readme().as_deref(), Some("published\n"));
 
-    expect_json(set_publication(state, true).await, StatusCode::OK).await;
+    set_publication(state, true).ok().await;
     assert_eq!(push_pass(state, unix_now()).await, 1);
     assert_eq!(main.github_readme().as_deref(), Some("after publishing\n"));
     fake.installation_states
@@ -128,7 +122,7 @@ async fn github_main_with_commits_scope_lacks_is_never_forced_and_gives_up_at_on
     .unwrap();
     let github_only = git_head_oid(&elsewhere);
 
-    expect_json(set_publication(state, true).await, StatusCode::OK).await;
+    set_publication(state, true).ok().await;
     let scope_head = main.push("only on Scope\n").await;
     assert_eq!(push_pass(state, unix_now()).await, 1);
     assert_eq!(fake.branch_head("main"), Some(github_only.clone()));
@@ -144,7 +138,7 @@ async fn github_main_with_commits_scope_lacks_is_never_forced_and_gives_up_at_on
 async fn main_is_not_published_to_a_github_repository_that_became_public_unconfirmed() {
     let main = scope_main().await;
     let (state, fake) = (&main.state, &main.fake);
-    expect_json(set_publication(state, true).await, StatusCode::OK).await;
+    set_publication(state, true).ok().await;
     for (_, repository) in fake.installation_repositories.lock().unwrap().iter_mut() {
         repository["private"] = serde_json::json!(false);
     }
@@ -156,20 +150,22 @@ async fn main_is_not_published_to_a_github_repository_that_became_public_unconfi
     assert_eq!(latest["error"], MAIN_WITHHELD_MESSAGE);
     assert_eq!(publication(state).await["enabled"], false);
 
-    let refused = expect_json(set_publication(state, true).await, StatusCode::CONFLICT).await;
+    let refused = set_publication(state, true)
+        .expect(StatusCode::CONFLICT)
+        .await;
     assert_eq!(refused["message"], MAIN_WITHHELD_MESSAGE);
 }
 
 async fn merged_carrier() -> OwnerRequest {
     let request = opted_in_request().await;
     let (state, fake) = (&request.state, &request.fake);
-    expect_json(set_publication(state, true).await, StatusCode::OK).await;
+    set_publication(state, true).ok().await;
     push_pass(state, unix_now()).await;
     assert_eq!(pull_request_pass(state).await, 1);
     request
         .deliver(&[(1, REQUIRED_CHECK, Some("success"))])
         .await;
-    expect_json(merge(state, &request.request_id).await, StatusCode::OK).await;
+    merge(state, &request.request_id).ok().await;
     assert_eq!(fake.pulls.pull(1)["state"], "open");
     request
 }
@@ -231,12 +227,7 @@ async fn a_merged_carrier_waits_for_github_to_recognize_its_exact_head() {
     let bytes = b"after cleanup";
     request
         .native
-        .push(
-            "private",
-            &owner(),
-            &[upsert("/later", bytes)],
-            vec![upload(bytes)],
-        )
+        .push_files("private", &owner(), &[("/later", bytes)])
         .await;
     push_pass(state, unix_now()).await;
     assert_eq!(fake.branch_head("main^"), Some(published));
@@ -255,12 +246,7 @@ async fn a_coalesced_publication_preserves_the_merge_and_the_later_tree() {
     let bytes = b"newer";
     request
         .native
-        .push(
-            "private",
-            &owner(),
-            &[upsert(REQUEST_FILE, bytes)],
-            vec![upload(bytes)],
-        )
+        .push_files("private", &owner(), &[(REQUEST_FILE, bytes)])
         .await;
     push_pass(state, unix_now()).await;
     assert_eq!(fake.branch_head("main^^2"), Some(tested));
@@ -311,7 +297,7 @@ async fn squashed_publication_includes_each_reviewed_head_since_the_last_anchor(
     let second = OwnerRequest::start(native, fake.clone(), ("private", owner()), "other").await;
     second.revise_files(&[("/other.txt", b"other")]).await;
     second.native.submit(&owner(), &second.request_id).await;
-    expect_json(set_publication(state, true).await, StatusCode::OK).await;
+    set_publication(state, true).ok().await;
     push_pass(state, unix_now()).await;
     assert_eq!(pull_request_pass(state).await, 2);
     let previous = fake.branch_head("main").unwrap();
@@ -319,7 +305,7 @@ async fn squashed_publication_includes_each_reviewed_head_since_the_last_anchor(
         request
             .deliver(&[(1, REQUIRED_CHECK, Some("success"))])
             .await;
-        expect_json(merge(state, &request.request_id).await, StatusCode::OK).await;
+        merge(state, &request.request_id).ok().await;
     }
     first.native.prune_public().await;
     push_pass(state, unix_now()).await;

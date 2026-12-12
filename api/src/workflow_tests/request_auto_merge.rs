@@ -26,16 +26,11 @@ async fn open_request_with_revision(
     let state = test_state_with_readme().await;
     cache_test_jwks(&state);
     if author_user_id != test_owner_id() {
-        state
-            .metadata
-            .auth()
-            .insert_user_for_tests(test_user(
-                &author_user_id,
-                "auto-merge-public",
-                PUBLIC_AUTO_EMAIL,
-            ))
-            .await
-            .unwrap();
+        insert_test_user(
+            &state,
+            test_user(&author_user_id, "auto-merge-public", PUBLIC_AUTO_EMAIL),
+        )
+        .await;
     }
     let repo = find_repo(&state, TEST_REPO_OWNER, TEST_REPO_NAME)
         .await
@@ -125,47 +120,21 @@ async fn record_revision(
     event_id
 }
 
-async fn auto_merge_json(
-    app: axum::Router,
-    method: &str,
-    request_id: &str,
-    body: Option<&str>,
-    expected: StatusCode,
-) -> serde_json::Value {
-    let bearer = bearer_header();
-    expect_json(
-        api_request(
-            app,
-            method,
-            &auto_merge_route(request_id),
-            Some(&bearer),
-            body,
-        )
-        .await,
-        expected,
-    )
-    .await
-}
-
 async fn authorize(
     app: axum::Router,
     request_id: &str,
     revision_id: &str,
     head_oid: &str,
 ) -> serde_json::Value {
-    auto_merge_json(
-        app,
-        "POST",
-        request_id,
-        Some(
-            &serde_json::json!({
-                "expected_revision_id": revision_id,
-                "expected_head_oid": head_oid,
-            })
-            .to_string(),
-        ),
-        StatusCode::OK,
+    app.post(
+        auto_merge_route(request_id),
+        &bearer_header(),
+        serde_json::json!({
+            "expected_revision_id": revision_id,
+            "expected_head_oid": head_oid,
+        }),
     )
+    .ok()
     .await
 }
 
@@ -174,7 +143,10 @@ async fn current_authorization(
     request_id: &str,
     head_oid: &str,
 ) -> (serde_json::Value, serde_json::Value) {
-    let ready = auto_merge_json(app.clone(), "GET", request_id, None, StatusCode::OK).await;
+    let ready = app
+        .get(auto_merge_route(request_id), &bearer_header())
+        .ok()
+        .await;
     let revision_id = ready["revision_id"].as_str().unwrap();
     let active = authorize(app, request_id, revision_id, head_oid).await;
     (ready, active)
@@ -257,7 +229,10 @@ async fn authorization_is_bound_to_the_exact_revision_and_only_the_current_inten
     let app = router(state.clone());
     let bearer = bearer_header();
 
-    let initial = auto_merge_json(app.clone(), "GET", AUTO_REQUEST_ID, None, StatusCode::OK).await;
+    let initial = app
+        .get(auto_merge_route(AUTO_REQUEST_ID), &bearer)
+        .ok()
+        .await;
     assert_eq!(initial["revision_id"], revision_id);
     assert_eq!(initial["head_oid"], SECOND_HEAD);
     assert!(initial["intent"].is_null());
@@ -273,15 +248,9 @@ async fn authorization_is_bound_to_the_exact_revision_and_only_the_current_inten
             "expected_head_oid": THIRD_HEAD,
         }),
     ] {
-        let stale = api_request(
-            app.clone(),
-            "POST",
-            &auto_merge_route(AUTO_REQUEST_ID),
-            Some(&bearer),
-            Some(&body.to_string()),
-        )
-        .await;
-        assert_eq!(stale.status(), StatusCode::CONFLICT);
+        app.post(auto_merge_route(AUTO_REQUEST_ID), &bearer, body)
+            .expect_status(StatusCode::CONFLICT)
+            .await;
     }
 
     let authorized = authorize(app.clone(), AUTO_REQUEST_ID, &revision_id, SECOND_HEAD).await;
@@ -292,39 +261,39 @@ async fn authorization_is_bound_to_the_exact_revision_and_only_the_current_inten
     assert_eq!(authorized["can_cancel"], true);
     let intent_id = authorized["intent"]["id"].as_str().unwrap();
 
-    let stale_cancel = api_request(
-        app.clone(),
+    app.request(
         "DELETE",
-        &auto_merge_route(AUTO_REQUEST_ID),
-        Some(&bearer),
-        Some(r#"{"expected_intent_id":"stale-intent"}"#),
+        auto_merge_route(AUTO_REQUEST_ID),
+        &bearer,
+        r#"{"expected_intent_id":"stale-intent"}"#,
     )
+    .expect_status(StatusCode::CONFLICT)
     .await;
-    assert_eq!(stale_cancel.status(), StatusCode::CONFLICT);
 
-    let canceled = auto_merge_json(
-        app.clone(),
-        "DELETE",
-        AUTO_REQUEST_ID,
-        Some(&serde_json::json!({ "expected_intent_id": intent_id }).to_string()),
-        StatusCode::OK,
-    )
-    .await;
+    let canceled = app
+        .request(
+            "DELETE",
+            auto_merge_route(AUTO_REQUEST_ID),
+            &bearer,
+            serde_json::json!({ "expected_intent_id": intent_id }),
+        )
+        .ok()
+        .await;
     assert_eq!(canceled["intent"]["status"], "Cancelled");
     assert_eq!(canceled["can_cancel"], false);
     assert_eq!(reconcile(&state, unix_now()).await, 0);
 
     authorize(app.clone(), AUTO_REQUEST_ID, &revision_id, SECOND_HEAD).await;
-    let closed = api_request(
-        app.clone(),
-        "DELETE",
-        &format!("/v1/repos/{TEST_REPO_ID}/requests/{AUTO_REQUEST_ID}"),
-        Some(&bearer),
-        None,
+    app.delete(
+        format!("/v1/repos/{TEST_REPO_ID}/requests/{AUTO_REQUEST_ID}"),
+        &bearer,
     )
+    .expect_status(StatusCode::OK)
     .await;
-    assert_eq!(closed.status(), StatusCode::OK);
-    let stopped = auto_merge_json(app, "GET", AUTO_REQUEST_ID, None, StatusCode::OK).await;
+    let stopped = app
+        .get(auto_merge_route(AUTO_REQUEST_ID), &bearer)
+        .ok()
+        .await;
     assert_stopped(&stopped, "RequestClosed");
     assert_eq!(recorded_stop_reasons(&recording), ["request_closed"]);
 }
@@ -346,7 +315,10 @@ async fn successful_reconciliation_merges_the_authorized_head_once() {
     assert_eq!(scheduled["can_cancel"], true);
 
     assert_eq!(reconcile(&fixture.native.state, unix_now()).await, 1);
-    let fulfilled = auto_merge_json(app, "GET", &fixture.request_id, None, StatusCode::OK).await;
+    let fulfilled = app
+        .get(auto_merge_route(&fixture.request_id), &bearer_header())
+        .ok()
+        .await;
     assert_eq!(fulfilled["intent"]["status"], "Fulfilled");
     assert_eq!(fulfilled["intent"]["head_oid"], request_head);
     assert_eq!(fulfilled["can_cancel"], false);
@@ -401,62 +373,41 @@ async fn only_someone_who_may_merge_can_enable_auto_merge() {
         )
         .await;
         if !actor_authors_request {
-            state
-                .metadata
-                .auth()
-                .insert_user_for_tests(test_user(&actor_id, "auto-merge-member", PUBLIC_AUTO_EMAIL))
-                .await
-                .unwrap();
-            state
-                .metadata
-                .repositories()
-                .mutate_repository_for_tests(TEST_REPO_ID, |repo| {
-                    repo.collaboration.members.push(test_repository_member(
-                        TEST_REPO_ID,
-                        actor_id.clone(),
-                        RepositoryMemberPermissions {
-                            can_push: true,
-                            can_change_file_visibility: false,
-                            view: ViewId::parse("public").unwrap(),
-                        },
-                    ));
-                })
-                .await
-                .unwrap();
+            insert_test_user(
+                &state,
+                test_user(&actor_id, "auto-merge-member", PUBLIC_AUTO_EMAIL),
+            )
+            .await;
+            mutate_test_repo(&state, |repo| {
+                repo.collaboration.members.push(test_repository_member(
+                    TEST_REPO_ID,
+                    actor_id.clone(),
+                    RepositoryMemberPermissions {
+                        can_push: true,
+                        can_change_file_visibility: false,
+                        view: ViewId::parse("public").unwrap(),
+                    },
+                ));
+            })
+            .await;
         }
         let app = router(state.clone());
         let actor_bearer = bearer_header_for(PUBLIC_AUTO_SUBJECT, PUBLIC_AUTO_EMAIL);
-        let actor_view = || async {
-            expect_json(
-                api_request(
-                    app.clone(),
-                    "GET",
-                    &auto_merge_route(request_id),
-                    Some(&actor_bearer),
-                    None,
-                )
-                .await,
-                StatusCode::OK,
-            )
-            .await
-        };
+        let actor_view = || app.get(auto_merge_route(request_id), &actor_bearer).ok();
 
         assert_eq!(actor_view().await["can_enable"], false, "{request_id}");
-        let refused = api_request(
-            app.clone(),
-            "POST",
-            &auto_merge_route(request_id),
-            Some(&actor_bearer),
-            Some(
-                &serde_json::json!({
+        let refused = app
+            .post(
+                auto_merge_route(request_id),
+                &actor_bearer,
+                serde_json::json!({
                     "expected_revision_id": revision_id,
                     "expected_head_oid": SECOND_HEAD,
-                })
-                .to_string(),
-            ),
-        )
-        .await;
-        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{request_id}");
+                }),
+            )
+            .status()
+            .await;
+        assert_eq!(refused, StatusCode::FORBIDDEN, "{request_id}");
         assert!(
             state
                 .metadata
@@ -467,8 +418,10 @@ async fn only_someone_who_may_merge_can_enable_auto_merge() {
                 .is_none()
         );
 
-        let owner_view =
-            auto_merge_json(app.clone(), "GET", request_id, None, StatusCode::OK).await;
+        let owner_view = app
+            .get(auto_merge_route(request_id), &bearer_header())
+            .ok()
+            .await;
         assert_eq!(owner_view["can_enable"], true);
         let authorized = authorize(app.clone(), request_id, &revision_id, SECOND_HEAD).await;
         assert_eq!(authorized["intent"]["status"], "Active");

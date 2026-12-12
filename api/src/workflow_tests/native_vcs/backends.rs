@@ -9,36 +9,15 @@ async fn new_repositories_are_native_and_the_legacy_git_backend_is_refused() {
         if let Some(backend) = backend {
             body["vcs_backend"] = backend.into();
         }
-        let (status, bytes) = native
-            .call(
-                "POST",
-                routes::REPOS,
-                Some(&owner()),
-                Some(body.to_string()),
-            )
-            .await;
-        assert_eq!(
-            status,
-            StatusCode::OK,
-            "{}",
-            String::from_utf8_lossy(&bytes)
-        );
-        let created: CreateRepoResponse = serde_json::from_slice(&bytes).unwrap();
+        let created: CreateRepoResponse =
+            native.app.post(routes::REPOS, &owner(), body).ok_as().await;
         assert_eq!(created.repo.vcs_backend, WireVcsBackend::Native);
         let uri = routes::repo(TEST_REPO_OWNER, name);
-        let (status, bytes) = native.call("GET", &uri, Some(&owner()), None).await;
-        assert_eq!(status, StatusCode::OK);
-        let stored: RepoSummaryResponse = serde_json::from_slice(&bytes).unwrap();
+        let stored: RepoSummaryResponse = native.app.get(uri, &owner()).ok_as().await;
         assert_eq!(stored.vcs_backend, WireVcsBackend::Native);
     }
-    let (status, bytes) = native
-        .call(
-            "POST",
-            routes::REPOS,
-            Some(&owner()),
-            Some(serde_json::json!({"name": "git-repo", "vcs_backend": "git"}).to_string()),
-        )
-        .await;
+    let body = serde_json::json!({"name": "git-repo", "vcs_backend": "git"});
+    let (status, bytes) = native.app.post(routes::REPOS, &owner(), body).bytes().await;
     assert_eq!(
         status,
         StatusCode::BAD_REQUEST,
@@ -47,8 +26,10 @@ async fn new_repositories_are_native_and_the_legacy_git_backend_is_refused() {
     );
     assert!(String::from_utf8_lossy(&bytes).contains("legacy Git backend is retired"));
     let uri = routes::repo(TEST_REPO_OWNER, "git-repo");
-    let (status, _) = native.call("GET", &uri, Some(&owner()), None).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        native.app.get(uri, &owner()).status().await,
+        StatusCode::NOT_FOUND
+    );
 }
 
 #[tokio::test]
@@ -59,17 +40,11 @@ async fn retired_legacy_git_endpoints_answer_with_an_upgrade_hint() {
         routes::repo_push_intents(TEST_REPO_OWNER, TEST_REPO_NAME),
         routes::repo_request_revision_context(TEST_REPO_OWNER, TEST_REPO_NAME, "req_any"),
     ] {
-        let (status, _) = native
-            .call("POST", &uri, None, Some("{}".to_string()))
-            .await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
-        let (status, _) = native
-            .call("POST", &uri, Some(&outsider), Some("{}".to_string()))
-            .await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
-        let (status, bytes) = native
-            .call("POST", &uri, Some(&owner()), Some("{}".to_string()))
-            .await;
+        let anonymous = native.app.post(&uri, None, "{}").status().await;
+        assert_eq!(anonymous, StatusCode::UNAUTHORIZED, "{uri}");
+        let hidden = native.app.post(&uri, &outsider, "{}").status().await;
+        assert_eq!(hidden, StatusCode::NOT_FOUND, "{uri}");
+        let (status, bytes) = native.app.post(&uri, &owner(), "{}").bytes().await;
         let text = String::from_utf8_lossy(&bytes);
         assert_eq!(status, StatusCode::CONFLICT, "{uri}: {text}");
         assert!(text.contains("update the Scope CLI"), "{uri}: {text}");
@@ -78,8 +53,10 @@ async fn retired_legacy_git_endpoints_answer_with_an_upgrade_hint() {
         "{}/projection-preview?view=public",
         routes::repo(TEST_REPO_OWNER, TEST_REPO_NAME)
     );
-    let (status, _) = native.call("GET", &preview, Some(&owner()), None).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        native.app.get(preview, &owner()).status().await,
+        StatusCode::NOT_FOUND
+    );
 }
 
 #[tokio::test]
@@ -121,12 +98,7 @@ async fn native_vcs_seals_inline_objects_at_rest() {
     let native = native().await;
     let secret = b"inline private bytes never stored in the clear\n".to_vec();
     native
-        .push(
-            "private",
-            &owner(),
-            &[upsert("/secret/inline.txt", &secret)],
-            vec![upload(&secret)],
-        )
+        .push_files("private", &owner(), &[("/secret/inline.txt", &secret)])
         .await;
     let stored = native
         .state

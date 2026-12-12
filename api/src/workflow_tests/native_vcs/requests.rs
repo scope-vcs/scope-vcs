@@ -209,11 +209,10 @@ impl Native {
     }
 
     pub(in crate::workflow_tests) async fn seed_main(&self) {
-        self.push(
+        self.push_files(
             "private",
             &owner(),
-            &[upsert("/README.md", README), upsert("/secret/key.txt", KEY)],
-            vec![upload(README), upload(KEY)],
+            &[("/README.md", README), ("/secret/key.txt", KEY)],
         )
         .await;
     }
@@ -339,12 +338,7 @@ async fn native_request_merges_three_way_with_main_and_refuse_conflicts() {
         .await;
     let main_side = b"ONE\ntwo\nthree\n".to_vec();
     native
-        .push(
-            "private",
-            &owner(),
-            &[upsert("/README.md", &main_side)],
-            vec![upload(&main_side)],
-        )
+        .push_files("private", &owner(), &[("/README.md", &main_side)])
         .await;
 
     let (status, merged) = native.submit_and_merge(&clean_id).await;

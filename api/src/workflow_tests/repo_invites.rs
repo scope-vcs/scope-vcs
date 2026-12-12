@@ -6,32 +6,18 @@ fn invitee_header() -> String {
     bearer_header_for("user_invitee", INVITED_EMAIL)
 }
 
-async fn json_request(
-    state: &AppState,
-    method: &str,
-    path: &str,
-    bearer: Option<&str>,
-    body: Option<serde_json::Value>,
-) -> (StatusCode, serde_json::Value) {
-    let body = body.map(|body| body.to_string());
-    let response = api_request(router(state.clone()), method, path, bearer, body.as_deref()).await;
-    let status = response.status();
-    (status, response_json(response).await)
-}
-
 async fn create_invite(state: &AppState) -> (String, String) {
-    let (status, body) = json_request(
-        state,
-        "POST",
-        "/v1/repos/owner/repo/invites",
-        Some(&bearer_header()),
-        Some(serde_json::json!({
-            "email": INVITED_EMAIL,
-            "permissions": RepositoryMemberPermissions::read_only(scope_domain::views::ViewId::parse("private").unwrap()),
-        })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    let body = state
+        .post(
+            "/v1/repos/owner/repo/invites",
+            &bearer_header(),
+            serde_json::json!({
+                "email": INVITED_EMAIL,
+                "permissions": RepositoryMemberPermissions::read_only(scope_domain::views::ViewId::parse("private").unwrap()),
+            }),
+        )
+        .ok()
+        .await;
     assert_eq!(body["email"]["state"], "queued");
     assert!(body.get("invite_url").is_none());
     let invite_id = body["id"].as_str().unwrap().to_string();
@@ -40,15 +26,14 @@ async fn create_invite(state: &AppState) -> (String, String) {
 }
 
 async fn copy_link(state: &AppState, invite_id: &str) -> String {
-    let (status, body) = json_request(
-        state,
-        "POST",
-        &format!("/v1/repos/owner/repo/invites/{invite_id}/links"),
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    let body = state
+        .post(
+            format!("/v1/repos/owner/repo/invites/{invite_id}/links"),
+            &bearer_header(),
+            None,
+        )
+        .ok()
+        .await;
     link_token(&body)
 }
 
@@ -58,27 +43,26 @@ fn link_token(body: &serde_json::Value) -> String {
 }
 
 async fn landing(state: &AppState, token: &str, bearer: Option<&str>) -> serde_json::Value {
-    let (status, body) = json_request(
-        state,
-        "GET",
-        &format!("/v1/repository-invites/{token}"),
-        bearer,
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    body
+    state
+        .get(format!("/v1/repository-invites/{token}"), bearer)
+        .ok()
+        .await
 }
 
-async fn accept(state: &AppState, token: &str, bearer: &str) -> (StatusCode, serde_json::Value) {
-    json_request(
-        state,
-        "POST",
-        &format!("/v1/repository-invites/{token}/accept"),
-        Some(bearer),
-        None,
-    )
-    .await
+async fn accept(
+    state: &AppState,
+    token: &str,
+    bearer: &str,
+    expected: StatusCode,
+) -> serde_json::Value {
+    state
+        .post(
+            format!("/v1/repository-invites/{token}/accept"),
+            bearer,
+            None,
+        )
+        .expect(expected)
+        .await
 }
 
 #[tokio::test]
@@ -97,17 +81,13 @@ async fn acceptance_grants_member_access_and_can_be_repeated_safely() {
     let wrong_account = landing(&state, &token, Some(&stranger)).await;
     assert_eq!(wrong_account["viewer"], "wrong_account");
     assert_eq!(wrong_account["viewer_email"], "stranger@example.com");
-    assert_eq!(
-        accept(&state, &token, &stranger).await.0,
-        StatusCode::FORBIDDEN
-    );
+    accept(&state, &token, &stranger, StatusCode::FORBIDDEN).await;
     assert_eq!(
         landing(&state, &token, Some(&invitee_header())).await["viewer"],
         "ready"
     );
 
-    let (status, body) = accept(&state, &token, &invitee_header()).await;
-    assert_eq!(status, StatusCode::OK);
+    let body = accept(&state, &token, &invitee_header(), StatusCode::OK).await;
     assert_eq!(body["repo"]["access"]["actor"], "Member");
     let accepted_events = [
         "repository:invite_create",
@@ -133,8 +113,7 @@ async fn acceptance_grants_member_access_and_can_be_repeated_safely() {
     );
     assert_eq!(recording.property(4, "source"), Some("web".into()));
 
-    let (status, repeated) = accept(&state, &token, &invitee_header()).await;
-    assert_eq!(status, StatusCode::OK);
+    let repeated = accept(&state, &token, &invitee_header(), StatusCode::OK).await;
     assert_eq!(repeated["member"], body["member"]);
     assert_eq!(recording.event_names(), accepted_events);
 
@@ -156,23 +135,18 @@ async fn acceptance_grants_member_access_and_can_be_repeated_safely() {
     );
 
     let member_user_id = body["member"]["user_id"].as_str().unwrap();
-    let (status, _) = json_request(
-        &state,
-        "DELETE",
-        &format!("/v1/repos/owner/repo/members/{member_user_id}"),
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    state
+        .delete(
+            format!("/v1/repos/owner/repo/members/{member_user_id}"),
+            &bearer_header(),
+        )
+        .ok()
+        .await;
     assert_eq!(
         landing(&state, &token, Some(&invitee_header())).await,
         serde_json::json!({ "status": "access_removed" })
     );
-    assert_eq!(
-        accept(&state, &token, &invitee_header()).await.0,
-        StatusCode::FORBIDDEN
-    );
+    accept(&state, &token, &invitee_header(), StatusCode::FORBIDDEN).await;
 }
 
 #[tokio::test]
@@ -198,31 +172,20 @@ async fn an_expired_invite_reads_as_expired_everywhere_and_can_be_replaced() {
         accepted_at_unix: None,
         revoked_at_unix: None,
     };
-    state
-        .metadata
-        .repositories()
-        .mutate_repository_for_tests(TEST_REPO_ID, move |repo| {
-            repo.collaboration.invitations.push(invite)
-        })
-        .await
-        .unwrap();
+    mutate_test_repo(&state, move |repo| {
+        repo.collaboration.invitations.push(invite)
+    })
+    .await;
 
     let expired = landing(&state, token, Some(&invitee_header())).await;
     assert_eq!(expired["status"], "expired");
     assert_eq!(expired["repo_name"], "repo");
     assert!(expired.get("invited_email").is_none());
-    assert_eq!(
-        accept(&state, token, &invitee_header()).await.0,
-        StatusCode::CONFLICT
-    );
-    let (_, members) = json_request(
-        &state,
-        "GET",
-        "/v1/repos/owner/repo/members",
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
+    accept(&state, token, &invitee_header(), StatusCode::CONFLICT).await;
+    let members = state
+        .get("/v1/repos/owner/repo/members", &bearer_header())
+        .json()
+        .await;
     assert_eq!(members["invites"][0]["state"], "Expired");
 
     let (_, fresh) = create_invite(&state).await;
