@@ -11,23 +11,14 @@ async fn native_vcs_rebuild_moves_reclassified_paths_into_their_new_zone() {
     let secret = b"was public, now private\n".to_vec();
     let big = large(300 * 1024, 7);
     native
-        .push(
+        .push_files(
             "private",
             &owner(),
-            &[
-                upsert("/README.md", &readme),
-                upsert("/docs/secret.txt", &secret),
-            ],
-            vec![upload(&readme), upload(&secret)],
+            &[("/README.md", &readme), ("/docs/secret.txt", &secret)],
         )
         .await;
     native
-        .push(
-            "private",
-            &owner(),
-            &[upsert("/docs/big.bin", &big)],
-            vec![upload(&big)],
-        )
+        .push_files("private", &owner(), &[("/docs/big.bin", &big)])
         .await;
     let before = native.sync("public", &member(), true).await;
     assert!(before.objects.iter().any(|object| object.bytes == secret));
@@ -129,12 +120,7 @@ async fn native_vcs_rebuild_moves_reclassified_paths_into_their_new_zone() {
 
     let edited = b"still private\n".to_vec();
     let applied = native
-        .push(
-            "private",
-            &owner(),
-            &[upsert("/docs/secret.txt", &edited)],
-            vec![upload(&edited)],
-        )
+        .push_files("private", &owner(), &[("/docs/secret.txt", &edited)])
         .await;
     assert_eq!(
         applied.committed_zones.keys().collect::<Vec<_>>(),
@@ -142,12 +128,7 @@ async fn native_vcs_rebuild_moves_reclassified_paths_into_their_new_zone() {
     );
     let merged_readme = b"# readme, merged\n".to_vec();
     let pushed = native
-        .push(
-            "public",
-            &member(),
-            &[upsert("/README.md", &merged_readme)],
-            vec![upload(&merged_readme)],
-        )
+        .push_files("public", &member(), &[("/README.md", &merged_readme)])
         .await;
     assert_eq!(
         pushed.committed_zones.keys().collect::<Vec<_>>(),

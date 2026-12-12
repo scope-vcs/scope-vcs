@@ -18,14 +18,14 @@ impl NativeStackFixture {
         let state = native.state.clone();
         let parent_id = start_private_request(&state, "stack-parent", None).await;
         let parent = revise(&native, &parent_id, &[("/parent.txt", b"parent layer\n")]).await;
-        submit_private_request(&state, &parent_id).await;
+        submit_request(router(state.clone()), &parent_id, &bearer_header()).await;
         let base = serde_json::json!({
             "kind": "request", "request_id": parent_id,
             "revision_id": parent.revision_id, "head_oid": parent.head_oid,
         });
         let child_id = start_private_request(&state, "stack-child", Some(base)).await;
         let child = revise(&native, &child_id, &[("/child.txt", b"child layer\n")]).await;
-        submit_private_request(&state, &child_id).await;
+        submit_request(router(state.clone()), &child_id, &bearer_header()).await;
         state.check_refreshes.settled().await;
         Self {
             native,
@@ -87,8 +87,13 @@ async fn private_stack_extension_lands_parent_then_child_without_rewriting_child
     let state = &fixture.state;
     let original_revision = fixture.latest_child_revision().await;
     assert_child_layer(state, &fixture.child_id, &fixture.parent_pin).await;
-    let blocked = merge_stack_request(state, &fixture.child_id, &fixture.child_head).await;
-    assert_eq!(blocked.status(), StatusCode::CONFLICT);
+    merge_stack_request(
+        state,
+        &fixture.child_id,
+        &fixture.child_head,
+        StatusCode::CONFLICT,
+    )
+    .await;
     let parent_extension = fixture.extend_parent().await;
     let extended_child = stack_request(state, &fixture.child_id).await;
     assert_eq!(
@@ -97,8 +102,7 @@ async fn private_stack_extension_lands_parent_then_child_without_rewriting_child
     );
     assert_eq!(fixture.latest_child_revision().await, original_revision);
     assert_child_layer(state, &fixture.child_id, &fixture.parent_pin).await;
-    let parent_merged = merge_stack_request(state, &fixture.parent_id, &parent_extension).await;
-    assert_eq!(parent_merged.status(), StatusCode::OK);
+    merge_stack_request(state, &fixture.parent_id, &parent_extension, StatusCode::OK).await;
     let retargeted = stack_request(state, &fixture.child_id).await;
     assert_eq!(retargeted.change().unwrap().head_oid, fixture.child_head);
     assert_eq!(
@@ -109,8 +113,13 @@ async fn private_stack_extension_lands_parent_then_child_without_rewriting_child
     );
     assert_eq!(fixture.latest_child_revision().await, original_revision);
     assert_child_layer(state, &fixture.child_id, &fixture.parent_pin).await;
-    let child_merged = merge_stack_request(state, &fixture.child_id, &fixture.child_head).await;
-    assert_eq!(child_merged.status(), StatusCode::OK);
+    merge_stack_request(
+        state,
+        &fixture.child_id,
+        &fixture.child_head,
+        StatusCode::OK,
+    )
+    .await;
     for (path, contents) in [
         ("/parent.txt", "parent layer\n"),
         ("/parent-fixup.txt", "parent extension\n"),

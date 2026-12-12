@@ -20,29 +20,14 @@ async fn stack_request(state: &AppState, request_id: &str) -> StackRequest {
         .unwrap()
 }
 
-async fn submit_private_request(state: &AppState, request_id: &str) {
-    let response = api_request(
-        router(state.clone()),
-        "POST",
-        &format!("/v1/repos/owner/repo/requests/{request_id}/submit"),
-        Some(&bearer_header()),
-        Some("{}"),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-}
-
 async fn assert_child_layer(state: &AppState, child_id: &str, expected_base: &str) {
-    let response = api_request(
-        router(state.clone()),
-        "GET",
-        &format!("/v1/repos/owner/repo/requests/{child_id}/changes"),
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let changes = response_json(response).await;
+    let changes = state
+        .get(
+            format!("/v1/repos/owner/repo/requests/{child_id}/changes"),
+            &bearer_header(),
+        )
+        .ok()
+        .await;
     let comparison = &changes["comparison"];
     assert_eq!(comparison["base_oid"], expected_base);
     let paths = comparison["files"]
@@ -54,14 +39,13 @@ async fn assert_child_layer(state: &AppState, child_id: &str, expected_base: &st
     assert_eq!(paths, ["child.txt"]);
 }
 
-async fn merge_stack_request(state: &AppState, request_id: &str, head: &str) -> Response {
-    let body = serde_json::json!({ "expected_head_oid": head });
-    api_request(
-        router(state.clone()),
-        "POST",
-        &format!("/v1/repos/owner/repo/requests/{request_id}/merge"),
-        Some(&bearer_header()),
-        Some(&body.to_string()),
-    )
-    .await
+async fn merge_stack_request(state: &AppState, request_id: &str, head: &str, expected: StatusCode) {
+    state
+        .post(
+            format!("/v1/repos/owner/repo/requests/{request_id}/merge"),
+            &bearer_header(),
+            serde_json::json!({ "expected_head_oid": head }),
+        )
+        .expect_status(expected)
+        .await;
 }

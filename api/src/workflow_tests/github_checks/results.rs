@@ -46,11 +46,9 @@ async fn a_maintainers_push_reaches_github_and_github_results_decide_the_merge()
     assert_eq!(failed["outcome"], "failed");
     assert_eq!(failed["mergeability"]["status"], "ChecksFailed");
     assert_eq!(
-        expect_json(
-            merge(state, &request.request_id).await,
-            StatusCode::CONFLICT
-        )
-        .await["message"],
+        merge(state, &request.request_id)
+            .expect(StatusCode::CONFLICT)
+            .await["message"],
         "a required result did not succeed"
     );
 
@@ -65,7 +63,7 @@ async fn a_maintainers_push_reaches_github_and_github_results_decide_the_merge()
     let passed = request.checks().await;
     assert_eq!(passed["outcome"], "clear");
     assert_eq!(passed["mergeability"]["status"], "Ready");
-    expect_json(merge(state, &request.request_id).await, StatusCode::OK).await;
+    merge(state, &request.request_id).ok().await;
 
     assert_eq!(push_pass(state, unix_now()).await, 1);
     assert_eq!(fake.branch_head(&request.branch()), None);
@@ -112,22 +110,10 @@ async fn required_checks_gate_auto_merge_and_a_passing_rerun_completes_it() {
     let (state, fake, head) = (&request.state, &request.fake, request.tested().await);
     push_pass(state, unix_now()).await;
     let auto_merge = |method: &'static str, body: Option<String>| {
-        let state = state.clone();
         let route = repo_request_auto_merge(TEST_REPO_OWNER, TEST_REPO_NAME, &request.request_id);
-        async move {
-            expect_json(
-                api_request(
-                    router(state),
-                    method,
-                    &route,
-                    Some(&bearer_header()),
-                    body.as_deref(),
-                )
-                .await,
-                StatusCode::OK,
-            )
-            .await
-        }
+        state
+            .request(method, route, &bearer_header(), body.as_deref())
+            .ok()
     };
     let authorize = |ready: serde_json::Value| {
         Some(

@@ -33,51 +33,26 @@ async fn checks_awaiting_approval_wait_for_a_maintainer_and_gate_the_merge() {
     assert_eq!(contributor_view["state"], "awaiting-approval");
     assert_eq!(contributor_view["can_approve"], false);
 
-    let refused = api_request(
-        app.clone(),
-        "POST",
-        &approve_route(request_id),
-        Some(&public),
-        Some(&reviewed_head_body(&request)),
-    )
-    .await;
-    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let (approve, body) = (approve_route(request_id), reviewed_head_body(&request));
+    let refused = app.post(&approve, &public, &body);
+    refused.expect_status(StatusCode::FORBIDDEN).await;
     assert_eq!(push_pass(&state, unix_now()).await, 0);
 
-    let unapproved_merge = api_request(
-        app.clone(),
-        "POST",
-        &merge_route(request_id),
-        Some(&member),
-        None,
-    )
-    .await;
+    let unapproved_merge = app.post(merge_route(request_id), &member, None);
     assert_eq!(
-        expect_json(unapproved_merge, StatusCode::CONFLICT).await["message"],
+        unapproved_merge.expect(StatusCode::CONFLICT).await["message"],
         "CI is waiting for a maintainer to start it"
     );
 
-    let approved = expect_json(
-        api_request(
-            app.clone(),
-            "POST",
-            &approve_route(request_id),
-            Some(&member),
-            Some(&reviewed_head_body(&request)),
-        )
-        .await,
-        StatusCode::OK,
-    )
-    .await;
+    let approved = app.post(&approve, &member, &body).ok().await;
     assert_eq!(approved["state"], "started");
     assert_eq!(approved["can_approve"], false);
     assert_eq!(approved["mergeability"]["status"], "ChecksPending");
     assert_eq!(push_pass(&state, unix_now()).await, 1);
 
-    let pending_merge =
-        api_request(app, "POST", &merge_route(request_id), Some(&member), None).await;
+    let pending_merge = app.post(merge_route(request_id), &member, None);
     assert_eq!(
-        expect_json(pending_merge, StatusCode::CONFLICT).await["message"],
+        pending_merge.expect(StatusCode::CONFLICT).await["message"],
         "CI has not finished"
     );
 }

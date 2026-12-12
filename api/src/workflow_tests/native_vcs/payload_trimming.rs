@@ -144,14 +144,7 @@ async fn native_request_file_diffs_return_unified_hunks_on_request() {
     let native = native().await;
     native.seed_main().await;
     let big = numbered_lines(2_400);
-    native
-        .push(
-            "public",
-            &member(),
-            &[upsert("/docs/big.ts", &big)],
-            vec![upload(&big)],
-        )
-        .await;
+    native.push_public("/docs/big.ts", &big).await;
     let request_id = native.start_request_id(&member(), "hunks", "public").await;
     let edited = String::from_utf8(big.clone())
         .unwrap()
@@ -296,14 +289,13 @@ async fn native_history_file_diffs_return_unified_hunks_inside_the_view() {
     native.seed_main().await;
     let rotated = b"rotated private key\n";
     let pushed = native
-        .push(
+        .push_files(
             "private",
             &owner(),
             &[
-                upsert("/README.md", b"one\n2\nthree\n"),
-                upsert("/secret/key.txt", rotated),
+                ("/README.md", b"one\n2\nthree\n"),
+                ("/secret/key.txt", rotated),
             ],
-            vec![upload(b"one\n2\nthree\n"), upload(rotated)],
         )
         .await;
     let entry = pushed.change_id.to_hex();

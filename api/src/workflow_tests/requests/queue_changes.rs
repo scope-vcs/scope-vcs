@@ -8,16 +8,15 @@ async fn queue_bootstrap_matches_legacy_sections_for_each_viewer_and_isolates_pr
     cache_test_jwks(&state);
     let author_id =
         scope_postgres::db::scope_user_id_for_auth_identity("clerk", "bootstrap_author");
-    state
-        .metadata
-        .auth()
-        .insert_user_for_tests(test_user(
+    insert_test_user(
+        &state,
+        test_user(
             &author_id,
             "bootstrap-author",
             "bootstrap-author@example.com",
-        ))
-        .await
-        .unwrap();
+        ),
+    )
+    .await;
     for (index, id) in ["req_flow", "req_steady", "req_other"]
         .into_iter()
         .enumerate()
@@ -37,27 +36,18 @@ async fn queue_bootstrap_matches_legacy_sections_for_each_viewer_and_isolates_pr
         ("author", Some(author.as_str())),
         ("anonymous", None),
     ] {
-        let combined = expect_json(
-            get(
-                app.clone(),
-                "/v1/repos/owner/repo/requests/queue/bootstrap",
-                bearer,
-            )
-            .await,
-            StatusCode::OK,
-        )
-        .await;
+        let combined = app
+            .get("/v1/repos/owner/repo/requests/queue/bootstrap", bearer)
+            .ok()
+            .await;
         for section in SECTIONS {
-            let legacy = expect_json(
-                get(
-                    app.clone(),
-                    &format!("/v1/repos/owner/repo/requests/queue?section={section}"),
+            let legacy = app
+                .get(
+                    format!("/v1/repos/owner/repo/requests/queue?section={section}"),
                     bearer,
                 )
-                .await,
-                StatusCode::OK,
-            )
-            .await;
+                .ok()
+                .await;
             assert_eq!(
                 request_ids(&combined[section]),
                 request_ids(&legacy),
@@ -73,16 +63,10 @@ async fn queue_bootstrap_matches_legacy_sections_for_each_viewer_and_isolates_pr
             assert!(!body.contains("req_private"), "{label} leaked private row");
         }
     }
-    let owner_view = expect_json(
-        get(
-            app,
-            "/v1/repos/owner/repo/requests/queue/bootstrap",
-            Some(&maintainer),
-        )
-        .await,
-        StatusCode::OK,
-    )
-    .await;
+    let owner_view = app
+        .get("/v1/repos/owner/repo/requests/queue/bootstrap", &maintainer)
+        .ok()
+        .await;
     assert_eq!(
         request_ids(&owner_view["unclaimed"]),
         ["req_other", "req_steady", "req_flow"]

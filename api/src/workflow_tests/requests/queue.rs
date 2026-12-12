@@ -10,12 +10,7 @@ async fn request_queue_enforces_section_visibility_order_search_and_stable_pagin
         test_user(&author_id, "queue-author", "queue-author@example.com"),
         test_user(&invitee_id, "queue-invitee", "queue-invitee@example.com"),
     ] {
-        state
-            .metadata
-            .auth()
-            .insert_user_for_tests(user)
-            .await
-            .unwrap();
+        insert_test_user(&state, user).await;
     }
 
     for id in ["req_draft_author", "req_draft_invited"] {
@@ -90,60 +85,30 @@ async fn request_queue_enforces_section_visibility_order_search_and_stable_pagin
     create_public_request(&state, "req_closed_draft", author_id.clone(), REQUEST_HEAD).await;
 
     let app = router(state.clone());
+    let queue = |query: &str| format!("/v1/repos/owner/repo/requests/queue?{query}");
     let author = bearer_header_for("queue_author", "queue-author@example.com");
     let invitee = bearer_header_for("queue_invitee", "queue-invitee@example.com");
     assert_eq!(
-        api_request(
-            app.clone(),
-            "DELETE",
-            "/v1/repos/owner/repo/requests/req_closed_draft",
-            Some(&author),
-            None
-        )
-        .await
-        .status(),
+        app.delete("/v1/repos/owner/repo/requests/req_closed_draft", &author)
+            .status()
+            .await,
         StatusCode::OK
     );
 
     for section in ["active", "unclaimed", "set_aside", "done"] {
-        let response = api_request(
-            app.clone(),
-            "GET",
-            &format!("/v1/repos/owner/repo/requests/queue?section={section}"),
-            None,
-            None,
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::OK);
+        let response = app
+            .get(queue(&format!("section={section}")), None)
+            .expect_status(StatusCode::OK)
+            .await;
         if section == "unclaimed" {
             assert!(request_ids(&response_json(response).await).is_empty());
         }
     }
 
-    let author_work = response_json(
-        api_request(
-            app.clone(),
-            "GET",
-            "/v1/repos/owner/repo/requests/queue?section=active",
-            Some(&author),
-            None,
-        )
-        .await,
-    )
-    .await;
+    let author_work = app.get(queue("section=active"), &author).json().await;
     assert!(request_ids(&author_work).contains(&"req_draft_author"));
     assert!(!request_ids(&author_work).contains(&"req_closed_draft"));
-    let invitee_work = response_json(
-        api_request(
-            app.clone(),
-            "GET",
-            "/v1/repos/owner/repo/requests/queue?section=active",
-            Some(&invitee),
-            None,
-        )
-        .await,
-    )
-    .await;
+    let invitee_work = app.get(queue("section=active"), &invitee).json().await;
     assert_eq!(
         request_ids(&invitee_work),
         [
@@ -154,30 +119,16 @@ async fn request_queue_enforces_section_visibility_order_search_and_stable_pagin
             "req_draft_invited"
         ]
     );
-    let maintainer_work = response_json(
-        api_request(
-            app.clone(),
-            "GET",
-            "/v1/repos/owner/repo/requests/queue?section=active",
-            Some(&bearer_header()),
-            None,
-        )
-        .await,
-    )
-    .await;
+    let maintainer_work = app
+        .get(queue("section=active"), &bearer_header())
+        .json()
+        .await;
     assert!(!request_ids(&maintainer_work).contains(&"req_draft_author"));
 
-    let first = response_json(
-        api_request(
-            app.clone(),
-            "GET",
-            "/v1/repos/owner/repo/requests/queue?section=unclaimed&limit=2",
-            Some(&bearer_header()),
-            None,
-        )
-        .await,
-    )
-    .await;
+    let first = app
+        .get(queue("section=unclaimed&limit=2"), &bearer_header())
+        .json()
+        .await;
     assert_eq!(request_ids(&first), ["req_open_high", "req_open_tie_a"]);
     assert_eq!(first["requests"][0]["author_record"]["kind"], "history");
     assert_eq!(first["requests"][0]["author_record"]["other_open"], 3);
@@ -193,17 +144,10 @@ async fn request_queue_enforces_section_visibility_order_search_and_stable_pagin
         ),
         (invitee.clone(), serde_json::Value::Null),
     ] {
-        let request_state = response_json(
-            api_request(
-                app.clone(),
-                "GET",
-                "/v1/repos/owner/repo/requests/req_open_high/state",
-                Some(&viewer),
-                None,
-            )
-            .await,
-        )
-        .await;
+        let request_state = app
+            .get("/v1/repos/owner/repo/requests/req_open_high/state", &viewer)
+            .json()
+            .await;
         assert_eq!(request_state["detail"]["author"]["handle"], "queue-author");
         assert_eq!(request_state["detail"].get("author_record"), Some(&record));
     }
@@ -232,64 +176,33 @@ async fn request_queue_enforces_section_visibility_order_search_and_stable_pagin
         "created after cursor",
     )
     .await;
-    let second = response_json(
-        api_request(
-            app.clone(),
-            "GET",
-            &format!(
-                "/v1/repos/owner/repo/requests/queue?section=unclaimed&limit=2&cursor={cursor}"
-            ),
-            Some(&bearer_header()),
-            None,
+    let second = app
+        .get(
+            queue(&format!("section=unclaimed&limit=2&cursor={cursor}")),
+            &bearer_header(),
         )
-        .await,
-    )
-    .await;
+        .json()
+        .await;
     assert_eq!(request_ids(&second), ["req_open_tie_b", "req_open_early"]);
     assert!(second["next_cursor"].is_null());
 
-    let closed = response_json(
-        api_request(
-            app.clone(),
-            "GET",
-            "/v1/repos/owner/repo/requests/queue?section=done",
-            None,
-            None,
-        )
-        .await,
-    )
-    .await;
+    let closed = app.get(queue("section=done"), None).json().await;
     assert_eq!(request_ids(&closed), ["req_closed_new", "req_closed_old"]);
     for section in ["set_aside", "unclaimed"] {
         assert!(
             request_ids(
-                &response_json(
-                    api_request(
-                        app.clone(),
-                        "GET",
-                        &format!("/v1/repos/owner/repo/requests/queue?section={section}"),
-                        None,
-                        None,
-                    )
-                    .await,
-                )
-                .await
+                &app.get(queue(&format!("section={section}")), None)
+                    .json()
+                    .await
             )
             .is_empty(),
             "{section} holds nothing for readers"
         );
     }
-    let maintainer_closed = response_json(
-        api_request(
-            app.clone(),
-            "GET",
-            "/v1/repos/owner/repo/requests/queue?section=done",
-            Some(&bearer_header()),
-            None,
-        )
-        .await,
-    )
-    .await;
+    let maintainer_closed = app
+        .get(queue("section=done"), &bearer_header())
+        .json()
+        .await;
     assert_eq!(
         request_ids(&maintainer_closed),
         ["req_closed_private", "req_closed_new", "req_closed_old"]
@@ -299,51 +212,33 @@ async fn request_queue_enforces_section_visibility_order_search_and_stable_pagin
         ("unclaimed", vec!["req_open_high"]),
         ("done", vec!["req_closed_private", "req_closed_new"]),
     ] {
-        let searched = response_json(
-            api_request(
-                app.clone(),
-                "GET",
-                &format!("/v1/repos/owner/repo/requests/queue?section={section}&search=needle"),
-                Some(&bearer_header()),
-                None,
+        let searched = app
+            .get(
+                queue(&format!("section={section}&search=needle")),
+                &bearer_header(),
             )
-            .await,
-        )
-        .await;
+            .json()
+            .await;
         assert_eq!(request_ids(&searched), expected);
     }
 
     for uri in [
-        "/v1/repos/owner/repo/requests/queue?section=set_aside&cursor=invalid".to_string(),
-        "/v1/repos/owner/repo/requests/queue?section=active&cursor=invalid".to_string(),
-        format!(
-            "/v1/repos/owner/repo/requests/queue?section=active&search={}",
-            "a".repeat(201)
-        ),
-        "/v1/repos/owner/repo/requests/queue?section=unknown".to_string(),
+        queue("section=set_aside&cursor=invalid"),
+        queue("section=active&cursor=invalid"),
+        queue(&format!("section=active&search={}", "a".repeat(201))),
+        queue("section=unknown"),
     ] {
         assert_eq!(
-            api_request(app.clone(), "GET", &uri, Some(&bearer_header()), None)
-                .await
-                .status(),
+            app.get(&uri, &bearer_header()).status().await,
             StatusCode::BAD_REQUEST
         );
     }
 
-    let public_repo =
-        response_json(api_request(app.clone(), "GET", "/v1/repos/owner/repo", None, None).await)
-            .await;
+    let public_repo = app.get("/v1/repos/owner/repo", None).json().await;
     assert_eq!(public_repo["open_request_count"], 6);
-    let maintainer_repo = response_json(
-        api_request(
-            app,
-            "GET",
-            "/v1/repos/owner/repo",
-            Some(&bearer_header()),
-            None,
-        )
-        .await,
-    )
-    .await;
+    let maintainer_repo = app
+        .get("/v1/repos/owner/repo", &bearer_header())
+        .json()
+        .await;
     assert_eq!(maintainer_repo["open_request_count"], 7);
 }

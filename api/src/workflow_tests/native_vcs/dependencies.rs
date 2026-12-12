@@ -14,10 +14,7 @@ const A_DIRECT: &[u8] = b"import { secret } from '../secret/c';\nexport const sh
 impl Native {
     async fn seed_sources(&self) -> String {
         let files = [("/src/a.ts", A), ("/src/b.ts", B), ("/secret/c.ts", C)];
-        let ops = files.iter().map(|(path, bytes)| upsert(path, bytes));
-        let uploads = files.iter().map(|(_, bytes)| upload(bytes)).collect();
-        self.push("private", &owner(), &ops.collect::<Vec<_>>(), uploads)
-            .await;
+        self.push_files("private", &owner(), &files).await;
         self.main_oid().await
     }
 
@@ -120,12 +117,7 @@ async fn native_main_writes_analyze_dependencies_and_isolate_views() {
     assert!(native.claim().await.is_none());
 
     native
-        .push(
-            "private",
-            &owner(),
-            &[upsert("/src/a.ts", A_DIRECT)],
-            vec![upload(A_DIRECT)],
-        )
+        .push_files("private", &owner(), &[("/src/a.ts", A_DIRECT)])
         .await;
     assert_ne!(native.main_oid().await, main_oid);
     native.analyze_main().await;

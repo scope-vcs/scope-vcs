@@ -15,17 +15,13 @@ impl Native {
                 zone: zone(zone_name),
             })
             .collect::<Vec<_>>();
-        self.state
-            .metadata
-            .repositories()
-            .mutate_repository_for_tests(TEST_REPO_ID, move |repo| {
-                repo.repo_config.files.default = default_zone;
-                repo.repo_config.files.rules = rules;
-                repo.repo_config.validate().unwrap();
-                repo.bump_content_version();
-            })
-            .await
-            .unwrap();
+        mutate_test_repo(&self.state, move |repo| {
+            repo.repo_config.files.default = default_zone;
+            repo.repo_config.files.rules = rules;
+            repo.repo_config.validate().unwrap();
+            repo.bump_content_version();
+        })
+        .await;
     }
 
     pub(super) async fn frontier(&self) -> BTreeMap<ZoneId, u64> {
@@ -53,12 +49,7 @@ async fn native_vcs_rejects_noncanonical_paths_before_policy_or_persistence() {
     let native = native().await;
     let seed = b"seed\n".to_vec();
     native
-        .push(
-            "private",
-            &owner(),
-            &[upsert("/README.md", &seed)],
-            vec![upload(&seed)],
-        )
+        .push_files("private", &owner(), &[("/README.md", &seed)])
         .await;
     let before = native.frontier().await;
     let ticket = native
@@ -132,12 +123,7 @@ async fn native_vcs_restricted_upserts_over_hidden_descendants_fail_by_policy_al
     let absent = attempt().await;
     let hidden = b"hidden\n".to_vec();
     native
-        .push(
-            "private",
-            &owner(),
-            &[upsert("/docs/private.txt", &hidden)],
-            vec![upload(&hidden)],
-        )
+        .push_files("private", &owner(), &[("/docs/private.txt", &hidden)])
         .await;
     let existing = attempt().await;
     assert_eq!(absent.0, StatusCode::BAD_REQUEST);
@@ -235,7 +221,7 @@ pub(super) async fn assert_public_reads_hide(
     );
     if let Some(slab_id) = slab_id {
         let uri = routes::vcs_slab("public", TEST_REPO_OWNER, TEST_REPO_NAME, "public", slab_id);
-        let (status, body) = native.call("GET", &uri, Some(&member()), None).await;
+        let (status, body) = native.app.get(uri, &member()).bytes().await;
         if status == StatusCode::OK {
             let frames = scope_vcs::decode_object_frames(&body, u64::MAX).unwrap();
             assert!(
@@ -257,14 +243,10 @@ async fn native_vcs_rebuild_purges_deleted_public_history_that_turns_private() {
         .map(|index| (index as u8).wrapping_mul(17).wrapping_add(3))
         .collect::<Vec<u8>>();
     native
-        .push(
+        .push_files(
             "private",
             &owner(),
-            &[
-                upsert("/docs/old.txt", &secret),
-                upsert("/assets/big.bin", &big),
-            ],
-            vec![upload(&secret), upload(&big)],
+            &[("/docs/old.txt", &secret), ("/assets/big.bin", &big)],
         )
         .await;
     native

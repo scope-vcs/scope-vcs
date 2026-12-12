@@ -2,15 +2,10 @@ use super::*;
 use tokio_stream::StreamExt;
 
 pub(super) async fn merged_event_stream(state: &AppState) -> axum::body::BodyDataStream {
-    let response = api_request(
-        router(state.clone()),
-        "GET",
-        "/v1/repos/owner/repo/events",
-        Some(&member_bearer()),
-        None,
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
+    let response = state
+        .get("/v1/repos/owner/repo/events", &member_bearer())
+        .expect_status(StatusCode::OK)
+        .await;
     let mut stream = response.into_body().into_data_stream();
     let connected = stream.next().await.unwrap().unwrap();
     assert!(
@@ -59,18 +54,7 @@ pub(super) async fn assert_readable_without_private_oids(
         "/v1/repos/owner/repo/requests".into(),
         format!("/v1/repos/owner/repo/requests/queue?section={section}"),
     ] {
-        let body = expect_json(
-            api_request(
-                router(state.clone()),
-                "GET",
-                &path,
-                Some(&member_bearer()),
-                None,
-            )
-            .await,
-            StatusCode::OK,
-        )
-        .await;
+        let body = state.get(&path, &member_bearer()).ok().await;
         let serialized = body.to_string();
         assert!(serialized.contains(head), "{path}: {body}");
         for oid in private_oids {

@@ -59,16 +59,10 @@ pub(crate) async fn start_private_request_resolving(
     let body = serde_json::json!({
         "name": name, "title": name, "view": "private", "base": base, "resolves": resolves
     });
-    let response = api_request(
-        router(state.clone()),
-        "POST",
-        "/v1/repos/owner/repo/requests",
-        Some(&bearer_header()),
-        Some(&body.to_string()),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    response_json(response).await["request"]["id"]
+    state
+        .post("/v1/repos/owner/repo/requests", &bearer_header(), body)
+        .ok()
+        .await["request"]["id"]
         .as_str()
         .unwrap()
         .to_string()

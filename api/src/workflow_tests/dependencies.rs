@@ -13,21 +13,19 @@ use scope_postgres::db::DependencyCompletion;
 const A: &str = "import { value } from './b';\nexport const shown = value;\n";
 const B: &str = "import { secret } from '../internal/c';\nexport const value = secret;\n";
 const C: &str = "export const secret = 42;\n";
+const DEPENDENCIES: &str = "/v1/repos/owner/repo/dependencies";
+const CLOSURE: &str = "/v1/repos/owner/repo/dependencies/closure";
 
 async fn native_state(config: RepoConfig) -> AppState {
     let state = test_state_with_repo();
     cache_test_jwks(&state);
-    state
-        .metadata
-        .repositories()
-        .mutate_repository_for_tests(TEST_REPO_ID, move |repo| {
-            config.validate().unwrap();
-            repo.policy = Policy::new(config.files.default.clone());
-            repo.repo_config = config;
-            repo.bump_content_version();
-        })
-        .await
-        .unwrap();
+    mutate_test_repo(&state, move |repo| {
+        config.validate().unwrap();
+        repo.policy = Policy::new(config.files.default.clone());
+        repo.repo_config = config;
+        repo.bump_content_version();
+    })
+    .await;
     state
 }
 
@@ -98,31 +96,6 @@ fn map_output() -> AnalyzerOutput {
     output
 }
 
-async fn read_closure(state: &AppState, authorization: Option<&str>) -> Response {
-    read_dependencies(state, "/closure", authorization).await
-}
-
-async fn read_dependencies(
-    state: &AppState,
-    suffix: &str,
-    authorization: Option<&str>,
-) -> Response {
-    api_request(
-        router(state.clone()),
-        "GET",
-        &format!("/v1/repos/owner/repo/dependencies{suffix}"),
-        authorization,
-        None,
-    )
-    .await
-}
-
-async fn read_dependency_json(state: &AppState, suffix: &str) -> serde_json::Value {
-    let response = read_dependencies(state, suffix, Some(&bearer_header())).await;
-    assert_eq!(response.status(), StatusCode::OK, "{suffix}");
-    response_json(response).await
-}
-
 async fn complete_analysis(state: &AppState, output: AnalyzerOutput) -> String {
     let now = unix_now();
     let claim = state
@@ -157,28 +130,20 @@ async fn complete_analysis(state: &AppState, output: AnalyzerOutput) -> String {
 async fn add_read_only_member(state: &AppState) -> String {
     let member_id =
         scope_postgres::db::scope_user_id_for_auth_identity("clerk", "dependency_member");
-    state
-        .metadata
-        .auth()
-        .insert_user_for_tests(test_user(
+    let member = test_user(
+        &member_id,
+        "dependency-member",
+        "dependency-member@example.com",
+    );
+    insert_test_user(state, member).await;
+    mutate_test_repo(state, |repo| {
+        repo.collaboration.members.push(test_repository_member(
+            TEST_REPO_ID,
             &member_id,
-            "dependency-member",
-            "dependency-member@example.com",
-        ))
-        .await
-        .unwrap();
-    state
-        .metadata
-        .repositories()
-        .mutate_repository_for_tests(TEST_REPO_ID, |repo| {
-            repo.collaboration.members.push(test_repository_member(
-                TEST_REPO_ID,
-                &member_id,
-                RepositoryMemberPermissions::read_only(ViewId::parse("private").unwrap()),
-            ));
-        })
-        .await
-        .unwrap();
+            RepositoryMemberPermissions::read_only(ViewId::parse("private").unwrap()),
+        ));
+    })
+    .await;
     bearer_header_for("dependency_member", "dependency-member@example.com")
 }
 
@@ -187,36 +152,28 @@ async fn dependency_closure_is_persisted_and_maintainer_only() {
     let state = dependency_fixture().await;
     let member = add_read_only_member(&state).await;
     let owner = bearer_header();
-    assert_eq!(
-        read_dependencies(&state, "", Some(&owner)).await.status(),
-        StatusCode::NOT_FOUND
-    );
-    let pending = read_closure(&state, Some(&owner)).await;
-    assert_eq!(pending.status(), StatusCode::OK);
-    let pending = response_json(pending).await;
+    state
+        .get(DEPENDENCIES, &owner)
+        .expect_status(StatusCode::NOT_FOUND)
+        .await;
+    let pending = state.get(CLOSURE, &owner).ok().await;
     assert_eq!(pending["status"], "Pending");
     assert_eq!(pending["matrix"], serde_json::Value::Null);
 
     let head_oid = complete_analysis(&state, reader_output()).await;
-    let owner_result = response_json(read_closure(&state, Some(&owner)).await).await;
-    let member_result = response_json(read_closure(&state, Some(&member)).await).await;
+    let owner_result = state.get(CLOSURE, &owner).json().await;
+    let member_result = state.get(CLOSURE, &member).json().await;
     assert_eq!(owner_result, member_result);
     assert_eq!(owner_result["status"], "Ready");
     assert_eq!(owner_result["matrix"]["commit_oid"], head_oid);
     assert_eq!(owner_result["matrix"]["total_crossings"], 1);
-    assert_eq!(
-        read_closure(&state, None).await.status(),
-        StatusCode::UNAUTHORIZED
-    );
+    state
+        .get(CLOSURE, None)
+        .expect_status(StatusCode::UNAUTHORIZED)
+        .await;
     let outsider = bearer_header_for("dependency_outsider", "dependency-outsider@example.com");
-    let outsider = read_closure(&state, Some(&outsider)).await;
-    assert_eq!(outsider.status(), StatusCode::NOT_FOUND);
-    assert!(
-        !response_json(outsider)
-            .await
-            .to_string()
-            .contains("internal/c.ts")
-    );
+    let outsider = state.get(CLOSURE, &outsider).expect(StatusCode::NOT_FOUND);
+    assert!(!outsider.await.to_string().contains("internal/c.ts"));
     assert!(
         state
             .metadata
@@ -234,29 +191,22 @@ async fn dependency_closure_is_persisted_and_maintainer_only() {
         "reading a closure matrix must not enqueue another analysis"
     );
 
+    mutate_test_repo(&state, |repo| repo.collaboration.members.clear()).await;
     state
-        .metadata
-        .repositories()
-        .mutate_repository_for_tests(TEST_REPO_ID, |repo| {
-            repo.collaboration.members.clear();
-        })
-        .await
-        .unwrap();
-    assert_eq!(
-        read_closure(&state, Some(&member)).await.status(),
-        StatusCode::NOT_FOUND
-    );
+        .get(CLOSURE, &member)
+        .expect_status(StatusCode::NOT_FOUND)
+        .await;
 }
 
 #[tokio::test]
 async fn view_closure_matrix_reports_crossings_between_views() {
     let state = dependency_fixture().await;
-    let pending = read_dependency_json(&state, "/closure").await;
+    let pending = state.get(CLOSURE, &bearer_header()).ok().await;
     assert_eq!(pending["status"], "Pending");
     assert_eq!(pending["matrix"], serde_json::Value::Null);
 
     let head_oid = complete_analysis(&state, map_output()).await;
-    let ready = read_dependency_json(&state, "/closure").await;
+    let ready = state.get(CLOSURE, &bearer_header()).ok().await;
     assert_eq!(ready["status"], "Ready");
     let matrix = &ready["matrix"];
     assert_eq!(matrix["commit_oid"], head_oid);

@@ -38,18 +38,13 @@ pub(super) async fn connect_github(state: &mut AppState, required: &[&str]) -> A
 }
 
 pub(super) async fn checks(state: &AppState, request_id: &str, bearer: &str) -> serde_json::Value {
-    expect_json(
-        api_request(
-            router(state.clone()),
-            "GET",
-            &repo_request_checks(TEST_REPO_OWNER, TEST_REPO_NAME, request_id),
-            Some(bearer),
-            None,
+    state
+        .get(
+            repo_request_checks(TEST_REPO_OWNER, TEST_REPO_NAME, request_id),
+            bearer,
         )
-        .await,
-        StatusCode::OK,
-    )
-    .await
+        .ok()
+        .await
 }
 
 pub(super) async fn push_pass(state: &AppState, now_unix: u64) -> usize {
@@ -101,22 +96,16 @@ pub(super) fn reader_id() -> String {
 }
 
 pub(super) async fn insert_reader(state: &AppState) {
-    let auth = state.metadata.auth();
-    auth.insert_user_for_tests(test_user(reader_id(), "member", "member@example.com"))
-        .await
-        .unwrap();
-    state
-        .metadata
-        .repositories()
-        .mutate_repository_for_tests(TEST_REPO_ID, |repo| {
-            repo.collaboration.members.push(test_repository_member(
-                TEST_REPO_ID,
-                reader_id(),
-                RepositoryMemberPermissions::read_only(ViewId::parse("private").unwrap()),
-            ));
-        })
-        .await
-        .unwrap();
+    let reader = test_user(reader_id(), "member", "member@example.com");
+    insert_test_user(state, reader).await;
+    mutate_test_repo(state, |repo| {
+        repo.collaboration.members.push(test_repository_member(
+            TEST_REPO_ID,
+            reader_id(),
+            RepositoryMemberPermissions::read_only(ViewId::parse("private").unwrap()),
+        ));
+    })
+    .await;
 }
 
 pub(super) async fn contributor_request(required: &[&str]) -> OwnerRequest {
@@ -133,10 +122,8 @@ pub(super) async fn contributor_draft(required: &[&str]) -> OwnerRequest {
     let (native, fake) = connected_native(required).await;
     let contributor_id =
         scope_postgres::db::scope_user_id_for_auth_identity("clerk", CONTRIBUTOR_SUBJECT);
-    let auth = native.state.metadata.auth();
-    auth.insert_user_for_tests(test_user(contributor_id, "public", "public@example.com"))
-        .await
-        .unwrap();
+    let contributor_user = test_user(contributor_id, "public", "public@example.com");
+    insert_test_user(&native.state, contributor_user).await;
     insert_reader(&native.state).await;
     let request =
         OwnerRequest::start(native, fake, ("public", contributor()), "contribution").await;
@@ -252,19 +239,14 @@ impl OwnerRequest {
         tested
     }
 
-    pub(super) async fn approve(&self, bearer: &str) -> Response {
-        api_request(
-            self.native.app.clone(),
-            "POST",
-            &scope_api_contract::routes::repo_request_checks_approve(
-                TEST_REPO_OWNER,
-                TEST_REPO_NAME,
-                &self.request_id,
-            ),
-            Some(bearer),
-            Some(&serde_json::json!({ "expected_head_oid": self.head() }).to_string()),
-        )
-        .await
+    pub(super) fn approve(&self, bearer: &str) -> Call {
+        let route = scope_api_contract::routes::repo_request_checks_approve(
+            TEST_REPO_OWNER,
+            TEST_REPO_NAME,
+            &self.request_id,
+        );
+        let body = serde_json::json!({ "expected_head_oid": self.head() });
+        self.native.app.post(route, bearer, body)
     }
 }
 
@@ -316,13 +298,7 @@ pub(super) async fn deliver_check_run(state: &AppState, repository_id: u64, comm
     .await;
 }
 
-pub(super) async fn merge(state: &AppState, request_id: &str) -> Response {
-    api_request(
-        router(state.clone()),
-        "POST",
-        &repo_request_merge(TEST_REPO_OWNER, TEST_REPO_NAME, request_id),
-        Some(&bearer_header()),
-        None,
-    )
-    .await
+pub(super) fn merge(state: &AppState, request_id: &str) -> Call {
+    let route = repo_request_merge(TEST_REPO_OWNER, TEST_REPO_NAME, request_id);
+    state.post(route, &bearer_header(), None)
 }
