@@ -1,21 +1,18 @@
 use crate::{
-    auth::viewer::Viewer,
+    auth::Viewer,
     error::ApiError,
     http::{
         file_diffs::formatted_file_diff,
-        requests::{repo_and_access, visible_request_change},
+        requests::{read_policy, visible_request_change},
         responses::{
             RequestFileDiffRequest, ReviewFileDiffFormat, ReviewFileDiffResponse,
             recorded_actor_response,
         },
     },
     state::AppState,
-    use_cases::{
-        request_diff_file::RequestDiffRange,
-        request_revision_list::{
-            RequestRevisionFiles, RequestRevisionSelection, canonical_commit_oid, selected_mode,
-        },
-        scope_path_input::normalized_scope_path,
+    use_cases::request_revision_list::{
+        RequestDiffRange, RequestRevisionFiles, RequestRevisionSelection, canonical_commit_oid,
+        normalized_scope_path, selected_mode,
     },
 };
 use axum::{
@@ -33,8 +30,6 @@ use scope_postgres::db::RepositoryReadPolicy;
 use serde::Deserialize;
 use std::sync::Arc;
 
-pub(crate) mod comparison;
-
 #[derive(Deserialize)]
 pub(crate) struct RequestRevisionListRequest {
     pub(crate) comparison: Option<RequestComparisonMode>,
@@ -49,15 +44,10 @@ pub(crate) async fn list_request_revisions(
     Query(input): Query<RequestRevisionListRequest>,
     viewer: Viewer,
 ) -> Result<Json<RequestRevisionListResponse>, ApiError> {
-    let (repo, viewer_user_id) = repo_and_access(&state, &viewer, &owner, &repo_name).await?;
+    let repo = read_policy(&state, &owner, &repo_name, viewer.user_id()).await?;
     let repo = Arc::new(repo);
-    let (request, _) = visible_request_change(
-        &state,
-        &repo.context,
-        viewer_user_id.as_deref(),
-        &request_id,
-    )
-    .await?;
+    let (request, _) =
+        visible_request_change(&state, &repo.context, viewer.user_id(), &request_id).await?;
     let selection = RequestRevisionSelection {
         comparison: input.comparison,
         revision: input.revision,
@@ -114,15 +104,10 @@ pub(crate) async fn get_request_revision_commit_file_diff(
     Query(input): Query<RequestFileDiffRequest>,
     viewer: Viewer,
 ) -> Result<Json<ReviewFileDiffResponse>, ApiError> {
-    let (repo, viewer_user_id) = repo_and_access(&state, &viewer, &owner, &repo_name).await?;
+    let repo = read_policy(&state, &owner, &repo_name, viewer.user_id()).await?;
     let repo = Arc::new(repo);
-    let (request, _) = visible_request_change(
-        &state,
-        &repo.context,
-        viewer_user_id.as_deref(),
-        &request_id,
-    )
-    .await?;
+    let (request, _) =
+        visible_request_change(&state, &repo.context, viewer.user_id(), &request_id).await?;
     let revision = state
         .metadata
         .requests()
@@ -152,4 +137,45 @@ async fn request_diff_file_response(
     path: ScopePath,
 ) -> Result<ReviewFileDiffResponse, ApiError> {
     crate::vcs::request_reads::diff_file(state, &repo, request, revision, range, &path).await
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RequestComparisonFileDiffRequest {
+    pub(crate) path: String,
+    pub(crate) comparison: Option<RequestComparisonMode>,
+    pub(crate) format: Option<ReviewFileDiffFormat>,
+}
+
+pub(crate) async fn get_request_revision_file_diff(
+    State(state): State<AppState>,
+    Path((owner, repo_name, request_id, revision_id)): Path<(String, String, String, String)>,
+    Query(input): Query<RequestComparisonFileDiffRequest>,
+    viewer: Viewer,
+) -> Result<Json<ReviewFileDiffResponse>, ApiError> {
+    let repo = read_policy(&state, &owner, &repo_name, viewer.user_id()).await?;
+    let mode = selected_mode(input.comparison, false)?;
+    let (request, _) =
+        visible_request_change(&state, &repo.context, viewer.user_id(), &request_id).await?;
+    let revision = state
+        .metadata
+        .requests()
+        .request_revision(&request.id, &revision_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("request revision not found"))?;
+    let path = normalized_scope_path(&input.path)?;
+    let diff = request_diff_file_response(
+        &state,
+        repo,
+        &request,
+        &revision,
+        match mode {
+            RequestComparisonMode::Push => RequestDiffRange::Push,
+            RequestComparisonMode::Request | RequestComparisonMode::Commit => {
+                RequestDiffRange::Request
+            }
+        },
+        path,
+    )
+    .await?;
+    Ok(Json(formatted_file_diff(diff, input.format)))
 }

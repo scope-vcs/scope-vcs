@@ -1,6 +1,6 @@
 use crate::after_commit::AfterCommit;
 use crate::{
-    auth::tokens::random_token,
+    auth::random_token,
     error::ApiError,
     persistence::unix_now,
     repo_events::RepoChangeReason,

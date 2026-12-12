@@ -1,7 +1,7 @@
 use crate::{
-    auth::{scope::require_scope_user, viewer::Viewer},
+    auth::Viewer,
     error::ApiError,
-    http::requests::{repo_metadata_and_access, visible_request},
+    http::extract::{RequestPath, ScopeUser, UserJson, VisibleRequest, WithBody},
     persistence::unix_now,
     state::AppState,
 };
@@ -9,7 +9,7 @@ use axum::{
     Json,
     extract::{Path, State},
     http::{
-        HeaderMap, HeaderValue,
+        HeaderValue,
         header::{CACHE_CONTROL, VARY},
     },
     response::IntoResponse,
@@ -18,28 +18,10 @@ use scope_api_contract::attachments::*;
 use scope_domain::requests::attachments::RequestAttachmentLimits;
 use scope_postgres::db::{FinishRequestAttachmentUploadCommand, PrepareRequestAttachmentCommand};
 
-type RequestPath = (String, String, String);
 type AttachmentPath = (String, String, String, String);
 
-async fn request_viewer(
-    state: &AppState,
-    viewer: &Viewer,
-    owner: &str,
-    repo_name: &str,
-    request_id: &str,
-) -> Result<Option<String>, ApiError> {
-    let (repo, viewer) = repo_metadata_and_access(state, viewer, owner, repo_name).await?;
-    visible_request(state, &repo, viewer.as_deref(), request_id).await?;
-    Ok(viewer)
-}
-
-pub(crate) async fn limits(
-    State(state): State<AppState>,
-    Path((owner, repo, request_id)): Path<RequestPath>,
-    viewer: Viewer,
-) -> Result<impl IntoResponse, ApiError> {
-    request_viewer(&state, &viewer, &owner, &repo, &request_id).await?;
-    Ok((
+pub(crate) async fn limits(_: VisibleRequest) -> impl IntoResponse {
+    (
         [
             (
                 CACHE_CONTROL,
@@ -50,21 +32,20 @@ pub(crate) async fn limits(
         Json(RequestAttachmentLimitsResponse::from(
             RequestAttachmentLimits::default(),
         )),
-    ))
+    )
 }
 
 pub(crate) async fn list(
     State(state): State<AppState>,
-    Path((owner, repo, request_id)): Path<RequestPath>,
-    viewer: Viewer,
+    visible: VisibleRequest,
 ) -> Result<Json<RequestAttachmentListResponse>, ApiError> {
-    let viewer = request_viewer(&state, &viewer, &owner, &repo, &request_id).await?;
+    let viewer = visible.user_id();
     let attachments = state
         .metadata
         .media()
-        .list_request_attachments_for_viewer(&request_id, viewer.as_deref())
+        .list_request_attachments_for_viewer(&visible.request.id, viewer)
         .await?;
-    let media_cache_key = state.media_tokens.media_cache_key(viewer.as_deref());
+    let media_cache_key = state.media_tokens.media_cache_key(viewer);
     Ok(Json(RequestAttachmentListResponse {
         attachments: attachments.into_iter().map(Into::into).collect(),
         media_cache_key,
@@ -76,11 +57,11 @@ pub(crate) async fn get(
     Path((owner, repo, request_id, attachment_id)): Path<AttachmentPath>,
     viewer: Viewer,
 ) -> Result<Json<RequestAttachmentResponse>, ApiError> {
-    let viewer = request_viewer(&state, &viewer, &owner, &repo, &request_id).await?;
+    let visible = VisibleRequest::load(&state, viewer, &owner, &repo, &request_id).await?;
     let attachment = state
         .metadata
         .media()
-        .request_attachment_for_viewer(&request_id, &attachment_id, viewer.as_deref())
+        .request_attachment_for_viewer(&request_id, &attachment_id, visible.user_id())
         .await?
         .ok_or_else(|| ApiError::not_found("attachment not found"))?;
     Ok(Json(attachment.into()))
@@ -88,21 +69,18 @@ pub(crate) async fn get(
 
 pub(crate) async fn prepare(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo, request_id)): Path<RequestPath>,
-    Json(input): Json<PrepareRequestAttachmentRequest>,
+    Path((owner, repo, request_id)): RequestPath,
+    WithBody(ScopeUser(user), Json(input)): UserJson<PrepareRequestAttachmentRequest>,
 ) -> Result<Json<PrepareRequestAttachmentResponse>, ApiError> {
-    let user = require_scope_user(&state, &headers).await?;
-    let viewer = Viewer::signed_in(user.clone());
-    request_viewer(&state, &viewer, &owner, &repo, &request_id).await?;
+    signed_in_request(&state, &user, &owner, &repo, &request_id).await?;
     let now = unix_now()?;
     let limits = RequestAttachmentLimits::default();
     let prepared = state
         .metadata
         .media()
         .prepare_request_attachment(PrepareRequestAttachmentCommand {
-            attachment_id: crate::persistence_ids::generate_prefixed_id("attachment")?,
-            upload_id: crate::persistence_ids::generate_prefixed_id("upload")?,
+            attachment_id: crate::persistence::generate_prefixed_id("attachment")?,
+            upload_id: crate::persistence::generate_prefixed_id("upload")?,
             operation_id: input.operation_id,
             request_id,
             actor_user_id: user.id,
@@ -145,13 +123,10 @@ pub(crate) async fn prepare(
 
 pub(crate) async fn finish(
     State(state): State<AppState>,
-    headers: HeaderMap,
     Path((owner, repo, request_id, attachment_id)): Path<AttachmentPath>,
-    Json(input): Json<FinishRequestAttachmentRequest>,
+    WithBody(ScopeUser(user), Json(input)): UserJson<FinishRequestAttachmentRequest>,
 ) -> Result<Json<RequestAttachmentResponse>, ApiError> {
-    let user = require_scope_user(&state, &headers).await?;
-    let viewer = Viewer::signed_in(user.clone());
-    request_viewer(&state, &viewer, &owner, &repo, &request_id).await?;
+    signed_in_request(&state, &user, &owner, &repo, &request_id).await?;
     let attachment = state
         .metadata
         .media()
@@ -169,13 +144,10 @@ pub(crate) async fn finish(
 
 pub(crate) async fn retry(
     State(state): State<AppState>,
-    headers: HeaderMap,
     Path((owner, repo, request_id, attachment_id)): Path<AttachmentPath>,
-    Json(input): Json<RetryRequestAttachmentRequest>,
+    WithBody(ScopeUser(user), Json(input)): UserJson<RetryRequestAttachmentRequest>,
 ) -> Result<Json<RequestAttachmentResponse>, ApiError> {
-    let user = require_scope_user(&state, &headers).await?;
-    let viewer = Viewer::signed_in(user.clone());
-    request_viewer(&state, &viewer, &owner, &repo, &request_id).await?;
+    signed_in_request(&state, &user, &owner, &repo, &request_id).await?;
     let attachment = state
         .metadata
         .media()
@@ -188,4 +160,21 @@ pub(crate) async fn retry(
         )
         .await?;
     Ok(Json(attachment.into()))
+}
+
+async fn signed_in_request(
+    state: &AppState,
+    user: &scope_domain::account::UserAccount,
+    owner: &str,
+    repo: &str,
+    request_id: &str,
+) -> Result<VisibleRequest, ApiError> {
+    VisibleRequest::load(
+        state,
+        Viewer::signed_in(user.clone()),
+        owner,
+        repo,
+        request_id,
+    )
+    .await
 }

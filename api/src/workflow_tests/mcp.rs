@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     clerk_backend::{ClerkOAuthAccessToken, ClerkOAuthTokenCheck},
-    http::origins::public_mcp_resource,
+    config::public_mcp_resource,
 };
 use scope_api_contract::routes;
 use serde_json::{Value, json};

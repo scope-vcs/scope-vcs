@@ -25,20 +25,6 @@ pub(crate) struct CreateRequestDiscussionReplyCommand {
     pub(crate) now_unix: u64,
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct ReopenAndReplyToRequestDiscussionCommand {
-    pub(crate) request_id: String,
-    pub(crate) discussion_id: String,
-    pub(crate) reply_id: String,
-    pub(crate) actor_user_id: String,
-    pub(crate) event_id: String,
-    pub(crate) client_reply_id: String,
-    pub(crate) body_markdown: String,
-    pub(crate) reply_to_reply_id: Option<String>,
-    pub(crate) wait_after_reply: bool,
-    pub(crate) now_unix: u64,
-}
-
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum DiscussionTransition {
     Resolve,
@@ -157,35 +143,6 @@ pub(crate) async fn persist_discussion_transition(
 }
 
 pub(crate) async fn persist_reply(
-    store: &RequestStore,
-    command: CreateRequestDiscussionReplyCommand,
-) -> Result<CreateRequestDiscussionReplyMutation, PostgresError> {
-    persist_reply_reopening(store, command, None).await
-}
-
-pub(crate) async fn persist_reopen_and_reply(
-    store: &RequestStore,
-    command: ReopenAndReplyToRequestDiscussionCommand,
-) -> Result<CreateRequestDiscussionReplyMutation, PostgresError> {
-    persist_reply_reopening(
-        store,
-        CreateRequestDiscussionReplyCommand {
-            request_id: command.request_id,
-            discussion_id: command.discussion_id,
-            id: command.reply_id,
-            actor_user_id: command.actor_user_id,
-            client_reply_id: command.client_reply_id,
-            body_markdown: command.body_markdown,
-            reply_to_reply_id: command.reply_to_reply_id,
-            wait_after_reply: command.wait_after_reply,
-            now_unix: command.now_unix,
-        },
-        Some(command.event_id),
-    )
-    .await
-}
-
-async fn persist_reply_reopening(
     store: &RequestStore,
     command: CreateRequestDiscussionReplyCommand,
     reopen_event_id: Option<String>,

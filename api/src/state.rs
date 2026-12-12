@@ -3,6 +3,7 @@ use crate::{
     auth::{cache::AuthCache, clerk::ClerkVerifier, cli::CliAuthService},
     background_work::BackgroundWakeups,
     clerk_backend::ClerkBackend,
+    config::RuntimeRole,
     config::{git_public_url_from_env, metadata_pool_config_from_env},
     dependency_analysis::DependencyCache,
     github::GitHubApp,
@@ -10,7 +11,6 @@ use crate::{
     media_grants::MediaTokenSigner,
     repo_events::RepoChangeBus,
     runtime_budgets::RuntimeBudgets,
-    runtime_role::RuntimeRole,
 };
 use scope_media_storage::MediaStorage;
 use scope_postgres::db::{MetadataStore, RepoChangeListener};

@@ -1,42 +1,41 @@
 use crate::{
-    auth::{
-        scope::{caller_event_source, require_scope_user},
-        viewer::Viewer,
-    },
+    auth::Viewer,
     error::ApiError,
-    http::{requests::*, responses::*},
+    http::{
+        extract::{CallerJson, RequestPath, ScopeCaller, VisibleRequest, WithBody, paginate},
+        responses::*,
+    },
     state::AppState,
     use_cases::{
         request_anchor_projection::{self, AnchorProjection, AnchorProjections},
         request_discussion_mutation::{
-            self, CreateDiscussionCommand, CreateReplyCommand, DiscussionAnchorInput,
-            DiscussionMutationResult, DiscussionTransition, MarkDiscussionReadCommand,
-            ReplyMutationResult, TransitionDiscussionCommand,
+            self, DiscussionMutationResult, DiscussionTransition, MutationContext,
+            ensure_discussion_in_request,
         },
     },
 };
 use axum::{
     Json,
     extract::{Path, Query, State},
-    http::HeaderMap,
 };
 use scope_api_contract::{
-    CreateRequestDiscussionReplyRequest, CreateRequestDiscussionRequest, GitOid,
-    MarkRequestDiscussionReadRequest, RequestActivityPageResponse, RequestDiscussionAnchor,
-    RequestDiscussionChangesResponse, RequestDiscussionLatestPosition, RequestDiscussionLineRange,
-    RequestDiscussionMutationResponse, RequestDiscussionPageResponse,
-    RequestDiscussionReadResponse, RequestDiscussionRepliesPageResponse,
-    RequestDiscussionReplyMutationResponse, RequestDiscussionReplyReferenceResponse,
-    RequestDiscussionReplyResponse, RequestDiscussionSummaryResponse,
+    CreateRequestDiscussionReplyRequest, CreateRequestDiscussionRequest, GitHubAccountResponse,
+    GitOid, MarkRequestDiscussionReadRequest, RequestActivityPageResponse, RequestDiscussionAnchor,
+    RequestDiscussionAuthorResponse, RequestDiscussionChangesResponse,
+    RequestDiscussionLatestPosition, RequestDiscussionLineRange, RequestDiscussionMutationResponse,
+    RequestDiscussionPageResponse, RequestDiscussionReadResponse,
+    RequestDiscussionRepliesPageResponse, RequestDiscussionReplyMutationResponse,
+    RequestDiscussionReplyReferenceResponse, RequestDiscussionReplyResponse,
+    RequestDiscussionResolverResponse, RequestDiscussionSummaryResponse,
 };
 use scope_domain::requests::{
-    REQUEST_ACTIVITY_PAGE_MAX_EVENTS, RequestLinePosition, request_policy,
+    REQUEST_ACTIVITY_PAGE_MAX_EVENTS, RequestDiscussionAuthor, RequestDiscussionResolver,
+    RequestLinePosition, request_policy,
 };
+use scope_postgres::db::RequestDiscussionActors;
 use serde::Deserialize;
 
-mod authors;
-mod cursor;
-use cursor::{encode_discussion_cursor, parse_discussion_cursor};
+type DiscussionPath = Path<(String, String, String, String)>;
 
 const DEFAULT_DISCUSSION_LIMIT: usize = 25;
 const MAX_DISCUSSION_LIMIT: usize = 100;
@@ -76,14 +75,12 @@ pub(crate) struct ActivityQuery {
 
 pub(crate) async fn list_discussions(
     State(state): State<AppState>,
-    Path((owner, repo_name, request_id)): Path<(String, String, String)>,
+    Path((owner, repo_name, request_id)): RequestPath,
     Query(query): Query<DiscussionListQuery>,
     viewer: Viewer,
 ) -> Result<Json<RequestDiscussionPageResponse>, ApiError> {
-    let (repo, viewer_user_id) =
-        repo_metadata_and_access(&state, &viewer, &owner, &repo_name).await?;
-    let (request, _) =
-        visible_request(&state, &repo, viewer_user_id.as_deref(), &request_id).await?;
+    let visible = VisibleRequest::load(&state, viewer, &owner, &repo_name, &request_id).await?;
+    let request = &visible.request;
     let limit = query
         .limit
         .unwrap_or(DEFAULT_DISCUSSION_LIMIT)
@@ -112,7 +109,7 @@ pub(crate) async fn list_discussions(
         Some(revision_id)
             if query.include_carried_line_anchors == Some(true) && commit_oid.is_none() =>
         {
-            request_anchor_projection::latest_revision_through(&state, &request, snapshot_version)
+            request_anchor_projection::latest_revision_through(&state, request, snapshot_version)
                 .await
                 .is_some_and(|latest| latest.id == revision_id)
         }
@@ -123,7 +120,7 @@ pub(crate) async fn list_discussions(
         .requests()
         .request_discussions_page(scope_postgres::db::RequestDiscussionsPageQuery {
             request_id: &request.id,
-            viewer_user_id: viewer_user_id.as_deref(),
+            viewer_user_id: visible.user_id(),
             snapshot_version,
             cursor: cursor
                 .as_ref()
@@ -136,24 +133,15 @@ pub(crate) async fn list_discussions(
             limit: (limit + 1) as u64,
         })
         .await?;
-    let mut discussions = batch.discussions;
-    let has_more = discussions.len() > limit;
-    discussions.truncate(limit);
-    let next_cursor = has_more
-        .then(|| {
-            discussions.last().map(|model| {
-                encode_discussion_cursor(
-                    snapshot_version,
-                    model.discussion.opened_position,
-                    &model.discussion.id,
-                )
-            })
-        })
-        .flatten();
+    let (discussions, next_cursor) = paginate(batch.discussions, limit, |model| {
+        format!(
+            "{snapshot_version}:{}:{}",
+            model.discussion.opened_position, model.discussion.id
+        )
+    });
     let projection = DiscussionProjection {
         state: &state,
-        request: &request,
-        repo: &repo,
+        visible: &visible,
         through_position: snapshot_version,
     };
     let discussions = discussion_summaries(&projection, discussions, &batch.actors).await?;
@@ -166,43 +154,22 @@ pub(crate) async fn list_discussions(
 
 pub(crate) async fn create_discussion(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo_name, request_id)): Path<(String, String, String)>,
-    Json(input): Json<CreateRequestDiscussionRequest>,
+    Path((owner, repo_name, request_id)): RequestPath,
+    WithBody(caller, Json(input)): CallerJson<CreateRequestDiscussionRequest>,
 ) -> Result<Json<RequestDiscussionMutationResponse>, ApiError> {
-    let user = require_scope_user(&state, &headers).await?;
-    let result = request_discussion_mutation::create_discussion(
-        &state,
-        CreateDiscussionCommand {
-            owner,
-            repo_name,
-            request_id,
-            actor_user_id: user.id,
-            client_discussion_id: input.client_discussion_id,
-            body_markdown: input.body_markdown,
-            anchor: input.anchor.map(|anchor| DiscussionAnchorInput {
-                revision_id: anchor.revision_id,
-                commit_oid: anchor.commit_oid,
-                path: anchor.path,
-                lines: anchor.lines,
-            }),
-            source: caller_event_source(&headers),
-        },
-    )
-    .await?;
+    let context = MutationContext::load(&state, caller, &owner, &repo_name, &request_id).await?;
+    let result = request_discussion_mutation::create_discussion(&state, &context, input).await?;
     let discussion = mutation_discussion_response(result)?;
     Ok(Json(RequestDiscussionMutationResponse { discussion }))
 }
 
 pub(crate) async fn list_replies(
     State(state): State<AppState>,
-    Path((owner, repo_name, request_id, discussion_id)): Path<(String, String, String, String)>,
+    Path((owner, repo_name, request_id, discussion_id)): DiscussionPath,
     Query(query): Query<DiscussionRepliesQuery>,
     viewer: Viewer,
 ) -> Result<Json<RequestDiscussionRepliesPageResponse>, ApiError> {
-    let (repo, viewer_user_id) =
-        repo_metadata_and_access(&state, &viewer, &owner, &repo_name).await?;
-    visible_request(&state, &repo, viewer_user_id.as_deref(), &request_id).await?;
+    VisibleRequest::load(&state, viewer, &owner, &repo_name, &request_id).await?;
     ensure_discussion_in_request(&state, &request_id, &discussion_id).await?;
     if let Some(reply_id) = query.reply.as_deref() {
         if query.before.is_some() {
@@ -210,19 +177,17 @@ pub(crate) async fn list_replies(
                 "reply and before cannot be used together",
             ));
         }
-        let Some((reply, actors)) = state
+        let replies = match state
             .metadata
             .requests()
             .request_discussion_reply(&discussion_id, reply_id)
             .await?
-        else {
-            return Ok(Json(RequestDiscussionRepliesPageResponse {
-                replies: Vec::new(),
-                next_before_position: None,
-            }));
+        {
+            Some((reply, actors)) => vec![reply_response(reply, &actors)?],
+            None => Vec::new(),
         };
         return Ok(Json(RequestDiscussionRepliesPageResponse {
-            replies: vec![reply_response(reply, &actors)?],
+            replies,
             next_before_position: None,
         }));
     }
@@ -254,167 +219,137 @@ pub(crate) async fn list_replies(
 
 pub(crate) async fn create_reply(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo_name, request_id, discussion_id)): Path<(String, String, String, String)>,
-    Json(input): Json<CreateRequestDiscussionReplyRequest>,
+    Path(path): DiscussionPath,
+    WithBody(caller, Json(input)): CallerJson<CreateRequestDiscussionReplyRequest>,
 ) -> Result<Json<RequestDiscussionReplyMutationResponse>, ApiError> {
-    let user = require_scope_user(&state, &headers).await?;
-    let result = request_discussion_mutation::create_reply(
-        &state,
-        CreateReplyCommand {
-            owner,
-            repo_name,
-            request_id,
-            discussion_id,
-            actor_user_id: user.id,
-            client_reply_id: input.client_reply_id,
-            body_markdown: input.body_markdown,
-            reply_to_reply_id: input.reply_to_reply_id,
-            wait_after_reply: input.wait_after_reply,
-            source: caller_event_source(&headers),
-        },
-    )
-    .await?;
-    Ok(Json(reply_mutation_response(result)?))
-}
-
-pub(crate) async fn resolve_discussion(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo_name, request_id, discussion_id)): Path<(String, String, String, String)>,
-) -> Result<Json<RequestDiscussionMutationResponse>, ApiError> {
-    transition_discussion(
-        state,
-        headers,
-        owner,
-        repo_name,
-        request_id,
-        discussion_id,
-        DiscussionTransition::Resolve,
-    )
-    .await
-}
-
-pub(crate) async fn reopen_discussion(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo_name, request_id, discussion_id)): Path<(String, String, String, String)>,
-) -> Result<Json<RequestDiscussionMutationResponse>, ApiError> {
-    transition_discussion(
-        state,
-        headers,
-        owner,
-        repo_name,
-        request_id,
-        discussion_id,
-        DiscussionTransition::Reopen,
-    )
-    .await
+    reply(&state, path, caller, input, false).await
 }
 
 pub(crate) async fn reopen_and_reply(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo_name, request_id, discussion_id)): Path<(String, String, String, String)>,
-    Json(input): Json<CreateRequestDiscussionReplyRequest>,
+    Path(path): DiscussionPath,
+    WithBody(caller, Json(input)): CallerJson<CreateRequestDiscussionReplyRequest>,
 ) -> Result<Json<RequestDiscussionReplyMutationResponse>, ApiError> {
-    let user = require_scope_user(&state, &headers).await?;
-    let result = request_discussion_mutation::reopen_and_reply(
-        &state,
-        CreateReplyCommand {
-            owner,
-            repo_name,
-            request_id,
-            discussion_id,
-            actor_user_id: user.id,
-            client_reply_id: input.client_reply_id,
-            body_markdown: input.body_markdown,
-            reply_to_reply_id: input.reply_to_reply_id,
-            wait_after_reply: input.wait_after_reply,
-            source: caller_event_source(&headers),
-        },
+    reply(&state, path, caller, input, true).await
+}
+
+async fn reply(
+    state: &AppState,
+    (owner, repo_name, request_id, discussion_id): (String, String, String, String),
+    caller: ScopeCaller,
+    input: CreateRequestDiscussionReplyRequest,
+    reopen: bool,
+) -> Result<Json<RequestDiscussionReplyMutationResponse>, ApiError> {
+    let context = MutationContext::load(state, caller, &owner, &repo_name, &request_id).await?;
+    let result =
+        request_discussion_mutation::create_reply(state, &context, discussion_id, input, reopen)
+            .await?;
+    let discussion = mutation_discussion_response(result.discussion)?;
+    let reply = reply_response(result.reply, &result.reply_actors)?;
+    Ok(Json(RequestDiscussionReplyMutationResponse {
+        discussion,
+        reply,
+    }))
+}
+
+pub(crate) async fn resolve_discussion(
+    State(state): State<AppState>,
+    Path(path): DiscussionPath,
+    caller: ScopeCaller,
+) -> Result<Json<RequestDiscussionMutationResponse>, ApiError> {
+    transition_discussion(&state, path, caller, DiscussionTransition::Resolve).await
+}
+
+pub(crate) async fn reopen_discussion(
+    State(state): State<AppState>,
+    Path(path): DiscussionPath,
+    caller: ScopeCaller,
+) -> Result<Json<RequestDiscussionMutationResponse>, ApiError> {
+    transition_discussion(&state, path, caller, DiscussionTransition::Reopen).await
+}
+
+async fn transition_discussion(
+    state: &AppState,
+    (owner, repo_name, request_id, discussion_id): (String, String, String, String),
+    caller: ScopeCaller,
+    transition: DiscussionTransition,
+) -> Result<Json<RequestDiscussionMutationResponse>, ApiError> {
+    let context = MutationContext::load(state, caller, &owner, &repo_name, &request_id).await?;
+    let result = request_discussion_mutation::transition_discussion(
+        state,
+        &context,
+        discussion_id,
+        transition,
     )
     .await?;
-    Ok(Json(reply_mutation_response(result)?))
+    let discussion = mutation_discussion_response(result)?;
+    Ok(Json(RequestDiscussionMutationResponse { discussion }))
 }
 
 pub(crate) async fn mark_read(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo_name, request_id, discussion_id)): Path<(String, String, String, String)>,
-    Json(input): Json<MarkRequestDiscussionReadRequest>,
+    Path((owner, repo_name, request_id, discussion_id)): DiscussionPath,
+    WithBody(caller, Json(input)): CallerJson<MarkRequestDiscussionReadRequest>,
 ) -> Result<Json<RequestDiscussionReadResponse>, ApiError> {
-    let user = require_scope_user(&state, &headers).await?;
-    let result = request_discussion_mutation::mark_read(
+    let context = MutationContext::load(&state, caller, &owner, &repo_name, &request_id).await?;
+    let read_through_position = request_discussion_mutation::mark_read(
         &state,
-        MarkDiscussionReadCommand {
-            owner,
-            repo_name,
-            request_id,
-            discussion_id,
-            actor_user_id: user.id,
-            through_position: input.through_position,
-        },
+        context,
+        discussion_id,
+        input.through_position,
     )
     .await?;
     Ok(Json(RequestDiscussionReadResponse {
-        read_through_position: result.read_through_position,
+        read_through_position,
     }))
 }
 
 pub(crate) async fn changed_discussions(
     State(state): State<AppState>,
-    Path((owner, repo_name, request_id)): Path<(String, String, String)>,
+    Path((owner, repo_name, request_id)): RequestPath,
     Query(query): Query<DiscussionChangesQuery>,
     viewer: Viewer,
 ) -> Result<Json<RequestDiscussionChangesResponse>, ApiError> {
-    let (repo, viewer_user_id) =
-        repo_metadata_and_access(&state, &viewer, &owner, &repo_name).await?;
-    let (request, _) =
-        visible_request(&state, &repo, viewer_user_id.as_deref(), &request_id).await?;
+    let visible = VisibleRequest::load(&state, viewer, &owner, &repo_name, &request_id).await?;
+    let request = &visible.request;
     let limit = query.limit.unwrap_or(100).clamp(1, 100);
-    let mut batch = state
+    let batch = state
         .metadata
         .requests()
         .changed_request_discussions(
             &request.id,
-            viewer_user_id.as_deref(),
+            visible.user_id(),
             query.after.unwrap_or(0),
             limit + 1,
         )
         .await?;
-    let has_more = batch.discussions.len() > limit as usize;
-    batch.discussions.truncate(limit as usize);
-    let through_position = batch
-        .discussions
+    let (discussions, more) = paginate(batch.discussions, limit as usize, |_| ());
+    let through_position = discussions
         .last()
         .map(|model| model.discussion.last_activity_position)
         .unwrap_or(request.activity_version);
     let projection = DiscussionProjection {
         state: &state,
-        request: &request,
-        repo: &repo,
+        visible: &visible,
         through_position: request.activity_version,
     };
-    let discussions = discussion_summaries(&projection, batch.discussions, &batch.actors).await?;
+    let discussions = discussion_summaries(&projection, discussions, &batch.actors).await?;
     Ok(Json(RequestDiscussionChangesResponse {
         discussions,
         through_position,
-        has_more,
+        has_more: more.is_some(),
     }))
 }
 
 pub(crate) async fn activity(
     State(state): State<AppState>,
-    Path((owner, repo_name, request_id)): Path<(String, String, String)>,
+    Path((owner, repo_name, request_id)): RequestPath,
     Query(query): Query<ActivityQuery>,
     viewer: Viewer,
 ) -> Result<Json<RequestActivityPageResponse>, ApiError> {
-    let (repo, viewer_user_id) =
-        repo_metadata_and_access(&state, &viewer, &owner, &repo_name).await?;
-    let (request, viewer) =
-        visible_request(&state, &repo, viewer_user_id.as_deref(), &request_id).await?;
-    let policy = request_policy(&request, viewer, &repo.views);
+    let visible = VisibleRequest::load(&state, viewer, &owner, &repo_name, &request_id).await?;
+    let (repo, request) = (&visible.repo, &visible.request);
+    let policy = request_policy(request, visible.request_viewer(), &repo.views);
     if !policy.activity_stream_visible {
         return Err(ApiError::not_found("request not found"));
     }
@@ -470,33 +405,6 @@ pub(crate) async fn activity(
     }))
 }
 
-async fn transition_discussion(
-    state: AppState,
-    headers: HeaderMap,
-    owner: String,
-    repo_name: String,
-    request_id: String,
-    discussion_id: String,
-    transition: DiscussionTransition,
-) -> Result<Json<RequestDiscussionMutationResponse>, ApiError> {
-    let user = require_scope_user(&state, &headers).await?;
-    let result = request_discussion_mutation::transition_discussion(
-        &state,
-        TransitionDiscussionCommand {
-            owner,
-            repo_name,
-            request_id,
-            discussion_id,
-            actor_user_id: user.id,
-            transition,
-            source: caller_event_source(&headers),
-        },
-    )
-    .await?;
-    let discussion = mutation_discussion_response(result)?;
-    Ok(Json(RequestDiscussionMutationResponse { discussion }))
-}
-
 fn mutation_discussion_response(
     result: DiscussionMutationResult,
 ) -> Result<RequestDiscussionSummaryResponse, ApiError> {
@@ -510,28 +418,6 @@ fn mutation_discussion_response(
     discussion_summary(result.discussion, &result.actors, anchor)
 }
 
-fn reply_mutation_response(
-    result: ReplyMutationResult,
-) -> Result<RequestDiscussionReplyMutationResponse, ApiError> {
-    let discussion = mutation_discussion_response(result.discussion)?;
-    let reply = reply_response(result.reply, &result.reply_actors)?;
-    Ok(RequestDiscussionReplyMutationResponse { discussion, reply })
-}
-
-async fn ensure_discussion_in_request(
-    state: &AppState,
-    request_id: &str,
-    discussion_id: &str,
-) -> Result<(), ApiError> {
-    state
-        .metadata
-        .requests()
-        .request_discussion(request_id, discussion_id, None)
-        .await?
-        .ok_or_else(|| ApiError::not_found("request discussion not found"))?;
-    Ok(())
-}
-
 fn discussion_summary(
     model: scope_postgres::db::RequestDiscussionReadModel,
     actors: &scope_postgres::db::RequestDiscussionActors,
@@ -543,7 +429,7 @@ fn discussion_summary(
         client_discussion_id: model.discussion.client_discussion_id,
         opened_position: model.discussion.opened_position,
         last_activity_position: model.discussion.last_activity_position,
-        author: authors::author_response(&model.discussion.author, actors)?,
+        author: author_response(&model.discussion.author, actors)?,
         body_markdown: model.discussion.body_markdown,
         anchor,
         status: model.discussion.status.into(),
@@ -557,14 +443,13 @@ fn discussion_summary(
             .collect::<Result<Vec<_>, _>>()?,
         created_at_unix: model.discussion.created_at_unix,
         resolved_at_unix: model.discussion.resolved_at_unix,
-        resolved_by: authors::resolver_response(model.discussion.resolved_by.as_ref(), actors)?,
+        resolved_by: resolver_response(model.discussion.resolved_by.as_ref(), actors)?,
     })
 }
 
 struct DiscussionProjection<'a> {
     state: &'a AppState,
-    request: &'a scope_domain::requests::Request,
-    repo: &'a scope_domain::repository::access::RepositoryAccessContext,
+    visible: &'a VisibleRequest,
     through_position: u64,
 }
 
@@ -575,8 +460,8 @@ async fn discussion_summaries(
 ) -> Result<Vec<RequestDiscussionSummaryResponse>, ApiError> {
     let projections: AnchorProjections = request_anchor_projection::project_anchors(
         projection.state,
-        projection.repo,
-        projection.request,
+        &projection.visible.repo,
+        &projection.visible.request,
         projection.through_position,
         models.iter().map(|model| &model.discussion),
     )
@@ -651,7 +536,7 @@ fn reply_response(
             Ok::<_, ApiError>(RequestDiscussionReplyReferenceResponse {
                 id: target.id,
                 position: target.position,
-                author: authors::author_response(&target.author, actors)?,
+                author: author_response(&target.author, actors)?,
                 body_markdown: target.body_markdown,
             })
         })
@@ -661,9 +546,106 @@ fn reply_response(
         id: reply.id,
         discussion_id: reply.discussion_id,
         position: reply.position,
-        author: authors::author_response(&reply.author, actors)?,
+        author: author_response(&reply.author, actors)?,
         body_markdown: reply.body_markdown,
         reply_to,
         created_at_unix: reply.created_at_unix,
     })
+}
+
+#[derive(Debug)]
+struct DiscussionCursor {
+    snapshot_version: u64,
+    position: u64,
+    id: String,
+}
+
+fn parse_discussion_cursor(value: &str) -> Result<DiscussionCursor, ApiError> {
+    let mut parts = value.splitn(3, ':');
+    let snapshot_version = parts
+        .next()
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| ApiError::bad_request("invalid discussion cursor"))?;
+    let position = parts
+        .next()
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| ApiError::bad_request("invalid discussion cursor"))?;
+    let id = parts
+        .next()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| ApiError::bad_request("invalid discussion cursor"))?
+        .to_string();
+    Ok(DiscussionCursor {
+        snapshot_version,
+        position,
+        id,
+    })
+}
+
+fn author_response(
+    author: &RequestDiscussionAuthor,
+    actors: &RequestDiscussionActors,
+) -> Result<Option<RequestDiscussionAuthorResponse>, ApiError> {
+    Ok(match author {
+        RequestDiscussionAuthor::User(user_id) => {
+            let user = user(user_id, actors)?;
+            Some(RequestDiscussionAuthorResponse::User {
+                id: user.id.clone(),
+                handle: user.handle.clone(),
+            })
+        }
+        RequestDiscussionAuthor::DeletedUser => None,
+        RequestDiscussionAuthor::GitHub {
+            github_account_id,
+            source_url,
+        } => Some(RequestDiscussionAuthorResponse::GitHub {
+            account: github_account(*github_account_id, actors)?,
+            source_url: source_url.clone(),
+        }),
+    })
+}
+
+fn resolver_response(
+    resolver: Option<&RequestDiscussionResolver>,
+    actors: &RequestDiscussionActors,
+) -> Result<Option<RequestDiscussionResolverResponse>, ApiError> {
+    resolver
+        .map(|resolver| {
+            Ok(match resolver {
+                RequestDiscussionResolver::User(user_id) => {
+                    let user = user(user_id, actors)?;
+                    RequestDiscussionResolverResponse::User {
+                        id: user.id.clone(),
+                        handle: user.handle.clone(),
+                    }
+                }
+                RequestDiscussionResolver::GitHub(github_account_id) => {
+                    RequestDiscussionResolverResponse::GitHub {
+                        account: github_account(*github_account_id, actors)?,
+                    }
+                }
+            })
+        })
+        .transpose()
+}
+
+fn user<'a>(
+    user_id: &str,
+    actors: &'a RequestDiscussionActors,
+) -> Result<&'a scope_domain::account::UserAccount, ApiError> {
+    actors
+        .users
+        .get(user_id)
+        .ok_or_else(|| ApiError::internal_message("request discussion actor was not persisted"))
+}
+
+fn github_account(
+    github_account_id: u64,
+    actors: &RequestDiscussionActors,
+) -> Result<GitHubAccountResponse, ApiError> {
+    actors
+        .github_accounts
+        .get(&github_account_id)
+        .map(crate::http::responses::github_account_response)
+        .ok_or_else(|| ApiError::internal_message("request discussion GitHub account is missing"))
 }

@@ -1,15 +1,14 @@
 use super::{
-    requests::actor_request,
+    extract::{ActorJson, WithBody},
     responses::{git_oid_response, optional_git_oid_response},
 };
 use crate::{
-    auth::viewer::Viewer, error::ApiError, persistence::unix_now, state::AppState,
+    auth::Viewer, error::ApiError, persistence::unix_now, state::AppState,
     use_cases::request_checks,
 };
 use axum::{
     Json,
     extract::{Path, State},
-    http::HeaderMap,
 };
 use scope_api_contract::{
     ApproveRequestChecksRequest, RequestCheckResponse, RequestCheckRunResponse,
@@ -36,7 +35,8 @@ pub(crate) async fn get_request_checks(
     viewer: Viewer,
 ) -> Result<Json<RequestChecksResponse>, ApiError> {
     let snapshot =
-        super::request_state::load(&state, &viewer, &owner, &repo_name, &request_id).await?;
+        super::request_state::load(&state, viewer.user_id(), &owner, &repo_name, &request_id)
+            .await?;
     snapshot_response(
         &state,
         &snapshot,
@@ -48,32 +48,22 @@ pub(crate) async fn get_request_checks(
 
 pub(crate) async fn approve_request_checks(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo_name, request_id)): Path<(String, String, String)>,
-    Json(input): Json<ApproveRequestChecksRequest>,
+    WithBody(actor, Json(input)): ActorJson<ApproveRequestChecksRequest>,
 ) -> Result<Json<RequestChecksResponse>, ApiError> {
-    let (user, repo, request) =
-        actor_request(&state, &headers, &owner, &repo_name, &request_id).await?;
+    let repo = &actor.repo;
     RequestCheckReviewer::for_actor(&repo.access, &repo.views).ok_or_else(|| {
         ApiError::forbidden(RequestCheckReviewer::refusal(&repo.access, &repo.views))
     })?;
     let mutation = request_checks::approve(
         &state,
         &repo.record,
-        &request,
-        &user.id,
+        &actor.request,
+        &actor.user.id,
         input.expected_head_oid.as_str(),
     )
     .await?;
     request_checks::publish_request_checks_change(&state, &repo.incarnation(), &mutation).await;
-    let snapshot = super::request_state::load(
-        &state,
-        &Viewer::signed_in(user),
-        &owner,
-        &repo_name,
-        &request.id,
-    )
-    .await?;
+    let snapshot = actor.snapshot(&state).await?;
     snapshot_response(
         &state,
         &snapshot,

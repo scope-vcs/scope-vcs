@@ -210,7 +210,7 @@ pub(super) async fn diff_stat(
 ) -> Result<RevisionDiffStat, ApiError> {
     let lines = line_counts(state, repo, changes, uploaded).await?;
     let mut builder = RevisionDiffStatBuilder::new(
-        crate::use_cases::request_inspection_policy::MAX_REQUEST_INSPECTION_PATHS,
+        crate::use_cases::request_revision_list::MAX_REQUEST_INSPECTION_PATHS,
     );
     for (change, lines) in changes.iter().zip(lines) {
         builder.add(FileDiffStat {

@@ -417,7 +417,7 @@ pub(super) async fn upload_revision(
                 expected_old_head_oid: Some(change.head_oid.clone()),
                 new_head_oid: head_oid.clone(),
                 git_facts,
-                event_id: crate::persistence_ids::generate_prefixed_id("event_request_revision")?,
+                event_id: crate::persistence::generate_prefixed_id("event_request_revision")?,
                 body: Some(body.message.trim().to_string()).filter(|note| !note.is_empty()),
                 now_unix: crate::persistence::unix_now()?,
             },

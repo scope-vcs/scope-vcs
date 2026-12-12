@@ -1,6 +1,6 @@
 use super::{
     cache::{AuthCache, CachedCliSession},
-    tokens::{random_token, token_hash},
+    random_token, token_hash,
 };
 use crate::{error::ApiError, http::responses::CliExchangeGrantResponse};
 use scope_api_contract::{

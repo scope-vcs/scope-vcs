@@ -1,53 +1,59 @@
-pub(crate) mod checks;
+use crate::config::public_app_origin;
 pub(crate) mod runs;
 
 use super::responses::{
     ConnectGitHubRepositoryRequest, GitHubAuthorizeRequest, GitHubAuthorizeResponse,
-    GitHubConnectionParts, GitHubConnectionResponse, GitHubSetupRequest, GitHubSetupResponse,
+    GitHubChecksResponse, GitHubConnectionParts, GitHubConnectionResponse,
+    GitHubConnectionTestResponse, GitHubSetupRequest, GitHubSetupResponse,
     GitHubWorkflowNamesResponse, GitHubWorkflowRunListResponse, GitHubWorkflowRunsResponse,
     SetGitHubMainPublicationRequest, SetGitHubRequiredChecksRequest,
     SetGitHubReviewBotPullRequestsRequest, SetGitHubReviewBotsRequest,
     SetGitHubReviewRequestCommentRequest, SetGitHubRunImportCountRequest,
-    StartGitHubIssueImportRequest, github_connection_response, github_repository_response,
-    github_workflow_run_response,
+    StartGitHubIssueImportRequest, github_checks_response, github_connection_response,
+    github_connection_test_response, github_repository_response, github_workflow_run_response,
 };
 use crate::after_commit::{AfterCommit, Wakeup};
 use crate::{
-    auth::scope::{caller_event_source, require_scope_user},
     error::ApiError,
     github::{
         setup_tokens::GrantedRepository,
         webhook::{GITHUB_DELIVERY_HEADER, GITHUB_EVENT_HEADER, GITHUB_SIGNATURE_HEADER},
     },
-    http::origins::public_app_origin,
+    http::extract::{
+        Deferred, RepoPath, ScopeCaller, ScopeUser, UserJson, WithBody, deferred_parts, paginate,
+        path,
+    },
+    http::extract::{find_read_access, require_full_view_member},
     persistence::unix_now,
-    repo_access::{find_read_access, require_full_view_member},
     repo_events::RepoChangeReason,
     state::AppState,
-    use_cases::github,
+    use_cases::github::{self},
 };
 use axum::{
     Json,
     body::Bytes,
-    extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    extract::{Path, Query, State, rejection::PathRejection},
+    http::{HeaderMap, StatusCode, request::Parts},
 };
 use scope_domain::{
     github::connection::{
-        ConnectGitHubRepository, can_publish_main_to_github, can_publish_to_github,
-        ensure_can_manage_github_connection,
+        ConnectGitHubRepository, GitHubConnection, can_publish_main_to_github,
+        can_publish_to_github, ensure_can_manage_github_connection,
     },
-    github::connection_test::GitHubInstallationState,
+    github::connection_test::{GitHubInstallationState, require_connected},
     github::issue_import::default_github_issue_import_view,
     github::review_bots::GitHubReviewBotInput,
     repository::{RepositoryIncarnation, access::RepositoryAccessContext, repo_id},
     views::ViewId,
 };
 use scope_postgres::db::{GitHubWorkflowRunCursor, GitHubWorkflowRunPageQuery};
-use scope_product_analytics::ProductEvent;
+use scope_product_analytics::{EventSource, ProductEvent};
 use serde::Deserialize;
 
 const WORKFLOW_RUN_PAGE_SIZE: usize = 50;
+
+type ConnectionResult = Result<Json<GitHubConnectionResponse>, ApiError>;
+type MaintainerJson<T> = WithBody<GitHubMaintainer, Json<T>>;
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct GitHubWorkflowRunsQuery {
@@ -55,27 +61,81 @@ pub(crate) struct GitHubWorkflowRunsQuery {
     after: Option<String>,
 }
 
+pub(crate) struct GitHubMaintainer {
+    user_id: String,
+    source: EventSource,
+    context: RepositoryAccessContext,
+}
+
+impl GitHubMaintainer {
+    fn repo_id(&self) -> &str {
+        &self.context.record.id
+    }
+
+    async fn connected(&self, state: &AppState) -> Result<GitHubConnection, ApiError> {
+        let connection = state
+            .metadata
+            .repositories()
+            .github_connection(self.repo_id())
+            .await?;
+        Ok(require_connected(connection.as_ref())?.clone())
+    }
+
+    async fn changed(
+        &self,
+        state: &AppState,
+        incarnation: &RepositoryIncarnation,
+    ) -> ConnectionResult {
+        state.after_commit([AfterCommit::request_summary(
+            incarnation,
+            RepoChangeReason::GitHubConnectionChanged,
+        )]);
+        connection_response(state, &self.context).await.map(Json)
+    }
+}
+
+impl Deferred for GitHubMaintainer {
+    type Input = (String, String);
+
+    async fn input(parts: &mut Parts, state: &AppState) -> Result<Self::Input, PathRejection> {
+        path(parts, state).await
+    }
+
+    async fn resolve(
+        state: &AppState,
+        headers: &HeaderMap,
+        (owner, repo): Self::Input,
+    ) -> Result<Self, ApiError> {
+        let ScopeCaller { user, source } = ScopeCaller::resolve(state, headers, ()).await?;
+        let context = maintainer_access(state, &owner, &repo, &user.id).await?;
+        Ok(Self {
+            user_id: user.id,
+            source,
+            context,
+        })
+    }
+}
+
+deferred_parts!(GitHubMaintainer);
+
 pub(crate) async fn get_github_connection(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo)): Path<(String, String)>,
-) -> Result<Json<GitHubConnectionResponse>, ApiError> {
-    let (_, context) = maintainer(&state, &headers, &owner, &repo).await?;
-    connection_response(&state, &context).await.map(Json)
+    maintainer: GitHubMaintainer,
+) -> ConnectionResult {
+    connection_response(&state, &maintainer.context)
+        .await
+        .map(Json)
 }
 
 pub(crate) async fn start_github_authorization(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo)): Path<(String, String)>,
-    Json(input): Json<GitHubAuthorizeRequest>,
+    WithBody(maintainer, Json(input)): MaintainerJson<GitHubAuthorizeRequest>,
 ) -> Result<Json<GitHubAuthorizeResponse>, ApiError> {
-    let (user_id, context) = maintainer(&state, &headers, &owner, &repo).await?;
     let app = state.github_app()?;
     let setup_state = app.setup_tokens().setup_state(
-        &context.record.owner_handle,
-        &context.record.name,
-        &user_id,
+        &maintainer.context.record.owner_handle,
+        &maintainer.context.record.name,
+        &maintainer.user_id,
         unix_now()?,
     );
     let callback = format!(
@@ -89,10 +149,8 @@ pub(crate) async fn start_github_authorization(
 
 pub(crate) async fn complete_github_setup(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(input): Json<GitHubSetupRequest>,
+    WithBody(ScopeUser(user), Json(input)): UserJson<GitHubSetupRequest>,
 ) -> Result<Json<GitHubSetupResponse>, ApiError> {
-    let user = require_scope_user(&state, &headers).await?;
     let app = state.github_app()?;
     let now = unix_now()?;
     let setup_state = app.setup_tokens().open_setup_state(&input.state, now)?;
@@ -136,16 +194,13 @@ pub(crate) async fn complete_github_setup(
 
 pub(crate) async fn connect_github_repository(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo)): Path<(String, String)>,
-    Json(input): Json<ConnectGitHubRepositoryRequest>,
-) -> Result<Json<GitHubConnectionResponse>, ApiError> {
-    let (user_id, context) = maintainer(&state, &headers, &owner, &repo).await?;
+    WithBody(m, Json(input)): MaintainerJson<ConnectGitHubRepositoryRequest>,
+) -> ConnectionResult {
     let app = state.github_app()?;
     let grant = app
         .setup_tokens()
         .open_connect_grant(&input.grant, unix_now()?)?;
-    if grant.user_id != user_id || repo_id(&grant.owner, &grant.repo) != context.record.id {
+    if grant.user_id != m.user_id || repo_id(&grant.owner, &grant.repo) != m.repo_id() {
         return Err(ApiError::forbidden(
             "This GitHub setup was for another repository or account. Start again from repository settings.",
         ));
@@ -169,14 +224,14 @@ pub(crate) async fn connect_github_repository(
         .repositories()
         .connect_github_repository(
             ConnectGitHubRepository {
-                repository_id: context.record.id.clone(),
+                repository_id: m.repo_id().to_string(),
                 installation_id,
                 github_repository_id: repository_id,
                 github_full_name: repository.full_name,
                 github_private: repository.private,
                 acknowledge_public: input.acknowledge_public,
                 run_import_count: input.run_import_count,
-                user_id: user_id.clone(),
+                user_id: m.user_id.clone(),
                 now_unix: unix_now()?,
             },
             async || {
@@ -195,210 +250,188 @@ pub(crate) async fn connect_github_repository(
         AfterCommit::Wake(Wakeup::GitHubPushes),
         AfterCommit::Wake(Wakeup::GitHubRunImports),
         AfterCommit::Analytics(
-            ProductEvent::github_repository_connected(&user_id, incarnation.incarnation_id())
-                .with_source(caller_event_source(&headers)),
+            ProductEvent::github_repository_connected(&m.user_id, incarnation.incarnation_id())
+                .with_source(m.source),
         ),
     ]);
-    changed(&state, &context, &incarnation).await
+    m.changed(&state, &incarnation).await
 }
 
 pub(crate) async fn disconnect_github_repository(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo)): Path<(String, String)>,
-) -> Result<Json<GitHubConnectionResponse>, ApiError> {
-    let (user_id, context) = maintainer(&state, &headers, &owner, &repo).await?;
+    m: GitHubMaintainer,
+) -> ConnectionResult {
     let incarnation = state
         .metadata
         .repositories()
-        .disconnect_github_repository(&context.record.id, &user_id)
+        .disconnect_github_repository(m.repo_id(), &m.user_id)
         .await?;
     state.after_commit([AfterCommit::Analytics(
-        ProductEvent::github_repository_disconnected(&user_id, incarnation.incarnation_id())
-            .with_source(caller_event_source(&headers)),
+        ProductEvent::github_repository_disconnected(&m.user_id, incarnation.incarnation_id())
+            .with_source(m.source),
     )]);
-    changed(&state, &context, &incarnation).await
+    m.changed(&state, &incarnation).await
 }
 
 pub(crate) async fn set_github_required_checks(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo)): Path<(String, String)>,
-    Json(input): Json<SetGitHubRequiredChecksRequest>,
-) -> Result<Json<GitHubConnectionResponse>, ApiError> {
-    let (user_id, context) = maintainer(&state, &headers, &owner, &repo).await?;
+    WithBody(m, Json(input)): MaintainerJson<SetGitHubRequiredChecksRequest>,
+) -> ConnectionResult {
     let (names, incarnation) = state
         .metadata
         .repositories()
-        .set_github_required_checks(&context.record.id, &user_id, input.names)
+        .set_github_required_checks(m.repo_id(), &m.user_id, input.names)
         .await?;
     state.after_commit([AfterCommit::Analytics(
         ProductEvent::github_required_checks_updated(
-            &user_id,
+            &m.user_id,
             incarnation.incarnation_id(),
             names.len(),
         )
-        .with_source(caller_event_source(&headers)),
+        .with_source(m.source),
     )]);
-    changed(&state, &context, &incarnation).await
+    m.changed(&state, &incarnation).await
 }
 
 pub(crate) async fn set_github_review_bots(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo)): Path<(String, String)>,
-    Json(input): Json<SetGitHubReviewBotsRequest>,
-) -> Result<Json<GitHubConnectionResponse>, ApiError> {
-    let (user_id, context) = maintainer(&state, &headers, &owner, &repo).await?;
+    WithBody(m, Json(input)): MaintainerJson<SetGitHubReviewBotsRequest>,
+) -> ConnectionResult {
+    let bots = input
+        .bots
+        .into_iter()
+        .map(|bot| GitHubReviewBotInput {
+            login: bot.login,
+            required: bot.required,
+        })
+        .collect();
     let (_, incarnation) = state
         .metadata
         .repositories()
-        .set_github_review_bots(
-            &context.record.id,
-            &user_id,
-            input
-                .bots
-                .into_iter()
-                .map(|bot| GitHubReviewBotInput {
-                    login: bot.login,
-                    required: bot.required,
-                })
-                .collect(),
-        )
+        .set_github_review_bots(m.repo_id(), &m.user_id, bots)
         .await?;
     state.after_commit([AfterCommit::Wake(Wakeup::GitHubReviewImports)]);
-    changed(&state, &context, &incarnation).await
+    m.changed(&state, &incarnation).await
 }
 
 pub(crate) async fn set_github_review_bot_pull_requests(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo)): Path<(String, String)>,
-    Json(input): Json<SetGitHubReviewBotPullRequestsRequest>,
-) -> Result<Json<GitHubConnectionResponse>, ApiError> {
-    let (user_id, context) = maintainer(&state, &headers, &owner, &repo).await?;
+    WithBody(m, Json(input)): MaintainerJson<SetGitHubReviewBotPullRequestsRequest>,
+) -> ConnectionResult {
     let incarnation = state
         .metadata
         .repositories()
-        .set_github_review_bot_pull_requests(
-            &context.record.id,
-            &user_id,
-            input.enabled,
-            unix_now()?,
-        )
+        .set_github_review_bot_pull_requests(m.repo_id(), &m.user_id, input.enabled, unix_now()?)
         .await?;
     state.after_commit([AfterCommit::Wake(Wakeup::GitHubPullRequests)]);
-    changed(&state, &context, &incarnation).await
+    m.changed(&state, &incarnation).await
 }
 
 pub(crate) async fn set_github_review_request_comment(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo)): Path<(String, String)>,
-    Json(input): Json<SetGitHubReviewRequestCommentRequest>,
-) -> Result<Json<GitHubConnectionResponse>, ApiError> {
-    let (user_id, context) = maintainer(&state, &headers, &owner, &repo).await?;
+    WithBody(m, Json(input)): MaintainerJson<SetGitHubReviewRequestCommentRequest>,
+) -> ConnectionResult {
     let incarnation = state
         .metadata
         .repositories()
-        .set_github_review_request_comment(&context.record.id, &user_id, &input.comment)
+        .set_github_review_request_comment(m.repo_id(), &m.user_id, &input.comment)
         .await?;
-    changed(&state, &context, &incarnation).await
+    m.changed(&state, &incarnation).await
 }
 
 pub(crate) async fn confirm_public_github_repository(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo)): Path<(String, String)>,
-) -> Result<Json<GitHubConnectionResponse>, ApiError> {
-    let (user_id, context) = maintainer(&state, &headers, &owner, &repo).await?;
+    m: GitHubMaintainer,
+) -> ConnectionResult {
     let incarnation = state
         .metadata
         .repositories()
-        .acknowledge_public_github_repository(&context.record.id, &user_id)
+        .acknowledge_public_github_repository(m.repo_id(), &m.user_id)
         .await?;
     state.after_commit([AfterCommit::Wake(Wakeup::GitHubPushes)]);
-    changed(&state, &context, &incarnation).await
+    m.changed(&state, &incarnation).await
 }
 
 pub(crate) async fn set_github_run_import_count(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo)): Path<(String, String)>,
-    Json(input): Json<SetGitHubRunImportCountRequest>,
-) -> Result<Json<GitHubConnectionResponse>, ApiError> {
-    let (user_id, context) = maintainer(&state, &headers, &owner, &repo).await?;
+    WithBody(m, Json(input)): MaintainerJson<SetGitHubRunImportCountRequest>,
+) -> ConnectionResult {
     let (_, incarnation) = state
         .metadata
         .repositories()
-        .set_github_run_import_count(&context.record.id, &user_id, input.count)
+        .set_github_run_import_count(m.repo_id(), &m.user_id, input.count)
         .await?;
-    changed(&state, &context, &incarnation).await
+    m.changed(&state, &incarnation).await
 }
 
 pub(crate) async fn set_github_main_publication(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo)): Path<(String, String)>,
-    Json(input): Json<SetGitHubMainPublicationRequest>,
-) -> Result<Json<GitHubConnectionResponse>, ApiError> {
-    let (user_id, context) = maintainer(&state, &headers, &owner, &repo).await?;
+    WithBody(m, Json(input)): MaintainerJson<SetGitHubMainPublicationRequest>,
+) -> ConnectionResult {
     let (incarnation, queued) = state
         .metadata
         .repositories()
-        .set_github_main_publication(&context.record.id, &user_id, input.enabled, unix_now()?)
+        .set_github_main_publication(m.repo_id(), &m.user_id, input.enabled, unix_now()?)
         .await?;
     if queued {
         state.after_commit([AfterCommit::Wake(Wakeup::GitHubPushes)]);
     }
-    changed(&state, &context, &incarnation).await
+    m.changed(&state, &incarnation).await
 }
 
 pub(crate) async fn start_github_run_import(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo)): Path<(String, String)>,
-) -> Result<Json<GitHubConnectionResponse>, ApiError> {
-    let (user_id, context) = maintainer(&state, &headers, &owner, &repo).await?;
+    m: GitHubMaintainer,
+) -> ConnectionResult {
     state.github_app()?;
     let (_, incarnation) = state
         .metadata
         .repositories()
-        .start_github_run_import(&context.record.id, &user_id, unix_now()?)
+        .start_github_run_import(m.repo_id(), &m.user_id, unix_now()?)
         .await?;
     state.after_commit([AfterCommit::Wake(Wakeup::GitHubRunImports)]);
-    changed(&state, &context, &incarnation).await
+    m.changed(&state, &incarnation).await
 }
 
 pub(crate) async fn start_github_issue_import(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo)): Path<(String, String)>,
-    Json(input): Json<StartGitHubIssueImportRequest>,
-) -> Result<Json<GitHubConnectionResponse>, ApiError> {
-    let (user_id, context) = maintainer(&state, &headers, &owner, &repo).await?;
+    WithBody(m, Json(input)): MaintainerJson<StartGitHubIssueImportRequest>,
+) -> ConnectionResult {
     state.github_app()?;
+    let view = ViewId::parse(&input.view)?;
     let (_, incarnation) = state
         .metadata
         .repositories()
-        .start_github_issue_import(
-            &context.record.id,
-            &user_id,
-            ViewId::parse(&input.view)?,
-            unix_now()?,
-        )
+        .start_github_issue_import(m.repo_id(), &m.user_id, view, unix_now()?)
         .await?;
     state.after_commit([AfterCommit::Wake(Wakeup::GitHubIssueImports)]);
-    changed(&state, &context, &incarnation).await
+    m.changed(&state, &incarnation).await
+}
+
+pub(crate) async fn test_github_connection(
+    State(state): State<AppState>,
+    maintainer: GitHubMaintainer,
+) -> Result<Json<GitHubConnectionTestResponse>, ApiError> {
+    let connection = maintainer.connected(&state).await?;
+    let results = github::checks::run_github_connection_test(&state, &connection).await?;
+    Ok(Json(github_connection_test_response(results)))
+}
+
+pub(crate) async fn get_github_checks(
+    State(state): State<AppState>,
+    maintainer: GitHubMaintainer,
+) -> Result<Json<GitHubChecksResponse>, ApiError> {
+    let connection = maintainer.connected(&state).await?;
+    let catalog = github::checks::read_github_check_catalog(&state, &connection).await?;
+    Ok(Json(github_checks_response(catalog)))
 }
 
 pub(crate) async fn get_github_workflow_runs(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo)): Path<(String, String)>,
+    Path((owner, repo)): RepoPath,
     Query(query): Query<GitHubWorkflowRunsQuery>,
+    ScopeUser(user): ScopeUser,
 ) -> Result<Json<GitHubWorkflowRunsResponse>, ApiError> {
-    let user = require_scope_user(&state, &headers).await?;
     let context = require_full_view_member(&state, &user.id, &owner, &repo).await?;
     let repositories = state.metadata.repositories();
     let connection = repositories
@@ -417,7 +450,7 @@ pub(crate) async fn get_github_workflow_runs(
         .as_deref()
         .map(parse_workflow_run_cursor)
         .transpose()?;
-    let mut runs = repositories
+    let runs = repositories
         .github_workflow_run_page(GitHubWorkflowRunPageQuery {
             repo_id: &context.record.id,
             github_repository_id: connection.github_repository_id,
@@ -426,12 +459,9 @@ pub(crate) async fn get_github_workflow_runs(
             limit: (WORKFLOW_RUN_PAGE_SIZE + 1) as u64,
         })
         .await?;
-    let has_more = runs.len() > WORKFLOW_RUN_PAGE_SIZE;
-    runs.truncate(WORKFLOW_RUN_PAGE_SIZE);
-    let next_cursor = runs
-        .last()
-        .filter(|_| has_more)
-        .map(|last| encode_workflow_run_cursor(last.run.listed_at_unix(), last.run.github_run_id));
+    let (runs, next_cursor) = paginate(runs, WORKFLOW_RUN_PAGE_SIZE, |last| {
+        encode_workflow_run_cursor(last.run.listed_at_unix(), last.run.github_run_id)
+    });
     Ok(Json(GitHubWorkflowRunsResponse {
         configured: true,
         github: Some(GitHubWorkflowRunListResponse {
@@ -444,10 +474,9 @@ pub(crate) async fn get_github_workflow_runs(
 
 pub(crate) async fn get_github_workflow_names(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo)): Path<(String, String)>,
+    Path((owner, repo)): RepoPath,
+    ScopeUser(user): ScopeUser,
 ) -> Result<Json<GitHubWorkflowNamesResponse>, ApiError> {
-    let user = require_scope_user(&state, &headers).await?;
     let context = require_full_view_member(&state, &user.id, &owner, &repo).await?;
     let repositories = state.metadata.repositories();
     let Some(connection) = repositories.github_connection(&context.record.id).await? else {
@@ -534,26 +563,6 @@ fn callback_origin(state: &AppState, web_origin: Option<&str>) -> Result<String,
     })
 }
 
-pub(super) async fn maintainer(
-    state: &AppState,
-    headers: &HeaderMap,
-    owner: &str,
-    repo: &str,
-) -> Result<(String, RepositoryAccessContext), ApiError> {
-    let user = require_scope_user(state, headers).await?;
-    let context = maintainer_access(state, owner, repo, &user.id).await?;
-    Ok((user.id, context))
-}
-
-async fn changed(
-    state: &AppState,
-    context: &RepositoryAccessContext,
-    incarnation: &RepositoryIncarnation,
-) -> Result<Json<GitHubConnectionResponse>, ApiError> {
-    publish_connection_change(state, incarnation);
-    connection_response(state, context).await.map(Json)
-}
-
 async fn maintainer_access(
     state: &AppState,
     owner: &str,
@@ -571,49 +580,24 @@ async fn connection_response(
     context: &RepositoryAccessContext,
 ) -> Result<GitHubConnectionResponse, ApiError> {
     let repositories = state.metadata.repositories();
-    let read = repositories
-        .github_connection_read(&context.record.id)
-        .await?;
-    let required_checks = repositories
-        .github_required_checks(&context.record.id)
-        .await?;
-    let review_bots = repositories.github_review_bots(&context.record.id).await?;
-    let unlisted_review_bots = repositories
-        .github_unlisted_review_bots(&context.record.id)
-        .await?;
-    let run_import_count = repositories
-        .github_run_import_count(&context.record.id)
-        .await?;
-    let run_import = repositories.github_run_import(&context.record.id).await?;
-    let issue_import = repositories.github_issue_import(&context.record.id).await?;
+    let id = &context.record.id;
+    let read = repositories.github_connection_read(id).await?;
     let issue_import_default_view = read
         .as_ref()
         .filter(|read| read.connection.is_connected())
         .map(|read| default_github_issue_import_view(&read.connection, &context.views));
-    let main_push = repositories
-        .latest_github_main_push(&context.record.id)
-        .await?;
-    Ok(github_connection_response(
-        state.github.is_some(),
-        GitHubConnectionParts {
-            read,
-            required_checks,
-            review_bots,
-            unlisted_review_bots,
-            can_confirm_public: can_publish_to_github(context.access.clone()),
-            can_publish_main: can_publish_main_to_github(&context.access, &context.views),
-            main_push,
-            run_import_count,
-            run_import,
-            issue_import_default_view,
-            issue_import,
-        },
-    ))
-}
-
-fn publish_connection_change(state: &AppState, incarnation: &RepositoryIncarnation) {
-    state.after_commit([AfterCommit::request_summary(
-        incarnation,
-        RepoChangeReason::GitHubConnectionChanged,
-    )]);
+    let parts = GitHubConnectionParts {
+        required_checks: repositories.github_required_checks(id).await?,
+        review_bots: repositories.github_review_bots(id).await?,
+        unlisted_review_bots: repositories.github_unlisted_review_bots(id).await?,
+        run_import_count: repositories.github_run_import_count(id).await?,
+        run_import: repositories.github_run_import(id).await?,
+        issue_import: repositories.github_issue_import(id).await?,
+        main_push: repositories.latest_github_main_push(id).await?,
+        can_confirm_public: can_publish_to_github(context.access.clone()),
+        can_publish_main: can_publish_main_to_github(&context.access, &context.views),
+        issue_import_default_view,
+        read,
+    };
+    Ok(github_connection_response(state.github.is_some(), parts))
 }

@@ -2,7 +2,7 @@ use scope_domain::views::{ViewId, ZoneId};
 mod http_surface;
 use crate::{
     app::router,
-    auth::{clerk::*, tokens::*},
+    auth::{clerk::*, *},
     config::*,
     git::command::*,
     state::*,

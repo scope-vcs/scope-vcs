@@ -1,14 +1,22 @@
+#[cfg(feature = "local-dev")]
+use crate::config::non_empty_env;
 use crate::{
-    config::{NativeHistoryWindow, data_dir, git_repo_root, native_vcs_history_window_from_env},
+    config::{
+        NativeHistoryWindow, SCOPE_OBJECT_ENCRYPTION_KEY_ENV, data_dir, git_repo_root,
+        native_vcs_history_window_from_env,
+    },
     media_grants::MediaTokenSigner,
-    object_store_config::{encryption_key_from_env, s3_backend_from_env},
     persistence::ensure_private_dir,
     runtime_budgets::RuntimeBudgets,
 };
 use scope_media_storage::{MediaStorage, MediaStorageSettings};
 use scope_service_runtime::env;
-use scope_storage::ObjectBackend;
+#[cfg(feature = "local-dev")]
+use scope_storage::FileBackend;
+use scope_storage::{ObjectBackend, S3Backend, S3Settings};
 use scope_vcs::{MasterKey, MasterKeyRing};
+#[cfg(feature = "local-dev")]
+use std::path::Path;
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::Semaphore;
 
@@ -160,9 +168,7 @@ impl StorageRuntime {
         let backend: Arc<dyn ObjectBackend> = match source {
             StorageSource::S3 => s3_backend_from_env()?,
             #[cfg(feature = "local-dev")]
-            StorageSource::Filesystem => {
-                crate::object_store_config::file_backend_from_env(&data_dir.join("objects"))?
-            }
+            StorageSource::Filesystem => file_backend_from_env(&data_dir.join("objects"))?,
         };
         discard_stale_git_dirs(&data_dir);
         let history_window = native_vcs_history_window_from_env()
@@ -266,6 +272,30 @@ fn cursor_signing_key(shared_root_key: &[u8]) -> anyhow::Result<Arc<[u8]>> {
     let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(shared_root_key)?;
     mac.update(CURSOR_KEY_DERIVATION_CONTEXT);
     Ok(Arc::from(mac.finalize().into_bytes().to_vec()))
+}
+
+#[cfg(feature = "local-dev")]
+const SCOPE_OBJECT_STORE_DIR_ENV: &str = "SCOPE_OBJECT_STORE_DIR";
+
+pub(crate) fn encryption_key_from_env() -> anyhow::Result<[u8; 32]> {
+    scope_storage::config::encryption_key_from_env(SCOPE_OBJECT_ENCRYPTION_KEY_ENV)
+        .map_err(anyhow::Error::from)
+}
+
+pub(crate) fn s3_settings_from_env() -> anyhow::Result<S3Settings> {
+    S3Settings::from_env("SCOPE_BUCKET").map_err(anyhow::Error::from)
+}
+
+pub(crate) fn s3_backend_from_env() -> anyhow::Result<Arc<dyn ObjectBackend>> {
+    Ok(Arc::new(S3Backend::new(s3_settings_from_env()?)?))
+}
+
+#[cfg(feature = "local-dev")]
+pub(crate) fn file_backend_from_env(default_root: &Path) -> anyhow::Result<Arc<dyn ObjectBackend>> {
+    let root = non_empty_env(SCOPE_OBJECT_STORE_DIR_ENV)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default_root.to_path_buf());
+    Ok(Arc::new(FileBackend::new(root)?))
 }
 
 #[cfg(test)]

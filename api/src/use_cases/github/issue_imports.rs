@@ -1,9 +1,9 @@
 use crate::{
-    auth::tokens::random_token,
+    auth::random_token,
     error::ApiError,
     github::{GitHubApp, ListedIssue},
+    persistence::generate_prefixed_id,
     persistence::unix_now,
-    persistence_ids::generate_prefixed_id,
     state::AppState,
     use_cases::github::{
         pushes::JobFailure,

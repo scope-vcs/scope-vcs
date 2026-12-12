@@ -160,7 +160,7 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     if command == "serve" {
-        return api::maintenance_http::serve().await;
+        return api::app::serve_maintenance().await;
     }
     let database_url = maintenance_database_url()?;
 

@@ -1,9 +1,9 @@
 use crate::{
+    config::RuntimeRole,
     repo_events::{
         REQUEST_SUMMARY_REFRESH_VERSION, RepoChangeEvent, RepoChangeKind, RepoChangeReason,
         repo_event, repository_change_event, request_timeline_change_event,
     },
-    runtime_role::RuntimeRole,
     state::AppState,
 };
 use scope_domain::{repository::RepositoryIncarnation, requests::Request, views::ViewId};

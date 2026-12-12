@@ -1,7 +1,6 @@
 mod after_commit;
 pub mod app;
 mod background_work;
-pub mod maintenance_http;
 pub mod native_integrity;
 mod native_rollout;
 pub mod state;
@@ -24,15 +23,11 @@ pub(crate) mod http;
 pub(crate) mod invite_mailer;
 mod languages;
 pub(crate) mod media_grants;
-pub(crate) mod object_store_config;
 pub(crate) mod operation_analytics;
 pub(crate) mod persistence;
-pub(crate) mod persistence_ids;
-pub(crate) mod repo_access;
 pub(crate) mod repo_events;
 pub(crate) mod retention;
 pub(crate) mod runtime_budgets;
-mod runtime_role;
 #[cfg(any(test, feature = "local-dev", feature = "smoke-seed"))]
 pub(crate) mod seed_user;
 #[cfg(feature = "smoke-seed")]
@@ -46,7 +41,7 @@ mod workflow_tests;
 
 pub use app::{router, worker_router};
 pub use background_work::BackgroundWork;
-pub use runtime_role::RuntimeRole;
+pub use config::RuntimeRole;
 pub use state::AppState;
 pub use storage_runtime::native_vcs_key_ring_from_env;
 
