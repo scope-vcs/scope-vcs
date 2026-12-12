@@ -14,6 +14,7 @@ mod anchored;
 mod fast_import;
 mod plan;
 
+pub(super) use anchored::negotiate_main;
 pub(crate) use anchored::{export_anchored, record_anchors};
 
 const MAX_EXPORT_CHANGES: usize = 256;
@@ -29,6 +30,12 @@ type Tree = BTreeMap<ScopePath, ZoneEntry>;
 type Edit = (ScopePath, Option<ZoneEntry>);
 pub(crate) type Blobs = BTreeMap<ObjectId, Vec<u8>>;
 type InvalidAnchor = (String, String);
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct MainNegotiation {
+    pub(crate) want: String,
+    pub(crate) haves: BTreeSet<String>,
+}
 
 pub(crate) struct RequestTip {
     git_ref: String,

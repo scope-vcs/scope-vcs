@@ -198,7 +198,7 @@ fn upload_pack_packets(request: &[u8]) -> Result<Vec<UploadPackPacket<'_>>, ApiE
     Ok(packets)
 }
 
-fn upload_pack_oid(object: &[u8]) -> Result<Vec<u8>, ApiError> {
+fn upload_pack_oid(object: &[u8]) -> Result<String, ApiError> {
     let oid = object
         .split(|byte| matches!(byte, b' ' | b'\n' | 0))
         .next()
@@ -206,7 +206,7 @@ fn upload_pack_oid(object: &[u8]) -> Result<Vec<u8>, ApiError> {
     if oid.len() != 40 || !oid.iter().all(u8::is_ascii_hexdigit) {
         return Err(ApiError::bad_request("malformed Git upload-pack object ID"));
     }
-    Ok(oid.to_ascii_lowercase())
+    Ok(String::from_utf8_lossy(oid).to_ascii_lowercase())
 }
 
 fn send_upload_pack_chunk(

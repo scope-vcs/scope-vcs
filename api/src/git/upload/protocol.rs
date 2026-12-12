@@ -1,14 +1,17 @@
 use super::{UploadPackPacket, upload_pack_oid, upload_pack_packets};
-use crate::error::ApiError;
+use crate::{
+    error::ApiError,
+    vcs::git_bridge::{GitRead, MainNegotiation, RequestRefs},
+};
 use axum::http::HeaderMap;
-use scope_domain::requests::GitFetchAsk;
 use std::{collections::BTreeSet, process::Command};
 
 const GIT_PROTOCOL_HEADER: &str = "git-protocol";
 const LS_REFS_COMMAND: &[u8] = b"command=ls-refs";
 const FETCH_COMMAND: &[u8] = b"command=fetch";
 const REF_PREFIX: &[u8] = b"ref-prefix ";
-const MAX_UPLOAD_PACK_HAVES: usize = 1024;
+const MAX_ANCHOR_HINTS: usize = 1024;
+const MAX_NEGOTIATION_HAVES: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GitProtocol {
@@ -33,74 +36,71 @@ impl GitProtocol {
         }
     }
 
-    pub(crate) fn upload_pack_ask(self, request: &[u8]) -> Result<GitFetchAsk, ApiError> {
+    pub(crate) fn upload_pack_request(self, request: &[u8]) -> Result<GitRead, ApiError> {
         let packets = upload_pack_packets(request)?;
-        self.upload_pack_ask_packets(&packets)
-    }
-
-    fn upload_pack_ask_packets(
-        self,
-        packets: &[UploadPackPacket<'_>],
-    ) -> Result<GitFetchAsk, ApiError> {
         let command = packets
             .first()
             .map(|packet| packet.payload.trim_ascii_end());
         match (self, command) {
-            (Self::V0, _) | (Self::V2, Some(FETCH_COMMAND)) => {
-                return Ok(GitFetchAsk::Transfer {
-                    shallow: packets
-                        .iter()
-                        .any(|packet| packet.payload.starts_with(b"shallow ")),
-                    wants: packets
-                        .iter()
-                        .filter_map(|packet| packet.payload.strip_prefix(b"want "))
-                        .map(|object| {
-                            upload_pack_oid(object)
-                                .map(|oid| String::from_utf8_lossy(&oid).into_owned())
-                        })
-                        .collect::<Result<_, _>>()?,
-                });
+            (Self::V0, _) | (Self::V2, Some(FETCH_COMMAND)) => self.fetch(&packets),
+            (Self::V2, Some(LS_REFS_COMMAND)) => {
+                let named_refs = packets
+                    .iter()
+                    .filter_map(|packet| packet.payload.strip_prefix(REF_PREFIX))
+                    .map(|prefix| {
+                        std::str::from_utf8(prefix.trim_ascii_end())
+                            .map(str::to_string)
+                            .map_err(|_| ApiError::bad_request("malformed Git ref prefix"))
+                    })
+                    .collect::<Result<_, _>>()?;
+                Ok(GitRead::List(RequestRefs::listed(named_refs)))
             }
-            (Self::V2, Some(LS_REFS_COMMAND)) => {}
-            (Self::V2, _) => {
-                return Err(ApiError::bad_request("unsupported Git protocol v2 command"));
-            }
+            (Self::V2, _) => Err(ApiError::bad_request("unsupported Git protocol v2 command")),
         }
-        let named_refs = packets
-            .iter()
-            .filter_map(|packet| packet.payload.strip_prefix(REF_PREFIX))
-            .map(|prefix| {
-                std::str::from_utf8(prefix.trim_ascii_end())
-                    .map(str::to_string)
-                    .map_err(|_| ApiError::bad_request("malformed Git ref prefix"))
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(GitFetchAsk::Listing { named_refs })
     }
 
-    pub(crate) fn upload_pack_haves(self, request: &[u8]) -> Result<Option<Vec<String>>, ApiError> {
-        let packets = upload_pack_packets(request)?;
-        if matches!(
-            self.upload_pack_ask_packets(&packets)?,
-            GitFetchAsk::Listing { .. }
-        ) {
-            return Ok(None);
-        }
-        let mut objects = BTreeSet::new();
-        for packet in &packets {
-            let Some(raw) = packet
-                .payload
+    fn fetch(self, packets: &[UploadPackPacket<'_>]) -> Result<GitRead, ApiError> {
+        let mut negotiating = self == Self::V2;
+        let mut want = None;
+        let mut haves = BTreeSet::new();
+        let mut anchor_hints = Vec::new();
+        for packet in packets {
+            let line = packet.payload;
+            if let Some(raw) = line.strip_prefix(b"want ") {
+                if want.replace(upload_pack_oid(raw)?).is_some() {
+                    negotiating = false;
+                }
+                continue;
+            }
+            if line.starts_with(b"done")
+                || line.starts_with(b"deepen")
+                || line.starts_with(b"want-ref ")
+                || line.starts_with(b"shallow ")
+            {
+                negotiating = false;
+            }
+            let Some(raw) = line
                 .strip_prefix(b"have ")
-                .or_else(|| packet.payload.strip_prefix(b"shallow "))
+                .or_else(|| line.strip_prefix(b"shallow "))
             else {
                 continue;
             };
             let oid = upload_pack_oid(raw)?;
-            if objects.len() < MAX_UPLOAD_PACK_HAVES {
-                objects.insert(String::from_utf8_lossy(&oid).into_owned());
+            if haves.len() == MAX_NEGOTIATION_HAVES {
+                negotiating = false;
+                continue;
+            }
+            if haves.insert(oid.clone()) && anchor_hints.len() < MAX_ANCHOR_HINTS {
+                anchor_hints.push(oid);
             }
         }
-        Ok(Some(objects.into_iter().collect()))
+        let negotiation = want
+            .filter(|_| negotiating && !haves.is_empty())
+            .map(|want| MainNegotiation { want, haves });
+        Ok(GitRead::Fetch {
+            anchor_hints,
+            negotiation,
+        })
     }
 }
 
@@ -132,10 +132,12 @@ mod tests {
             "0000",
         ]);
         let want = "a".repeat(40);
+        let have = "b".repeat(40);
         let fetch = request(&[
             "command=fetch",
             "0001",
             &format!("want {want}"),
+            &format!("have {have}"),
             "done",
             "0000",
         ]);
@@ -144,22 +146,31 @@ mod tests {
         let v2 = GitProtocol::of(&headers);
         assert_eq!(v2, GitProtocol::V2);
         assert_eq!(
-            v2.upload_pack_ask(&ls_refs).unwrap(),
-            GitFetchAsk::Listing {
-                named_refs: [
-                    "refs/heads/".to_string(),
-                    "refs/heads/fix-parser".to_string()
-                ]
-                .into()
-            }
+            v2.upload_pack_request(&ls_refs).unwrap(),
+            GitRead::List(RequestRefs::Skip)
         );
         assert_eq!(
-            v2.upload_pack_ask(&fetch).unwrap(),
-            GitFetchAsk::Transfer {
-                wants: vec![want.clone()],
-                shallow: false,
+            v2.upload_pack_request(&fetch).unwrap(),
+            GitRead::Fetch {
+                anchor_hints: vec![have.clone()],
+                negotiation: None,
             }
         );
+        let multiple_wants = request(&[
+            "command=fetch",
+            "0001",
+            &format!("want {want}"),
+            &format!("want {}", "c".repeat(40)),
+            &format!("have {have}"),
+            "0000",
+        ]);
+        assert!(matches!(
+            v2.upload_pack_request(&multiple_wants).unwrap(),
+            GitRead::Fetch {
+                negotiation: None,
+                ..
+            }
+        ));
         let object_info = request(&[
             "command=object-info",
             "0001",
@@ -167,14 +178,14 @@ mod tests {
             &format!("oid {want}"),
             "0000",
         ]);
-        assert!(v2.upload_pack_ask(&object_info).is_err());
+        assert!(v2.upload_pack_request(&object_info).is_err());
         assert_eq!(
             GitProtocol::of(&HeaderMap::new())
-                .upload_pack_ask(&ls_refs)
+                .upload_pack_request(&ls_refs)
                 .unwrap(),
-            GitFetchAsk::Transfer {
-                wants: Default::default(),
-                shallow: false,
+            GitRead::Fetch {
+                anchor_hints: Vec::new(),
+                negotiation: None
             }
         );
     }

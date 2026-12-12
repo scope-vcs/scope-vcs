@@ -1,6 +1,6 @@
 use super::{
     Anchor, Anchors, BARE_REPO, Chain, ExportedRepo, MAIN_GIT_REF, MAX_EXPORT_CHANGES, MainAnchor,
-    RequestTip, ZoneSeqs, commit_objects, export, fast_import, repo_dir,
+    MainNegotiation, RequestTip, ZoneSeqs, commit_objects, export, fast_import, repo_dir,
 };
 use crate::{
     error::ApiError,
@@ -124,6 +124,43 @@ async fn advertised(
         invalid: Vec::new(),
         rerooted: false,
     }))
+}
+
+impl NativeRepo {
+    pub(in crate::vcs) fn git_anchor_target(&self) -> NativeAnchorTarget<'_> {
+        NativeAnchorTarget {
+            repo_id: &self.repo_id,
+            incarnation_id: &self.incarnation_id,
+            scope: NativeAnchorScope::View(self.view.as_str()),
+        }
+    }
+}
+
+pub(in crate::vcs) async fn negotiate_main(
+    state: &AppState,
+    repo: &NativeRepo,
+    round: &MainNegotiation,
+    anchor_hints: &[String],
+) -> Result<Option<ExportedRepo>, ApiError> {
+    ensure_current_policy(state, repo).await?;
+    let target = repo.git_anchor_target();
+    let found = state
+        .metadata
+        .native_vcs()
+        .git_anchors(target, query(target.scope, &[], anchor_hints))
+        .await?;
+    let wants_main = found
+        .chain
+        .first()
+        .is_some_and(|tip| tip.git_oid == round.want);
+    let has_common_commit = found
+        .chain
+        .iter()
+        .any(|anchor| round.haves.contains(&anchor.git_oid));
+    if !wants_main || has_common_commit {
+        return Ok(None);
+    }
+    advertised(state, repo, &found).await
 }
 
 pub(crate) async fn export_anchored(
