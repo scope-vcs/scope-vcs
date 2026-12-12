@@ -1,5 +1,6 @@
 use super::{
-    GitHubPullRequest, Request, closes_carrier_pull_request, retains_request_branch_for_carrier,
+    GitHubPullRequest, GitHubPullRequestJobState, Request, closes_carrier_pull_request,
+    retains_request_branch_for_carrier,
 };
 use crate::github::connection::GitHubConnection;
 
@@ -8,6 +9,7 @@ pub enum EndedRequestEffect {
     PurgeInvitees,
     DeleteGitHubBranch,
     CloseCarrierPullRequest,
+    LookupCarrierPullRequest,
     RecomputeChildCarrierBases,
 }
 
@@ -15,6 +17,7 @@ pub enum EndedRequestEffect {
 pub enum PublishedMergeEffect {
     DeleteGitHubBranch,
     AwaitCarrierMerge,
+    AwaitCarrierLookup,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,7 +78,13 @@ pub fn ended_request_effects(
     if request.change.is_none() {
         return effects;
     }
-    if !retains_request_branch_for_carrier(request, carrier.connection, carrier.pull_request) {
+    if carrier
+        .pull_request
+        .is_some_and(|pull_request| pull_request.needs_merge_lookup(request, carrier.connection))
+    {
+        effects.push(EndedRequestEffect::LookupCarrierPullRequest);
+    } else if !retains_request_branch_for_carrier(request, carrier.connection, carrier.pull_request)
+    {
         effects.push(EndedRequestEffect::DeleteGitHubBranch);
     }
     if closes_carrier_pull_request(request, carrier.connection) {
@@ -89,12 +98,20 @@ pub fn published_merge_effect(
     request: &Request,
     carrier: RequestCarrierFacts<'_>,
 ) -> PublishedMergeEffect {
-    if carrier
+    let Some(pull_request) = carrier
         .pull_request
-        .is_some_and(|pull_request| pull_request.awaits_github_merge(request, carrier.connection))
+        .filter(|pull_request| pull_request.awaits_github_merge(request, carrier.connection))
+    else {
+        return PublishedMergeEffect::DeleteGitHubBranch;
+    };
+    if pull_request.pull_request.is_none()
+        && matches!(
+            pull_request.job_state,
+            GitHubPullRequestJobState::Queued | GitHubPullRequestJobState::Running
+        )
     {
-        PublishedMergeEffect::AwaitCarrierMerge
+        PublishedMergeEffect::AwaitCarrierLookup
     } else {
-        PublishedMergeEffect::DeleteGitHubBranch
+        PublishedMergeEffect::AwaitCarrierMerge
     }
 }

@@ -199,3 +199,86 @@ async fn a_private_request_gets_no_pull_request_when_github_turned_public_before
         true
     );
 }
+
+async fn ready_to_merge() -> OwnerRequest {
+    let request = opted_in_request().await;
+    let state = &request.state;
+    expect_json(
+        github_main_publication::set_publication(state, true).await,
+        StatusCode::OK,
+    )
+    .await;
+    push_pass(state, unix_now()).await;
+    request
+        .deliver(&[(1, REQUIRED_CHECK, Some("success"))])
+        .await;
+    request
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_merge_keeps_the_branch_of_a_carrier_being_adopted() {
+    let request = ready_to_merge().await;
+    let (state, fake) = (&request.state, &request.fake);
+    let tested = request.tested().await;
+    fake.pulls.open(&request.branch(), "main");
+    let app = state.clone();
+    let id = request.request_id.clone();
+    *fake.pulls.before_lookup.lock().unwrap() = Some(Box::new(move || {
+        Box::pin(async move {
+            expect_json(merge(&app, &id).await, StatusCode::OK).await;
+        })
+    }));
+
+    pull_request_pass(state).await;
+    assert_eq!(request.checks().await["github_pull_request"]["number"], 1);
+    push_pass(state, unix_now()).await;
+    assert_eq!(fake.branch_head(&request.branch()), Some(tested));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_merge_recovers_a_carrier_left_by_an_expired_claim() {
+    let request = ready_to_merge().await;
+    let (state, fake) = (&request.state, &request.fake);
+    let now = unix_now();
+    let expires = now + 300;
+    let claimed = state
+        .metadata
+        .requests()
+        .claim_due_github_pull_requests("lost", now, expires, 1)
+        .await
+        .unwrap();
+    assert_eq!(claimed.len(), 1);
+    fake.pulls.open(&request.branch(), "main");
+    expect_json(merge(state, &request.request_id).await, StatusCode::OK).await;
+
+    run_due_github_pull_requests(state, expires).await.unwrap();
+    assert_eq!(request.checks().await["github_pull_request"]["number"], 1);
+    assert_eq!(fake.pulls.pull(1)["state"], "open");
+    assert!(comments(fake).is_empty());
+    push_pass(state, expires).await;
+    assert_eq!(
+        fake.branch_head(&request.branch()),
+        Some(request.tested().await)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_merged_branch_waits_for_a_successful_empty_carrier_lookup() {
+    let request = ready_to_merge().await;
+    let (state, fake) = (&request.state, &request.fake);
+    let tested = request.tested().await;
+    fake.pulls.forbidden.store(true, Ordering::SeqCst);
+    pull_request_pass(state).await;
+    expect_json(merge(state, &request.request_id).await, StatusCode::OK).await;
+    assert_eq!(pull_request_pass(state).await, 1);
+    fake.pulls.forbidden.store(false, Ordering::SeqCst);
+    push_pass(state, unix_now()).await;
+    assert_eq!(fake.branch_head(&request.branch()), Some(tested));
+    assert_eq!(pull_request_pass(state).await, 0);
+
+    let later = unix_now() + 3600;
+    run_due_github_pull_requests(state, later).await.unwrap();
+    push_pass(state, later).await;
+    assert!(fake.pulls.pulls.lock().unwrap().is_empty());
+    assert_eq!(fake.branch_head(&request.branch()), None);
+}

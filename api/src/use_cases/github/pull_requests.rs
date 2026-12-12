@@ -21,8 +21,8 @@ use scope_domain::{
     requests::{
         GitHubPullRequest, GitHubPullRequestIntent, GitHubPullRequestObservation,
         GitHubPullRequestObservedState, GitHubPullRequestStep, carrier_may_change,
-        carrier_text_digest, carries_private_request, github_retry_at, may_carry_on_github,
-        review_request_comment_body, review_request_marker,
+        carrier_text_digest, carries_private_request, github_recheck_at, github_retry_at,
+        may_carry_on_github, review_request_comment_body, review_request_marker,
     },
 };
 use scope_postgres::db::{GitHubJobOutcome, GitHubPullRequestFinish};
@@ -129,6 +129,29 @@ async fn advance(
         .as_ref()
         .map(|connection| connection.review_bots.clone())
         .unwrap_or_default();
+    if carrier.pull_request.is_none()
+        && let Some(request) = state
+            .metadata
+            .requests()
+            .request_by_id(&carrier.request_id)
+            .await?
+            .filter(|request| carrier.needs_merge_lookup(request, connection.as_ref()))
+    {
+        match adopt(&app, carrier).await {
+            Ok(false) => return Ok(()),
+            Ok(true) => {}
+            Err(JobFailure::Retry(error) | JobFailure::GiveUp(error)) => {
+                return Err(JobFailure::AwaitingGitHub {
+                    error,
+                    recheck_at_unix: github_recheck_at(
+                        request.merged_at_unix().unwrap_or(now_unix),
+                        now_unix,
+                    ),
+                });
+            }
+            Err(error) => return Err(error),
+        }
+    }
     let github_head = refresh_from_github(&app, carrier).await?;
     if let Some(github_head) = github_head
         && github_merge::settle(
@@ -281,6 +304,23 @@ async fn ensure_may_carry(
     }
 }
 
+async fn adopt(app: &GitHubApp, carrier: &mut GitHubPullRequest) -> Result<bool, JobFailure> {
+    let destination = &carrier.destination;
+    let Some(GitHubPullRequestRecord { number, url, base }) = app
+        .open_pull_request_for_head(
+            destination.installation_id,
+            &destination.github_full_name,
+            &carrier.branch().name(),
+        )
+        .await
+        .map_err(call_failure)?
+    else {
+        return Ok(false);
+    };
+    carrier.record_opened(number, url, base, None);
+    Ok(true)
+}
+
 async fn take_step(
     app: &GitHubApp,
     claim: &Claim<'_>,
@@ -301,33 +341,24 @@ async fn take_step(
     );
     match step {
         GitHubPullRequestStep::OpenOrAdopt { base } => {
-            let head = carrier.branch().name();
-            match app
-                .open_pull_request_for_head(installation_id, &full_name, &head)
-                .await
-                .map_err(call_failure)?
-            {
-                Some(GitHubPullRequestRecord { number, url, base }) => {
-                    carrier.record_opened(number, url, base, None);
+            if !adopt(app, carrier).await? {
+                let head = carrier.branch().name();
+                let text = text()?;
+                if !claim.holds().await? {
+                    return Ok(Flow::Stop);
                 }
-                None => {
-                    let text = text()?;
-                    if !claim.holds().await? {
-                        return Ok(Flow::Stop);
-                    }
-                    let GitHubPullRequestRecord { number, url, base } = app
-                        .create_pull_request(
-                            installation_id,
-                            &full_name,
-                            &head,
-                            &base,
-                            &text.title,
-                            &text.body,
-                        )
-                        .await
-                        .map_err(call_failure)?;
-                    carrier.record_opened(number, url, base, Some(text.digest.clone()));
-                }
+                let GitHubPullRequestRecord { number, url, base } = app
+                    .create_pull_request(
+                        installation_id,
+                        &full_name,
+                        &head,
+                        &base,
+                        &text.title,
+                        &text.body,
+                    )
+                    .await
+                    .map_err(call_failure)?;
+                carrier.record_opened(number, url, base, Some(text.digest.clone()));
             }
         }
         GitHubPullRequestStep::UpdateText {
@@ -391,15 +422,9 @@ async fn take_step(
             carrier.record_commented(head_oid, unix_now()?);
         }
         GitHubPullRequestStep::AdoptToClose => {
-            let head = carrier.branch().name();
-            let Some(GitHubPullRequestRecord { number, url, base }) = app
-                .open_pull_request_for_head(installation_id, &full_name, &head)
-                .await
-                .map_err(call_failure)?
-            else {
+            if !adopt(app, carrier).await? {
                 return Ok(Flow::Stop);
-            };
-            carrier.record_opened(number, url, base, None);
+            }
         }
         GitHubPullRequestStep::Close { number } => {
             match app

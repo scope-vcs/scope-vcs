@@ -76,6 +76,7 @@ impl RequestStore {
                 PublishedMergeEffect::DeleteGitHubBranch => {
                     queue_github_branch_deletion(&tx, repo_id, request_id, now_unix).await?;
                 }
+                PublishedMergeEffect::AwaitCarrierLookup => {}
                 PublishedMergeEffect::AwaitCarrierMerge => {
                     requeue_carrier(&tx, request_id, now_unix).await?;
                 }
