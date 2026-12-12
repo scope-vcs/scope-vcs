@@ -1,7 +1,8 @@
 use super::*;
 use crate::db::joined_rows::{joined, prefixed_columns};
+use crate::db::sql::{PgConnExt, RowExt};
 use scope_domain::repository::access::repository_access_for_user_id;
-use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, QueryResult, Statement};
+use sea_orm::{ConnectionTrait, FromQueryResult, QueryResult};
 
 pub(super) struct StateRow(QueryResult);
 
@@ -15,8 +16,7 @@ pub(super) async fn load<C: ConnectionTrait>(
 ) -> Result<StateRow, PostgresError> {
     let probes_files = files_probe.is_some();
     let (digest, zones) = files_probe.unwrap_or_default();
-    conn.query_one_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.pg_one(
         state_sql(),
         [
             request_id.into(),
@@ -26,7 +26,7 @@ pub(super) async fn load<C: ConnectionTrait>(
             digest.into(),
             zones.into(),
         ],
-    ))
+    )
     .await?
     .map(StateRow)
     .ok_or_else(|| PostgresError::internal_message("Postgres did not return a row"))
@@ -46,11 +46,11 @@ impl StateRow {
     }
 
     pub(super) fn is_invitee(&self) -> Result<bool, PostgresError> {
-        Ok(self.0.try_get("", "is_invitee")?)
+        self.0.col("is_invitee")
     }
 
     pub(super) fn names_requests(&self) -> Result<bool, PostgresError> {
-        Ok(self.0.try_get("", "names_requests")?)
+        self.0.col("names_requests")
     }
 
     pub(super) fn evaluation(&self) -> Result<Option<RequestCheckEvaluation>, PostgresError> {
@@ -120,15 +120,16 @@ impl StateRow {
     pub(super) fn native_frontiers(
         &self,
     ) -> Result<Vec<crate::db::native_vcs::Frontier>, PostgresError> {
-        crate::db::native_vcs::frontiers_from_json(self.0.try_get("", "native_frontiers")?)
+        crate::db::native_vcs::frontiers_from_json(self.0.col("native_frontiers")?)
     }
 
     pub(super) fn claimer_user_id(&self) -> Result<Option<String>, PostgresError> {
-        Ok(self.0.try_get("", "claim_claimer_user_id")?)
+        self.0.col("claim_claimer_user_id")
     }
 }
 
 fn state_sql() -> &'static str {
+    use entities::user::Column;
     static SQL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     SQL.get_or_init(|| {
         format!(
@@ -173,11 +174,11 @@ fn state_sql() -> &'static str {
             prefixed_columns::<entities::request_check_evaluation::Column>("evaluation", "e_"),
             prefixed_columns::<entities::request_revision::Column>("revision", "v_"),
             prefixed_columns::<entities::request_auto_merge_intent::Column>("intent", "a_"),
-            prefixed_columns::<entities::user::Column>("viewer", "viewer_"),
-            prefixed_columns::<entities::user::Column>("actor", "actor_"),
-            prefixed_columns::<entities::user::Column>("author", "author_"),
-            prefixed_columns::<entities::user::Column>("claimer", "claimer_"),
-            prefixed_columns::<entities::user::Column>("asker", "asker_"),
+            prefixed_columns::<Column>("viewer", "viewer_"),
+            prefixed_columns::<Column>("actor", "actor_"),
+            prefixed_columns::<Column>("author", "author_"),
+            prefixed_columns::<Column>("claimer", "claimer_"),
+            prefixed_columns::<Column>("asker", "asker_"),
             prefixed_columns::<entities::repository_member::Column>("member", "m_"),
             crate::db::native_vcs::REPOSITORY_FRONTIERS_JSON,
         )

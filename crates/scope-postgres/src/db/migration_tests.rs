@@ -2,8 +2,9 @@ use super::{
     TestDatabaseTarget,
     test_support::{TestSchemaLease, connect_isolated_test_database},
 };
+use crate::db::sql::{PgConnExt, RowExt};
 use crate::migrations;
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
+use sea_orm::{ConnectionTrait, DatabaseConnection};
 use sea_orm_migration::MigratorTrait;
 use std::sync::Arc;
 
@@ -36,27 +37,26 @@ pub(super) fn migrated_store() -> super::MetadataStore {
 }
 
 pub(super) async fn relation_exists(db: &DatabaseConnection, relation: &str) -> bool {
-    db.query_one_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    db.pg_one(
         "SELECT to_regclass($1) IS NOT NULL AS exists",
         [relation.into()],
-    ))
+    )
     .await
     .unwrap()
     .unwrap()
-    .try_get::<bool>("", "exists")
+    .col::<bool>("exists")
     .unwrap()
 }
 
 pub(super) async fn applied_versions(db: &DatabaseConnection) -> Vec<String> {
-    db.query_all_raw(Statement::from_string(
-        DatabaseBackend::Postgres,
+    db.pg_all(
         "SELECT version FROM seaql_migrations ORDER BY version".to_string(),
-    ))
+        [],
+    )
     .await
     .unwrap()
     .into_iter()
-    .map(|row| row.try_get::<String>("", "version").unwrap())
+    .map(|row| row.col::<String>("version").unwrap())
     .collect()
 }
 
@@ -65,19 +65,17 @@ pub(super) async fn replace_ledger(db: &DatabaseConnection, ledger: &[&str]) {
         .await
         .unwrap();
     for name in ledger {
-        db.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        db.pg_exec(
             "INSERT INTO seaql_migrations (version, applied_at) VALUES ($1, 1)",
             [(*name).into()],
-        ))
+        )
         .await
         .unwrap();
     }
 }
 
 async fn representative_business_snapshot(db: &DatabaseConnection) -> String {
-    db.query_one_raw(Statement::from_string(
-        DatabaseBackend::Postgres,
+    db.pg_one(
         "
             SELECT jsonb_build_object(
                 'users', (SELECT jsonb_agg(to_jsonb(item) ORDER BY id) FROM scope_users item),
@@ -99,11 +97,12 @@ async fn representative_business_snapshot(db: &DatabaseConnection) -> String {
             )::text AS value
         "
         .to_string(),
-    ))
+        [],
+    )
     .await
     .unwrap()
     .unwrap()
-    .try_get::<String>("", "value")
+    .col::<String>("value")
     .unwrap()
 }
 

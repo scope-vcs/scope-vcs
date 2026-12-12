@@ -5,6 +5,7 @@ use super::{
     entities,
     joined_rows::{joined, prefixed_columns},
 };
+use crate::db::sql::{PgConnExt, RowExt};
 use crate::error::PostgresError;
 use scope_domain::{
     account::UserAccount,
@@ -15,8 +16,8 @@ use scope_domain::{
     },
 };
 use sea_orm::{
-    ActiveModelTrait, ActiveValue::Set, ColumnTrait, DatabaseBackend, EntityTrait, FromQueryResult,
-    IntoActiveModel, QueryFilter, Statement, TransactionTrait,
+    ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, FromQueryResult, IntoActiveModel,
+    QueryFilter, TransactionTrait,
 };
 use sha2::{Digest, Sha256};
 
@@ -82,17 +83,13 @@ impl AuthStore {
     }
 }
 
-async fn existing_identity_user<C>(
+async fn existing_identity_user<C: sea_orm::ConnectionTrait>(
     conn: &C,
     identity: &ExternalIdentity,
     verified_email: &str,
-) -> Result<Option<UserAccount>, PostgresError>
-where
-    C: sea_orm::ConnectionTrait,
-{
+) -> Result<Option<UserAccount>, PostgresError> {
     let Some(row) = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .pg_one(
             format!(
                 "SELECT {}, email_owner.id AS email_owner_id
              FROM scope_auth_identities identity
@@ -106,7 +103,7 @@ where
                 identity.subject.as_str().into(),
                 verified_email.into(),
             ],
-        ))
+        )
         .await?
     else {
         return Ok(None);
@@ -117,7 +114,7 @@ where
         ));
     }
     let mut user = entities::user::Model::from_query_result(&row, "u_")?.into_domain();
-    if let Some(email_owner_id) = row.try_get::<Option<String>>("", "email_owner_id")?
+    if let Some(email_owner_id) = row.col::<Option<String>>("email_owner_id")?
         && email_owner_id != user.id
     {
         return Err(PostgresError::conflict(
@@ -134,6 +131,7 @@ async fn resolve_clerk_user_in_tx(
     identity: &ExternalIdentity,
     verified_email: &str,
 ) -> Result<ClerkUserResolution, PostgresError> {
+    use entities::user::{Entity, Model};
     if identity.provider == CLERK_PROVIDER
         && clerk_user_deletion_recorded(conn, &identity.subject).await?
     {
@@ -152,10 +150,10 @@ async fn resolve_clerk_user_in_tx(
     let user_id = scope_user_id_for_auth_identity(identity.provider.as_str(), &identity.subject);
     let existing_user = match load_user_by_email(conn, verified_email).await? {
         Some(user) => Some(user),
-        None => entities::user::Entity::find_by_id(user_id.clone())
+        None => Entity::find_by_id(user_id.clone())
             .one(conn)
             .await?
-            .map(entities::user::Model::into_domain),
+            .map(Model::into_domain),
     };
     let is_existing = existing_user.is_some();
     let mut user = match existing_user {
@@ -176,7 +174,7 @@ async fn resolve_clerk_user_in_tx(
     if is_existing {
         update_user(conn, &user).await?;
     } else {
-        entities::user::Model::from_domain(&user)
+        Model::from_domain(&user)
             .into_active_model()
             .insert(conn)
             .await?;
@@ -196,10 +194,10 @@ async fn resolve_clerk_user_in_tx(
     })
 }
 
-async fn update_user<C>(conn: &C, user: &UserAccount) -> Result<(), PostgresError>
-where
-    C: sea_orm::ConnectionTrait,
-{
+async fn update_user<C: sea_orm::ConnectionTrait>(
+    conn: &C,
+    user: &UserAccount,
+) -> Result<(), PostgresError> {
     let mut active = entities::user::Model::from_domain(user).into_active_model();
     active.handle = Set(user.handle.clone());
     active.email = Set(user.email.clone());
@@ -208,15 +206,16 @@ where
     Ok(())
 }
 
-async fn load_user_by_email<C>(conn: &C, email: &str) -> Result<Option<UserAccount>, PostgresError>
-where
-    C: sea_orm::ConnectionTrait,
-{
-    Ok(entities::user::Entity::find()
-        .filter(entities::user::Column::Email.eq(email.to_string()))
+async fn load_user_by_email<C: sea_orm::ConnectionTrait>(
+    conn: &C,
+    email: &str,
+) -> Result<Option<UserAccount>, PostgresError> {
+    use entities::user::{Column, Entity, Model};
+    Ok(Entity::find()
+        .filter(Column::Email.eq(email.to_string()))
         .one(conn)
         .await?
-        .map(entities::user::Model::into_domain))
+        .map(Model::into_domain))
 }
 
 fn update_user_snapshot(user: &mut UserAccount, identity: &ExternalIdentity) {
@@ -278,14 +277,11 @@ fn handle_suffix(user_id: &str) -> String {
     }
 }
 
-async fn unique_user_handle<C>(
+async fn unique_user_handle<C: sea_orm::ConnectionTrait>(
     conn: &C,
     preferred: &str,
     user_id: &str,
-) -> Result<String, PostgresError>
-where
-    C: sea_orm::ConnectionTrait,
-{
+) -> Result<String, PostgresError> {
     let base = normalize_handle(preferred).unwrap_or_else(|| "user".to_string());
     if handle_is_available(conn, &base, user_id).await? {
         return Ok(base);
@@ -301,14 +297,11 @@ where
     unreachable!("infinite suffix search must find an available handle")
 }
 
-async fn handle_is_available<C>(
+async fn handle_is_available<C: sea_orm::ConnectionTrait>(
     conn: &C,
     handle: &str,
     user_id: &str,
-) -> Result<bool, PostgresError>
-where
-    C: sea_orm::ConnectionTrait,
-{
+) -> Result<bool, PostgresError> {
     if is_reserved_handle(handle) {
         return Ok(false);
     }

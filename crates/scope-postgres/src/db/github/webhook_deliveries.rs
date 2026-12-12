@@ -1,11 +1,8 @@
-use super::super::{
-    RepositoryStore,
-    github::read_queue::GitHubReadQueue,
-    integer_columns::{i32_to_u32, u32_to_i32, u64_to_i64},
-};
+use super::super::{RepositoryStore, github::read_queue::GitHubReadQueue};
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt};
 use crate::error::PostgresError;
 use scope_domain::github::webhook_delivery::GitHubWebhookDeliveryFinish;
-use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement};
+use sea_orm::FromQueryResult;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitHubWebhookDelivery {
@@ -41,10 +38,9 @@ impl RepositoryStore {
         payload: &[u8],
         now_unix: u64,
     ) -> Result<(), PostgresError> {
-        let now = u64_to_i64(now_unix, "GitHub webhook delivery time")?;
+        let now = now_unix.to_i64("GitHub webhook delivery time")?;
         self.db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_run(
                 "INSERT INTO scope_github_webhook_deliveries
                     (delivery_id, event, payload, attempts, next_attempt_at_unix, received_at_unix)
                  VALUES ($1, $2, $3, 0, $4, $4)
@@ -55,9 +51,8 @@ impl RepositoryStore {
                     payload.to_vec().into(),
                     now.into(),
                 ],
-            ))
-            .await?;
-        Ok(())
+            )
+            .await
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "claim_due_github_webhook_deliveries"))]
@@ -76,7 +71,7 @@ impl RepositoryStore {
                     delivery_id: row.delivery_id,
                     event: row.event,
                     payload: row.payload,
-                    attempts: i32_to_u32(row.attempts, "GitHub webhook delivery attempts")?,
+                    attempts: row.attempts.to_u32("GitHub webhook delivery attempts")?,
                 })
             })
             .collect()
@@ -90,7 +85,10 @@ impl RepositoryStore {
     ) -> Result<(), PostgresError> {
         let claim = vec![
             delivery.delivery_id.clone().into(),
-            u32_to_i32(delivery.attempts, "GitHub webhook delivery attempts")?.into(),
+            delivery
+                .attempts
+                .to_i32("GitHub webhook delivery attempts")?
+                .into(),
         ];
         match finish {
             GitHubWebhookDeliveryFinish::Done | GitHubWebhookDeliveryFinish::GaveUp => {
@@ -105,17 +103,15 @@ impl RepositoryStore {
             }
             GitHubWebhookDeliveryFinish::RetryUncountedAt(retry_at_unix) => {
                 let mut values = claim;
-                values.push(u64_to_i64(retry_at_unix, "GitHub webhook delivery time")?.into());
+                values.push(retry_at_unix.to_i64("GitHub webhook delivery time")?.into());
                 self.db
-                    .execute_raw(Statement::from_sql_and_values(
-                        DatabaseBackend::Postgres,
+                    .pg_run(
                         "UPDATE scope_github_webhook_deliveries
                             SET attempts = attempts - 1, next_attempt_at_unix = $3
                           WHERE delivery_id = $1 AND attempts = $2",
                         values,
-                    ))
-                    .await?;
-                Ok(())
+                    )
+                    .await
             }
         }
     }

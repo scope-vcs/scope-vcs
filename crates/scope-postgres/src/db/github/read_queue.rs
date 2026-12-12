@@ -1,6 +1,6 @@
-use super::super::integer_columns::u64_to_i64;
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt};
 use crate::error::PostgresError;
-use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement, Value};
+use sea_orm::{ConnectionTrait, FromQueryResult, Value};
 
 pub(in crate::db) struct GitHubReadQueue {
     pub table: &'static str,
@@ -59,8 +59,7 @@ impl GitHubReadQueue {
             .collect::<Vec<_>>()
             .join(" AND ");
         let time = format!("{label} time");
-        Ok(R::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        conn.pg_model_all::<R>(
             format!(
                 "UPDATE {table} read
                     SET attempts = read.attempts + 1, next_attempt_at_unix = $2
@@ -74,13 +73,12 @@ impl GitHubReadQueue {
               RETURNING {returning}"
             ),
             [
-                u64_to_i64(now_unix, &time)?.into(),
-                u64_to_i64(retry_at_unix, &time)?.into(),
-                u64_to_i64(limit, &format!("{label} batch size"))?.into(),
+                now_unix.to_i64(&time)?.into(),
+                retry_at_unix.to_i64(&time)?.into(),
+                limit.to_i64(&format!("{label} batch size"))?.into(),
             ],
-        ))
-        .all(conn)
-        .await?)
+        )
+        .await
     }
 
     pub(in crate::db) async fn finish(
@@ -102,19 +100,13 @@ impl GitHubReadQueue {
         let sql = match retry_at_unix {
             None => format!("DELETE FROM {table} WHERE {claimed}"),
             Some(retry_at) => {
-                values.push(u64_to_i64(retry_at, &format!("{} time", self.label))?.into());
+                values.push(retry_at.to_i64(&format!("{} time", self.label))?.into());
                 format!(
                     "UPDATE {table} SET next_attempt_at_unix = ${} WHERE {claimed}",
                     values.len()
                 )
             }
         };
-        conn.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            sql,
-            values,
-        ))
-        .await?;
-        Ok(())
+        conn.pg_run(sql, values).await
     }
 }

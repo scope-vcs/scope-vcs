@@ -39,29 +39,23 @@ pub(super) fn authorize_start_request(
     Ok(input)
 }
 
-pub(super) async fn request_policy_for_user<C>(
+pub(super) async fn request_policy_for_user<C: sea_orm::ConnectionTrait>(
     conn: &C,
     repo: &RepositoryAccessContext,
     request: &Request,
     user_id: &str,
-) -> Result<RequestPolicyDecision, PostgresError>
-where
-    C: sea_orm::ConnectionTrait,
-{
+) -> Result<RequestPolicyDecision, PostgresError> {
     Ok(request_actor(conn, repo, request, user_id)
         .await?
         .policy(request, user_id))
 }
 
-pub(super) async fn request_actor<'a, C>(
+pub(super) async fn request_actor<'a, C: sea_orm::ConnectionTrait>(
     conn: &C,
     repo: &'a RepositoryAccessContext,
     request: &Request,
     user_id: &str,
-) -> Result<RequestActor<'a>, PostgresError>
-where
-    C: sea_orm::ConnectionTrait,
-{
+) -> Result<RequestActor<'a>, PostgresError> {
     Ok(RequestActor {
         access: &repo.access,
         is_invitee: super::request_invitees::request_is_invitee(conn, &request.id, user_id).await?,
@@ -69,10 +63,10 @@ where
     })
 }
 
-pub(super) async fn ensure_user_exists<C>(conn: &C, user_id: &str) -> Result<(), PostgresError>
-where
-    C: sea_orm::ConnectionTrait,
-{
+pub(super) async fn ensure_user_exists<C: sea_orm::ConnectionTrait>(
+    conn: &C,
+    user_id: &str,
+) -> Result<(), PostgresError> {
     if entities::user::Entity::find_by_id(user_id.to_string())
         .one(conn)
         .await?
@@ -84,14 +78,11 @@ where
     }
 }
 
-pub(super) async fn repo_by_id<C>(
+pub(super) async fn repo_by_id<C: sea_orm::ConnectionTrait>(
     conn: &C,
     repo_id: &str,
     user_id: &str,
-) -> Result<RepositoryAccessContext, PostgresError>
-where
-    C: sea_orm::ConnectionTrait,
-{
+) -> Result<RepositoryAccessContext, PostgresError> {
     repository_access(conn, repo_id, Some(user_id))
         .await?
         .ok_or_else(|| PostgresError::not_found("repo not found"))

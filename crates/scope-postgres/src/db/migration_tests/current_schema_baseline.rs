@@ -1,4 +1,6 @@
 use super::*;
+use crate::db::sql::PgConnExt;
+use crate::db::sql::RowExt;
 
 const IDENTITY_SEQUENCE: &str = "scope_github_workflow_job_reads_read_id_seq";
 
@@ -33,16 +35,16 @@ pub(super) async fn baseline_database(db: &DatabaseConnection) {
 
 pub(super) async fn sequence_state(db: &DatabaseConnection) -> (i64, bool) {
     let row = db
-        .query_one_raw(Statement::from_string(
-            DatabaseBackend::Postgres,
+        .pg_one(
             format!("SELECT last_value, is_called FROM {IDENTITY_SEQUENCE}"),
-        ))
+            [],
+        )
         .await
         .unwrap()
         .unwrap();
     (
-        row.try_get("", "last_value").unwrap(),
-        row.try_get("", "is_called").unwrap(),
+        row.col("last_value").unwrap(),
+        row.col("is_called").unwrap(),
     )
 }
 
@@ -55,14 +57,14 @@ async fn the_baseline_installs_only_the_pure_native_schema() {
         assert!(!relation_exists(&db, table).await, "{table}");
     }
     let backend = db
-        .query_one_raw(Statement::from_string(
-            DatabaseBackend::Postgres,
+        .pg_one(
             "SELECT vcs_backend FROM scope_repositories WHERE id = 'retained-repo'",
-        ))
+            [],
+        )
         .await
         .unwrap()
         .unwrap()
-        .try_get::<String>("", "vcs_backend")
+        .col::<String>("vcs_backend")
         .unwrap();
     assert_eq!(backend, "native");
     let error = db

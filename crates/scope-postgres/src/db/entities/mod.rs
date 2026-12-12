@@ -1,7 +1,4 @@
 use crate::{
-    db::integer_columns::{
-        i32_to_u32, i64_to_u64, optional_i64_to_u64, optional_u64_to_i64, u32_to_i32, u64_to_i64,
-    },
     db::{decode_json, encode_json},
     error::PostgresError,
 };
@@ -14,6 +11,19 @@ use scope_domain::{
     repository::{RepoLifecycleState, RepoRecord, Repository},
 };
 use sea_orm::entity::prelude::*;
+
+macro_rules! define_entity {
+    ($table:tt { $($fields:tt)* }) => {
+        #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
+        #[sea_orm(table_name = $table)]
+        pub(crate) struct Model { $($fields)* }
+
+        #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+        pub(crate) enum Relation {}
+
+        impl ActiveModelBehavior for ActiveModel {}
+    };
+}
 
 pub(super) fn encode_enum<T: serde::Serialize>(value: T) -> Result<String, PostgresError> {
     match serde_json::to_value(value).map_err(PostgresError::internal)? {

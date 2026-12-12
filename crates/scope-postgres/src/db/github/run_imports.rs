@@ -1,12 +1,9 @@
 use super::super::{
-    RepositoryStore,
-    entities::decode_enum,
-    github::connections::repository_github_connection,
-    github::import_queue::GitHubImportQueue,
-    github::read_queue::GitHubJobOutcome,
+    RepositoryStore, entities::decode_enum, github::connections::repository_github_connection,
+    github::import_queue::GitHubImportQueue, github::read_queue::GitHubJobOutcome,
     github::workflow_runs::save_workflow_run,
-    integer_columns::{i32_to_u32, i64_to_u64, optional_i64_to_u64, u32_to_i32, u64_to_i64},
 };
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::error::PostgresError;
 use scope_domain::{
     github::run_import::{
@@ -16,7 +13,7 @@ use scope_domain::{
     github::workflow_runs::GitHubWorkflowRun,
     repository::RepositoryIncarnation,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement, TransactionTrait};
+use sea_orm::{ConnectionTrait, FromQueryResult, TransactionTrait};
 
 const RUN_IMPORTS: GitHubImportQueue = GitHubImportQueue {
     table: "scope_github_run_imports",
@@ -134,7 +131,7 @@ impl RepositoryStore {
         else {
             return Ok(false);
         };
-        let github_repository_id = i64_to_u64(import.github_repository_id, "GitHub repository id")?;
+        let github_repository_id = import.github_repository_id.to_u64("GitHub repository id")?;
         for run in runs {
             save_workflow_run(&tx, repo_id, github_repository_id, run, now_unix).await?;
         }
@@ -152,17 +149,16 @@ impl RepositoryStore {
     ) -> Result<bool, PostgresError> {
         let tx = self.db.begin().await?;
         if let GitHubJobOutcome::Succeeded(imported) = outcome {
-            tx.execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            tx.pg_exec(
                 "UPDATE scope_github_run_imports
                     SET imported_count = least($3, run_count)
                   WHERE repo_id = $1 AND claim_token = $2 AND state = 'running'",
                 [
                     repo_id.into(),
                     claim_token.into(),
-                    u32_to_i32(imported, "GitHub run import count")?.into(),
+                    imported.to_i32("GitHub run import count")?.into(),
                 ],
-            ))
+            )
             .await?;
         }
         let finished = RUN_IMPORTS
@@ -178,14 +174,15 @@ pub(in crate::db) async fn run_import_count<C: ConnectionTrait>(
     repo_id: &str,
 ) -> Result<u32, PostgresError> {
     match conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .pg_one(
             "SELECT run_count FROM scope_github_run_import_counts WHERE repo_id = $1",
             [repo_id.into()],
-        ))
+        )
         .await?
     {
-        Some(row) => i32_to_u32(row.try_get("", "run_count")?, "GitHub run import count"),
+        Some(row) => row
+            .col::<i32>("run_count")?
+            .to_u32("GitHub run import count"),
         None => Ok(GITHUB_RUN_IMPORT_DEFAULT_COUNT),
     }
 }
@@ -195,26 +192,23 @@ pub(in crate::db) async fn save_run_import_count<C: ConnectionTrait>(
     repo_id: &str,
     count: u32,
 ) -> Result<(), PostgresError> {
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.pg_run(
         "INSERT INTO scope_github_run_import_counts (repo_id, run_count) VALUES ($1, $2)
          ON CONFLICT (repo_id) DO UPDATE SET run_count = EXCLUDED.run_count",
         [
             repo_id.into(),
-            u32_to_i32(count, "GitHub run import count")?.into(),
+            count.to_i32("GitHub run import count")?.into(),
         ],
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }
 
 pub(in crate::db) async fn queue_github_run_import<C: ConnectionTrait>(
     conn: &C,
     import: &GitHubRunImport,
 ) -> Result<(), PostgresError> {
-    let queued_at = u64_to_i64(import.queued_at_unix, "GitHub run import time")?;
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    let queued_at = import.queued_at_unix.to_i64("GitHub run import time")?;
+    conn.pg_run(
         "INSERT INTO scope_github_run_imports (repo_id, github_repository_id, run_count, state,
             attempts, imported_count, last_error, next_attempt_at_unix, lease_until_unix,
             claim_token, queued_at_unix, finished_at_unix)
@@ -230,13 +224,15 @@ pub(in crate::db) async fn queue_github_run_import<C: ConnectionTrait>(
             finished_at_unix = EXCLUDED.finished_at_unix",
         [
             import.repository_id.clone().into(),
-            u64_to_i64(import.github_repository_id, "GitHub repository id")?.into(),
-            u32_to_i32(import.run_count, "GitHub run import count")?.into(),
+            import
+                .github_repository_id
+                .to_i64("GitHub repository id")?
+                .into(),
+            import.run_count.to_i32("GitHub run import count")?.into(),
             queued_at.into(),
         ],
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }
 
 pub(in crate::db) async fn delete_github_run_import<C: ConnectionTrait>(
@@ -261,14 +257,14 @@ impl ImportRow {
     fn into_domain(self) -> Result<GitHubRunImport, PostgresError> {
         Ok(GitHubRunImport {
             repository_id: self.repo_id,
-            github_repository_id: i64_to_u64(self.github_repository_id, "GitHub repository id")?,
-            run_count: i32_to_u32(self.run_count, "GitHub run import count")?,
+            github_repository_id: self.github_repository_id.to_u64("GitHub repository id")?,
+            run_count: self.run_count.to_u32("GitHub run import count")?,
             state: decode_enum(self.state)?,
-            attempts: i32_to_u32(self.attempts, "GitHub run import attempts")?,
-            imported_count: i32_to_u32(self.imported_count, "GitHub run import count")?,
+            attempts: self.attempts.to_u32("GitHub run import attempts")?,
+            imported_count: self.imported_count.to_u32("GitHub run import count")?,
             last_error: self.last_error,
-            queued_at_unix: i64_to_u64(self.queued_at_unix, "GitHub run import time")?,
-            finished_at_unix: optional_i64_to_u64(self.finished_at_unix, "GitHub run import end")?,
+            queued_at_unix: self.queued_at_unix.to_u64("GitHub run import time")?,
+            finished_at_unix: self.finished_at_unix.to_u64("GitHub run import end")?,
         })
     }
 }

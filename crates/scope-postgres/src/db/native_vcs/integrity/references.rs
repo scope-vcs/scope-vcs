@@ -1,9 +1,10 @@
-use super::{Cursor, Report, ZoneInventory, statement};
+use super::{Cursor, Report, ZoneInventory};
+use crate::db::sql::{PgConnExt, RowExt};
 use crate::db::{NativeZoneOps, native_vcs::rows::mode_code};
 use anyhow::Result;
 use scope_domain::{repo_config::RepoConfig, views::ViewId};
 use scope_vcs::{ChangeId, DeltaOp, ZoneEntry, ZoneManifest, chunked_manifest_root, manifest_id};
-use sea_orm::{ConnectionTrait, DatabaseTransaction, QueryResult};
+use sea_orm::{DatabaseTransaction, QueryResult};
 use std::collections::BTreeMap;
 
 pub(super) async fn check(
@@ -11,29 +12,23 @@ pub(super) async fn check(
     report: &mut Report,
     config: &RepoConfig,
 ) -> Result<()> {
-    let frontiers = tx.query_all_raw(statement(
+    let frontiers = tx.pg_all(
         "SELECT f.zone_id, f.head_seq, f.last_change_id, f.last_repo_seq, f.history_floor_seq,
                 m.manifest_id, m.entry_count, m.layout
          FROM scope_vcs_zone_frontiers f LEFT JOIN scope_vcs_zone_manifests m USING (repo_id, zone_id)
          WHERE f.repo_id = $1 ORDER BY f.zone_id",
-        vec![report.repo_id.as_str().into()])).await?;
+        vec![report.repo_id.as_str().into()],
+    ).await?;
     for row in frontiers {
-        let zone: String = row.try_get("", "zone_id")?;
+        let zone: String = row.col("zone_id")?;
         let mut inventory = ZoneInventory {
-            head: row.try_get("", "head_seq")?,
-            last_change_id: row.try_get("", "last_change_id")?,
-            history_floor: row.try_get("", "history_floor_seq")?,
-            manifest_id: row.try_get("", "manifest_id")?,
+            head: row.col("head_seq")?,
+            last_change_id: row.col("last_change_id")?,
+            history_floor: row.col("history_floor_seq")?,
+            manifest_id: row.col("manifest_id")?,
             ..Default::default()
         };
-        history(
-            tx,
-            report,
-            &zone,
-            &mut inventory,
-            row.try_get("", "last_repo_seq")?,
-        )
-        .await?;
+        history(tx, report, &zone, &mut inventory, row.col("last_repo_seq")?).await?;
         manifest(tx, report, &zone, &row, &inventory).await?;
         match super::archive::coverage(tx, &report.repo_id, &super::zone(zone.clone())?).await {
             Ok(coverage) => inventory.coverage = Some(coverage),
@@ -53,7 +48,7 @@ pub(super) async fn check(
     )
     .await?;
     while let Some(row) = split_changes.next(tx).await? {
-        let seq: i64 = row.try_get("", "repo_seq")?;
+        let seq: i64 = row.col("repo_seq")?;
         report
             .corrupt
             .record(format!("different change IDs at repository sequence {seq}"));
@@ -74,29 +69,29 @@ async fn locations(tx: &DatabaseTransaction, report: &mut Report) -> Result<()> 
          FROM scope_vcs_objects o LEFT JOIN scope_vcs_slabs s USING (repo_id,zone_id,slab_id)
          WHERE o.repo_id = $1", vec![report.repo_id.as_str().into(),report.incarnation_id.as_str().into()]).await?;
     while let Some(row) = rows.next(tx).await? {
-        let zone: String = row.try_get("", "zone_id")?;
-        let id: String = row.try_get("", "object_id")?;
-        report.logical_bytes += u64::try_from(row.try_get::<i64>("", "size_bytes")?)?;
-        if row.try_get("", "missing_slab")? {
-            let slab: String = row.try_get("", "slab_id")?;
+        let zone: String = row.col("zone_id")?;
+        let id: String = row.col("object_id")?;
+        report.logical_bytes += u64::try_from(row.col::<i64>("size_bytes")?)?;
+        if row.col("missing_slab")? {
+            let slab: String = row.col("slab_id")?;
             report
                 .missing
                 .record(format!("{zone} blob {id} slab row {slab}"));
         }
-        if row.try_get("", "unreferenced")? {
+        if row.col("unreferenced")? {
             report.unreferenced.record(format!("{zone} blob {id}"));
         }
     }
     for row in tx
-        .query_all_raw(statement(
+        .pg_all(
             "SELECT zone_id FROM scope_vcs_delta_log WHERE repo_id = $1
          UNION SELECT zone_id FROM scope_vcs_path_versions WHERE repo_id = $1
          EXCEPT SELECT zone_id FROM scope_vcs_zone_frontiers WHERE repo_id = $1",
             vec![report.repo_id.as_str().into()],
-        ))
+        )
         .await?
     {
-        let zone: String = row.try_get("", "zone_id")?;
+        let zone: String = row.col("zone_id")?;
         report.missing.record(format!("{zone} frontier"));
     }
     Ok(())
@@ -142,14 +137,14 @@ async fn history(
     let mut previous: i64 = 0;
     let mut previous_repo_seq = 0;
     while let Some(row) = deltas.next(tx).await? {
-        let seq: i64 = row.try_get("", "zone_seq")?;
-        let repo_seq: i64 = row.try_get("", "repo_seq")?;
-        let change: String = row.try_get("", "change_id")?;
+        let seq: i64 = row.col("zone_seq")?;
+        let repo_seq: i64 = row.col("repo_seq")?;
+        let change: String = row.col("change_id")?;
         inventory.earliest_delta.get_or_insert(seq);
         gap(report, zone, inventory, previous.saturating_add(1), seq - 1);
         previous = seq;
         if seq > inventory.head
-            || row.try_get::<i64>("", "parent_seq")? != seq - 1
+            || row.col::<i64>("parent_seq")? != seq - 1
             || repo_seq <= previous_repo_seq
             || ChangeId::from_hex(&change).is_err()
             || (seq == inventory.head
@@ -161,7 +156,7 @@ async fn history(
                 .record(format!("{zone} delta identity at {seq}"));
         }
         previous_repo_seq = repo_seq;
-        let ops = serde_json::from_value::<Vec<DeltaOp>>(row.try_get("", "ops_json")?);
+        let ops = serde_json::from_value::<Vec<DeltaOp>>(row.col("ops_json")?);
         let ops = match ops {
             Ok(ops) => ops.into_iter(),
             Err(_) => {
@@ -173,13 +168,13 @@ async fn history(
         };
         let mut ops = ops.peekable();
         while let Some(v) = &version {
-            let at: i64 = v.try_get("", "zone_seq")?;
+            let at: i64 = v.col("zone_seq")?;
             if at > seq {
                 break;
             }
             check_version(v, report, zone, inventory, at)?;
             if at == seq {
-                let path: String = v.try_get("", "path")?;
+                let path: String = v.col("path")?;
                 while let Some(op) = ops.next_if(|op| op.path().as_str() < path.as_str()) {
                     missing_version(report, zone, seq, op);
                 }
@@ -200,7 +195,7 @@ async fn history(
         gap(report, zone, inventory, previous + 1, inventory.head);
     }
     while let Some(v) = version {
-        check_version(&v, report, zone, inventory, v.try_get("", "zone_seq")?)?;
+        check_version(&v, report, zone, inventory, v.col("zone_seq")?)?;
         version = versions.next(tx).await?;
     }
     Ok(())
@@ -224,19 +219,17 @@ fn check_version(
     seq: i64,
 ) -> Result<()> {
     inventory.path_versions += 1;
-    if seq > inventory.head
-        || row.try_get::<bool>("", "is_latest")? != (seq == row.try_get::<i64>("", "latest")?)
-    {
+    if seq > inventory.head || row.col::<bool>("is_latest")? != (seq == row.col::<i64>("latest")?) {
         report
             .corrupt
             .record(format!("{zone} path version sequence at {seq}"));
     }
-    if let Some(id) = row.try_get::<Option<String>>("", "object_id")? {
-        match row.try_get::<Option<i64>>("", "stored_size")? {
+    if let Some(id) = row.col::<Option<String>>("object_id")? {
+        match row.col::<Option<i64>>("stored_size")? {
             None => report
                 .missing
                 .record(format!("{zone} path version at {seq} blob {id}")),
-            Some(size) if size != row.try_get::<i64>("", "size_bytes")? => report
+            Some(size) if size != row.col::<i64>("size_bytes")? => report
                 .corrupt
                 .record(format!("{zone} path version at {seq} size of {id}")),
             Some(_) => {}
@@ -248,8 +241,7 @@ fn check_version(
 fn matches_version(row: &QueryResult, op: Option<&DeltaOp>) -> Result<bool> {
     Ok(match op {
         Some(DeltaOp::Delete { path }) => {
-            row.try_get::<bool>("", "deleted")?
-                && row.try_get::<String>("", "path")? == path.as_str()
+            row.col::<bool>("deleted")? && row.col::<String>("path")? == path.as_str()
         }
         Some(DeltaOp::Upsert {
             path,
@@ -257,11 +249,11 @@ fn matches_version(row: &QueryResult, op: Option<&DeltaOp>) -> Result<bool> {
             object_id,
             size_bytes,
         }) => {
-            !row.try_get::<bool>("", "deleted")?
-                && row.try_get::<String>("", "path")? == path.as_str()
-                && row.try_get::<i16>("", "mode")? == mode_code(*mode)
-                && row.try_get::<String>("", "object_id")? == object_id.to_hex()
-                && u64::try_from(row.try_get::<i64>("", "size_bytes")?)? == *size_bytes
+            !row.col::<bool>("deleted")?
+                && row.col::<String>("path")? == path.as_str()
+                && row.col::<i16>("mode")? == mode_code(*mode)
+                && row.col::<String>("object_id")? == object_id.to_hex()
+                && u64::try_from(row.col::<i64>("size_bytes")?)? == *size_bytes
         }
         None => false,
     })
@@ -280,7 +272,7 @@ async fn manifest(
         }
         return Ok(());
     };
-    let chunked = row.try_get::<String>("", "layout")? == "chunked";
+    let chunked = row.col::<String>("layout")? == "chunked";
     let values = || vec![report.repo_id.clone().into(), zone.into()];
     let mut parts = Cursor::open(
         tx,
@@ -310,13 +302,13 @@ async fn manifest(
     let mut ids = Vec::new();
     let mut total = 0;
     while let Some(part) = parts.next(tx).await? {
-        let key: Option<String> = part.try_get("", "chunk_key")?;
-        let next: Option<String> = part.try_get("", "next_key")?;
-        let bytes: Vec<u8> = part.try_get("", "chunk_bytes")?;
+        let key: Option<String> = part.col("chunk_key")?;
+        let next: Option<String> = part.col("next_key")?;
+        let bytes: Vec<u8> = part.col("chunk_bytes")?;
         let id = manifest_id(&bytes);
         if chunked != key.is_some()
             || (chunked && ids.is_empty() && key.as_deref() != Some(""))
-            || id.to_hex() != part.try_get::<String>("", "chunk_id")?
+            || id.to_hex() != part.col::<String>("chunk_id")?
         {
             report
                 .corrupt
@@ -329,7 +321,7 @@ async fn manifest(
                 .record(format!("{zone} manifest part {id} encoding"));
             continue;
         };
-        if decoded.len() as i64 != part.try_get::<i64>("", "entry_count")? {
+        if decoded.len() as i64 != part.col::<i64>("entry_count")? {
             report
                 .corrupt
                 .record(format!("{zone} manifest part {id} count"));
@@ -377,7 +369,7 @@ async fn manifest(
     }
     if ids.is_empty() {
         report.missing.record(format!("{zone} manifest chunks"));
-    } else if total != row.try_get::<i64>("", "entry_count")?
+    } else if total != row.col::<i64>("entry_count")?
         || (chunked && chunked_manifest_root(&ids).to_hex() != *expected)
     {
         report
@@ -407,8 +399,8 @@ async fn requests(
     )
     .await?;
     while let Some(row) = heads.next(tx).await? {
-        let request: String = row.try_get("", "id")?;
-        let head: String = row.try_get("", "head_oid")?;
+        let request: String = row.col("id")?;
+        let head: String = row.col("head_oid")?;
         report
             .missing
             .record(format!("request {request} revision {head}"));
@@ -424,8 +416,8 @@ async fn requests(
     )
     .await?;
     while let Some(row) = misplaced.next(tx).await? {
-        let revision: String = row.try_get("", "revision_id")?;
-        let id: String = row.try_get("", "object_id")?;
+        let revision: String = row.col("revision_id")?;
+        let id: String = row.col("object_id")?;
         report
             .corrupt
             .record(format!("orphan pin for revision {revision} blob {id}"));
@@ -443,14 +435,14 @@ async fn requests(
          FROM scope_vcs_request_revisions r JOIN scope_requests q ON q.id = r.request_id
          WHERE r.repo_id = $1", vec![report.repo_id.as_str().into()]).await?;
     while let Some(row) = revisions.next(tx).await? {
-        let revision: String = row.try_get("", "revision_id")?;
-        if !row.try_get::<bool>("", "same_repo")? {
+        let revision: String = row.col("revision_id")?;
+        if !row.col::<bool>("same_repo")? {
             report
                 .corrupt
                 .record(format!("repository mismatch for revision {revision}"));
         }
         if serde_json::from_value::<BTreeMap<scope_domain::views::ZoneId, u64>>(
-            row.try_get("", "base_zone_seqs_json")?,
+            row.col("base_zone_seqs_json")?,
         )
         .is_err()
         {
@@ -458,14 +450,12 @@ async fn requests(
                 .corrupt
                 .record(format!("invalid base frontier for revision {revision}"));
         }
-        let pins: Vec<(String, String, Option<u64>)> =
-            serde_json::from_value(row.try_get("", "pins")?)?;
-        let view = ViewId::parse(&row.try_get::<String>("", "audience")?)?;
+        let pins: Vec<(String, String, Option<u64>)> = serde_json::from_value(row.col("pins")?)?;
+        let view = ViewId::parse(&row.col::<String>("audience")?)?;
         let mut authorized = true;
         let mut expected = BTreeMap::new();
         for column in ["base_ops_json", "ops_json"] {
-            let Ok(zones) = serde_json::from_value::<NativeZoneOps>(row.try_get("", column)?)
-            else {
+            let Ok(zones) = serde_json::from_value::<NativeZoneOps>(row.col(column)?) else {
                 report
                     .corrupt
                     .record(format!("invalid {column} for revision {revision}"));
@@ -504,7 +494,7 @@ async fn requests(
                     .record(format!("{zone} revision {revision} pin or size {id}"));
             }
         }
-        if row.try_get::<bool>("", "active")? {
+        if row.col::<bool>("active")? {
             report.open_request_heads += 1;
             if !authorized {
                 report.invalidated_request_heads += 1;

@@ -1,12 +1,11 @@
+use super::rows::NativeRowExt;
 use super::{
     commit::{NativeSlabWrite, clear_pending_slabs, fence_repository},
     reads::PUBLISHED,
-    rows::{NativeSlabRecord, SLAB_COLUMNS, object_id, statement, zone},
+    rows::{NativeSlabRecord, SLAB_COLUMNS},
 };
-use crate::{
-    db::{NativeVcsStore, integer_columns::u64_to_i64},
-    error::PostgresError,
-};
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
+use crate::{db::NativeVcsStore, error::PostgresError};
 use scope_domain::views::ZoneId;
 use scope_vcs::ObjectId;
 use sea_orm::{ConnectionTrait, TransactionTrait};
@@ -38,13 +37,12 @@ async fn ensure_maintenance_row(
     repo_id: &str,
     incarnation_id: &str,
 ) -> Result<(), PostgresError> {
-    db.execute_raw(statement(
+    db.pg_run(
         "INSERT INTO scope_vcs_slab_maintenance (repo_id, incarnation_id)
          VALUES ($1, $2) ON CONFLICT DO NOTHING",
         vec![repo_id.into(), incarnation_id.into()],
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }
 
 impl NativeVcsStore {
@@ -57,7 +55,7 @@ impl NativeVcsStore {
         max_bytes: u64,
     ) -> Result<Vec<(ObjectId, Vec<u8>)>, PostgresError> {
         self.db
-            .query_all_raw(statement(
+            .pg_all(
                 &format!(
                     "SELECT object_id, inline_bytes FROM (
                    SELECT object_id, inline_bytes,
@@ -77,18 +75,13 @@ impl NativeVcsStore {
                 vec![
                     repo_id.into(),
                     zone.as_str().into(),
-                    u64_to_i64(max_objects, "inline object limit")?.into(),
-                    u64_to_i64(max_bytes, "inline byte limit")?.into(),
+                    max_objects.to_i64("inline object limit")?.into(),
+                    max_bytes.to_i64("inline byte limit")?.into(),
                 ],
-            ))
+            )
             .await?
             .into_iter()
-            .map(|row| {
-                Ok((
-                    object_id(&row.try_get::<String>("", "object_id")?)?,
-                    row.try_get("", "inline_bytes")?,
-                ))
-            })
+            .map(|row| Ok((row.oid("object_id")?, row.col("inline_bytes")?)))
             .collect()
     }
 
@@ -105,7 +98,7 @@ impl NativeVcsStore {
         let hex = ids.iter().map(ObjectId::to_hex).collect::<Vec<_>>();
         let tx = self.begin_locked(repo_id, "compact_inline").await?;
         fence_repository(&tx, repo_id, incarnation_id, None).await?;
-        tx.execute_raw(statement(
+        tx.pg_exec(
             "INSERT INTO scope_vcs_slabs (
                 repo_id, incarnation_id, zone_id, slab_id, object_key, key_version, min_seq,
                 max_seq, compressed_bytes, created_at_unix
@@ -122,14 +115,14 @@ impl NativeVcsStore {
                 slab.slab_id.as_str().into(),
                 slab.object_key.as_str().into(),
                 key_version.into(),
-                u64_to_i64(slab.compressed_bytes, "slab size")?.into(),
+                slab.compressed_bytes.to_i64("slab size")?.into(),
                 hex.clone().into(),
                 incarnation_id.into(),
             ],
-        ))
+        )
         .await?;
         let moved = tx
-            .execute_raw(statement(
+            .pg_exec(
                 "UPDATE scope_vcs_objects
                  SET storage_kind = 'slab', slab_id = $3, inline_bytes = NULL
                  WHERE repo_id = $1 AND zone_id = $2 AND storage_kind = 'inline'
@@ -140,7 +133,7 @@ impl NativeVcsStore {
                     slab.slab_id.as_str().into(),
                     hex.into(),
                 ],
-            ))
+            )
             .await?
             .rows_affected();
         if moved != ids.len() as u64 {
@@ -169,7 +162,7 @@ impl NativeVcsStore {
         older_than_unix: i64,
         limit: u64,
     ) -> Result<Vec<NativeSlabRecord>, PostgresError> {
-        let limit = u64_to_i64(limit, "orphan slab limit")?;
+        let limit = limit.to_i64("orphan slab limit")?;
         self.orphan_slabs(None, older_than_unix, limit).await
     }
 
@@ -188,7 +181,7 @@ impl NativeVcsStore {
             None => "TRUE",
         };
         self.db
-            .query_all_raw(statement(
+            .pg_all(
                 &format!(
                     "SELECT {SLAB_COLUMNS} FROM scope_vcs_slabs slab
                      WHERE {scope} AND slab.created_at_unix < $1
@@ -208,7 +201,7 @@ impl NativeVcsStore {
                      LIMIT $2"
                 ),
                 values,
-            ))
+            )
             .await?
             .iter()
             .map(NativeSlabRecord::from_row)
@@ -220,8 +213,7 @@ impl NativeVcsStore {
         approvals: serde_json::Value,
     ) -> Result<Vec<NativeSlabRecord>, PostgresError> {
         self.db
-            .query_all_raw(statement(
-                &format!(
+            .pg_all(&format!(
                     "SELECT {SLAB_COLUMNS} FROM scope_vcs_retired_slabs slab
                 WHERE retired_at < now() - interval '24 hours'
                   AND EXISTS (
@@ -236,9 +228,7 @@ impl NativeVcsStore {
                       AND q.delete_retired AND NOT q.backup_hold AND q.halted_on IS DISTINCT FROM slab.object_key
                   )
                 ORDER BY retired_at LIMIT 16"
-                ),
-                vec![approvals.into()],
-            ))
+                ), vec![approvals.into()])
             .await?
             .iter()
             .map(NativeSlabRecord::from_row)
@@ -261,7 +251,7 @@ impl NativeVcsStore {
             ("scope_vcs_slabs", "TRUE")
         };
         let claimed = tx
-            .query_one_raw(statement(
+            .pg_one(
                 &format!(
                     "SELECT 1 FROM scope_vcs_slab_maintenance q JOIN {table} slab
                  ON slab.repo_id=q.repo_id AND slab.incarnation_id=q.incarnation_id
@@ -274,13 +264,12 @@ impl NativeVcsStore {
                    ) FOR UPDATE OF q, slab SKIP LOCKED"
                 ),
                 slab_identity(slab),
-            ))
+            )
             .await?;
         if claimed.is_none() {
             return Ok(false);
         }
-        let result = tx.execute_raw(statement(
-            &format!(
+        let result = tx.pg_exec(&format!(
                 "WITH removed AS (
                    DELETE FROM {table} WHERE repo_id=$1 AND incarnation_id=$2
                      AND zone_id=$3 AND slab_id=$4 AND object_key=$5
@@ -293,9 +282,7 @@ impl NativeVcsStore {
                  UPDATE scope_vcs_slab_maintenance q
                  SET bytes_reclaimed = bytes_reclaimed + removed.compressed_bytes
                  FROM removed WHERE q.repo_id=$1 AND q.incarnation_id=$2"
-            ),
-            slab_identity(slab),
-        )).await?;
+            ), slab_identity(slab)).await?;
         tx.commit().await?;
         Ok(result.rows_affected() == 1)
     }
@@ -303,7 +290,7 @@ impl NativeVcsStore {
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_record_pending_slab"))]
     pub async fn record_pending_slab(&self, slab: &NativePendingSlab) -> Result<(), PostgresError> {
         self.db
-            .execute_raw(statement(
+            .pg_run(
                 "INSERT INTO scope_vcs_pending_slabs (
                     object_key, repo_id, incarnation_id, zone_id, slab_id, created_at_unix
                  ) VALUES ($1, $2, $3, $4, $5, EXTRACT(EPOCH FROM now())::BIGINT)
@@ -316,19 +303,18 @@ impl NativeVcsStore {
                     slab.zone.as_str().into(),
                     slab.slab_id.as_str().into(),
                 ],
-            ))
-            .await?;
-        Ok(())
+            )
+            .await
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_delete_pending_slab"))]
     pub async fn delete_pending_slab(&self, object_key: &str) -> Result<bool, PostgresError> {
         Ok(self
             .db
-            .execute_raw(statement(
+            .pg_exec(
                 "DELETE FROM scope_vcs_pending_slabs WHERE object_key = $1",
                 vec![object_key.into()],
-            ))
+            )
             .await?
             .rows_affected()
             == 1)
@@ -343,7 +329,7 @@ impl NativeVcsStore {
         ensure_maintenance_row(self.db.as_ref(), &slab.repo_id, &slab.incarnation_id).await?;
         let tx = self.begin_locked(&slab.repo_id, "claim_pending").await?;
         let claimed = tx
-            .execute_raw(statement(
+            .pg_exec(
                 "UPDATE scope_vcs_pending_slabs pending SET reclaiming = TRUE
                  WHERE pending.object_key = $1 AND pending.repo_id = $3
                    AND pending.zone_id = $4 AND pending.slab_id = $5
@@ -367,7 +353,7 @@ impl NativeVcsStore {
                     slab.slab_id.as_str().into(),
                     slab.incarnation_id.as_str().into(),
                 ],
-            ))
+            )
             .await?
             .rows_affected();
         tx.commit().await?;
@@ -383,7 +369,8 @@ impl NativeVcsStore {
     ) -> Result<Vec<NativePendingSlab>, PostgresError> {
         let mut values = vec![
             older_than_unix.into(),
-            u64_to_i64(limit, "pending slab limit")?
+            limit
+                .to_i64("pending slab limit")?
                 .min(RECLAIM_BATCH)
                 .into(),
         ];
@@ -395,8 +382,7 @@ impl NativeVcsStore {
             None => "TRUE",
         };
         self.db
-            .query_all_raw(statement(
-                &format!(
+            .pg_all(&format!(
                     "SELECT pending.repo_id, pending.incarnation_id, pending.zone_id,
                             pending.slab_id, pending.object_key
                      FROM scope_vcs_pending_slabs pending
@@ -420,18 +406,16 @@ impl NativeVcsStore {
                        )
                      ORDER BY pending.created_at_unix, pending.object_key
                      LIMIT $2"
-                ),
-                values,
-            ))
+                ), values)
             .await?
             .into_iter()
             .map(|row| {
                 Ok(NativePendingSlab {
-                    repo_id: row.try_get("", "repo_id")?,
-                    incarnation_id: row.try_get("", "incarnation_id")?,
-                    zone: zone(row.try_get("", "zone_id")?)?,
-                    slab_id: row.try_get("", "slab_id")?,
-                    object_key: row.try_get("", "object_key")?,
+                    repo_id: row.col("repo_id")?,
+                    incarnation_id: row.col("incarnation_id")?,
+                    zone: row.zone("zone_id")?,
+                    slab_id: row.col("slab_id")?,
+                    object_key: row.col("object_key")?,
                 })
             })
             .collect()

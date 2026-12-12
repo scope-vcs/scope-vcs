@@ -1,8 +1,10 @@
+use super::rows::NativeRowExt;
 use super::{
     NativeZoneSeqs,
     requests::{frontier_oid, frontiers, main_oid},
-    rows::{seq, seq_column, statement},
+    rows::seq_column,
 };
+use crate::db::sql::{PgConnExt, RowExt};
 use crate::{
     db::{
         NativeVcsStore, dependency_analysis::enqueue_current_dependency_analysis,
@@ -10,7 +12,7 @@ use crate::{
     },
     error::PostgresError,
 };
-use sea_orm::{ConnectionTrait, DatabaseTransaction};
+use sea_orm::DatabaseTransaction;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,13 +29,13 @@ pub(in crate::db) async fn advance_main(
     let Some(main_oid) = main_oid(tx, repo_id, None).await? else {
         return Ok(false);
     };
-    tx.execute_raw(statement(
+    tx.pg_exec(
         "INSERT INTO scope_vcs_main_states (repo_id, main_oid, repo_seq)
          SELECT $1, $2, MAX(last_repo_seq) FROM scope_vcs_zone_frontiers WHERE repo_id = $1
          HAVING MAX(last_repo_seq) > 0
          ON CONFLICT DO NOTHING",
         vec![repo_id.into(), main_oid.as_str().into()],
-    ))
+    )
     .await?;
     enqueue_current_dependency_analysis(tx, repo_id, now_unix).await?;
     queue_main_publication(tx, repo_id, &main_oid, now_unix).await
@@ -43,12 +45,11 @@ pub(in crate::db) async fn clear_github_commits(
     tx: &DatabaseTransaction,
     repo_id: &str,
 ) -> Result<(), PostgresError> {
-    tx.execute_raw(statement(
+    tx.pg_run(
         "DELETE FROM scope_vcs_github_commits WHERE repo_id = $1",
         vec![repo_id.into()],
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }
 
 impl NativeVcsStore {
@@ -65,7 +66,7 @@ impl NativeVcsStore {
         };
         let rows = self
             .db
-            .query_all_raw(statement(
+            .pg_all(
                 "SELECT main.repo_seq, checks.tested_oid
                  FROM scope_vcs_main_states main
                  JOIN scope_requests request ON request.repo_id = main.repo_id
@@ -92,15 +93,10 @@ impl NativeVcsStore {
                     seq_column(through)?.into(),
                     incarnation_id.into(),
                 ],
-            ))
+            )
             .await?;
         rows.iter()
-            .map(|row| {
-                Ok((
-                    seq(row.try_get("", "repo_seq")?)?,
-                    row.try_get("", "tested_oid")?,
-                ))
-            })
+            .map(|row| Ok((row.seq("repo_seq")?, row.col("tested_oid")?)))
             .collect()
     }
 
@@ -128,12 +124,12 @@ impl NativeVcsStore {
         main_oid: &str,
     ) -> Result<Option<u64>, PostgresError> {
         self.db
-            .query_one_raw(statement(
+            .pg_one(
                 "SELECT repo_seq FROM scope_vcs_main_states WHERE repo_id = $1 AND main_oid = $2",
                 vec![repo_id.into(), main_oid.into()],
-            ))
+            )
             .await?
-            .map(|row| seq(row.try_get("", "repo_seq")?))
+            .map(|row| row.seq("repo_seq"))
             .transpose()
     }
 }

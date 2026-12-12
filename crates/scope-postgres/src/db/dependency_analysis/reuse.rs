@@ -1,10 +1,8 @@
-use super::{
-    database_value,
-    graph_store::{GRAPH_CODEC_VERSION, decode_graph_bytes},
-};
+use super::graph_store::{GRAPH_CODEC_VERSION, decode_graph_bytes};
+use crate::db::sql::PgConnExt;
+use crate::db::sql::RowExt;
 use crate::{db::JobStore, error::PostgresError};
 use scope_domain::{dependency_graph::DependencyGraph, views::ViewId};
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 
 #[derive(Clone, Copy, Debug)]
 pub struct ViewProjectionIdentity<'a> {
@@ -23,8 +21,7 @@ impl JobStore {
     ) -> Result<Option<DependencyGraph>, PostgresError> {
         let Some(row) = self
             .db
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_one(
                 "SELECT graph.graph_bytes FROM scope_dependency_view_jobs job
                  JOIN scope_dependency_graphs graph
                    ON graph.repo_id = job.repo_id AND graph.view_id = job.view_id
@@ -44,11 +41,11 @@ impl JobStore {
                     identity.extractor_versions_key.into(),
                     GRAPH_CODEC_VERSION.into(),
                 ],
-            ))
+            )
             .await?
         else {
             return Ok(None);
         };
-        decode_graph_bytes(&database_value::<Vec<u8>>(&row, "graph_bytes")?).map(Some)
+        decode_graph_bytes(&row.col::<Vec<u8>>("graph_bytes")?).map(Some)
     }
 }

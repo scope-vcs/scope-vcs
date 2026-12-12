@@ -2,16 +2,14 @@ use super::super::{
     RepositoryStore,
     entities::{decode_enum, encode_enum},
     github::read_queue::GitHubReadQueue,
-    integer_columns::{
-        i32_to_u32, i64_to_u64, optional_i64_to_u64, optional_u64_to_i64, u32_to_i32, u64_to_i64,
-    },
 };
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::error::PostgresError;
 use scope_domain::github::{
     workflow_jobs::GitHubJobsRead,
     workflow_runs::{GitHubWorkflowRun, GitHubWorkflowRunProgress},
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement, Value};
+use sea_orm::{ConnectionTrait, FromQueryResult, Value};
 use std::collections::HashMap;
 
 pub(super) const SELECT_RUN: &str =
@@ -142,21 +140,19 @@ impl RepositoryStore {
         now_unix: u64,
     ) -> Result<(), PostgresError> {
         self.db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_run(
                 "INSERT INTO scope_github_workflow_run_reads (repo_id, github_repository_id,
                     github_run_id, attempts, next_attempt_at_unix)
                  VALUES ($1, $2, $3, 0, $4)
                  ON CONFLICT DO NOTHING",
                 [
                     repo_id.into(),
-                    u64_to_i64(github_repository_id, "GitHub repository id")?.into(),
-                    u64_to_i64(github_run_id, "GitHub workflow run id")?.into(),
-                    u64_to_i64(now_unix, "GitHub workflow run read time")?.into(),
+                    github_repository_id.to_i64("GitHub repository id")?.into(),
+                    github_run_id.to_i64("GitHub workflow run id")?.into(),
+                    now_unix.to_i64("GitHub workflow run read time")?.into(),
                 ],
-            ))
-            .await?;
-        Ok(())
+            )
+            .await
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "claim_due_github_workflow_run_reads"))]
@@ -173,12 +169,11 @@ impl RepositoryStore {
             .map(|row| {
                 Ok(GitHubWorkflowRunReadJob {
                     repo_id: row.repo_id,
-                    github_repository_id: i64_to_u64(
-                        row.github_repository_id,
-                        "GitHub repository id",
-                    )?,
-                    github_run_id: i64_to_u64(row.github_run_id, "GitHub workflow run id")?,
-                    attempts: i32_to_u32(row.attempts, "GitHub workflow run read attempts")?,
+                    github_repository_id: row
+                        .github_repository_id
+                        .to_u64("GitHub repository id")?,
+                    github_run_id: row.github_run_id.to_u64("GitHub workflow run id")?,
+                    attempts: row.attempts.to_u32("GitHub workflow run read attempts")?,
                 })
             })
             .collect()
@@ -196,8 +191,10 @@ impl RepositoryStore {
                 &[],
                 vec![
                     job.repo_id.clone().into(),
-                    u64_to_i64(job.github_repository_id, "GitHub repository id")?.into(),
-                    u64_to_i64(job.github_run_id, "GitHub workflow run id")?.into(),
+                    job.github_repository_id
+                        .to_i64("GitHub repository id")?
+                        .into(),
+                    job.github_run_id.to_i64("GitHub workflow run id")?.into(),
                 ],
                 retry_at_unix,
             )
@@ -211,8 +208,11 @@ impl RepositoryStore {
     ) -> Result<Vec<GitHubWorkflowRunRead>, PostgresError> {
         let mut values: Vec<Value> = vec![
             query.repo_id.into(),
-            u64_to_i64(query.github_repository_id, "GitHub repository id")?.into(),
-            u64_to_i64(query.limit, "GitHub workflow run page size")?.into(),
+            query
+                .github_repository_id
+                .to_i64("GitHub repository id")?
+                .into(),
+            query.limit.to_i64("GitHub workflow run page size")?.into(),
         ];
         let mut filters = String::new();
         if let Some(workflow_name) = query.workflow_name {
@@ -220,8 +220,18 @@ impl RepositoryStore {
             filters.push_str(&format!(" AND run.workflow_name = ${}", values.len()));
         }
         if let Some(after) = query.after {
-            values.push(u64_to_i64(after.listed_at_unix, "GitHub workflow run cursor")?.into());
-            values.push(u64_to_i64(after.github_run_id, "GitHub workflow run cursor")?.into());
+            values.push(
+                after
+                    .listed_at_unix
+                    .to_i64("GitHub workflow run cursor")?
+                    .into(),
+            );
+            values.push(
+                after
+                    .github_run_id
+                    .to_i64("GitHub workflow run cursor")?
+                    .into(),
+            );
             filters.push_str(&format!(
                 " AND (coalesce(run.run_started_at_unix, run.github_updated_at_unix),
                        run.github_run_id) < (${}, ${})",
@@ -229,24 +239,24 @@ impl RepositoryStore {
                 values.len()
             ));
         }
-        ListedRow::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            format!(
-                "SELECT {SELECT_RUN}, request.id AS request_id
+        self.db
+            .as_ref()
+            .pg_model_all::<ListedRow>(
+                format!(
+                    "SELECT {SELECT_RUN}, request.id AS request_id
                    FROM scope_github_workflow_runs run
                    {REQUEST_JOIN}
                   WHERE run.repo_id = $1 AND run.github_repository_id = $2{filters}
                   ORDER BY coalesce(run.run_started_at_unix, run.github_updated_at_unix) DESC,
                            run.github_run_id DESC
                   LIMIT $3"
-            ),
-            values,
-        ))
-        .all(self.db.as_ref())
-        .await?
-        .into_iter()
-        .map(ListedRow::into_read)
-        .collect()
+                ),
+                values,
+            )
+            .await?
+            .into_iter()
+            .map(ListedRow::into_read)
+            .collect()
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "github_workflow_run"))]
@@ -256,10 +266,11 @@ impl RepositoryStore {
         github_repository_id: u64,
         github_run_id: u64,
     ) -> Result<Option<GitHubWorkflowRunDetailRead>, PostgresError> {
-        DetailRow::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            format!(
-                "SELECT {SELECT_RUN}, request.id AS request_id,
+        self.db
+            .as_ref()
+            .pg_model_one::<DetailRow>(
+                format!(
+                    "SELECT {SELECT_RUN}, request.id AS request_id,
                         run.jobs_read_attempt, run.jobs_read_at_unix,
                         EXISTS (SELECT 1 FROM scope_github_workflow_job_reads queued
                                  WHERE queued.repo_id = run.repo_id
@@ -269,30 +280,29 @@ impl RepositoryStore {
                    {REQUEST_JOIN}
                   WHERE run.repo_id = $1 AND run.github_repository_id = $2
                     AND run.github_run_id = $3"
-            ),
-            [
-                repo_id.into(),
-                u64_to_i64(github_repository_id, "GitHub repository id")?.into(),
-                u64_to_i64(github_run_id, "GitHub workflow run id")?.into(),
-            ],
-        ))
-        .one(self.db.as_ref())
-        .await?
-        .map(|row| {
-            let jobs_read = match (row.jobs_read_attempt, row.jobs_read_at_unix) {
-                (Some(attempt), Some(read_at)) => Some(GitHubJobsRead {
-                    run_attempt: i32_to_u32(attempt, "GitHub jobs read attempt")?,
-                    read_at_unix: i64_to_u64(read_at, "GitHub jobs read time")?,
-                }),
-                _ => None,
-            };
-            Ok(GitHubWorkflowRunDetailRead {
-                read: row.listed.into_read()?,
-                jobs_read,
-                jobs_read_queued: row.jobs_read_queued,
+                ),
+                [
+                    repo_id.into(),
+                    github_repository_id.to_i64("GitHub repository id")?.into(),
+                    github_run_id.to_i64("GitHub workflow run id")?.into(),
+                ],
+            )
+            .await?
+            .map(|row| {
+                let jobs_read = match (row.jobs_read_attempt, row.jobs_read_at_unix) {
+                    (Some(attempt), Some(read_at)) => Some(GitHubJobsRead {
+                        run_attempt: attempt.to_u32("GitHub jobs read attempt")?,
+                        read_at_unix: read_at.to_u64("GitHub jobs read time")?,
+                    }),
+                    _ => None,
+                };
+                Ok(GitHubWorkflowRunDetailRead {
+                    read: row.listed.into_read()?,
+                    jobs_read,
+                    jobs_read_queued: row.jobs_read_queued,
+                })
             })
-        })
-        .transpose()
+            .transpose()
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "replace_github_jobs_read"))]
@@ -304,17 +314,16 @@ impl RepositoryStore {
         next: Option<GitHubJobsRead>,
     ) -> Result<bool, PostgresError> {
         let attempt = |read: Option<GitHubJobsRead>| {
-            read.map(|read| u32_to_i32(read.run_attempt, "GitHub jobs read attempt"))
+            read.map(|read| read.run_attempt.to_i32("GitHub jobs read attempt"))
                 .transpose()
         };
         let read_at = |read: Option<GitHubJobsRead>| {
-            read.map(|read| u64_to_i64(read.read_at_unix, "GitHub jobs read time"))
+            read.map(|read| read.read_at_unix.to_i64("GitHub jobs read time"))
                 .transpose()
         };
         let result = self
             .db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_exec(
                 "UPDATE scope_github_workflow_runs
                     SET jobs_read_attempt = $3, jobs_read_at_unix = $4
                   WHERE repo_id = $1 AND github_run_id = $2
@@ -322,13 +331,13 @@ impl RepositoryStore {
                     AND jobs_read_at_unix IS NOT DISTINCT FROM $6",
                 [
                     repo_id.into(),
-                    u64_to_i64(github_run_id, "GitHub workflow run id")?.into(),
+                    github_run_id.to_i64("GitHub workflow run id")?.into(),
                     attempt(next)?.into(),
                     read_at(next)?.into(),
                     attempt(expected)?.into(),
                     read_at(expected)?.into(),
                 ],
-            ))
+            )
             .await?;
         Ok(result.rows_affected() == 1)
     }
@@ -340,22 +349,18 @@ impl RepositoryStore {
         github_repository_id: u64,
     ) -> Result<Vec<String>, PostgresError> {
         self.db
-            .query_all_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_all(
                 "SELECT DISTINCT workflow_name FROM scope_github_workflow_runs
                   WHERE repo_id = $1 AND github_repository_id = $2
                   ORDER BY workflow_name",
                 [
                     repo_id.into(),
-                    u64_to_i64(github_repository_id, "GitHub repository id")?.into(),
+                    github_repository_id.to_i64("GitHub repository id")?.into(),
                 ],
-            ))
+            )
             .await?
             .into_iter()
-            .map(|row| {
-                row.try_get("", "workflow_name")
-                    .map_err(PostgresError::internal)
-            })
+            .map(|row| row.col("workflow_name"))
             .collect()
     }
 }
@@ -372,9 +377,9 @@ pub(in crate::db) async fn save_workflow_run<C: ConnectionTrait>(
     }
     let progress = run.progress();
     let values: Vec<Value> = vec![
-        u64_to_i64(run.github_run_id, "GitHub workflow run id")?.into(),
+        run.github_run_id.to_i64("GitHub workflow run id")?.into(),
         repo_id.into(),
-        u64_to_i64(github_repository_id, "GitHub repository id")?.into(),
+        github_repository_id.to_i64("GitHub repository id")?.into(),
         run.workflow_name.clone().into(),
         run.head_branch.clone().into(),
         run.request_id().into(),
@@ -383,14 +388,13 @@ pub(in crate::db) async fn save_workflow_run<C: ConnectionTrait>(
         encode_enum(run.status)?.into(),
         run.conclusion.map(encode_enum).transpose()?.into(),
         run.html_url.clone().into(),
-        optional_u64_to_i64(run.check_suite_id, "GitHub check suite id")?.into(),
-        optional_u64_to_i64(run.run_started_at_unix, "GitHub run start")?.into(),
-        u64_to_i64(progress.updated_at_unix, "GitHub run update")?.into(),
-        u32_to_i32(progress.run_attempt, "GitHub run attempt")?.into(),
+        run.check_suite_id.to_i64("GitHub check suite id")?.into(),
+        run.run_started_at_unix.to_i64("GitHub run start")?.into(),
+        progress.updated_at_unix.to_i64("GitHub run update")?.into(),
+        progress.run_attempt.to_i32("GitHub run attempt")?.into(),
         i16::from(progress.stage).into(),
     ];
-    let Some(saved) = SavedRunRow::find_by_statement(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    let Some(saved) = conn.pg_model_one::<SavedRunRow>(
         "INSERT INTO scope_github_workflow_runs (github_run_id, repo_id,
                 github_repository_id, workflow_name, head_branch, request_id, head_oid, event, status,
                 conclusion, html_url, check_suite_id, run_started_at_unix,
@@ -420,8 +424,7 @@ pub(in crate::db) async fn save_workflow_run<C: ConnectionTrait>(
              RETURNING old.run_attempt AS previous_run_attempt, old.stage AS previous_stage,
                 old.github_updated_at_unix AS previous_updated_at_unix",
         values,
-    ))
-    .one(conn)
+    )
     .await?
     else {
         return Ok(false);
@@ -446,9 +449,9 @@ impl SavedRunRow {
             return Ok(None);
         };
         Ok(Some(GitHubWorkflowRunProgress {
-            run_attempt: i32_to_u32(run_attempt, "GitHub run attempt")?,
+            run_attempt: run_attempt.to_u32("GitHub run attempt")?,
             stage: u8::try_from(stage).map_err(PostgresError::internal)?,
-            updated_at_unix: i64_to_u64(updated_at_unix, "GitHub run update")?,
+            updated_at_unix: updated_at_unix.to_u64("GitHub run update")?,
         }))
     }
 }
@@ -462,17 +465,15 @@ pub(super) async fn workflow_runs_by_id<C: ConnectionTrait>(
     }
     let ids = run_ids
         .iter()
-        .map(|id| u64_to_i64(*id, "GitHub workflow run id"))
+        .map(|id| id.to_i64("GitHub workflow run id"))
         .collect::<Result<Vec<_>, _>>()?;
-    WorkflowRunRow::find_by_statement(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.pg_model_all::<WorkflowRunRow>(
         format!(
             "SELECT {SELECT_RUN} FROM scope_github_workflow_runs run
               WHERE run.github_run_id = ANY($1)"
         ),
         [ids.into()],
-    ))
-    .all(conn)
+    )
     .await?
     .into_iter()
     .map(|row| {
@@ -495,7 +496,7 @@ impl ListedRow {
 impl WorkflowRunRow {
     pub(super) fn into_domain(self) -> Result<GitHubWorkflowRun, PostgresError> {
         Ok(GitHubWorkflowRun {
-            github_run_id: i64_to_u64(self.github_run_id, "GitHub workflow run id")?,
+            github_run_id: self.github_run_id.to_u64("GitHub workflow run id")?,
             workflow_name: self.workflow_name,
             head_branch: self.head_branch,
             head_oid: self.head_oid,
@@ -503,10 +504,10 @@ impl WorkflowRunRow {
             status: decode_enum(self.status)?,
             conclusion: self.conclusion.map(decode_enum).transpose()?,
             html_url: self.html_url,
-            check_suite_id: optional_i64_to_u64(self.check_suite_id, "GitHub check suite id")?,
-            run_started_at_unix: optional_i64_to_u64(self.run_started_at_unix, "GitHub run start")?,
-            run_attempt: i32_to_u32(self.run_attempt, "GitHub run attempt")?,
-            updated_at_unix: i64_to_u64(self.github_updated_at_unix, "GitHub run update")?,
+            check_suite_id: self.check_suite_id.to_u64("GitHub check suite id")?,
+            run_started_at_unix: self.run_started_at_unix.to_u64("GitHub run start")?,
+            run_attempt: self.run_attempt.to_u32("GitHub run attempt")?,
+            updated_at_unix: self.github_updated_at_unix.to_u64("GitHub run update")?,
         })
     }
 }
@@ -523,29 +524,28 @@ pub(in crate::db) async fn github_workflow_runs_for_check_suites<C: ConnectionTr
     }
     let suites = check_suite_ids
         .iter()
-        .map(|id| u64_to_i64(*id, "GitHub check suite id"))
+        .map(|id| id.to_i64("GitHub check suite id"))
         .collect::<Result<Vec<_>, _>>()?;
-    conn.query_all_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.pg_all(
         "SELECT check_suite_id, github_run_id, workflow_name FROM scope_github_workflow_runs
                   WHERE repo_id = $1 AND github_repository_id = $2
                     AND check_suite_id = ANY($3)",
         [
             repo_id.into(),
-            u64_to_i64(github_repository_id, "GitHub repository id")?.into(),
+            github_repository_id.to_i64("GitHub repository id")?.into(),
             suites.into(),
         ],
-    ))
+    )
     .await?
     .into_iter()
     .map(|row| {
-        let suite: i64 = row.try_get("", "check_suite_id")?;
-        let run: i64 = row.try_get("", "github_run_id")?;
+        let suite: i64 = row.col("check_suite_id")?;
+        let run: i64 = row.col("github_run_id")?;
         Ok((
-            i64_to_u64(suite, "GitHub check suite id")?,
+            suite.to_u64("GitHub check suite id")?,
             GitHubWorkflowRunReference {
-                github_run_id: i64_to_u64(run, "GitHub workflow run id")?,
-                workflow_name: row.try_get("", "workflow_name")?,
+                github_run_id: run.to_u64("GitHub workflow run id")?,
+                workflow_name: row.col("workflow_name")?,
             },
         ))
     })

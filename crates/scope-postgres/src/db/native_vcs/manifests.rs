@@ -1,11 +1,7 @@
-use super::rows::{object_id, seq, statement, zone, zone_ids};
-use crate::{
-    db::{
-        NativeCheckoutSnapshot,
-        integer_columns::{i64_to_u64, u64_to_i64},
-    },
-    error::PostgresError,
-};
+use super::rows::NativeRowExt;
+use super::rows::{object_id, zone_ids};
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
+use crate::{db::NativeCheckoutSnapshot, error::PostgresError};
 use scope_domain::views::ZoneId;
 use scope_vcs::{
     ManifestChunk, ManifestChunking, ObjectId, ZoneDelta, ZoneManifest, chunked_manifest_root,
@@ -78,7 +74,7 @@ impl ManifestEdit {
 }
 
 fn count(value: usize) -> Result<i64, PostgresError> {
-    u64_to_i64(value as u64, "manifest entry count")
+    (value as u64).to_i64("manifest entry count")
 }
 
 fn decode(bytes: &[u8]) -> Result<ZoneManifest, PostgresError> {
@@ -97,7 +93,7 @@ impl NativeCheckoutSnapshot {
             .collect::<BTreeMap<_, _>>();
         for row in self
             .tx
-            .query_all_raw(statement(
+            .pg_all(
                 "SELECT frontier.zone_id, frontier.head_seq,
                         COALESCE(chunk.chunk_key, '') AS chunk_key,
                         COALESCE(chunk.chunk_id, manifest.manifest_id) AS chunk_id,
@@ -111,20 +107,18 @@ impl NativeCheckoutSnapshot {
                  WHERE frontier.repo_id = $1 AND frontier.zone_id = ANY($2::text[])
                  ORDER BY frontier.zone_id, chunk_key COLLATE \"C\"",
                 vec![self.repo_id.as_str().into(), zone_ids(&zones).into()],
-            ))
+            )
             .await?
         {
-            let index = indexes
-                .entry(zone(row.try_get("", "zone_id")?)?)
-                .or_default();
-            index.head_seq = seq(row.try_get("", "head_seq")?)?;
-            let Some(chunk_id) = row.try_get::<Option<String>>("", "chunk_id")? else {
+            let index = indexes.entry(row.zone("zone_id")?).or_default();
+            index.head_seq = row.seq("head_seq")?;
+            let Some(chunk_id) = row.col::<Option<String>>("chunk_id")? else {
                 continue;
             };
             index.chunks.push(NativeManifestChunkMeta {
-                key: row.try_get("", "chunk_key")?,
+                key: row.col("chunk_key")?,
                 chunk_id: object_id(&chunk_id)?,
-                entry_count: i64_to_u64(row.try_get("", "entry_count")?, "manifest entries")?,
+                entry_count: row.u64("entry_count", "manifest entries")?,
             });
         }
         Ok(indexes)
@@ -137,7 +131,7 @@ impl NativeCheckoutSnapshot {
         keys: &[String],
     ) -> Result<BTreeMap<String, Vec<u8>>, PostgresError> {
         self.tx
-            .query_all_raw(statement(
+            .pg_all(
                 "SELECT chunk_key, chunk_bytes FROM scope_vcs_manifest_chunks
                  WHERE repo_id = $1 AND zone_id = $2 AND chunk_key = ANY($3::text[])
                  UNION ALL
@@ -150,15 +144,10 @@ impl NativeCheckoutSnapshot {
                     zone.as_str().into(),
                     keys.to_vec().into(),
                 ],
-            ))
+            )
             .await?
             .into_iter()
-            .map(|row| {
-                Ok((
-                    row.try_get("", "chunk_key")?,
-                    row.try_get("", "chunk_bytes")?,
-                ))
-            })
+            .map(|row| Ok((row.col("chunk_key")?, row.col("chunk_bytes")?)))
             .collect()
     }
 }
@@ -169,15 +158,15 @@ pub(super) async fn assembled_manifest<C: ConnectionTrait>(
     zone: &ZoneId,
 ) -> Result<(ObjectId, Vec<u8>), PostgresError> {
     let chunks = db
-        .query_all_raw(statement(
+        .pg_all(
             "SELECT chunk_bytes FROM scope_vcs_manifest_chunks
              WHERE repo_id = $1 AND zone_id = $2
              ORDER BY chunk_key",
             vec![repo_id.into(), zone.as_str().into()],
-        ))
+        )
         .await?
         .into_iter()
-        .map(|row| decode(&row.try_get::<Vec<u8>>("", "chunk_bytes")?))
+        .map(|row| decode(&row.col::<Vec<u8>>("chunk_bytes")?))
         .collect::<Result<Vec<_>, _>>()?;
     let bytes = concat_chunks(chunks)
         .map_err(PostgresError::internal)?
@@ -193,11 +182,11 @@ pub(super) async fn edit_manifest(
     occurred_at_unix: i64,
 ) -> Result<(), PostgresError> {
     let stored = tx
-        .query_one_raw(statement(
+        .pg_one(
             "SELECT layout, manifest_bytes FROM scope_vcs_zone_manifests
              WHERE repo_id = $1 AND zone_id = $2",
             vec![repo_id.into(), zone.as_str().into()],
-        ))
+        )
         .await?;
     let now = occurred_at_unix.max(0);
     let Some(row) = stored else {
@@ -206,10 +195,10 @@ pub(super) async fn edit_manifest(
         }
         return write_edited(tx, repo_id, zone, &edit, ZoneManifest::empty(), now).await;
     };
-    if row.try_get::<String>("", "layout")? == CHUNKED {
+    if row.col::<String>("layout")? == CHUNKED {
         return edit_chunks(tx, repo_id, zone, &edit, now).await;
     }
-    let current = match row.try_get::<Option<Vec<u8>>>("", "manifest_bytes")? {
+    let current = match row.col::<Option<Vec<u8>>>("manifest_bytes")? {
         Some(bytes) => decode(&bytes)?,
         None => ZoneManifest::empty(),
     };
@@ -226,7 +215,7 @@ async fn upsert_manifest_row(
     now: i64,
 ) -> Result<(), PostgresError> {
     let layout = if bytes.is_some() { "whole" } else { CHUNKED };
-    tx.execute_raw(statement(
+    tx.pg_run(
         "INSERT INTO scope_vcs_zone_manifests (
             repo_id, zone_id, manifest_id, manifest_bytes, updated_at_unix, layout, entry_count
          ) VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -241,11 +230,10 @@ async fn upsert_manifest_row(
             bytes.into(),
             now.into(),
             layout.into(),
-            u64_to_i64(entries, "manifest entry count")?.into(),
+            entries.to_i64("manifest entry count")?.into(),
         ],
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }
 
 async fn write_edited(
@@ -279,19 +267,19 @@ async fn chunk_metas(
     repo_id: &str,
     zone: &ZoneId,
 ) -> Result<BTreeMap<String, (ObjectId, u64)>, PostgresError> {
-    tx.query_all_raw(statement(
+    tx.pg_all(
         "SELECT chunk_key, chunk_id, entry_count FROM scope_vcs_manifest_chunks
          WHERE repo_id = $1 AND zone_id = $2",
         vec![repo_id.into(), zone.as_str().into()],
-    ))
+    )
     .await?
     .into_iter()
     .map(|row| {
         Ok((
-            row.try_get("", "chunk_key")?,
+            row.col("chunk_key")?,
             (
-                object_id(&row.try_get::<String>("", "chunk_id")?)?,
-                i64_to_u64(row.try_get("", "entry_count")?, "manifest entries")?,
+                row.oid("chunk_id")?,
+                row.u64("entry_count", "manifest entries")?,
             ),
         ))
     })
@@ -321,17 +309,17 @@ async fn edit_chunks(
         .map(|(index, _)| keys[*index].clone())
         .collect::<Vec<_>>();
     let mut stored = tx
-        .query_all_raw(statement(
+        .pg_all(
             "SELECT chunk_key, chunk_bytes FROM scope_vcs_manifest_chunks
              WHERE repo_id = $1 AND zone_id = $2 AND chunk_key = ANY($3::text[])",
             vec![repo_id.into(), zone.as_str().into(), dirty.clone().into()],
-        ))
+        )
         .await?
         .into_iter()
         .map(|row| {
             Ok((
-                row.try_get::<String>("", "chunk_key")?,
-                row.try_get::<Vec<u8>>("", "chunk_bytes")?,
+                row.col::<String>("chunk_key")?,
+                row.col::<Vec<u8>>("chunk_bytes")?,
             ))
         })
         .collect::<Result<BTreeMap<_, _>, PostgresError>>()?;
@@ -381,14 +369,14 @@ async fn write_chunked(
         .cloned()
         .collect::<Vec<_>>();
     if !dropped.is_empty() {
-        tx.execute_raw(statement(
+        tx.pg_exec(
             "DELETE FROM scope_vcs_manifest_chunks
              WHERE repo_id = $1 AND zone_id = $2 AND chunk_key = ANY($3::text[])",
             vec![repo_id.into(), zone.as_str().into(), dropped.into()],
-        ))
+        )
         .await?;
     }
-    tx.execute_raw(statement(
+    tx.pg_run(
         "INSERT INTO scope_vcs_manifest_chunks (
             repo_id, zone_id, chunk_key, chunk_id, entry_count, chunk_bytes, updated_at_unix
          )
@@ -407,7 +395,6 @@ async fn write_chunked(
             payloads.into(),
             now.into(),
         ],
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }

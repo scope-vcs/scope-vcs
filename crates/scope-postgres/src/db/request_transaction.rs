@@ -71,7 +71,7 @@ impl RequestStore {
         request_id: &str,
         actor_user_id: &str,
     ) -> Result<RequestTransaction, PostgresError> {
-        let tx = self.db.begin().await.map_err(PostgresError::internal)?;
+        let tx = self.db.begin().await?;
         let observed = request_by_id(&tx, request_id)
             .await?
             .ok_or_else(|| PostgresError::not_found("request not found"))?;

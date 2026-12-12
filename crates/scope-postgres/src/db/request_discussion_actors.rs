@@ -1,5 +1,6 @@
 use super::{auth::load_users_by_ids, entities};
-use crate::{db::integer_columns::u64_to_i64, error::PostgresError};
+use crate::db::integer_columns::IntColExt;
+use crate::error::PostgresError;
 use scope_domain::{
     account::UserAccount,
     github::account::GitHubAccount,
@@ -63,7 +64,7 @@ pub(super) async fn github_accounts_by_ids<C: ConnectionTrait>(
     }
     let ids = ids
         .into_iter()
-        .map(|id| u64_to_i64(id, "GitHub account id"))
+        .map(|id| id.to_i64("GitHub account id"))
         .collect::<Result<Vec<_>, _>>()?;
     entities::github_account::Entity::find()
         .filter(entities::github_account::Column::GithubUserId.is_in(ids))
@@ -82,22 +83,21 @@ pub(super) async fn save_github_accounts<C: ConnectionTrait>(
     accounts: &[GitHubAccount],
     now_unix: u64,
 ) -> Result<(), PostgresError> {
+    use entities::github_account::{Column, Entity, Model};
     for account in accounts {
-        entities::github_account::Entity::insert(
-            entities::github_account::Model::from_domain(account, now_unix)?.into_active_model(),
-        )
-        .on_conflict(
-            OnConflict::column(entities::github_account::Column::GithubUserId)
-                .update_columns([
-                    entities::github_account::Column::Login,
-                    entities::github_account::Column::AccountType,
-                    entities::github_account::Column::AvatarUrl,
-                    entities::github_account::Column::UpdatedAtUnix,
-                ])
-                .to_owned(),
-        )
-        .exec(conn)
-        .await?;
+        Entity::insert(Model::from_domain(account, now_unix)?.into_active_model())
+            .on_conflict(
+                OnConflict::column(Column::GithubUserId)
+                    .update_columns([
+                        Column::Login,
+                        Column::AccountType,
+                        Column::AvatarUrl,
+                        Column::UpdatedAtUnix,
+                    ])
+                    .to_owned(),
+            )
+            .exec(conn)
+            .await?;
     }
     Ok(())
 }

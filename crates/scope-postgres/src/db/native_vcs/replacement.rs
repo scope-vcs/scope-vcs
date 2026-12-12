@@ -1,14 +1,10 @@
+use super::rows::NativeRowExt;
 use super::{
     commit::{NativeSlabWrite, clear_pending_slabs, fence_repository, lock_repository},
-    rows::{NativeSlabRecord, SLAB_COLUMNS, object_id, statement},
+    rows::{NativeSlabRecord, SLAB_COLUMNS},
 };
-use crate::{
-    db::{
-        NativeVcsStore,
-        integer_columns::{i64_to_u64, u64_to_i64},
-    },
-    error::PostgresError,
-};
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
+use crate::{db::NativeVcsStore, error::PostgresError};
 use scope_vcs::{ObjectId, slab_storage_key};
 use sea_orm::{ConnectionTrait, DatabaseTransaction, TransactionTrait, Value};
 use std::collections::BTreeMap;
@@ -33,17 +29,17 @@ async fn members(
     tx: &DatabaseTransaction,
     slab: &NativeSlabRecord,
 ) -> Result<BTreeMap<ObjectId, u64>, PostgresError> {
-    tx.query_all_raw(statement(
+    tx.pg_all(
         "SELECT object_id, size_bytes FROM scope_vcs_objects
          WHERE repo_id = $1 AND zone_id = $2 AND slab_id = $3 LIMIT 100001",
         identity(slab),
-    ))
+    )
     .await?
     .into_iter()
     .map(|row| {
         Ok((
-            object_id(&row.try_get::<String>("", "object_id")?)?,
-            i64_to_u64(row.try_get("", "size_bytes")?, "slab object size")?,
+            row.oid("object_id")?,
+            row.u64("size_bytes", "slab object size")?,
         ))
     })
     .collect()
@@ -59,7 +55,7 @@ impl NativeVcsStore {
             .map_err(|_| PostgresError::invalid_input("slab key version is out of range"))?;
         let tx = self.db.begin().await?;
         let Some(queue) = tx
-            .query_one_raw(statement(
+            .pg_one(
                 "WITH due AS (
                SELECT q.repo_id, q.incarnation_id FROM scope_vcs_slab_maintenance q
                JOIN scope_repositories r ON r.id = q.repo_id AND r.incarnation_id = q.incarnation_id
@@ -73,16 +69,16 @@ impl NativeVcsStore {
              FROM due WHERE q.repo_id = due.repo_id AND q.incarnation_id = due.incarnation_id
              RETURNING q.*, COALESCE(q.target_key_version = $1, false) AS rotate",
                 vec![active.into(), repos.into()],
-            ))
+            )
             .await?
         else {
             return Ok(None);
         };
-        let repo: String = queue.try_get("", "repo_id")?;
-        let incarnation: String = queue.try_get("", "incarnation_id")?;
-        let budget: i64 = queue.try_get("", "byte_budget")?;
+        let repo: String = queue.col("repo_id")?;
+        let incarnation: String = queue.col("incarnation_id")?;
+        let budget: i64 = queue.col("byte_budget")?;
         let page = tx
-            .query_all_raw(statement(
+            .pg_all(
                 &format!(
                     "SELECT page.*, live.objects, live.within_budget
                      FROM (
@@ -101,22 +97,22 @@ impl NativeVcsStore {
                 vec![
                     repo.as_str().into(),
                     incarnation.as_str().into(),
-                    queue.try_get::<String>("", "cursor_zone")?.into(),
-                    queue.try_get::<String>("", "cursor_slab")?.into(),
+                    queue.col::<String>("cursor_zone")?.into(),
+                    queue.col::<String>("cursor_slab")?.into(),
                     budget.into(),
                 ],
-            ))
+            )
             .await?;
         for row in &page {
             let source = NativeSlabRecord::from_row(row)?;
-            let version: i16 = row.try_get("", "key_version")?;
-            let count: i64 = row.try_get("", "objects")?;
-            let rotate = version < active && queue.try_get::<bool>("", "rotate")?;
-            if !(rotate || version == active && queue.try_get::<bool>("", "repack")?)
+            let version: i16 = row.col("key_version")?;
+            let count: i64 = row.col("objects")?;
+            let rotate = version < active && queue.col::<bool>("rotate")?;
+            if !(rotate || version == active && queue.col::<bool>("repack")?)
                 || !(1..=100_000).contains(&count)
                 || source.compressed_bytes > budget as u64
-                || !row.try_get::<bool>("", "within_budget")?
-                || (!rotate && row.try_get::<Option<i64>>("", "checked_objects")? == Some(count))
+                || !row.col::<bool>("within_budget")?
+                || (!rotate && row.col::<Option<i64>>("checked_objects")? == Some(count))
             {
                 continue;
             }
@@ -132,17 +128,17 @@ impl NativeVcsStore {
                 source_version: version as u32,
                 target_version: active_version,
                 objects,
-                attempt: queue.try_get("", "attempt")?,
+                attempt: queue.col("attempt")?,
             }));
         }
         let cursor = page.last().filter(|_| page.len() == 32);
         let column = |field: &str| -> Result<String, PostgresError> {
             Ok(cursor
-                .map(|row| row.try_get("", field))
+                .map(|row| row.col(field))
                 .transpose()?
                 .unwrap_or_default())
         };
-        tx.execute_raw(statement(
+        tx.pg_exec(
             "UPDATE scope_vcs_slab_maintenance SET cursor_zone = $3, cursor_slab = $4, next_run_at = CASE WHEN $3 = '' THEN now() + interval '5 minutes' ELSE now() END
              WHERE repo_id = $1 AND incarnation_id = $2",
             vec![
@@ -151,7 +147,7 @@ impl NativeVcsStore {
                 column("zone_id")?.into(),
                 column("slab_id")?.into(),
             ],
-        ))
+        )
         .await?;
         tx.commit().await?;
         Ok(None)
@@ -171,7 +167,7 @@ impl NativeVcsStore {
     ) -> Result<(), PostgresError> {
         let source = &job.source;
         let tx = self.db.begin().await?;
-        tx.query_one_raw(statement(
+        tx.pg_one(
             "SELECT 1 FROM scope_vcs_slab_maintenance WHERE repo_id=$1 AND incarnation_id=$2
              AND attempt=$3 AND halted_on IS NULL AND NOT backup_hold FOR UPDATE",
             vec![
@@ -179,7 +175,7 @@ impl NativeVcsStore {
                 source.incarnation_id.as_str().into(),
                 job.attempt.into(),
             ],
-        ))
+        )
         .await?
         .ok_or_else(|| {
             PostgresError::conflict("slab replacement lease changed or backup hold is active")
@@ -187,19 +183,19 @@ impl NativeVcsStore {
         lock_repository(&tx, &source.repo_id).await?;
         fence_repository(&tx, &source.repo_id, &source.incarnation_id, None).await?;
         let current = tx
-            .query_one_raw(statement(
+            .pg_one(
                 &format!(
                     "SELECT {SLAB_COLUMNS}, key_version FROM scope_vcs_slabs
               WHERE repo_id = $1 AND zone_id = $2 AND slab_id = $3 FOR UPDATE"
                 ),
                 identity(source),
-            ))
+            )
             .await?;
         if let Some(row) = current.as_ref()
-            && (row.try_get::<String>("", "incarnation_id")? != source.incarnation_id
-                || row.try_get::<String>("", "object_key")? != source.object_key
-                || row.try_get::<i64>("", "compressed_bytes")? as u64 != source.compressed_bytes
-                || row.try_get::<i16>("", "key_version")? as u32 != job.source_version)
+            && (row.col::<String>("incarnation_id")? != source.incarnation_id
+                || row.col::<String>("object_key")? != source.object_key
+                || row.col::<i64>("compressed_bytes")? as u64 != source.compressed_bytes
+                || row.col::<i16>("key_version")? as u32 != job.source_version)
         {
             halt(&tx, job).await?;
             tx.commit().await?;
@@ -208,7 +204,7 @@ impl NativeVcsStore {
             ));
         }
         if current.is_none() || members(&tx, source).await? != job.objects {
-            tx.execute_raw(statement(
+            tx.pg_exec(
                 "UPDATE scope_vcs_slab_maintenance SET next_run_at = now()
                  WHERE repo_id = $1 AND incarnation_id = $2 AND attempt = $3",
                 vec![
@@ -216,7 +212,7 @@ impl NativeVcsStore {
                     source.incarnation_id.as_str().into(),
                     job.attempt.into(),
                 ],
-            ))
+            )
             .await?;
             tx.commit().await?;
             return Err(PostgresError::conflict(
@@ -225,7 +221,7 @@ impl NativeVcsStore {
         }
         let written = replacement.map_or(0, |write| write.compressed_bytes);
         let progressed = tx
-            .execute_raw(statement(
+            .pg_exec(
                 "UPDATE scope_vcs_slab_maintenance
              SET next_run_at = now(), cursor_zone = $4, cursor_slab = $5, replaced = replaced + $6,
                  bytes_read = bytes_read + $7, bytes_written = bytes_written + $8
@@ -238,12 +234,12 @@ impl NativeVcsStore {
                     source.zone.as_str().into(),
                     source.slab_id.as_str().into(),
                     i64::from(replacement.is_some()).into(),
-                    u64_to_i64(source.compressed_bytes, "source slab size")?.into(),
-                    u64_to_i64(written, "replacement size")?.into(),
+                    source.compressed_bytes.to_i64("source slab size")?.into(),
+                    written.to_i64("replacement size")?.into(),
                     (job.source_version != job.target_version).into(),
                     (job.target_version as i16).into(),
                 ],
-            ))
+            )
             .await?;
         if progressed.rows_affected() == 0 {
             return Err(PostgresError::conflict(
@@ -255,11 +251,11 @@ impl NativeVcsStore {
             None => {
                 let mut values = identity(source);
                 values.push((job.objects.len() as i64).into());
-                tx.execute_raw(statement(
+                tx.pg_exec(
                     "UPDATE scope_vcs_slabs SET checked_objects = $4
                      WHERE repo_id = $1 AND zone_id = $2 AND slab_id = $3",
                     values,
-                ))
+                )
                 .await?;
             }
         }
@@ -270,7 +266,7 @@ impl NativeVcsStore {
 
 async fn halt(db: &impl ConnectionTrait, job: &NativeSlabReplacement) -> Result<(), PostgresError> {
     let source = &job.source;
-    db.execute_raw(statement(
+    db.pg_run(
         "UPDATE scope_vcs_slab_maintenance SET halted_on = $3
              WHERE repo_id = $1 AND incarnation_id = $2 AND attempt = $4
                AND (cursor_zone, cursor_slab) <> ($5, $6)",
@@ -282,9 +278,8 @@ async fn halt(db: &impl ConnectionTrait, job: &NativeSlabReplacement) -> Result<
             source.zone.as_str().into(),
             source.slab_id.as_str().into(),
         ],
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }
 
 async fn swap(
@@ -312,10 +307,10 @@ async fn swap(
         Value::from(write.slab_id.as_str()),
         write.object_key.as_str().into(),
         (write.key_version as i16).into(),
-        u64_to_i64(write.compressed_bytes, "slab size")?.into(),
+        write.compressed_bytes.to_i64("slab size")?.into(),
         (job.objects.len() as i64).into(),
     ]);
-    tx.execute_raw(statement(
+    tx.pg_exec(
         "INSERT INTO scope_vcs_slabs (
            repo_id, incarnation_id, zone_id, slab_id, object_key, key_version,
            min_seq, max_seq, compressed_bytes, created_at_unix, checked_objects
@@ -324,16 +319,16 @@ async fn swap(
                 EXTRACT(EPOCH FROM clock_timestamp())::bigint, $8
          FROM scope_vcs_slabs WHERE repo_id = $1 AND zone_id = $2 AND slab_id = $3",
         values,
-    ))
+    )
     .await?;
     let mut values = identity(source);
     values.push(write.slab_id.as_str().into());
     let moved = tx
-        .execute_raw(statement(
+        .pg_exec(
             "UPDATE scope_vcs_objects SET slab_id = $4
          WHERE repo_id = $1 AND zone_id = $2 AND slab_id = $3",
             values,
-        ))
+        )
         .await?;
     if moved.rows_affected() != job.objects.len() as u64 {
         return Err(PostgresError::conflict(
@@ -348,7 +343,7 @@ async fn swap(
             .collect::<Vec<_>>()
             .into(),
     );
-    tx.execute_raw(statement(
+    tx.pg_run(
         "WITH retired AS (
            DELETE FROM scope_vcs_slabs WHERE repo_id = $1 AND zone_id = $2 AND slab_id = $3
            RETURNING repo_id, incarnation_id, zone_id, slab_id, object_key, key_version,
@@ -359,7 +354,6 @@ async fn swap(
             min_seq, max_seq, compressed_bytes, created_at_unix, object_ids
          ) SELECT retired.*, $4 FROM retired",
         values,
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }

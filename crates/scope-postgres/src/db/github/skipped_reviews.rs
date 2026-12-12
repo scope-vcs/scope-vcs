@@ -1,13 +1,12 @@
 use super::super::{
-    RepositoryStore, RequestStore,
-    integer_columns::{i64_to_u64, u64_to_i64},
-    locks::acquire_aggregate_lock,
+    RepositoryStore, RequestStore, locks::acquire_aggregate_lock,
     request_discussion_actors::save_github_accounts,
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt};
 use crate::error::PostgresError;
 use scope_domain::github::account::GitHubAccount;
-use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement, TransactionTrait};
+use sea_orm::{ConnectionTrait, FromQueryResult, TransactionTrait};
 
 const UNLISTED_REVIEW_BOTS_LIMIT: u64 = 20;
 
@@ -51,8 +50,7 @@ impl RequestStore {
         lock_repository(&tx, &review.repo_id, RepositoryLock::Work).await?;
         acquire_aggregate_lock(&tx, "github-connection", &review.repo_id).await?;
         let live_link = tx
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_one(
                 "SELECT 1 AS live FROM scope_github_connections
                   WHERE repo_id = $1 AND status = 'Connected' AND link_id = $2
                     AND github_repository_id = $3
@@ -60,9 +58,12 @@ impl RequestStore {
                 [
                     review.repo_id.clone().into(),
                     review.github_link_id.clone().into(),
-                    u64_to_i64(review.github_repository_id, "GitHub repository id")?.into(),
+                    review
+                        .github_repository_id
+                        .to_i64("GitHub repository id")?
+                        .into(),
                 ],
-            ))
+            )
             .await?;
         if live_link.is_none() {
             tx.commit().await?;
@@ -70,8 +71,7 @@ impl RequestStore {
         }
         save_github_accounts(&tx, std::slice::from_ref(author), now_unix).await?;
         let recorded = tx
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_exec(
                 "INSERT INTO scope_github_skipped_reviews (request_id, review_id, repo_id,
                     github_repository_id, pull_number, github_user_id, skipped_at_unix)
                  SELECT id, $2, repo_id, $4, $5, $6, $7 FROM scope_requests
@@ -81,14 +81,20 @@ impl RequestStore {
                         skipped_at_unix = EXCLUDED.skipped_at_unix",
                 [
                     review.request_id.clone().into(),
-                    u64_to_i64(review.review_id, "GitHub review id")?.into(),
+                    review.review_id.to_i64("GitHub review id")?.into(),
                     review.repo_id.clone().into(),
-                    u64_to_i64(review.github_repository_id, "GitHub repository id")?.into(),
-                    u64_to_i64(review.pull_number, "GitHub pull request number")?.into(),
-                    u64_to_i64(author.id, "GitHub account id")?.into(),
-                    u64_to_i64(now_unix, "GitHub review skip time")?.into(),
+                    review
+                        .github_repository_id
+                        .to_i64("GitHub repository id")?
+                        .into(),
+                    review
+                        .pull_number
+                        .to_i64("GitHub pull request number")?
+                        .into(),
+                    author.id.to_i64("GitHub account id")?.into(),
+                    now_unix.to_i64("GitHub review skip time")?.into(),
                 ],
-            ))
+            )
             .await?
             .rows_affected()
             > 0;
@@ -104,9 +110,10 @@ impl RepositoryStore {
         &self,
         repo_id: &str,
     ) -> Result<Vec<GitHubUnlistedReviewBot>, PostgresError> {
-        UnlistedReviewBotRow::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            "SELECT account.login, account.avatar_url,
+        self.db
+            .as_ref()
+            .pg_model_all::<UnlistedReviewBotRow>(
+                "SELECT account.login, account.avatar_url,
                     count(*) AS review_count,
                     count(DISTINCT skipped.pull_number) AS pull_request_count,
                     max(skipped.skipped_at_unix) AS last_skipped_at_unix
@@ -117,24 +124,25 @@ impl RepositoryStore {
               GROUP BY account.github_user_id, account.login, account.avatar_url
               ORDER BY last_skipped_at_unix DESC, account.login
               LIMIT $2",
-            [
-                repo_id.into(),
-                u64_to_i64(UNLISTED_REVIEW_BOTS_LIMIT, "unlisted review bot limit")?.into(),
-            ],
-        ))
-        .all(self.db.as_ref())
-        .await?
-        .into_iter()
-        .map(|row| {
-            Ok(GitHubUnlistedReviewBot {
-                login: row.login,
-                avatar_url: row.avatar_url,
-                review_count: i64_to_u64(row.review_count, "skipped review count")?,
-                pull_request_count: i64_to_u64(row.pull_request_count, "skipped pull requests")?,
-                last_skipped_at_unix: i64_to_u64(row.last_skipped_at_unix, "review skip time")?,
+                [
+                    repo_id.into(),
+                    UNLISTED_REVIEW_BOTS_LIMIT
+                        .to_i64("unlisted review bot limit")?
+                        .into(),
+                ],
+            )
+            .await?
+            .into_iter()
+            .map(|row| {
+                Ok(GitHubUnlistedReviewBot {
+                    login: row.login,
+                    avatar_url: row.avatar_url,
+                    review_count: row.review_count.to_u64("skipped review count")?,
+                    pull_request_count: row.pull_request_count.to_u64("skipped pull requests")?,
+                    last_skipped_at_unix: row.last_skipped_at_unix.to_u64("review skip time")?,
+                })
             })
-        })
-        .collect()
+            .collect()
     }
 }
 
@@ -142,8 +150,7 @@ pub(in crate::db) async fn queue_reviews_of_listed_bots<C: ConnectionTrait>(
     conn: &C,
     repo_id: &str,
 ) -> Result<(), PostgresError> {
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.pg_exec(
         "INSERT INTO scope_github_review_imports (request_id, subject, github_subject_id,
             repo_id, github_repository_id, pull_number, github_link_id, attempts,
             next_attempt_at_unix)
@@ -172,10 +179,9 @@ pub(in crate::db) async fn queue_reviews_of_listed_bots<C: ConnectionTrait>(
                 next_attempt_at_unix = 0,
                 last_error = NULL",
         [repo_id.into()],
-    ))
+    )
     .await?;
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.pg_exec(
         "UPDATE scope_github_review_imports job
             SET claim_token = NULL,
                 attempts = 0,
@@ -193,10 +199,9 @@ pub(in crate::db) async fn queue_reviews_of_listed_bots<C: ConnectionTrait>(
                    AND lower(bot.login) = lower(account.login)
                  WHERE skipped.repo_id = $1)",
         [repo_id.into()],
-    ))
+    )
     .await?;
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.pg_run(
         "DELETE FROM scope_github_skipped_reviews skipped
           USING scope_github_accounts account, scope_github_review_bots bot
           WHERE skipped.repo_id = $1
@@ -204,20 +209,17 @@ pub(in crate::db) async fn queue_reviews_of_listed_bots<C: ConnectionTrait>(
             AND bot.repo_id = skipped.repo_id
             AND lower(bot.login) = lower(account.login)",
         [repo_id.into()],
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }
 
 pub(in crate::db) async fn delete_skipped_reviews<C: ConnectionTrait>(
     conn: &C,
     repo_id: &str,
 ) -> Result<(), PostgresError> {
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.pg_run(
         "DELETE FROM scope_github_skipped_reviews WHERE repo_id = $1",
         [repo_id.into()],
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }

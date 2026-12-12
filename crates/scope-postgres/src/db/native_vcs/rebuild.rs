@@ -1,14 +1,15 @@
+use super::rows::NativeRowExt;
 use super::{
     anchors::forget_view_anchors,
     commit::{NativeCommit, commit_zones, fence_repository, lock_repository, write_slab_rows},
     manifests::{ManifestEdit, edit_manifest},
     object_rows::{commit_ops, require_zone_objects, write_objects},
-    rows::{seq, statement},
 };
+use crate::db::sql::{PgConnExt, RowExt};
 use crate::{db::NativeVcsStore, error::PostgresError};
 use scope_domain::{policy::ScopePath, views::ZoneId};
 use scope_vcs::CommittedZone;
-use sea_orm::{ConnectionTrait, DatabaseTransaction};
+use sea_orm::DatabaseTransaction;
 use std::collections::{BTreeMap, BTreeSet};
 
 impl NativeVcsStore {
@@ -48,17 +49,17 @@ impl NativeVcsStore {
             }
         }
         if !purged.is_empty() {
-            tx.execute_raw(statement(
+            tx.pg_exec(
                 "UPDATE scope_vcs_delta_log d SET ops_json = h.ops_json, archived_ops_hash = NULL
                  FROM scope_vcs_history h WHERE d.repo_id = $1 AND d.archived_ops_hash IS NOT NULL
                    AND (h.repo_id,h.zone_id,h.zone_seq) = (d.repo_id,d.zone_id,d.zone_seq)",
                 vec![rebuild.repo_id.as_str().into()],
-            ))
+            )
             .await?;
-            tx.execute_raw(statement(
+            tx.pg_exec(
                 "DELETE FROM scope_vcs_history_segments WHERE repo_id = $1",
                 vec![rebuild.repo_id.as_str().into()],
-            ))
+            )
             .await?;
         }
         let mut dropped = BTreeMap::new();
@@ -88,7 +89,7 @@ impl NativeVcsStore {
             .keys()
             .map(|zone| zone.as_str().to_string())
             .collect::<Vec<_>>();
-        tx.execute_raw(statement(
+        tx.pg_exec(
             "UPDATE scope_vcs_zone_frontiers
              SET policy_digest = $2,
                  history_floor_seq = CASE WHEN zone_id = ANY($3::text[]) THEN head_seq - 1
@@ -99,16 +100,16 @@ impl NativeVcsStore {
                 rebuild.policy_digest.as_str().into(),
                 purged_zones.into(),
             ],
-        ))
+        )
         .await?;
         if !heads.is_empty() {
-            tx.execute_raw(statement(
+            tx.pg_exec(
                 "UPDATE scope_repositories
                  SET change_version = change_version + 1,
                      content_version = change_version + 1
                  WHERE id = $1",
                 vec![rebuild.repo_id.as_str().into()],
-            ))
+            )
             .await?;
             let now_unix = u64::try_from(rebuild.occurred_at_unix).unwrap_or_default();
             super::advance_main(&tx, &rebuild.repo_id, now_unix).await?;
@@ -123,12 +124,12 @@ async fn zone_head(
     repo_id: &str,
     zone: &ZoneId,
 ) -> Result<u64, PostgresError> {
-    tx.query_one_raw(statement(
+    tx.pg_one(
         "SELECT head_seq FROM scope_vcs_zone_frontiers WHERE repo_id = $1 AND zone_id = $2",
         vec![repo_id.into(), zone.as_str().into()],
-    ))
+    )
     .await?
-    .map_or(Ok(0), |row| seq(row.try_get("", "head_seq")?))
+    .map_or(Ok(0), |row| row.seq("head_seq"))
 }
 
 async fn purge_paths(
@@ -143,17 +144,17 @@ async fn purge_paths(
         .map(|path| path.as_str().to_string())
         .collect::<Vec<_>>();
     let dropped = tx
-        .query_all_raw(statement(
+        .pg_all(
             "DELETE FROM scope_vcs_path_versions
              WHERE repo_id = $1 AND zone_id = $2 AND path = ANY($3::text[])
              RETURNING object_id",
             vec![repo_id.into(), zone.as_str().into(), raw.clone().into()],
-        ))
+        )
         .await?
         .into_iter()
-        .filter_map(|row| row.try_get::<Option<String>>("", "object_id").transpose())
+        .filter_map(|row| row.col::<Option<String>>("object_id").transpose())
         .collect::<Result<BTreeSet<_>, _>>()?;
-    tx.execute_raw(statement(
+    tx.pg_exec(
         "WITH stripped AS (
            UPDATE scope_vcs_delta_log
            SET has_other_zones = TRUE, ops_json = (
@@ -171,7 +172,7 @@ async fn purge_paths(
          WHERE repo_id = $1 AND zone_id <> $2
            AND repo_seq IN (SELECT repo_seq FROM stripped)",
         vec![repo_id.into(), zone.as_str().into(), raw.clone().into()],
-    ))
+    )
     .await?;
     let mut removed = raw;
     removed.sort_unstable();
@@ -197,7 +198,7 @@ pub(super) async fn drop_unreferenced_objects(
         return Ok(0);
     }
     let dropped = tx
-        .query_one_raw(statement(
+        .pg_one(
             "WITH dropped AS (
                DELETE FROM scope_vcs_objects object
                WHERE object.repo_id = $1 AND object.zone_id = $2
@@ -230,10 +231,10 @@ pub(super) async fn drop_unreferenced_objects(
                 ids.into(),
                 keep_open_requests.into(),
             ],
-        ))
+        )
         .await?
         .ok_or_else(|| PostgresError::internal_message("object drop returned no count"))?
-        .try_get::<i64>("", "dropped")?;
+        .col::<i64>("dropped")?;
     Ok(u64::try_from(dropped).unwrap_or_default())
 }
 
@@ -245,19 +246,19 @@ pub(in crate::db) async fn release_request_objects(
     lock_repository(tx, repo_id).await?;
     let mut released = BTreeMap::<String, Vec<String>>::new();
     for row in tx
-        .query_all_raw(statement(
+        .pg_all(
             "DELETE FROM scope_vcs_request_objects requested
              USING scope_vcs_request_revisions revision
              WHERE revision.revision_id = requested.revision_id AND revision.request_id = $1
              RETURNING requested.zone_id, requested.object_id",
             vec![request_id.into()],
-        ))
+        )
         .await?
     {
         released
-            .entry(row.try_get("", "zone_id")?)
+            .entry(row.col("zone_id")?)
             .or_default()
-            .push(row.try_get("", "object_id")?);
+            .push(row.col("object_id")?);
     }
     for (zone, ids) in released {
         let zone = ZoneId::parse(&zone).map_err(PostgresError::from)?;

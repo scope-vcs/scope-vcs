@@ -1,11 +1,9 @@
-use super::{
-    commit::{NativeCommit, NativeObjectPayload, NativeObjectWrite},
-    rows::statement,
-};
-use crate::{db::integer_columns::u64_to_i64, error::PostgresError};
+use super::commit::{NativeCommit, NativeObjectPayload, NativeObjectWrite};
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt};
+use crate::error::PostgresError;
 use scope_domain::views::ZoneId;
 use scope_vcs::DeltaOp;
-use sea_orm::{ConnectionTrait, DatabaseTransaction};
+use sea_orm::DatabaseTransaction;
 use std::collections::BTreeSet;
 
 pub(super) fn commit_ops(commit: &NativeCommit) -> impl Iterator<Item = (&ZoneId, &[DeltaOp])> {
@@ -43,7 +41,7 @@ pub(super) async fn require_zone_objects<'a>(
         return Ok(());
     }
     let missing = tx
-        .query_one_raw(statement(
+        .pg_one(
             "SELECT 1 AS missing
              FROM unnest($2::text[], $3::text[]) AS wanted(zone_id, object_id)
              WHERE NOT EXISTS (
@@ -53,7 +51,7 @@ pub(super) async fn require_zone_objects<'a>(
              )
              LIMIT 1",
             vec![repo_id.into(), zones.into(), ids.into()],
-        ))
+        )
         .await?;
     match missing {
         Some(_) => Err(PostgresError::conflict(
@@ -87,9 +85,9 @@ pub(super) async fn write_objects(
         kinds.push(kind.to_string());
         slab_ids.push(slab_id);
         inline.push(bytes);
-        sizes.push(u64_to_i64(object.size_bytes, "object size")?);
+        sizes.push(object.size_bytes.to_i64("object size")?);
     }
-    tx.execute_raw(statement(
+    tx.pg_run(
         "INSERT INTO scope_vcs_objects (
             repo_id, zone_id, object_id, storage_kind, slab_id, inline_bytes, size_bytes
          )
@@ -109,7 +107,6 @@ pub(super) async fn write_objects(
             inline.into(),
             sizes.into(),
         ],
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }

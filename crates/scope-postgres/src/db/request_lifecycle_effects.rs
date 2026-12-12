@@ -1,13 +1,14 @@
 use super::request_rows::{
     delete_request_rows, insert_request_event_row, request_event_by_id, save_request_row,
 };
+use crate::db::sql::PgConnExt;
 use crate::error::PostgresError;
 use scope_domain::requests::{
     DELETED_DRAFT_EFFECTS, DISCARDED_CHANGE_EFFECTS, DeletedDraftEffect, DiscardedChangeEffect,
     EndedRequestEffect, Request, RequestCarrierFacts, RequestEvent, RequestTimelineMutation,
     ended_request_effects,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement};
+use sea_orm::DatabaseTransaction;
 
 pub(super) async fn persist_lifecycle_mutation(
     tx: &DatabaseTransaction,
@@ -128,8 +129,7 @@ pub(super) async fn persist_discarded_change(
                 super::request_invitees::delete_request_invitees(tx, &request.id).await?;
             }
             DiscardedChangeEffect::DeleteChangeRows => {
-                tx.execute_raw(Statement::from_sql_and_values(
-                    DatabaseBackend::Postgres,
+                tx.pg_exec(
                     "WITH checks AS (
                               DELETE FROM scope_request_check_evaluations WHERE request_id = $1
                           ),
@@ -143,7 +143,7 @@ pub(super) async fn persist_discarded_change(
                           )
                      DELETE FROM scope_request_revisions WHERE request_id = $1",
                     [request.id.clone().into()],
-                ))
+                )
                 .await?;
             }
         }
