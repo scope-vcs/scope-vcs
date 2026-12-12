@@ -32,6 +32,16 @@ pub(crate) fn repository_response(overrides: Value) -> Value {
     repo
 }
 
+pub(crate) fn request_detail(request: Value) -> Value {
+    serde_json::json!({
+        "request": request,
+        "links": {"resolves": [], "resolved_by": [], "close_named": null},
+        "resolution_rollup": {"total": 0, "merged": 0, "open": 0},
+        "stack_navigation": {"parent": null, "ancestors": [], "ancestors_unavailable": false,
+            "children": {"requests": [], "next_cursor": null}},
+    })
+}
+
 fn merge(value: &mut Value, overrides: Value) {
     if let (Some(value), Some(overrides)) = (value.as_object_mut(), overrides.as_object()) {
         for (key, replacement) in overrides {

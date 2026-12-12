@@ -26,6 +26,7 @@ pub mod view;
 pub mod visibility;
 pub mod workspace;
 
+mod atomic_file;
 mod display;
 
 pub(crate) fn unix_now() -> u64 {

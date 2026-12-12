@@ -1,13 +1,10 @@
 use super::{
     RequestCommandOutcome,
     args::{RequestPushArgs, RequestStartArgs},
-    outcome::{NativeRevisionResult, RequestCommandResult},
+    outcome::NativeRevisionResult,
 };
 use crate::{
-    api::{
-        ApiSession, RequestTarget, StartRequestParams, attach_request_change, get_request,
-        start_request,
-    },
+    api::{ApiSession, RequestTarget, attach_request_change, get_request, start_request},
     display::short_oid,
     error::CliError,
     native_vcs::{NativeRemote, Workspace, push_request_revision, store_base},
@@ -46,7 +43,7 @@ fn outcome(
             workspace.root.display()
         ));
     }
-    RequestCommandOutcome::new(command, RequestCommandResult::NativeRevision(result), lines)
+    RequestCommandOutcome::new(command, result, lines)
 }
 
 fn require_workspace_view(workspace: &Workspace, view: &ViewId) -> anyhow::Result<()> {
@@ -100,10 +97,10 @@ pub(super) fn start(
         }
         start_request(
             api,
-            StartRequestParams {
+            &workspace.marker.owner,
+            &workspace.marker.repo,
+            &crate::api::StartRequestRequest {
                 base: None,
-                owner: &workspace.marker.owner,
-                repo: &workspace.marker.repo,
                 name: name.clone(),
                 title: args.title.clone(),
                 view: workspace.marker.view.clone().into(),

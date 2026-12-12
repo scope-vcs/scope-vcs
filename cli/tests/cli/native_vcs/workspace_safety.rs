@@ -1,18 +1,9 @@
-use super::{Harness, paths, read};
+use super::{Harness, clone_args, paths, read};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
 fn stored_object(path: &Path) -> String {
     String::from_utf8(zstd::decode_all(fs::read(path).unwrap().as_slice()).unwrap()).unwrap()
-}
-
-fn failure(harness: &Harness, cwd: &std::path::Path, args: &[&str]) -> String {
-    let output = harness.output(cwd, args);
-    assert!(
-        !output.status.success(),
-        "scope {args:?} unexpectedly passed"
-    );
-    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 fn marker_zones(root: &std::path::Path) -> Vec<String> {
@@ -40,13 +31,9 @@ fn symlinked_directories_block_writes_reads_and_removals_outside_the_workspace()
     fs::create_dir_all(&outside).unwrap();
     fs::write(outside.join("keep.txt"), "outside\n").unwrap();
     std::os::unix::fs::symlink(&outside, private.join("assets")).unwrap();
-    harness
-        .repo
-        .lock()
-        .unwrap()
-        .commit(&[("/assets/logo.txt", Some("logo\n"))], false);
+    harness.commit(&[("/assets/logo.txt", Some("logo\n"))]);
 
-    let stderr = failure(&harness, &private, &["workspace", "sync"]);
+    let stderr = harness.failure(&private, &["workspace", "sync"]);
     assert!(stderr.contains("symbolic link"), "{stderr}");
     assert!(!outside.join("logo.txt").exists());
     assert_eq!(read(outside.join("keep.txt")), "outside\n");
@@ -54,9 +41,9 @@ fn symlinked_directories_block_writes_reads_and_removals_outside_the_workspace()
     let moved = harness.dir("moved-docs");
     fs::rename(private.join("docs"), &moved).unwrap();
     std::os::unix::fs::symlink(&moved, private.join("docs")).unwrap();
-    let stderr = failure(&harness, &private, &["workspace", "status"]);
+    let stderr = harness.failure(&private, &["workspace", "status"]);
     assert!(stderr.contains("symbolic link"), "{stderr}");
-    let stderr = failure(&harness, &private, &["workspace", "push", "-m", "escape"]);
+    let stderr = harness.failure(&private, &["workspace", "push", "-m", "escape"]);
     assert!(stderr.contains("symbolic link"), "{stderr}");
     assert!(
         !harness
@@ -65,13 +52,9 @@ fn symlinked_directories_block_writes_reads_and_removals_outside_the_workspace()
             .any(|entry| entry.starts_with("prepare"))
     );
 
-    harness
-        .repo
-        .lock()
-        .unwrap()
-        .commit(&[("/docs/old.md", None)], false);
+    harness.commit(&[("/docs/old.md", None)]);
     fs::remove_file(private.join("assets")).unwrap();
-    let stderr = failure(&harness, &private, &["workspace", "sync"]);
+    let stderr = harness.failure(&private, &["workspace", "sync"]);
     assert!(stderr.contains("symbolic link"), "{stderr}");
     assert_eq!(read(moved.join("old.md")), "old\n");
     assert_eq!(read(outside.join("keep.txt")), "outside\n");
@@ -80,17 +63,7 @@ fn symlinked_directories_block_writes_reads_and_removals_outside_the_workspace()
 #[test]
 fn restricted_clone_pushes_edits_and_new_files_in_its_visible_zone() {
     let harness = Harness::with_access("public");
-    let result = harness.run(
-        harness.work.path(),
-        &[
-            "clone",
-            "owner/repo",
-            "public",
-            "--view",
-            "public",
-            "--native",
-        ],
-    );
+    let result = harness.clone_view("public", "public");
     assert_eq!(result["files"], 4, "{result}");
     let public = harness.dir("public");
     let labels: Value =
@@ -152,16 +125,13 @@ fn sync_keeps_dirty_or_untracked_files_a_directory_would_replace() {
     let private = harness.clone_private();
     fs::write(private.join("AGENTS.md"), "my notes\n").unwrap();
     fs::write(private.join("notes"), "untracked\n").unwrap();
-    harness.repo.lock().unwrap().commit(
-        &[
-            ("/AGENTS.md", None),
-            ("/AGENTS.md/new.txt", Some("nested\n")),
-            ("/notes/new.txt", Some("theirs\n")),
-        ],
-        false,
-    );
+    harness.commit(&[
+        ("/AGENTS.md", None),
+        ("/AGENTS.md/new.txt", Some("nested\n")),
+        ("/notes/new.txt", Some("theirs\n")),
+    ]);
 
-    let stderr = failure(&harness, &private, &["workspace", "sync"]);
+    let stderr = harness.failure(&private, &["workspace", "sync"]);
     assert!(
         stderr.contains("local edits would be overwritten"),
         "{stderr}"
@@ -176,25 +146,14 @@ fn sync_keeps_dirty_or_untracked_files_a_directory_would_replace() {
 fn servers_sharing_a_repository_name_keep_separate_native_stores() {
     let first = Harness::new();
     let second = Harness::new();
-    second
-        .repo
-        .lock()
-        .unwrap()
-        .commit(&[("/README.md", Some("second server\n"))], false);
+    second.commit(&[("/README.md", Some("second server\n"))]);
     let private = first.clone_private();
     first.take_log();
 
     let output = second.output_in(
         first.home.path(),
         first.work.path(),
-        &[
-            "clone",
-            "owner/repo",
-            "other",
-            "--view",
-            "private",
-            "--native",
-        ],
+        &clone_args("other", "private"),
     );
     assert!(
         output.status.success(),
@@ -248,12 +207,9 @@ fn sync_detects_same_length_local_edit_with_preserved_mtime() {
         .set_modified(doc_mtime)
         .unwrap();
 
-    harness.repo.lock().unwrap().commit(
-        &[("/README.md", Some("remote\n")), ("/docs/old.md", None)],
-        false,
-    );
+    harness.commit(&[("/README.md", Some("remote\n")), ("/docs/old.md", None)]);
 
-    let stderr = failure(&harness, &private, &["workspace", "sync"]);
+    let stderr = harness.failure(&private, &["workspace", "sync"]);
     assert!(stderr.contains("/README.md"), "{stderr}");
     assert!(stderr.contains("/docs/old.md"), "{stderr}");
     assert_eq!(read(readme), "HELLO\n");
@@ -278,7 +234,7 @@ fn sync_refuses_a_recreated_repository_without_touching_the_checkout() {
         *harness.repo.lock().unwrap() = recreated;
     }
 
-    let stderr = failure(&harness, &private, &["workspace", "sync"]);
+    let stderr = harness.failure(&private, &["workspace", "sync"]);
     assert!(stderr.contains("recreated"), "{stderr}");
     assert!(stderr.contains("scope clone --native"), "{stderr}");
     assert_eq!(read(private.join("README.md")), "hello\n");
@@ -300,8 +256,7 @@ fn corrupt_cached_objects_are_caught_and_refetched() {
     };
     tamper();
 
-    let stderr = failure(
-        &harness,
+    let stderr = harness.failure(
         &private,
         &["workspace", "add", "../public", "--view", "public"],
     );
@@ -322,11 +277,7 @@ fn corrupt_cached_objects_are_caught_and_refetched() {
     assert_eq!(stored_object(&object), "hello\n");
 
     tamper();
-    harness
-        .repo
-        .lock()
-        .unwrap()
-        .commit(&[("/docs/copy.md", Some("hello\n"))], false);
+    harness.commit(&[("/docs/copy.md", Some("hello\n"))]);
     let synced = harness.run(&private, &["workspace", "sync"]);
     assert_eq!(paths(&synced["written"]), ["/docs/copy.md"], "{synced}");
     assert_eq!(read(private.join("docs/copy.md")), "hello\n");
@@ -343,8 +294,7 @@ fn nested_workspaces_are_rejected_on_add_and_ignored_during_scan() {
         &["workspace", "add", "../public", "--view", "public"],
     );
 
-    let stderr = failure(
-        &harness,
+    let stderr = harness.failure(
         &public,
         &["workspace", "add", "nested", "--view", "private"],
     );
@@ -379,7 +329,7 @@ fn stale_sync_refreshes_without_overwriting_edits_or_accepting_changed_policy() 
             false,
         )
     };
-    let error = failure(&harness, &private, &["workspace", "sync"]);
+    let error = harness.failure(&private, &["workspace", "sync"]);
     assert!(error.contains("/README.md"), "{error}");
     assert_eq!(read(private.join("README.md")), "overlap\n");
     assert_eq!(read(private.join("docs/old.md")), "old\n");
@@ -412,7 +362,7 @@ fn stale_sync_refreshes_without_overwriting_edits_or_accepting_changed_policy() 
         repo.public_floor = 2;
         repo.commit(&[("/README.md", Some("reclassified\n"))], false);
     }
-    let error = failure(&harness, &private, &["workspace", "sync"]);
+    let error = harness.failure(&private, &["workspace", "sync"]);
     assert!(error.contains("policy"), "{error}");
     assert_eq!(harness.take_log(), ["sync private"]);
     assert_eq!(read(marker_path), installed);
@@ -427,22 +377,17 @@ fn sync_does_not_label_a_newer_shared_manifest_with_an_older_response() {
     let original = read(marker.clone());
     let repo = harness.repo.clone();
     let mut clone = harness.server.command(harness.work.path());
-    clone.env("SCOPE_VCS_HOME", harness.home.path()).args([
-        "--json",
-        "clone",
-        "owner/repo",
-        "other",
-        "--view",
-        "private",
-        "--native",
-    ]);
+    clone
+        .env("SCOPE_VCS_HOME", harness.home.path())
+        .arg("--json")
+        .args(clone_args("other", "private"));
     harness.repo.lock().unwrap().before_sync_reply = Some(Box::new(move |_| {
         repo.lock()
             .unwrap()
             .commit(&[("/README.md", Some("newer\n"))], false);
         crate::support::assert_success(&clone.output().unwrap(), "clone while sync is in flight");
     }));
-    let error = failure(&harness, &private, &["workspace", "sync"]);
+    let error = harness.failure(&private, &["workspace", "sync"]);
     assert!(error.contains("shared cache"), "{error}");
     assert_eq!(read(marker.clone()), original);
     assert_eq!(read(private.join("README.md")), "hello\n");
@@ -473,7 +418,7 @@ fn sync_discards_partial_pages_when_only_policy_changes() {
         }));
     }
     harness.take_log();
-    let error = failure(&harness, &private, &["workspace", "sync"]);
+    let error = harness.failure(&private, &["workspace", "sync"]);
     assert!(error.contains("changed snapshots"), "{error}");
     assert_eq!(harness.take_log(), ["sync private", "sync private"]);
     assert_eq!(read(zone_path), zone);
@@ -485,22 +430,8 @@ fn sync_discards_partial_pages_when_only_policy_changes() {
 fn cached_subset_can_refresh_after_another_workspace_advanced_the_store() {
     let harness = Harness::new();
     let original = harness.clone_private();
-    harness
-        .repo
-        .lock()
-        .unwrap()
-        .commit(&[("/README.md", Some("cached\n"))], false);
-    harness.run(
-        harness.work.path(),
-        &[
-            "clone",
-            "owner/repo",
-            "other",
-            "--view",
-            "private",
-            "--native",
-        ],
-    );
+    harness.commit(&[("/README.md", Some("cached\n"))]);
+    harness.clone_view("other", "private");
     harness.take_log();
     harness.run(
         &original,

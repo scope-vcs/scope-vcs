@@ -30,8 +30,11 @@ pub(super) enum RequestCommand {
     Edit(RequestEditArgs),
     #[command(about = "Invite a user to push a request branch in the view anyone can read")]
     Invite(RequestInviteArgs),
-    #[command(about = "Remove a request invitee")]
-    Uninvite(RequestUninviteArgs),
+    #[command(
+        about = "Remove a request invitee",
+        mut_arg("handle", |arg| arg.help("Exact Scope handle to remove"))
+    )]
+    Uninvite(RequestInviteArgs),
     #[command(about = "Leave a request that invited you")]
     Leave(RequestTargetArgs),
     #[command(about = "Merge a request into main")]
@@ -259,14 +262,6 @@ pub(super) struct RequestInviteArgs {
 }
 
 #[derive(Parser)]
-pub(super) struct RequestUninviteArgs {
-    #[command(flatten)]
-    pub(super) target: RequestTargetArgs,
-    #[arg(value_name = "HANDLE", help = "Exact Scope handle to remove")]
-    pub(super) handle: String,
-}
-
-#[derive(Parser)]
 #[command(group(
     ArgGroup::new("request_merge_mode")
         .multiple(false)
@@ -313,7 +308,7 @@ pub(super) enum RequestDiscussionCommand {
     #[command(about = "Resolve a discussion")]
     Resolve(RequestDiscussionResolveArgs),
     #[command(about = "Reopen a discussion with a reply")]
-    Reopen(RequestDiscussionReopenArgs),
+    Reopen(RequestDiscussionReplyArgs),
 }
 
 #[derive(Args)]
@@ -396,20 +391,25 @@ pub(super) struct RequestDiscussionStartArgs {
     pub(super) start_line: Option<u32>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, ValueEnum)]
-pub(super) enum DiffSideArg {
-    Old,
-    New,
+macro_rules! wire_value_enum {
+    ($arg:ident => $wire:ty { $($variant:ident),+ }) => {
+        #[derive(Clone, Copy, ValueEnum)]
+        pub(super) enum $arg {
+            $($variant),+
+        }
+
+        impl From<$arg> for $wire {
+            fn from(value: $arg) -> Self {
+                match value {
+                    $($arg::$variant => Self::$variant),+
+                }
+            }
+        }
+    };
 }
 
-impl From<DiffSideArg> for scope_api_contract::RequestDiffSide {
-    fn from(side: DiffSideArg) -> Self {
-        match side {
-            DiffSideArg::Old => Self::Old,
-            DiffSideArg::New => Self::New,
-        }
-    }
-}
+wire_value_enum!(DiffSideArg => scope_api_contract::RequestDiffSide { Old, New });
+wire_value_enum!(RequestQueueSectionArg => RequestQueueSection { Active, Unclaimed, SetAside, Done });
 
 #[derive(Parser)]
 pub(super) struct RequestDiscussionReplyArgs {
@@ -435,16 +435,6 @@ pub(super) struct RequestDiscussionResolveArgs {
     pub(super) discussion_id: String,
     #[command(flatten)]
     pub(super) target: RequestTargetArgs,
-}
-
-#[derive(Parser)]
-pub(super) struct RequestDiscussionReopenArgs {
-    #[arg(value_name = "DISCUSSION", help = "Discussion ID")]
-    pub(super) discussion_id: String,
-    #[command(flatten)]
-    pub(super) target: RequestTargetArgs,
-    #[command(flatten)]
-    pub(super) content: RequestDiscussionBodyArgs,
 }
 
 #[derive(Parser)]
@@ -557,25 +547,6 @@ impl ComparisonArg {
             Self::Request => "request",
             Self::Push => "push",
             Self::Commit => "commit",
-        }
-    }
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-pub(super) enum RequestQueueSectionArg {
-    Active,
-    Unclaimed,
-    SetAside,
-    Done,
-}
-
-impl From<RequestQueueSectionArg> for RequestQueueSection {
-    fn from(section: RequestQueueSectionArg) -> Self {
-        match section {
-            RequestQueueSectionArg::Active => Self::Active,
-            RequestQueueSectionArg::Unclaimed => Self::Unclaimed,
-            RequestQueueSectionArg::SetAside => Self::SetAside,
-            RequestQueueSectionArg::Done => Self::Done,
         }
     }
 }

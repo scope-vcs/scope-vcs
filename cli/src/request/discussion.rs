@@ -25,11 +25,11 @@ pub(super) fn list_request_discussions_command(
     let human_lines = render::discussion_list_lines(&discussions);
     Ok(RequestCommandOutcome::new(
         "request.discussion.list",
-        RequestCommandResult::DiscussionList(DiscussionListResult {
+        DiscussionListResult {
             repo: context.repo,
             request_id,
             discussions,
-        }),
+        },
         human_lines,
     ))
 }
@@ -131,8 +131,8 @@ pub(super) fn discussion_mutation(
         DiscussionMutation::Start(anchor) => {
             let response = create_request_discussion(
                 api,
-                CreateRequestDiscussionParams {
-                    target,
+                target,
+                &crate::api::CreateRequestDiscussionRequest {
                     body_markdown: body,
                     client_discussion_id: client_id,
                     anchor,
@@ -142,20 +142,23 @@ pub(super) fn discussion_mutation(
             (response.discussion, None, lines)
         }
         DiscussionMutation::Reply(ref id) | DiscussionMutation::Reopen(ref id) => {
-            let params = CreateRequestDiscussionReplyParams {
+            let reopen = matches!(mutation, DiscussionMutation::Reopen(_));
+            let response = reply_to_request_discussion(
+                api,
                 target,
-                discussion_id: id,
-                body_markdown: body,
-                client_reply_id: client_id,
-            };
-            let (response, receipt) = if matches!(mutation, DiscussionMutation::Reopen(_)) {
-                let response = reopen_and_reply_to_request_discussion(api, params)?;
-                let receipt = discussion_reopened_receipt(&response);
-                (response, receipt)
+                id,
+                reopen,
+                &crate::api::CreateRequestDiscussionReplyRequest {
+                    body_markdown: body,
+                    client_reply_id: client_id,
+                    reply_to_reply_id: None,
+                    wait_after_reply: false,
+                },
+            )?;
+            let receipt = if reopen {
+                discussion_reopened_receipt(&response)
             } else {
-                let response = create_request_discussion_reply(api, params)?;
-                let receipt = discussion_replied_receipt(&response);
-                (response, receipt)
+                discussion_replied_receipt(&response)
             };
             (response.discussion, Some(response.reply), vec![receipt])
         }
@@ -174,20 +177,12 @@ pub(super) fn discussion_mutation(
         pending_mutation.as_ref(),
         recovery,
     )?;
-    let result = match reply {
-        Some(reply) => RequestCommandResult::DiscussionReply(DiscussionReplyResult {
-            repo: context.repo,
-            request_id,
-            discussion,
-            reply,
-            attachments: uploaded_attachments,
-        }),
-        None => RequestCommandResult::Discussion(DiscussionResult {
-            repo: context.repo,
-            request_id,
-            discussion,
-            attachments: uploaded_attachments,
-        }),
+    let result = DiscussionResult {
+        repo: context.repo,
+        request_id,
+        discussion,
+        reply,
+        attachments: uploaded_attachments,
     };
     Ok(RequestCommandOutcome::new(command, result, human_lines))
 }

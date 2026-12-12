@@ -128,14 +128,7 @@ pub(crate) fn scope_remote_head_oid(
 }
 
 pub(crate) fn run_git_in_repo(repo: &Path, args: &[&str]) -> anyhow::Result<()> {
-    finish_git_output(git_output_in_repo(repo, args)?, args)
-}
-
-fn finish_git_output(output: Output, args: &[&str]) -> anyhow::Result<()> {
-    use std::io::Write;
-    std::io::stderr().write_all(&output.stdout)?;
-    std::io::stderr().write_all(&output.stderr)?;
-    if !output.status.success() {
+    if !try_run_git_in_repo(repo, args)? {
         bail!("git {} failed", args.join(" "));
     }
     Ok(())
@@ -212,11 +205,7 @@ pub(crate) fn git_output_in_repo(repo: &Path, args: &[&str]) -> anyhow::Result<O
 }
 
 fn git_success_in_repo(repo: &Path, args: &[&str]) -> bool {
-    Command::new("git")
-        .current_dir(repo)
-        .args(args)
-        .output()
-        .is_ok_and(|output| output.status.success())
+    git_output_in_repo(repo, args).is_ok_and(|output| output.status.success())
 }
 
 #[cfg(test)]

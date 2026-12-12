@@ -9,7 +9,7 @@ mod temp_dir;
 pub(crate) use command::scope_command;
 pub(crate) use git::run_git;
 pub(crate) use git_output::{assert_success, commit_all, git_stdout};
-pub(crate) use responses::repository_response;
+pub(crate) use responses::{repository_response, request_detail};
 use std::{
     fs,
     path::Path,
@@ -24,6 +24,19 @@ pub(crate) fn scope_failure<const N: usize>(cwd: &Path, args: [&str; N], expecte
     assert!(stderr.contains(expected), "{stderr}");
     assert!(!stderr.contains("start browser login"), "{stderr}");
     stderr
+}
+
+pub(crate) fn scope_json(command: &mut Command) -> serde_json::Value {
+    let output = command.output().unwrap();
+    assert_success(&output, &format!("{command:?}"));
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+pub(crate) fn scope_json_error(command: &mut Command) -> serde_json::Value {
+    let output = command.output().unwrap();
+    assert_failure(&output, &format!("{command:?}"));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    serde_json::from_str(stderr.lines().last().unwrap()).unwrap()
 }
 
 pub(crate) fn create_repo_with_head(cwd: &Path) {

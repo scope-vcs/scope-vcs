@@ -2,8 +2,8 @@ use anyhow::Context;
 use scope_vcs::FileMode;
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
-    fs::{self, File, Metadata},
-    io::{self, Write},
+    fs::{self, Metadata},
+    io,
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
@@ -18,17 +18,7 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     }
-    let temp = temp_sibling(path)?;
-    let written = File::create(&temp)
-        .and_then(|mut file| {
-            file.write_all(bytes)?;
-            file.sync_all()
-        })
-        .and_then(|()| fs::rename(&temp, path));
-    if written.is_err() {
-        fs::remove_file(&temp).ok();
-    }
-    written.with_context(|| format!("write {}", path.display()))
+    crate::atomic_file::write_atomic(path, bytes, false, |_| format!("write {}", path.display()))
 }
 
 pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> anyhow::Result<()> {

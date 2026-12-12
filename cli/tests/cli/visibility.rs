@@ -31,17 +31,7 @@ fn fixture() -> (TempDir, RepoConfig) {
 }
 
 fn json(cwd: &Path, args: &[&str]) -> Value {
-    let output = scope_command(cwd)
-        .arg("--json")
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "visibility JSON command: {output:?}"
-    );
-    let document: Value = serde_json::from_slice(&output.stdout).unwrap();
-    document["result"].clone()
+    scope_json(scope_command(cwd).arg("--json").args(args))["result"].take()
 }
 
 #[test]
