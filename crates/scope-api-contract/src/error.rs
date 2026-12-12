@@ -1,29 +1,28 @@
-use serde::{Deserialize, Serialize};
-
 pub const SERVICE_UNAVAILABLE_MESSAGE: &str =
     "Scope is temporarily unavailable; retry with bounded backoff.";
 pub const CAPACITY_EXHAUSTED_MESSAGE: &str =
     "Scope is temporarily at capacity; retry with bounded backoff.";
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
-pub enum ErrorCode {
-    AttachmentUploadExpired,
-    BadRequest,
-    CliUpgradeRequired,
-    Conflict,
-    Forbidden,
-    Internal,
-    NotFound,
-    PayloadTooLarge,
-    ProtectedPath,
-    RangeNotSatisfiable,
-    RequestTimeout,
-    ServiceUnavailable,
-    SharedRepositories,
-    TooManyRequests,
-    Unauthorized,
+contract_types! {
+    #[derive(Copy, Eq, PartialEq)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ErrorCode {
+        AttachmentUploadExpired,
+        BadRequest,
+        CliUpgradeRequired,
+        Conflict,
+        Forbidden,
+        Internal,
+        NotFound,
+        PayloadTooLarge,
+        ProtectedPath,
+        RangeNotSatisfiable,
+        RequestTimeout,
+        ServiceUnavailable,
+        SharedRepositories,
+        TooManyRequests,
+        Unauthorized,
+    }
 }
 
 impl ErrorCode {
@@ -48,17 +47,18 @@ impl ErrorCode {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct ErrorFields {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub paths: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub installed_protocol: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub supported_protocol: Option<u32>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub repositories: Vec<String>,
+contract_types! {
+    #[derive(Default, Eq, PartialEq)]
+    pub struct ErrorFields {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub paths: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub installed_protocol: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub supported_protocol: Option<u32>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub repositories: Vec<String>,
+    }
 }
 
 impl ErrorFields {
@@ -70,19 +70,20 @@ impl ErrorFields {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct ErrorResponse {
-    pub code: ErrorCode,
-    pub message: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error_reference: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub instruction: Option<String>,
-    #[serde(default, skip_serializing_if = "ErrorFields::is_empty")]
-    pub fields: ErrorFields,
-    #[serde(default)]
-    pub retryable: bool,
+contract_types! {
+    #[derive(Eq, PartialEq)]
+    pub struct ErrorResponse {
+        pub code: ErrorCode,
+        pub message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub error_reference: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub instruction: Option<String>,
+        #[serde(default, skip_serializing_if = "ErrorFields::is_empty")]
+        pub fields: ErrorFields,
+        #[serde(default)]
+        pub retryable: bool,
+    }
 }
 
 impl ErrorResponse {

@@ -468,5 +468,9 @@ pub(crate) fn pattern_base_path(pattern: &str) -> &str {
 }
 
 #[cfg(test)]
+#[path = "repo_config_fixtures.rs"]
+pub(crate) mod fixtures;
+
+#[cfg(test)]
 #[path = "repo_config_tests.rs"]
 mod tests;

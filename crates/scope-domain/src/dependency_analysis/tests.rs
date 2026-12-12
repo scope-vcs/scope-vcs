@@ -1,13 +1,13 @@
 use super::*;
-use crate::{dependency_graph::DependencyRootKind, repo_config::RepoConfigFileRule};
+use crate::{
+    dependency_graph::DependencyRootKind,
+    repo_config::fixtures::with_rules,
+    views::fixtures::{view, zone},
+};
+use DependencyEdgeKind::Import;
 
 fn config() -> RepoConfig {
-    let mut config = RepoConfig::with_default_zone(ZoneId::public());
-    config.files.rules.push(RepoConfigFileRule {
-        path: "/private/**".into(),
-        zone: ZoneId::private(),
-    });
-    config
+    with_rules("public", &[("/private/**", "private")])
 }
 
 fn analysis(edges: Vec<DependencyEdge>) -> StoredDependencyAnalysis {
@@ -41,22 +41,14 @@ fn edge(source: &str, target: &str, kind: DependencyEdgeKind) -> DependencyEdge 
     }
 }
 
-fn view(id: &str) -> ViewId {
-    ViewId::parse(id).unwrap()
-}
-
-fn zone(id: &str) -> ZoneId {
-    ZoneId::parse(id).unwrap()
-}
-
 #[test]
 fn reports_only_direct_edges_that_expose_a_target_to_anyone() {
     let report = evaluate_dependency_analysis(
         &analysis(vec![
-            edge("public/a.ts", "public/b.ts", DependencyEdgeKind::Import),
-            edge("public/b.ts", "private/c.ts", DependencyEdgeKind::Import),
-            edge("private/c.ts", "private/d.ts", DependencyEdgeKind::Import),
-            edge("private/d.ts", "public/a.ts", DependencyEdgeKind::Import),
+            edge("public/a.ts", "public/b.ts", Import),
+            edge("public/b.ts", "private/c.ts", Import),
+            edge("private/c.ts", "private/d.ts", Import),
+            edge("private/d.ts", "public/a.ts", Import),
         ]),
         &config(),
     )
@@ -103,11 +95,11 @@ fn views_sharing_a_zone_only_report_crossings_into_zones_some_reader_lacks() {
     )
     .unwrap();
     let analysis = analysis(vec![
-        edge("shared/x.ts", "shared/w.ts", DependencyEdgeKind::Import),
-        edge("partner/y.ts", "shared/x.ts", DependencyEdgeKind::Import),
-        edge("shared/x.ts", "partner/y.ts", DependencyEdgeKind::Import),
-        edge("shared/x.ts", "private/z.ts", DependencyEdgeKind::Import),
-        edge("public/a.ts", "shared/x.ts", DependencyEdgeKind::Import),
+        edge("shared/x.ts", "shared/w.ts", Import),
+        edge("partner/y.ts", "shared/x.ts", Import),
+        edge("shared/x.ts", "partner/y.ts", Import),
+        edge("shared/x.ts", "private/z.ts", Import),
+        edge("public/a.ts", "shared/x.ts", Import),
     ]);
 
     let report = evaluate_dependency_analysis(&analysis, &config).unwrap();
@@ -199,48 +191,29 @@ fn rejects_non_normalized_or_absolute_analyzer_paths() {
 
 #[test]
 fn a_polyglot_graph_report_includes_every_language_and_its_coverage() {
+    use crate::dependency_graph::test_helpers::{edge, file};
     use crate::dependency_graph::{
-        DependencyEdgePrecision, DependencyGraph, DependencyGraphEdgeInput,
-        DependencyGraphNodeInput, DependencyNodeCoverage, DependencyNodeKind,
-    };
-    let file = |path: &str, coverage| DependencyGraphNodeInput {
-        kind: DependencyNodeKind::File,
-        key: path.into(),
-        language: None,
-        coverage,
-    };
-    let module = |source: &str, target: &str, precision| DependencyGraphEdgeInput {
-        source_kind: DependencyNodeKind::File,
-        source_key: source.into(),
-        target_kind: DependencyNodeKind::File,
-        target_key: target.into(),
-        kind: DependencyEdgeKind::Module,
-        precision,
+        DependencyEdgePrecision::{Confirmed, Heuristic},
+        DependencyGraph,
+        DependencyNodeCoverage::{Analyzed, Unsupported},
     };
     let gap = DependencyGap {
         path: "public/lib.rs".into(),
         reason: "Module missing has no source file.".into(),
     };
+    let module = DependencyEdgeKind::Module;
     let graph = DependencyGraph::from_parts(
-        "a".repeat(40),
+        "head",
         ExtractorVersions::js_ts_default(),
         vec![
-            file("public/lib.rs", DependencyNodeCoverage::Analyzed),
-            file("private/secret.rs", DependencyNodeCoverage::Analyzed),
-            file("private/guess.rs", DependencyNodeCoverage::Analyzed),
-            file("public/notes.py", DependencyNodeCoverage::Unsupported),
+            file("public/lib.rs", Analyzed),
+            file("private/secret.rs", Analyzed),
+            file("private/guess.rs", Analyzed),
+            file("public/notes.py", Unsupported),
         ],
         vec![
-            module(
-                "public/lib.rs",
-                "private/secret.rs",
-                DependencyEdgePrecision::Confirmed,
-            ),
-            module(
-                "public/lib.rs",
-                "private/guess.rs",
-                DependencyEdgePrecision::Heuristic,
-            ),
+            edge("public/lib.rs", "private/secret.rs", module, Confirmed),
+            edge("public/lib.rs", "private/guess.rs", module, Heuristic),
         ],
         vec![gap.clone()],
     );

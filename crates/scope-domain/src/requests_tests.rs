@@ -1,16 +1,15 @@
 use super::requests::*;
 use crate::views::{ViewId, Views};
 use crate::{
-    error::DomainErrorKind,
+    error::{DomainError, DomainErrorKind},
     repository::access::{RepositoryAccess, RepositoryActor},
-    requests::fixtures::{access, author_actor, open_request},
+    requests::fixtures::{access, author_actor, open_request, working_request},
 };
+use DomainErrorKind::{Conflict, Forbidden};
 
-#[test]
-fn terminal_facts_require_submission_and_are_mutually_exclusive() {
-    let mut request = open_request();
-    request = crate::requests::Request::restore(crate::requests::StoredRequest {
-        lifecycle: crate::requests::RequestLifecycle {
+fn closed(request: &Request) -> Result<Request, DomainError> {
+    Request::restore(StoredRequest {
+        lifecycle: RequestLifecycle {
             closed_at_unix: Some(30),
             closed_by_user_id: Some("author".to_string()),
             ..request.lifecycle().clone()
@@ -18,38 +17,29 @@ fn terminal_facts_require_submission_and_are_mutually_exclusive() {
         updated_at_unix: 30,
         ..request.stored()
     })
-    .unwrap();
+}
+
+fn merged(request: &Request, at_unix: u64) -> Result<Request, DomainError> {
+    Request::restore(StoredRequest {
+        lifecycle: RequestLifecycle {
+            merged_at_unix: Some(at_unix),
+            merged_by_user_id: Some("maintainer".to_string()),
+            merged_head_oid: Some(request.change().unwrap().head_oid.clone()),
+            merged_main_oid: Some("main-after".to_string()),
+            ..request.lifecycle().clone()
+        },
+        updated_at_unix: at_unix,
+        ..request.stored()
+    })
+}
+
+#[test]
+fn terminal_facts_require_submission_and_are_mutually_exclusive() {
+    let request = closed(&open_request()).unwrap();
     request.validate_facts().unwrap();
     assert_eq!(request.state(), RequestState::Closed);
-
-    assert!(
-        crate::requests::Request::restore(crate::requests::StoredRequest {
-            lifecycle: crate::requests::RequestLifecycle {
-                merged_at_unix: Some(31),
-                merged_by_user_id: Some("maintainer".to_string()),
-                merged_head_oid: Some("head".to_string()),
-                merged_main_oid: Some("main-after".to_string()),
-                ..request.lifecycle().clone()
-            },
-            updated_at_unix: 31,
-            ..request.stored()
-        })
-        .is_err()
-    );
-
-    let draft = pushed_draft();
-    assert!(
-        crate::requests::Request::restore(crate::requests::StoredRequest {
-            lifecycle: crate::requests::RequestLifecycle {
-                closed_at_unix: Some(30),
-                closed_by_user_id: Some("author".to_string()),
-                ..draft.lifecycle().clone()
-            },
-            updated_at_unix: 30,
-            ..draft.stored()
-        })
-        .is_err()
-    );
+    assert!(merged(&request, 31).is_err());
+    assert!(closed(&pushed_draft()).is_err());
 }
 
 #[test]
@@ -72,104 +62,41 @@ fn policy_keeps_drafts_private_and_open_requests_visible_and_mutable() {
             .permissions
             .can_push_branch
     );
-    assert!(
-        policy_for(&open, ViewerKind::Maintainer)
-            .permissions
-            .can_push_branch
-    );
-    assert!(
-        policy_for(&open, ViewerKind::Maintainer)
-            .permissions
-            .can_merge
-    );
-    assert!(
-        policy_for(&open, ViewerKind::Maintainer)
-            .permissions
-            .can_close
-    );
+    let maintainer = policy_for(&open, ViewerKind::Maintainer).permissions;
+    assert!(maintainer.can_push_branch && maintainer.can_merge && maintainer.can_close);
 }
 
 #[test]
 fn close_permission_and_mutation_agree_for_roles_and_terminal_states() {
     let draft = pushed_draft();
     let open = open_request();
-    let mut closed = open.clone();
-    closed = crate::requests::Request::restore(crate::requests::StoredRequest {
-        lifecycle: crate::requests::RequestLifecycle {
-            closed_at_unix: Some(30),
-            closed_by_user_id: Some("author".to_string()),
-            ..closed.lifecycle().clone()
-        },
-        updated_at_unix: 30,
-        ..closed.stored()
-    })
-    .unwrap();
-    let mut merged = open.clone();
-    merged = crate::requests::Request::restore(crate::requests::StoredRequest {
-        lifecycle: crate::requests::RequestLifecycle {
-            merged_at_unix: Some(30),
-            merged_by_user_id: Some("maintainer".to_string()),
-            merged_head_oid: Some(merged.change().unwrap().head_oid.clone()),
-            merged_main_oid: Some("main-after".to_string()),
-            ..merged.lifecycle().clone()
-        },
-        updated_at_unix: 30,
-        ..merged.stored()
-    })
-    .unwrap();
+    let closed = closed(&open).unwrap();
+    let merged = merged(&open, 30).unwrap();
     closed.validate_facts().unwrap();
     merged.validate_facts().unwrap();
+    let draft_only = "only the request author can delete a draft";
+    let author_or_maintainer = "request author or repo maintainer required";
 
     for (request, actor, maintainer, kind, message) in [
-        (
-            draft.clone(),
-            "maintainer",
-            true,
-            DomainErrorKind::Forbidden,
-            "only the request author can delete a draft",
-        ),
-        (
-            draft,
-            "stranger",
-            false,
-            DomainErrorKind::Forbidden,
-            "only the request author can delete a draft",
-        ),
-        (
-            open,
-            "stranger",
-            false,
-            DomainErrorKind::Forbidden,
-            "request author or repo maintainer required",
-        ),
+        (draft.clone(), "maintainer", true, Forbidden, draft_only),
+        (draft, "stranger", false, Forbidden, draft_only),
+        (open, "stranger", false, Forbidden, author_or_maintainer),
         (
             closed.clone(),
             "author",
             false,
-            DomainErrorKind::Conflict,
+            Conflict,
             "request is already closed",
         ),
-        (
-            closed,
-            "stranger",
-            false,
-            DomainErrorKind::Forbidden,
-            "request author or repo maintainer required",
-        ),
+        (closed, "stranger", false, Forbidden, author_or_maintainer),
         (
             merged.clone(),
             "maintainer",
             true,
-            DomainErrorKind::Conflict,
+            Conflict,
             "request is already merged",
         ),
-        (
-            merged,
-            "stranger",
-            false,
-            DomainErrorKind::Forbidden,
-            "request author or repo maintainer required",
-        ),
+        (merged, "stranger", false, Forbidden, author_or_maintainer),
     ] {
         let error = close_request(
             request.clone(),
@@ -187,7 +114,7 @@ fn close_permission_and_mutation_agree_for_roles_and_terminal_states() {
                     if maintainer {
                         access(RepositoryActor::Member, ViewId::private(), true)
                     } else {
-                        RepositoryAccess::anonymous(&crate::views::Views::builtin())
+                        RepositoryAccess::anonymous(&Views::builtin())
                     },
                     Some(actor),
                     false,
@@ -211,7 +138,7 @@ fn policy_for(request: &Request, viewer: ViewerKind) -> RequestPolicyDecision {
     let access = match viewer {
         ViewerKind::Maintainer => access(RepositoryActor::Member, ViewId::private(), true),
         ViewerKind::Anonymous | ViewerKind::Author => {
-            RepositoryAccess::anonymous(&crate::views::Views::builtin())
+            RepositoryAccess::anonymous(&Views::builtin())
         }
     };
     let user_id = match viewer {
@@ -270,19 +197,14 @@ fn discussion_creation_checks_access_before_id_collision() {
         now_unix: 21,
     };
     assert_eq!(
-        create_request_discussion(
-            crate::requests::fixtures::working_request(),
-            author_actor(),
-            true,
-            input.clone()
-        )
-        .unwrap_err()
-        .kind,
-        crate::error::DomainErrorKind::Forbidden
+        create_request_discussion(working_request(), author_actor(), true, input.clone())
+            .unwrap_err()
+            .kind,
+        Forbidden
     );
     assert_eq!(
         create_request_discussion(
-            crate::requests::fixtures::working_request(),
+            working_request(),
             author_actor(),
             true,
             CreateRequestDiscussionInput {

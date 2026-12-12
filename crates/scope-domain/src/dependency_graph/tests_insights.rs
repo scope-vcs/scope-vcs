@@ -1,76 +1,20 @@
+use super::test_helpers::{edge, graph};
 use super::*;
 use crate::{
     dependency_analysis::{DependencyAnalysisError, DependencyCrossingSeverity, DependencyFinding},
-    repo_config::RepoConfig,
-    views::ZoneId,
+    repo_config::{RepoConfig, fixtures::zoned_config},
+    views::{ZoneId, fixtures::zone},
 };
+use DependencyEdgeKind::Import;
+use DependencyEdgePrecision::{Confirmed, Heuristic};
+use DependencyNodeCoverage::{Analyzed, Unsupported};
 
-fn config(roots: &str) -> RepoConfig {
-    RepoConfig::parse_json(
-        format!(
-            r#"{{
-                "kind": "scope.repo-config",
-                "version": 5,
-                "zones": ["public","partners","private"],
-                "views": [
-                    {{"id":"maintainer","name":"Maintainers","zones":"all","readers":"assigned"}},
-                    {{"id":"public","name":"Public","zones":["public"],"readers":"anyone"}},
-                    {{"id":"partners","name":"Partners","zones":["public","partners"],"readers":"assigned"}}
-                ],
-                "files": {{
-                    "default": "public",
-                    "rules": [{{"path":"/partners/**","zone":"partners"}}]
-                }},
-                "dependencies": {{"roots": {roots}}}
-            }}"#
-        )
-        .as_bytes(),
-    )
-    .unwrap()
-}
-
-fn file(path: &str, coverage: DependencyNodeCoverage) -> DependencyGraphNodeInput {
-    DependencyGraphNodeInput {
-        kind: DependencyNodeKind::File,
-        key: path.into(),
-        language: None,
-        coverage,
-    }
-}
-
-fn edge(
-    source: &str,
-    target: &str,
-    precision: DependencyEdgePrecision,
-) -> DependencyGraphEdgeInput {
-    DependencyGraphEdgeInput {
-        source_kind: DependencyNodeKind::File,
-        source_key: source.into(),
-        target_kind: DependencyNodeKind::File,
-        target_key: target.into(),
-        kind: DependencyEdgeKind::Import,
-        precision,
-    }
-}
-
-fn graph(
-    commit: &str,
-    files: &[(&str, DependencyNodeCoverage)],
-    edges: &[(&str, &str, DependencyEdgePrecision)],
-    gaps: Vec<DependencyGap>,
-) -> DependencyGraph {
-    DependencyGraph::from_parts(
-        commit,
-        ExtractorVersions::js_ts_default(),
-        files
-            .iter()
-            .map(|(path, coverage)| file(path, *coverage))
-            .collect(),
-        edges
-            .iter()
-            .map(|(source, target, precision)| edge(source, target, *precision))
-            .collect(),
-        gaps,
+fn config() -> RepoConfig {
+    zoned_config(
+        &["public", "partners", "private"],
+        &[("partners", &["public", "partners"])],
+        "public",
+        &[("/partners/**", "partners")],
     )
 }
 
@@ -88,11 +32,8 @@ fn statuses(reachability: &RepositoryReachability) -> Vec<(&str, FileReachabilit
 
 #[test]
 fn reachability_reports_shortest_witnesses_and_only_claims_no_references_without_gaps() {
-    use DependencyEdgePrecision::{Confirmed, Heuristic};
-    use DependencyNodeCoverage::{Analyzed, Unsupported};
     use FileReachabilityStatus::{NoKnownReferences, Reachable, UnknownDueToGaps};
     let graph = graph(
-        "head",
         &[
             ("src/main.ts", Analyzed),
             ("src/a.ts", Analyzed),
@@ -104,13 +45,12 @@ fn reachability_reports_shortest_witnesses_and_only_claims_no_references_without
             ("src/main.test.ts", Analyzed),
         ],
         &[
-            ("src/main.ts", "src/a.ts", Confirmed),
-            ("src/a.ts", "src/b.ts", Confirmed),
-            ("src/b.ts", "src/c.ts", Confirmed),
-            ("src/main.ts", "src/c.ts", Heuristic),
-            ("src/main.test.ts", "src/orphan.ts", Confirmed),
+            ("src/main.ts", "src/a.ts", Import, Confirmed),
+            ("src/a.ts", "src/b.ts", Import, Confirmed),
+            ("src/b.ts", "src/c.ts", Import, Confirmed),
+            ("src/main.ts", "src/c.ts", Import, Heuristic),
+            ("src/main.test.ts", "src/orphan.ts", Import, Confirmed),
         ],
-        Vec::new(),
     );
     let roots = [
         root("src/main.ts", DependencyRootKind::FrameworkRoute),
@@ -183,8 +123,6 @@ fn reachability_reports_shortest_witnesses_and_only_claims_no_references_without
 
 #[test]
 fn request_diff_reports_edges_crossings_and_files_that_lost_their_last_reference() {
-    use DependencyEdgePrecision::Confirmed;
-    use DependencyNodeCoverage::{Analyzed, Unsupported};
     let files = [
         ("src/main.ts", Analyzed),
         ("src/a.ts", Analyzed),
@@ -192,42 +130,41 @@ fn request_diff_reports_edges_crossings_and_files_that_lost_their_last_reference
         ("src/c.py", Unsupported),
         ("partners/p.ts", Analyzed),
     ];
-    let base = graph(
-        "base",
-        &files,
-        &[
-            ("src/main.ts", "src/a.ts", Confirmed),
-            ("src/main.ts", "src/b.ts", Confirmed),
-            ("src/main.ts", "src/c.py", Confirmed),
-            ("src/main.ts", "partners/p.ts", Confirmed),
-        ],
-        Vec::new(),
-    );
+    let base = DependencyGraph {
+        commit_oid: "base".into(),
+        ..graph(
+            &files,
+            &[
+                ("src/main.ts", "src/a.ts", Import, Confirmed),
+                ("src/main.ts", "src/b.ts", Import, Confirmed),
+                ("src/main.ts", "src/c.py", Import, Confirmed),
+                ("src/main.ts", "partners/p.ts", Import, Confirmed),
+            ],
+        )
+    };
     let head = graph(
-        "head",
         &files,
         &[
-            ("src/main.ts", "src/a.ts", Confirmed),
-            ("src/a.ts", "partners/p.ts", Confirmed),
+            ("src/main.ts", "src/a.ts", Import, Confirmed),
+            ("src/a.ts", "partners/p.ts", Import, Confirmed),
         ],
-        Vec::new(),
     );
     let roots = [root("src/main.ts", DependencyRootKind::FrameworkRoute)];
-    let diff = diff_dependency_graphs(&base, &head, &config("[]"), &roots, &roots).unwrap();
+    let diff = diff_dependency_graphs(&base, &head, &config(), &roots, &roots).unwrap();
     assert_eq!(
         (diff.base_commit_oid.as_str(), diff.head_commit_oid.as_str()),
         ("base", "head")
     );
     assert_eq!(
         diff.added_edges,
-        [edge("src/a.ts", "partners/p.ts", Confirmed)]
+        [edge("src/a.ts", "partners/p.ts", Import, Confirmed)]
     );
     assert_eq!(
         diff.removed_edges,
         [
-            edge("src/main.ts", "partners/p.ts", Confirmed),
-            edge("src/main.ts", "src/b.ts", Confirmed),
-            edge("src/main.ts", "src/c.py", Confirmed),
+            edge("src/main.ts", "partners/p.ts", Import, Confirmed),
+            edge("src/main.ts", "src/b.ts", Import, Confirmed),
+            edge("src/main.ts", "src/c.py", Import, Confirmed),
         ]
     );
     assert_eq!((diff.added_edge_count, diff.removed_edge_count), (1, 3));
@@ -246,8 +183,6 @@ fn request_diff_reports_edges_crossings_and_files_that_lost_their_last_reference
 
 #[test]
 fn witness_paths_stay_bounded_on_deep_import_chains() {
-    use DependencyEdgePrecision::Confirmed;
-    use DependencyNodeCoverage::Analyzed;
     let paths = (0..500)
         .map(|index| format!("src/f{index:03}.ts"))
         .collect::<Vec<_>>();
@@ -257,9 +192,9 @@ fn witness_paths_stay_bounded_on_deep_import_chains() {
         .collect::<Vec<_>>();
     let edges = paths
         .windows(2)
-        .map(|pair| (pair[0].as_str(), pair[1].as_str(), Confirmed))
+        .map(|pair| (pair[0].as_str(), pair[1].as_str(), Import, Confirmed))
         .collect::<Vec<_>>();
-    let graph = graph("head", &files, &edges, Vec::new());
+    let graph = graph(&files, &edges);
     let roots = [root("src/f000.ts", DependencyRootKind::FrameworkRoute)];
     let reachability = graph.compute_reachability(&roots, ReachabilityProfile::All);
     assert_eq!(reachability.reachable_count, 500);
@@ -272,80 +207,40 @@ fn witness_paths_stay_bounded_on_deep_import_chains() {
         assert_eq!(entry.witness_path.first().unwrap(), "src/f000.ts");
         assert_eq!(entry.witness_path.last().unwrap(), &entry.path);
     }
-    assert_eq!(
-        reachability.entry("src/f005.ts").unwrap().witness_path,
-        [
-            "src/f000.ts",
-            "src/f001.ts",
-            "src/f002.ts",
-            "src/f003.ts",
-            "src/f004.ts",
-            "src/f005.ts"
-        ]
-    );
-    assert_eq!(
-        reachability
-            .entry("src/f005.ts")
-            .unwrap()
-            .witness_omitted_count,
-        0
-    );
-    assert_eq!(
-        reachability
-            .entry("src/f006.ts")
-            .unwrap()
-            .witness_omitted_count,
-        1
-    );
-    assert_eq!(
-        reachability
-            .entry("src/f499.ts")
-            .unwrap()
-            .witness_omitted_count,
-        494
-    );
-    assert_eq!(
-        reachability.entry("src/f499.ts").unwrap().witness_path,
-        [
-            "src/f000.ts",
-            "src/f495.ts",
-            "src/f496.ts",
-            "src/f497.ts",
-            "src/f498.ts",
-            "src/f499.ts"
-        ]
-    );
+    let witness = |index: usize| {
+        let entry = reachability.entry(&paths[index]).unwrap();
+        (entry.witness_path.clone(), entry.witness_omitted_count)
+    };
+    let path_set = |indexes: &[usize]| indexes.iter().map(|index| paths[*index].clone()).collect();
+    assert_eq!(witness(5), (path_set(&[0, 1, 2, 3, 4, 5]), 0));
+    assert_eq!(witness(6).1, 1);
+    assert_eq!(witness(499), (path_set(&[0, 495, 496, 497, 498, 499]), 494));
 }
 
 #[test]
 fn what_if_moves_files_between_zones_and_reports_the_exact_crossing_changes() {
-    use DependencyEdgePrecision::Confirmed;
-    use DependencyNodeCoverage::Analyzed;
     let graph = graph(
-        "head",
         &[
             ("src/main.ts", Analyzed),
             ("src/util.ts", Analyzed),
             ("partners/p.ts", Analyzed),
         ],
         &[
-            ("src/main.ts", "partners/p.ts", Confirmed),
-            ("src/main.ts", "src/util.ts", Confirmed),
+            ("src/main.ts", "partners/p.ts", Import, Confirmed),
+            ("src/main.ts", "src/util.ts", Import, Confirmed),
         ],
-        Vec::new(),
     );
-    let config = config("[]");
-    let partners = ZoneId::parse("partners").unwrap();
-    let result = graph
-        .simulate_visibility_what_if(
-            &config,
-            &[VisibilityMove {
-                path: "src/util.ts".into(),
-                target_zone: partners.clone(),
-            }],
-            5,
-        )
-        .unwrap();
+    let config = config();
+    let partners = zone("partners");
+    let simulate = |path: &str, target_zone: &ZoneId| {
+        let target_zone = target_zone.clone();
+        let moves = [VisibilityMove {
+            path: path.into(),
+            target_zone,
+        }];
+        graph.simulate_visibility_what_if(&config, &moves, 5)
+    };
+    let result = simulate("src/util.ts", &partners).unwrap();
     assert_eq!(result.commit_oid, "head");
     assert_eq!(
         (result.before_crossing_count, result.after_crossing_count),
@@ -368,42 +263,19 @@ fn what_if_moves_files_between_zones_and_reports_the_exact_crossing_changes() {
     );
     assert_eq!(result.after_matrix.total_crossings, 2);
 
-    let resolved = graph
-        .simulate_visibility_what_if(
-            &config,
-            &[VisibilityMove {
-                path: "src/main.ts".into(),
-                target_zone: partners.clone(),
-            }],
-            5,
-        )
-        .unwrap();
+    let resolved = simulate("src/main.ts", &partners).unwrap();
     assert_eq!(resolved.after_crossing_count, 0);
     assert_eq!(resolved.resolved_crossings.len(), 1);
     assert_eq!(config.files.rules.len(), 1);
 
-    let unknown = ZoneId::parse("nobody").unwrap();
+    let unknown = zone("nobody");
     assert_eq!(
-        graph.simulate_visibility_what_if(
-            &config,
-            &[VisibilityMove {
-                path: "src/main.ts".into(),
-                target_zone: unknown.clone(),
-            }],
-            5,
-        ),
+        simulate("src/main.ts", &unknown),
         Err(DependencyAnalysisError::UnknownZone(unknown))
     );
     for path in ["/src/main.ts", "src/../main.ts", ".scope/RULES.md"] {
         assert_eq!(
-            graph.simulate_visibility_what_if(
-                &config,
-                &[VisibilityMove {
-                    path: path.into(),
-                    target_zone: partners.clone(),
-                }],
-                5,
-            ),
+            simulate(path, &partners),
             Err(DependencyAnalysisError::InvalidPath(path.into()))
         );
     }

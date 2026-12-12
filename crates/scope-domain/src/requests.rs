@@ -149,10 +149,10 @@ mod lifecycle;
 pub use lifecycle::{
     CloseRequestInput, CloseRequestMutation, RecordRequestRevisionInput,
     RecordWorkingRequestUploadInput, RequestCloseAs, RequestRevisionGitFacts,
-    RequestRevisionMutation, StartRequestFacts, StartRequestInput, StartRequestMutation,
-    WorkingRequestUploadMutation, close_request, record_request_revision,
-    record_working_request_upload, request_main_ancestor_after_revision, start_request,
-    validate_chosen_request_name, validate_request_name, validate_start_request_view,
+    RequestRevisionMutation, StartRequestFacts, StartRequestInput, WorkingRequestUploadMutation,
+    close_request, record_request_revision, record_working_request_upload,
+    request_main_ancestor_after_revision, start_request, validate_chosen_request_name,
+    validate_request_name, validate_start_request_view,
 };
 mod reopen;
 pub use reopen::{
