@@ -175,7 +175,7 @@ async fn merged_carrier() -> OwnerRequest {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_merged_carrier_closes_once_scope_main_reaches_github_without_its_head() {
+async fn a_merged_carrier_waits_for_github_to_recognize_its_exact_head() {
     let request = merged_carrier().await;
     let (state, fake) = (&request.state, &request.fake);
     let tested = request.tested().await;
@@ -195,55 +195,20 @@ async fn a_merged_carrier_closes_once_scope_main_reaches_github_without_its_head
     );
     assert_eq!(fake.branch_head(&request.branch()), Some(tested.clone()));
 
-    push_pass(state, unix_now()).await;
-    assert_eq!(fake.branch_head(&request.branch()), Some(tested));
-    assert_eq!(pull_request_pass(state).await, 1);
-    assert_eq!(fake.pulls.pull(1)["state"], "closed");
-    let shown = request.checks().await["github_pull_request"].clone();
-    assert_eq!(shown["state"], "closed");
-    assert_eq!(shown["error"], serde_json::Value::Null);
-
-    push_pass(state, unix_now()).await;
-    assert_eq!(fake.branch_head(&request.branch()), None);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_merged_carrier_whose_head_github_main_contains_waits_for_github_to_merge_it() {
-    let request = merged_carrier().await;
-    let (state, fake) = (&request.state, &request.fake);
-    push_pass(state, unix_now()).await;
-    let github = fake.repository_path();
-    let github = github.to_str().unwrap();
-    let elsewhere = temp_git_repo("github-main-publication-carrier");
     run_git(
-        Some(&elsewhere),
-        &["fetch", github, "main"],
-        "fetch GitHub main",
+        Some(&fake.repository_path()),
+        &["config", "uploadpack.allowFilter", "true"],
+        "support commit-only fetches",
     )
     .unwrap();
-    run_git(
-        Some(&elsewhere),
-        &["reset", "--hard", "FETCH_HEAD"],
-        "use GitHub main",
-    )
-    .unwrap();
-    fs::write(elsewhere.join("README.md"), "pushed on GitHub\n").unwrap();
-    run_git(Some(&elsewhere), &["add", "-A"], "stage GitHub change").unwrap();
-    commit_all(&elsewhere, "pushed on GitHub");
-    let branch = format!("+HEAD:refs/heads/{}", request.branch());
-    let refspecs = ["HEAD:refs/heads/main", branch.as_str()];
-    let push = [&["push", github][..], &refspecs[..]].concat();
-    run_git(
-        Some(&elsewhere),
-        &push,
-        "push to GitHub main and the request branch",
-    )
-    .unwrap();
-    let pushed = git_head_oid(&elsewhere);
-
+    let previous = fake.branch_head("main").unwrap();
+    push_pass(state, unix_now()).await;
+    let published = fake.branch_head("main").unwrap();
+    assert_eq!(fake.branch_head("main^1"), Some(previous));
+    assert_eq!(fake.branch_head("main^2"), Some(tested.clone()));
     assert_eq!(pull_request_pass(state).await, 1);
     assert_eq!(fake.pulls.pull(1)["state"], "open");
-    assert_eq!(fake.branch_head(&request.branch()), Some(pushed.clone()));
+    assert_eq!(fake.branch_head(&request.branch()), Some(tested));
     let waiting = request.checks().await["github_pull_request"].clone();
     assert_eq!(waiting["state"], "open");
     assert_eq!(waiting["error"], GITHUB_MERGE_PENDING_MESSAGE);
@@ -252,7 +217,7 @@ async fn a_merged_carrier_whose_head_github_main_contains_waits_for_github_to_me
         let mut pulls = fake.pulls.pulls.lock().unwrap();
         pulls[0]["state"] = "closed".into();
         pulls[0]["merged"] = true.into();
-        pulls[0]["merge_commit_sha"] = pushed.into();
+        pulls[0]["merge_commit_sha"] = published.clone().into();
     }
     let later = unix_now() + LATER;
     assert_eq!(run_due_github_pull_requests(state, later).await.unwrap(), 1);
@@ -262,4 +227,111 @@ async fn a_merged_carrier_whose_head_github_main_contains_waits_for_github_to_me
     );
     push_pass(state, later).await;
     assert_eq!(fake.branch_head(&request.branch()), None);
+
+    let bytes = b"after cleanup";
+    request
+        .native
+        .push(
+            "private",
+            &owner(),
+            &[upsert("/later", bytes)],
+            vec![upload(bytes)],
+        )
+        .await;
+    push_pass(state, unix_now()).await;
+    assert_eq!(fake.branch_head("main^"), Some(published));
+    assert_eq!(fake.branch_head("main^2"), None);
+    assert_eq!(
+        github_file(fake, "main", "later").as_deref(),
+        Some("after cleanup")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_coalesced_publication_preserves_the_merge_and_the_later_tree() {
+    let request = merged_carrier().await;
+    let (state, fake) = (&request.state, &request.fake);
+    let tested = request.tested().await;
+    let bytes = b"newer";
+    request
+        .native
+        .push(
+            "private",
+            &owner(),
+            &[upsert(REQUEST_FILE, bytes)],
+            vec![upload(bytes)],
+        )
+        .await;
+    push_pass(state, unix_now()).await;
+    assert_eq!(fake.branch_head("main^^2"), Some(tested));
+    assert_eq!(
+        github_file(fake, "main^", "request.txt").as_deref(),
+        Some("request work\n")
+    );
+    assert_eq!(
+        github_file(fake, "main", "request.txt").as_deref(),
+        Some("newer")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_missing_carrier_object_does_not_block_main_publication() {
+    let request = merged_carrier().await;
+    let (state, fake) = (&request.state, &request.fake);
+    let repo = fake.repository_path();
+    let branch = format!("refs/heads/{}", request.branch());
+    run_git(
+        Some(&repo),
+        &["update-ref", "-d", &branch],
+        "remove the carrier",
+    )
+    .unwrap();
+    run_git(
+        Some(&repo),
+        &["prune", "--expire=now"],
+        "remove the unreachable head",
+    )
+    .unwrap();
+    push_pass(state, unix_now()).await;
+    assert_eq!(
+        github_file(fake, "main", "request.txt").as_deref(),
+        Some("request work\n")
+    );
+    assert_eq!(fake.branch_head("main^2"), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn squashed_publication_includes_each_reviewed_head_since_the_last_anchor() {
+    let first = opted_in_request().await;
+    let (state, fake) = (&first.state, &first.fake);
+    let native = Native {
+        state: state.clone(),
+        app: first.native.app.clone(),
+    };
+    let second = OwnerRequest::start(native, fake.clone(), ("private", owner()), "other").await;
+    second.revise_files(&[("/other.txt", b"other")]).await;
+    second.native.submit(&owner(), &second.request_id).await;
+    expect_json(set_publication(state, true).await, StatusCode::OK).await;
+    push_pass(state, unix_now()).await;
+    assert_eq!(pull_request_pass(state).await, 2);
+    let previous = fake.branch_head("main").unwrap();
+    for request in [&first, &second] {
+        request
+            .deliver(&[(1, REQUIRED_CHECK, Some("success"))])
+            .await;
+        expect_json(merge(state, &request.request_id).await, StatusCode::OK).await;
+    }
+    first.native.prune_public().await;
+    push_pass(state, unix_now()).await;
+    assert_eq!(fake.branch_head("main^1"), Some(previous));
+    assert_eq!(fake.branch_head("main^2"), Some(first.tested().await));
+    assert_eq!(fake.branch_head("main^3"), Some(second.tested().await));
+    assert_eq!(
+        github_file(fake, "main", "request.txt").as_deref(),
+        Some("request work\n")
+    );
+    assert_eq!(
+        github_file(fake, "main", "other.txt").as_deref(),
+        Some("other")
+    );
 }

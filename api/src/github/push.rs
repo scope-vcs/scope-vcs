@@ -5,7 +5,7 @@ use crate::{
 };
 use base64::Engine;
 use scope_git_process::ProcessLimits;
-use std::{path::Path, process::Command, time::Duration};
+use std::{collections::BTreeMap, path::Path, process::Command, time::Duration};
 
 const PUSH_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
@@ -38,6 +38,45 @@ impl GitHubApp {
 impl GitHubPushRemote {
     pub(crate) fn push(&self, repo: &Path, oid: &str, git_ref: &str) -> Result<(), String> {
         self.run(repo, &format!("{oid}:{git_ref}"))
+    }
+
+    pub(crate) fn fetch_merge_parents(
+        &self,
+        repo: &Path,
+        parents: &mut BTreeMap<u64, String>,
+    ) -> Result<(), String> {
+        if !parents
+            .values()
+            .all(|oid| oid.len() == 40 && oid.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err("Invalid GitHub request commit".to_string());
+        }
+        while !parents.is_empty() {
+            let mut args = vec![
+                "fetch",
+                "--no-tags",
+                "--no-write-fetch-head",
+                "--depth=1",
+                "--filter=tree:0",
+                &self.url,
+            ];
+            args.extend(parents.values().map(String::as_str));
+            let Err(error) = self.git(repo, &args) else {
+                break;
+            };
+            let count = parents.len();
+            parents.retain(|_, oid| {
+                !error.contains(&format!("not our ref {oid}"))
+                    && !error.contains(&format!("unadvertised object {oid}"))
+            });
+            if count == parents.len() {
+                return Err(error);
+            }
+            tracing::warn!(
+                "GitHub no longer has a reviewed commit; publishing without that parent"
+            );
+        }
+        Ok(())
     }
 
     pub(crate) fn publish(

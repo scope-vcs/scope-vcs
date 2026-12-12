@@ -142,6 +142,58 @@ pub(crate) struct ExportedRepo {
 }
 
 impl ExportedRepo {
+    pub(crate) fn attach_merge_parents(
+        &mut self,
+        parents: &BTreeMap<u64, String>,
+        timeout: std::time::Duration,
+    ) -> Result<(), ApiError> {
+        let oids = self
+            .main_states
+            .iter()
+            .map(|(_, _, oid)| oid.as_str())
+            .collect::<Vec<_>>();
+        let commits = commit_objects(&self.repo, &oids, timeout)?;
+        let mut rewritten = BTreeMap::new();
+        let mut pending = parents.iter().peekable();
+        for ((seqs, seq, oid), commit) in self.main_states.iter_mut().zip(commits) {
+            if let Some(new) = rewritten.get(oid) {
+                *oid = String::clone(new);
+                continue;
+            }
+            let Some((tree, body)) = commit.split_once('\n') else {
+                return Err(ApiError::internal_message("missing Git tree"));
+            };
+            let (parent, rest) = match body
+                .strip_prefix("parent ")
+                .and_then(|s| s.split_once('\n'))
+            {
+                Some((original, rest)) => (
+                    Some(rewritten.get(original).map_or(original, String::as_str)),
+                    rest,
+                ),
+                None => (None, body),
+            };
+            let mut object = format!("{tree}\n");
+            if let Some(ancestor) = parent {
+                object.push_str(&format!("parent {ancestor}\n"));
+            }
+            while let Some((_, head)) = pending.next_if(|(at, _)| **at <= *seq) {
+                object.push_str(&format!("parent {head}\n"));
+            }
+            object.push_str(rest);
+            let new = fast_import::write_object(&self.repo, "commit", object.as_bytes())?;
+            self.commit_seqs.remove(oid);
+            self.commit_seqs.insert(new.clone(), seqs.clone());
+            rewritten.insert(std::mem::replace(oid, new.clone()), new);
+        }
+        if let Some(main) = self.ref_heads.get_mut(MAIN_GIT_REF)
+            && let Some(new) = rewritten.get(main)
+        {
+            main.clone_from(new);
+        }
+        Ok(())
+    }
+
     pub(crate) fn main_oid(&self) -> Option<&String> {
         self.ref_heads.get(MAIN_GIT_REF)
     }
