@@ -1,68 +1,82 @@
-import type { CliInstallCommands, CliPlatform } from '@/api/types'
-import { cn } from '@/lib/utils'
-import { useThemeType } from '@/lib/use-theme-type'
-import { createRef, useCallback, useEffect, useRef, useState, type ReactElement } from 'react'
-import { LandingContent } from './landing-content'
-import { LensCursor } from './lens/lens-cursor'
-import { LensRing } from './lens/lens-ring'
-import { useLens, type LensElements } from './lens/use-lens'
-import { fireConfetti } from './notes/confetti'
-import { FoundTally } from './notes/found-tally'
-import { useNoteFinder } from './notes/use-note-finder'
+import { captureMarketingCtaClick } from '@/analytics/diagnostics'
+import type { CliInstallState } from '@/api/types'
+import { CliInstallCommand } from '@/components/cli-install-command'
+import { CopyableCodeBlock } from '@/components/copyable-code-block'
+import { PublicFooter, PublicHeader, publicColumn } from '@/components/public-page'
+import { sourceUrl } from '@/components/site-footer'
+import { Link } from '@tanstack/react-router'
+import { ArrowUpRight, ChevronDown, Terminal } from 'lucide-react'
+import { useState } from 'react'
+import { RepositoryViewsDemo } from './repository-views-demo'
 import './marketing-landing-page.css'
 
-const INSTALL_HIGHLIGHT_MS = 2400
-
-export function MarketingLandingPage({
-  cliInstallCommands,
-  initialCliPlatform,
-}: {
-  cliInstallCommands: CliInstallCommands
-  initialCliPlatform: CliPlatform
-}): ReactElement {
-  const inverseTheme = useThemeType() === 'dark' ? 'light' : 'dark'
+export function MarketingLandingPage({ cliInstallCommands, initialCliPlatform }: CliInstallState) {
   const [platform, setPlatform] = useState(initialCliPlatform)
-  const [elements] = useState<LensElements>(() => ({
-    page: createRef(), privateLayer: createRef(), ring: createRef(), edge: createRef(), grip: createRef(), minorTicks: createRef(),
-    majorTicks: createRef(), ticks: createRef(), label: createRef(), cursor: createRef(), tally: createRef(),
-  }))
-  const { cursor, page, privateLayer, tally } = elements
-  const lens = useLens(elements)
-  const stopConfetti = useRef<() => void>(undefined)
-  const celebrate = useCallback(() => { stopConfetti.current = fireConfetti() }, [])
-  useEffect(() => () => stopConfetti.current?.(), [])
-  const progress = useNoteFinder(page, lens.frame, celebrate)
-  const [installCall, setInstallCall] = useState(0)
-  const callInstall = useCallback(() => setInstallCall(Date.now()), [])
-  useEffect(() => {
-    if (installCall === 0) return
-    const timer = window.setTimeout(() => setInstallCall(0), INSTALL_HIGHLIGHT_MS)
-    return () => clearTimeout(timer)
-  }, [installCall])
-  const content = {
-    commands: cliInstallCommands, initialPlatform: initialCliPlatform, installCalled: installCall !== 0,
-    onInstallCall: callInstall, onPlatformChange: setPlatform, platform,
-  }
 
   return (
-    <div className={cn('marketing-page landing relative min-h-dvh overflow-clip bg-background font-sans text-base leading-normal text-foreground antialiased', lens.ready && 'lens-ready', lens.on ? 'lens-on' : 'lens-off', lens.holding && 'lens-holding')} data-scope-page="landing" ref={page}>
-      <a className="fixed top-2.5 left-2.5 z-40 -translate-y-[160%] bg-foreground px-4 py-2.5 text-background focus:translate-y-0" href="#main-content">Skip to content</a>
-      <div className="landing-layer" data-view="public">
-        <LandingContent {...content} view="public" />
+    <div className="landing min-h-dvh bg-background font-sans text-foreground antialiased">
+      <a className="fixed left-4 top-2 z-10 -translate-y-[150%] bg-foreground px-4 py-2 text-background focus:translate-y-0" href="#main-content">
+        Skip to content
+      </a>
+      <div className={publicColumn}>
+        <PublicHeader logoClassName="h-7 max-sm:h-6">
+          <Link className="rounded-[10px] border border-border px-4 py-2 text-sm font-medium hover:border-foreground" params={{ _splat: '' }} search={{ redirect_url: '/' }} to="/sign-in/$" viewTransition>
+            Sign in
+          </Link>
+        </PublicHeader>
+        <main className="outline-none" id="main-content" tabIndex={-1}>
+          <section className="landing-hero text-center">
+            <h1>One repository. <span>Many ways to contribute.</span></h1>
+            <p>
+              Share just the code you want help with.{' '}
+              <span>Contributors propose fixes. You decide what to merge.</span>
+            </p>
+            <div className="mt-7 flex items-center justify-center gap-6 text-[15px] font-medium max-sm:gap-4 max-sm:text-sm">
+              <a
+                className="inline-flex min-h-12 items-center gap-2.5 rounded-[10px] bg-foreground px-5 text-background hover:opacity-85 max-sm:px-4"
+                href="#install"
+                onClick={() => captureMarketingCtaClick({ action: 'scroll_install', platform })}
+              >
+                <Terminal aria-hidden className="size-[18px]" /> Install Scope
+              </a>
+              <a className="inline-flex min-h-11 items-center gap-1.5 hover:text-success-strong" href={sourceUrl}>
+                Explore a repo <ArrowUpRight aria-hidden className="size-4" />
+              </a>
+            </div>
+          </section>
+          <RepositoryViewsDemo />
+          <section className="landing-details" id="install" tabIndex={-1}>
+            <div>
+              <h2>Get started in minutes.</h2>
+              <ol>
+                <li>Install Scope from your terminal.</li>
+                <li>Run <code>scope init</code> in your Git repository.</li>
+                <li>
+                  <details className="group">
+                    <summary className="inline-flex cursor-pointer items-center gap-1.5 text-success-strong hover:underline">
+                      Create your first view
+                      <ChevronDown aria-hidden className="size-4 group-open:rotate-180" />
+                    </summary>
+                    <p className="my-3 text-sm">Label the files you want to share as <code>docs</code> in the editor. The Guides view stays local until you publish it.</p>
+                    <CopyableCodeBlock
+                      copyLabel="Copy Guides view commands"
+                      value={'scope view add-zone docs\nscope view add guides --name Guides --zone docs\nscope visibility edit'}
+                    />
+                  </details>
+                </li>
+              </ol>
+            </div>
+            <CliInstallCommand
+              codeBlockClassName="landing-command border-0 py-2 shadow-none [&_pre]:pr-14 [&_pre]:sm:text-sm"
+              commands={cliInstallCommands}
+              initialPlatform={initialCliPlatform}
+              onPlatformChange={setPlatform}
+              platform={platform}
+            />
+          </section>
+        </main>
+        <PublicFooter label="Project" />
       </div>
-      <div aria-hidden className={cn('landing-layer landing-private', inverseTheme)} data-view="private" inert ref={privateLayer}>
-        <LandingContent {...content} view="private" />
-      </div>
-      <LensRing
-        elements={elements}
-        highlight={progress.justFound}
-        inverseTheme={inverseTheme}
-        label={progress.justFound ? progress.found === progress.total ? 'found them all' : `found ${progress.found} of ${progress.total}` : lens.touch ? 'drag' : 'hold'}
-        showLabel={progress.justFound || lens.hint}
-      />
-      <LensCursor ref={cursor} />
-      <FoundTally found={progress.found} inverseTheme={inverseTheme} moreBelow={progress.moreBelow} ref={tally} total={progress.total} visible={lens.holding} />
-      <p className={cn('landing-toast pointer-events-none fixed bottom-5 left-6 z-[21] font-mono text-xs text-muted-foreground', lens.message && 'is-visible')} role="status">{lens.message}</p>
     </div>
   )
 }

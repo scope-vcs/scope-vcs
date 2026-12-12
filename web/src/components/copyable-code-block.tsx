@@ -59,11 +59,10 @@ export function CopyableCodeBlock({
           <TooltipTrigger asChild>
             <Button
               aria-label={copied ? 'Copied' : copyLabel}
-              className="absolute inset-y-0 right-2 my-auto bg-secondary/80 text-muted-foreground hover:border-border-strong hover:bg-secondary hover:text-foreground"
+              className="absolute inset-y-0 right-2 my-auto bg-current/10 text-inherit hover:bg-current/20 focus-visible:outline-current"
               onClick={() => void copyToClipboard()}
               size="icon-sm"
               type="button"
-              variant="secondary"
             >
               {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
             </Button>

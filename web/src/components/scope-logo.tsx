@@ -1,29 +1,25 @@
 import { cn } from '@/lib/utils'
 import { scopeBrand } from '@/lib/brand'
 
+const logoStyle = 'block shrink-0 bg-foreground mask-contain mask-no-repeat forced-colors:bg-[CanvasText] forced-colors:forced-color-adjust-none'
+
 export function ScopeLogo({ className }: { className?: string }) {
   return (
-    <img
-      alt="Scope"
-      className={cn('block h-6 w-auto shrink-0 brightness-0 dark:invert', className)}
-      decoding="async"
-      height={24}
-      src={scopeBrand.lockup}
-      width={93.3617}
+    <span
+      aria-label="Scope"
+      role="img"
+      className={cn(logoStyle, 'aspect-[93.3617/24] h-6', className)}
+      style={{ maskImage: `url(${scopeBrand.lockup})` }}
     />
   )
 }
 
 export function ScopeMark({ className }: { className?: string }) {
   return (
-    <img
-      alt=""
+    <span
       aria-hidden
-      className={cn('block size-5 shrink-0 brightness-0 dark:invert', className)}
-      decoding="async"
-      height={24}
-      src={scopeBrand.mark}
-      width={24}
+      className={cn(logoStyle, 'size-5', className)}
+      style={{ maskImage: `url(${scopeBrand.mark})` }}
     />
   )
 }
