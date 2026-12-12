@@ -1,6 +1,5 @@
 use super::{
     RequestStore, RequestTransaction, acquire_aggregate_lock, entities,
-    integer_columns::i64_to_u64,
     repository_access::repository_access,
     request_discussion_actors::{github_accounts_by_ids, save_github_accounts},
     request_rows::{
@@ -8,6 +7,7 @@ use super::{
     },
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::error::PostgresError;
 use scope_domain::{
     github::account::GitHubAccount,
@@ -19,8 +19,7 @@ use scope_domain::{
     views::ViewId,
 };
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DatabaseBackend, EntityTrait, PaginatorTrait, QueryFilter,
-    Statement, TransactionTrait,
+    ColumnTrait, ConnectionTrait, EntityTrait, PaginatorTrait, QueryFilter, TransactionTrait,
 };
 
 #[derive(Clone, Debug)]
@@ -172,8 +171,7 @@ pub(super) async fn next_ask_number<C: ConnectionTrait>(
     repo_id: &str,
 ) -> Result<u64, PostgresError> {
     let highest = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .pg_one(
             "SELECT GREATEST(
                 COALESCE(MAX(ask_number), 0),
                 COALESCE(
@@ -191,12 +189,11 @@ pub(super) async fn next_ask_number<C: ConnectionTrait>(
             FROM scope_requests
             WHERE repo_id = $1",
             [repo_id.into()],
-        ))
+        )
         .await?
-        .map(|row| row.try_get::<i64>("", "highest"))
+        .map(|row| row.col::<i64>("highest"))
         .transpose()?
-        .map(|highest| i64_to_u64(highest, "request ask number"))
-        .transpose()?
+        .to_u64("request ask number")?
         .unwrap_or(0);
     highest
         .checked_add(1)
@@ -208,15 +205,16 @@ pub(super) async fn request_by_ask_number<C: ConnectionTrait>(
     repo_id: &str,
     ask_number: u64,
 ) -> Result<Option<Request>, PostgresError> {
+    use entities::request::{Column, Entity, Model};
     let Ok(ask_number) = i64::try_from(ask_number) else {
         return Ok(None);
     };
-    entities::request::Entity::find()
-        .filter(entities::request::Column::RepoId.eq(repo_id))
-        .filter(entities::request::Column::AskNumber.eq(ask_number))
+    Entity::find()
+        .filter(Column::RepoId.eq(repo_id))
+        .filter(Column::AskNumber.eq(ask_number))
         .one(conn)
         .await?
-        .map(entities::request::Model::try_into_domain)
+        .map(Model::try_into_domain)
         .transpose()
 }
 
@@ -225,12 +223,13 @@ pub(super) async fn open_asks_by_asker<C: ConnectionTrait>(
     repo_id: &str,
     asker_user_id: &str,
 ) -> Result<usize, PostgresError> {
-    let count = entities::request::Entity::find()
-        .filter(entities::request::Column::RepoId.eq(repo_id))
-        .filter(entities::request::Column::AskerUserId.eq(asker_user_id))
-        .filter(entities::request::Column::SubmittedAtUnix.is_null())
-        .filter(entities::request::Column::ClosedAtUnix.is_null())
-        .filter(entities::request::Column::MergedAtUnix.is_null())
+    use entities::request::{Column, Entity};
+    let count = Entity::find()
+        .filter(Column::RepoId.eq(repo_id))
+        .filter(Column::AskerUserId.eq(asker_user_id))
+        .filter(Column::SubmittedAtUnix.is_null())
+        .filter(Column::ClosedAtUnix.is_null())
+        .filter(Column::MergedAtUnix.is_null())
         .count(conn)
         .await?;
     usize::try_from(count).map_err(PostgresError::internal)

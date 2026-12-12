@@ -100,10 +100,11 @@ pub(super) async fn remove_member_attention<C: ConnectionTrait>(
     repo_id: &str,
     user_id: &str,
 ) -> Result<(), PostgresError> {
-    let requests = entities::request::Entity::find()
+    use entities::request::{Column, Entity};
+    let requests = Entity::find()
         .select_only()
-        .column(entities::request::Column::Id)
-        .filter(entities::request::Column::RepoId.eq(repo_id))
+        .column(Column::Id)
+        .filter(Column::RepoId.eq(repo_id))
         .into_query();
     entities::request_claim::Entity::delete_many()
         .filter(entities::request_claim::Column::ClaimerUserId.eq(user_id))
@@ -234,26 +235,22 @@ async fn save_attention<C: ConnectionTrait>(
     conn: &C,
     attention: &RequestAttention,
 ) -> Result<(), PostgresError> {
-    entities::request_attention_state::Entity::insert(
-        entities::request_attention_state::Model::from_domain(attention)?.into_active_model(),
-    )
-    .on_conflict(
-        OnConflict::columns([
-            entities::request_attention_state::Column::RequestId,
-            entities::request_attention_state::Column::UserId,
-        ])
-        .update_columns([
-            entities::request_attention_state::Column::State,
-            entities::request_attention_state::Column::Reason,
-            entities::request_attention_state::Column::ThroughActivityVersion,
-            entities::request_attention_state::Column::SnoozedUntilUnix,
-            entities::request_attention_state::Column::UpdatedAtUnix,
-            entities::request_attention_state::Column::Revision,
-        ])
-        .to_owned(),
-    )
-    .exec(conn)
-    .await?;
+    use entities::request_attention_state::{Column, Entity, Model};
+    Entity::insert(Model::from_domain(attention)?.into_active_model())
+        .on_conflict(
+            OnConflict::columns([Column::RequestId, Column::UserId])
+                .update_columns([
+                    Column::State,
+                    Column::Reason,
+                    Column::ThroughActivityVersion,
+                    Column::SnoozedUntilUnix,
+                    Column::UpdatedAtUnix,
+                    Column::Revision,
+                ])
+                .to_owned(),
+        )
+        .exec(conn)
+        .await?;
     Ok(())
 }
 
@@ -282,18 +279,14 @@ async fn save_claim<C: ConnectionTrait>(
     conn: &C,
     claim: &RequestClaim,
 ) -> Result<(), PostgresError> {
-    entities::request_claim::Entity::insert(
-        entities::request_claim::Model::from_domain(claim)?.into_active_model(),
-    )
-    .on_conflict(
-        OnConflict::column(entities::request_claim::Column::RequestId)
-            .update_columns([
-                entities::request_claim::Column::ClaimerUserId,
-                entities::request_claim::Column::UpdatedAtUnix,
-            ])
-            .to_owned(),
-    )
-    .exec(conn)
-    .await?;
+    use entities::request_claim::{Column, Entity, Model};
+    Entity::insert(Model::from_domain(claim)?.into_active_model())
+        .on_conflict(
+            OnConflict::column(Column::RequestId)
+                .update_columns([Column::ClaimerUserId, Column::UpdatedAtUnix])
+                .to_owned(),
+        )
+        .exec(conn)
+        .await?;
     Ok(())
 }

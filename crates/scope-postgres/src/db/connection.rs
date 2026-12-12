@@ -114,5 +114,5 @@ pub(super) async fn begin_metadata_read_snapshot(
         Some(AccessMode::ReadOnly),
     )
     .await
-    .map_err(PostgresError::internal)
+    .map_err(PostgresError::from)
 }

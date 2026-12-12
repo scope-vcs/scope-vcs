@@ -177,48 +177,40 @@ fn ensure_exact_visibility(visible: bool) -> Result<(), PostgresError> {
     }
 }
 
-pub(super) async fn request_invitee_map<C>(
+pub(super) async fn request_invitee_map<C: ConnectionTrait>(
     conn: &C,
     request_id: &str,
-) -> Result<BTreeMap<String, RequestInvitee>, PostgresError>
-where
-    C: ConnectionTrait,
-{
-    Ok(entities::request_invitee::Entity::find()
-        .filter(entities::request_invitee::Column::RequestId.eq(request_id.to_string()))
-        .order_by_asc(entities::request_invitee::Column::UserId)
+) -> Result<BTreeMap<String, RequestInvitee>, PostgresError> {
+    use entities::request_invitee::{Column, Entity, Model};
+    Ok(Entity::find()
+        .filter(Column::RequestId.eq(request_id.to_string()))
+        .order_by_asc(Column::UserId)
         .all(conn)
         .await?
         .into_iter()
-        .map(entities::request_invitee::Model::try_into_domain)
+        .map(Model::try_into_domain)
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
         .map(|invitee| (invitee.user_id.clone(), invitee))
         .collect())
 }
 
-pub(super) async fn request_is_invitee<C>(
+pub(super) async fn request_is_invitee<C: ConnectionTrait>(
     conn: &C,
     request_id: &str,
     user_id: &str,
-) -> Result<bool, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<bool, PostgresError> {
     entities::request_invitee::Entity::find_by_id((request_id.to_string(), user_id.to_string()))
         .one(conn)
         .await
         .map(|row| row.is_some())
-        .map_err(PostgresError::internal)
+        .map_err(PostgresError::from)
 }
 
-pub(super) async fn delete_request_invitees<C>(
+pub(super) async fn delete_request_invitees<C: ConnectionTrait>(
     conn: &C,
     request_id: &str,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     entities::request_invitee::Entity::delete_many()
         .filter(entities::request_invitee::Column::RequestId.eq(request_id.to_string()))
         .exec(conn)
@@ -226,37 +218,32 @@ where
     Ok(())
 }
 
-pub(super) async fn user_by_exact_handle<C>(
+pub(super) async fn user_by_exact_handle<C: ConnectionTrait>(
     conn: &C,
     handle: &str,
-) -> Result<Option<UserAccount>, PostgresError>
-where
-    C: ConnectionTrait,
-{
-    Ok(entities::user::Entity::find()
-        .filter(entities::user::Column::Handle.eq(handle.to_string()))
+) -> Result<Option<UserAccount>, PostgresError> {
+    use entities::user::{Column, Entity, Model};
+    Ok(Entity::find()
+        .filter(Column::Handle.eq(handle.to_string()))
         .one(conn)
         .await?
-        .map(entities::user::Model::into_domain))
+        .map(Model::into_domain))
 }
 
-async fn user_by_id<C>(conn: &C, user_id: &str) -> Result<Option<UserAccount>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+async fn user_by_id<C: ConnectionTrait>(
+    conn: &C,
+    user_id: &str,
+) -> Result<Option<UserAccount>, PostgresError> {
     Ok(entities::user::Entity::find_by_id(user_id.to_string())
         .one(conn)
         .await?
         .map(entities::user::Model::into_domain))
 }
 
-pub(super) async fn request_invitee_reads<C>(
+pub(super) async fn request_invitee_reads<C: ConnectionTrait>(
     conn: &C,
     request_id: &str,
-) -> Result<Vec<RequestInviteeRead>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Vec<RequestInviteeRead>, PostgresError> {
     let invitees = request_invitee_map(conn, request_id).await?;
     if invitees.is_empty() {
         return Ok(Vec::new());
@@ -280,10 +267,10 @@ where
     Ok(reads)
 }
 
-async fn insert_request_invitee<C>(conn: &C, invitee: &RequestInvitee) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+async fn insert_request_invitee<C: ConnectionTrait>(
+    conn: &C,
+    invitee: &RequestInvitee,
+) -> Result<(), PostgresError> {
     entities::request_invitee::Model::from_domain(invitee)?
         .into_active_model()
         .insert(conn)
@@ -291,14 +278,11 @@ where
     Ok(())
 }
 
-async fn delete_request_invitee<C>(
+async fn delete_request_invitee<C: ConnectionTrait>(
     conn: &C,
     request_id: &str,
     user_id: &str,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     let result = entities::request_invitee::Entity::delete_by_id((
         request_id.to_string(),
         user_id.to_string(),

@@ -1,10 +1,8 @@
-use crate::{
-    db::integer_columns::{i64_to_u64, u64_to_i64},
-    error::PostgresError,
-};
+use crate::db::{integer_columns::IntColExt, sql::RowExt};
+use crate::error::PostgresError;
 use scope_domain::{policy::ScopePath, views::ZoneId};
 use scope_vcs::{ChangeId, FileMode, ObjectId, ZoneEntry};
-use sea_orm::{DatabaseBackend, QueryResult, Statement, Value};
+use sea_orm::QueryResult;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeSlabRecord {
@@ -18,24 +16,20 @@ pub struct NativeSlabRecord {
     pub compressed_bytes: u64,
 }
 
-pub(super) fn statement(sql: &str, values: Vec<Value>) -> Statement {
-    Statement::from_sql_and_values(DatabaseBackend::Postgres, sql, values)
-}
-
 pub(super) const SLAB_COLUMNS: &str = "repo_id, incarnation_id, zone_id, slab_id, object_key, \
      min_seq, max_seq, compressed_bytes";
 
 impl NativeSlabRecord {
     pub(super) fn from_row(row: &QueryResult) -> Result<Self, PostgresError> {
         Ok(Self {
-            repo_id: row.try_get("", "repo_id")?,
-            incarnation_id: row.try_get("", "incarnation_id")?,
-            zone: zone(row.try_get::<String>("", "zone_id")?)?,
-            slab_id: row.try_get("", "slab_id")?,
-            object_key: row.try_get("", "object_key")?,
-            min_seq: seq(row.try_get("", "min_seq")?)?,
-            max_seq: seq(row.try_get("", "max_seq")?)?,
-            compressed_bytes: i64_to_u64(row.try_get("", "compressed_bytes")?, "slab size")?,
+            repo_id: row.col("repo_id")?,
+            incarnation_id: row.col("incarnation_id")?,
+            zone: row.zone("zone_id")?,
+            slab_id: row.col("slab_id")?,
+            object_key: row.col("object_key")?,
+            min_seq: row.seq("min_seq")?,
+            max_seq: row.seq("max_seq")?,
+            compressed_bytes: row.u64("compressed_bytes", "slab size")?,
         })
     }
 }
@@ -57,11 +51,31 @@ pub(super) fn change_id(raw: &str) -> Result<ChangeId, PostgresError> {
 }
 
 pub(super) fn seq(value: i64) -> Result<u64, PostgresError> {
-    i64_to_u64(value, "zone sequence")
+    value.to_u64("zone sequence")
+}
+
+pub(super) trait NativeRowExt {
+    fn zone(&self, column: &str) -> Result<ZoneId, PostgresError>;
+    fn seq(&self, column: &str) -> Result<u64, PostgresError>;
+    fn oid(&self, column: &str) -> Result<ObjectId, PostgresError>;
+}
+
+impl NativeRowExt for QueryResult {
+    fn zone(&self, column: &str) -> Result<ZoneId, PostgresError> {
+        zone(self.col(column)?)
+    }
+
+    fn seq(&self, column: &str) -> Result<u64, PostgresError> {
+        seq(self.col(column)?)
+    }
+
+    fn oid(&self, column: &str) -> Result<ObjectId, PostgresError> {
+        object_id(&self.col::<String>(column)?)
+    }
 }
 
 pub(super) fn seq_column(value: u64) -> Result<i64, PostgresError> {
-    u64_to_i64(value, "zone sequence")
+    value.to_i64("zone sequence")
 }
 
 pub(super) fn mode_code(mode: FileMode) -> i16 {
@@ -87,13 +101,13 @@ pub(super) fn path_entry(
     path: ScopePath,
     row: &QueryResult,
 ) -> Result<Option<ZoneEntry>, PostgresError> {
-    if row.try_get::<bool>("", "deleted")? {
+    if row.col::<bool>("deleted")? {
         return Ok(None);
     }
     Ok(Some(ZoneEntry {
         path,
-        mode: mode(row.try_get::<i16>("", "mode")?)?,
-        object_id: object_id(&row.try_get::<String>("", "object_id")?)?,
-        size_bytes: i64_to_u64(row.try_get("", "size_bytes")?, "object size")?,
+        mode: mode(row.col::<i16>("mode")?)?,
+        object_id: row.oid("object_id")?,
+        size_bytes: row.u64("size_bytes", "object size")?,
     }))
 }

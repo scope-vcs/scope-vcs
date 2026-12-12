@@ -1,6 +1,5 @@
-use super::{
-    RepositoryStore, entities, integer_columns::u64_to_i64, repository_access::repository_access,
-};
+use super::{RepositoryStore, entities, repository_access::repository_access};
+use crate::db::integer_columns::IntColExt;
 use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::error::PostgresError;
 use scope_domain::{
@@ -37,10 +36,7 @@ impl RepositoryStore {
                 id: Set(repo_id),
                 description: Set(record.description.clone()),
                 website_url: Set(record.website_url.clone()),
-                change_version: Set(u64_to_i64(
-                    record.change_version,
-                    "repository change version",
-                )?),
+                change_version: Set(record.change_version.to_i64("repository change version")?),
                 ..Default::default()
             }
             .update(&tx)

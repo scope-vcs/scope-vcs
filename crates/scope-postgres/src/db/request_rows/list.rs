@@ -1,7 +1,5 @@
-use crate::{
-    db::{entities, integer_columns},
-    error::PostgresError,
-};
+use crate::db::integer_columns::IntColExt;
+use crate::{db::entities, error::PostgresError};
 use scope_domain::{
     repository::access::RepositoryAccess,
     requests::{
@@ -99,18 +97,9 @@ impl RequestListModel {
         self,
         reader: RequestListReader<'_>,
     ) -> Result<RequestListRow, PostgresError> {
-        let submitted_at_unix = self
-            .submitted_at_unix
-            .map(|value| integer_columns::i64_to_u64(value, "request submission time"))
-            .transpose()?;
-        let closed_at_unix = self
-            .closed_at_unix
-            .map(|value| integer_columns::i64_to_u64(value, "request close time"))
-            .transpose()?;
-        let merged_at_unix = self
-            .merged_at_unix
-            .map(|value| integer_columns::i64_to_u64(value, "request merge time"))
-            .transpose()?;
+        let submitted_at_unix = self.submitted_at_unix.to_u64("request submission time")?;
+        let closed_at_unix = self.closed_at_unix.to_u64("request close time")?;
+        let merged_at_unix = self.merged_at_unix.to_u64("request merge time")?;
         let view = ViewId::parse(&self.audience).map_err(PostgresError::internal)?;
         let viewer_reads_change = request_change_visible(
             RequestChangeSubject {
@@ -147,10 +136,7 @@ impl RequestListModel {
                 change.with_placement_hidden()
             }
         });
-        let ask_number = self
-            .ask_number
-            .map(|number| integer_columns::i64_to_u64(number, "request ask number"))
-            .transpose()?;
+        let ask_number = self.ask_number.to_u64("request ask number")?;
         let handle = match (ask_number, &change) {
             (Some(number), _) => request_ask_handle(number),
             (None, Some(change)) => change.branch_name.clone(),
@@ -178,18 +164,9 @@ impl RequestListModel {
             submitted_at_unix,
             closed_at_unix,
             merged_at_unix,
-            created_at_unix: integer_columns::i64_to_u64(
-                self.created_at_unix,
-                "request creation time",
-            )?,
-            updated_at_unix: integer_columns::i64_to_u64(
-                self.updated_at_unix,
-                "request update time",
-            )?,
-            activity_version: integer_columns::i64_to_u64(
-                self.activity_version,
-                "request activity version",
-            )?,
+            created_at_unix: self.created_at_unix.to_u64("request creation time")?,
+            updated_at_unix: self.updated_at_unix.to_u64("request update time")?,
+            activity_version: self.activity_version.to_u64("request activity version")?,
             has_pushed_head: self.has_pushed_head,
             awaits_change: self.awaits_change,
             viewer_reads_change,
@@ -197,13 +174,10 @@ impl RequestListModel {
     }
 }
 
-pub(in crate::db) async fn request_list_page<C>(
+pub(in crate::db) async fn request_list_page<C: ConnectionTrait>(
     conn: &C,
     input: RequestListPageQuery<'_>,
-) -> Result<Vec<RequestListRow>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Vec<RequestListRow>, PostgresError> {
     request_list_rows(
         conn,
         request_list_select(&input)?,
@@ -216,14 +190,11 @@ where
     .await
 }
 
-pub(in crate::db) async fn request_list_rows<C>(
+pub(in crate::db) async fn request_list_rows<C: ConnectionTrait>(
     conn: &C,
     query: sea_orm::Select<entities::request::Entity>,
     reader: RequestListReader<'_>,
-) -> Result<Vec<RequestListRow>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Vec<RequestListRow>, PostgresError> {
     query
         .into_model::<RequestListModel>()
         .all(conn)
@@ -276,6 +247,7 @@ fn request_list_select(
 pub(in crate::db) fn request_list_condition(
     predicate: &RequestListPredicate<'_>,
 ) -> Result<Condition, PostgresError> {
+    use entities::request::Column;
     match predicate {
         RequestListPredicate::All(predicates) => predicates
             .iter()
@@ -288,24 +260,21 @@ pub(in crate::db) fn request_list_condition(
                 Ok(condition.add(request_list_condition(predicate)?))
             }),
         RequestListPredicate::View(view) => {
-            Ok(Condition::all()
-                .add(entities::request::Column::Audience.eq(view.as_str().to_string())))
+            Ok(Condition::all().add(Column::Audience.eq(view.as_str().to_string())))
         }
         RequestListPredicate::Submitted => {
-            Ok(Condition::all().add(entities::request::Column::SubmittedAtUnix.is_not_null()))
+            Ok(Condition::all().add(Column::SubmittedAtUnix.is_not_null()))
         }
         RequestListPredicate::Unsubmitted => Ok(Condition::all()
-            .add(entities::request::Column::SubmittedAtUnix.is_null())
-            .add(entities::request::Column::ClosedAtUnix.is_null())
-            .add(entities::request::Column::MergedAtUnix.is_null())),
-        RequestListPredicate::Asked => {
-            Ok(Condition::all().add(entities::request::Column::AskNumber.is_not_null()))
-        }
+            .add(Column::SubmittedAtUnix.is_null())
+            .add(Column::ClosedAtUnix.is_null())
+            .add(Column::MergedAtUnix.is_null())),
+        RequestListPredicate::Asked => Ok(Condition::all().add(Column::AskNumber.is_not_null())),
         RequestListPredicate::Closed => {
-            Ok(Condition::all().add(entities::request::Column::ClosedAtUnix.is_not_null()))
+            Ok(Condition::all().add(Column::ClosedAtUnix.is_not_null()))
         }
         RequestListPredicate::Author(viewer_user_id) => {
-            Ok(Condition::all().add(entities::request::Column::AuthorUserId.eq(*viewer_user_id)))
+            Ok(Condition::all().add(Column::AuthorUserId.eq(*viewer_user_id)))
         }
         RequestListPredicate::Invitee(viewer_user_id) => {
             Ok(Condition::all().add(Expr::exists(invitation_of(viewer_user_id))))
@@ -314,57 +283,56 @@ pub(in crate::db) fn request_list_condition(
 }
 
 fn invitation_of(viewer_user_id: &str) -> sea_orm::sea_query::SelectStatement {
+    use entities::request_invitee::{Column, Entity};
     Query::select()
         .expr(Expr::val(1))
-        .from(entities::request_invitee::Entity)
+        .from(Entity)
         .and_where(
-            Expr::col((
-                entities::request_invitee::Entity,
-                entities::request_invitee::Column::RequestId,
-            ))
-            .equals((entities::request::Entity, entities::request::Column::Id)),
+            Expr::col((Entity, Column::RequestId))
+                .equals((entities::request::Entity, entities::request::Column::Id)),
         )
-        .and_where(entities::request_invitee::Column::UserId.eq(viewer_user_id))
+        .and_where(Column::UserId.eq(viewer_user_id))
         .to_owned()
 }
 
 pub(in crate::db) fn request_list_projection(
     viewer_user_id: Option<&str>,
 ) -> sea_orm::Select<entities::request::Entity> {
-    entities::request::Entity::find()
+    use entities::request::{Column, Entity};
+    Entity::find()
         .select_only()
-        .column(entities::request::Column::Id)
-        .column(entities::request::Column::Name)
-        .column(entities::request::Column::AskNumber)
-        .column(entities::request::Column::Title)
-        .column(entities::request::Column::AuthorUserId)
-        .column(entities::request::Column::AuthorRole)
-        .column(entities::request::Column::Audience)
-        .column(entities::request::Column::HeadOid)
-        .column(entities::request::Column::BaseKind)
-        .column(entities::request::Column::ReviewBaseOid)
-        .column(entities::request::Column::ParentRequestId)
-        .column(entities::request::Column::ParentRevisionId)
-        .column(entities::request::Column::ParentHeadOid)
-        .column(entities::request::Column::BaseVersion)
-        .column(entities::request::Column::MainAncestorOid)
-        .column(entities::request::Column::StackStatus)
-        .column(entities::request::Column::StackDepth)
-        .column(entities::request::Column::PushedAtUnix)
-        .column(entities::request::Column::SubmittedAtUnix)
-        .column(entities::request::Column::ClosedAtUnix)
-        .column(entities::request::Column::MergedAtUnix)
-        .column(entities::request::Column::CreatedAtUnix)
-        .column(entities::request::Column::UpdatedAtUnix)
-        .column(entities::request::Column::ActivityVersion)
+        .column(Column::Id)
+        .column(Column::Name)
+        .column(Column::AskNumber)
+        .column(Column::Title)
+        .column(Column::AuthorUserId)
+        .column(Column::AuthorRole)
+        .column(Column::Audience)
+        .column(Column::HeadOid)
+        .column(Column::BaseKind)
+        .column(Column::ReviewBaseOid)
+        .column(Column::ParentRequestId)
+        .column(Column::ParentRevisionId)
+        .column(Column::ParentHeadOid)
+        .column(Column::BaseVersion)
+        .column(Column::MainAncestorOid)
+        .column(Column::StackStatus)
+        .column(Column::StackDepth)
+        .column(Column::PushedAtUnix)
+        .column(Column::SubmittedAtUnix)
+        .column(Column::ClosedAtUnix)
+        .column(Column::MergedAtUnix)
+        .column(Column::CreatedAtUnix)
+        .column(Column::UpdatedAtUnix)
+        .column(Column::ActivityVersion)
         .expr_as(
-            Expr::col(entities::request::Column::PushedAtUnix).is_not_null(),
+            Expr::col(Column::PushedAtUnix).is_not_null(),
             "has_pushed_head",
         )
         .expr_as(
-            Expr::col(entities::request::Column::AskNumber)
+            Expr::col(Column::AskNumber)
                 .is_not_null()
-                .and(Expr::col(entities::request::Column::PushedAtUnix).is_null()),
+                .and(Expr::col(Column::PushedAtUnix).is_null()),
             "awaits_change",
         )
         .expr_as(

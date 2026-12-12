@@ -1,14 +1,13 @@
+use super::rows::NativeRowExt;
 use super::{
     manifests::{ManifestEdit, edit_manifest},
     object_rows::{commit_ops, require_zone_objects, upserted_objects, write_objects},
-    rows::{mode_code, seq, seq_column, statement},
+    rows::{mode_code, seq, seq_column},
 };
+use crate::db::sql::pg_statement;
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::{
-    db::{
-        NativeVcsStore,
-        integer_columns::u64_to_i64,
-        json::{decode_json, encode_json},
-    },
+    db::{NativeVcsStore, json::encode_json},
     error::PostgresError,
 };
 use scope_domain::{repo_config::RepoConfig, views::ZoneId};
@@ -81,12 +80,12 @@ impl NativeVcsStore {
         repo_id: &str,
     ) -> Result<Option<u64>, PostgresError> {
         self.db
-            .query_one_raw(statement(
+            .pg_one(
                 "SELECT change_version FROM scope_repositories WHERE id = $1",
                 vec![repo_id.into()],
-            ))
+            )
             .await?
-            .map(|row| seq(row.try_get("", "change_version")?))
+            .map(|row| row.seq("change_version"))
             .transpose()
     }
 
@@ -99,7 +98,7 @@ impl NativeVcsStore {
         policy_digest: &str,
     ) -> Result<(), PostgresError> {
         self.db
-            .execute_raw(statement(
+            .pg_run(
                 "UPDATE scope_vcs_zone_frontiers SET policy_digest = $4
                  WHERE repo_id = $1 AND zone_id = $2 AND head_seq = $3
                    AND policy_digest <> $4",
@@ -109,9 +108,8 @@ impl NativeVcsStore {
                     seq_column(head_seq)?.into(),
                     policy_digest.into(),
                 ],
-            ))
-            .await?;
-        Ok(())
+            )
+            .await
     }
 }
 
@@ -163,7 +161,7 @@ pub(super) async fn publish_commit(
     require_zone_objects(tx, &commit.repo_id, commit_ops(commit)).await?;
     publish_slabs(tx, commit, &heads).await?;
     if !heads.is_empty() {
-        tx.execute_raw(statement(
+        tx.pg_exec(
             "UPDATE scope_repositories
              SET publication_state = CASE
                      WHEN publication_state = 'AwaitingFirstPush' THEN 'Ready'
@@ -173,7 +171,7 @@ pub(super) async fn publish_commit(
                  content_version = change_version + 1
              WHERE id = $1",
             vec![commit.repo_id.as_str().into()],
-        ))
+        )
         .await?;
         let now_unix = u64::try_from(commit.occurred_at_unix).unwrap_or_default();
         super::advance_main(tx, &commit.repo_id, now_unix).await?;
@@ -186,14 +184,14 @@ pub(super) async fn commit_zones(
     commit: &NativeCommit,
 ) -> Result<BTreeMap<ZoneId, CommittedZone>, PostgresError> {
     let repo_seq = seq(tx
-        .query_one_raw(statement(
+        .pg_one(
             "SELECT COALESCE(MAX(last_repo_seq), 0) + 1 AS next
              FROM scope_vcs_zone_frontiers WHERE repo_id = $1",
             vec![commit.repo_id.as_str().into()],
-        ))
+        )
         .await?
         .ok_or_else(|| PostgresError::internal_message("repository sequence is missing"))?
-        .try_get("", "next")?)?;
+        .col("next")?)?;
     let mut zones = commit.zones.iter().collect::<Vec<_>>();
     zones.sort_by(|left, right| left.zone.cmp(&right.zone));
     let mut heads = BTreeMap::new();
@@ -211,22 +209,22 @@ pub(super) async fn fence_repository(
     expected_policy: Option<&RepoConfig>,
 ) -> Result<(), PostgresError> {
     let row = tx
-        .query_one_raw(statement(
+        .pg_one(
             "SELECT incarnation_id, repo_config FROM scope_repositories
              WHERE id = $1 FOR SHARE",
             vec![repo_id.into()],
-        ))
+        )
         .await?;
     let Some(row) = row else {
         return Err(PostgresError::not_found("repository not found"));
     };
-    if row.try_get::<String>("", "incarnation_id")? != incarnation_id {
+    if row.col::<String>("incarnation_id")? != incarnation_id {
         return Err(PostgresError::not_found("repository not found"));
     }
     let Some(expected) = expected_policy else {
         return Ok(());
     };
-    let stored: RepoConfig = decode_json(row.try_get("", "repo_config")?)?;
+    let stored: RepoConfig = row.json("repo_config")?;
     if stored.files != expected.files
         || stored.views() != expected.views()
         || stored.history != expected.history
@@ -243,14 +241,13 @@ pub(super) async fn lock_repository(
     tx: &DatabaseTransaction,
     repo_id: &str,
 ) -> Result<(), PostgresError> {
-    tx.execute_raw(statement(
+    tx.pg_run(
         "SELECT pg_advisory_xact_lock(
             hashtextextended(current_schema() || ':native-vcs-commit:' || $1, 0)
          )",
         vec![repo_id.into()],
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }
 
 async fn commit_zone(
@@ -261,7 +258,7 @@ async fn commit_zone(
 ) -> Result<CommittedZone, PostgresError> {
     let repo_id = commit.repo_id.as_str();
     let row = tx
-        .query_one_raw(statement(
+        .pg_one(
             "WITH created AS (
                  INSERT INTO scope_vcs_zone_frontiers (repo_id, zone_id, head_seq, updated_at_unix)
                  VALUES ($1, $2, 0, $3) ON CONFLICT (repo_id, zone_id) DO NOTHING
@@ -276,11 +273,11 @@ async fn commit_zone(
                 zone.zone.as_str().into(),
                 commit.occurred_at_unix.max(0).into(),
             ],
-        ))
+        )
         .await?
         .ok_or_else(|| PostgresError::internal_message("zone frontier disappeared"))?;
-    let head = seq(row.try_get("", "head_seq")?)?;
-    let floor = seq(row.try_get("", "history_floor_seq")?)?;
+    let head = row.seq("head_seq")?;
+    let floor = row.seq("history_floor_seq")?;
     let pruned = |seq: u64| floor > 0 && seq <= floor;
     if zone.history_base_seq.is_some_and(pruned) {
         return Err(history_pruned(&zone.zone, floor));
@@ -315,7 +312,7 @@ async fn commit_zone(
         commit.occurred_at_unix,
     )
     .await?;
-    tx.execute_raw(statement(
+    tx.pg_exec(
         "INSERT INTO scope_vcs_delta_log (
             repo_id, zone_id, zone_seq, repo_seq, change_id, parent_seq, author_id, message,
             occurred_at_unix, ops_json
@@ -332,10 +329,10 @@ async fn commit_zone(
             delta.occurred_at_unix.into(),
             encode_json(&delta.ops)?.into(),
         ],
-    ))
+    )
     .await?;
     record_path_states(tx, repo_id, &zone.zone, &delta).await?;
-    tx.execute_raw(statement(
+    tx.pg_exec(
         "UPDATE scope_vcs_zone_frontiers
          SET head_seq = $3, updated_at_unix = $4, last_change_id = $5, last_repo_seq = $6,
              policy_digest = CASE WHEN head_seq = 0 OR policy_digest = $7 THEN $7
@@ -350,7 +347,7 @@ async fn commit_zone(
             seq_column(repo_seq)?.into(),
             commit.policy_digest.as_str().into(),
         ],
-    ))
+    )
     .await?;
     Ok(CommittedZone {
         parent_seq: delta.parent_seq,
@@ -387,7 +384,7 @@ async fn paths_moved_since(
         .flat_map(|path| ancestors(path).into_iter().chain([path.clone()]))
         .collect::<Vec<_>>();
     Ok(tx
-        .query_one_raw(statement(
+        .pg_one(
             r#"SELECT 1 AS moved
              FROM scope_vcs_path_versions moved
              WHERE moved.repo_id = $1 AND moved.zone_id = $2 AND moved.zone_seq > $3
@@ -407,7 +404,7 @@ async fn paths_moved_since(
                 guarded.into(),
                 touched.into(),
             ],
-        ))
+        )
         .await?
         .is_some())
 }
@@ -439,7 +436,7 @@ pub(super) fn overlap_query(commit: &NativeCommit) -> Option<Statement> {
     if upserted.is_empty() {
         return None;
     }
-    Some(statement(
+    Some(pg_statement(
         r#"SELECT 1 AS overlap
              FROM unnest($3::text[], $4::text[], $5::bool[]) AS c(zone_id, path, strict)
              JOIN scope_vcs_path_versions existing ON existing.repo_id = $1
@@ -500,13 +497,13 @@ async fn record_path_states(
             }),
         })
         .collect::<Vec<_>>();
-    tx.execute_raw(statement(
+    tx.pg_exec(
         "UPDATE scope_vcs_path_versions SET is_latest = FALSE
          WHERE repo_id = $1 AND zone_id = $2 AND path = ANY($3::text[]) AND is_latest",
         vec![repo_id.into(), zone.as_str().into(), paths.into()],
-    ))
+    )
     .await?;
-    tx.execute_raw(statement(
+    tx.pg_run(
         "INSERT INTO scope_vcs_path_versions (
             repo_id, zone_id, path, zone_seq, mode, object_id, size_bytes, deleted, is_latest
          )
@@ -520,9 +517,8 @@ async fn record_path_states(
             seq_column(delta.zone_seq)?.into(),
             serde_json::Value::Array(rows).into(),
         ],
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }
 
 pub(super) async fn clear_pending_slabs(
@@ -535,11 +531,11 @@ pub(super) async fn clear_pending_slabs(
     }
     let expected = unique.len() as u64;
     let cleared = tx
-        .execute_raw(statement(
+        .pg_exec(
             "DELETE FROM scope_vcs_pending_slabs
              WHERE object_key = ANY($1::text[]) AND NOT reclaiming",
             vec![unique.into_iter().collect::<Vec<_>>().into()],
-        ))
+        )
         .await?
         .rows_affected();
     if cleared != expected {
@@ -563,7 +559,7 @@ async fn publish_slabs(
         .iter()
         .map(|(zone, head)| Ok((zone.as_str().to_string(), seq_column(head.zone_seq)?)))
         .collect::<Result<(Vec<_>, Vec<_>), PostgresError>>()?;
-    tx.execute_raw(statement(
+    tx.pg_run(
         "UPDATE scope_vcs_slabs slab
          SET min_seq = head.seq, max_seq = head.seq
          FROM unnest($4::text[], $5::bigint[]) AS head(zone_id, seq)
@@ -582,9 +578,8 @@ async fn publish_slabs(
             head_zones.into(),
             head_seqs.into(),
         ],
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }
 
 pub(super) async fn write_slab_rows(
@@ -602,7 +597,7 @@ pub(super) async fn write_slab_rows(
         let seq = seq_column(heads.get(&slab.zone).map_or(0, |head| head.zone_seq))?;
         let key_version = i16::try_from(slab.key_version)
             .map_err(|_| PostgresError::invalid_input("slab key version is out of range"))?;
-        tx.execute_raw(statement(
+        tx.pg_exec(
             "INSERT INTO scope_vcs_slabs (
                 repo_id, incarnation_id, zone_id, slab_id, object_key, key_version, min_seq,
                 max_seq, compressed_bytes, created_at_unix
@@ -614,10 +609,10 @@ pub(super) async fn write_slab_rows(
                 slab.object_key.as_str().into(),
                 key_version.into(),
                 seq.into(),
-                u64_to_i64(slab.compressed_bytes, "slab size")?.into(),
+                slab.compressed_bytes.to_i64("slab size")?.into(),
                 incarnation_id.into(),
             ],
-        ))
+        )
         .await?;
     }
     Ok(())

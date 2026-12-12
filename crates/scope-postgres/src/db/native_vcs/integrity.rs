@@ -1,8 +1,10 @@
-use super::rows::{NativeSlabRecord, statement, zone};
+use super::rows::NativeRowExt;
+use super::rows::{NativeSlabRecord, zone};
 use super::{
     NativePendingSlab,
     archive::{self, NativeArchiveLocation, NativeHistoryCoverage},
 };
+use crate::db::sql::{PgConnExt, RowExt};
 use crate::db::{NativeVcsStore, begin_metadata_read_snapshot};
 use anyhow::{Context, Result};
 use scope_domain::views::ZoneId;
@@ -86,10 +88,10 @@ impl Cursor {
         sql: &str,
         values: Vec<Value>,
     ) -> Result<Self> {
-        tx.execute_raw(statement(
+        tx.pg_exec(
             &format!("DECLARE {name} NO SCROLL CURSOR FOR {sql}"),
             values,
-        ))
+        )
         .await?;
         Ok(Self {
             name: Some(name),
@@ -103,10 +105,7 @@ impl Cursor {
             return Ok(None);
         }
         if self.pending.len() == 0 {
-            self.pending = tx
-                .query_all_raw(statement(&self.fetch, vec![]))
-                .await?
-                .into_iter();
+            self.pending = tx.pg_all(&self.fetch, vec![]).await?.into_iter();
         }
         let next = self.pending.next();
         if next.is_none() {
@@ -149,31 +148,31 @@ impl NativeVcsStore {
     pub async fn integrity_snapshot(&self, repo_id: &str) -> Result<(Snapshot, Report)> {
         let tx = begin_metadata_read_snapshot(&self.db).await?;
         let row = tx
-            .query_one_raw(statement(
+            .pg_one(
                 "SELECT incarnation_id, repo_config, pg_database_size(current_database()) AS database_bytes
              FROM scope_repositories WHERE id = $1",
                 vec![repo_id.into()],
-            ))
+            )
             .await?
             .context("repository not found")?;
         let mut report = Report {
             repo_id: repo_id.into(),
-            incarnation_id: row.try_get("", "incarnation_id")?,
-            database_bytes: row.try_get("", "database_bytes")?,
+            incarnation_id: row.col("incarnation_id")?,
+            database_bytes: row.col("database_bytes")?,
             ..Default::default()
         };
-        let config = serde_json::from_value(row.try_get("", "repo_config")?)?;
+        let config = serde_json::from_value(row.col("repo_config")?)?;
         references::check(&tx, &mut report, &config).await?;
-        for prior in tx.query_all_raw(statement(
+        for prior in tx.pg_all(
             "SELECT key_version, count(*) AS copies FROM (
                 SELECT key_version FROM scope_vcs_slabs WHERE repo_id = $1 AND incarnation_id <> $2
                 UNION ALL
                 SELECT key_version FROM scope_vcs_retired_slabs WHERE repo_id = $1 AND incarnation_id <> $2
              ) previous GROUP BY key_version",
             vec![repo_id.into(), report.incarnation_id.as_str().into()],
-        )).await? {
-            let version: i16 = prior.try_get("", "key_version")?;
-            let copies: i64 = prior.try_get("", "copies")?;
+        ).await? {
+            let version: i16 = prior.col("key_version")?;
+            let copies: i64 = prior.col("copies")?;
             report.previous_incarnation_slabs_by_key.insert(version.try_into()?, copies.try_into()?);
         }
         let inline = Cursor::open(
@@ -241,10 +240,10 @@ impl Snapshot {
             return Ok(None);
         };
         Ok(Some(Inline {
-            zone: zone(row.try_get("", "zone_id")?)?,
-            id: row.try_get("", "object_id")?,
-            size: row.try_get("", "size_bytes")?,
-            bytes: row.try_get("", "inline_bytes")?,
+            zone: row.zone("zone_id")?,
+            id: row.col("object_id")?,
+            size: row.col("size_bytes")?,
+            bytes: row.col("inline_bytes")?,
         }))
     }
 
@@ -254,9 +253,9 @@ impl Snapshot {
         };
         Ok(Some(Slab {
             record: NativeSlabRecord::from_row(&row)?,
-            key_version: u32::try_from(row.try_get::<i16>("", "key_version")?)?,
-            retired: row.try_get("", "retired")?,
-            members: serde_json::from_value(row.try_get("", "members")?)?,
+            key_version: u32::try_from(row.col::<i16>("key_version")?)?,
+            retired: row.col("retired")?,
+            members: serde_json::from_value(row.col("members")?)?,
         }))
     }
 
@@ -290,11 +289,11 @@ impl Snapshot {
             return Ok(None);
         };
         Ok(Some(NativePendingSlab {
-            repo_id: row.try_get("", "repo_id")?,
-            incarnation_id: row.try_get("", "incarnation_id")?,
-            zone: zone(row.try_get("", "zone_id")?)?,
-            slab_id: row.try_get("", "slab_id")?,
-            object_key: row.try_get("", "object_key")?,
+            repo_id: row.col("repo_id")?,
+            incarnation_id: row.col("incarnation_id")?,
+            zone: row.zone("zone_id")?,
+            slab_id: row.col("slab_id")?,
+            object_key: row.col("object_key")?,
         }))
     }
 

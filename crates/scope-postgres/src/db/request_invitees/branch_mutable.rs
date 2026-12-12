@@ -20,13 +20,14 @@ impl RequestStore {
         repository_id: &str,
         actor_user_id: &str,
     ) -> Result<Vec<(scope_domain::requests::Request, bool)>, PostgresError> {
+        use entities::request::{Column, Entity};
         let lifecycle = REQUEST_BRANCH_MUTABLE_STATES
             .into_iter()
             .fold(Condition::any(), |condition, state| {
                 condition.add(request_state_condition(state))
             });
-        entities::request::Entity::find()
-            .filter(entities::request::Column::RepoId.eq(repository_id))
+        Entity::find()
+            .filter(Column::RepoId.eq(repository_id))
             .filter(lifecycle)
             .column_as(
                 Expr::cust_with_values(
@@ -36,7 +37,7 @@ impl RequestStore {
                 ),
                 "is_invitee",
             )
-            .order_by_asc(entities::request::Column::Id)
+            .order_by_asc(Column::Id)
             .into_model::<BranchMutableRequestRow>()
             .all(self.db.as_ref())
             .await?

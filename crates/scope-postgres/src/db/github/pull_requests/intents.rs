@@ -1,10 +1,10 @@
 use super::{REQUEUE, github_pull_request};
 use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::{
     db::{
         RequestStore,
         github::{connections::repository_github_connection, pushes::acquire_github_push_lock},
-        integer_columns::u64_to_i64,
         repository_access::repository_views,
         request_rows::request_by_id,
         request_stack,
@@ -16,7 +16,7 @@ use scope_domain::{
     requests::{GitHubBranch, GitHubPushDestination, Request, carrier_pull_request_base},
     views::Views,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement, TransactionTrait};
+use sea_orm::{ConnectionTrait, DatabaseTransaction, TransactionTrait};
 use std::collections::BTreeSet;
 
 impl RequestStore {
@@ -104,9 +104,8 @@ pub(in crate::db) async fn queue_carrier_for_pushed_head<C: ConnectionTrait>(
         ..
     } = &context;
     let destination = GitHubPushDestination::of(connection);
-    let now = u64_to_i64(now_unix, "GitHub pull request time")?;
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    let now = now_unix.to_i64("GitHub pull request time")?;
+    conn.pg_exec(
         format!(
             "INSERT INTO scope_github_pull_requests AS pull_request (request_id, repo_id,
                 installation_id, github_repository_id, github_full_name, intent, intent_base,
@@ -145,14 +144,20 @@ pub(in crate::db) async fn queue_carrier_for_pushed_head<C: ConnectionTrait>(
         [
             request.id.clone().into(),
             request.repo_id.clone().into(),
-            u64_to_i64(destination.installation_id, "GitHub installation id")?.into(),
-            u64_to_i64(destination.github_repository_id, "GitHub repository id")?.into(),
+            destination
+                .installation_id
+                .to_i64("GitHub installation id")?
+                .into(),
+            destination
+                .github_repository_id
+                .to_i64("GitHub repository id")?
+                .into(),
             destination.github_full_name.into(),
             base.as_str().into(),
             head_oid.into(),
             now.into(),
         ],
-    ))
+    )
     .await?;
     match context.base(conn).await? {
         Some(base_after_write) if base_after_write != base => {
@@ -174,8 +179,7 @@ pub(in crate::db) async fn queue_carriers_for_repository<C: ConnectionTrait>(
     now_unix: u64,
 ) -> Result<(), PostgresError> {
     let pushed = conn
-        .query_all_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .pg_all(
             "SELECT latest.request_id, latest.target_oid FROM (
                 SELECT DISTINCT ON (push.request_id) push.request_id, push.target_oid,
                        push.kind, push.state
@@ -188,11 +192,11 @@ pub(in crate::db) async fn queue_carriers_for_repository<C: ConnectionTrait>(
              WHERE latest.kind = 'push' AND latest.state = 'succeeded'
              ORDER BY latest.request_id",
             [repo_id.into()],
-        ))
+        )
         .await?;
     for row in pushed {
-        let request_id: String = row.try_get("", "request_id")?;
-        let head_oid: String = row.try_get("", "target_oid")?;
+        let request_id: String = row.col("request_id")?;
+        let head_oid: String = row.col("target_oid")?;
         queue_carrier_for_pushed_head(conn, &request_id, &head_oid, now_unix).await?;
     }
     Ok(())
@@ -261,8 +265,7 @@ async fn lock_carriers<C: ConnectionTrait>(
 ) -> Result<LockedCarriers, PostgresError> {
     let mut open = Vec::new();
     for locked in conn
-        .query_all_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .pg_all(
             "SELECT request_id, intent FROM scope_github_pull_requests
               WHERE repo_id = $1 AND request_id = ANY($2)
               ORDER BY request_id COLLATE \"C\" FOR NO KEY UPDATE",
@@ -270,11 +273,11 @@ async fn lock_carriers<C: ConnectionTrait>(
                 repo_id.into(),
                 request_ids.into_iter().collect::<Vec<_>>().into(),
             ],
-        ))
+        )
         .await?
     {
-        if locked.try_get::<String>("", "intent")? == "open" {
-            open.push(locked.try_get("", "request_id")?);
+        if locked.col::<String>("intent")? == "open" {
+            open.push(locked.col("request_id")?);
         }
     }
     Ok(LockedCarriers { open })
@@ -286,8 +289,7 @@ async fn move_carrier_base<C: ConnectionTrait>(
     base: &str,
     now_unix: u64,
 ) -> Result<(), PostgresError> {
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.pg_run(
         format!(
             "UPDATE scope_github_pull_requests pull_request SET intent_base = $2,
                 next_attempt_at_unix = CASE WHEN pull_request.job_state = 'running'
@@ -299,9 +301,8 @@ async fn move_carrier_base<C: ConnectionTrait>(
         [
             request_id.into(),
             base.into(),
-            u64_to_i64(now_unix, "GitHub pull request time")?.into(),
+            now_unix.to_i64("GitHub pull request time")?.into(),
         ],
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }

@@ -1,17 +1,16 @@
+use super::rows::NativeRowExt;
 use super::{
     commit::{NativeCommit, fence_repository, overlap_query, publish_commit},
-    rows::{seq, statement, zone, zone_ids},
+    rows::zone_ids,
 };
+use crate::db::sql::{PgConnExt, RowExt};
 use crate::{
-    db::{
-        NativeVcsStore,
-        json::{decode_json, encode_json},
-    },
+    db::{NativeVcsStore, json::encode_json},
     error::PostgresError,
 };
 use scope_domain::views::{ViewId, ZoneId};
 use scope_vcs::ApplyResponse;
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement};
+use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use std::collections::BTreeMap;
 
 const RECEIPT_TTL_SECONDS: i64 = 24 * 60 * 60;
@@ -47,8 +46,7 @@ impl NativeVcsStore {
         now_unix: i64,
     ) -> Result<(), PostgresError> {
         self.db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_exec(
                 "WITH expired AS (
                      DELETE FROM scope_vcs_push_receipts
                      WHERE ticket_id IN (
@@ -63,11 +61,10 @@ impl NativeVcsStore {
                      LIMIT 256 FOR UPDATE SKIP LOCKED
                  )",
                 [now_unix.into()],
-            ))
+            )
             .await?;
         self.db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_run(
                 "INSERT INTO scope_vcs_upload_tickets (
                     ticket_id, repo_id, view_id, author_id, incarnation_id, policy_digest,
                     expected_zone_seqs_json, expires_at_unix
@@ -82,9 +79,8 @@ impl NativeVcsStore {
                     encode_json(&ticket.expected_zone_seqs)?.into(),
                     ticket.expires_at_unix.into(),
                 ],
-            ))
-            .await?;
-        Ok(())
+            )
+            .await
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_ticket"))]
@@ -94,26 +90,25 @@ impl NativeVcsStore {
     ) -> Result<Option<NativeUploadTicket>, PostgresError> {
         let Some(row) = self
             .db
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_one(
                 "SELECT ticket_id, repo_id, view_id, author_id, incarnation_id, policy_digest,
                         expected_zone_seqs_json, expires_at_unix
                  FROM scope_vcs_upload_tickets WHERE ticket_id = $1",
                 [ticket_id.into()],
-            ))
+            )
             .await?
         else {
             return Ok(None);
         };
         Ok(Some(NativeUploadTicket {
-            ticket_id: row.try_get("", "ticket_id")?,
-            repo_id: row.try_get("", "repo_id")?,
-            view: ViewId::parse(&row.try_get::<String>("", "view_id")?)?,
-            author_id: row.try_get("", "author_id")?,
-            incarnation_id: row.try_get("", "incarnation_id")?,
-            policy_digest: row.try_get("", "policy_digest")?,
-            expected_zone_seqs: decode_json(row.try_get("", "expected_zone_seqs_json")?)?,
-            expires_at_unix: row.try_get("", "expires_at_unix")?,
+            ticket_id: row.col("ticket_id")?,
+            repo_id: row.col("repo_id")?,
+            view: ViewId::parse(&row.col::<String>("view_id")?)?,
+            author_id: row.col("author_id")?,
+            incarnation_id: row.col("incarnation_id")?,
+            policy_digest: row.col("policy_digest")?,
+            expected_zone_seqs: row.json("expected_zone_seqs_json")?,
+            expires_at_unix: row.col("expires_at_unix")?,
         }))
     }
 
@@ -184,17 +179,16 @@ impl NativeVcsStore {
                 .view_zones(attempt.view)
                 .into_iter()
                 .collect::<Vec<_>>();
-            let heads = tx.query_all_raw(statement(
+            let heads = tx.pg_all(
                 "SELECT visible.zone_id, COALESCE(f.head_seq, 0) AS head_seq
                  FROM unnest($2::text[]) visible(zone_id)
                  LEFT JOIN scope_vcs_zone_frontiers f ON f.repo_id = $1 AND f.zone_id = visible.zone_id",
                 vec![commit.repo_id.as_str().into(), zone_ids(&visible).into()],
-            )).await?;
+            ).await?;
             for row in heads {
-                response.frontier.insert(
-                    zone(row.try_get("", "zone_id")?)?,
-                    seq(row.try_get("", "head_seq")?)?,
-                );
+                response
+                    .frontier
+                    .insert(row.zone("zone_id")?, row.seq("head_seq")?);
             }
             attempt.consume(&tx, &commit, &response).await?;
         }
@@ -216,7 +210,7 @@ impl NativePushAttempt<'_> {
         policy_digest: &str,
     ) -> Result<Option<ApplyResponse>, PostgresError> {
         let Some(row) = db
-            .query_one_raw(statement(
+            .pg_one(
                 "SELECT request_digest, response_json, policy_digest FROM scope_vcs_push_receipts
              WHERE ticket_id = $1 AND repo_id = $2 AND incarnation_id = $3
                AND author_id = $4 AND view_id = $5
@@ -228,22 +222,22 @@ impl NativePushAttempt<'_> {
                     author_id.into(),
                     self.view.as_str().into(),
                 ],
-            ))
+            )
             .await?
         else {
             return Ok(None);
         };
-        if row.try_get::<String>("", "policy_digest")? != policy_digest {
+        if row.col::<String>("policy_digest")? != policy_digest {
             return Err(PostgresError::conflict(
                 "repository visibility policy changed since the push",
             ));
         }
-        if row.try_get::<String>("", "request_digest")? != self.request_digest {
+        if row.col::<String>("request_digest")? != self.request_digest {
             return Err(PostgresError::conflict(
                 "upload ticket was used for a different change",
             ));
         }
-        decode_json(row.try_get("", "response_json")?).map(Some)
+        row.json("response_json").map(Some)
     }
 
     async fn consume(
@@ -253,7 +247,7 @@ impl NativePushAttempt<'_> {
         response: &ApplyResponse,
     ) -> Result<(), PostgresError> {
         let inserted = tx
-            .execute_raw(statement(
+            .pg_exec(
                 "WITH consumed AS (
                 DELETE FROM scope_vcs_upload_tickets
                 WHERE ticket_id = $1 AND repo_id = $2 AND incarnation_id = $3
@@ -279,7 +273,7 @@ impl NativePushAttempt<'_> {
                     encode_json(response)?.into(),
                     RECEIPT_TTL_SECONDS.into(),
                 ],
-            ))
+            )
             .await?
             .rows_affected();
         if inserted != 1 {

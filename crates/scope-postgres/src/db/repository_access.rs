@@ -1,8 +1,7 @@
+use super::joined_rows::{joined, prefixed_columns};
 use super::{RepositoryStore, begin_metadata_read_snapshot, entities};
-use super::{
-    integer_columns,
-    joined_rows::{joined, prefixed_columns},
-};
+use crate::db::integer_columns::IntColExt;
+use crate::db::sql::{PgConnExt, RowExt};
 use crate::error::PostgresError;
 use scope_domain::{
     repository::{
@@ -13,8 +12,8 @@ use scope_domain::{
     views::ViewId,
 };
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseTransaction, EntityTrait,
-    FromQueryResult, IdenStatic, QueryFilter, QueryResult, QuerySelect, Statement,
+    ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait, FromQueryResult, IdenStatic,
+    QueryFilter, QueryResult, QuerySelect,
 };
 
 #[derive(FromQueryResult)]
@@ -271,7 +270,7 @@ pub(super) async fn load_access<C: ConnectionTrait>(
     let context = access_context(row, viewer_user_id)?;
     Ok(Some(RepositoryAccessRead {
         context,
-        repo_config: super::decode_json(row.try_get("", "repo_config")?)?,
+        repo_config: super::decode_json(row.col("repo_config")?)?,
     }))
 }
 
@@ -280,13 +279,8 @@ async fn query_access<C: ConnectionTrait>(
     repo_id: &str,
     viewer_user_id: Option<&str>,
 ) -> Result<Vec<QueryResult>, PostgresError> {
-    Ok(conn
-        .query_all_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            access_sql(),
-            [repo_id.into(), viewer_user_id.into()],
-        ))
-        .await?)
+    conn.pg_all(access_sql(), [repo_id.into(), viewer_user_id.into()])
+        .await
 }
 
 fn access_context(
@@ -304,7 +298,7 @@ fn access_context(
         None
     };
     let config: scope_domain::repo_config::RepoConfig =
-        super::decode_json(row.try_get("", "repo_config")?)?;
+        super::decode_json(row.col("repo_config")?)?;
     let access = viewer_user_id.map_or_else(
         || RepositoryAccess::anonymous(config.views()),
         |user_id| {
@@ -373,12 +367,10 @@ async fn load_policy_config<C: ConnectionTrait>(
     ),
     PostgresError,
 > {
-    let (policy, config) = entities::repository::Entity::find_by_id(repo_id)
+    use entities::repository::{Column, Entity};
+    let (policy, config) = Entity::find_by_id(repo_id)
         .select_only()
-        .columns([
-            entities::repository::Column::Policy,
-            entities::repository::Column::RepoConfig,
-        ])
+        .columns([Column::Policy, Column::RepoConfig])
         .into_tuple::<(serde_json::Value, serde_json::Value)>()
         .one(conn)
         .await?
@@ -436,14 +428,8 @@ impl AccessRow {
             website_url: self.website_url,
             lifecycle_state: entities::decode_enum(self.publication_state)?,
             vcs_backend: entities::decode_enum(self.vcs_backend)?,
-            change_version: integer_columns::i64_to_u64(
-                self.change_version,
-                "repository change version",
-            )?,
-            content_version: integer_columns::i64_to_u64(
-                self.content_version,
-                "repository content version",
-            )?,
+            change_version: self.change_version.to_u64("repository change version")?,
+            content_version: self.content_version.to_u64("repository content version")?,
         })
     }
 }

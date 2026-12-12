@@ -1,9 +1,11 @@
+use super::rows::NativeRowExt;
 use super::{
     reads::NativePathState,
-    rows::{path_entry, seq, seq_column, statement, zone},
+    rows::{path_entry, seq_column},
 };
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::{
-    db::{NativeVcsStore, begin_metadata_read_snapshot, integer_columns::u64_to_i64},
+    db::{NativeVcsStore, begin_metadata_read_snapshot},
     error::PostgresError,
 };
 use scope_domain::{policy::ScopePath, views::ZoneId};
@@ -43,13 +45,13 @@ impl NativeVcsStore {
     ) -> Result<NativeMergeHistory, PostgresError> {
         let tx = begin_metadata_read_snapshot(self.db.as_ref()).await?;
         let history_floor_seq = tx
-            .query_one_raw(statement(
+            .pg_one(
                 "SELECT history_floor_seq FROM scope_vcs_zone_frontiers
                  WHERE repo_id = $1 AND zone_id = $2",
                 vec![repo_id.into(), zone.as_str().into()],
-            ))
+            )
             .await?
-            .map_or(Ok(0), |row| seq(row.try_get("", "history_floor_seq")?))?;
+            .map_or(Ok(0), |row| row.seq("history_floor_seq"))?;
         let current = path_states(&tx, repo_id, zone, paths, head_seq).await?;
         let moved = paths
             .iter()
@@ -87,25 +89,25 @@ impl NativeVcsStore {
         let tx = self.db.begin().await?;
         lock_repository(&tx, repo_id).await?;
         let Some(row) = tx
-            .query_one_raw(statement(
+            .pg_one(
                 "SELECT head_seq, history_floor_seq FROM scope_vcs_zone_frontiers
                  WHERE repo_id = $1 AND zone_id = $2 FOR UPDATE",
                 vec![repo_id.into(), zone.as_str().into()],
-            ))
+            )
             .await?
         else {
             return Ok(None);
         };
-        let head = seq(row.try_get("", "head_seq")?)?;
-        let floor = seq(row.try_get("", "history_floor_seq")?)?;
+        let head = row.seq("head_seq")?;
+        let floor = row.seq("history_floor_seq")?;
         let Some(target) = head
             .checked_sub(retention.keep_seqs.max(1))
             .filter(|target| *target > floor)
         else {
             return Ok(None);
         };
-        let next_floor = seq(tx
-            .query_one_raw(statement(
+        let next_floor = tx
+            .pg_one(
                 "SELECT COALESCE(MAX(zone_seq), 0) AS floor FROM scope_vcs_delta_log
                  WHERE repo_id = $1 AND zone_id = $2 AND zone_seq <= $3
                    AND occurred_at_unix < $4",
@@ -115,10 +117,10 @@ impl NativeVcsStore {
                     seq_column(target)?.into(),
                     retention.older_than_unix.into(),
                 ],
-            ))
+            )
             .await?
             .ok_or_else(|| PostgresError::internal_message("history floor query was empty"))?
-            .try_get("", "floor")?)?;
+            .seq("floor")?;
         if next_floor <= floor {
             return Ok(None);
         }
@@ -130,7 +132,7 @@ impl NativeVcsStore {
             ])
         };
         let dropped = tx
-            .query_all_raw(statement(
+            .pg_all(
                 "DELETE FROM scope_vcs_path_versions old
                  WHERE old.repo_id = $1 AND old.zone_id = $2 AND old.zone_seq <= $3
                    AND (
@@ -144,11 +146,11 @@ impl NativeVcsStore {
                    )
                  RETURNING old.object_id",
                 values()?,
-            ))
+            )
             .await?;
         let path_versions = dropped.len() as u64;
         let released = tx
-            .query_all_raw(statement(
+            .pg_all(
                 "DELETE FROM scope_vcs_request_objects requested
                  USING scope_vcs_request_revisions revision, scope_requests request
                  WHERE requested.repo_id = $1 AND requested.zone_id = $2
@@ -157,12 +159,12 @@ impl NativeVcsStore {
                    AND (request.merged_at_unix IS NOT NULL OR request.closed_at_unix IS NOT NULL)
                  RETURNING requested.object_id",
                 vec![repo_id.into(), zone.as_str().into()],
-            ))
+            )
             .await?;
         let dropped_ids = dropped
             .into_iter()
             .chain(released)
-            .filter_map(|row| row.try_get::<Option<String>>("", "object_id").transpose())
+            .filter_map(|row| row.col::<Option<String>>("object_id").transpose())
             .collect::<Result<BTreeSet<_>, _>>()?;
         let objects = drop_unreferenced_objects(
             &tx,
@@ -172,7 +174,7 @@ impl NativeVcsStore {
         )
         .await?;
         let deltas = tx
-            .query_one_raw(statement(
+            .pg_one(
                 "WITH pruned AS (
                    DELETE FROM scope_vcs_delta_log
                    WHERE repo_id = $1 AND zone_id = $2 AND zone_seq <= $3
@@ -185,16 +187,16 @@ impl NativeVcsStore {
                  )
                  SELECT count(*) AS deltas FROM pruned",
                 values()?,
-            ))
+            )
             .await?
             .ok_or_else(|| PostgresError::internal_message("history prune returned no count"))?
-            .try_get::<i64>("", "deltas")?;
+            .col::<i64>("deltas")?;
         let deltas = u64::try_from(deltas).unwrap_or_default();
-        tx.execute_raw(statement(
+        tx.pg_exec(
             "UPDATE scope_vcs_zone_frontiers SET history_floor_seq = $3
              WHERE repo_id = $1 AND zone_id = $2",
             values()?,
-        ))
+        )
         .await?;
         tx.commit().await?;
         Ok(Some(NativeHistoryPrune {
@@ -214,7 +216,7 @@ impl NativeVcsStore {
         limit: u64,
     ) -> Result<Vec<(String, ZoneId)>, PostgresError> {
         self.db
-            .query_all_raw(statement(
+            .pg_all(
                 "SELECT frontier.repo_id, frontier.zone_id
                  FROM scope_vcs_zone_frontiers frontier
                  CROSS JOIN LATERAL (
@@ -240,21 +242,16 @@ impl NativeVcsStore {
                  ORDER BY frontier.head_seq - archive.base DESC, frontier.repo_id, frontier.zone_id
                  LIMIT $3",
                 vec![
-                    u64_to_i64(retention.keep_seqs, "history retention")?.into(),
+                    retention.keep_seqs.to_i64("history retention")?.into(),
                     retention.older_than_unix.into(),
-                    u64_to_i64(limit, "history archive batch")?.into(),
+                    limit.to_i64("history archive batch")?.into(),
                     approvals.into(),
                     repos.into(),
                 ],
-            ))
+            )
             .await?
             .into_iter()
-            .map(|row| {
-                Ok((
-                    row.try_get("", "repo_id")?,
-                    zone(row.try_get("", "zone_id")?)?,
-                ))
-            })
+            .map(|row| Ok((row.col("repo_id")?, row.zone("zone_id")?)))
             .collect()
     }
 }
@@ -272,7 +269,7 @@ pub(super) async fn path_states<C: ConnectionTrait>(
         .collect::<Vec<_>>();
     let mut states = BTreeMap::new();
     for row in db
-        .query_all_raw(statement(
+        .pg_all(
             "SELECT probe.path, version.zone_seq, version.mode, version.object_id,
                     version.size_bytes, version.deleted
              FROM unnest($3::text[]) AS probe(path)
@@ -290,13 +287,13 @@ pub(super) async fn path_states<C: ConnectionTrait>(
                 raw.into(),
                 seq_column(at_seq)?.into(),
             ],
-        ))
+        )
         .await?
     {
-        let path = ScopePath::parse(&row.try_get::<String>("", "path")?)
-            .map_err(PostgresError::internal)?;
+        let path =
+            ScopePath::parse(&row.col::<String>("path")?).map_err(PostgresError::internal)?;
         let entry = path_entry(path.clone(), &row)?;
-        let last_seq = seq(row.try_get("", "zone_seq")?)?;
+        let last_seq = row.seq("zone_seq")?;
         states.insert(path, NativePathState { last_seq, entry });
     }
     Ok(states)

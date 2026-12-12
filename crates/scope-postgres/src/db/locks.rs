@@ -1,5 +1,8 @@
+use crate::db::sql::PgConnExt;
+#[cfg(test)]
+use crate::db::sql::RowExt;
 use crate::error::PostgresError;
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement};
+use sea_orm::DatabaseTransaction;
 
 const REPOSITORY: &str = "repository";
 const REPOSITORY_MAIN: &str = "repository-main";
@@ -68,13 +71,8 @@ async fn advisory_lock(
     namespace: &str,
     id: &str,
 ) -> Result<(), PostgresError> {
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
-        mode.sql(),
-        [format!("{namespace}:{id}").into()],
-    ))
-    .await?;
-    Ok(())
+    conn.pg_run(mode.sql(), [format!("{namespace}:{id}").into()])
+        .await
 }
 
 #[cfg(test)]
@@ -90,16 +88,13 @@ pub(super) async fn in_transaction<T>(
 }
 
 #[cfg(test)]
-pub(super) async fn backend_pid(conn: &impl ConnectionTrait) -> i32 {
-    conn.query_one_raw(Statement::from_string(
-        DatabaseBackend::Postgres,
-        "SELECT pg_backend_pid() AS pid",
-    ))
-    .await
-    .unwrap()
-    .unwrap()
-    .try_get("", "pid")
-    .unwrap()
+pub(super) async fn backend_pid(conn: &impl sea_orm::ConnectionTrait) -> i32 {
+    conn.pg_one("SELECT pg_backend_pid() AS pid", [])
+        .await
+        .unwrap()
+        .unwrap()
+        .col("pid")
+        .unwrap()
 }
 
 #[cfg(test)]
@@ -109,13 +104,12 @@ pub(super) async fn wait_for_transaction_waiter(
 ) -> i32 {
     tokio::time::timeout(std::time::Duration::from_secs(60), async {
         loop {
-            let waiting = store.db.query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            let waiting = store.db.pg_one(
                 "SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) LIMIT 1",
                 [blocker_pid.into()],
-            )).await.unwrap();
+            ).await.unwrap();
             if let Some(waiting) = waiting {
-                break waiting.try_get::<i32>("", "pid").unwrap();
+                break waiting.col::<i32>("pid").unwrap();
             }
             tokio::task::yield_now().await;
         }
@@ -125,13 +119,12 @@ pub(super) async fn wait_for_transaction_waiter(
 }
 
 #[cfg(test)]
-pub(super) async fn aggregate_lock_waiting<C: ConnectionTrait>(
+pub(super) async fn aggregate_lock_waiting<C: sea_orm::ConnectionTrait>(
     conn: &C,
     namespace: &str,
     id: &str,
 ) -> Result<bool, PostgresError> {
-    conn.query_one_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.pg_one(
         "WITH lock AS (
             SELECT hashtextextended(current_schema() || ':' || $1, 0) AS key
          )
@@ -144,11 +137,10 @@ pub(super) async fn aggregate_lock_waiting<C: ConnectionTrait>(
               AND waiter.objid::bigint = (lock.key & 4294967295)
          ) AS waiting",
         [format!("{namespace}:{id}").into()],
-    ))
+    )
     .await?
     .ok_or_else(|| PostgresError::internal_message("advisory lock waiter state missing"))?
-    .try_get::<bool>("", "waiting")
-    .map_err(PostgresError::internal)
+    .col::<bool>("waiting")
 }
 
 #[cfg(test)]

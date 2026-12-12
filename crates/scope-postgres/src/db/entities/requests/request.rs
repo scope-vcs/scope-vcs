@@ -1,12 +1,10 @@
-pub(crate) use super::base::BaseColumns;
 use super::*;
+use crate::db::integer_columns::IntColExt;
 use scope_domain::requests::{
     RequestAsk, RequestAskOrigin, RequestChange, RequestLifecycle, StoredRequest,
 };
 
-#[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-#[sea_orm(table_name = "scope_requests")]
-pub(crate) struct Model {
+define_entity!("scope_requests" {
     #[sea_orm(primary_key, auto_increment = false)]
     pub id: String,
     pub repo_id: String,
@@ -49,12 +47,7 @@ pub(crate) struct Model {
     pub merged_onto_main_oid: Option<String>,
     pub created_at_unix: i64,
     pub updated_at_unix: i64,
-}
-
-#[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-pub(crate) enum Relation {}
-
-impl ActiveModelBehavior for ActiveModel {}
+});
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ChangeColumns {
@@ -85,7 +78,7 @@ impl ChangeColumns {
             parent_request_id: base.parent_request_id,
             parent_revision_id: base.parent_revision_id,
             parent_head_oid: base.parent_head_oid,
-            base_version: Some(u64_to_i64(change.base_version, "request base version")?),
+            base_version: Some(change.base_version.to_i64("request base version")?),
             stack_status: Some(encode_enum(change.stack_status)?),
             stack_depth: Some(
                 change
@@ -95,7 +88,7 @@ impl ChangeColumns {
             ),
             main_ancestor_oid: Some(change.main_ancestor_oid.clone()),
             head_oid: Some(change.head_oid.clone()),
-            pushed_at_unix: optional_u64_to_i64(change.pushed_at_unix, "request push time")?,
+            pushed_at_unix: change.pushed_at_unix.to_i64("request push time")?,
         })
     }
 
@@ -137,12 +130,12 @@ impl ChangeColumns {
                     parent_head_oid: self.parent_head_oid,
                 }
                 .try_into_domain()?,
-                base_version: i64_to_u64(base_version, "request base version")?,
+                base_version: base_version.to_u64("request base version")?,
                 stack_status: decode_enum::<RequestStackStatus>(stack_status)?,
                 stack_depth: stack_depth.try_into().map_err(PostgresError::internal)?,
                 main_ancestor_oid,
                 head_oid,
-                pushed_at_unix: optional_i64_to_u64(self.pushed_at_unix, "request push time")?,
+                pushed_at_unix: self.pushed_at_unix.to_u64("request push time")?,
             })),
             _ => Err(PostgresError::internal_message(
                 "request change columns are incomplete",
@@ -165,7 +158,7 @@ impl AskColumns {
     fn from_domain(ask: Option<&RequestAsk>) -> Result<Self, PostgresError> {
         let mut columns = Self {
             ask_number: ask
-                .map(|ask| u64_to_i64(ask.number, "request ask number"))
+                .map(|ask| ask.number.to_i64("request ask number"))
                 .transpose()?,
             asker_user_id: None,
             asker_github_user_id: None,
@@ -173,7 +166,7 @@ impl AskColumns {
             ask_source_url: None,
             ask_text_markdown: ask.map(|ask| ask.text_markdown.clone()),
             asked_at_unix: ask
-                .map(|ask| u64_to_i64(ask.asked_at_unix, "request ask time"))
+                .map(|ask| ask.asked_at_unix.to_i64("request ask time"))
                 .transpose()?,
         };
         match ask.map(|ask| &ask.origin) {
@@ -186,10 +179,9 @@ impl AskColumns {
                 github_issue_number,
                 source_url,
             }) => {
-                columns.asker_github_user_id =
-                    Some(u64_to_i64(*github_account_id, "GitHub account id")?);
+                columns.asker_github_user_id = Some(github_account_id.to_i64("GitHub account id")?);
                 columns.github_issue_number =
-                    Some(u64_to_i64(*github_issue_number, "GitHub issue number")?);
+                    Some(github_issue_number.to_i64("GitHub issue number")?);
                 columns.ask_source_url = Some(source_url.clone());
             }
         }
@@ -225,8 +217,8 @@ impl AskColumns {
                 if self.asker_user_id.is_none() =>
             {
                 RequestAskOrigin::GitHubIssue {
-                    github_account_id: i64_to_u64(account_id, "GitHub account id")?,
-                    github_issue_number: i64_to_u64(issue_number, "GitHub issue number")?,
+                    github_account_id: account_id.to_u64("GitHub account id")?,
+                    github_issue_number: issue_number.to_u64("GitHub issue number")?,
                     source_url,
                 }
             }
@@ -237,10 +229,10 @@ impl AskColumns {
             }
         };
         Ok(Some(RequestAsk {
-            number: i64_to_u64(number, "request ask number")?,
+            number: number.to_u64("request ask number")?,
             origin,
             text_markdown,
-            asked_at_unix: i64_to_u64(asked_at_unix, "request ask time")?,
+            asked_at_unix: asked_at_unix.to_u64("request ask time")?,
         }))
     }
 }
@@ -289,22 +281,23 @@ impl Model {
             ask_source_url: ask.ask_source_url,
             ask_text_markdown: ask.ask_text_markdown,
             asked_at_unix: ask.asked_at_unix,
-            activity_version: u64_to_i64(request.activity_version, "request activity version")?,
-            submitted_at_unix: optional_u64_to_i64(
-                request.submitted_at_unix(),
-                "request submission time",
-            )?,
-            closed_at_unix: optional_u64_to_i64(request.closed_at_unix(), "request close time")?,
+            activity_version: request
+                .activity_version
+                .to_i64("request activity version")?,
+            submitted_at_unix: request
+                .submitted_at_unix()
+                .to_i64("request submission time")?,
+            closed_at_unix: request.closed_at_unix().to_i64("request close time")?,
             closed_by_user_id: request.closed_by_user_id().map(str::to_string),
             close_reason: request.close_reason().map(encode_enum).transpose()?,
             close_named_request_id: request.close_named_request_id().map(str::to_string),
-            merged_at_unix: optional_u64_to_i64(request.merged_at_unix(), "request merge time")?,
+            merged_at_unix: request.merged_at_unix().to_i64("request merge time")?,
             merged_by_user_id: request.merged_by_user_id().map(str::to_string),
             merged_head_oid: request.merged_head_oid().map(str::to_string),
             merged_main_oid: request.merged_main_oid().map(str::to_string),
             merged_onto_main_oid: request.merged_onto_main_oid().map(str::to_string),
-            created_at_unix: u64_to_i64(request.created_at_unix, "request creation time")?,
-            updated_at_unix: u64_to_i64(request.updated_at_unix, "request update time")?,
+            created_at_unix: request.created_at_unix.to_i64("request creation time")?,
+            updated_at_unix: request.updated_at_unix.to_i64("request update time")?,
         })
     }
 
@@ -344,24 +337,79 @@ impl Model {
             title: self.title,
             description_markdown: self.description_markdown,
             ask,
-            activity_version: i64_to_u64(self.activity_version, "request activity version")?,
+            activity_version: self.activity_version.to_u64("request activity version")?,
             lifecycle: RequestLifecycle {
-                submitted_at_unix: optional_i64_to_u64(
-                    self.submitted_at_unix,
-                    "request submission time",
-                )?,
-                closed_at_unix: optional_i64_to_u64(self.closed_at_unix, "request close time")?,
+                submitted_at_unix: self.submitted_at_unix.to_u64("request submission time")?,
+                closed_at_unix: self.closed_at_unix.to_u64("request close time")?,
                 closed_by_user_id: self.closed_by_user_id,
                 close_reason: self.close_reason.map(decode_enum).transpose()?,
                 close_named_request_id: self.close_named_request_id,
-                merged_at_unix: optional_i64_to_u64(self.merged_at_unix, "request merge time")?,
+                merged_at_unix: self.merged_at_unix.to_u64("request merge time")?,
                 merged_by_user_id: self.merged_by_user_id,
                 merged_head_oid: self.merged_head_oid,
                 merged_main_oid: self.merged_main_oid,
                 merged_onto_main_oid: self.merged_onto_main_oid,
             },
-            created_at_unix: i64_to_u64(self.created_at_unix, "request creation time")?,
-            updated_at_unix: i64_to_u64(self.updated_at_unix, "request update time")?,
+            created_at_unix: self.created_at_unix.to_u64("request creation time")?,
+            updated_at_unix: self.updated_at_unix.to_u64("request update time")?,
         })?)
+    }
+}
+
+pub(crate) struct BaseColumns {
+    pub kind: String,
+    pub review_base_oid: String,
+    pub parent_request_id: Option<String>,
+    pub parent_revision_id: Option<String>,
+    pub parent_head_oid: Option<String>,
+}
+
+impl BaseColumns {
+    pub(crate) fn from_domain(base: &RequestBase) -> Self {
+        match base {
+            RequestBase::Main { review_base_oid } => Self {
+                kind: "Main".into(),
+                review_base_oid: review_base_oid.clone(),
+                parent_request_id: None,
+                parent_revision_id: None,
+                parent_head_oid: None,
+            },
+            RequestBase::Request {
+                request_id,
+                revision_id,
+                head_oid,
+            } => Self {
+                kind: "Request".into(),
+                review_base_oid: head_oid.clone(),
+                parent_request_id: Some(request_id.clone()),
+                parent_revision_id: Some(revision_id.clone()),
+                parent_head_oid: Some(head_oid.clone()),
+            },
+        }
+    }
+
+    pub(crate) fn try_into_domain(self) -> Result<RequestBase, PostgresError> {
+        match (
+            self.kind.as_str(),
+            self.parent_request_id,
+            self.parent_revision_id,
+            self.parent_head_oid,
+        ) {
+            ("Main", None, None, None) => Ok(RequestBase::Main {
+                review_base_oid: self.review_base_oid,
+            }),
+            ("Request", Some(request_id), Some(revision_id), Some(head_oid))
+                if self.review_base_oid == head_oid =>
+            {
+                Ok(RequestBase::Request {
+                    request_id,
+                    revision_id,
+                    head_oid,
+                })
+            }
+            _ => Err(PostgresError::internal_message(
+                "invalid saved request base",
+            )),
+        }
     }
 }

@@ -252,7 +252,7 @@ impl RequestStore {
         upload: Option<super::NativeRequestUpload>,
     ) -> Result<RequestRevisionMutation, PostgresError> {
         let expected_base_version = observed.base_version;
-        let tx = self.db.begin().await.map_err(PostgresError::internal)?;
+        let tx = self.db.begin().await?;
         lock_repository(&tx, observed.repo_id, RepositoryLock::Work).await?;
         let request = request_by_id(&tx, &input.request_id)
             .await?

@@ -2,9 +2,6 @@ use super::super::{
     RequestStore, acquire_aggregate_lock,
     generated_ids::{GeneratedIdKind, generate_id},
     github::skipped_reviews::delete_skipped_reviews,
-    integer_columns::{
-        i32_to_u32, i64_to_u64, optional_i64_to_u64, optional_u64_to_i64, u64_to_i64,
-    },
     repository_access::repository_views,
     request_attention::reactivate_author_attention_for_github_activity,
     request_discussion_actors::{github_accounts_by_ids, save_github_accounts},
@@ -14,6 +11,7 @@ use super::super::{
     request_rows::{request_by_id, save_request_row},
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::error::PostgresError;
 use scope_domain::{
     github::account::GitHubAccount,
@@ -26,10 +24,7 @@ use scope_domain::{
     },
     views::Views,
 };
-use sea_orm::{
-    ConnectionTrait, DatabaseBackend, DatabaseTransaction, FromQueryResult, Statement,
-    TransactionTrait,
-};
+use sea_orm::{ConnectionTrait, DatabaseTransaction, FromQueryResult, TransactionTrait};
 
 #[cfg(test)]
 mod tests;
@@ -157,8 +152,7 @@ impl RequestStore {
             return Ok(false);
         }
         save_github_accounts(&tx, accounts, now_unix).await?;
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        tx.pg_exec(
             "INSERT INTO scope_github_review_imports (request_id, subject, github_subject_id,
                 repo_id, github_repository_id, pull_number, github_link_id,
                 github_thread_node_id, thread_resolved, github_actor_id, attempts,
@@ -186,16 +180,21 @@ impl RequestStore {
             [
                 job.request_id.clone().into(),
                 columns.subject.into(),
-                u64_to_i64(columns.github_subject_id, "GitHub review import subject")?.into(),
+                columns
+                    .github_subject_id
+                    .to_i64("GitHub review import subject")?
+                    .into(),
                 job.repo_id.clone().into(),
-                u64_to_i64(job.github_repository_id, "GitHub repository id")?.into(),
-                u64_to_i64(job.pull_number, "GitHub pull request number")?.into(),
+                job.github_repository_id
+                    .to_i64("GitHub repository id")?
+                    .into(),
+                job.pull_number.to_i64("GitHub pull request number")?.into(),
                 columns.thread_node_id.into(),
-                optional_u64_to_i64(columns.github_actor_id, "GitHub account id")?.into(),
-                u64_to_i64(now_unix, "GitHub review import time")?.into(),
+                columns.github_actor_id.to_i64("GitHub account id")?.into(),
+                now_unix.to_i64("GitHub review import time")?.into(),
                 columns.thread_resolved.into(),
             ],
-        ))
+        )
         .await?;
         tx.commit().await?;
         Ok(true)
@@ -208,9 +207,10 @@ impl RequestStore {
         retry_at_unix: u64,
         limit: u64,
     ) -> Result<Vec<GitHubReviewImportJob>, PostgresError> {
-        ImportJobRow::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            "UPDATE scope_github_review_imports job
+        self.db
+            .as_ref()
+            .pg_model_all::<ImportJobRow>(
+                "UPDATE scope_github_review_imports job
                 SET attempts = job.attempts + 1,
                     next_attempt_at_unix = $2,
                     claim_token = gen_random_uuid()::text
@@ -228,17 +228,16 @@ impl RequestStore {
                     job.github_thread_node_id, job.thread_resolved, job.github_actor_id,
                     job.claim_token,
                     job.attempts",
-            [
-                u64_to_i64(now_unix, "GitHub review import time")?.into(),
-                u64_to_i64(retry_at_unix, "GitHub review import time")?.into(),
-                u64_to_i64(limit, "GitHub review import batch size")?.into(),
-            ],
-        ))
-        .all(self.db.as_ref())
-        .await?
-        .into_iter()
-        .map(ImportJobRow::into_job)
-        .collect()
+                [
+                    now_unix.to_i64("GitHub review import time")?.into(),
+                    retry_at_unix.to_i64("GitHub review import time")?.into(),
+                    limit.to_i64("GitHub review import batch size")?.into(),
+                ],
+            )
+            .await?
+            .into_iter()
+            .map(ImportJobRow::into_job)
+            .collect()
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "finish_github_review_import"))]
@@ -251,7 +250,10 @@ impl RequestStore {
         let mut values = vec![
             job.request_id.clone().into(),
             columns.subject.into(),
-            u64_to_i64(columns.github_subject_id, "GitHub review import subject")?.into(),
+            columns
+                .github_subject_id
+                .to_i64("GitHub review import subject")?
+                .into(),
             job.claim_token.clone().into(),
         ];
         let claimed = "request_id = $1 AND subject = $2 AND github_subject_id = $3
@@ -264,8 +266,7 @@ impl RequestStore {
                 error,
                 retry_at_unix,
             } => {
-                values
-                    .push(optional_u64_to_i64(retry_at_unix, "GitHub review import time")?.into());
+                values.push(retry_at_unix.to_i64("GitHub review import time")?.into());
                 values.push(error.into());
                 format!(
                     "UPDATE scope_github_review_imports
@@ -274,14 +275,7 @@ impl RequestStore {
                 )
             }
         };
-        self.db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
-                sql,
-                values,
-            ))
-            .await?;
-        Ok(())
+        self.db.pg_run(sql, values).await
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "record_github_review_imported"))]
@@ -291,15 +285,13 @@ impl RequestStore {
         review_id: u64,
     ) -> Result<(), PostgresError> {
         self.db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_run(
                 "INSERT INTO scope_github_imported_comments (request_id, client_id)
                  SELECT id, $2 FROM scope_requests WHERE id = $1
                  ON CONFLICT DO NOTHING",
                 [request_id.into(), github_review_client_id(review_id).into()],
-            ))
-            .await?;
-        Ok(())
+            )
+            .await
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "imported_github_review_ids"))]
@@ -308,17 +300,16 @@ impl RequestStore {
         request_id: &str,
     ) -> Result<Vec<u64>, PostgresError> {
         self.db
-            .query_all_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_all(
                 "SELECT client_id FROM scope_github_imported_comments WHERE request_id = $1",
                 [request_id.into()],
-            ))
+            )
             .await?
             .into_iter()
-            .map(|row| row.try_get::<String>("", "client_id"))
+            .map(|row| row.col::<String>("client_id"))
             .filter_map(|client_id| match client_id {
                 Ok(client_id) => github_review_id_from_client_id(&client_id).map(Ok),
-                Err(error) => Some(Err(error.into())),
+                Err(error) => Some(Err(error)),
             })
             .collect::<Result<Vec<_>, PostgresError>>()
             .map(|mut ids| {
@@ -427,8 +418,7 @@ impl RequestStore {
             return Ok(GitHubThreadTransition::Ignored);
         };
         let claimed = tx
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_one(
                 "SELECT 1 AS claimed FROM scope_github_review_imports
                   WHERE request_id = $1 AND subject = $2 AND github_subject_id = $3
                     AND claim_token = $4
@@ -436,10 +426,13 @@ impl RequestStore {
                 [
                     request.id.clone().into(),
                     THREAD.into(),
-                    u64_to_i64(command.root_comment_id, "GitHub review comment id")?.into(),
+                    command
+                        .root_comment_id
+                        .to_i64("GitHub review comment id")?
+                        .into(),
                     command.claim_token.clone().into(),
                 ],
-            ))
+            )
             .await?;
         if claimed.is_none() {
             tx.commit().await?;
@@ -539,13 +532,12 @@ async fn claim_github_comment<C: ConnectionTrait>(
     client_id: &str,
 ) -> Result<bool, PostgresError> {
     let claimed = conn
-        .execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .pg_exec(
             "INSERT INTO scope_github_imported_comments (request_id, client_id)
              VALUES ($1, $2)
              ON CONFLICT DO NOTHING",
             [request_id.into(), client_id.into()],
-        ))
+        )
         .await?;
     Ok(claimed.rows_affected() == 1)
 }
@@ -554,11 +546,10 @@ pub(in crate::db) async fn delete_review_imports<C: ConnectionTrait>(
     conn: &C,
     repo_id: &str,
 ) -> Result<(), PostgresError> {
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.pg_exec(
         "DELETE FROM scope_github_review_imports WHERE repo_id = $1",
         [repo_id.into()],
-    ))
+    )
     .await?;
     delete_skipped_reviews(conn, repo_id).await
 }
@@ -581,13 +572,12 @@ async fn lock_importing_request(
     };
     acquire_aggregate_lock(conn, "github-connection", &request.repo_id).await?;
     let live_link = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .pg_one(
             "SELECT 1 AS live FROM scope_github_connections
               WHERE repo_id = $1 AND status = 'Connected' AND link_id = $2
               FOR SHARE",
             [request.repo_id.clone().into(), github_link_id.into()],
-        ))
+        )
         .await?;
     if live_link.is_none() {
         return Ok(None);
@@ -629,11 +619,13 @@ fn subject_columns(subject: &GitHubReviewImportSubject) -> SubjectColumns {
 
 impl ImportJobRow {
     fn into_job(self) -> Result<GitHubReviewImportJob, PostgresError> {
-        let github_subject_id = i64_to_u64(self.github_subject_id, "GitHub review import subject")?;
+        let github_subject_id = self
+            .github_subject_id
+            .to_u64("GitHub review import subject")?;
         let subject = match (
             self.subject.as_str(),
             self.github_thread_node_id.zip(self.thread_resolved),
-            optional_i64_to_u64(self.github_actor_id, "GitHub account id")?,
+            self.github_actor_id.to_u64("GitHub account id")?,
         ) {
             (REVIEW, None, None) => GitHubReviewImportSubject::Review {
                 review_id: github_subject_id,
@@ -658,12 +650,12 @@ impl ImportJobRow {
         Ok(GitHubReviewImportJob {
             request_id: self.request_id,
             repo_id: self.repo_id,
-            github_repository_id: i64_to_u64(self.github_repository_id, "GitHub repository id")?,
-            pull_number: i64_to_u64(self.pull_number, "GitHub pull request number")?,
+            github_repository_id: self.github_repository_id.to_u64("GitHub repository id")?,
+            pull_number: self.pull_number.to_u64("GitHub pull request number")?,
             github_link_id: self.github_link_id,
             subject,
             claim_token: self.claim_token,
-            attempts: i32_to_u32(self.attempts, "GitHub review import attempts")?,
+            attempts: self.attempts.to_u32("GitHub review import attempts")?,
         })
     }
 }

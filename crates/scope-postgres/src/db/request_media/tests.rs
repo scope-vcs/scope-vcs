@@ -1,4 +1,5 @@
 use super::*;
+use crate::db::sql::{PgConnExt, RowExt};
 use crate::{
     db::{CatalogFixture, MetadataStore, TestDatabaseTarget},
     error::{PostgresError, PostgresErrorKind},
@@ -16,7 +17,6 @@ use scope_domain::{
     },
     views::{ViewId, ZoneId},
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 
 const OWNER_ID: &str = "media_owner";
 const VIEWER_ID: &str = "media_viewer";
@@ -356,16 +356,15 @@ async fn upload_part_reservation_is_idempotent_and_fences_expired_writers() {
     let abandoned = fixture
         .store
         .db
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .pg_one(
             "SELECT object_key FROM scope_request_media_abandoned_objects WHERE attachment_id = $1",
             ["lease_attachment".into()],
-        ))
+        )
         .await
         .unwrap()
         .unwrap();
     assert_eq!(
-        abandoned.try_get::<String>("", "object_key").unwrap(),
+        abandoned.col::<String>("object_key").unwrap(),
         first.object_key
     );
 }
@@ -589,16 +588,12 @@ async fn processing_lease_takeover_orphans_old_output_and_fences_stale_completio
     let old_output = fixture
         .store
         .db
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .pg_one(
             "SELECT state FROM scope_request_media_processing_objects WHERE object_key = $1",
             [old_output_key.into()],
-        ))
+        )
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(
-        old_output.try_get::<String>("", "state").unwrap(),
-        "Orphaned"
-    );
+    assert_eq!(old_output.col::<String>("state").unwrap(), "Orphaned");
 }

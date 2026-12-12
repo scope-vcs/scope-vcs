@@ -8,7 +8,7 @@ impl AdminStore {
     pub async fn readiness_check(&self) -> Result<(), PostgresError> {
         crate::migrations::assert_exact_state(self.db.as_ref())
             .await
-            .map_err(PostgresError::internal)
+            .map_err(PostgresError::from)
     }
 }
 

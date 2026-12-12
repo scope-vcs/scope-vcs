@@ -1,11 +1,10 @@
 use super::*;
+use crate::db::integer_columns::IntColExt;
 
 pub(crate) mod repository_member {
     use super::*;
 
-    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-    #[sea_orm(table_name = "scope_repository_members")]
-    pub(crate) struct Model {
+    define_entity!("scope_repository_members" {
         #[sea_orm(primary_key, auto_increment = false)]
         pub repo_id: String,
         #[sea_orm(primary_key, auto_increment = false)]
@@ -13,12 +12,7 @@ pub(crate) mod repository_member {
         pub permissions: Json,
         pub created_at_unix: i64,
         pub updated_at_unix: i64,
-    }
-
-    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-    pub(crate) enum Relation {}
-
-    impl ActiveModelBehavior for ActiveModel {}
+    });
 
     impl Model {
         pub(crate) fn from_domain(member: &RepositoryMember) -> Result<Self, PostgresError> {
@@ -26,14 +20,12 @@ pub(crate) mod repository_member {
                 repo_id: member.repo_id.clone(),
                 user_id: member.user_id.clone(),
                 permissions: encode_json(&member.permissions)?,
-                created_at_unix: u64_to_i64(
-                    member.created_at_unix,
-                    "repository member creation time",
-                )?,
-                updated_at_unix: u64_to_i64(
-                    member.updated_at_unix,
-                    "repository member update time",
-                )?,
+                created_at_unix: member
+                    .created_at_unix
+                    .to_i64("repository member creation time")?,
+                updated_at_unix: member
+                    .updated_at_unix
+                    .to_i64("repository member update time")?,
             })
         }
 
@@ -42,11 +34,12 @@ pub(crate) mod repository_member {
                 repo_id: self.repo_id,
                 user_id: self.user_id,
                 permissions: decode_json::<RepositoryMemberPermissions>(self.permissions)?,
-                created_at_unix: i64_to_u64(
-                    self.created_at_unix,
-                    "repository member creation time",
-                )?,
-                updated_at_unix: i64_to_u64(self.updated_at_unix, "repository member update time")?,
+                created_at_unix: self
+                    .created_at_unix
+                    .to_u64("repository member creation time")?,
+                updated_at_unix: self
+                    .updated_at_unix
+                    .to_u64("repository member update time")?,
             })
         }
     }
@@ -54,9 +47,7 @@ pub(crate) mod repository_member {
 pub(crate) mod repository_invite {
     use super::*;
 
-    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-    #[sea_orm(table_name = "scope_repository_invites")]
-    pub(crate) struct Model {
+    define_entity!("scope_repository_invites" {
         #[sea_orm(primary_key, auto_increment = false)]
         pub id: String,
         pub repo_id: String,
@@ -70,12 +61,7 @@ pub(crate) mod repository_invite {
         pub accepted_by_user_id: Option<String>,
         pub accepted_at_unix: Option<i64>,
         pub revoked_at_unix: Option<i64>,
-    }
-
-    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-    pub(crate) enum Relation {}
-
-    impl ActiveModelBehavior for ActiveModel {}
+    });
 
     impl Model {
         pub(crate) fn from_domain(invite: &RepositoryInvite) -> Result<Self, PostgresError> {
@@ -86,27 +72,22 @@ pub(crate) mod repository_invite {
                 invited_email_normalized: invite.invited_email_normalized.clone(),
                 permissions: encode_json(&invite.permissions)?,
                 invited_by_user_id: invite.invited_by_user_id.clone(),
-                created_at_unix: u64_to_i64(
-                    invite.created_at_unix,
-                    "repository invite creation time",
-                )?,
-                updated_at_unix: u64_to_i64(
-                    invite.updated_at_unix,
-                    "repository invite update time",
-                )?,
-                expires_at_unix: u64_to_i64(
-                    invite.expires_at_unix,
-                    "repository invite expiry time",
-                )?,
+                created_at_unix: invite
+                    .created_at_unix
+                    .to_i64("repository invite creation time")?,
+                updated_at_unix: invite
+                    .updated_at_unix
+                    .to_i64("repository invite update time")?,
+                expires_at_unix: invite
+                    .expires_at_unix
+                    .to_i64("repository invite expiry time")?,
                 accepted_by_user_id: invite.accepted_by_user_id.clone(),
-                accepted_at_unix: optional_u64_to_i64(
-                    invite.accepted_at_unix,
-                    "repository invite acceptance time",
-                )?,
-                revoked_at_unix: optional_u64_to_i64(
-                    invite.revoked_at_unix,
-                    "repository invite revocation time",
-                )?,
+                accepted_at_unix: invite
+                    .accepted_at_unix
+                    .to_i64("repository invite acceptance time")?,
+                revoked_at_unix: invite
+                    .revoked_at_unix
+                    .to_i64("repository invite revocation time")?,
             })
         }
 
@@ -122,21 +103,22 @@ pub(crate) mod repository_invite {
                 permissions: decode_json::<RepositoryMemberPermissions>(self.permissions)?,
                 invited_by_user_id: self.invited_by_user_id,
                 link_hashes,
-                created_at_unix: i64_to_u64(
-                    self.created_at_unix,
-                    "repository invite creation time",
-                )?,
-                updated_at_unix: i64_to_u64(self.updated_at_unix, "repository invite update time")?,
-                expires_at_unix: i64_to_u64(self.expires_at_unix, "repository invite expiry time")?,
+                created_at_unix: self
+                    .created_at_unix
+                    .to_u64("repository invite creation time")?,
+                updated_at_unix: self
+                    .updated_at_unix
+                    .to_u64("repository invite update time")?,
+                expires_at_unix: self
+                    .expires_at_unix
+                    .to_u64("repository invite expiry time")?,
                 accepted_by_user_id: self.accepted_by_user_id,
-                accepted_at_unix: optional_i64_to_u64(
-                    self.accepted_at_unix,
-                    "repository invite acceptance time",
-                )?,
-                revoked_at_unix: optional_i64_to_u64(
-                    self.revoked_at_unix,
-                    "repository invite revocation time",
-                )?,
+                accepted_at_unix: self
+                    .accepted_at_unix
+                    .to_u64("repository invite acceptance time")?,
+                revoked_at_unix: self
+                    .revoked_at_unix
+                    .to_u64("repository invite revocation time")?,
             })
         }
     }
@@ -144,26 +126,17 @@ pub(crate) mod repository_invite {
 pub(crate) mod repository_invite_link {
     use super::*;
 
-    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-    #[sea_orm(table_name = "scope_repository_invite_links")]
-    pub(crate) struct Model {
+    define_entity!("scope_repository_invite_links" {
         #[sea_orm(primary_key, auto_increment = false)]
         pub token_hash: String,
         pub invite_id: String,
-    }
-
-    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-    pub(crate) enum Relation {}
-
-    impl ActiveModelBehavior for ActiveModel {}
+    });
 }
 pub(crate) mod repository_invite_email {
     use super::*;
     use scope_domain::repo_invite_email::{RepositoryInviteEmail, RepositoryInviteEmailState};
 
-    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-    #[sea_orm(table_name = "scope_repository_invite_emails")]
-    pub(crate) struct Model {
+    define_entity!("scope_repository_invite_emails" {
         #[sea_orm(primary_key, auto_increment = false)]
         pub id: String,
         pub invite_id: Option<String>,
@@ -177,12 +150,7 @@ pub(crate) mod repository_invite_email {
         pub last_error: Option<String>,
         pub created_at_unix: i64,
         pub updated_at_unix: i64,
-    }
-
-    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-    pub(crate) enum Relation {}
-
-    impl ActiveModelBehavior for ActiveModel {}
+    });
 
     pub(crate) fn state_name(state: RepositoryInviteEmailState) -> &'static str {
         match state {
@@ -212,8 +180,8 @@ pub(crate) mod repository_invite_email {
                 requested_by_user_id: self.requested_by_user_id,
                 state,
                 attempts: u32::try_from(self.attempts).map_err(PostgresError::internal)?,
-                created_at_unix: i64_to_u64(self.created_at_unix, "invite email creation time")?,
-                updated_at_unix: i64_to_u64(self.updated_at_unix, "invite email update time")?,
+                created_at_unix: self.created_at_unix.to_u64("invite email creation time")?,
+                updated_at_unix: self.updated_at_unix.to_u64("invite email update time")?,
             })
         }
     }

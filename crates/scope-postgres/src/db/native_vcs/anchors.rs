@@ -1,8 +1,7 @@
-use super::rows::{seq, seq_column, statement};
-use crate::{
-    db::{NativeVcsStore, integer_columns::u64_to_i64},
-    error::PostgresError,
-};
+use super::rows::NativeRowExt;
+use super::rows::seq_column;
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
+use crate::{db::NativeVcsStore, error::PostgresError};
 use scope_domain::views::ZoneId;
 use sea_orm::{ConnectionTrait, QueryResult, TransactionTrait, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -45,7 +44,7 @@ impl NativeAnchorTarget<'_> {
 
     fn params(&self) -> Result<Vec<Value>, PostgresError> {
         let key = match self.scope {
-            NativeAnchorScope::GitHub(id) => u64_to_i64(id, "GitHub repository id")?.into(),
+            NativeAnchorScope::GitHub(id) => id.to_i64("GitHub repository id")?.into(),
             NativeAnchorScope::View(view) => view.into(),
         };
         Ok(vec![self.repo_id.into(), self.incarnation_id.into(), key])
@@ -87,11 +86,11 @@ pub fn native_state_key(seqs: &NativeZoneSeqs) -> String {
 
 fn anchor(row: &QueryResult) -> Result<NativeGitAnchor, PostgresError> {
     Ok(NativeGitAnchor {
-        zone_seqs: serde_json::from_str(&row.try_get::<String>("", "zone_seqs")?)
+        zone_seqs: serde_json::from_str(&row.col::<String>("zone_seqs")?)
             .map_err(PostgresError::internal)?,
-        repo_seq: seq(row.try_get("", "repo_seq")?)?,
-        git_oid: row.try_get("", "git_oid")?,
-        commit_object: row.try_get("", "commit_object")?,
+        repo_seq: row.seq("repo_seq")?,
+        git_oid: row.col("git_oid")?,
+        commit_object: row.col("commit_object")?,
     })
 }
 
@@ -127,7 +126,7 @@ pub(super) async fn insert_anchors(
     let filter = target.filter();
     let mut values = target.params()?;
     values.extend([states.into(), repo_seqs.into(), oids.into(), objects.into()]);
-    conn.execute_raw(statement(
+    conn.pg_exec(
         &format!(
             "INSERT INTO {table} (
                 repo_id, incarnation_id, {key}, zone_seqs, repo_seq, git_oid, commit_object
@@ -139,13 +138,13 @@ pub(super) async fn insert_anchors(
              ON CONFLICT DO NOTHING"
         ),
         values,
-    ))
+    )
     .await?;
     let (states, oids) = keys(&anchors.iter().collect::<Vec<_>>());
     let mut values = target.params()?;
     values.extend([states.into(), oids.into()]);
     let row = conn
-        .query_one_raw(statement(
+        .pg_one(
             &format!(
                 "SELECT EXISTS (
                    SELECT 1 FROM UNNEST($4::text[], $5::text[]) AS ours(zone_seqs, git_oid)
@@ -155,10 +154,10 @@ pub(super) async fn insert_anchors(
                  ) AS diverged"
             ),
             values,
-        ))
+        )
         .await?
         .ok_or_else(|| PostgresError::internal_message("anchor divergence check was empty"))?;
-    Ok(row.try_get("", "diverged")?)
+    row.col("diverged")
 }
 
 pub(super) async fn forget_view_anchors(
@@ -166,12 +165,11 @@ pub(super) async fn forget_view_anchors(
     repo_id: &str,
     views: Vec<String>,
 ) -> Result<(), PostgresError> {
-    conn.execute_raw(statement(
+    conn.pg_run(
         "DELETE FROM scope_vcs_git_anchors WHERE repo_id = $1 AND view_id = ANY($2::text[])",
         vec![repo_id.into(), views.into()],
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }
 
 impl NativeVcsStore {
@@ -206,7 +204,7 @@ impl NativeVcsStore {
         ]);
         let rows = self
             .db
-            .query_all_raw(statement(
+            .pg_all(
                 &format!(
                     "(SELECT *, true AS chained FROM {filter} AND repo_seq >= COALESCE(LEAST(
                         (SELECT MIN(recent.repo_seq) FROM (
@@ -219,12 +217,12 @@ impl NativeVcsStore {
                      (SELECT *, false AS chained FROM {filter} AND zone_seqs = ANY($4::text[]))"
                 ),
                 values,
-            ))
+            )
             .await?;
         let mut anchors = NativeGitAnchors::default();
         for row in rows {
             let found = anchor(&row)?;
-            match row.try_get::<bool>("", "chained")? {
+            match row.col::<bool>("chained")? {
                 true => anchors.chain.push(found),
                 false => anchors.exact.push(found),
             }
@@ -243,10 +241,10 @@ impl NativeVcsStore {
             return insert_anchors(self.db.as_ref(), target, anchors).await;
         }
         let tx = self.db.begin().await?;
-        tx.execute_raw(statement(
+        tx.pg_exec(
             &format!("DELETE FROM {}", target.filter()),
             target.params()?,
-        ))
+        )
         .await?;
         let diverged = insert_anchors(&tx, target, anchors).await?;
         tx.commit().await?;
@@ -263,7 +261,7 @@ impl NativeVcsStore {
         values.push(main_oids.to_vec().into());
         let rows = self
             .db
-            .query_all_raw(statement(
+            .pg_all(
                 &format!(
                     "SELECT state.main_oid FROM scope_vcs_main_states state
                      WHERE state.repo_id = $1 AND state.main_oid = ANY($4::text[])
@@ -271,10 +269,8 @@ impl NativeVcsStore {
                     target.filter()
                 ),
                 values,
-            ))
+            )
             .await?;
-        rows.iter()
-            .map(|row| row.try_get("", "main_oid").map_err(PostgresError::from))
-            .collect()
+        rows.iter().map(|row| row.col("main_oid")).collect()
     }
 }

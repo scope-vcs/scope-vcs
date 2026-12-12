@@ -3,24 +3,23 @@ use super::{
     locks::lock_attachment,
     persistence::{binding_target_parts, bindings_for_attachment},
 };
+use crate::db::integer_columns::IntColExt;
+use crate::db::sql::{PgConnExt, RowExt};
 use crate::error::PostgresError;
 use scope_domain::requests::attachments::{
     RequestAttachmentBindingTarget, RequestAttachmentLimits, replace_attachment_bindings,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+use sea_orm::ConnectionTrait;
 use std::collections::BTreeSet;
 
-pub(in crate::db) async fn replace_bindings_for_markdown<C>(
+pub(in crate::db) async fn replace_bindings_for_markdown<C: ConnectionTrait>(
     conn: &C,
     request_id: &str,
     actor_user_id: &str,
     target: &RequestAttachmentBindingTarget,
     markdown: &str,
     now_unix: u64,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     let referenced = scope_domain::requests::attachments::request_attachment_references(markdown)
         .map_err(PostgresError::from)?;
     let limits = RequestAttachmentLimits::default();
@@ -67,16 +66,14 @@ where
         &existing_bindings,
     )?;
 
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.pg_exec(
         "DELETE FROM scope_request_media_bindings WHERE request_id = $1 AND target_key = $2",
         [request_id.into(), target_key.clone().into()],
-    ))
+    )
     .await?;
 
     for binding in &projected {
-        conn.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        conn.pg_exec(
             "INSERT INTO scope_request_media_bindings (
                 attachment_id, request_id, target_key, target_kind,
                 discussion_id, reply_id, bound_at_unix
@@ -88,9 +85,9 @@ where
                 target_kind.into(),
                 discussion_id.clone().into(),
                 reply_id.clone().into(),
-                super::persistence::as_i64(now_unix, "binding time")?.into(),
+                now_unix.to_i64("binding time")?.into(),
             ],
-        ))
+        )
         .await?;
     }
 
@@ -98,8 +95,7 @@ where
         .checked_add(limits.unbound_attachment_ttl_seconds)
         .ok_or_else(|| PostgresError::internal_message("attachment expiry overflow"))?;
     for attachment_id in existing_ids.difference(&referenced) {
-        conn.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        conn.pg_exec(
             "UPDATE scope_request_media_attachments attachment
              SET unbound_expires_at_unix = $2
              WHERE attachment.id = $1
@@ -109,9 +105,9 @@ where
                )",
             [
                 attachment_id.clone().into(),
-                super::persistence::as_i64(unbound_at, "unbound expiry")?.into(),
+                unbound_at.to_i64("unbound expiry")?.into(),
             ],
-        ))
+        )
         .await?;
     }
     let changed_ids = existing_ids
@@ -126,17 +122,13 @@ where
     Ok(())
 }
 
-async fn existing_target_bindings<C>(
+async fn existing_target_bindings<C: ConnectionTrait>(
     conn: &C,
     request_id: &str,
     target_key: &str,
     lock: bool,
-) -> Result<BTreeSet<String>, PostgresError>
-where
-    C: ConnectionTrait,
-{
-    conn.query_all_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+) -> Result<BTreeSet<String>, PostgresError> {
+    conn.pg_all(
         if lock {
             "SELECT attachment_id FROM scope_request_media_bindings
              WHERE request_id = $1 AND target_key = $2
@@ -147,12 +139,9 @@ where
              ORDER BY attachment_id"
         },
         [request_id.into(), target_key.into()],
-    ))
+    )
     .await?
     .into_iter()
-    .map(|row| {
-        row.try_get::<String>("", "attachment_id")
-            .map_err(PostgresError::internal)
-    })
+    .map(|row| row.col::<String>("attachment_id"))
     .collect::<Result<_, _>>()
 }

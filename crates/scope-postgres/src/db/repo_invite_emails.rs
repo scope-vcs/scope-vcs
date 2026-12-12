@@ -2,8 +2,8 @@ use super::{
     RepositoryCollaborationMutation, RepositoryStore, acquire_aggregate_lock,
     collaboration_rows::{lock_collaboration_state, save_collaboration_state},
     entities,
-    integer_columns::u64_to_i64,
 };
+use crate::db::integer_columns::IntColExt;
 use crate::error::PostgresError;
 use scope_domain::{
     repo_collaboration::issue_repository_invite_link,
@@ -91,14 +91,17 @@ impl RepositoryStore {
         lease_expires_at_unix: u64,
         limit: u64,
     ) -> Result<Vec<String>, PostgresError> {
-        let now = u64_to_i64(now_unix, "repository invite email time")?;
+        let now = now_unix.to_i64("repository invite email time")?;
         let tx = self.db.begin().await?;
         Entity::delete_many()
             .filter(Column::InviteId.is_null())
-            .filter(Column::CreatedAtUnix.lte(u64_to_i64(
-                now_unix.saturating_sub(INVITE_EMAIL_OWNER_WINDOW_SECS),
-                "repository invite email time",
-            )?))
+            .filter(
+                Column::CreatedAtUnix.lte(
+                    now_unix
+                        .saturating_sub(INVITE_EMAIL_OWNER_WINDOW_SECS)
+                        .to_i64("repository invite email time")?,
+                ),
+            )
             .exec(&tx)
             .await?;
         let rows = Entity::find()
@@ -122,10 +125,9 @@ impl RepositoryStore {
             claimed.push(row.id.clone());
             let mut active = row.into_active_model();
             active.claim_token = Set(Some(claim_token.to_string()));
-            active.claim_expires_at_unix = Set(Some(u64_to_i64(
-                lease_expires_at_unix,
-                "repository invite email time",
-            )?));
+            active.claim_expires_at_unix = Set(Some(
+                lease_expires_at_unix.to_i64("repository invite email time")?,
+            ));
             active.update(&tx).await?;
         }
         tx.commit().await?;
@@ -195,15 +197,13 @@ impl RepositoryStore {
         let mut active = row.into_active_model();
         active.state = Set(state_name(email.state).to_string());
         active.attempts = Set(i32::try_from(email.attempts).map_err(PostgresError::internal)?);
-        active.updated_at_unix = Set(u64_to_i64(
-            email.updated_at_unix,
-            "repository invite email time",
-        )?);
+        active.updated_at_unix = Set(email
+            .updated_at_unix
+            .to_i64("repository invite email time")?);
         active.claim_token = Set(None);
         active.claim_expires_at_unix = Set(None);
         if let Some(retry_at) = retry_at {
-            active.next_attempt_at_unix =
-                Set(u64_to_i64(retry_at, "repository invite email time")?);
+            active.next_attempt_at_unix = Set(retry_at.to_i64("repository invite email time")?);
         }
         if provider_message_id.is_some() {
             active.provider_message_id = Set(provider_message_id);
@@ -247,10 +247,9 @@ pub(super) async fn queue_invite_email(
         .into_iter()
         .map(Model::try_into_domain)
         .collect::<Result<Vec<_>, _>>()?;
-    let window_start = u64_to_i64(
-        now_unix.saturating_sub(INVITE_EMAIL_OWNER_WINDOW_SECS),
-        "repository invite email time",
-    )?;
+    let window_start = now_unix
+        .saturating_sub(INVITE_EMAIL_OWNER_WINDOW_SECS)
+        .to_i64("repository invite email time")?;
     let owner_recent_sends_unix = Entity::find()
         .filter(Column::RequestedByUserId.eq(owner_user_id.to_string()))
         .filter(Column::CreatedAtUnix.gt(window_start))
@@ -280,13 +279,17 @@ pub(super) async fn queue_invite_email(
         requested_by_user_id: email.requested_by_user_id.clone(),
         state: state_name(email.state).to_string(),
         attempts: 0,
-        next_attempt_at_unix: u64_to_i64(now_unix, "repository invite email time")?,
+        next_attempt_at_unix: now_unix.to_i64("repository invite email time")?,
         claim_token: None,
         claim_expires_at_unix: None,
         provider_message_id: None,
         last_error: None,
-        created_at_unix: u64_to_i64(email.created_at_unix, "repository invite email time")?,
-        updated_at_unix: u64_to_i64(email.updated_at_unix, "repository invite email time")?,
+        created_at_unix: email
+            .created_at_unix
+            .to_i64("repository invite email time")?,
+        updated_at_unix: email
+            .updated_at_unix
+            .to_i64("repository invite email time")?,
     }
     .into_active_model()
     .insert(tx)
@@ -294,10 +297,10 @@ pub(super) async fn queue_invite_email(
     Ok(email)
 }
 
-async fn email_repository_id<C>(conn: &C, email_id: &str) -> Result<Option<String>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+async fn email_repository_id<C: ConnectionTrait>(
+    conn: &C,
+    email_id: &str,
+) -> Result<Option<String>, PostgresError> {
     let Some(invite_id) = Entity::find_by_id(email_id.to_string())
         .one(conn)
         .await?
@@ -328,13 +331,10 @@ async fn claimed_email(
     Ok(Some((row, email)))
 }
 
-pub(super) async fn latest_invite_emails<C>(
+pub(super) async fn latest_invite_emails<C: ConnectionTrait>(
     conn: &C,
     invites: &[RepositoryInvite],
-) -> Result<BTreeMap<String, RepositoryInviteEmail>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<BTreeMap<String, RepositoryInviteEmail>, PostgresError> {
     if invites.is_empty() {
         return Ok(BTreeMap::new());
     }

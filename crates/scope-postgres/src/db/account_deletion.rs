@@ -12,6 +12,7 @@ use super::{
     request_rows::{request_by_id, request_event_by_id, request_events_by_request_id},
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::sql::{PgConnExt, RowExt};
 use crate::error::PostgresError;
 use scope_domain::{
     account::deletion::{SharedRepositories, delete_account, forget_deleted_account},
@@ -25,9 +26,8 @@ use scope_domain::{
     },
 };
 use sea_orm::{
-    ActiveValue::Set, ColumnTrait, Condition, ConnectionTrait, DatabaseBackend,
-    DatabaseTransaction, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Statement,
-    TransactionTrait, sea_query::OnConflict,
+    ActiveValue::Set, ColumnTrait, Condition, DatabaseTransaction, EntityTrait, QueryFilter,
+    QueryOrder, QuerySelect, TransactionTrait, sea_query::OnConflict,
 };
 use std::collections::BTreeSet;
 
@@ -86,6 +86,7 @@ impl AuthStore {
         user_id: &str,
         now_unix: u64,
     ) -> Result<DeletedAccount, AccountDeletionError> {
+        use entities::repository::{Column, Entity};
         let tx = self.db.begin().await.map_err(PostgresError::internal)?;
         let user = load_user_by_id(&tx, user_id).await?;
         let identities = entities::auth_identity::Entity::find()
@@ -103,10 +104,10 @@ impl AuthStore {
 
         let mut repository_ids = BTreeSet::new();
         repository_ids.extend(
-            entities::repository::Entity::find()
+            Entity::find()
                 .select_only()
-                .column(entities::repository::Column::Id)
-                .filter(entities::repository::Column::OwnerUserId.eq(user_id))
+                .column(Column::Id)
+                .filter(Column::OwnerUserId.eq(user_id))
                 .into_tuple::<String>()
                 .all(&tx)
                 .await
@@ -161,7 +162,7 @@ impl AuthStore {
                 continue;
             };
             if record.owner_user_id == user_id {
-                let row = entities::repository::Entity::find_by_id(repo_id)
+                let row = Entity::find_by_id(repo_id)
                     .one(&tx)
                     .await
                     .map_err(PostgresError::internal)?
@@ -202,17 +203,11 @@ impl AuthStore {
             });
         }
         let contributed_repository_ids: BTreeSet<String> = tx
-            .query_all_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
-                CONTRIBUTED_REPOSITORIES_SQL,
-                [user_id.into()],
-            ))
-            .await
-            .map_err(PostgresError::internal)?
+            .pg_all(CONTRIBUTED_REPOSITORIES_SQL, [user_id.into()])
+            .await?
             .into_iter()
-            .map(|row| row.try_get::<String>("", "repo_id"))
-            .collect::<Result<_, _>>()
-            .map_err(PostgresError::internal)?;
+            .map(|row| row.col::<String>("repo_id"))
+            .collect::<Result<_, _>>()?;
         for (request_id, repo_id, ask_number) in drafts {
             if !others.iter().any(|repo| repo.record.id == repo_id) {
                 continue;
@@ -271,8 +266,8 @@ impl AuthStore {
             .collect();
         drop(notified);
         deleted.contributed_repositories.extend(
-            entities::repository::Entity::find()
-                .filter(entities::repository::Column::Id.is_in(unlocked))
+            Entity::find()
+                .filter(Column::Id.is_in(unlocked))
                 .all(&tx)
                 .await
                 .map_err(PostgresError::internal)?

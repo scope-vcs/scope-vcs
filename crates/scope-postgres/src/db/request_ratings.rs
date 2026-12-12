@@ -1,9 +1,9 @@
 use super::{
     RequestStore, entities,
-    integer_columns::i64_to_u64,
     joined_rows::{joined, prefixed_columns},
     request_access::{ensure_user_exists, lock_request_repository},
 };
+use crate::db::sql::{PgConnExt, RowExt};
 use crate::error::PostgresError;
 use scope_domain::{
     repository::{
@@ -18,8 +18,8 @@ use scope_domain::{
     views::Views,
 };
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseBackend, EntityTrait, FromQueryResult,
-    IntoActiveModel, QueryFilter, QueryOrder, Statement, TransactionTrait,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, FromQueryResult, IntoActiveModel,
+    QueryFilter, QueryOrder, TransactionTrait,
 };
 use std::collections::HashMap;
 
@@ -93,8 +93,7 @@ pub(super) async fn author_standings<C: ConnectionTrait>(
         .collect::<Vec<_>>()
         .join(", ");
     let rows = conn
-        .query_all_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .pg_all(
             format!(
                 "SELECT author.user_id AS author_user_id, {}, totals.*
                  FROM unnest($2::text[]) AS author(user_id)
@@ -116,11 +115,11 @@ pub(super) async fn author_standings<C: ConnectionTrait>(
                 conditions_sql(&AUTHOR_RECORD_COUNTS)
             ),
             [repo_id.into(), author_user_ids.into()],
-        ))
+        )
         .await?;
     rows.into_iter()
         .map(|row| {
-            let count = |column: &str| i64_to_u64(row.try_get("", column)?, column);
+            let count = |column: &str| row.u64(column, column);
             let mut totals = AuthorRecordTotals {
                 rating_score_sum: count("rating_score_sum")?,
                 rating_count: count("rating_count")?,
@@ -139,7 +138,7 @@ pub(super) async fn author_standings<C: ConnectionTrait>(
                 None
             };
             Ok((
-                row.try_get::<String>("", "author_user_id")?,
+                row.col::<String>("author_user_id")?,
                 AuthorStanding {
                     permissions,
                     totals,
@@ -174,20 +173,18 @@ fn conditions_sql(conditions: &[AuthorRequestCondition]) -> String {
         .join(" AND ")
 }
 
-async fn ratings_for_request<C>(
+async fn ratings_for_request<C: sea_orm::ConnectionTrait>(
     conn: &C,
     request_id: &str,
-) -> Result<Vec<RequestRating>, PostgresError>
-where
-    C: sea_orm::ConnectionTrait,
-{
-    entities::request_rating::Entity::find()
-        .filter(entities::request_rating::Column::RequestId.eq(request_id))
-        .order_by_asc(entities::request_rating::Column::CreatedAtUnix)
-        .order_by_asc(entities::request_rating::Column::Id)
+) -> Result<Vec<RequestRating>, PostgresError> {
+    use entities::request_rating::{Column, Entity, Model};
+    Entity::find()
+        .filter(Column::RequestId.eq(request_id))
+        .order_by_asc(Column::CreatedAtUnix)
+        .order_by_asc(Column::Id)
         .all(conn)
         .await?
         .into_iter()
-        .map(entities::request_rating::Model::try_into_domain)
+        .map(Model::try_into_domain)
         .collect()
 }

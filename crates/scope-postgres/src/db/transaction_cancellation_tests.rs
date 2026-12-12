@@ -1,6 +1,7 @@
 use super::{
     GitHubCheckCommit, connection::begin_metadata_read_snapshot, requests::tests::postgres_store,
 };
+use crate::db::sql::RowExt;
 use sea_orm::{ConnectionTrait, SqlxPostgresConnector, Statement, TransactionTrait};
 use sqlx::{Connection, postgres::PgPoolOptions};
 use std::{future::poll_fn, sync::Arc, task::Poll};
@@ -17,7 +18,7 @@ async fn cancelled_begin_cannot_roll_back_the_next_borrowers_check_read() {
         .await
         .unwrap()
         .unwrap()
-        .try_get::<String>("", "name")
+        .col::<String>("name")
         .unwrap();
     let options = observer.get_postgres_connection_pool().connect_options();
     let pool = PgPoolOptions::new()
@@ -69,7 +70,7 @@ async fn cancelled_begin_cannot_roll_back_the_next_borrowers_check_read() {
         .await
         .unwrap()
         .unwrap()
-        .try_get::<i64>("", "started_reads")
+        .col::<i64>("started_reads")
         .unwrap();
     assert_eq!(visible_read, 2, "a returned read number must be committed");
 

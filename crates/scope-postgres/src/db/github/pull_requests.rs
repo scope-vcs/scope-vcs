@@ -3,17 +3,17 @@ use super::super::{
     entities::decode_enum,
     github::connections::repository_github_connection,
     github::read_queue::{GitHubJobOutcome, prefixed_columns},
-    integer_columns::{i32_to_u32, i64_to_u64, optional_i64_to_u64, u64_to_i64},
     request_rows::request_by_id,
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::error::PostgresError;
 use scope_domain::requests::{
     GitHubPullRequest, GitHubPullRequestIntent, GitHubPullRequestMerge, GitHubPullRequestState,
     GitHubPushDestination, GitHubReviewRequest, OpenedGitHubPullRequest, Request,
     retains_request_branch_for_carrier,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement, TransactionTrait};
+use sea_orm::{ConnectionTrait, FromQueryResult, TransactionTrait};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GitHubPullRequestFinish {
@@ -72,10 +72,11 @@ impl RequestStore {
         lease_until_unix: u64,
         limit: u64,
     ) -> Result<Vec<GitHubPullRequest>, PostgresError> {
-        PullRequestRow::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            format!(
-                "UPDATE scope_github_pull_requests pull_request
+        self.db
+            .as_ref()
+            .pg_model_all::<PullRequestRow>(
+                format!(
+                    "UPDATE scope_github_pull_requests pull_request
                     SET job_state = 'running', lease_until_unix = $2, claim_token = $3,
                         attempts = pull_request.attempts + 1,
                         updated_at_unix = greatest($1, pull_request.updated_at_unix)
@@ -87,20 +88,19 @@ impl RequestStore {
                           FOR UPDATE SKIP LOCKED) due
                   WHERE pull_request.request_id = due.request_id
               RETURNING {}",
-                prefixed_columns(SELECT_PULL_REQUEST, "pull_request.")
-            ),
-            [
-                u64_to_i64(now_unix, "GitHub pull request claim time")?.into(),
-                u64_to_i64(lease_until_unix, "GitHub pull request lease")?.into(),
-                claim_token.into(),
-                u64_to_i64(limit, "GitHub pull request batch size")?.into(),
-            ],
-        ))
-        .all(self.db.as_ref())
-        .await?
-        .into_iter()
-        .map(PullRequestRow::into_domain)
-        .collect()
+                    prefixed_columns(SELECT_PULL_REQUEST, "pull_request.")
+                ),
+                [
+                    now_unix.to_i64("GitHub pull request claim time")?.into(),
+                    lease_until_unix.to_i64("GitHub pull request lease")?.into(),
+                    claim_token.into(),
+                    limit.to_i64("GitHub pull request batch size")?.into(),
+                ],
+            )
+            .await?
+            .into_iter()
+            .map(PullRequestRow::into_domain)
+            .collect()
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "finish_github_pull_request"))]
@@ -111,7 +111,7 @@ impl RequestStore {
         outcome: GitHubJobOutcome,
         now_unix: u64,
     ) -> Result<GitHubPullRequestFinish, PostgresError> {
-        let now = u64_to_i64(now_unix, "GitHub pull request time")?;
+        let now = now_unix.to_i64("GitHub pull request time")?;
         let awaiting_github = matches!(outcome, GitHubJobOutcome::AwaitingGitHub { .. });
         let (job_state, retry_at, error) = match outcome {
             GitHubJobOutcome::Succeeded(()) => ("done", None, None),
@@ -128,7 +128,7 @@ impl RequestStore {
                 recheck_at_unix: retry_at,
             } => (
                 "queued",
-                Some(u64_to_i64(retry_at, "GitHub pull request retry time")?),
+                Some(retry_at.to_i64("GitHub pull request retry time")?),
                 Some(error),
             ),
             GitHubJobOutcome::Failed {
@@ -148,21 +148,24 @@ impl RequestStore {
         let mut values = recorded_values(progress)?;
         values.extend([
             claim_token.into(),
-            u64_to_i64(progress.intent_sequence, "GitHub pull request intent")?.into(),
+            progress
+                .intent_sequence
+                .to_i64("GitHub pull request intent")?
+                .into(),
             job_state.into(),
             retry_at.into(),
             error.into(),
             now.into(),
-            u64_to_i64(
-                progress.destination.installation_id,
-                "GitHub installation id",
-            )?
-            .into(),
-            u64_to_i64(
-                progress.destination.github_repository_id,
-                "GitHub repository id",
-            )?
-            .into(),
+            progress
+                .destination
+                .installation_id
+                .to_i64("GitHub installation id")?
+                .into(),
+            progress
+                .destination
+                .github_repository_id
+                .to_i64("GitHub repository id")?
+                .into(),
             progress
                 .pull_request
                 .as_ref()
@@ -184,8 +187,7 @@ impl RequestStore {
             .await?
             .is_some_and(|recorded| recorded.has_ended_on_github());
         let finished = tx
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_exec(
                 format!(
                     "UPDATE scope_github_pull_requests pull_request SET {RECORDED},
                         written_text_sha256 = $16, merge_commit_oid = $17,
@@ -204,7 +206,7 @@ impl RequestStore {
                         AND installation_id = $14 AND github_repository_id = $15"
                 ),
                 values,
-            ))
+            )
             .await?
             .rows_affected()
             > 0;
@@ -232,8 +234,7 @@ impl RequestStore {
     ) -> Result<bool, PostgresError> {
         let row = self
             .db
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_one(
                 "SELECT EXISTS (SELECT 1 FROM scope_github_pull_requests
                     WHERE request_id = $1 AND claim_token = $2 AND job_state = 'running'
                       AND intent_sequence = $3
@@ -241,12 +242,12 @@ impl RequestStore {
                 [
                     request_id.into(),
                     claim_token.into(),
-                    u64_to_i64(intent_sequence, "GitHub pull request intent")?.into(),
+                    intent_sequence.to_i64("GitHub pull request intent")?.into(),
                 ],
-            ))
+            )
             .await?
             .ok_or_else(|| PostgresError::internal_message("claim check returned no row"))?;
-        Ok(row.try_get::<bool>("", "holds")?)
+        row.col::<bool>("holds")
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "requeue_github_pull_request"))]
@@ -258,8 +259,7 @@ impl RequestStore {
     ) -> Result<bool, PostgresError> {
         let requeued = self
             .db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_exec(
                 format!(
                     "UPDATE scope_github_pull_requests pull_request SET
                         next_attempt_at_unix = CASE WHEN pull_request.job_state = 'running'
@@ -270,10 +270,10 @@ impl RequestStore {
                 ),
                 [
                     request_id.into(),
-                    u64_to_i64(github_repository_id, "GitHub repository id")?.into(),
-                    u64_to_i64(now_unix, "GitHub pull request time")?.into(),
+                    github_repository_id.to_i64("GitHub repository id")?.into(),
+                    now_unix.to_i64("GitHub pull request time")?.into(),
                 ],
-            ))
+            )
             .await?;
         Ok(requeued.rows_affected() > 0)
     }
@@ -287,7 +287,7 @@ fn recorded_values(carrier: &GitHubPullRequest) -> Result<Vec<sea_orm::Value>, P
     Ok(vec![
         carrier.request_id.clone().into(),
         opened
-            .map(|opened| u64_to_i64(opened.number, "GitHub pull request number"))
+            .map(|opened| opened.number.to_i64("GitHub pull request number"))
             .transpose()?
             .into(),
         opened.map(|opened| opened.url.clone()).into(),
@@ -301,7 +301,7 @@ fn recorded_values(carrier: &GitHubPullRequest) -> Result<Vec<sea_orm::Value>, P
         carrier
             .review_request
             .as_ref()
-            .map(|request| u64_to_i64(request.at_unix, "GitHub review request time"))
+            .map(|request| request.at_unix.to_i64("GitHub review request time"))
             .transpose()?
             .into(),
     ])
@@ -321,14 +321,12 @@ pub(in crate::db) async fn github_pull_request<C: ConnectionTrait>(
     conn: &C,
     request_id: &str,
 ) -> Result<Option<GitHubPullRequest>, PostgresError> {
-    PullRequestRow::find_by_statement(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.pg_model_one::<PullRequestRow>(
         format!(
             "SELECT {SELECT_PULL_REQUEST} FROM scope_github_pull_requests WHERE request_id = $1"
         ),
         [request_id.into()],
-    ))
-    .one(conn)
+    )
     .await?
     .map(PullRequestRow::into_domain)
     .transpose()
@@ -338,14 +336,12 @@ pub(in crate::db) async fn fence_carrier_job<C: ConnectionTrait>(
     conn: &C,
     request_id: &str,
 ) -> Result<(), PostgresError> {
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.pg_run(
         "UPDATE scope_github_pull_requests SET intent_sequence = intent_sequence + 1
           WHERE request_id = $1",
         [request_id.into()],
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }
 
 pub(in crate::db) async fn requeue_carrier<C: ConnectionTrait>(
@@ -353,8 +349,7 @@ pub(in crate::db) async fn requeue_carrier<C: ConnectionTrait>(
     request_id: &str,
     now_unix: u64,
 ) -> Result<(), PostgresError> {
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.pg_run(
         format!(
             "UPDATE scope_github_pull_requests pull_request SET
                 next_attempt_at_unix = CASE WHEN pull_request.job_state = 'running'
@@ -365,25 +360,22 @@ pub(in crate::db) async fn requeue_carrier<C: ConnectionTrait>(
         ),
         [
             request_id.into(),
-            u64_to_i64(now_unix, "GitHub pull request time")?.into(),
+            now_unix.to_i64("GitHub pull request time")?.into(),
         ],
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }
 
 pub(in crate::db) async fn fence_running_carriers<C: ConnectionTrait>(
     conn: &C,
     repo_id: &str,
 ) -> Result<(), PostgresError> {
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.pg_run(
         "UPDATE scope_github_pull_requests SET intent_sequence = intent_sequence + 1
           WHERE repo_id = $1 AND intent = 'open' AND job_state = 'running'",
         [repo_id.into()],
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }
 
 async fn release_request_branch_after_carrier_change(
@@ -405,8 +397,7 @@ pub(in crate::db) async fn queue_carrier_close<C: ConnectionTrait>(
     conn: &C,
     request: &Request,
 ) -> Result<(), PostgresError> {
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.pg_run(
         format!(
             "UPDATE scope_github_pull_requests pull_request
                 SET intent = 'close', intent_base = NULL, intent_head_oid = NULL,
@@ -417,11 +408,13 @@ pub(in crate::db) async fn queue_carrier_close<C: ConnectionTrait>(
         ),
         [
             request.id.clone().into(),
-            u64_to_i64(request.updated_at_unix, "GitHub pull request time")?.into(),
+            request
+                .updated_at_unix
+                .to_i64("GitHub pull request time")?
+                .into(),
         ],
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }
 
 impl PullRequestRow {
@@ -438,7 +431,7 @@ impl PullRequestRow {
             }
         };
         let pull_request = match (
-            optional_i64_to_u64(self.number, "GitHub pull request number")?,
+            self.number.to_u64("GitHub pull request number")?,
             self.url,
             self.base,
             self.state,
@@ -476,20 +469,17 @@ impl PullRequestRow {
             request_id: self.request_id,
             repo_id: self.repo_id,
             destination: GitHubPushDestination {
-                installation_id: i64_to_u64(self.installation_id, "GitHub installation id")?,
-                github_repository_id: i64_to_u64(
-                    self.github_repository_id,
-                    "GitHub repository id",
-                )?,
+                installation_id: self.installation_id.to_u64("GitHub installation id")?,
+                github_repository_id: self.github_repository_id.to_u64("GitHub repository id")?,
                 github_full_name: self.github_full_name,
             },
             intent,
-            intent_sequence: i64_to_u64(self.intent_sequence, "GitHub pull request intent")?,
+            intent_sequence: self.intent_sequence.to_u64("GitHub pull request intent")?,
             pull_request,
             review_request: match (self.commented_head_oid, self.commented_at_unix) {
                 (Some(head_oid), Some(at_unix)) => Some(GitHubReviewRequest {
                     head_oid,
-                    at_unix: i64_to_u64(at_unix, "GitHub review request time")?,
+                    at_unix: at_unix.to_u64("GitHub review request time")?,
                 }),
                 (None, None) => None,
                 _ => {
@@ -499,7 +489,7 @@ impl PullRequestRow {
                 }
             },
             job_state: decode_enum(self.job_state)?,
-            attempts: i32_to_u32(self.attempts, "GitHub pull request attempts")?,
+            attempts: self.attempts.to_u32("GitHub pull request attempts")?,
             last_error: self.last_error,
         })
     }

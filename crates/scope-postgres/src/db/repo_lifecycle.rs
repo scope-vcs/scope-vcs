@@ -34,8 +34,7 @@ impl RepositoryStore {
         } = command;
         let owner = entities::user::Entity::find_by_id(owner_user_id)
             .one(self.db.as_ref())
-            .await
-            .map_err(PostgresError::internal)?
+            .await?
             .ok_or_else(|| PostgresError::internal_message("signed-in user was not persisted"))?
             .into_domain();
         let incarnation_id = generate_id(GeneratedIdKind::RepositoryIncarnation)?;
@@ -104,10 +103,10 @@ pub(super) async fn delete_locked_repository(
     Ok(repo_id)
 }
 
-async fn ensure_repository_absent<C>(conn: &C, repo_id: &str) -> Result<(), PostgresError>
-where
-    C: sea_orm::ConnectionTrait,
-{
+async fn ensure_repository_absent<C: sea_orm::ConnectionTrait>(
+    conn: &C,
+    repo_id: &str,
+) -> Result<(), PostgresError> {
     if entities::repository::Entity::find_by_id(repo_id.to_string())
         .one(conn)
         .await?

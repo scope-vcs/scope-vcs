@@ -1,8 +1,8 @@
-use super::super::integer_columns::u64_to_i64;
 use super::read_queue::{GitHubJobOutcome, prefixed_columns};
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt};
 use crate::error::PostgresError;
 use scope_domain::github::import::github_import_error;
-use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement};
+use sea_orm::{ConnectionTrait, FromQueryResult};
 
 pub(in crate::db) struct GitHubImportQueue {
     pub table: &'static str,
@@ -17,13 +17,11 @@ impl GitHubImportQueue {
         repo_id: &str,
     ) -> Result<Option<R>, PostgresError> {
         let Self { table, columns, .. } = self;
-        Ok(R::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        conn.pg_model_one::<R>(
             format!("SELECT {columns} FROM {table} WHERE repo_id = $1"),
             [repo_id.into()],
-        ))
-        .one(conn)
-        .await?)
+        )
+        .await
     }
 
     pub(in crate::db) async fn claim_due<R: FromQueryResult>(
@@ -39,8 +37,7 @@ impl GitHubImportQueue {
             columns,
             label,
         } = self;
-        Ok(R::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        conn.pg_model_all::<R>(
             format!(
                 "UPDATE {table} import
                     SET state = 'running', lease_until_unix = $2, claim_token = $3,
@@ -57,14 +54,13 @@ impl GitHubImportQueue {
                 prefixed_columns(columns, "import.")
             ),
             [
-                u64_to_i64(now_unix, &format!("{label} claim time"))?.into(),
-                u64_to_i64(lease_until_unix, &format!("{label} lease"))?.into(),
+                now_unix.to_i64(&format!("{label} claim time"))?.into(),
+                lease_until_unix.to_i64(&format!("{label} lease"))?.into(),
                 claim_token.into(),
-                u64_to_i64(limit, &format!("{label} batch size"))?.into(),
+                limit.to_i64(&format!("{label} batch size"))?.into(),
             ],
-        ))
-        .all(conn)
-        .await?)
+        )
+        .await
     }
 
     pub(in crate::db) async fn lock_claimed<R: FromQueryResult>(
@@ -74,8 +70,7 @@ impl GitHubImportQueue {
         claim_token: &str,
     ) -> Result<Option<R>, PostgresError> {
         let Self { table, columns, .. } = self;
-        Ok(R::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        conn.pg_model_one::<R>(
             format!(
                 "SELECT {}
                    FROM {table} import
@@ -90,9 +85,8 @@ impl GitHubImportQueue {
                 prefixed_columns(columns, "import.")
             ),
             [repo_id.into(), claim_token.into()],
-        ))
-        .one(conn)
-        .await?)
+        )
+        .await
     }
 
     pub(in crate::db) async fn renew_lease(
@@ -104,8 +98,7 @@ impl GitHubImportQueue {
     ) -> Result<bool, PostgresError> {
         let Self { table, label, .. } = self;
         let result = conn
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_exec(
                 format!(
                     "UPDATE {table}
                         SET lease_until_unix = greatest(lease_until_unix, $3),
@@ -115,9 +108,9 @@ impl GitHubImportQueue {
                 [
                     repo_id.into(),
                     claim_token.into(),
-                    u64_to_i64(lease_until_unix, &format!("{label} lease"))?.into(),
+                    lease_until_unix.to_i64(&format!("{label} lease"))?.into(),
                 ],
-            ))
+            )
             .await?;
         Ok(result.rows_affected() == 1)
     }
@@ -131,8 +124,8 @@ impl GitHubImportQueue {
         now_unix: u64,
     ) -> Result<bool, PostgresError> {
         let Self { table, label, .. } = self;
-        let now = u64_to_i64(now_unix, &format!("{label} time"))?;
-        let retry_at = |at_unix: u64| u64_to_i64(at_unix, &format!("{label} retry time"));
+        let now = now_unix.to_i64(&format!("{label} time"))?;
+        let retry_at = |at_unix: u64| at_unix.to_i64(&format!("{label} retry time"));
         let (state, error, retry_at, uncounted_attempts, finished) = match outcome {
             GitHubJobOutcome::Succeeded(_) => ("succeeded", None, None, 0, Some(now)),
             GitHubJobOutcome::Failed {
@@ -171,8 +164,7 @@ impl GitHubImportQueue {
             ),
         };
         let result = conn
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_exec(
                 format!(
                     "UPDATE {table}
                         SET state = $3, last_error = $4,
@@ -192,7 +184,7 @@ impl GitHubImportQueue {
                     finished.into(),
                     uncounted_attempts.into(),
                 ],
-            ))
+            )
             .await?;
         Ok(result.rows_affected() == 1)
     }
@@ -202,12 +194,10 @@ impl GitHubImportQueue {
         conn: &impl ConnectionTrait,
         repo_id: &str,
     ) -> Result<(), PostgresError> {
-        conn.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        conn.pg_run(
             format!("DELETE FROM {} WHERE repo_id = $1", self.table),
             [repo_id.into()],
-        ))
-        .await?;
-        Ok(())
+        )
+        .await
     }
 }

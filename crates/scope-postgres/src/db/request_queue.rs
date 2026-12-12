@@ -6,10 +6,8 @@ use super::{
     request_ratings::author_standings,
     request_rows::{RequestListModel, RequestListReader},
 };
-use crate::{
-    db::integer_columns::{i64_to_u64, u64_to_i64},
-    error::PostgresError,
-};
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt};
+use crate::error::PostgresError;
 use scope_domain::{
     account::UserAccount,
     repository::access::RepositoryAccess,
@@ -22,7 +20,7 @@ use scope_domain::{
     },
     views::Views,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement};
+use sea_orm::{ConnectionTrait, FromQueryResult};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
@@ -220,39 +218,38 @@ async fn read_queue_section_rows<C: ConnectionTrait>(
     let search_number = |number: Option<u64>| number.and_then(|number| i64::try_from(number).ok());
     let after_time = input
         .after
-        .map(|cursor| u64_to_i64(cursor.updated_at_unix, "queue cursor time"))
+        .map(|cursor| cursor.updated_at_unix.to_i64("queue cursor time"))
         .transpose()?;
     let after_id = input.after.map(|cursor| cursor.request_id.clone());
     let limit = input.limit.min((REQUEST_LIST_MAX_PAGE_SIZE + 1) as u64);
-    let rows = QueueModel::find_by_statement(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
-        sql.to_string(),
-        [
-            input.repo_id.into(),
-            viewer.into(),
-            input.access.is_maintainer().into(),
-            search_text.into(),
-            input.section.as_str().into(),
-            u64_to_i64(input.now_unix, "queue time")?.into(),
-            after_time.into(),
-            after_id.into(),
-            i64::try_from(limit)
-                .map_err(PostgresError::internal)?
-                .into(),
-            input.search.is_some().into(),
-            search_number(input.search.and_then(|search| search.ask_number)).into(),
-            search_number(input.search.and_then(|search| search.github_issue_number)).into(),
-        ],
-    ))
-    .all(conn)
-    .instrument(tracing::info_span!(
-        "request_queue_rows",
-        otel.kind = "client",
-        db.system.name = "postgresql",
-        db.operation.name = "request_queue_rows",
-        scope.request_queue.section = input.section.as_str()
-    ))
-    .await?;
+    let rows = conn
+        .pg_model_all::<QueueModel>(
+            sql.to_string(),
+            [
+                input.repo_id.into(),
+                viewer.into(),
+                input.access.is_maintainer().into(),
+                search_text.into(),
+                input.section.as_str().into(),
+                input.now_unix.to_i64("queue time")?.into(),
+                after_time.into(),
+                after_id.into(),
+                i64::try_from(limit)
+                    .map_err(PostgresError::internal)?
+                    .into(),
+                input.search.is_some().into(),
+                search_number(input.search.and_then(|search| search.ask_number)).into(),
+                search_number(input.search.and_then(|search| search.github_issue_number)).into(),
+            ],
+        )
+        .instrument(tracing::info_span!(
+            "request_queue_rows",
+            otel.kind = "client",
+            db.system.name = "postgresql",
+            db.operation.name = "request_queue_rows",
+            scope.request_queue.section = input.section.as_str()
+        ))
+        .await?;
     rows.into_iter()
         .map(|row| row.try_into_queue_row(input))
         .collect()
@@ -348,7 +345,7 @@ impl QueueModel {
         }
         Ok(RequestQueueRow {
             cursor: RequestQueueCursor {
-                updated_at_unix: i64_to_u64(self.attention_at_unix, "queue attention time")?,
+                updated_at_unix: self.attention_at_unix.to_u64("queue attention time")?,
                 request_id: request.id.clone(),
             },
             request,
@@ -377,25 +374,25 @@ impl QueueModel {
                     PostgresError::internal_message("attention row is missing its reason")
                 })?,
             )?,
-            through_activity_version: i64_to_u64(
-                self.through_activity_version.ok_or_else(|| {
+            through_activity_version: self
+                .through_activity_version
+                .ok_or_else(|| {
                     PostgresError::internal_message("attention row is missing its checkpoint")
-                })?,
-                "request attention position",
-            )?,
-            snoozed_until_unix: optional_u64(self.snoozed_until_unix, "request snooze time")?,
-            updated_at_unix: i64_to_u64(
-                self.attention_updated_at_unix.ok_or_else(|| {
+                })?
+                .to_u64("request attention position")?,
+            snoozed_until_unix: self.snoozed_until_unix.to_u64("request snooze time")?,
+            updated_at_unix: self
+                .attention_updated_at_unix
+                .ok_or_else(|| {
                     PostgresError::internal_message("attention row is missing its update time")
-                })?,
-                "request attention time",
-            )?,
-            revision: i64_to_u64(
-                self.attention_revision.ok_or_else(|| {
+                })?
+                .to_u64("request attention time")?,
+            revision: self
+                .attention_revision
+                .ok_or_else(|| {
                     PostgresError::internal_message("attention row is missing its revision")
-                })?,
-                "request attention revision",
-            )?,
+                })?
+                .to_u64("request attention revision")?,
         }))
     }
 
@@ -406,24 +403,20 @@ impl QueueModel {
         Ok(Some(RequestClaim {
             request_id: self.request.id.clone(),
             claimer_user_id,
-            claimed_at_unix: i64_to_u64(
-                self.claimed_at_unix.ok_or_else(|| {
+            claimed_at_unix: self
+                .claimed_at_unix
+                .ok_or_else(|| {
                     PostgresError::internal_message("claim row is missing its claim time")
-                })?,
-                "request claim time",
-            )?,
-            updated_at_unix: i64_to_u64(
-                self.claim_updated_at_unix.ok_or_else(|| {
+                })?
+                .to_u64("request claim time")?,
+            updated_at_unix: self
+                .claim_updated_at_unix
+                .ok_or_else(|| {
                     PostgresError::internal_message("claim row is missing its update time")
-                })?,
-                "request claim update time",
-            )?,
+                })?
+                .to_u64("request claim update time")?,
         }))
     }
-}
-
-fn optional_u64(value: Option<i64>, field: &str) -> Result<Option<u64>, PostgresError> {
-    value.map(|value| i64_to_u64(value, field)).transpose()
 }
 
 pub(super) fn escaped_search_pattern(value: &str) -> String {
@@ -606,11 +599,6 @@ fn queue_atom_sql(
     }
 }
 
-#[derive(Debug, FromQueryResult)]
-struct NextAttention {
-    next_attention_at_unix: Option<i64>,
-}
-
 #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "next_snooze_expiry"))]
 async fn next_snooze_expiry<C: ConnectionTrait>(
     conn: &C,
@@ -621,24 +609,23 @@ async fn next_snooze_expiry<C: ConnectionTrait>(
     let Some(viewer_user_id) = viewer_user_id else {
         return Ok(None);
     };
-    let result = NextAttention::find_by_statement(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
-        "SELECT MIN(a.snoozed_until_unix) AS next_attention_at_unix
+    let result = conn
+        .pg_scalar::<Option<i64>>(
+            "SELECT MIN(a.snoozed_until_unix) AS next_attention_at_unix
          FROM scope_request_attention_states a
          JOIN scope_requests r ON r.id = a.request_id
          WHERE r.repo_id = $1 AND a.user_id = $2 AND a.state = 'snoozed'
            AND a.snoozed_until_unix > $3
            AND r.closed_at_unix IS NULL AND r.merged_at_unix IS NULL",
-        [
-            repo_id.into(),
-            viewer_user_id.into(),
-            u64_to_i64(now_unix, "queue time")?.into(),
-        ],
-    ))
-    .one(conn)
-    .await?
-    .ok_or_else(|| PostgresError::internal_message("snooze expiry query returned no row"))?;
-    optional_u64(result.next_attention_at_unix, "request snooze time")
+            [
+                repo_id.into(),
+                viewer_user_id.into(),
+                now_unix.to_i64("queue time")?.into(),
+            ],
+        )
+        .await?
+        .ok_or_else(|| PostgresError::internal_message("snooze expiry query returned no row"))?;
+    result.to_u64("request snooze time")
 }
 
 const QUEUE_SQL: &str = r#"

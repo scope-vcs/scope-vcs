@@ -1,7 +1,6 @@
 use crate::db::entities::decode_enum;
 pub(super) use crate::db::entities::encode_enum as enum_string;
-use crate::db::integer_columns::{i32_to_u32 as to_u32, i64_to_u64 as to_u64};
-pub(super) use crate::db::integer_columns::{u32_to_i32 as as_i32, u64_to_i64 as as_i64};
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::error::PostgresError;
 use scope_domain::requests::attachments::{
     RequestAttachment, RequestAttachmentBinding, RequestAttachmentBindingTarget,
@@ -10,7 +9,7 @@ use scope_domain::requests::attachments::{
     RequestAttachmentStoredObject, RequestAttachmentTarget, RequestAttachmentVideoMetadata,
     RequestMediaChunk, RequestMediaObject,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, QueryResult, Statement};
+use sea_orm::{ConnectionTrait, FromQueryResult, QueryResult};
 use std::collections::BTreeMap;
 
 #[derive(FromQueryResult)]
@@ -79,22 +78,18 @@ struct BindingRow {
     reply_id: Option<String>,
 }
 
-pub(super) async fn attachment_by_id<C>(
+pub(super) async fn attachment_by_id<C: ConnectionTrait>(
     conn: &C,
     attachment_id: &str,
-) -> Result<Option<RequestAttachment>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Option<RequestAttachment>, PostgresError> {
     let Some(row) = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .pg_one(
             "SELECT attachment.*, original.size_bytes AS original_size_bytes, original.sha256 AS original_sha256
              FROM scope_request_media_attachments attachment
              LEFT JOIN scope_request_media_manifests original ON original.id = attachment.original_manifest_id
              WHERE attachment.id = $1",
             [attachment_id.into()],
-        ))
+        )
         .await?
     else {
         return Ok(None);
@@ -104,16 +99,12 @@ where
     Ok(Some(attachment_from_row(row, derivatives)?))
 }
 
-pub(super) async fn live_attachment_with_bindings<C>(
+pub(super) async fn live_attachment_with_bindings<C: ConnectionTrait>(
     conn: &C,
     attachment_id: &str,
-) -> Result<Option<(RequestAttachment, Vec<RequestAttachmentBinding>)>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Option<(RequestAttachment, Vec<RequestAttachmentBinding>)>, PostgresError> {
     let Some(row) = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .pg_one(
             "SELECT attachment.*, original.size_bytes AS original_size_bytes, original.sha256 AS original_sha256,
                  COALESCE((
                      SELECT json_agg(derivative ORDER BY derivative.id)
@@ -131,7 +122,7 @@ where
                  SELECT 1 FROM scope_request_media_cleanup_jobs cleanup WHERE cleanup.attachment_id = attachment.id
              )",
             [attachment_id.into()],
-        ))
+        )
         .await?
     else {
         return Ok(None);
@@ -152,16 +143,14 @@ fn json_rows<T: serde::de::DeserializeOwned>(
     row: &QueryResult,
     column: &str,
 ) -> Result<Vec<T>, PostgresError> {
-    serde_json::from_value(row.try_get::<serde_json::Value>("", column)?)
-        .map_err(PostgresError::internal)
+    serde_json::from_value(row.col::<serde_json::Value>(column)?).map_err(PostgresError::internal)
 }
 
 pub(super) async fn attachments_for_request<C: ConnectionTrait>(
     conn: &C,
     request_id: &str,
 ) -> Result<Vec<RequestAttachment>, PostgresError> {
-    let rows = conn.query_all_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    let rows = conn.pg_all(
         "SELECT attachment.*, original.size_bytes AS original_size_bytes, original.sha256 AS original_sha256
          FROM scope_request_media_attachments attachment
          LEFT JOIN scope_request_media_manifests original ON original.id = attachment.original_manifest_id
@@ -169,20 +158,19 @@ pub(super) async fn attachments_for_request<C: ConnectionTrait>(
              SELECT 1 FROM scope_request_media_cleanup_jobs cleanup WHERE cleanup.attachment_id = attachment.id
          ) ORDER BY attachment.created_at_unix, attachment.id",
         [request_id.into()],
-    )).await?;
+    ).await?;
     if rows.is_empty() {
         return Ok(Vec::new());
     }
     let mut derivatives: BTreeMap<String, Vec<RequestAttachmentDerivative>> = BTreeMap::new();
-    for row in conn.query_all_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    for row in conn.pg_all(
         "SELECT derivative.* FROM scope_request_media_derivatives derivative
          JOIN scope_request_media_attachments attachment ON attachment.id = derivative.attachment_id
          WHERE attachment.request_id = $1 AND NOT EXISTS (
              SELECT 1 FROM scope_request_media_cleanup_jobs cleanup WHERE cleanup.attachment_id = attachment.id
          ) ORDER BY derivative.id",
         [request_id.into()],
-    )).await? {
+    ).await? {
         let row = DerivativeRow::from_query_result(&row, "")?;
         derivatives.entry(row.attachment_id.clone()).or_default().push(derivative_from_row(row)?);
     }
@@ -206,7 +194,7 @@ fn attachment_from_row(
     ) {
         (Some(id), Some(size_bytes), Some(sha256)) => Some(RequestAttachmentStoredObject {
             object_key: id,
-            size_bytes: to_u64(size_bytes, "original manifest size")?,
+            size_bytes: size_bytes.to_u64("original manifest size")?,
             sha256,
         }),
         (None, None, None) => None,
@@ -235,19 +223,18 @@ fn attachment_from_row(
         declared_media_type: row.declared_media_type,
         detected_media_type: row.detected_media_type,
         kind: decode_enum::<RequestAttachmentKind>(row.kind)?,
-        size_bytes: to_u64(row.size_bytes, "attachment size")?,
+        size_bytes: row.size_bytes.to_u64("attachment size")?,
         sha256: row.sha256,
         state: decode_enum::<RequestAttachmentState>(row.state)?,
         original,
         original_validated_at_unix: row
             .original_validated_at_unix
-            .map(|value| to_u64(value, "original validation time"))
-            .transpose()?,
+            .to_u64("original validation time")?,
         failure,
         image: match (row.image_width, row.image_height) {
             (Some(width), Some(height)) => Some(RequestAttachmentImageMetadata {
-                width: to_u32(width, "image width")?,
-                height: to_u32(height, "image height")?,
+                width: width.to_u32("image width")?,
+                height: height.to_u32("image height")?,
             }),
             (None, None) => None,
             _ => {
@@ -259,9 +246,9 @@ fn attachment_from_row(
         video: match (row.video_width, row.video_height, row.video_duration_millis) {
             (Some(width), Some(height), Some(duration_millis)) => {
                 Some(RequestAttachmentVideoMetadata {
-                    width: to_u32(width, "video width")?,
-                    height: to_u32(height, "video height")?,
-                    duration_millis: to_u64(duration_millis, "video duration")?,
+                    width: width.to_u32("video width")?,
+                    height: height.to_u32("video height")?,
+                    duration_millis: duration_millis.to_u64("video duration")?,
                 })
             }
             (None, None, None) => None,
@@ -272,24 +259,20 @@ fn attachment_from_row(
             }
         },
         derivatives,
-        created_at_unix: to_u64(row.created_at_unix, "attachment creation time")?,
-        updated_at_unix: to_u64(row.updated_at_unix, "attachment update time")?,
-        upload_expires_at_unix: to_u64(row.upload_expires_at_unix, "upload expiry")?,
+        created_at_unix: row.created_at_unix.to_u64("attachment creation time")?,
+        updated_at_unix: row.updated_at_unix.to_u64("attachment update time")?,
+        upload_expires_at_unix: row.upload_expires_at_unix.to_u64("upload expiry")?,
     })
 }
 
-async fn derivatives_for_attachment<C>(
+async fn derivatives_for_attachment<C: ConnectionTrait>(
     conn: &C,
     attachment_id: &str,
-) -> Result<Vec<RequestAttachmentDerivative>, PostgresError>
-where
-    C: ConnectionTrait,
-{
-    conn.query_all_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+) -> Result<Vec<RequestAttachmentDerivative>, PostgresError> {
+    conn.pg_all(
         "SELECT * FROM scope_request_media_derivatives WHERE attachment_id = $1 ORDER BY id",
         [attachment_id.into()],
-    ))
+    )
     .await?
     .into_iter()
     .map(|row| {
@@ -300,25 +283,16 @@ where
 }
 
 fn derivative_from_row(row: DerivativeRow) -> Result<RequestAttachmentDerivative, PostgresError> {
-    let width = row
-        .width
-        .map(|value| to_u32(value, "derivative width"))
-        .transpose()?;
-    let height = row
-        .height
-        .map(|value| to_u32(value, "derivative height"))
-        .transpose()?;
-    let duration_millis = row
-        .duration_millis
-        .map(|value| to_u64(value, "derivative duration"))
-        .transpose()?;
+    let width = row.width.to_u32("derivative width")?;
+    let height = row.height.to_u32("derivative height")?;
+    let duration_millis = row.duration_millis.to_u64("derivative duration")?;
     Ok(RequestAttachmentDerivative {
         id: row.id,
         kind: decode_enum::<RequestAttachmentDerivativeKind>(row.kind)?,
         media_type: row.media_type,
         object: RequestAttachmentStoredObject {
             object_key: row.manifest_id,
-            size_bytes: to_u64(row.size_bytes, "derivative size")?,
+            size_bytes: row.size_bytes.to_u64("derivative size")?,
             sha256: row.sha256,
         },
         width,
@@ -327,16 +301,12 @@ fn derivative_from_row(row: DerivativeRow) -> Result<RequestAttachmentDerivative
     })
 }
 
-pub(super) async fn manifest_by_id<C>(
+pub(super) async fn manifest_by_id<C: ConnectionTrait>(
     conn: &C,
     manifest_id: &str,
-) -> Result<Option<RequestMediaObject>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Option<RequestMediaObject>, PostgresError> {
     let rows = conn
-        .query_all_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .pg_all(
             "SELECT manifest.media_type, manifest.size_bytes, manifest.sha256,
                  chunk.chunk_index, chunk.object_key, chunk.plaintext_offset,
                  chunk.plaintext_size_bytes, chunk.sha256 AS chunk_sha256
@@ -345,7 +315,7 @@ where
              WHERE manifest.id = $1
              ORDER BY chunk.chunk_index",
             [manifest_id.into()],
-        ))
+        )
         .await?
         .into_iter()
         .map(|row| ManifestChunkRow::from_query_result(&row, ""))
@@ -355,7 +325,7 @@ where
     };
     let mut object = RequestMediaObject {
         media_type: manifest.media_type.clone(),
-        plaintext_bytes: to_u64(manifest.size_bytes, "manifest size")?,
+        plaintext_bytes: manifest.size_bytes.to_u64("manifest size")?,
         sha256: manifest.sha256.clone(),
         chunks: Vec::with_capacity(rows.len()),
     };
@@ -369,9 +339,9 @@ where
         ) {
             (Some(index), Some(object_key), Some(offset), Some(size_bytes), Some(sha256)) => {
                 object.chunks.push(RequestMediaChunk {
-                    part_number: to_u32(index, "manifest chunk index")?,
-                    plaintext_offset: to_u64(offset, "manifest chunk offset")?,
-                    plaintext_bytes: to_u64(size_bytes, "manifest chunk size")?,
+                    part_number: index.to_u32("manifest chunk index")?,
+                    plaintext_offset: offset.to_u64("manifest chunk offset")?,
+                    plaintext_bytes: size_bytes.to_u64("manifest chunk size")?,
                     sha256,
                     object_key,
                 });
@@ -387,19 +357,15 @@ where
     Ok(Some(object))
 }
 
-pub(super) async fn insert_manifest<C>(
+pub(super) async fn insert_manifest<C: ConnectionTrait>(
     conn: &C,
     manifest_id: &str,
     attachment_id: &str,
     derivative_id: Option<&str>,
     object: &RequestMediaObject,
     now_unix: u64,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+) -> Result<(), PostgresError> {
+    conn.pg_exec(
         "INSERT INTO scope_request_media_manifests (
             id, attachment_id, derivative_id, media_type, size_bytes, sha256, completed_at_unix
          ) VALUES ($1, $2, $3, $4, $5, $6, $7)",
@@ -408,45 +374,40 @@ where
             attachment_id.into(),
             derivative_id.map(str::to_owned).into(),
             object.media_type.clone().into(),
-            as_i64(object.plaintext_bytes, "manifest size")?.into(),
+            object.plaintext_bytes.to_i64("manifest size")?.into(),
             object.sha256.clone().into(),
-            as_i64(now_unix, "manifest completion time")?.into(),
+            now_unix.to_i64("manifest completion time")?.into(),
         ],
-    ))
+    )
     .await?;
     for chunk in &object.chunks {
-        conn.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        conn.pg_exec(
             "INSERT INTO scope_request_media_manifest_chunks (
                 manifest_id, chunk_index, object_key, plaintext_offset,
                 plaintext_size_bytes, sha256
              ) VALUES ($1, $2, $3, $4, $5, $6)",
             [
                 manifest_id.into(),
-                as_i32(chunk.part_number, "chunk index")?.into(),
+                chunk.part_number.to_i32("chunk index")?.into(),
                 chunk.object_key.clone().into(),
-                as_i64(chunk.plaintext_offset, "chunk offset")?.into(),
-                as_i64(chunk.plaintext_bytes, "chunk size")?.into(),
+                chunk.plaintext_offset.to_i64("chunk offset")?.into(),
+                chunk.plaintext_bytes.to_i64("chunk size")?.into(),
                 chunk.sha256.clone().into(),
             ],
-        ))
+        )
         .await?;
     }
     Ok(())
 }
 
-pub(super) async fn bindings_for_attachment<C>(
+pub(super) async fn bindings_for_attachment<C: ConnectionTrait>(
     conn: &C,
     attachment_id: &str,
-) -> Result<Vec<RequestAttachmentBinding>, PostgresError>
-where
-    C: ConnectionTrait,
-{
-    conn.query_all_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+) -> Result<Vec<RequestAttachmentBinding>, PostgresError> {
+    conn.pg_all(
         "SELECT * FROM scope_request_media_bindings WHERE attachment_id = $1 ORDER BY target_key",
         [attachment_id.into()],
-    ))
+    )
     .await?
     .into_iter()
     .map(binding_from_row)
@@ -458,14 +419,13 @@ pub(super) async fn bindings_for_request<C: ConnectionTrait>(
     request_id: &str,
 ) -> Result<BTreeMap<String, Vec<RequestAttachmentBinding>>, PostgresError> {
     let mut bindings: BTreeMap<String, Vec<RequestAttachmentBinding>> = BTreeMap::new();
-    for row in conn.query_all_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    for row in conn.pg_all(
         "SELECT binding.* FROM scope_request_media_bindings binding
          WHERE binding.request_id = $1 AND NOT EXISTS (
              SELECT 1 FROM scope_request_media_cleanup_jobs cleanup WHERE cleanup.attachment_id = binding.attachment_id
          ) ORDER BY binding.target_key",
         [request_id.into()],
-    )).await? {
+    ).await? {
         let binding = binding_from_row(row)?;
         bindings.entry(binding.attachment_id.clone()).or_default().push(binding);
     }

@@ -1,12 +1,13 @@
 use super::{
-    DependencyAnalysisClaim, HEAD_LATERAL, database_u64, database_value, dependency_time,
-    enqueue_dependency_analysis_target, graph_store::GRAPH_CODEC_VERSION, load_claim_from_job,
-    validate_analyzer_version,
+    DependencyAnalysisClaim, HEAD_LATERAL, enqueue_dependency_analysis_target,
+    graph_store::GRAPH_CODEC_VERSION, load_claim_from_job, validate_analyzer_version,
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::sql::RowExt;
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt};
 use crate::{db::JobStore, error::PostgresError};
 use scope_domain::repository::RepositoryIncarnation;
-use sea_orm::{ConnectionTrait, DatabaseBackend, IsolationLevel, Statement, TransactionTrait};
+use sea_orm::{IsolationLevel, TransactionTrait};
 
 pub(super) const VIEW_PROJECTION_RETRY_SECONDS: u64 = 60;
 
@@ -88,12 +89,12 @@ impl JobStore {
         let limit = i64::try_from(limit).map_err(|_| {
             PostgresError::internal_message("dependency backfill limit exceeds database bigint")
         })?;
-        let projection_retry_cutoff =
-            dependency_time(now_unix.saturating_sub(VIEW_PROJECTION_RETRY_SECONDS))?;
+        let projection_retry_cutoff = now_unix
+            .saturating_sub(VIEW_PROJECTION_RETRY_SECONDS)
+            .to_i64("dependency analysis time")?;
         let candidates = self
             .db
-            .query_all_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_all(
                 format!(
                     r#"
                     SELECT repository.id
@@ -128,16 +129,15 @@ impl JobStore {
                     projection_retry_cutoff.into(),
                     GRAPH_CODEC_VERSION.into(),
                 ],
-            ))
+            )
             .await?;
         let mut enqueued = 0_u64;
         for candidate in candidates {
-            let repo_id = database_value::<String>(&candidate, "id")?;
+            let repo_id = candidate.col::<String>("id")?;
             let tx = self.db.begin().await?;
             lock_repository(&tx, &repo_id, RepositoryLock::MainWrite).await?;
             let current = tx
-                .query_one_raw(Statement::from_sql_and_values(
-                    DatabaseBackend::Postgres,
+                .pg_one(
                     format!(
                         r#"
                         SELECT repository.incarnation_id, repository.content_version,
@@ -170,30 +170,25 @@ impl JobStore {
                         projection_retry_cutoff.into(),
                         GRAPH_CODEC_VERSION.into(),
                     ],
-                ))
+                )
                 .await?;
             let Some(current) = current else {
                 tx.commit().await?;
                 continue;
             };
-            if database_value::<bool>(&current, "job_current")? {
+            if current.col::<bool>("job_current")? {
                 tx.commit().await?;
                 continue;
             }
-            if database_value::<bool>(&current, "graph_current")?
-                && !database_value::<bool>(&current, "projections_due")?
-            {
+            if current.col::<bool>("graph_current")? && !current.col::<bool>("projections_due")? {
                 tx.commit().await?;
                 continue;
             }
-            let incarnation = RepositoryIncarnation::new(
-                &repo_id,
-                database_value::<String>(&current, "incarnation_id")?,
-            )
-            .map_err(PostgresError::internal)?;
-            let content_version =
-                database_u64(&current, "content_version", "repository content version")?;
-            let head_oid = database_value::<String>(&current, "head_oid")?;
+            let incarnation =
+                RepositoryIncarnation::new(&repo_id, current.col::<String>("incarnation_id")?)
+                    .map_err(PostgresError::internal)?;
+            let content_version = current.u64("content_version", "repository content version")?;
+            let head_oid = current.col::<String>("head_oid")?;
             enqueue_dependency_analysis_target(
                 &tx,
                 &incarnation,
@@ -217,15 +212,16 @@ impl JobStore {
         busy_repositories: &[String],
     ) -> Result<Option<DependencyAnalysisClaim>, PostgresError> {
         validate_analyzer_version(analyzer_version)?;
-        let now = dependency_time(now_unix)?;
-        let retry_cutoff = dependency_time(now_unix.saturating_sub(VIEW_PROJECTION_RETRY_SECONDS))?;
+        let now = now_unix.to_i64("dependency analysis time")?;
+        let retry_cutoff = now_unix
+            .saturating_sub(VIEW_PROJECTION_RETRY_SECONDS)
+            .to_i64("dependency analysis time")?;
         let tx = self
             .db
             .begin_with_config(Some(IsolationLevel::RepeatableRead), None)
             .await?;
         let Some(job) = tx
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_one(
                 format!(
                     r#"
                     UPDATE scope_dependency_analysis_jobs job
@@ -259,7 +255,7 @@ impl JobStore {
                     retry_cutoff.into(),
                     busy_repositories.to_vec().into(),
                 ],
-            ))
+            )
             .await?
         else {
             tx.commit().await?;

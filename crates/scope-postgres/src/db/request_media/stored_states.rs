@@ -1,4 +1,5 @@
-use crate::{db::entities::decode_enum, error::PostgresError};
+use crate::db::sql::RowExt;
+use crate::error::PostgresError;
 use sea_orm::QueryResult;
 use serde::{Deserialize, de::DeserializeOwned};
 
@@ -25,5 +26,5 @@ pub(super) enum ProcessingObjectState {
 }
 
 pub(super) fn stored_state<T: DeserializeOwned>(row: &QueryResult) -> Result<T, PostgresError> {
-    decode_enum(row.try_get::<String>("", "state")?)
+    row.enum_col("state")
 }

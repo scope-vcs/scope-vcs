@@ -1,11 +1,11 @@
 use super::{
     RequestStore, entities,
     generated_ids::{GeneratedIdKind, generate_id},
-    integer_columns::optional_i64_to_u64,
     request_access::request_actor,
     request_lifecycle_effects::persist_lifecycle_mutation,
     request_rows::request_by_id,
 };
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::error::PostgresError;
 use scope_domain::{
     repository::access::RepositoryAccessContext,
@@ -18,8 +18,8 @@ use scope_domain::{
     views::{ViewId, Views},
 };
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseBackend, DbErr, EntityTrait,
-    IntoActiveModel, QueryFilter, QuerySelect, SqlErr, Statement,
+    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DbErr, EntityTrait, IntoActiveModel,
+    QueryFilter, QuerySelect, SqlErr,
 };
 use std::collections::BTreeSet;
 
@@ -162,30 +162,29 @@ async fn resolving_request_summaries<C: ConnectionTrait>(
     resolved_request_id: &str,
 ) -> Result<Vec<ResolvingRequestSummary>, PostgresError> {
     let rows = conn
-        .query_all_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .pg_all(
             "SELECT r.id, r.repo_id, r.audience, r.ask_number, r.submitted_at_unix,
                     r.closed_at_unix, r.merged_at_unix, r.merged_by_user_id
              FROM scope_request_links l
              JOIN scope_requests r ON r.id = l.resolving_request_id
              WHERE l.resolved_request_id = $1",
             [resolved_request_id.into()],
-        ))
+        )
         .await?;
     rows.into_iter()
         .map(|row| {
-            let id: String = row.try_get("", "id")?;
-            let repo_id: String = row.try_get("", "repo_id")?;
-            let audience: String = row.try_get("", "audience")?;
-            let ask_number: Option<i64> = row.try_get("", "ask_number")?;
-            let submitted_at_unix: Option<i64> = row.try_get("", "submitted_at_unix")?;
-            let closed_at_unix: Option<i64> = row.try_get("", "closed_at_unix")?;
-            let merged_at_unix: Option<i64> = row.try_get("", "merged_at_unix")?;
-            let merged_by_user_id: Option<String> = row.try_get("", "merged_by_user_id")?;
+            let id: String = row.col("id")?;
+            let repo_id: String = row.col("repo_id")?;
+            let audience: String = row.col("audience")?;
+            let ask_number: Option<i64> = row.col("ask_number")?;
+            let submitted_at_unix: Option<i64> = row.col("submitted_at_unix")?;
+            let closed_at_unix: Option<i64> = row.col("closed_at_unix")?;
+            let merged_at_unix: Option<i64> = row.col("merged_at_unix")?;
+            let merged_by_user_id: Option<String> = row.col("merged_by_user_id")?;
             let state = RequestState::from_timestamps(
-                optional_i64_to_u64(merged_at_unix, "request merged time")?,
-                optional_i64_to_u64(closed_at_unix, "request closed time")?,
-                optional_i64_to_u64(submitted_at_unix, "request submitted time")?,
+                merged_at_unix.to_u64("request merged time")?,
+                closed_at_unix.to_u64("request closed time")?,
+                submitted_at_unix.to_u64("request submitted time")?,
                 ask_number.is_some(),
             );
             Ok(ResolvingRequestSummary {
@@ -239,6 +238,7 @@ pub(super) async fn stored_links<C: ConnectionTrait>(
     request: &Request,
     viewer_user_id: Option<&str>,
 ) -> Result<StoredRequestLinks, PostgresError> {
+    use entities::request_invitee::{Column, Entity};
     let links = links(
         conn,
         Condition::any()
@@ -258,11 +258,11 @@ pub(super) async fn stored_links<C: ConnectionTrait>(
         return Ok(StoredRequestLinks::default());
     }
     let invited = match viewer_user_id {
-        Some(viewer_user_id) => entities::request_invitee::Entity::find()
+        Some(viewer_user_id) => Entity::find()
             .select_only()
-            .column(entities::request_invitee::Column::RequestId)
-            .filter(entities::request_invitee::Column::RequestId.is_in(linked_ids.iter().cloned()))
-            .filter(entities::request_invitee::Column::UserId.eq(viewer_user_id))
+            .column(Column::RequestId)
+            .filter(Column::RequestId.is_in(linked_ids.iter().cloned()))
+            .filter(Column::UserId.eq(viewer_user_id))
             .into_tuple::<String>()
             .all(conn)
             .await?

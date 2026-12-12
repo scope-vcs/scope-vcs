@@ -1,11 +1,10 @@
-use super::rows::{change_id, seq, seq_column, zone, zone_ids};
-use crate::{
-    db::{NativeVcsStore, json::decode_json},
-    error::PostgresError,
-};
+use super::rows::NativeRowExt;
+use super::rows::{change_id, seq_column, zone_ids};
+use crate::db::sql::{PgConnExt, RowExt};
+use crate::{db::NativeVcsStore, error::PostgresError};
 use scope_domain::views::ZoneId;
 use scope_vcs::{ChangeId, DeltaOp};
-use sea_orm::{ConnectionTrait, DatabaseBackend, QueryResult, Statement};
+use sea_orm::QueryResult;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,11 +63,11 @@ pub(super) const OTHER_ZONES: &str = "(log.has_other_zones OR EXISTS (
 pub(super) fn group(rows: Vec<QueryResult>) -> Result<BTreeMap<u64, NativeChange>, PostgresError> {
     let mut changes = BTreeMap::<u64, NativeChange>::new();
     for row in rows {
-        let repo_seq = seq(row.try_get("", "repo_seq")?)?;
+        let repo_seq = row.seq("repo_seq")?;
         let zone = NativeChangeZone {
-            zone: zone(row.try_get("", "zone_id")?)?,
-            zone_seq: seq(row.try_get("", "zone_seq")?)?,
-            ops: decode_json(row.try_get("", "ops_json")?)?,
+            zone: row.zone("zone_id")?,
+            zone_seq: row.seq("zone_seq")?,
+            ops: row.json("ops_json")?,
         };
         if let Some(change) = changes.get_mut(&repo_seq) {
             change.zones.push(zone);
@@ -77,13 +76,13 @@ pub(super) fn group(rows: Vec<QueryResult>) -> Result<BTreeMap<u64, NativeChange
         changes.insert(
             repo_seq,
             NativeChange {
-                change_id: change_id(&row.try_get::<String>("", "change_id")?)?,
+                change_id: change_id(&row.col::<String>("change_id")?)?,
                 repo_seq,
-                author_id: row.try_get("", "author_id")?,
-                message: row.try_get("", "message")?,
-                occurred_at_unix: row.try_get("", "occurred_at_unix")?,
+                author_id: row.col("author_id")?,
+                message: row.col("message")?,
+                occurred_at_unix: row.col("occurred_at_unix")?,
                 zones: vec![zone],
-                other_zones: row.try_get("", "other_zones")?,
+                other_zones: row.col("other_zones")?,
             },
         );
     }
@@ -111,8 +110,7 @@ impl NativeVcsStore {
         };
         let rows = self
             .db
-            .query_all_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_all(
                 format!(
                     "SELECT {CHANGE_COLUMNS} FROM unnest($2::text[]) AS wanted(zone_id)
                      CROSS JOIN LATERAL (
@@ -143,7 +141,7 @@ impl NativeVcsStore {
                     excluded_author.map(str::to_string).into(),
                     query.redacted_message.map(str::to_string).into(),
                 ],
-            ))
+            )
             .await?;
         let mut changes = group(rows)?.into_values().collect::<Vec<_>>();
         if order == "DESC" {
@@ -165,8 +163,7 @@ impl NativeVcsStore {
         }
         let rows = self
             .db
-            .query_all_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_all(
                 format!(
                     "SELECT {CHANGE_COLUMNS} FROM (
                        SELECT log.*, {OTHER_ZONES} FROM scope_vcs_history log
@@ -180,7 +177,7 @@ impl NativeVcsStore {
                     zone_ids(zones).into(),
                     change.to_hex().into(),
                 ],
-            ))
+            )
             .await?;
         Ok(group(rows)?.into_values().next())
     }

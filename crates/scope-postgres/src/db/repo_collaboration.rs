@@ -320,13 +320,10 @@ impl RepositoryStore {
     }
 }
 
-async fn repo_id_for_invite_link<C>(
+async fn repo_id_for_invite_link<C: sea_orm::ConnectionTrait>(
     conn: &C,
     link_hash: &str,
-) -> Result<Option<String>, PostgresError>
-where
-    C: sea_orm::ConnectionTrait,
-{
+) -> Result<Option<String>, PostgresError> {
     let Some(link) = entities::repository_invite_link::Entity::find_by_id(link_hash.to_string())
         .one(conn)
         .await?
@@ -369,17 +366,15 @@ async fn mutate_collaboration<T>(
     ))
 }
 
-async fn user_by_normalized_email<C>(
+async fn user_by_normalized_email<C: sea_orm::ConnectionTrait>(
     conn: &C,
     email: &str,
-) -> Result<Option<UserAccount>, PostgresError>
-where
-    C: sea_orm::ConnectionTrait,
-{
+) -> Result<Option<UserAccount>, PostgresError> {
+    use entities::user::{Column, Entity, Model};
     let normalized = normalize_repository_invite_email(email);
-    Ok(entities::user::Entity::find()
-        .filter(entities::user::Column::Email.eq(normalized))
+    Ok(Entity::find()
+        .filter(Column::Email.eq(normalized))
         .one(conn)
         .await?
-        .map(entities::user::Model::into_domain))
+        .map(Model::into_domain))
 }

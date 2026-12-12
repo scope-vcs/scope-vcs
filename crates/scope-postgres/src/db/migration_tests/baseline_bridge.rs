@@ -1,5 +1,7 @@
 use super::current_schema_baseline::{baseline_database, sequence_state};
 use super::*;
+use crate::db::sql::PgConnExt;
+use crate::db::sql::RowExt;
 use crate::db::{MetadataPoolConfig, connect_postgres_store};
 
 async fn retained_bridged_database(db: &DatabaseConnection) -> Vec<&'static str> {
@@ -13,16 +15,16 @@ async fn retained_bridged_database(db: &DatabaseConnection) -> Vec<&'static str>
 }
 
 async fn table_grants(db: &DatabaseConnection) -> String {
-    db.query_one_raw(Statement::from_string(
-        DatabaseBackend::Postgres,
+    db.pg_one(
         "SELECT COALESCE(jsonb_object_agg(relname, relacl::text ORDER BY relname), '{}')::text AS grants
          FROM pg_class
          WHERE relnamespace = current_schema()::regnamespace AND relacl IS NOT NULL",
-    ))
+        [],
+    )
     .await
     .unwrap()
     .unwrap()
-    .try_get::<String>("", "grants")
+    .col::<String>("grants")
     .unwrap()
 }
 

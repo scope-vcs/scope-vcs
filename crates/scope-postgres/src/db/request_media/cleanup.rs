@@ -1,14 +1,12 @@
 mod orphan_claim;
 mod support;
 
-use super::{
-    MediaLeaseMutation, MediaStore,
-    persistence::{as_i32, as_i64},
-};
+use super::{MediaLeaseMutation, MediaStore};
 use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::{error::PostgresError, job_trace::QueuedTrace};
 use scope_domain::requests::attachments::{RequestAttachmentCleanupLease, validate_lease_grant};
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
+use sea_orm::{ConnectionTrait, TransactionTrait};
 
 use super::locks::{lock_attachment_row, lock_processing_job};
 use orphan_claim::claim_orphan_objects;
@@ -29,8 +27,7 @@ impl MediaStore {
         reconcile_completed_inventories(self.db.as_ref(), now_unix).await?;
         let candidates = self
             .db
-            .query_all_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_all(
                 "SELECT attachment.id, attachment.repository_id,
                         CASE WHEN attachment.state = 'Prepared'
                              THEN 'IncompleteUploadExpired'
@@ -51,14 +48,14 @@ impl MediaStore {
                         WHERE cleanup.attachment_id = attachment.id
                    )
                  ORDER BY attachment.repository_id, attachment.id",
-                [as_i64(now_unix, "cleanup discovery time")?.into()],
-            ))
+                [now_unix.to_i64("cleanup discovery time")?.into()],
+            )
             .await?;
         let mut inserted = 0_u64;
         for candidate in candidates {
-            let attachment_id = candidate.try_get::<String>("", "id")?;
-            let repository_id = candidate.try_get::<String>("", "repository_id")?;
-            let reason = candidate.try_get::<String>("", "reason")?;
+            let attachment_id = candidate.col::<String>("id")?;
+            let repository_id = candidate.col::<String>("repository_id")?;
+            let reason = candidate.col::<String>("reason")?;
             let tx = self.db.begin().await?;
             lock_repository(&tx, &repository_id, RepositoryLock::Work).await?;
             lock_processing_job(&tx, &attachment_id).await?;
@@ -72,8 +69,7 @@ impl MediaStore {
             }
             let available_at = cleanup_available_at(&tx, &attachment_id, now_unix).await?;
             let result = tx
-                .execute_raw(Statement::from_sql_and_values(
-                    DatabaseBackend::Postgres,
+                .pg_exec(
                     "INSERT INTO scope_request_media_cleanup_jobs (
                         attachment_id, repository_id, reason, state, available_at_unix,
                         created_at_unix, updated_at_unix
@@ -83,10 +79,10 @@ impl MediaStore {
                         attachment_id.clone().into(),
                         repository_id.into(),
                         reason.into(),
-                        as_i64(available_at, "cleanup available time")?.into(),
-                        as_i64(now_unix, "cleanup creation time")?.into(),
+                        available_at.to_i64("cleanup available time")?.into(),
+                        now_unix.to_i64("cleanup creation time")?.into(),
                     ],
-                ))
+                )
                 .await?;
             if result.rows_affected() == 1 {
                 cancel_processing_and_orphan_outputs(&tx, &attachment_id, now_unix).await?;
@@ -137,8 +133,7 @@ impl MediaStore {
         validate_lease_grant(lease_token, now_unix, lease_expires_at_unix)?;
         let updated = self
             .db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_exec(
                 "UPDATE scope_request_media_cleanup_jobs
                  SET lease_expires_at_unix = $5, updated_at_unix = $4
                  WHERE attachment_id = $1 AND state = 'Leased' AND lease_token = $2
@@ -146,19 +141,18 @@ impl MediaStore {
                 [
                     attachment_id.into(),
                     lease_token.into(),
-                    as_i64(lease_generation, "cleanup lease generation")?.into(),
-                    as_i64(now_unix, "cleanup heartbeat time")?.into(),
-                    as_i64(lease_expires_at_unix, "cleanup lease expiry")?.into(),
+                    lease_generation.to_i64("cleanup lease generation")?.into(),
+                    now_unix.to_i64("cleanup heartbeat time")?.into(),
+                    lease_expires_at_unix.to_i64("cleanup lease expiry")?.into(),
                 ],
-            ))
+            )
             .await?;
         if updated.rows_affected() == 1 {
             return Ok(true);
         }
         let orphan_updated = self
             .db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_exec(
                 "UPDATE scope_request_media_orphan_cleanup_leases
                  SET lease_expires_at_unix = $5, updated_at_unix = $4
                  WHERE attachment_id = $1 AND lease_token = $2 AND lease_generation = $3
@@ -166,11 +160,11 @@ impl MediaStore {
                 [
                     attachment_id.into(),
                     lease_token.into(),
-                    as_i64(lease_generation, "cleanup lease generation")?.into(),
-                    as_i64(now_unix, "cleanup heartbeat time")?.into(),
-                    as_i64(lease_expires_at_unix, "cleanup lease expiry")?.into(),
+                    lease_generation.to_i64("cleanup lease generation")?.into(),
+                    now_unix.to_i64("cleanup heartbeat time")?.into(),
+                    lease_expires_at_unix.to_i64("cleanup lease expiry")?.into(),
                 ],
-            ))
+            )
             .await?;
         Ok(orphan_updated.rows_affected() == 1)
     }
@@ -200,28 +194,26 @@ impl MediaStore {
                 tx.commit().await?;
                 return Ok(MediaLeaseMutation::LeaseLost);
             }
-            tx.execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            tx.pg_exec(
                 "UPDATE scope_request_media_cleanup_jobs
                  SET state = 'Completed', lease_token = NULL, lease_expires_at_unix = NULL,
                      completed_at_unix = $2, updated_at_unix = $2
                  WHERE attachment_id = $1",
                 [
                     attachment_id.into(),
-                    as_i64(now_unix, "cleanup completion time")?.into(),
+                    now_unix.to_i64("cleanup completion time")?.into(),
                 ],
-            ))
+            )
             .await?;
-            tx.execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            tx.pg_exec(
                 "UPDATE scope_request_media_attachments
                  SET budget_released_at_unix = COALESCE(budget_released_at_unix, $2)
                  WHERE id = $1",
                 [
                     attachment_id.into(),
-                    as_i64(now_unix, "media budget release time")?.into(),
+                    now_unix.to_i64("media budget release time")?.into(),
                 ],
-            ))
+            )
             .await?;
             mark_all_inventory_deleted(&tx, attachment_id, now_unix).await?;
             tx.commit().await?;
@@ -241,11 +233,10 @@ impl MediaStore {
                 return Ok(MediaLeaseMutation::LeaseLost);
             }
             mark_orphan_inventory_deleted(&tx, attachment_id, &lease.object_keys, now_unix).await?;
-            tx.execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            tx.pg_exec(
                 "DELETE FROM scope_request_media_orphan_cleanup_leases WHERE attachment_id = $1",
                 [attachment_id.into()],
-            ))
+            )
             .await?;
             tx.commit().await?;
             return Ok(MediaLeaseMutation::Applied(()));
@@ -281,8 +272,7 @@ impl MediaStore {
         .is_some()
         {
             let result = tx
-                .execute_raw(Statement::from_sql_and_values(
-                    DatabaseBackend::Postgres,
+                .pg_exec(
                     "UPDATE scope_request_media_cleanup_jobs
                      SET state = 'Queued', available_at_unix = $5, lease_token = NULL,
                          lease_expires_at_unix = NULL, last_error = $6, updated_at_unix = $4
@@ -291,12 +281,12 @@ impl MediaStore {
                     [
                         attachment_id.into(),
                         lease_token.into(),
-                        as_i64(lease_generation, "cleanup lease generation")?.into(),
-                        as_i64(now_unix, "cleanup failure time")?.into(),
-                        as_i64(retry_at_unix, "cleanup retry time")?.into(),
+                        lease_generation.to_i64("cleanup lease generation")?.into(),
+                        now_unix.to_i64("cleanup failure time")?.into(),
+                        retry_at_unix.to_i64("cleanup retry time")?.into(),
                         error.into(),
                     ],
-                ))
+                )
                 .await?;
             tx.commit().await?;
             return Ok(if result.rows_affected() == 1 {
@@ -316,8 +306,7 @@ impl MediaStore {
         .is_some()
         {
             let result = tx
-                .execute_raw(Statement::from_sql_and_values(
-                    DatabaseBackend::Postgres,
+                .pg_exec(
                     "UPDATE scope_request_media_orphan_cleanup_leases
                  SET lease_token = '', lease_expires_at_unix = $5, updated_at_unix = $4
                  WHERE attachment_id = $1 AND lease_token = $2 AND lease_generation = $3
@@ -325,11 +314,11 @@ impl MediaStore {
                     [
                         attachment_id.into(),
                         lease_token.into(),
-                        as_i64(lease_generation, "cleanup lease generation")?.into(),
-                        as_i64(now_unix, "cleanup failure time")?.into(),
-                        as_i64(retry_at_unix, "cleanup retry time")?.into(),
+                        lease_generation.to_i64("cleanup lease generation")?.into(),
+                        now_unix.to_i64("cleanup failure time")?.into(),
+                        retry_at_unix.to_i64("cleanup retry time")?.into(),
                     ],
-                ))
+                )
                 .await?;
             tx.commit().await?;
             return Ok(if result.rows_affected() == 1 {
@@ -343,14 +332,11 @@ impl MediaStore {
     }
 }
 
-pub(crate) async fn tombstone_repository_attachments<C>(
+pub(crate) async fn tombstone_repository_attachments<C: ConnectionTrait>(
     conn: &C,
     repository_id: &str,
     now_unix: u64,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     tombstone_matching_attachments(
         conn,
         "repository_id",
@@ -361,43 +347,33 @@ where
     .await
 }
 
-pub(crate) async fn tombstone_request_attachments<C>(
+pub(crate) async fn tombstone_request_attachments<C: ConnectionTrait>(
     conn: &C,
     request_id: &str,
     now_unix: u64,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     tombstone_matching_attachments(conn, "request_id", request_id, "RequestDeleted", now_unix).await
 }
 
-async fn tombstone_matching_attachments<C>(
+async fn tombstone_matching_attachments<C: ConnectionTrait>(
     conn: &C,
     column: &str,
     id: &str,
     reason: &'static str,
     now_unix: u64,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     let observed = conn
-        .query_all_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .pg_all(
             format!(
                 "SELECT id, repository_id FROM scope_request_media_attachments
                  WHERE {column} = $1 ORDER BY id"
             ),
             [id.into()],
-        ))
+        )
         .await?;
     let attachment_ids = observed
         .into_iter()
-        .map(|row| {
-            row.try_get::<String>("", "id")
-                .map_err(PostgresError::internal)
-        })
+        .map(|row| row.col::<String>("id"))
         .collect::<Result<Vec<_>, _>>()?;
 
     for attachment_id in &attachment_ids {
@@ -408,19 +384,15 @@ where
         let Some(row) = lock_attachment_row(conn, attachment_id).await? else {
             continue;
         };
-        if row.try_get::<String>("", column)? != id {
+        if row.col::<String>(column)? != id {
             continue;
         }
-        locked_attachments.push((
-            attachment_id.clone(),
-            row.try_get::<String>("", "repository_id")?,
-        ));
+        locked_attachments.push((attachment_id.clone(), row.col::<String>("repository_id")?));
     }
 
     for (attachment_id, repository_id) in locked_attachments {
         let available_at = cleanup_available_at(conn, &attachment_id, now_unix).await?;
-        conn.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        conn.pg_exec(
             "INSERT INTO scope_request_media_cleanup_jobs (
                 attachment_id, repository_id, reason, state, available_at_unix,
                 created_at_unix, updated_at_unix, traceparent
@@ -451,11 +423,11 @@ where
                 attachment_id.clone().into(),
                 repository_id.into(),
                 reason.into(),
-                as_i64(available_at, "cleanup available time")?.into(),
-                as_i64(now_unix, "cleanup creation time")?.into(),
+                available_at.to_i64("cleanup available time")?.into(),
+                now_unix.to_i64("cleanup creation time")?.into(),
                 QueuedTrace::current().into_column().into(),
             ],
-        ))
+        )
         .await?;
         cancel_processing_and_orphan_outputs(conn, &attachment_id, now_unix).await?;
     }
@@ -470,36 +442,34 @@ async fn claim_attachment_tombstone(
 ) -> Result<Option<(RequestAttachmentCleanupLease, QueuedTrace)>, PostgresError> {
     let tx = db.begin().await?;
     let candidate = tx
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .pg_one(
             "SELECT cleanup.attachment_id, cleanup.repository_id
              FROM scope_request_media_cleanup_jobs cleanup
              WHERE ((cleanup.state = 'Queued' AND cleanup.available_at_unix <= $1)
                     OR (cleanup.state = 'Leased' AND cleanup.lease_expires_at_unix <= $1))
              ORDER BY cleanup.available_at_unix, cleanup.created_at_unix, cleanup.attachment_id
              LIMIT 1",
-            [as_i64(now_unix, "cleanup claim time")?.into()],
-        ))
+            [now_unix.to_i64("cleanup claim time")?.into()],
+        )
         .await?;
     let Some(candidate) = candidate else {
         tx.commit().await?;
         return Ok(None);
     };
-    let attachment_id = candidate.try_get::<String>("", "attachment_id")?;
-    let observed_repository_id = candidate.try_get::<String>("", "repository_id")?;
+    let attachment_id = candidate.col::<String>("attachment_id")?;
+    let observed_repository_id = candidate.col::<String>("repository_id")?;
     lock_repository(&tx, &observed_repository_id, RepositoryLock::Work).await?;
     lock_processing_job(&tx, &attachment_id).await?;
     let Some(attachment) = lock_attachment_row(&tx, &attachment_id).await? else {
         tx.commit().await?;
         return Ok(None);
     };
-    if attachment.try_get::<String>("", "repository_id")? != observed_repository_id {
+    if attachment.col::<String>("repository_id")? != observed_repository_id {
         tx.commit().await?;
         return Ok(None);
     }
     let row = tx
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .pg_one(
             "SELECT * FROM scope_request_media_cleanup_jobs
              WHERE attachment_id = $1
                AND ((state = 'Queued' AND available_at_unix <= $2)
@@ -507,9 +477,9 @@ async fn claim_attachment_tombstone(
              FOR UPDATE SKIP LOCKED",
             [
                 attachment_id.clone().into(),
-                as_i64(now_unix, "cleanup claim time")?.into(),
+                now_unix.to_i64("cleanup claim time")?.into(),
             ],
-        ))
+        )
         .await?;
     let Some(row) = row else {
         tx.commit().await?;
@@ -517,32 +487,30 @@ async fn claim_attachment_tombstone(
     };
     let available_at = cleanup_available_at(&tx, &attachment_id, now_unix).await?;
     if available_at > now_unix {
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        tx.pg_exec(
             "UPDATE scope_request_media_cleanup_jobs
              SET state = 'Queued', available_at_unix = $2, lease_token = NULL,
                  lease_expires_at_unix = NULL, updated_at_unix = $3
              WHERE attachment_id = $1",
             [
                 attachment_id.clone().into(),
-                as_i64(available_at, "cleanup available time")?.into(),
-                as_i64(now_unix, "cleanup deferral time")?.into(),
+                available_at.to_i64("cleanup available time")?.into(),
+                now_unix.to_i64("cleanup deferral time")?.into(),
             ],
-        ))
+        )
         .await?;
         tx.commit().await?;
         return Ok(None);
     }
-    let generation = u64::try_from(row.try_get::<i64>("", "lease_generation")?)
+    let generation = u64::try_from(row.col::<i64>("lease_generation")?)
         .map_err(PostgresError::internal)?
         .checked_add(1)
         .ok_or_else(|| PostgresError::internal_message("cleanup generation overflow"))?;
-    let attempt = u32::try_from(row.try_get::<i32>("", "attempt")?)
+    let attempt = u32::try_from(row.col::<i32>("attempt")?)
         .map_err(PostgresError::internal)?
         .checked_add(1)
         .ok_or_else(|| PostgresError::internal_message("cleanup attempt overflow"))?;
-    tx.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    tx.pg_exec(
         "UPDATE scope_request_media_cleanup_jobs
          SET state = 'Leased', lease_token = $2, lease_generation = $3,
              lease_expires_at_unix = $4, attempt = $5, updated_at_unix = $6
@@ -550,14 +518,14 @@ async fn claim_attachment_tombstone(
         [
             attachment_id.clone().into(),
             lease_token.into(),
-            as_i64(generation, "cleanup generation")?.into(),
-            as_i64(lease_expires_at_unix, "cleanup expiry")?.into(),
-            as_i32(attempt, "cleanup attempt")?.into(),
-            as_i64(now_unix, "cleanup claim time")?.into(),
+            generation.to_i64("cleanup generation")?.into(),
+            lease_expires_at_unix.to_i64("cleanup expiry")?.into(),
+            attempt.to_i32("cleanup attempt")?.into(),
+            now_unix.to_i64("cleanup claim time")?.into(),
         ],
-    ))
+    )
     .await?;
-    let queued_trace = QueuedTrace::from_column(row.try_get("", "traceparent")?);
+    let queued_trace = QueuedTrace::from_column(row.col("traceparent")?);
     let object_keys = all_attachment_object_keys(&tx, &attachment_id).await?;
     tx.commit().await?;
     Ok(Some((
@@ -581,29 +549,24 @@ const ORPHAN_LEASE: &str = "SELECT lease.lease_expires_at_unix
      WHERE lease.attachment_id = $1 AND lease.lease_token = $2
        AND lease.lease_generation = $3 FOR UPDATE OF lease";
 
-async fn locked_cleanup_lease_expiry<C>(
+async fn locked_cleanup_lease_expiry<C: ConnectionTrait>(
     conn: &C,
     query: &'static str,
     attachment_id: &str,
     lease_token: &str,
     lease_generation: u64,
-) -> Result<Option<u64>, PostgresError>
-where
-    C: ConnectionTrait,
-{
-    conn.query_one_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+) -> Result<Option<u64>, PostgresError> {
+    conn.pg_one(
         query,
         [
             attachment_id.into(),
             lease_token.into(),
-            as_i64(lease_generation, "cleanup generation")?.into(),
+            lease_generation.to_i64("cleanup generation")?.into(),
         ],
-    ))
+    )
     .await?
     .map(|row| {
-        u64::try_from(row.try_get::<i64>("", "lease_expires_at_unix")?)
-            .map_err(PostgresError::internal)
+        u64::try_from(row.col::<i64>("lease_expires_at_unix")?).map_err(PostgresError::internal)
     })
     .transpose()
 }

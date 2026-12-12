@@ -4,27 +4,26 @@ use super::{
     auth_invalidations::notify_auth_invalidation,
     cli_auth_results::{CliSessionSummary, NewCliSession},
     entities,
-    integer_columns::{i64_to_u64, optional_i64_to_u64, u64_to_i64},
 };
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt};
 use crate::error::PostgresError;
 use scope_domain::account::{
     SessionIdentity,
     cli_auth::{CliSessionState, PresentedCliSessionToken, ProposedCliSessionTokenUse},
 };
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseTransaction,
-    EntityTrait, IntoActiveModel, QueryFilter, Statement, sea_query::Expr,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait,
+    IntoActiveModel, QueryFilter, sea_query::Expr,
 };
 
-pub(super) async fn insert_cli_session_in_tx<C>(
+pub(super) async fn insert_cli_session_in_tx<C: sea_orm::ConnectionTrait>(
     conn: &C,
     user_id: &str,
     session: NewCliSession,
-) -> Result<SessionIdentity, PostgresError>
-where
-    C: sea_orm::ConnectionTrait,
-{
-    let created_at_unix = u64_to_i64(session.created_at_unix, "CLI session creation time")?;
+) -> Result<SessionIdentity, PostgresError> {
+    let created_at_unix = session
+        .created_at_unix
+        .to_i64("CLI session creation time")?;
     entities::cli_session::Model {
         id: session.id,
         token_hash: session.token_hash,
@@ -32,7 +31,7 @@ where
         label: session.label,
         created_at_unix,
         last_used_at_unix: None,
-        expires_at_unix: u64_to_i64(session.expires_at_unix, "CLI session expiry")?,
+        expires_at_unix: session.expires_at_unix.to_i64("CLI session expiry")?,
         revoked_at_unix: None,
         token_issued_at_unix: created_at_unix,
     }
@@ -47,8 +46,9 @@ pub(super) async fn find_cli_session_by_token_hash<C: ConnectionTrait>(
     conn: &C,
     token_hash: &str,
 ) -> Result<Option<(entities::cli_session::Model, PresentedCliSessionToken)>, PostgresError> {
-    if let Some(session) = entities::cli_session::Entity::find()
-        .filter(entities::cli_session::Column::TokenHash.eq(token_hash))
+    use entities::cli_session::{Column, Entity};
+    if let Some(session) = Entity::find()
+        .filter(Column::TokenHash.eq(token_hash))
         .one(conn)
         .await?
     {
@@ -60,16 +60,15 @@ pub(super) async fn find_cli_session_by_token_hash<C: ConnectionTrait>(
     else {
         return Ok(None);
     };
-    let Some(session) = entities::cli_session::Entity::find_by_id(retired.session_id)
-        .one(conn)
-        .await?
-    else {
+    let Some(session) = Entity::find_by_id(retired.session_id).one(conn).await? else {
         return Ok(None);
     };
     Ok(Some((
         session,
         PresentedCliSessionToken::Retired {
-            retired_at_unix: i64_to_u64(retired.retired_at_unix, "CLI token retirement time")?,
+            retired_at_unix: retired
+                .retired_at_unix
+                .to_u64("CLI token retirement time")?,
         },
     )))
 }
@@ -103,10 +102,12 @@ pub(super) fn cli_session_state(
     session: &entities::cli_session::Model,
 ) -> Result<CliSessionState, PostgresError> {
     Ok(CliSessionState {
-        expires_at_unix: i64_to_u64(session.expires_at_unix, "CLI session expiry")?,
+        expires_at_unix: session.expires_at_unix.to_u64("CLI session expiry")?,
         revoked: session.revoked_at_unix.is_some(),
         user_id: session.user_id.clone(),
-        token_issued_at_unix: i64_to_u64(session.token_issued_at_unix, "CLI token issue time")?,
+        token_issued_at_unix: session
+            .token_issued_at_unix
+            .to_u64("CLI token issue time")?,
     })
 }
 
@@ -117,7 +118,8 @@ pub(super) async fn rotate_cli_session_token(
     expires_at_unix: u64,
     now_unix: u64,
 ) -> Result<(), PostgresError> {
-    let now = u64_to_i64(now_unix, "current time")?;
+    use entities::cli_session::{Column, Entity};
+    let now = now_unix.to_i64("current time")?;
     notify_auth_invalidation(
         tx,
         &AuthInvalidation::CliToken {
@@ -133,19 +135,13 @@ pub(super) async fn rotate_cli_session_token(
     .into_active_model()
     .insert(tx)
     .await?;
-    entities::cli_session::Entity::update_many()
-        .filter(entities::cli_session::Column::Id.eq(session.id))
+    Entity::update_many()
+        .filter(Column::Id.eq(session.id))
+        .col_expr(Column::TokenHash, Expr::value(new_token_hash))
+        .col_expr(Column::TokenIssuedAtUnix, Expr::value(now))
         .col_expr(
-            entities::cli_session::Column::TokenHash,
-            Expr::value(new_token_hash),
-        )
-        .col_expr(
-            entities::cli_session::Column::TokenIssuedAtUnix,
-            Expr::value(now),
-        )
-        .col_expr(
-            entities::cli_session::Column::ExpiresAtUnix,
-            Expr::value(u64_to_i64(expires_at_unix, "CLI session expiry")?),
+            Column::ExpiresAtUnix,
+            Expr::value(expires_at_unix.to_i64("CLI session expiry")?),
         )
         .exec(tx)
         .await?;
@@ -157,12 +153,13 @@ pub(super) async fn revoke_cli_session(
     session_id: &str,
     now_unix: u64,
 ) -> Result<(), PostgresError> {
-    entities::cli_session::Entity::update_many()
-        .filter(entities::cli_session::Column::Id.eq(session_id))
-        .filter(entities::cli_session::Column::RevokedAtUnix.is_null())
+    use entities::cli_session::{Column, Entity};
+    Entity::update_many()
+        .filter(Column::Id.eq(session_id))
+        .filter(Column::RevokedAtUnix.is_null())
         .col_expr(
-            entities::cli_session::Column::RevokedAtUnix,
-            Expr::value(u64_to_i64(now_unix, "current time")?),
+            Column::RevokedAtUnix,
+            Expr::value(now_unix.to_i64("current time")?),
         )
         .exec(tx)
         .await?;
@@ -181,12 +178,13 @@ pub(super) fn cli_session_summary_from_model(
     Ok(CliSessionSummary {
         id: session.id,
         label: session.label,
-        created_at_unix: i64_to_u64(session.created_at_unix, "CLI session creation time")?,
-        last_used_at_unix: optional_i64_to_u64(
-            session.last_used_at_unix,
-            "CLI session last use time",
-        )?,
-        expires_at_unix: i64_to_u64(session.expires_at_unix, "CLI session expiry")?,
+        created_at_unix: session
+            .created_at_unix
+            .to_u64("CLI session creation time")?,
+        last_used_at_unix: session
+            .last_used_at_unix
+            .to_u64("CLI session last use time")?,
+        expires_at_unix: session.expires_at_unix.to_u64("CLI session expiry")?,
     })
 }
 
@@ -196,10 +194,9 @@ pub(super) fn cli_session_use_is_stale(
     last_used_at_unix: Option<i64>,
     now_unix: u64,
 ) -> Result<bool, PostgresError> {
-    let threshold = u64_to_i64(
-        now_unix.saturating_sub(CLI_SESSION_ACTIVITY_INTERVAL_SECONDS),
-        "CLI session activity threshold",
-    )?;
+    let threshold = now_unix
+        .saturating_sub(CLI_SESSION_ACTIVITY_INTERVAL_SECONDS)
+        .to_i64("CLI session activity threshold")?;
     Ok(last_used_at_unix.is_none_or(|last_used| last_used <= threshold))
 }
 
@@ -208,21 +205,18 @@ pub(super) async fn record_cli_session_use<C: ConnectionTrait>(
     session_id: &str,
     now_unix: u64,
 ) -> Result<(), PostgresError> {
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.pg_run(
         "UPDATE scope_cli_sessions SET last_used_at_unix = $2
          WHERE id = $1 AND revoked_at_unix IS NULL AND expires_at_unix > $2
            AND (last_used_at_unix IS NULL OR last_used_at_unix <= $3)",
         [
             session_id.into(),
-            u64_to_i64(now_unix, "CLI session activity time")?.into(),
-            u64_to_i64(
-                now_unix.saturating_sub(CLI_SESSION_ACTIVITY_INTERVAL_SECONDS),
-                "CLI session activity threshold",
-            )?
-            .into(),
+            now_unix.to_i64("CLI session activity time")?.into(),
+            now_unix
+                .saturating_sub(CLI_SESSION_ACTIVITY_INTERVAL_SECONDS)
+                .to_i64("CLI session activity threshold")?
+                .into(),
         ],
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }

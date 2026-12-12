@@ -3,9 +3,10 @@ use super::{
     PreparedRequestAttachment,
     budget::{lock_media_budget, media_usage},
     locks::lock_attachment,
-    persistence::{as_i64, attachment_by_id, enum_string, insert_manifest},
+    persistence::{attachment_by_id, enum_string, insert_manifest},
     upload_parts::stored_parts,
 };
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::{
     db::{
         request_access::{
@@ -20,7 +21,7 @@ use scope_domain::requests::attachments::{
     RequestAttachmentState, RequestAttachmentStoredObject, RequestAttachmentTarget,
     RequestMediaObject, finish_attachment_upload, validate_prepare_attachment,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
+use sea_orm::{ConnectionTrait, TransactionTrait};
 
 impl MediaStore {
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "prepare_request_attachment"))]
@@ -190,8 +191,7 @@ impl MediaStore {
                 .now_unix
                 .checked_add(RequestAttachmentLimits::default().unbound_attachment_ttl_seconds)
                 .ok_or_else(|| PostgresError::internal_message("unbound expiry overflow"))?;
-            tx.execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            tx.pg_exec(
                 "UPDATE scope_request_media_attachments
                  SET state = 'Uploaded', original_manifest_id = $2,
                      updated_at_unix = $3, unbound_expires_at_unix = $4
@@ -199,23 +199,22 @@ impl MediaStore {
                 [
                     attachment.id.clone().into(),
                     manifest_id.into(),
-                    as_i64(command.now_unix, "upload finish time")?.into(),
-                    as_i64(unbound_expires_at_unix, "unbound expiry")?.into(),
+                    command.now_unix.to_i64("upload finish time")?.into(),
+                    unbound_expires_at_unix.to_i64("unbound expiry")?.into(),
                 ],
-            ))
+            )
             .await?;
-            tx.execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            tx.pg_exec(
                 "INSERT INTO scope_request_media_processing_jobs (
                     attachment_id, state, available_at_unix, created_at_unix, updated_at_unix, traceparent
                  ) VALUES ($1, 'Queued', $2, $2, $2, $3)
                  ON CONFLICT (attachment_id) DO NOTHING",
                 [
                     attachment.id.clone().into(),
-                    as_i64(command.now_unix, "processing enqueue time")?.into(),
+                    command.now_unix.to_i64("processing enqueue time")?.into(),
                     crate::job_trace::QueuedTrace::current().into_column().into(),
                 ],
-            ))
+            )
             .await?;
         }
         tx.commit().await?;
@@ -223,15 +222,12 @@ impl MediaStore {
     }
 }
 
-async fn target_is_writable<C>(
+async fn target_is_writable<C: ConnectionTrait>(
     conn: &C,
     request_id: &str,
     target: &RequestAttachmentTarget,
     policy: &scope_domain::requests::RequestPolicyDecision,
-) -> Result<bool, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<bool, PostgresError> {
     if let RequestAttachmentTarget::Discussion {
         discussion_id: Some(discussion_id),
     }
@@ -242,20 +238,16 @@ where
     Ok(target.writable_with(&policy.permissions))
 }
 
-async fn ensure_discussion_belongs_to_request<C>(
+async fn ensure_discussion_belongs_to_request<C: ConnectionTrait>(
     conn: &C,
     request_id: &str,
     discussion_id: &str,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     let exists = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .pg_one(
             "SELECT 1 AS present FROM scope_request_discussions WHERE id = $1 AND request_id = $2",
             [discussion_id.into(), request_id.into()],
-        ))
+        )
         .await?
         .is_some();
     if exists {
@@ -265,19 +257,15 @@ where
     }
 }
 
-async fn count_target_attachments<C>(
+async fn count_target_attachments<C: ConnectionTrait>(
     conn: &C,
     request_id: &str,
     uploader_user_id: &str,
     target: &RequestAttachmentTarget,
-) -> Result<usize, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<usize, PostgresError> {
     let target_json = serde_json::to_value(target).map_err(PostgresError::internal)?;
     let count = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .pg_one(
             "SELECT COUNT(*)::bigint AS count
              FROM scope_request_media_attachments attachment
              WHERE attachment.request_id = $1
@@ -293,25 +281,21 @@ where
                 uploader_user_id.into(),
                 target_json.into(),
             ],
-        ))
+        )
         .await?
         .ok_or_else(|| PostgresError::internal_message("attachment target count missing"))?
-        .try_get::<i64>("", "count")?;
+        .col::<i64>("count")?;
     usize::try_from(count).map_err(PostgresError::internal)
 }
 
-async fn attachment_for_operation<C>(
+async fn attachment_for_operation<C: ConnectionTrait>(
     conn: &C,
     request_id: &str,
     uploader_user_id: &str,
     operation_id: &str,
-) -> Result<Option<RequestAttachment>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Option<RequestAttachment>, PostgresError> {
     let row = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .pg_one(
             "SELECT id FROM scope_request_media_attachments
              WHERE request_id = $1 AND uploader_user_id = $2 AND operation_id = $3
              FOR UPDATE",
@@ -320,11 +304,11 @@ where
                 uploader_user_id.into(),
                 operation_id.into(),
             ],
-        ))
+        )
         .await?;
     match row {
         Some(row) => {
-            let id = row.try_get::<String>("", "id")?;
+            let id = row.col::<String>("id")?;
             attachment_by_id(conn, &id).await
         }
         None => Ok(None),
@@ -351,17 +335,13 @@ fn ensure_prepare_intent_matches(
     }
 }
 
-async fn insert_prepared_attachment<C>(
+async fn insert_prepared_attachment<C: ConnectionTrait>(
     conn: &C,
     attachment: &RequestAttachment,
     reserved_source_bytes: u64,
     reserved_derivative_bytes: u64,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+) -> Result<(), PostgresError> {
+    conn.pg_run(
         "INSERT INTO scope_request_media_attachments (
             id, repository_id, request_id, uploader_user_id, upload_id, operation_id,
             target_json, filename, declared_media_type, kind, size_bytes, sha256, state,
@@ -381,17 +361,24 @@ where
             attachment.filename.clone().into(),
             attachment.declared_media_type.clone().into(),
             enum_string(attachment.kind)?.into(),
-            as_i64(attachment.size_bytes, "attachment size")?.into(),
+            attachment.size_bytes.to_i64("attachment size")?.into(),
             attachment.sha256.clone().into(),
             enum_string(attachment.state)?.into(),
-            as_i64(reserved_source_bytes, "source reservation")?.into(),
-            as_i64(reserved_derivative_bytes, "derivative reservation")?.into(),
-            as_i64(attachment.created_at_unix, "attachment creation time")?.into(),
-            as_i64(attachment.upload_expires_at_unix, "upload expiry")?.into(),
+            reserved_source_bytes.to_i64("source reservation")?.into(),
+            reserved_derivative_bytes
+                .to_i64("derivative reservation")?
+                .into(),
+            attachment
+                .created_at_unix
+                .to_i64("attachment creation time")?
+                .into(),
+            attachment
+                .upload_expires_at_unix
+                .to_i64("upload expiry")?
+                .into(),
         ],
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }
 
 pub(super) async fn lock_authorized_upload(
@@ -502,15 +489,15 @@ mod tests {
             .unwrap();
 
         let bound = db
-            .query_one_raw(Statement::from_string(
-                DatabaseBackend::Postgres,
+            .pg_one(
                 "SELECT array_agg(id ORDER BY id) AS ids
                  FROM scope_request_media_attachments WHERE has_been_bound",
-            ))
+                [],
+            )
             .await
             .unwrap()
             .unwrap()
-            .try_get::<Vec<String>>("", "ids")
+            .col::<Vec<String>>("ids")
             .unwrap();
         assert_eq!(bound, ["published", "removed"]);
         let pending = count_target_attachments(

@@ -1,4 +1,6 @@
 use super::{RequestListRow, RequestStore, begin_metadata_read_snapshot, entities, request_rows};
+use crate::db::sql::PgConnExt;
+use crate::db::sql::RowExt;
 use crate::error::PostgresError;
 use scope_domain::{
     repository::access::RepositoryAccessContext,
@@ -8,10 +10,7 @@ use scope_domain::{
         request_stack_navigation,
     },
 };
-use sea_orm::{
-    ColumnTrait, ConnectionTrait, DatabaseBackend, FromQueryResult, QueryFilter, QueryOrder,
-    QuerySelect, Statement,
-};
+use sea_orm::{ColumnTrait, ConnectionTrait, QueryFilter, QueryOrder, QuerySelect};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
@@ -40,7 +39,7 @@ impl RequestStore {
             .collect::<BTreeSet<_>>();
         let tx = begin_metadata_read_snapshot(self.db.as_ref()).await?;
         let parents = authorized_nodes(&tx, repository, viewer_user_id, &ids).await?;
-        tx.commit().await.map_err(PostgresError::internal)?;
+        tx.commit().await?;
         Ok(rows
             .iter()
             .filter_map(|row| {
@@ -109,11 +108,6 @@ async fn list_rows<C: ConnectionTrait>(
     .await
 }
 
-#[derive(FromQueryResult)]
-struct AncestorId {
-    id: String,
-}
-
 async fn nodes_for_rows<C: ConnectionTrait>(
     conn: &C,
     rows: Vec<RequestListRow>,
@@ -157,11 +151,19 @@ pub(super) async fn navigation<C: ConnectionTrait>(
         .and_then(|change| change.base.parent_request_id());
     let ancestors = match parent_request_id {
         Some(parent_id) => {
-            let ids = AncestorId::find_by_statement(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            let ids = conn.pg_all(
                 "WITH RECURSIVE ancestors AS (SELECT id, parent_request_id, 1 AS depth, ARRAY[id] AS visited FROM scope_requests WHERE id = $1 AND repo_id = $2 AND audience = $3 UNION ALL SELECT parent.id, parent.parent_request_id, ancestors.depth + 1, ancestors.visited || parent.id FROM scope_requests parent JOIN ancestors ON parent.id = ancestors.parent_request_id WHERE parent.repo_id = $2 AND parent.audience = $3 AND ancestors.depth < $4 AND NOT parent.id = ANY(ancestors.visited)) SELECT id FROM ancestors",
-                vec![parent_id.into(), repository.record.id.clone().into(), request.view.as_str().into(), (REQUEST_STACK_MAX_ANCESTORS as i32).into()],
-            )).all(conn).await.map_err(PostgresError::internal)?.into_iter().map(|row| row.id).collect();
+                vec![
+                    parent_id.into(),
+                    repository.record.id.clone().into(),
+                    request.view.as_str().into(),
+                    (REQUEST_STACK_MAX_ANCESTORS as i32).into(),
+                ],
+            )
+            .await?
+            .iter()
+            .map(|row| row.col("id"))
+            .collect::<Result<_, PostgresError>>()?;
             authorized_nodes(conn, repository, viewer_user_id, &ids)
                 .await?
                 .into_iter()
@@ -191,14 +193,15 @@ async fn children_page<C: ConnectionTrait>(
     after_id: Option<&str>,
     limit: usize,
 ) -> Result<RequestChildrenPage, PostgresError> {
+    use entities::request::Column;
     let limit = limit.clamp(1, REQUEST_LIST_MAX_PAGE_SIZE);
     let mut query = readable_changes(repository, viewer_user_id)?
-        .filter(entities::request::Column::Audience.eq(request.view.as_str()))
-        .filter(entities::request::Column::ParentRequestId.eq(&request.id))
-        .order_by_asc(entities::request::Column::Id)
+        .filter(Column::Audience.eq(request.view.as_str()))
+        .filter(Column::ParentRequestId.eq(&request.id))
+        .order_by_asc(Column::Id)
         .limit((limit + 1) as u64);
     if let Some(id) = after_id {
-        query = query.filter(entities::request::Column::Id.gt(id));
+        query = query.filter(Column::Id.gt(id));
     }
     let mut rows = list_rows(conn, repository, viewer_user_id, query).await?;
     let has_more = rows.len() > limit;

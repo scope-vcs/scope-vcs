@@ -1,22 +1,19 @@
+use crate::db::sql::PgConnExt;
 use crate::{
     db::{collaboration_rows::save_repository_collaboration_delta, entities},
     error::PostgresError,
 };
 use scope_domain::{repository::Repository, views::Views};
 use sea_orm::{
-    ActiveValue::Set, ColumnTrait, ConnectionTrait, DatabaseBackend, EntityTrait, IntoActiveModel,
-    QueryFilter, Statement,
+    ActiveValue::Set, ColumnTrait, ConnectionTrait, EntityTrait, IntoActiveModel, QueryFilter,
 };
 
-pub(in crate::db) async fn save_repository_delta<C>(
+pub(in crate::db) async fn save_repository_delta<C: ConnectionTrait>(
     conn: &C,
     before: &Repository,
     after: &Repository,
     now_unix: u64,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     save_repository_rows(conn, before, after).await?;
     if after.record.content_version != before.record.content_version {
         crate::db::dependency_analysis::enqueue_dependency_analysis_for_repository(
@@ -27,14 +24,12 @@ where
     Ok(())
 }
 
-pub(in crate::db) async fn save_repository_rows<C>(
+pub(in crate::db) async fn save_repository_rows<C: ConnectionTrait>(
     conn: &C,
     before: &Repository,
     after: &Repository,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
+    use entities::repository::{Column, Entity, Model};
     if before.record.id != after.record.id {
         return Err(PostgresError::internal_message(
             "repository mutation cannot change repository identity",
@@ -50,8 +45,8 @@ where
             "repository mutation cannot change the repository VCS backend",
         ));
     }
-    let before_row = entities::repository::Model::from_domain(before)?;
-    let row = entities::repository::Model::from_domain(after)?;
+    let before_row = Model::from_domain(before)?;
+    let row = Model::from_domain(after)?;
     let mut active = row.clone().into_active_model();
     let mut row_changed = false;
     macro_rules! set_if_changed {
@@ -85,9 +80,9 @@ where
     set_if_changed!(repo_config, before_row.repo_config, row.repo_config);
     set_if_changed!(policy, before_row.policy, row.policy);
     if row_changed {
-        let updated = entities::repository::Entity::update_many()
+        let updated = Entity::update_many()
             .set(active)
-            .filter(entities::repository::Column::Id.eq(row.id.clone()))
+            .filter(Column::Id.eq(row.id.clone()))
             .exec(conn)
             .await?;
         if updated.rows_affected != 1 {
@@ -108,12 +103,12 @@ where
     .await
 }
 
-async fn sync_open_audience<C>(conn: &C, repo_id: &str, views: &Views) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+async fn sync_open_audience<C: ConnectionTrait>(
+    conn: &C,
+    repo_id: &str,
+    views: &Views,
+) -> Result<(), PostgresError> {
+    conn.pg_run(
         "UPDATE scope_requests
          SET is_open_audience = audience IS NOT DISTINCT FROM $2
          WHERE repo_id = $1
@@ -122,7 +117,6 @@ where
             repo_id.into(),
             views.anyone().map(|view| view.as_str().to_string()).into(),
         ],
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }

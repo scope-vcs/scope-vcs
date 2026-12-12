@@ -13,6 +13,7 @@ use super::{
 };
 #[cfg(any(test, feature = "test-support"))]
 use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::sql::{PgConnExt, RowExt};
 #[cfg(any(test, feature = "test-support"))]
 use scope_domain::{
     repository::Repository,
@@ -217,22 +218,13 @@ impl AdminStore {
     ) -> Result<(), PostgresError> {
         let tx = self.db.begin().await?;
         seed_catalog_rows(&tx, catalog, false).await?;
-        tx.commit().await.map_err(PostgresError::internal)
+        Ok(tx.commit().await?)
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub async fn execute_for_tests(&self, sql: &str) -> Result<(), PostgresError> {
         self.db.execute_unprepared(sql).await?;
         Ok(())
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn row_count_for_tests(&self, rows: &str) -> Result<i64, PostgresError> {
-        let sql = format!("SELECT count(*) AS count FROM {rows}");
-        let statement = Statement::from_string(sea_orm::DatabaseBackend::Postgres, sql);
-        let row = self.db.query_one_raw(statement).await?;
-        let row = row.ok_or_else(|| PostgresError::internal_message("count returned no row"))?;
-        Ok(row.try_get::<i64>("", "count")?)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -290,7 +282,7 @@ impl RepositoryStore {
             }
             None => insert_repository(&tx, &repo).await?,
         }
-        tx.commit().await.map_err(PostgresError::internal)
+        Ok(tx.commit().await?)
     }
 
     pub async fn recreate_repository_for_tests(
@@ -304,7 +296,7 @@ impl RepositoryStore {
             .exec(&tx)
             .await?;
         insert_repository(&tx, &repo).await?;
-        tx.commit().await.map_err(PostgresError::internal)
+        Ok(tx.commit().await?)
     }
 
     pub async fn mutate_repository_for_tests(
@@ -322,20 +314,7 @@ impl RepositoryStore {
         let before = repo.clone();
         op(&mut repo);
         save_repository_delta(&tx, &before, &repo, CATALOG_SEED_NOW_UNIX).await?;
-        tx.commit().await.map_err(PostgresError::internal)
-    }
-
-    pub async fn repository_for_tests(
-        &self,
-        repo_id: &str,
-    ) -> Result<Option<Repository>, PostgresError> {
-        let row = entities::repository::Entity::find_by_id(repo_id.to_string())
-            .one(self.db.as_ref())
-            .await?;
-        match row {
-            Some(row) => repository_from_model(self.db.as_ref(), row).await.map(Some),
-            None => Ok(None),
-        }
+        Ok(tx.commit().await?)
     }
 
     pub async fn repository_count_for_tests(&self) -> Result<u64, PostgresError> {
@@ -343,51 +322,12 @@ impl RepositoryStore {
         entities::repository::Entity::find()
             .count(self.db.as_ref())
             .await
-            .map_err(PostgresError::internal)
+            .map_err(PostgresError::from)
     }
 }
 
 #[cfg(any(test, feature = "test-support"))]
 impl RequestStore {
-    pub async fn insert_request_for_tests(&self, request: Request) -> Result<(), PostgresError> {
-        let views =
-            super::repository_access::repository_views(self.db.as_ref(), &request.repo_id).await?;
-        insert_request_row(self.db.as_ref(), &request, &views).await
-    }
-
-    pub async fn forget_request_check_evaluations_for_tests(
-        &self,
-        request_id: &str,
-    ) -> Result<(), PostgresError> {
-        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
-        super::entities::request_check_evaluation::Entity::delete_many()
-            .filter(super::entities::request_check_evaluation::Column::RequestId.eq(request_id))
-            .exec(self.db.as_ref())
-            .await?;
-        Ok(())
-    }
-
-    pub async fn age_github_check_reads_for_tests(
-        &self,
-        repo_id: &str,
-        seconds: u64,
-    ) -> Result<(), PostgresError> {
-        use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
-        self.db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
-                "UPDATE scope_github_check_refreshes
-                    SET applied_read_started_at_unix = applied_read_started_at_unix - $2
-                  WHERE repo_id = $1 AND applied_read > 0",
-                [
-                    repo_id.into(),
-                    super::integer_columns::u64_to_i64(seconds, "test age")?.into(),
-                ],
-            ))
-            .await?;
-        Ok(())
-    }
-
     pub async fn mutate_request_for_tests(
         &self,
         request_id: &str,
@@ -419,13 +359,10 @@ impl RequestStore {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-async fn ensure_repository_users_for_tests<C>(
+async fn ensure_repository_users_for_tests<C: sea_orm::ConnectionTrait>(
     conn: &C,
     repo: &Repository,
-) -> Result<(), PostgresError>
-where
-    C: sea_orm::ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     let users = std::iter::once((
         repo.record.owner_user_id.as_str(),
         repo.record.owner_handle.as_str(),
@@ -463,8 +400,7 @@ async fn replace_catalog(
 ) -> Result<(), PostgresError> {
     let tx = db.begin().await?;
     let tables = tx
-        .query_one_raw(sea_orm::Statement::from_string(
-            sea_orm::DatabaseBackend::Postgres,
+        .pg_one(
             "
                 SELECT string_agg(
                     format('%I.%I', schemaname, tablename),
@@ -475,14 +411,15 @@ async fn replace_catalog(
                   AND left(tablename, 6) = 'scope_'
             "
             .to_string(),
-        ))
+            [],
+        )
         .await?
         .ok_or_else(|| PostgresError::internal_message("PostgreSQL did not list catalog tables"))?
-        .try_get::<String>("", "tables")?;
+        .col::<String>("tables")?;
     tx.execute_unprepared(&format!("TRUNCATE TABLE {tables} RESTART IDENTITY CASCADE"))
         .await?;
     seed_catalog_rows(&tx, catalog, true).await?;
-    tx.commit().await.map_err(PostgresError::internal)
+    Ok(tx.commit().await?)
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -492,7 +429,7 @@ async fn seed_catalog(
 ) -> Result<(), PostgresError> {
     let tx = conn.begin().await?;
     seed_catalog_rows(&tx, catalog, true).await?;
-    tx.commit().await.map_err(PostgresError::internal)
+    Ok(tx.commit().await?)
 }
 
 async fn seed_catalog_rows(

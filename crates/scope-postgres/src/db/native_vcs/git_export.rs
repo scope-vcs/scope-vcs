@@ -1,16 +1,18 @@
+use super::rows::NativeRowExt;
 use super::{
     history::{CHANGE_COLUMNS, NativeChange, OTHER_ZONES, group},
     reads::NativeZoneHead,
-    rows::{seq, seq_column, statement, zone, zone_ids},
+    rows::{seq_column, zone_ids},
     web_reads::zone_entries_at,
 };
+use crate::db::sql::{PgConnExt, RowExt};
 use crate::{
     db::{NativeVcsStore, begin_metadata_read_snapshot},
     error::PostgresError,
 };
 use scope_domain::views::ZoneId;
 use scope_vcs::ZoneEntry;
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+use sea_orm::ConnectionTrait;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -94,7 +96,7 @@ impl NativeVcsStore {
         };
         let since = seq_column(since)?;
         for row in tx
-            .query_all_raw(statement(
+            .pg_all(
                 "SELECT frontier.zone_id, frontier.head_seq, frontier.history_floor_seq,
                         frontier.policy_digest,
                         COALESCE((
@@ -107,17 +109,17 @@ impl NativeVcsStore {
                  FROM scope_vcs_zone_frontiers frontier
                  WHERE frontier.repo_id = $1 AND frontier.zone_id = ANY($2::text[])",
                 vec![repo_id.into(), zone_ids(zones).into(), since.into()],
-            ))
+            )
             .await?
         {
             let head = NativeZoneHead {
-                head_seq: seq(row.try_get("", "head_seq")?)?,
-                history_floor_seq: seq(row.try_get("", "history_floor_seq")?)?,
-                policy_digest: row.try_get("", "policy_digest")?,
+                head_seq: row.seq("head_seq")?,
+                history_floor_seq: row.seq("history_floor_seq")?,
+                policy_digest: row.col("policy_digest")?,
             };
-            let base_seq = seq(row.try_get("", "base_seq")?)?;
+            let base_seq = row.seq("base_seq")?;
             snapshot.zones.insert(
-                zone(row.try_get("", "zone_id")?)?,
+                row.zone("zone_id")?,
                 NativeExportZone {
                     head,
                     base_seq,
@@ -132,8 +134,7 @@ impl NativeVcsStore {
             }
         }
         let rows = tx
-            .query_all_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_all(
                 format!(
                     "SELECT {CHANGE_COLUMNS} FROM (
                        SELECT log.zone_id, log.zone_seq, log.repo_seq, log.change_id,
@@ -144,7 +145,7 @@ impl NativeVcsStore {
                      ORDER BY repo_seq, zone_id"
                 ),
                 vec![repo_id.into(), zone_ids(zones).into(), since.into()],
-            ))
+            )
             .await?;
         snapshot.changes = group(rows)?.into_values().collect();
         tx.commit().await?;
@@ -160,7 +161,7 @@ async fn changes_since<C: ConnectionTrait>(
 ) -> Result<usize, PostgresError> {
     let limit = i64::try_from(max_changes.saturating_add(1)).unwrap_or(i64::MAX);
     let row = conn
-        .query_one_raw(statement(
+        .pg_one(
             &format!(
                 "SELECT COUNT(*) AS changes FROM (
                    SELECT DISTINCT log.repo_seq {RETAINED} AND log.repo_seq > $3 LIMIT $4
@@ -172,10 +173,10 @@ async fn changes_since<C: ConnectionTrait>(
                 seq_column(since)?.into(),
                 limit.into(),
             ],
-        ))
+        )
         .await?
         .ok_or_else(|| PostgresError::internal_message("export change count was empty"))?;
-    Ok(usize::try_from(row.try_get::<i64>("", "changes")?).unwrap_or(usize::MAX))
+    Ok(usize::try_from(row.col::<i64>("changes")?).unwrap_or(usize::MAX))
 }
 
 async fn window_start<C: ConnectionTrait>(
@@ -185,8 +186,7 @@ async fn window_start<C: ConnectionTrait>(
     max_changes: usize,
 ) -> Result<u64, PostgresError> {
     let bounds = conn
-        .query_one_raw(statement(
-            &format!(
+        .pg_one(&format!(
                 "SELECT COALESCE(MAX(head), 0) AS head, COALESCE(MAX(pruned_through), 0) AS pruned_through
                  FROM (
                    SELECT MAX(log.repo_seq) AS head,
@@ -195,14 +195,12 @@ async fn window_start<C: ConnectionTrait>(
                    {RETAINED}
                    GROUP BY log.zone_id
                  ) AS zones"
-            ),
-            vec![repo_id.into(), zone_ids(zones).into()],
-        ))
+            ), vec![repo_id.into(), zone_ids(zones).into()])
         .await?
         .ok_or_else(|| PostgresError::internal_message("export bounds query was empty"))?;
     Ok(snapshot_repo_seq(
-        seq(bounds.try_get("", "head")?)?,
-        seq(bounds.try_get("", "pruned_through")?)?,
+        bounds.seq("head")?,
+        bounds.seq("pruned_through")?,
         u64::try_from(max_changes).unwrap_or(u64::MAX),
     ))
 }

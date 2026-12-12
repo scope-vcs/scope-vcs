@@ -34,19 +34,8 @@ impl QueuedTrace {
     }
 
     pub fn link(&self, span: &tracing::Span) {
-        link_all(span, [self]);
-    }
-}
-
-pub fn link_all<'a>(span: &tracing::Span, traces: impl IntoIterator<Item = &'a QueuedTrace>) {
-    let Some(tracing) = JOB_TRACING.get() else {
-        return;
-    };
-    let traceparents = traces
-        .into_iter()
-        .filter_map(|trace| trace.0.as_deref())
-        .collect::<Vec<_>>();
-    if !traceparents.is_empty() {
-        (tracing.link_queued_traces)(span, &traceparents);
+        if let (Some(tracing), Some(traceparent)) = (JOB_TRACING.get(), self.0.as_deref()) {
+            (tracing.link_queued_traces)(span, &[traceparent]);
+        }
     }
 }

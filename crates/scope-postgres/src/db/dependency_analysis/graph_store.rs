@@ -1,11 +1,13 @@
-use super::{DependencyAnalysisClaim, dependency_version};
+use super::DependencyAnalysisClaim;
+use crate::db::sql::RowExt;
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt};
 use crate::error::PostgresError;
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use scope_domain::{
     dependency_analysis::full_view_manifest_hash, dependency_graph::DependencyGraph,
     repo_config::RepoConfig,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+use sea_orm::ConnectionTrait;
 use std::io::{Read, Write};
 
 pub(super) const GRAPH_CODEC_VERSION: i16 = 1;
@@ -73,8 +75,7 @@ pub(super) async fn has_reusable_graph<C: ConnectionTrait>(
     let view_id = config.views().full();
     let manifest_hash = full_view_manifest_hash(view_id, head_oid);
     Ok(conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .pg_one(
             "SELECT 1 FROM scope_dependency_graphs
              WHERE repo_id = $1 AND view_id = $2 AND view_manifest_hash = $3
                AND incarnation_id = $4 AND head_oid = $5
@@ -89,7 +90,7 @@ pub(super) async fn has_reusable_graph<C: ConnectionTrait>(
                 analyzer_version.into(),
                 GRAPH_CODEC_VERSION.into(),
             ],
-        ))
+        )
         .await?
         .is_some())
 }
@@ -103,8 +104,7 @@ pub(super) async fn store_dependency_graph<C: ConnectionTrait>(
 ) -> Result<(), PostgresError> {
     let view_id = config.views().full();
     let manifest_hash = full_view_manifest_hash(view_id, &claim.head_oid);
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.pg_exec(
         "DELETE FROM scope_dependency_graphs
          WHERE repo_id = $1 AND view_id = $2
            AND (view_manifest_hash, extractor_versions_key) <> ($3, $4)",
@@ -114,10 +114,9 @@ pub(super) async fn store_dependency_graph<C: ConnectionTrait>(
             manifest_hash.clone().into(),
             graph.extractor_versions_key.clone().into(),
         ],
-    ))
+    )
     .await?;
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.pg_run(
         r#"
             INSERT INTO scope_dependency_graphs (
                 repo_id, view_id, view_manifest_hash, extractor_versions_key, incarnation_id,
@@ -137,7 +136,10 @@ pub(super) async fn store_dependency_graph<C: ConnectionTrait>(
             manifest_hash.into(),
             graph.extractor_versions_key.into(),
             claim.incarnation.incarnation_id().into(),
-            dependency_version(claim.content_version)?.into(),
+            claim
+                .content_version
+                .to_i64("dependency repository version")?
+                .into(),
             claim.head_oid.clone().into(),
             GRAPH_CODEC_VERSION.into(),
             graph.bytes.into(),
@@ -145,9 +147,8 @@ pub(super) async fn store_dependency_graph<C: ConnectionTrait>(
             claim.analyzer_version.clone().into(),
             graph.unsupported.into(),
         ],
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }
 
 pub(super) async fn refresh_reused_dependency_graph<C: ConnectionTrait>(
@@ -159,8 +160,7 @@ pub(super) async fn refresh_reused_dependency_graph<C: ConnectionTrait>(
     let view_id = config.views().full();
     let manifest_hash = full_view_manifest_hash(view_id, &claim.head_oid);
     let Some(row) = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .pg_one(
             "UPDATE scope_dependency_graphs
              SET repo_version = $5, updated_at_unix = $6
              WHERE (repo_id, view_id, view_manifest_hash, extractor_versions_key) = (
@@ -177,20 +177,22 @@ pub(super) async fn refresh_reused_dependency_graph<C: ConnectionTrait>(
                 view_id.as_str().into(),
                 manifest_hash.clone().into(),
                 claim.incarnation.incarnation_id().into(),
-                dependency_version(claim.content_version)?.into(),
+                claim
+                    .content_version
+                    .to_i64("dependency repository version")?
+                    .into(),
                 now.into(),
                 claim.head_oid.clone().into(),
                 claim.analyzer_version.clone().into(),
                 GRAPH_CODEC_VERSION.into(),
             ],
-        ))
+        )
         .await?
     else {
         return Ok(false);
     };
-    let extractor_key = super::database_value::<String>(&row, "extractor_versions_key")?;
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    let extractor_key = row.col::<String>("extractor_versions_key")?;
+    conn.pg_exec(
         "DELETE FROM scope_dependency_graphs
          WHERE repo_id = $1 AND view_id = $2
            AND (view_manifest_hash, extractor_versions_key) <> ($3, $4)",
@@ -200,7 +202,7 @@ pub(super) async fn refresh_reused_dependency_graph<C: ConnectionTrait>(
             manifest_hash.into(),
             extractor_key.into(),
         ],
-    ))
+    )
     .await?;
     Ok(true)
 }

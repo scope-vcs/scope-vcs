@@ -8,8 +8,8 @@ use super::{
         StartBrowserLoginCommand,
     },
     entities,
-    integer_columns::{i64_to_u64, u64_to_i64},
 };
+use crate::db::integer_columns::IntColExt;
 use crate::error::PostgresError;
 use scope_domain::{
     account::SessionIdentity, account::UserAccount, account::cli_auth as cli_auth_rules,
@@ -31,8 +31,8 @@ impl AuthStore {
             request_secret_hash: command.request_secret_hash,
             callback_url: command.callback_url,
             callback_code_hash: None,
-            created_at_unix: u64_to_i64(command.created_at_unix, "CLI login creation time")?,
-            expires_at_unix: u64_to_i64(command.expires_at_unix, "CLI login expiry")?,
+            created_at_unix: command.created_at_unix.to_i64("CLI login creation time")?,
+            expires_at_unix: command.expires_at_unix.to_i64("CLI login expiry")?,
             completed_user_id: None,
             completed_at_unix: None,
             consumed_at_unix: None,
@@ -54,18 +54,16 @@ impl AuthStore {
         user: &UserAccount,
         now_unix: u64,
     ) -> Result<BrowserLoginCompletion, PostgresError> {
+        use entities::cli_browser_login::{Column, Entity};
         let user_id = user.id.clone();
         let tx = self.db.begin().await?;
         acquire_aggregate_lock(&tx, "cli-browser-request", request_id).await?;
-        let Some(login) = entities::cli_browser_login::Entity::find_by_id(request_id)
-            .one(&tx)
-            .await?
-        else {
+        let Some(login) = Entity::find_by_id(request_id).one(&tx).await? else {
             return Err(PostgresError::not_found("CLI browser login not found"));
         };
         match cli_auth_rules::decide_browser_login_completion(
             cli_auth_rules::BrowserLoginCompletionState {
-                expires_at_unix: i64_to_u64(login.expires_at_unix, "CLI login expiry")?,
+                expires_at_unix: login.expires_at_unix.to_u64("CLI login expiry")?,
                 consumed: login.consumed_at_unix.is_some(),
                 completed: login.completed_user_id.is_some() || login.callback_code_hash.is_some(),
             },
@@ -77,19 +75,13 @@ impl AuthStore {
             cli_auth_rules::BrowserLoginCompletionDecision::Complete => {}
         }
 
-        entities::cli_browser_login::Entity::update_many()
-            .filter(entities::cli_browser_login::Column::RequestId.eq(request_id))
+        Entity::update_many()
+            .filter(Column::RequestId.eq(request_id))
+            .col_expr(Column::CallbackCodeHash, Expr::value(callback_code_hash))
+            .col_expr(Column::CompletedUserId, Expr::value(user_id))
             .col_expr(
-                entities::cli_browser_login::Column::CallbackCodeHash,
-                Expr::value(callback_code_hash),
-            )
-            .col_expr(
-                entities::cli_browser_login::Column::CompletedUserId,
-                Expr::value(user_id),
-            )
-            .col_expr(
-                entities::cli_browser_login::Column::CompletedAtUnix,
-                Expr::value(u64_to_i64(now_unix, "current time")?),
+                Column::CompletedAtUnix,
+                Expr::value(now_unix.to_i64("current time")?),
             )
             .exec(&tx)
             .await?;
@@ -109,17 +101,15 @@ impl AuthStore {
         session: NewCliSession,
         now_unix: u64,
     ) -> Result<SessionIdentity, PostgresError> {
+        use entities::cli_browser_login::{Column, Entity};
         let tx = self.db.begin().await?;
         acquire_aggregate_lock(&tx, "cli-browser-request", request_id).await?;
-        let Some(login) = entities::cli_browser_login::Entity::find_by_id(request_id)
-            .one(&tx)
-            .await?
-        else {
+        let Some(login) = Entity::find_by_id(request_id).one(&tx).await? else {
             return Err(PostgresError::not_found("CLI browser login not found"));
         };
         let user_id = match cli_auth_rules::decide_browser_login_exchange(
             cli_auth_rules::BrowserLoginExchangeState {
-                expires_at_unix: i64_to_u64(login.expires_at_unix, "CLI login expiry")?,
+                expires_at_unix: login.expires_at_unix.to_u64("CLI login expiry")?,
                 consumed: login.consumed_at_unix.is_some(),
                 request_secret_hash: login.request_secret_hash.clone(),
                 callback_code_hash: login.callback_code_hash.clone(),
@@ -135,11 +125,11 @@ impl AuthStore {
             cli_auth_rules::BrowserLoginExchangeDecision::Complete { user_id } => user_id,
         };
 
-        entities::cli_browser_login::Entity::update_many()
-            .filter(entities::cli_browser_login::Column::RequestId.eq(request_id))
+        Entity::update_many()
+            .filter(Column::RequestId.eq(request_id))
             .col_expr(
-                entities::cli_browser_login::Column::ConsumedAtUnix,
-                Expr::value(u64_to_i64(now_unix, "current time")?),
+                Column::ConsumedAtUnix,
+                Expr::value(now_unix.to_i64("current time")?),
             )
             .exec(&tx)
             .await?;
@@ -158,8 +148,8 @@ impl AuthStore {
         let row = entities::cli_exchange_grant::Model {
             grant_hash: command.grant_hash,
             user_id: user.id.clone(),
-            created_at_unix: u64_to_i64(command.created_at_unix, "CLI login creation time")?,
-            expires_at_unix: u64_to_i64(command.expires_at_unix, "CLI login expiry")?,
+            created_at_unix: command.created_at_unix.to_i64("CLI login creation time")?,
+            expires_at_unix: command.expires_at_unix.to_i64("CLI login expiry")?,
             consumed_at_unix: None,
         };
         let tx = self.db.begin().await?;
@@ -177,17 +167,15 @@ impl AuthStore {
         session: NewCliSession,
         now_unix: u64,
     ) -> Result<SessionIdentity, PostgresError> {
+        use entities::cli_exchange_grant::{Column, Entity};
         let tx = self.db.begin().await?;
         acquire_aggregate_lock(&tx, "cli-exchange-grant", grant_hash).await?;
-        let Some(grant) = entities::cli_exchange_grant::Entity::find_by_id(grant_hash)
-            .one(&tx)
-            .await?
-        else {
+        let Some(grant) = Entity::find_by_id(grant_hash).one(&tx).await? else {
             return Err(PostgresError::unauthenticated("invalid CLI exchange token"));
         };
         let user_id = match cli_auth_rules::decide_cli_exchange_grant(
             cli_auth_rules::CliExchangeGrantState {
-                expires_at_unix: i64_to_u64(grant.expires_at_unix, "CLI exchange grant expiry")?,
+                expires_at_unix: grant.expires_at_unix.to_u64("CLI exchange grant expiry")?,
                 consumed: grant.consumed_at_unix.is_some(),
                 user_id: grant.user_id.clone(),
             },
@@ -199,11 +187,11 @@ impl AuthStore {
             cli_auth_rules::CliExchangeGrantDecision::Complete { user_id } => user_id,
         };
 
-        entities::cli_exchange_grant::Entity::update_many()
-            .filter(entities::cli_exchange_grant::Column::GrantHash.eq(grant.grant_hash.clone()))
+        Entity::update_many()
+            .filter(Column::GrantHash.eq(grant.grant_hash.clone()))
             .col_expr(
-                entities::cli_exchange_grant::Column::ConsumedAtUnix,
-                Expr::value(u64_to_i64(now_unix, "current time")?),
+                Column::ConsumedAtUnix,
+                Expr::value(now_unix.to_i64("current time")?),
             )
             .exec(&tx)
             .await?;
@@ -218,16 +206,14 @@ impl AuthStore {
         user: &UserAccount,
         now_unix: u64,
     ) -> Result<Vec<CliSessionSummary>, PostgresError> {
+        use entities::cli_session::{Column, Entity};
         let user_id = user.id.clone();
         let tx = self.db.begin().await?;
-        let sessions = entities::cli_session::Entity::find()
-            .filter(entities::cli_session::Column::UserId.eq(user_id))
-            .filter(entities::cli_session::Column::RevokedAtUnix.is_null())
-            .filter(
-                entities::cli_session::Column::ExpiresAtUnix
-                    .gt(u64_to_i64(now_unix, "current time")?),
-            )
-            .order_by_desc(entities::cli_session::Column::CreatedAtUnix)
+        let sessions = Entity::find()
+            .filter(Column::UserId.eq(user_id))
+            .filter(Column::RevokedAtUnix.is_null())
+            .filter(Column::ExpiresAtUnix.gt(now_unix.to_i64("current time")?))
+            .order_by_desc(Column::CreatedAtUnix)
             .all(&tx)
             .await?
             .into_iter()
@@ -244,17 +230,18 @@ impl AuthStore {
         session_id: &str,
         now_unix: u64,
     ) -> Result<(), PostgresError> {
+        use entities::cli_session::{Column, Entity};
         let user_id = user.id.clone();
         let tx = self.db.begin().await?;
         acquire_aggregate_lock(&tx, "cli-session", session_id).await?;
         cleanup_expired_cli_rows(&tx, now_unix).await?;
-        let result = entities::cli_session::Entity::update_many()
-            .filter(entities::cli_session::Column::Id.eq(session_id))
-            .filter(entities::cli_session::Column::UserId.eq(user_id))
-            .filter(entities::cli_session::Column::RevokedAtUnix.is_null())
+        let result = Entity::update_many()
+            .filter(Column::Id.eq(session_id))
+            .filter(Column::UserId.eq(user_id))
+            .filter(Column::RevokedAtUnix.is_null())
             .col_expr(
-                entities::cli_session::Column::RevokedAtUnix,
-                Expr::value(u64_to_i64(now_unix, "current time")?),
+                Column::RevokedAtUnix,
+                Expr::value(now_unix.to_i64("current time")?),
             )
             .exec(&tx)
             .await?;
@@ -275,10 +262,10 @@ impl AuthStore {
     }
 }
 
-async fn enforce_browser_login_start_limits<C>(conn: &C, now_unix: u64) -> Result<(), PostgresError>
-where
-    C: sea_orm::ConnectionTrait,
-{
+async fn enforce_browser_login_start_limits<C: sea_orm::ConnectionTrait>(
+    conn: &C,
+    now_unix: u64,
+) -> Result<(), PostgresError> {
     let (pending_count, window_count) =
         login_start_counts::<entities::cli_browser_login::Entity, _>(
             conn,

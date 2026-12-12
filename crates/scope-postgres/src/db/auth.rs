@@ -10,8 +10,8 @@ use super::{
         revoke_cli_session, rotate_cli_session_token,
     },
     entities,
-    integer_columns::{i64_to_u64, u64_to_i64},
 };
+use crate::db::integer_columns::IntColExt;
 use crate::error::PostgresError;
 use scope_domain::{
     account::SessionIdentity, account::UserAccount, account::cli_auth as cli_auth_rules,
@@ -44,8 +44,8 @@ impl AuthStore {
         entities::cli_device_login::Model {
             device_code_hash: command.device_code_hash,
             user_code_hash: command.user_code_hash,
-            created_at_unix: u64_to_i64(command.created_at_unix, "CLI login creation time")?,
-            expires_at_unix: u64_to_i64(command.expires_at_unix, "CLI login expiry")?,
+            created_at_unix: command.created_at_unix.to_i64("CLI login creation time")?,
+            expires_at_unix: command.expires_at_unix.to_i64("CLI login expiry")?,
             completed_user_id: None,
             completed_at_unix: None,
             consumed_at_unix: None,
@@ -64,12 +64,13 @@ impl AuthStore {
         user: &UserAccount,
         now_unix: u64,
     ) -> Result<(), PostgresError> {
+        use entities::cli_device_login::{Column, Entity};
         let user_id = user.id.clone();
         let tx = self.db.begin().await?;
         acquire_aggregate_lock(&tx, "cli-device-user-code", user_code_hash).await?;
 
-        let Some(login) = entities::cli_device_login::Entity::find()
-            .filter(entities::cli_device_login::Column::UserCodeHash.eq(user_code_hash))
+        let Some(login) = Entity::find()
+            .filter(Column::UserCodeHash.eq(user_code_hash))
             .one(&tx)
             .await?
         else {
@@ -78,7 +79,7 @@ impl AuthStore {
 
         match cli_auth_rules::decide_device_login_completion(
             cli_auth_rules::DeviceLoginCompletionState {
-                expires_at_unix: i64_to_u64(login.expires_at_unix, "CLI login expiry")?,
+                expires_at_unix: login.expires_at_unix.to_u64("CLI login expiry")?,
                 completed: login.completed_user_id.is_some(),
             },
             now_unix,
@@ -90,15 +91,12 @@ impl AuthStore {
         }
 
         cleanup_expired_cli_rows(&tx, now_unix).await?;
-        entities::cli_device_login::Entity::update_many()
-            .filter(entities::cli_device_login::Column::DeviceCodeHash.eq(login.device_code_hash))
+        Entity::update_many()
+            .filter(Column::DeviceCodeHash.eq(login.device_code_hash))
+            .col_expr(Column::CompletedUserId, Expr::value(user_id))
             .col_expr(
-                entities::cli_device_login::Column::CompletedUserId,
-                Expr::value(user_id),
-            )
-            .col_expr(
-                entities::cli_device_login::Column::CompletedAtUnix,
-                Expr::value(u64_to_i64(now_unix, "current time")?),
+                Column::CompletedAtUnix,
+                Expr::value(now_unix.to_i64("current time")?),
             )
             .exec(&tx)
             .await?;
@@ -113,18 +111,16 @@ impl AuthStore {
         session: NewCliSession,
         now_unix: u64,
     ) -> Result<DeviceLoginPoll, PostgresError> {
+        use entities::cli_device_login::{Column, Entity};
         let tx = self.db.begin().await?;
         acquire_aggregate_lock(&tx, "cli-device-code", device_code_hash).await?;
 
-        let Some(login) = entities::cli_device_login::Entity::find_by_id(device_code_hash)
-            .one(&tx)
-            .await?
-        else {
+        let Some(login) = Entity::find_by_id(device_code_hash).one(&tx).await? else {
             return Err(PostgresError::not_found("CLI device login not found"));
         };
         match cli_auth_rules::decide_device_login_poll(
             cli_auth_rules::DeviceLoginPollState {
-                expires_at_unix: i64_to_u64(login.expires_at_unix, "CLI login expiry")?,
+                expires_at_unix: login.expires_at_unix.to_u64("CLI login expiry")?,
                 consumed: login.consumed_at_unix.is_some(),
                 completed_user_id: login.completed_user_id.clone(),
             },
@@ -140,14 +136,11 @@ impl AuthStore {
             cli_auth_rules::DeviceLoginPollDecision::Complete { user_id } => {
                 cleanup_expired_cli_rows(&tx, now_unix).await?;
                 let identity = insert_cli_session_in_tx(&tx, &user_id, session).await?;
-                entities::cli_device_login::Entity::update_many()
-                    .filter(
-                        entities::cli_device_login::Column::DeviceCodeHash
-                            .eq(login.device_code_hash),
-                    )
+                Entity::update_many()
+                    .filter(Column::DeviceCodeHash.eq(login.device_code_hash))
                     .col_expr(
-                        entities::cli_device_login::Column::ConsumedAtUnix,
-                        Expr::value(u64_to_i64(now_unix, "current time")?),
+                        Column::ConsumedAtUnix,
+                        Expr::value(now_unix.to_i64("current time")?),
                     )
                     .exec(&tx)
                     .await?;
@@ -268,7 +261,7 @@ impl AuthStore {
         let tx = self.db.begin().await?;
         let (session, presented) = locked_cli_session_by_token_hash(&tx, token_hash).await?;
         let decision = cli_auth_rules::decide_cli_session_revoke(
-            i64_to_u64(session.expires_at_unix, "CLI session expiry")?,
+            session.expires_at_unix.to_u64("CLI session expiry")?,
             presented,
             now_unix,
         );
@@ -310,14 +303,11 @@ fn reused_cli_token() -> PostgresError {
     )
 }
 
-pub(super) async fn cleanup_expired_cli_rows<C>(
+pub(super) async fn cleanup_expired_cli_rows<C: sea_orm::ConnectionTrait>(
     conn: &C,
     now_unix: u64,
-) -> Result<(), PostgresError>
-where
-    C: sea_orm::ConnectionTrait,
-{
-    let now_unix = u64_to_i64(now_unix, "current time")?;
+) -> Result<(), PostgresError> {
+    let now_unix = now_unix.to_i64("current time")?;
     entities::cli_device_login::Entity::delete_many()
         .filter(entities::cli_device_login::Column::ExpiresAtUnix.lte(now_unix))
         .exec(conn)
@@ -337,10 +327,10 @@ where
     Ok(())
 }
 
-async fn enforce_device_login_start_limits<C>(conn: &C, now_unix: u64) -> Result<(), PostgresError>
-where
-    C: sea_orm::ConnectionTrait,
-{
+async fn enforce_device_login_start_limits<C: sea_orm::ConnectionTrait>(
+    conn: &C,
+    now_unix: u64,
+) -> Result<(), PostgresError> {
     let (pending_count, window_count) =
         login_start_counts::<entities::cli_device_login::Entity, _>(
             conn,
@@ -365,7 +355,7 @@ where
     C: sea_orm::ConnectionTrait,
 {
     let pending_count = E::find().count(conn).await?;
-    let window_start = u64_to_i64(window_start_unix, "login rate-limit window start")?;
+    let window_start = window_start_unix.to_i64("login rate-limit window start")?;
     let window_count = E::find()
         .filter(created_at.gte(window_start))
         .count(conn)
@@ -373,13 +363,10 @@ where
     Ok((pending_count, window_count))
 }
 
-pub(super) async fn load_users_by_ids<C>(
+pub(super) async fn load_users_by_ids<C: sea_orm::ConnectionTrait>(
     conn: &C,
     user_ids: impl IntoIterator<Item = String>,
-) -> Result<BTreeMap<String, UserAccount>, PostgresError>
-where
-    C: sea_orm::ConnectionTrait,
-{
+) -> Result<BTreeMap<String, UserAccount>, PostgresError> {
     let user_ids = user_ids.into_iter().collect::<BTreeSet<_>>();
     if user_ids.is_empty() {
         return Ok(BTreeMap::new());
@@ -396,13 +383,10 @@ where
         .collect())
 }
 
-pub(super) async fn load_user_by_id<C>(
+pub(super) async fn load_user_by_id<C: sea_orm::ConnectionTrait>(
     conn: &C,
     user_id: &str,
-) -> Result<UserAccount, PostgresError>
-where
-    C: sea_orm::ConnectionTrait,
-{
+) -> Result<UserAccount, PostgresError> {
     Ok(entities::user::Entity::find_by_id(user_id.to_string())
         .one(conn)
         .await?

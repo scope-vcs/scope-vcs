@@ -1,10 +1,7 @@
-use super::super::{
-    RepositoryStore,
-    github::read_queue::GitHubReadQueue,
-    integer_columns::{i32_to_u32, i64_to_u64, u32_to_i32, u64_to_i64},
-};
+use super::super::{RepositoryStore, github::read_queue::GitHubReadQueue};
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt};
 use crate::error::PostgresError;
-use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement};
+use sea_orm::FromQueryResult;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitHubJobLogReadJob {
@@ -42,11 +39,10 @@ impl RepositoryStore {
     ) -> Result<(), PostgresError> {
         let job_ids = github_job_ids
             .iter()
-            .map(|job_id| u64_to_i64(*job_id, "GitHub job id"))
+            .map(|job_id| job_id.to_i64("GitHub job id"))
             .collect::<Result<Vec<_>, _>>()?;
         self.db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_run(
                 "INSERT INTO scope_github_workflow_job_log_reads
                     (github_job_id, attempts, next_attempt_at_unix)
                  SELECT queued.github_job_id, 0, $2
@@ -58,11 +54,10 @@ impl RepositoryStore {
                  ON CONFLICT DO NOTHING",
                 [
                     job_ids.into(),
-                    u64_to_i64(now_unix, "GitHub job log read time")?.into(),
+                    now_unix.to_i64("GitHub job log read time")?.into(),
                 ],
-            ))
-            .await?;
-        Ok(())
+            )
+            .await
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "claim_due_github_job_log_reads"))]
@@ -79,13 +74,12 @@ impl RepositoryStore {
             .map(|row| {
                 Ok(GitHubJobLogReadJob {
                     repo_id: row.repo_id,
-                    github_repository_id: i64_to_u64(
-                        row.github_repository_id,
-                        "GitHub repository id",
-                    )?,
-                    github_run_id: i64_to_u64(row.github_run_id, "GitHub workflow run id")?,
-                    github_job_id: i64_to_u64(row.github_job_id, "GitHub job id")?,
-                    attempts: i32_to_u32(row.attempts, "GitHub job log read attempts")?,
+                    github_repository_id: row
+                        .github_repository_id
+                        .to_u64("GitHub repository id")?,
+                    github_run_id: row.github_run_id.to_u64("GitHub workflow run id")?,
+                    github_job_id: row.github_job_id.to_u64("GitHub job id")?,
+                    attempts: row.attempts.to_u32("GitHub job log read attempts")?,
                 })
             })
             .collect()
@@ -102,8 +96,8 @@ impl RepositoryStore {
                 self.db.as_ref(),
                 &["attempts"],
                 vec![
-                    u64_to_i64(read.github_job_id, "GitHub job id")?.into(),
-                    u32_to_i32(read.attempts, "GitHub job log read attempts")?.into(),
+                    read.github_job_id.to_i64("GitHub job id")?.into(),
+                    read.attempts.to_i32("GitHub job log read attempts")?.into(),
                 ],
                 retry_at_unix,
             )

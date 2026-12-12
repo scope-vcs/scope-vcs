@@ -1,14 +1,15 @@
+use super::rows::NativeRowExt;
 use super::{
     commit::{
         NativeObjectWrite, NativeSlabWrite, fence_repository, lock_repository, write_slab_rows,
     },
     object_rows::{require_zone_objects, upserted_objects, write_objects},
-    rows::{object_id, seq, statement, zone, zone_ids},
+    rows::{object_id, seq, zone, zone_ids},
 };
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::{
     db::{
         NativeVcsStore,
-        integer_columns::{i64_to_u64, u64_to_i64},
         json::{decode_json, encode_json},
         request_diff_stats::insert_diff_stat,
     },
@@ -73,17 +74,17 @@ pub(in crate::db) async fn lineage_contains<C: ConnectionTrait>(
     pinned_revision_id: &str,
 ) -> Result<bool, PostgresError> {
     let rows = conn
-        .query_all_raw(statement(
+        .pg_all(
             "SELECT id, rewrote_history FROM scope_request_revisions
              WHERE request_id = $1 ORDER BY position DESC, id DESC",
             vec![request_id.into()],
-        ))
+        )
         .await?;
     for row in rows {
-        if row.try_get::<String>("", "id")? == pinned_revision_id {
+        if row.col::<String>("id")? == pinned_revision_id {
             return Ok(true);
         }
-        if row.try_get::<bool>("", "rewrote_history")? {
+        if row.col::<bool>("rewrote_history")? {
             return Ok(false);
         }
     }
@@ -115,14 +116,14 @@ impl NativeRequestRevision {
 
 fn revision_row(row: &sea_orm::QueryResult) -> Result<NativeRequestRevision, PostgresError> {
     Ok(NativeRequestRevision {
-        revision_id: row.try_get("", "revision_id")?,
-        request_id: row.try_get("", "request_id")?,
-        head_oid: row.try_get("", "head_oid")?,
-        base_zone_seqs: decode_json(row.try_get("", "base_zone_seqs_json")?)?,
-        base_ops: decode_json(row.try_get("", "base_ops_json")?)?,
-        zone_ops: decode_json(row.try_get("", "ops_json")?)?,
-        message: row.try_get("", "message")?,
-        created_at_unix: i64_to_u64(row.try_get("", "created_at_unix")?, "revision time")?,
+        revision_id: row.col("revision_id")?,
+        request_id: row.col("request_id")?,
+        head_oid: row.col("head_oid")?,
+        base_zone_seqs: row.json("base_zone_seqs_json")?,
+        base_ops: row.json("base_ops_json")?,
+        zone_ops: row.json("ops_json")?,
+        message: row.col("message")?,
+        created_at_unix: row.u64("created_at_unix", "revision time")?,
     })
 }
 
@@ -134,7 +135,7 @@ pub(super) async fn frontiers<C: ConnectionTrait>(
     zones: Option<&[ZoneId]>,
 ) -> Result<(String, Vec<Frontier>), PostgresError> {
     let rows = conn
-        .query_all_raw(statement(
+        .pg_all(
             "SELECT repo.incarnation_id, frontier.zone_id, frontier.head_seq, manifest.manifest_id
              FROM scope_repositories repo
              JOIN scope_vcs_zone_frontiers frontier ON frontier.repo_id = repo.id
@@ -143,16 +144,16 @@ pub(super) async fn frontiers<C: ConnectionTrait>(
              WHERE repo.id = $1
                AND ($2::text[] IS NULL OR frontier.zone_id = ANY($2::text[]))",
             vec![repo_id.into(), zones.map(zone_ids).into()],
-        ))
+        )
         .await?;
     let mut incarnation = String::new();
     let mut frontiers = Vec::with_capacity(rows.len());
     for row in rows {
-        incarnation = row.try_get("", "incarnation_id")?;
+        incarnation = row.col("incarnation_id")?;
         frontiers.push((
-            zone(row.try_get("", "zone_id")?)?,
-            seq(row.try_get("", "head_seq")?)?,
-            row.try_get::<Option<String>>("", "manifest_id")?
+            row.zone("zone_id")?,
+            row.seq("head_seq")?,
+            row.col::<Option<String>>("manifest_id")?
                 .map(|raw| object_id(&raw))
                 .transpose()?,
         ));
@@ -270,7 +271,7 @@ pub(in crate::db) async fn record_request_revision(
     write_objects(tx, repo_id, &upload.objects).await?;
     let zones = layered(&upload.base_ops, &upload.zone_ops);
     require_zone_objects(tx, repo_id, zones.clone()).await?;
-    tx.execute_raw(statement(
+    tx.pg_exec(
         "INSERT INTO scope_vcs_request_revisions (
             revision_id, repo_id, request_id, head_oid, base_zone_seqs_json, ops_json, message,
             created_at_unix, base_ops_json
@@ -283,13 +284,13 @@ pub(in crate::db) async fn record_request_revision(
             encode_json(&upload.base_zone_seqs)?.into(),
             encode_json(&upload.zone_ops)?.into(),
             upload.message.as_str().into(),
-            u64_to_i64(revision.created_at_unix, "revision time")?.into(),
+            revision.created_at_unix.to_i64("revision time")?.into(),
             encode_json(&upload.base_ops)?.into(),
         ],
-    ))
+    )
     .await?;
     let (object_zones, object_ids) = upserted_objects(zones);
-    tx.execute_raw(statement(
+    tx.pg_exec(
         "INSERT INTO scope_vcs_request_objects (revision_id, repo_id, zone_id, object_id)
          SELECT $1, $2, wanted.zone_id, wanted.object_id
          FROM unnest($3::text[], $4::text[]) AS wanted(zone_id, object_id)",
@@ -299,7 +300,7 @@ pub(in crate::db) async fn record_request_revision(
             object_zones.into(),
             object_ids.into(),
         ],
-    ))
+    )
     .await?;
     insert_diff_stat(tx, &revision.id, &upload.diff_stat).await?;
     Ok(())
@@ -309,7 +310,7 @@ pub(in crate::db) async fn latest_request_revision<C: ConnectionTrait>(
     conn: &C,
     request_id: &str,
 ) -> Result<Option<NativeRequestRevision>, PostgresError> {
-    conn.query_one_raw(statement(
+    conn.pg_one(
         &format!(
             "SELECT {REVISION_COLUMNS} FROM scope_vcs_request_revisions
              WHERE request_id = $1
@@ -317,7 +318,7 @@ pub(in crate::db) async fn latest_request_revision<C: ConnectionTrait>(
              ORDER BY created_at_unix DESC, revision_id DESC LIMIT 1"
         ),
         vec![request_id.into()],
-    ))
+    )
     .await?
     .as_ref()
     .map(revision_row)
@@ -340,7 +341,7 @@ async fn stored_revision_objects<C: ConnectionTrait>(
     }
     let wanted = ids.len();
     let present = conn
-        .query_one_raw(statement(
+        .pg_one(
             "WITH present AS (
                SELECT object.zone_id, object.object_id
                FROM unnest($3::text[], $4::text[]) AS wanted(zone_id, object_id)
@@ -361,10 +362,10 @@ async fn stored_revision_objects<C: ConnectionTrait>(
                 ids.into(),
                 pin.into(),
             ],
-        ))
+        )
         .await?
         .ok_or_else(|| PostgresError::internal_message("object count returned no row"))?
-        .try_get::<i64>("", "present")?;
+        .col::<i64>("present")?;
     Ok(usize::try_from(present).is_ok_and(|present| present == wanted))
 }
 
@@ -378,13 +379,13 @@ pub(in crate::db) async fn repin_request_head(
         return Ok(true);
     };
     let config: RepoConfig = decode_json(
-        tx.query_one_raw(statement(
+        tx.pg_one(
             "SELECT repo_config FROM scope_repositories WHERE id = $1",
             vec![repo_id.into()],
-        ))
+        )
         .await?
         .ok_or_else(|| PostgresError::not_found("repository not found"))?
-        .try_get("", "repo_config")?,
+        .col("repo_config")?,
     )?;
     stored_revision_objects(tx, repo_id, (&config, view), &revision, true).await
 }
@@ -436,14 +437,14 @@ impl NativeVcsStore {
         value: &str,
     ) -> Result<Option<NativeRequestRevision>, PostgresError> {
         self.db
-            .query_one_raw(statement(
+            .pg_one(
                 &format!(
                     "SELECT {REVISION_COLUMNS} FROM scope_vcs_request_revisions
                      WHERE request_id = $1 AND {column} = $2
                      ORDER BY created_at_unix DESC, revision_id DESC LIMIT 1"
                 ),
                 vec![request_id.into(), value.into()],
-            ))
+            )
             .await?
             .as_ref()
             .map(revision_row)
@@ -476,17 +477,14 @@ impl NativeVcsStore {
             return Ok(BTreeMap::new());
         }
         self.db
-            .query_all_raw(statement(
-                &format!(
+            .pg_all(&format!(
                     "SELECT DISTINCT ON (request_id) {REVISION_COLUMNS} FROM scope_vcs_request_revisions
                      WHERE request_id = ANY($1::text[])
                        AND (request_id, head_oid) IN (
                          SELECT id, head_oid FROM scope_requests WHERE id = ANY($1::text[])
                        )
                      ORDER BY request_id, created_at_unix DESC, revision_id DESC"
-                ),
-                vec![request_ids.to_vec().into()],
-            ))
+                ), vec![request_ids.to_vec().into()])
             .await?
             .iter()
             .map(|row| revision_row(row).map(|revision| (revision.request_id.clone(), revision)))

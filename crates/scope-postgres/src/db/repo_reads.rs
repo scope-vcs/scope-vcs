@@ -1,7 +1,5 @@
-use super::{
-    RepositoryStore, begin_metadata_read_snapshot, entities, integer_columns::i64_to_u64,
-    repository_from_model,
-};
+use super::{RepositoryStore, begin_metadata_read_snapshot, entities, repository_from_model};
+use crate::db::integer_columns::IntColExt;
 use sea_orm::{
     ColumnTrait, Condition, ConnectionTrait, EntityTrait, FromQueryResult, QueryFilter, QueryOrder,
     QuerySelect,
@@ -107,14 +105,11 @@ impl RepositoryStore {
     }
 }
 
-async fn owner_profile_tx<C>(
+async fn owner_profile_tx<C: ConnectionTrait>(
     conn: &C,
     handle: &str,
     viewer_user_id: Option<&str>,
-) -> Result<Option<OwnerProfileRead>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Option<OwnerProfileRead>, PostgresError> {
     let Some(owner) = entities::user::Entity::find()
         .filter(entities::user::Column::Handle.eq(handle.to_string()))
         .one(conn)
@@ -142,15 +137,12 @@ where
     }))
 }
 
-async fn repo_summary_tx<C>(
+async fn repo_summary_tx<C: ConnectionTrait>(
     conn: &C,
     owner: &str,
     name: &str,
     viewer_user_id: Option<&str>,
-) -> Result<Option<RepoSummaryRead>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Option<RepoSummaryRead>, PostgresError> {
     let Some((row, access)) = readable_repo_row(conn, owner, name, viewer_user_id).await? else {
         return Ok(None);
     };
@@ -159,72 +151,65 @@ where
     Ok(Some(summary))
 }
 
-async fn repo_read_row_by_owner_name<C>(
+async fn repo_read_row_by_owner_name<C: ConnectionTrait>(
     conn: &C,
     owner: &str,
     name: &str,
-) -> Result<Option<RepoReadRow>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Option<RepoReadRow>, PostgresError> {
     let id = repo_id(owner, name);
     repo_read_query()
         .filter(entities::repository::Column::Id.eq(id))
         .into_model::<RepoReadRow>()
         .one(conn)
         .await
-        .map_err(PostgresError::internal)
+        .map_err(PostgresError::from)
 }
 
-async fn repo_read_rows_for_owner<C>(
+async fn repo_read_rows_for_owner<C: ConnectionTrait>(
     conn: &C,
     user_id: &str,
-) -> Result<Vec<RepoReadRow>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Vec<RepoReadRow>, PostgresError> {
     repo_read_query()
         .filter(entities::repository::Column::OwnerUserId.eq(user_id.to_string()))
         .order_by_asc(entities::repository::Column::Id)
         .into_model::<RepoReadRow>()
         .all(conn)
         .await
-        .map_err(PostgresError::internal)
+        .map_err(PostgresError::from)
 }
 
 fn repo_read_query() -> sea_orm::Select<entities::repository::Entity> {
-    entities::repository::Entity::find()
+    use entities::repository::{Column, Entity};
+    Entity::find()
         .select_only()
-        .column(entities::repository::Column::Id)
-        .column(entities::repository::Column::OwnerHandle)
-        .column(entities::repository::Column::Name)
-        .column(entities::repository::Column::Description)
-        .column(entities::repository::Column::WebsiteUrl)
-        .column(entities::repository::Column::OwnerUserId)
-        .column(entities::repository::Column::PublicationState)
-        .column(entities::repository::Column::VcsBackend)
-        .column(entities::repository::Column::ChangeVersion)
-        .column(entities::repository::Column::ContentVersion)
-        .column(entities::repository::Column::RepoConfig)
+        .column(Column::Id)
+        .column(Column::OwnerHandle)
+        .column(Column::Name)
+        .column(Column::Description)
+        .column(Column::WebsiteUrl)
+        .column(Column::OwnerUserId)
+        .column(Column::PublicationState)
+        .column(Column::VcsBackend)
+        .column(Column::ChangeVersion)
+        .column(Column::ContentVersion)
+        .column(Column::RepoConfig)
 }
 
-async fn member_permissions_for_viewer<C>(
+async fn member_permissions_for_viewer<C: ConnectionTrait>(
     conn: &C,
     row: &RepoReadRow,
     viewer_user_id: Option<&str>,
-) -> Result<Option<RepositoryMemberPermissions>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Option<RepositoryMemberPermissions>, PostgresError> {
+    use entities::repository_member::{Column, Entity};
     let Some(user_id) = viewer_user_id else {
         return Ok(None);
     };
     if user_id == row.owner_user_id {
         return Ok(None);
     }
-    let Some(member) = entities::repository_member::Entity::find()
-        .filter(entities::repository_member::Column::RepoId.eq(row.id.clone()))
-        .filter(entities::repository_member::Column::UserId.eq(user_id.to_string()))
+    let Some(member) = Entity::find()
+        .filter(Column::RepoId.eq(row.id.clone()))
+        .filter(Column::UserId.eq(user_id.to_string()))
         .one(conn)
         .await?
     else {
@@ -233,14 +218,12 @@ where
     Ok(Some(member.try_into_domain()?.permissions))
 }
 
-async fn member_permissions_for_rows<C>(
+async fn member_permissions_for_rows<C: ConnectionTrait>(
     conn: &C,
     rows: &[RepoReadRow],
     viewer_user_id: Option<&str>,
-) -> Result<BTreeMap<String, RepositoryMemberPermissions>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<BTreeMap<String, RepositoryMemberPermissions>, PostgresError> {
+    use entities::repository_member::{Column, Entity};
     let Some(user_id) = viewer_user_id else {
         return Ok(BTreeMap::new());
     };
@@ -252,9 +235,9 @@ where
     if repo_ids.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let members = entities::repository_member::Entity::find()
-        .filter(entities::repository_member::Column::RepoId.is_in(repo_ids))
-        .filter(entities::repository_member::Column::UserId.eq(user_id.to_string()))
+    let members = Entity::find()
+        .filter(Column::RepoId.is_in(repo_ids))
+        .filter(Column::UserId.eq(user_id.to_string()))
         .all(conn)
         .await?;
 
@@ -268,15 +251,12 @@ where
     Ok(permissions)
 }
 
-async fn readable_repo_row<C>(
+async fn readable_repo_row<C: ConnectionTrait>(
     conn: &C,
     owner: &str,
     name: &str,
     viewer_user_id: Option<&str>,
-) -> Result<Option<(RepoReadRow, RepositoryAccess)>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Option<(RepoReadRow, RepositoryAccess)>, PostgresError> {
     let Some(row) = repo_read_row_by_owner_name(conn, owner, name).await? else {
         return Ok(None);
     };
@@ -288,14 +268,11 @@ where
     Ok(Some((row, access)))
 }
 
-async fn summary_for_viewer_row<C>(
+async fn summary_for_viewer_row<C: ConnectionTrait>(
     conn: &C,
     row: RepoReadRow,
     access: RepositoryAccess,
-) -> Result<Option<RepoSummaryRead>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Option<RepoSummaryRead>, PostgresError> {
     if !viewer_can_read(conn, &row, &access).await? {
         return Ok(None);
     }
@@ -346,14 +323,11 @@ fn access_for_row(
     ))
 }
 
-async fn viewer_can_read<C>(
+async fn viewer_can_read<C: ConnectionTrait>(
     conn: &C,
     row: &RepoReadRow,
     access: &RepositoryAccess,
-) -> Result<bool, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<bool, PostgresError> {
     let lifecycle_state = row.publication_state()?;
     let public_files_visible = access.actor == RepositoryActor::Public
         && lifecycle_state == RepoLifecycleState::Ready
@@ -385,18 +359,12 @@ impl RepoReadRow {
     }
 
     fn change_version(&self) -> Result<u64, PostgresError> {
-        i64_to_u64(self.change_version, "repository change version")
+        self.change_version.to_u64("repository change version")
     }
 
     fn content_version(&self) -> Result<u64, PostgresError> {
-        i64_to_u64(self.content_version, "repository content version")
+        self.content_version.to_u64("repository content version")
     }
-}
-
-#[derive(FromQueryResult)]
-struct OpenRequestCount {
-    repo_id: String,
-    count: i64,
 }
 
 async fn load_open_request_counts<C: ConnectionTrait>(
@@ -431,11 +399,10 @@ async fn load_open_request_counts<C: ConnectionTrait>(
         .filter(Column::MergedAtUnix.is_null())
         .filter(visibility)
         .group_by(Column::RepoId)
-        .into_model::<OpenRequestCount>()
+        .into_tuple::<(String, i64)>()
         .all(conn)
         .await?
         .into_iter()
-        .map(|row| (row.repo_id, row.count))
         .collect::<BTreeMap<_, _>>();
     for summary in summaries {
         summary.open_request_count = usize::try_from(*counts.get(&summary.id).unwrap_or(&0))

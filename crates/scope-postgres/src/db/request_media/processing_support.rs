@@ -3,28 +3,25 @@ use super::{
     access::cleanup_tombstone_exists,
     budget::{lock_media_budget, media_usage, storage_limit},
     locks::lock_attachment,
-    persistence::{as_i32, as_i64, attachment_by_id, enum_string, insert_manifest},
+    persistence::{attachment_by_id, enum_string, insert_manifest},
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt};
 use crate::error::PostgresError;
 use scope_domain::requests::attachments::{
     RequestAttachment, RequestMediaChunk, RequestMediaObject,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+use sea_orm::ConnectionTrait;
 
-async fn lock_live_job<C>(
+async fn lock_live_job<C: ConnectionTrait>(
     conn: &C,
     attachment_id: &str,
     lease_token: &str,
     lease_generation: u64,
     now_unix: u64,
-) -> Result<bool, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<bool, PostgresError> {
     Ok(conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .pg_one(
             "SELECT * FROM scope_request_media_processing_jobs
          WHERE attachment_id = $1 AND state = 'Leased' AND lease_token = $2
            AND lease_generation = $3 AND lease_expires_at_unix > $4
@@ -32,12 +29,13 @@ where
             [
                 attachment_id.into(),
                 lease_token.into(),
-                as_i64(lease_generation, "processing lease generation")?.into(),
-                as_i64(now_unix, "processing lease operation time")?.into(),
+                lease_generation
+                    .to_i64("processing lease generation")?
+                    .into(),
+                now_unix.to_i64("processing lease operation time")?.into(),
             ],
-        ))
-        .await
-        .map_err(PostgresError::internal)?
+        )
+        .await?
         .is_some())
 }
 
@@ -72,28 +70,23 @@ pub(super) async fn lock_lease_attachment(
         return Ok(None);
     }
     let repository_exists = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .pg_one(
             "SELECT 1 AS present FROM scope_repositories WHERE id = $1",
             [attachment.repository_id.clone().into()],
-        ))
+        )
         .await?
         .is_some();
     Ok(repository_exists.then_some(attachment))
 }
 
-pub(super) async fn save_attachment<C>(
+pub(super) async fn save_attachment<C: ConnectionTrait>(
     conn: &C,
     attachment: &RequestAttachment,
     actual_derivative_bytes: Option<u64>,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     let image = attachment.image.as_ref();
     let video = attachment.video.as_ref();
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.pg_run(
         "UPDATE scope_request_media_attachments
          SET state = $2, failure_json = $3, detected_media_type = $4,
              original_validated_at_unix = $5, image_width = $6, image_height = $7,
@@ -114,38 +107,38 @@ where
             attachment.detected_media_type.clone().into(),
             attachment
                 .original_validated_at_unix
-                .map(|value| as_i64(value, "original validation time"))
+                .to_i64("original validation time")?
+                .into(),
+            image
+                .map(|image| image.width.to_i32("image width"))
                 .transpose()?
                 .into(),
             image
-                .map(|image| as_i32(image.width, "image width"))
-                .transpose()?
-                .into(),
-            image
-                .map(|image| as_i32(image.height, "image height"))
+                .map(|image| image.height.to_i32("image height"))
                 .transpose()?
                 .into(),
             video
-                .map(|video| as_i32(video.width, "video width"))
+                .map(|video| video.width.to_i32("video width"))
                 .transpose()?
                 .into(),
             video
-                .map(|video| as_i32(video.height, "video height"))
+                .map(|video| video.height.to_i32("video height"))
                 .transpose()?
                 .into(),
             video
-                .map(|video| as_i64(video.duration_millis, "video duration"))
+                .map(|video| video.duration_millis.to_i64("video duration"))
                 .transpose()?
                 .into(),
             actual_derivative_bytes
-                .map(|value| as_i64(value, "derivative byte count"))
-                .transpose()?
+                .to_i64("derivative byte count")?
                 .into(),
-            as_i64(attachment.updated_at_unix, "attachment update time")?.into(),
+            attachment
+                .updated_at_unix
+                .to_i64("attachment update time")?
+                .into(),
         ],
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }
 
 pub(super) fn derivative_object(
@@ -159,19 +152,15 @@ pub(super) fn derivative_object(
     }
 }
 
-pub(super) async fn ensure_manifest_keys_reserved<C>(
+pub(super) async fn ensure_manifest_keys_reserved<C: ConnectionTrait>(
     conn: &C,
     attachment_id: &str,
     lease_generation: u64,
     chunks: &[RequestMediaChunk],
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     for chunk in chunks {
         let reserved = conn
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_one(
                 "SELECT 1 AS present FROM scope_request_media_processing_objects
                  WHERE object_key = $1 AND attachment_id = $2
                    AND lease_generation = $3 AND state = 'Pending'
@@ -179,9 +168,11 @@ where
                 [
                     chunk.object_key.clone().into(),
                     attachment_id.into(),
-                    as_i64(lease_generation, "processing lease generation")?.into(),
+                    lease_generation
+                        .to_i64("processing lease generation")?
+                        .into(),
                 ],
-            ))
+            )
             .await?
             .is_some();
         if !reserved {
@@ -193,15 +184,12 @@ where
     Ok(())
 }
 
-pub(super) async fn insert_derivative<C>(
+pub(super) async fn insert_derivative<C: ConnectionTrait>(
     conn: &C,
     attachment_id: &str,
     value: &CompletedRequestAttachmentDerivative,
     now_unix: u64,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     let derivative = &value.derivative;
     insert_manifest(
         conn,
@@ -212,8 +200,7 @@ where
         now_unix,
     )
     .await?;
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.pg_run(
         "INSERT INTO scope_request_media_derivatives (
             id, attachment_id, manifest_id, kind, media_type, size_bytes,
             sha256, width, height, duration_millis, created_at_unix
@@ -224,45 +211,35 @@ where
             derivative.object.object_key.clone().into(),
             enum_string(derivative.kind)?.into(),
             derivative.media_type.clone().into(),
-            as_i64(derivative.object.size_bytes, "derivative size")?.into(),
+            derivative
+                .object
+                .size_bytes
+                .to_i64("derivative size")?
+                .into(),
             derivative.object.sha256.clone().into(),
-            derivative
-                .width
-                .map(|value| as_i32(value, "derivative width"))
-                .transpose()?
-                .into(),
-            derivative
-                .height
-                .map(|value| as_i32(value, "derivative height"))
-                .transpose()?
-                .into(),
+            derivative.width.to_i32("derivative width")?.into(),
+            derivative.height.to_i32("derivative height")?.into(),
             derivative
                 .duration_millis
-                .map(|value| as_i64(value, "derivative duration"))
-                .transpose()?
+                .to_i64("derivative duration")?
                 .into(),
-            as_i64(now_unix, "derivative creation time")?.into(),
+            now_unix.to_i64("derivative creation time")?.into(),
         ],
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }
 
-pub(super) async fn adopt_manifest_keys<C>(
+pub(super) async fn adopt_manifest_keys<C: ConnectionTrait>(
     conn: &C,
     attachment_id: &str,
     lease_generation: u64,
     manifest_id: &str,
     chunks: &[RequestMediaChunk],
     now_unix: u64,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     for chunk in chunks {
         let result = conn
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_exec(
                 "UPDATE scope_request_media_processing_objects
                  SET state = 'Adopted', manifest_id = $4, updated_at_unix = $5
                  WHERE object_key = $1 AND attachment_id = $2
@@ -270,11 +247,13 @@ where
                 [
                     chunk.object_key.clone().into(),
                     attachment_id.into(),
-                    as_i64(lease_generation, "processing lease generation")?.into(),
+                    lease_generation
+                        .to_i64("processing lease generation")?
+                        .into(),
                     manifest_id.into(),
-                    as_i64(now_unix, "processing object adoption time")?.into(),
+                    now_unix.to_i64("processing object adoption time")?.into(),
                 ],
-            ))
+            )
             .await?;
         if result.rows_affected() != 1 {
             return Err(PostgresError::conflict(
@@ -285,14 +264,11 @@ where
     Ok(())
 }
 
-pub(super) async fn ensure_derivative_budget<C>(
+pub(super) async fn ensure_derivative_budget<C: ConnectionTrait>(
     conn: &C,
     attachment: &RequestAttachment,
     actual_derivative_bytes: u64,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     let other_bytes = media_usage(conn, &attachment.repository_id, None, Some(&attachment.id))
         .await?
         .repository_bytes;
@@ -308,24 +284,19 @@ where
     Ok(())
 }
 
-pub(super) async fn complete_job<C>(
+pub(super) async fn complete_job<C: ConnectionTrait>(
     conn: &C,
     attachment_id: &str,
     now_unix: u64,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+) -> Result<(), PostgresError> {
+    conn.pg_run(
         "UPDATE scope_request_media_processing_jobs
          SET state = 'Completed', lease_token = NULL, lease_expires_at_unix = NULL,
              updated_at_unix = $2 WHERE attachment_id = $1",
         [
             attachment_id.into(),
-            as_i64(now_unix, "processing completion time")?.into(),
+            now_unix.to_i64("processing completion time")?.into(),
         ],
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }

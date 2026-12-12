@@ -1,6 +1,7 @@
 use super::{RepositoryStore, connection::session_database_url};
+use crate::db::sql::PgConnExt;
 use crate::error::PostgresError;
-use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
+use sea_orm::DatabaseConnection;
 use sqlx::postgres::PgListener;
 use std::{
     convert::Infallible,
@@ -194,20 +195,18 @@ async fn notify_together(
     db: &DatabaseConnection,
     channel: &str,
     payloads: &[String],
-) -> Result<(), sea_orm::DbErr> {
+) -> Result<(), PostgresError> {
     let rows = (2..=payloads.len() + 1)
         .map(|index| format!("(${index})"))
         .collect::<Vec<_>>()
         .join(", ");
-    db.execute_raw(Statement::from_sql_and_values(
-        DbBackend::Postgres,
+    db.pg_run(
         format!("SELECT pg_notify($1, payload) FROM (VALUES {rows}) AS queued(payload)"),
         std::iter::once(channel.to_owned())
             .chain(payloads.iter().cloned())
             .map(sea_orm::Value::from),
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }
 
 pub(in crate::db) async fn subscribe(

@@ -6,9 +6,10 @@ use super::{
     },
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::sql::PgConnExt;
 use crate::error::PostgresError;
 use scope_domain::requests::{GitHubTestedCommit, Request, RequestCheckPlan};
-use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement, TransactionTrait};
+use sea_orm::{ConnectionTrait, TransactionTrait};
 
 use super::request_checks::RequestChecksMutation;
 
@@ -122,14 +123,12 @@ impl RequestStore {
         evaluation_id: &str,
     ) -> Result<(), PostgresError> {
         self.db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_run(
                 "UPDATE scope_requests SET current_check_evaluation_id = NULL
                   WHERE id = $1 AND current_check_evaluation_id = $2",
                 [request_id.into(), evaluation_id.into()],
-            ))
-            .await?;
-        Ok(())
+            )
+            .await
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "requests_needing_new_check_commit"))]
@@ -137,9 +136,10 @@ impl RequestStore {
         &self,
         repo_id: &str,
     ) -> Result<Vec<Request>, PostgresError> {
-        entities::request::Model::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            r#"
+        self.db
+            .as_ref()
+            .pg_model_all::<entities::request::Model>(
+                r#"
                 SELECT request.*
                   FROM scope_request_check_evaluations evaluation
                   JOIN scope_requests request
@@ -153,16 +153,15 @@ impl RequestStore {
                    AND evaluation.check_private_main_oid IS DISTINCT FROM $2
                  ORDER BY request.id
                 "#,
-            [
-                repo_id.into(),
-                canonical_main_oid(self.db.as_ref(), repo_id).await?.into(),
-            ],
-        ))
-        .all(self.db.as_ref())
-        .await?
-        .into_iter()
-        .map(entities::request::Model::try_into_domain)
-        .collect()
+                [
+                    repo_id.into(),
+                    canonical_main_oid(self.db.as_ref(), repo_id).await?.into(),
+                ],
+            )
+            .await?
+            .into_iter()
+            .map(entities::request::Model::try_into_domain)
+            .collect()
     }
 }
 

@@ -1,4 +1,5 @@
-use super::{AuthStore, entities, integer_columns::u64_to_i64};
+use super::{AuthStore, entities};
+use crate::db::integer_columns::IntColExt;
 use crate::error::PostgresError;
 use entities::clerk_user_deletion::{ActiveModel, Column, Entity};
 use scope_domain::account::deletion::{
@@ -21,7 +22,7 @@ impl AuthStore {
         claim_expires_at_unix: u64,
         limit: u64,
     ) -> Result<Vec<String>, PostgresError> {
-        let now = u64_to_i64(now_unix, "Clerk user deletion time")?;
+        let now = now_unix.to_i64("Clerk user deletion time")?;
         let tx = self.db.begin().await?;
         let rows = Entity::find()
             .filter(Column::CompletedAtUnix.is_null())
@@ -42,10 +43,9 @@ impl AuthStore {
             claimed.push(row.clerk_user_id.clone());
             let mut active = row.into_active_model();
             active.claim_token = Set(Some(claim_token.to_string()));
-            active.claim_expires_at_unix = Set(Some(u64_to_i64(
-                claim_expires_at_unix,
-                "Clerk user deletion time",
-            )?));
+            active.claim_expires_at_unix = Set(Some(
+                claim_expires_at_unix.to_i64("Clerk user deletion time")?,
+            ));
             active.update(&tx).await?;
         }
         tx.commit().await?;
@@ -62,7 +62,7 @@ impl AuthStore {
         Entity::update_many()
             .col_expr(
                 Column::CompletedAtUnix,
-                Expr::value(u64_to_i64(now_unix, "Clerk user deletion time")?),
+                Expr::value(now_unix.to_i64("Clerk user deletion time")?),
             )
             .col_expr(Column::ClaimToken, Expr::value(Option::<String>::None))
             .col_expr(Column::ClaimExpiresAtUnix, Expr::value(Option::<i64>::None))
@@ -82,7 +82,7 @@ impl AuthStore {
             return Ok(());
         };
         Entity::delete_many()
-            .filter(Column::CompletedAtUnix.lte(u64_to_i64(cutoff, "Clerk user deletion time")?))
+            .filter(Column::CompletedAtUnix.lte(cutoff.to_i64("Clerk user deletion time")?))
             .exec(self.db.as_ref())
             .await?;
         Ok(())
@@ -106,10 +106,9 @@ impl AuthStore {
         let attempts = u32::try_from(row.attempts).map_err(PostgresError::internal)?;
         let mut active: ActiveModel = row.into_active_model();
         active.attempts = Set(i32::try_from(attempts.saturating_add(1)).unwrap_or(i32::MAX));
-        active.next_attempt_at_unix = Set(u64_to_i64(
-            clerk_user_deletion_retry_at(attempts, now_unix),
-            "Clerk user deletion time",
-        )?);
+        active.next_attempt_at_unix =
+            Set(clerk_user_deletion_retry_at(attempts, now_unix)
+                .to_i64("Clerk user deletion time")?);
         active.claim_token = Set(None);
         active.claim_expires_at_unix = Set(None);
         active.last_error = Set(Some(error.chars().take(2000).collect()));

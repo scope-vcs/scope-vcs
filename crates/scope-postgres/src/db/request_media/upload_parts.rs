@@ -1,14 +1,14 @@
 use super::stored_states::UploadPartState;
 use super::{
     AttachmentUploadSession, MediaStore, ReserveUploadPartResult, StorePartResult,
-    persistence::{as_i32, as_i64},
     upload::{authorize_active_upload, lock_authorized_upload},
 };
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::error::PostgresError;
 use scope_domain::requests::attachments::{
     RequestAttachmentPartReceipt, RequestAttachmentStagedPart, validate_lease_grant,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, QueryResult, Statement, TransactionTrait};
+use sea_orm::{ConnectionTrait, QueryResult, TransactionTrait};
 
 impl MediaStore {
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "reserve_upload_part"))]
@@ -58,39 +58,36 @@ impl MediaStore {
                     "expired upload part retries require a fresh object key",
                 ));
             }
-            tx.execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            tx.pg_exec(
                 "INSERT INTO scope_request_media_abandoned_objects (
                     object_key, attachment_id, created_at_unix
                  ) VALUES ($1, $2, $3) ON CONFLICT (object_key) DO NOTHING",
                 [
                     existing.part.object_key.into(),
                     attachment_id.into(),
-                    as_i64(now_unix, "abandoned upload object time")?.into(),
+                    now_unix.to_i64("abandoned upload object time")?.into(),
                 ],
-            ))
+            )
             .await?;
-            tx.execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            tx.pg_exec(
                 "UPDATE scope_request_media_upload_parts
                  SET object_key = $3, write_token = $4, write_expires_at_unix = $5,
                      created_at_unix = $6, stored_at_unix = NULL
                  WHERE attachment_id = $1 AND part_number = $2 AND state = 'Pending'",
                 [
                     attachment_id.into(),
-                    as_i32(part.receipt.part_number, "part number")?.into(),
+                    part.receipt.part_number.to_i32("part number")?.into(),
                     part.object_key.clone().into(),
                     write_token.into(),
-                    as_i64(write_expires_at_unix, "upload write expiry")?.into(),
-                    as_i64(now_unix, "part reservation time")?.into(),
+                    write_expires_at_unix.to_i64("upload write expiry")?.into(),
+                    now_unix.to_i64("part reservation time")?.into(),
                 ],
-            ))
+            )
             .await?;
             tx.commit().await?;
             return Ok(ReserveUploadPartResult::Write(part));
         }
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        tx.pg_exec(
             "INSERT INTO scope_request_media_upload_parts (
                 attachment_id, upload_id, part_number, plaintext_size_bytes,
                 sha256, object_key, state, write_token, write_expires_at_unix,
@@ -99,15 +96,15 @@ impl MediaStore {
             [
                 attachment_id.into(),
                 upload_id.into(),
-                as_i32(part.receipt.part_number, "part number")?.into(),
-                as_i64(part.receipt.size_bytes, "part size")?.into(),
+                part.receipt.part_number.to_i32("part number")?.into(),
+                part.receipt.size_bytes.to_i64("part size")?.into(),
                 part.receipt.sha256.to_ascii_lowercase().into(),
                 part.object_key.clone().into(),
                 write_token.into(),
-                as_i64(write_expires_at_unix, "upload write expiry")?.into(),
-                as_i64(now_unix, "part reservation time")?.into(),
+                write_expires_at_unix.to_i64("upload write expiry")?.into(),
+                now_unix.to_i64("part reservation time")?.into(),
             ],
-        ))
+        )
         .await?;
         tx.commit().await?;
         Ok(ReserveUploadPartResult::Write(part))
@@ -157,8 +154,7 @@ impl MediaStore {
             return Ok(StorePartResult::WriteLeaseLost);
         }
         let updated = tx
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_exec(
                 "UPDATE scope_request_media_upload_parts
              SET state = 'Stored', stored_at_unix = $3,
                  write_token = NULL, write_expires_at_unix = NULL
@@ -166,11 +162,11 @@ impl MediaStore {
                AND write_token = $4 AND write_expires_at_unix > $3",
                 [
                     attachment_id.into(),
-                    as_i32(part_number, "part number")?.into(),
-                    as_i64(now_unix, "part stored time")?.into(),
+                    part_number.to_i32("part number")?.into(),
+                    now_unix.to_i64("part stored time")?.into(),
                     write_token.into(),
                 ],
-            ))
+            )
             .await?;
         if updated.rows_affected() != 1 {
             tx.commit().await?;
@@ -189,20 +185,18 @@ impl MediaStore {
         now_unix: u64,
     ) -> Result<(), PostgresError> {
         self.db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_run(
                 "UPDATE scope_request_media_upload_parts SET write_expires_at_unix = $4
                  WHERE attachment_id = $1 AND part_number = $2 AND state = 'Pending'
                    AND write_token = $3 AND write_expires_at_unix > $4",
                 [
                     attachment_id.into(),
-                    as_i32(part_number, "part number")?.into(),
+                    part_number.to_i32("part number")?.into(),
                     write_token.into(),
-                    as_i64(now_unix, "part release time")?.into(),
+                    now_unix.to_i64("part release time")?.into(),
                 ],
-            ))
-            .await?;
-        Ok(())
+            )
+            .await
     }
 }
 
@@ -213,24 +207,20 @@ struct UploadPartRow {
     write_expires_at_unix: Option<u64>,
 }
 
-async fn part_by_number<C>(
+async fn part_by_number<C: ConnectionTrait>(
     conn: &C,
     attachment_id: &str,
     part_number: u32,
-) -> Result<Option<UploadPartRow>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Option<UploadPartRow>, PostgresError> {
     let row = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .pg_one(
             "SELECT * FROM scope_request_media_upload_parts
              WHERE attachment_id = $1 AND part_number = $2 FOR UPDATE",
             [
                 attachment_id.into(),
-                as_i32(part_number, "part number")?.into(),
+                part_number.to_i32("part number")?.into(),
             ],
-        ))
+        )
         .await?;
     row.map(part_from_row).transpose()
 }
@@ -240,37 +230,33 @@ fn part_from_row(row: QueryResult) -> Result<UploadPartRow, PostgresError> {
     Ok(UploadPartRow {
         part: RequestAttachmentStagedPart {
             receipt: RequestAttachmentPartReceipt {
-                part_number: u32::try_from(row.try_get::<i32>("", "part_number")?)
+                part_number: u32::try_from(row.col::<i32>("part_number")?)
                     .map_err(PostgresError::internal)?,
-                size_bytes: u64::try_from(row.try_get::<i64>("", "plaintext_size_bytes")?)
+                size_bytes: u64::try_from(row.col::<i64>("plaintext_size_bytes")?)
                     .map_err(PostgresError::internal)?,
-                sha256: row.try_get("", "sha256")?,
+                sha256: row.col("sha256")?,
             },
-            object_key: row.try_get("", "object_key")?,
+            object_key: row.col("object_key")?,
         },
         stored: state == UploadPartState::Stored,
-        write_token: row.try_get("", "write_token")?,
+        write_token: row.col("write_token")?,
         write_expires_at_unix: row
-            .try_get::<Option<i64>>("", "write_expires_at_unix")?
+            .col::<Option<i64>>("write_expires_at_unix")?
             .map(u64::try_from)
             .transpose()
             .map_err(PostgresError::internal)?,
     })
 }
 
-pub(super) async fn stored_parts<C>(
+pub(super) async fn stored_parts<C: ConnectionTrait>(
     conn: &C,
     attachment_id: &str,
-) -> Result<Vec<RequestAttachmentStagedPart>, PostgresError>
-where
-    C: ConnectionTrait,
-{
-    conn.query_all_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+) -> Result<Vec<RequestAttachmentStagedPart>, PostgresError> {
+    conn.pg_all(
         "SELECT * FROM scope_request_media_upload_parts
          WHERE attachment_id = $1 AND state = 'Stored' ORDER BY part_number",
         [attachment_id.into()],
-    ))
+    )
     .await?
     .into_iter()
     .map(|row| part_from_row(row).map(|row| row.part))

@@ -1,5 +1,5 @@
 use super::{
-    DependencyCompletion, database_u64, database_value, dependency_time, dependency_version,
+    DependencyCompletion,
     files::{current_view_manifest_hash, live_file_exists},
     graph_store::{GRAPH_CODEC_VERSION, encode_graph_bytes},
     reads::{
@@ -7,6 +7,8 @@ use super::{
         current_repository, full_view_graph_state, maintainer_repository,
     },
 };
+use crate::db::sql::RowExt;
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt};
 use crate::{
     db::{
         JobStore, RepositoryStore, begin_metadata_read_snapshot,
@@ -26,7 +28,7 @@ use scope_domain::{
     repository::repo_id,
     views::ViewId,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, QueryResult, Statement, TransactionTrait};
+use sea_orm::{QueryResult, TransactionTrait};
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -73,13 +75,13 @@ struct ViewJobRow {
 impl ViewJobRow {
     fn decode(row: &QueryResult) -> Result<Self, PostgresError> {
         Ok(Self {
-            incarnation_id: database_value(row, "incarnation_id")?,
-            repo_version: database_u64(row, "repo_version", "dependency view job version")?,
-            head_oid: database_value(row, "head_oid")?,
-            view_manifest_hash: database_value(row, "view_manifest_hash")?,
-            state: ViewProjectionJobState::parse(&database_value::<String>(row, "status")?)
+            incarnation_id: row.col("incarnation_id")?,
+            repo_version: row.u64("repo_version", "dependency view job version")?,
+            head_oid: row.col("head_oid")?,
+            view_manifest_hash: row.col("view_manifest_hash")?,
+            state: ViewProjectionJobState::parse(&row.col::<String>("status")?)
                 .map_err(PostgresError::internal)?,
-            last_error: database_value(row, "last_error")?,
+            last_error: row.col("last_error")?,
         })
     }
 }
@@ -92,10 +94,10 @@ fn view_graph_key(
     Ok(DependencyGraphCacheKey {
         repo_id: repo_id.to_string(),
         incarnation_id: current.incarnation_id.clone(),
-        view_id: database_value(row, "view_id")?,
-        view_manifest_hash: database_value(row, "view_manifest_hash")?,
-        extractor_versions_key: database_value(row, "extractor_versions_key")?,
-        head_oid: database_value(row, "head_oid")?,
+        view_id: row.col("view_id")?,
+        view_manifest_hash: row.col("view_manifest_hash")?,
+        extractor_versions_key: row.col("extractor_versions_key")?,
+        head_oid: row.col("head_oid")?,
     })
 }
 
@@ -156,8 +158,8 @@ impl JobStore {
             },
         )
         .map_err(PostgresError::internal)?;
-        let now = dependency_time(now_unix)?;
-        let repo_version = dependency_version(input.repo_version)?;
+        let now = now_unix.to_i64("dependency analysis time")?;
+        let repo_version = input.repo_version.to_i64("dependency repository version")?;
         let encoded = input.graph.as_ref().map(encode_graph_bytes).transpose()?;
         let tx = self.db.begin().await?;
         lock_repository(&tx, &input.repo_id, RepositoryLock::MainWrite).await?;
@@ -176,8 +178,7 @@ impl JobStore {
             return Ok(DependencyCompletion::Stale);
         }
         if let Some(bytes) = encoded {
-            tx.execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            tx.pg_exec(
                 "DELETE FROM scope_dependency_graphs
                  WHERE repo_id = $1 AND view_id = $2
                    AND (view_manifest_hash, extractor_versions_key) <> ($3, $4)",
@@ -187,10 +188,9 @@ impl JobStore {
                     input.view_manifest_hash.clone().into(),
                     input.extractor_versions_key.clone().into(),
                 ],
-            ))
+            )
             .await?;
-            tx.execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            tx.pg_exec(
                 r#"
                     INSERT INTO scope_dependency_graphs (
                         repo_id, view_id, view_manifest_hash, extractor_versions_key,
@@ -217,11 +217,10 @@ impl JobStore {
                     bytes.into(),
                     now.into(),
                 ],
-            ))
+            )
             .await?;
         }
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        tx.pg_exec(
             r#"
                 INSERT INTO scope_dependency_view_jobs (
                     repo_id, view_id, incarnation_id, repo_version, head_oid,
@@ -250,7 +249,7 @@ impl JobStore {
                 write.error().map(str::to_string).into(),
                 now.into(),
             ],
-        ))
+        )
         .await?;
         tx.commit().await?;
         Ok(DependencyCompletion::Completed)
@@ -268,27 +267,26 @@ impl JobStore {
         let mut settled = BTreeMap::new();
         for row in self
             .db
-            .query_all_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_all(
                 "SELECT view_id, view_manifest_hash, status FROM scope_dependency_view_jobs
                  WHERE repo_id = $1 AND incarnation_id = $2 AND repo_version = $3
                    AND head_oid = $4 AND extractor_versions_key = $5",
                 [
                     repo_id.into(),
                     incarnation_id.into(),
-                    dependency_version(repo_version)?.into(),
+                    repo_version.to_i64("dependency repository version")?.into(),
                     head_oid.into(),
                     extractor_versions_key.into(),
                 ],
-            ))
+            )
             .await?
         {
-            let state = ViewProjectionJobState::parse(&database_value::<String>(&row, "status")?)
+            let state = ViewProjectionJobState::parse(&row.col::<String>("status")?)
                 .map_err(PostgresError::internal)?;
             if state.is_settled() {
-                let view_id = ViewId::parse(&database_value::<String>(&row, "view_id")?)
+                let view_id = ViewId::parse(&row.col::<String>("view_id")?)
                     .map_err(PostgresError::internal)?;
-                settled.insert(view_id, database_value(&row, "view_manifest_hash")?);
+                settled.insert(view_id, row.col("view_manifest_hash")?);
             }
         }
         Ok(settled)
@@ -306,8 +304,7 @@ impl JobStore {
             return Ok(BTreeMap::new());
         }
         self.db
-            .query_all_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_all(
                 "SELECT blob_oid, extraction FROM scope_dependency_blob_extractions
                  WHERE repo_id = $1 AND incarnation_id = $2 AND extractor_version = $3
                    AND blob_oid = ANY($4::text[])",
@@ -317,15 +314,10 @@ impl JobStore {
                     extractor_version.into(),
                     blob_oids.to_vec().into(),
                 ],
-            ))
+            )
             .await?
             .iter()
-            .map(|row| {
-                Ok((
-                    database_value(row, "blob_oid")?,
-                    database_value(row, "extraction")?,
-                ))
-            })
+            .map(|row| Ok((row.col("blob_oid")?, row.col("extraction")?)))
             .collect()
     }
 
@@ -345,7 +337,7 @@ impl JobStore {
                 "blob extractions need a blob OID and extractor version",
             ));
         }
-        let now = dependency_time(now_unix)?;
+        let now = now_unix.to_i64("dependency analysis time")?;
         let unique = entries
             .iter()
             .map(|(oid, extraction)| (oid.as_str(), extraction))
@@ -359,8 +351,7 @@ impl JobStore {
             .map(|extraction| serde_json::to_string(extraction).map_err(PostgresError::internal))
             .collect::<Result<Vec<_>, _>>()?;
         self.db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_run(
                 r#"
                     INSERT INTO scope_dependency_blob_extractions (
                         repo_id, incarnation_id, blob_oid, extractor_version, extraction,
@@ -383,9 +374,8 @@ impl JobStore {
                     extractions.into(),
                     now.into(),
                 ],
-            ))
-            .await?;
-        Ok(())
+            )
+            .await
     }
 }
 
@@ -410,25 +400,18 @@ impl RepositoryStore {
             return Ok(None);
         };
         let jobs = tx
-            .query_all_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_all(
                 format!(
                     "SELECT {VIEW_JOB_COLUMNS} FROM scope_dependency_view_jobs WHERE repo_id = $1"
                 ),
                 [repo_id.clone().into()],
-            ))
+            )
             .await?
             .iter()
-            .map(|row| {
-                Ok((
-                    database_value::<String>(row, "view_id")?,
-                    ViewJobRow::decode(row)?,
-                ))
-            })
+            .map(|row| Ok((row.col::<String>("view_id")?, ViewJobRow::decode(row)?)))
             .collect::<Result<HashMap<_, _>, PostgresError>>()?;
         let graphs = tx
-            .query_all_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_all(
                 format!(
                     "SELECT {VIEW_GRAPH_COLUMNS} FROM scope_dependency_graphs
                      WHERE repo_id = $1 AND incarnation_id = $2
@@ -438,7 +421,7 @@ impl RepositoryStore {
                     repo_id.clone().into(),
                     current.incarnation_id.clone().into(),
                 ],
-            ))
+            )
             .await?
             .iter()
             .map(|row| {
@@ -514,21 +497,19 @@ impl RepositoryStore {
             }
         } else {
             let job = tx
-                .query_one_raw(Statement::from_sql_and_values(
-                    DatabaseBackend::Postgres,
+                .pg_one(
                     format!(
                         "SELECT {VIEW_JOB_COLUMNS} FROM scope_dependency_view_jobs
                          WHERE repo_id = $1 AND view_id = $2"
                     ),
                     [repo_id.clone().into(), view_id.as_str().into()],
-                ))
+                )
                 .await?
                 .as_ref()
                 .map(ViewJobRow::decode)
                 .transpose()?;
             let graph_key = tx
-                .query_one_raw(Statement::from_sql_and_values(
-                    DatabaseBackend::Postgres,
+                .pg_one(
                     format!(
                         "SELECT {VIEW_GRAPH_COLUMNS} FROM scope_dependency_graphs
                          WHERE repo_id = $1 AND view_id = $2 AND incarnation_id = $3
@@ -539,7 +520,7 @@ impl RepositoryStore {
                         view_id.as_str().into(),
                         current.incarnation_id.clone().into(),
                     ],
-                ))
+                )
                 .await?
                 .as_ref()
                 .map(|row| view_graph_key(row, &repo_id, &current))

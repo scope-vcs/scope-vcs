@@ -5,6 +5,7 @@ use super::{
     request_access::{ensure_user_exists, lock_request_repository},
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::sql::PgConnExt;
 use crate::error::PostgresError;
 use scope_domain::{
     requests::{
@@ -16,8 +17,8 @@ use scope_domain::{
     views::ViewId,
 };
 use sea_orm::{
-    ColumnTrait, Condition, ConnectionTrait, DatabaseBackend, DatabaseTransaction, EntityTrait,
-    IntoActiveModel, QueryFilter, Statement, TransactionTrait,
+    ColumnTrait, Condition, ConnectionTrait, DatabaseTransaction, EntityTrait, IntoActiveModel,
+    QueryFilter, TransactionTrait,
     sea_query::{OnConflict, Query},
 };
 
@@ -230,11 +231,12 @@ impl RequestStore {
         request_id: &str,
         tested_oid: &str,
     ) -> Result<Option<RequestCheckEvaluation>, PostgresError> {
-        entities::request_check_evaluation::Entity::find()
-            .filter(entities::request_check_evaluation::Column::RequestId.eq(request_id))
-            .filter(entities::request_check_evaluation::Column::TestedOid.eq(tested_oid))
+        use entities::request_check_evaluation::{Column, Entity, Model};
+        Entity::find()
+            .filter(Column::RequestId.eq(request_id))
+            .filter(Column::TestedOid.eq(tested_oid))
             .filter(
-                entities::request_check_evaluation::Column::Id.in_subquery(
+                Column::Id.in_subquery(
                     Query::select()
                         .column(entities::request::Column::CurrentCheckEvaluationId)
                         .from(entities::request::Entity)
@@ -243,7 +245,7 @@ impl RequestStore {
             )
             .one(self.db.as_ref())
             .await?
-            .map(entities::request_check_evaluation::Model::try_into_domain)
+            .map(Model::try_into_domain)
             .transpose()
     }
 
@@ -261,13 +263,14 @@ impl RequestStore {
         &self,
         heads: &[(String, String)],
     ) -> Result<Vec<RequestCheckEvaluation>, PostgresError> {
+        use entities::request_check_evaluation::{Column, Entity, Model};
         if heads.is_empty() {
             return Ok(Vec::new());
         }
-        entities::request_check_evaluation::Entity::find()
+        Entity::find()
             .filter(head_pairs_condition(heads))
             .filter(
-                entities::request_check_evaluation::Column::Id.in_subquery(
+                Column::Id.in_subquery(
                     Query::select()
                         .column(entities::request::Column::CurrentCheckEvaluationId)
                         .from(entities::request::Entity)
@@ -277,7 +280,7 @@ impl RequestStore {
             .all(self.db.as_ref())
             .await?
             .into_iter()
-            .map(entities::request_check_evaluation::Model::try_into_domain)
+            .map(Model::try_into_domain)
             .collect()
     }
 }
@@ -371,10 +374,10 @@ async fn requests_outside_anyone_view<C: ConnectionTrait>(
     request_ids: &[String],
     anyone: Option<&ViewId>,
 ) -> Result<Vec<String>, PostgresError> {
-    let mut query = entities::request::Entity::find()
-        .filter(entities::request::Column::Id.is_in(request_ids.iter().cloned()));
+    use entities::request::{Column, Entity};
+    let mut query = Entity::find().filter(Column::Id.is_in(request_ids.iter().cloned()));
     if let Some(anyone) = anyone {
-        query = query.filter(entities::request::Column::Audience.ne(anyone.as_str().to_string()));
+        query = query.filter(Column::Audience.ne(anyone.as_str().to_string()));
     }
     Ok(query
         .all(conn)
@@ -431,20 +434,20 @@ pub(super) async fn evaluation_for_head<C: ConnectionTrait>(
     request_id: &str,
     head_oid: &str,
 ) -> Result<Option<RequestCheckEvaluation>, PostgresError> {
+    use entities::request_check_evaluation::{Column, Entity, Model};
     let current_evaluation = Query::select()
         .column(entities::request::Column::CurrentCheckEvaluationId)
         .from(entities::request::Entity)
         .and_where(entities::request::Column::Id.eq(request_id))
         .and_where(entities::request::Column::HeadOid.eq(head_oid))
         .to_owned();
-    entities::request_check_evaluation::Entity::find()
-        .filter(entities::request_check_evaluation::Column::Id.in_subquery(current_evaluation))
-        .filter(entities::request_check_evaluation::Column::RequestId.eq(request_id))
-        .filter(entities::request_check_evaluation::Column::HeadOid.eq(head_oid))
+    Entity::find()
+        .filter(Column::Id.in_subquery(current_evaluation))
+        .filter(Column::RequestId.eq(request_id))
+        .filter(Column::HeadOid.eq(head_oid))
         .one(conn)
-        .await
-        .map_err(PostgresError::internal)?
-        .map(entities::request_check_evaluation::Model::try_into_domain)
+        .await?
+        .map(Model::try_into_domain)
         .transpose()
 }
 
@@ -452,18 +455,19 @@ pub(super) async fn save_evaluation(
     tx: &DatabaseTransaction,
     evaluation: &RequestCheckEvaluation,
 ) -> Result<(), PostgresError> {
+    use entities::request_check_evaluation::{Column, Entity, Model};
     evaluation.ensure_identity()?;
-    let model = entities::request_check_evaluation::Model::from_domain(evaluation)?;
-    entities::request_check_evaluation::Entity::insert(model.into_active_model())
+    let model = Model::from_domain(evaluation)?;
+    Entity::insert(model.into_active_model())
         .on_conflict(
-            OnConflict::column(entities::request_check_evaluation::Column::Id)
+            OnConflict::column(Column::Id)
                 .update_columns([
-                    entities::request_check_evaluation::Column::BaseVersion,
-                    entities::request_check_evaluation::Column::ChangesGithubWorkflows,
-                    entities::request_check_evaluation::Column::State,
-                    entities::request_check_evaluation::Column::Message,
-                    entities::request_check_evaluation::Column::Checks,
-                    entities::request_check_evaluation::Column::UpdatedAtUnix,
+                    Column::BaseVersion,
+                    Column::ChangesGithubWorkflows,
+                    Column::State,
+                    Column::Message,
+                    Column::Checks,
+                    Column::UpdatedAtUnix,
                 ])
                 .to_owned(),
         )
@@ -476,29 +480,23 @@ pub(super) async fn select_current_evaluation(
     tx: &DatabaseTransaction,
     evaluation: &RequestCheckEvaluation,
 ) -> Result<(), PostgresError> {
-    tx.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    tx.pg_run(
         "UPDATE scope_requests SET current_check_evaluation_id = $2 WHERE id = $1",
         [
             evaluation.request_id.clone().into(),
             evaluation.id.clone().into(),
         ],
-    ))
+    )
     .await
-    .map_err(PostgresError::internal)?;
-    Ok(())
 }
 
 pub(super) async fn clear_current_evaluation(
     tx: &DatabaseTransaction,
     request_id: &str,
 ) -> Result<(), PostgresError> {
-    tx.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    tx.pg_run(
         "UPDATE scope_requests SET current_check_evaluation_id = NULL WHERE id = $1",
         [request_id.into()],
-    ))
+    )
     .await
-    .map_err(PostgresError::internal)?;
-    Ok(())
 }

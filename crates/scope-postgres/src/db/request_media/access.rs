@@ -5,6 +5,7 @@ use super::{
         manifest_by_id,
     },
 };
+use crate::db::sql::PgConnExt;
 use crate::{
     db::{
         repository_access::repository_access, request_invitees::request_is_invitee,
@@ -16,7 +17,7 @@ use scope_domain::requests::attachments::{
     RequestAttachment, RequestAttachmentState, RequestMediaObject, can_view_request_attachment,
 };
 use scope_domain::requests::{Request, RequestPolicyDecision, RequestViewer, request_policy};
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+use sea_orm::ConnectionTrait;
 
 impl MediaStore {
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "request_attachment_for_viewer"))]
@@ -111,14 +112,11 @@ impl MediaStore {
     }
 }
 
-async fn visible_request_policy<C>(
+async fn visible_request_policy<C: ConnectionTrait>(
     conn: &C,
     request_id: &str,
     viewer_user_id: Option<&str>,
-) -> Result<Option<(Request, RequestPolicyDecision)>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Option<(Request, RequestPolicyDecision)>, PostgresError> {
     let Some(request) = request_by_id(conn, request_id).await? else {
         return Ok(None);
     };
@@ -137,15 +135,12 @@ where
     Ok(policy.exact_visible.then_some((request, policy)))
 }
 
-async fn authorized_attachment<C>(
+async fn authorized_attachment<C: ConnectionTrait>(
     conn: &C,
     request_id: &str,
     attachment_id: &str,
     viewer_user_id: Option<&str>,
-) -> Result<Option<RequestAttachment>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Option<RequestAttachment>, PostgresError> {
     let Some((attachment, bindings)) = live_attachment_with_bindings(conn, attachment_id).await?
     else {
         return Ok(None);
@@ -168,19 +163,15 @@ where
     .then_some(attachment))
 }
 
-pub(super) async fn cleanup_tombstone_exists<C>(
+pub(super) async fn cleanup_tombstone_exists<C: ConnectionTrait>(
     conn: &C,
     attachment_id: &str,
-) -> Result<bool, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<bool, PostgresError> {
     Ok(conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .pg_one(
             "SELECT 1 AS present FROM scope_request_media_cleanup_jobs WHERE attachment_id = $1",
             [attachment_id.into()],
-        ))
+        )
         .await?
         .is_some())
 }

@@ -1,37 +1,77 @@
 use crate::error::PostgresError;
 
-pub(crate) fn u64_to_i64(value: u64, field: &str) -> Result<i64, PostgresError> {
-    i64::try_from(value).map_err(|_| {
-        PostgresError::internal_message(format!("{field} exceeds PostgreSQL bigint range"))
-    })
+pub(crate) trait IntColExt: Sized {
+    type Int;
+    type Map<U>;
+
+    fn try_map<U>(
+        self,
+        convert: impl FnOnce(Self::Int) -> Result<U, PostgresError>,
+    ) -> Result<Self::Map<U>, PostgresError>;
+
+    fn to_i64(self, field: &str) -> Result<Self::Map<i64>, PostgresError>
+    where
+        i64: TryFrom<Self::Int>,
+    {
+        self.try_map(|value| i64::try_from(value).map_err(|_| out_of_range(field, "bigint")))
+    }
+
+    fn to_i32(self, field: &str) -> Result<Self::Map<i32>, PostgresError>
+    where
+        i32: TryFrom<Self::Int>,
+    {
+        self.try_map(|value| i32::try_from(value).map_err(|_| out_of_range(field, "integer")))
+    }
+
+    fn to_u64(self, field: &str) -> Result<Self::Map<u64>, PostgresError>
+    where
+        u64: TryFrom<Self::Int>,
+    {
+        self.try_map(|value| u64::try_from(value).map_err(|_| negative(field)))
+    }
+
+    fn to_u32(self, field: &str) -> Result<Self::Map<u32>, PostgresError>
+    where
+        u32: TryFrom<Self::Int>,
+    {
+        self.try_map(|value| u32::try_from(value).map_err(|_| negative(field)))
+    }
 }
 
-pub(crate) fn i64_to_u64(value: i64, field: &str) -> Result<u64, PostgresError> {
-    u64::try_from(value)
-        .map_err(|_| PostgresError::internal_message(format!("{field} cannot be negative")))
+fn out_of_range(field: &str, column: &str) -> PostgresError {
+    PostgresError::internal_message(format!("{field} exceeds PostgreSQL {column} range"))
 }
 
-pub(crate) fn u32_to_i32(value: u32, field: &str) -> Result<i32, PostgresError> {
-    i32::try_from(value).map_err(|_| {
-        PostgresError::internal_message(format!("{field} exceeds PostgreSQL integer range"))
-    })
+fn negative(field: &str) -> PostgresError {
+    PostgresError::internal_message(format!("{field} cannot be negative"))
 }
 
-pub(crate) fn i32_to_u32(value: i32, field: &str) -> Result<u32, PostgresError> {
-    u32::try_from(value)
-        .map_err(|_| PostgresError::internal_message(format!("{field} cannot be negative")))
+macro_rules! int_columns {
+    ($($int:ty),+) => {$(
+        impl IntColExt for $int {
+            type Int = $int;
+            type Map<U> = U;
+
+            fn try_map<U>(
+                self,
+                convert: impl FnOnce($int) -> Result<U, PostgresError>,
+            ) -> Result<U, PostgresError> {
+                convert(self)
+            }
+        }
+    )+};
 }
 
-pub(crate) fn optional_u64_to_i64(
-    value: Option<u64>,
-    field: &str,
-) -> Result<Option<i64>, PostgresError> {
-    value.map(|value| u64_to_i64(value, field)).transpose()
-}
+int_columns!(i32, i64, u32, u64);
 
-pub(crate) fn optional_i64_to_u64(
-    value: Option<i64>,
-    field: &str,
-) -> Result<Option<u64>, PostgresError> {
-    value.map(|value| i64_to_u64(value, field)).transpose()
+impl<T: IntColExt> IntColExt for Option<T> {
+    type Int = T::Int;
+    type Map<U> = Option<T::Map<U>>;
+
+    fn try_map<U>(
+        self,
+        convert: impl FnOnce(T::Int) -> Result<U, PostgresError>,
+    ) -> Result<Option<T::Map<U>>, PostgresError> {
+        self.map(|value| value.try_map(convert)).transpose()
+    }
 }
