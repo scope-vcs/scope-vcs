@@ -64,6 +64,22 @@ impl S3Backend {
         })
     }
 
+    async fn abort_upload(
+        &self,
+        key: &str,
+        upload_id: impl Into<String>,
+    ) -> Result<(), BackendError> {
+        self.client
+            .abort_multipart_upload()
+            .bucket(self.bucket.as_ref())
+            .key(key)
+            .upload_id(upload_id)
+            .send()
+            .await
+            .map_err(|error| s3_request_error("abort multipart upload", key, error))?;
+        Ok(())
+    }
+
     pub fn new(settings: S3Settings) -> Result<Self, BackendError> {
         if settings.endpoint.trim().is_empty()
             || settings.bucket.trim().is_empty()
@@ -249,15 +265,7 @@ impl ObjectBackend for S3Backend {
     }
 
     async fn abort(&self, upload: MultipartUpload) -> Result<(), BackendError> {
-        self.client
-            .abort_multipart_upload()
-            .bucket(self.bucket.as_ref())
-            .key(&upload.key)
-            .upload_id(upload.upload_id)
-            .send()
-            .await
-            .map_err(|error| s3_request_error("abort multipart upload", &upload.key, error))?;
-        Ok(())
+        self.abort_upload(&upload.key, upload.upload_id).await
     }
 
     async fn abort_incomplete(&self, key: &str) -> Result<(), BackendError> {
@@ -282,16 +290,7 @@ impl ObjectBackend for S3Backend {
                     continue;
                 };
                 if upload_key == key {
-                    self.client
-                        .abort_multipart_upload()
-                        .bucket(self.bucket.as_ref())
-                        .key(upload_key)
-                        .upload_id(upload_id)
-                        .send()
-                        .await
-                        .map_err(|error| {
-                            s3_request_error("abort multipart upload", upload_key, error)
-                        })?;
+                    self.abort_upload(upload_key, upload_id).await?;
                 }
             }
             if response.is_truncated() != Some(true) {
@@ -450,20 +449,20 @@ mod tests {
         ));
 
         assert!(is_retryable_get_error(&timeout));
-        assert!(is_retryable_get_error(&service_error(
-            "ServiceUnavailable",
-            503,
-        )));
-        assert!(is_retryable_get_error(&service_error("SlowDown", 429)));
-        assert!(is_retryable_get_error(&service_error("InternalError", 500)));
-        assert!(is_retryable_get_error(&service_error(
-            "RequestCanceled",
-            400
-        )));
-        assert!(!is_retryable_get_error(
-            &service_error("AccessDenied", 403,)
-        ));
-        assert!(!is_retryable_get_error(&service_error("NoSuchKey", 404)));
         assert!(!is_retryable_get_error(&construction));
+        for (code, status, retryable) in [
+            ("ServiceUnavailable", 503, true),
+            ("SlowDown", 429, true),
+            ("InternalError", 500, true),
+            ("RequestCanceled", 400, true),
+            ("AccessDenied", 403, false),
+            ("NoSuchKey", 404, false),
+        ] {
+            assert_eq!(
+                is_retryable_get_error(&service_error(code, status)),
+                retryable,
+                "{code}"
+            );
+        }
     }
 }

@@ -125,7 +125,7 @@ fn resolve_workspace(
     manifest_path: &str,
     section: WorkspaceSection,
 ) -> Workspace {
-    let dir = paths::parent(manifest_path).to_owned();
+    let dir = paths::parent_directory(manifest_path).to_owned();
     let excluded: BTreeSet<String> = section
         .exclude
         .iter()
@@ -183,7 +183,7 @@ fn expand_members(snapshot: &Snapshot, pattern: &str, excluded: &BTreeSet<String
         .filter(|member| {
             !excluded
                 .iter()
-                .any(|exclude| paths::within(exclude, member))
+                .any(|exclude| paths::is_within(exclude, member))
                 && (!glob || snapshot.contains_file(&manifest_in(member)))
         })
         .collect()
@@ -242,7 +242,7 @@ fn collect_packages(
             continue;
         }
         names.insert(section.name.clone(), manifest_path.clone());
-        let dir = paths::parent(&manifest_path).to_owned();
+        let dir = paths::parent_directory(&manifest_path).to_owned();
         let workspace = owning_workspace(graph, workspaces, &manifest_path, &dir, &section);
         let lib_file = match &section.lib {
             Some(TargetSpec {
@@ -287,7 +287,7 @@ fn owning_workspace(
         .iter()
         .enumerate()
         .filter(|(_, workspace)| {
-            paths::within(&workspace.dir, dir)
+            paths::is_within(&workspace.dir, dir)
                 && (workspace.dir == dir
                     || workspace.members.contains(dir)
                     || !workspace
@@ -295,7 +295,7 @@ fn owning_workspace(
                         .exclude
                         .iter()
                         .filter_map(|pattern| paths::join(&workspace.dir, pattern))
-                        .any(|excluded| paths::within(&excluded, dir)))
+                        .any(|excluded| paths::is_within(&excluded, dir)))
         })
         .max_by_key(|(_, workspace)| workspace.dir.len())
         .map(|(index, _)| index)

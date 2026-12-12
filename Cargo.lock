@@ -3626,12 +3626,10 @@ dependencies = [
  "rayon",
  "scope-dependency-analyzer",
  "scope-domain",
- "scope-polyglot-adapters",
  "serde",
  "serde_json",
  "syn 2.0.119",
  "tempfile",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3726,10 +3724,6 @@ dependencies = [
  "tokio",
  "tracing",
 ]
-
-[[package]]
-name = "scope-polyglot-adapters"
-version = "0.1.0"
 
 [[package]]
 name = "scope-postgres"

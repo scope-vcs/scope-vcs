@@ -5,6 +5,16 @@ use scope_media_storage::{MediaStorageError, MediaStorageErrorKind};
 pub(super) const DECLARED_TYPE_MISMATCH: &str =
     "The uploaded media does not match its declared type. Upload it with the correct file type.";
 
+const PROCESSING_FAILED: &str = "Media processing failed. Retry processing.";
+
+pub(super) fn retryable_internal_failure() -> RequestAttachmentFailure {
+    RequestAttachmentFailure {
+        code: RequestAttachmentFailureCode::Internal,
+        message: PROCESSING_FAILED.to_owned(),
+        retryable: true,
+    }
+}
+
 pub(super) fn codec_failure(error: &CodecFailure) -> RequestAttachmentFailure {
     let code = match error.kind {
         CodecFailureKind::InvalidMedia => RequestAttachmentFailureCode::InvalidMedia,
@@ -35,7 +45,7 @@ pub(super) fn storage_failure(error: &MediaStorageError) -> RequestAttachmentFai
         MediaStorageErrorKind::InvalidInput => (
             RequestAttachmentFailureCode::Internal,
             false,
-            "Media processing failed. Retry processing.",
+            PROCESSING_FAILED,
         ),
         MediaStorageErrorKind::CapacityExhausted
         | MediaStorageErrorKind::Internal
@@ -65,6 +75,6 @@ fn codec_user_message(kind: CodecFailureKind) -> &'static str {
             "Media conversion took too long. Upload a shorter or smaller file."
         }
         CodecFailureKind::CodecFailed => "Media conversion failed. Retry processing.",
-        CodecFailureKind::Internal => "Media processing failed. Retry processing.",
+        CodecFailureKind::Internal => PROCESSING_FAILED,
     }
 }

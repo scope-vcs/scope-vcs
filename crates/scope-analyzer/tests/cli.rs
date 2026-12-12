@@ -7,8 +7,9 @@ use scope_domain::{
         RUST_EXTRACTOR, RUST_EXTRACTOR_VERSION,
     },
     dependency_graph::{
-        DependencyEdgePrecision, DependencyGraph, DependencyNodeCoverage, DependencyNodeKind,
-        DependencyRoot, DependencyRootKind, FileReachabilityStatus, ReachabilityProfile,
+        DependencyEdgePrecision, DependencyGraph, DependencyNode, DependencyNodeCoverage,
+        DependencyNodeKind, DependencyRoot, DependencyRootKind, FileReachabilityStatus,
+        ReachabilityProfile,
     },
     repo_config::{RepoConfig, RepoConfigFileRule},
     views::ZoneId,
@@ -17,181 +18,29 @@ use std::{fs, io, path::Path, process::Command};
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
-#[test]
-fn binary_writes_polyglot_json_for_a_snapshot() {
-    let root = tempfile::tempdir().expect("snapshot");
-    fs::create_dir_all(root.path().join("src")).expect("src");
-    fs::write(
-        root.path().join("Cargo.toml"),
-        "[package]\nname = \"solo\"\n",
-    )
-    .expect("manifest");
-    fs::write(root.path().join("src/lib.rs"), "mod child;").expect("lib");
-    fs::write(root.path().join("src/child.rs"), "").expect("child");
-    fs::write(root.path().join("index.ts"), "import './util';").expect("index");
-    fs::write(root.path().join("util.ts"), "export {};").expect("util");
+const RUST_AND_TS_REPOSITORY: &[(&str, &str)] = &[
+    ("Cargo.toml", "[package]\nname = \"solo\"\n"),
+    ("src/lib.rs", "mod child;"),
+    ("src/child.rs", ""),
+    ("index.ts", "import './util';"),
+    ("util.ts", "export {};"),
+];
 
-    let output = Command::new(env!("CARGO_BIN_EXE_scope-analyzer"))
-        .arg(root.path())
-        .args(["--languages", "rust,js-ts"])
-        .output()
-        .expect("run analyzer");
-
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let parsed: PolyglotOutput = serde_json::from_slice(&output.stdout).expect("json output");
-    assert_eq!(parsed.languages, [Language::Rust, Language::JsTs]);
-    assert!(parsed.edges.iter().any(|edge| edge.source == "src/lib.rs"
-        && edge.target == "src/child.rs"
-        && edge.kind == EdgeKind::Module
-        && edge.precision == EdgePrecision::Confirmed));
-    assert!(parsed.edges.iter().any(|edge| edge.source == "index.ts"
-        && edge.target == "util.ts"
-        && edge.kind == EdgeKind::SideEffectImport));
-    assert!(
-        parsed
-            .unsupported_files
-            .iter()
-            .all(|path| !path.ends_with(".rs"))
-    );
-}
-
-#[test]
-fn binary_rejects_unknown_languages() {
-    let output = Command::new(env!("CARGO_BIN_EXE_scope-analyzer"))
-        .args([".", "--languages", "cobol"])
-        .output()
-        .expect("run analyzer");
-
-    assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unknown language: cobol"));
-}
-
-fn write_polyglot_repository(root: &Path) -> io::Result<()> {
-    for directory in ["src", "private", "web"] {
-        fs::create_dir_all(root.join(directory))?;
-    }
-    for (path, contents) in [
-        (
-            "Cargo.toml",
-            "[package]\nname = \"solo\"\n\n[dependencies]\nserde = \"1\"\n",
-        ),
-        (
-            "src/lib.rs",
-            "mod child;\nmod secret;\npub const DATA: &str = include_str!(\"../private/data.txt\");\n",
-        ),
-        ("src/child.rs", "use serde::Serialize;\n"),
-        ("src/secret.rs", ""),
-        ("private/data.txt", "hidden"),
-        ("web/index.ts", "import './util';"),
-        ("web/util.ts", "export {};"),
-    ] {
-        fs::write(root.join(path), contents)?;
-    }
-    Ok(())
-}
-
-fn private_config(public: ZoneId, private: &ZoneId) -> RepoConfig {
-    let mut config = RepoConfig::with_default_zone(public);
-    for path in ["/private/**", "/src/secret.rs"] {
-        config.files.rules.push(RepoConfigFileRule {
-            path: path.into(),
-            zone: private.clone(),
-        });
-    }
-    config
-}
-
-#[test]
-fn binary_writes_a_validated_dependency_graph_for_a_polyglot_snapshot() {
-    let root = tempfile::tempdir().expect("snapshot");
-    write_polyglot_repository(root.path()).expect("fixture");
-    let public = ZoneId::parse("public").expect("public zone");
-    let private = ZoneId::parse("private").expect("private zone");
-
-    let output = Command::new(env!("CARGO_BIN_EXE_scope-analyzer"))
-        .arg(root.path())
-        .args(["--commit", COMMIT, "--format", "graph"])
-        .args(["--languages", "js-ts,rust"])
-        .output()
-        .expect("run analyzer");
-
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let graph = DependencyGraph::from_bytes(&output.stdout).expect("valid graph");
-    graph.validate().expect("graph invariants");
-    let node = |kind: DependencyNodeKind, key: &str| {
-        let index = graph
-            .node_index(kind, key)
-            .unwrap_or_else(|| panic!("missing {kind:?} node {key}"));
-        &graph.nodes[index]
-    };
-    assert_eq!(graph.commit_oid, COMMIT);
-    assert_eq!(
-        graph.extractor_versions.get(JS_TS_EXTRACTOR),
-        Some(DEPENDENCY_ANALYZER_VERSION)
-    );
-    assert_eq!(
-        graph.extractor_versions.get(RUST_EXTRACTOR),
-        Some(RUST_EXTRACTOR_VERSION)
-    );
-    let lib = node(DependencyNodeKind::File, "src/lib.rs");
-    assert_eq!(lib.coverage, DependencyNodeCoverage::Analyzed);
-    assert_eq!(lib.language.as_deref(), Some("rust"));
-    assert_eq!(
-        node(DependencyNodeKind::Package, "cargo:solo").coverage,
-        DependencyNodeCoverage::Package
-    );
-    assert_eq!(
-        node(DependencyNodeKind::External, "cargo-external:serde").coverage,
-        DependencyNodeCoverage::External
-    );
-    assert_eq!(
-        node(DependencyNodeKind::File, "web/index.ts")
-            .language
-            .as_deref(),
-        Some("typescript")
-    );
-    assert!(graph.gaps.iter().all(|gap| !gap.path.is_empty()));
-
-    let matrix = graph
-        .view_closure_matrix(&private_config(public.clone(), &private), 20)
-        .expect("closure matrix");
-    let crossing = matrix
-        .cells
-        .iter()
-        .find(|cell| cell.source_label == public && cell.target_label == private)
-        .expect("public to private cell");
-    assert!(crossing.crossing);
-    let mut crossed = crossing
-        .sample_edges
-        .iter()
-        .map(|finding| (finding.source_path.as_str(), finding.target_path.as_str()))
-        .collect::<Vec<_>>();
-    crossed.sort_unstable();
-    assert_eq!(
-        crossed,
-        [
-            ("src/lib.rs", "private/data.txt"),
-            ("src/lib.rs", "src/secret.rs")
-        ]
-    );
-    assert_eq!(matrix.total_crossings, 2);
-    assert!(
-        graph
-            .forward_precisions
-            .contains(&DependencyEdgePrecision::Confirmed)
-            && graph.forward_kinds.contains(&EdgeKind::Module)
-            && graph.forward_kinds.contains(&EdgeKind::Include)
-            && graph.forward_kinds.contains(&EdgeKind::SideEffectImport)
-    );
-}
+const PRIVATE_DATA_REPOSITORY: &[(&str, &str)] = &[
+    (
+        "Cargo.toml",
+        "[package]\nname = \"solo\"\n\n[dependencies]\nserde = \"1\"\n",
+    ),
+    (
+        "src/lib.rs",
+        "mod child;\nmod secret;\npub const DATA: &str = include_str!(\"../private/data.txt\");\n",
+    ),
+    ("src/child.rs", "use serde::Serialize;\n"),
+    ("src/secret.rs", ""),
+    ("private/data.txt", "hidden"),
+    ("web/index.ts", "import './util';"),
+    ("web/util.ts", "export {};"),
+];
 
 const MIXED_REPOSITORY: &[(&str, &str)] = &[
     (
@@ -277,45 +126,175 @@ fn write_repository(
         .collect()
 }
 
-fn mixed_config(public: ZoneId, private: &ZoneId) -> RepoConfig {
-    let mut config = RepoConfig::with_default_zone(public);
-    for path in [
-        "/scripts/**",
-        "/go/internal/**",
-        "/go/secret/**",
-        "/go/lib/lib_test.go",
-        "/go/testkit/**",
-        "/python/src/pyapp/secret_store.py",
-        "/python/src/pyapp/sub/__init__.py",
-        "/tools/helper.py",
-    ] {
-        config.files.rules.push(RepoConfigFileRule {
-            path: path.into(),
-            zone: private.clone(),
-        });
-    }
-    config
+fn analyzer() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_scope-analyzer"))
 }
 
-fn run_graph(
-    root: &Path,
-    manifest: &Path,
-    languages: Option<&str>,
-) -> Result<DependencyGraph, String> {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_scope-analyzer"));
-    command
-        .arg(root)
-        .arg("--manifest")
-        .arg(manifest)
-        .args(["--commit", COMMIT, "--format", "graph"]);
-    if let Some(languages) = languages {
-        command.args(["--languages", languages]);
-    }
+fn successful_stdout(command: &mut Command) -> Result<Vec<u8>, String> {
     let output = command.output().map_err(|error| error.to_string())?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).into_owned());
     }
-    DependencyGraph::from_bytes(&output.stdout).map_err(|error| error.to_string())
+    Ok(output.stdout)
+}
+
+fn run_graph(
+    root: &Path,
+    manifest: Option<&Path>,
+    languages: Option<&str>,
+) -> Result<DependencyGraph, String> {
+    let mut command = analyzer();
+    command.arg(root);
+    if let Some(manifest) = manifest {
+        command.arg("--manifest").arg(manifest);
+    }
+    command.args(["--commit", COMMIT, "--format", "graph"]);
+    if let Some(languages) = languages {
+        command.args(["--languages", languages]);
+    }
+    let graph = DependencyGraph::from_bytes(&successful_stdout(&mut command)?)
+        .map_err(|error| format!("{error:?}"))?;
+    graph.validate().map_err(|error| format!("{error:?}"))?;
+    Ok(graph)
+}
+
+fn node<'a>(graph: &'a DependencyGraph, kind: DependencyNodeKind, key: &str) -> &'a DependencyNode {
+    let index = graph
+        .node_index(kind, key)
+        .unwrap_or_else(|| panic!("missing {kind:?} node {key}"));
+    &graph.nodes[index]
+}
+
+fn public_to_private_crossings(
+    graph: &DependencyGraph,
+    private_paths: &[&str],
+) -> Result<(Vec<(String, String)>, usize), String> {
+    let zone = |name| ZoneId::parse(name).map_err(|error| format!("{error:?}"));
+    let (public, private) = (zone("public")?, zone("private")?);
+    let mut config = RepoConfig::with_default_zone(public.clone());
+    for path in private_paths {
+        config.files.rules.push(RepoConfigFileRule {
+            path: (*path).into(),
+            zone: private.clone(),
+        });
+    }
+    let matrix = graph
+        .view_closure_matrix(&config, 20)
+        .map_err(|error| format!("{error:?}"))?;
+    let crossing = matrix
+        .cells
+        .iter()
+        .find(|cell| cell.source_label == public && cell.target_label == private && cell.crossing)
+        .ok_or("missing crossing public to private cell")?;
+    let mut crossed = crossing
+        .sample_edges
+        .iter()
+        .map(|finding| (finding.source_path.clone(), finding.target_path.clone()))
+        .collect::<Vec<_>>();
+    crossed.sort_unstable();
+    Ok((crossed, matrix.total_crossings))
+}
+
+fn pairs(pairs: &[(String, String)]) -> Vec<(&str, &str)> {
+    pairs
+        .iter()
+        .map(|(source, target)| (source.as_str(), target.as_str()))
+        .collect()
+}
+
+#[test]
+fn binary_writes_polyglot_json_for_a_snapshot() {
+    let root = tempfile::tempdir().expect("snapshot");
+    write_repository(root.path(), RUST_AND_TS_REPOSITORY).expect("fixture");
+
+    let stdout = successful_stdout(
+        analyzer()
+            .arg(root.path())
+            .args(["--languages", "rust,js-ts"]),
+    )
+    .expect("analyzer output");
+
+    let parsed: PolyglotOutput = serde_json::from_slice(&stdout).expect("json output");
+    assert_eq!(parsed.languages, [Language::Rust, Language::JsTs]);
+    assert!(parsed.edges.iter().any(|edge| edge.source == "src/lib.rs"
+        && edge.target == "src/child.rs"
+        && edge.kind == EdgeKind::Module
+        && edge.precision == EdgePrecision::Confirmed));
+    assert!(parsed.edges.iter().any(|edge| edge.source == "index.ts"
+        && edge.target == "util.ts"
+        && edge.kind == EdgeKind::SideEffectImport));
+    assert!(
+        parsed
+            .unsupported_files
+            .iter()
+            .all(|path| !path.ends_with(".rs"))
+    );
+}
+
+#[test]
+fn binary_rejects_unknown_languages() {
+    let output = analyzer()
+        .args([".", "--languages", "cobol"])
+        .output()
+        .expect("run analyzer");
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unknown language: cobol"));
+}
+
+#[test]
+fn binary_writes_a_validated_dependency_graph_for_a_polyglot_snapshot() {
+    let root = tempfile::tempdir().expect("snapshot");
+    write_repository(root.path(), PRIVATE_DATA_REPOSITORY).expect("fixture");
+
+    let graph = run_graph(root.path(), None, Some("js-ts,rust")).expect("graph");
+
+    assert_eq!(graph.commit_oid, COMMIT);
+    assert_eq!(
+        graph.extractor_versions.get(JS_TS_EXTRACTOR),
+        Some(DEPENDENCY_ANALYZER_VERSION)
+    );
+    assert_eq!(
+        graph.extractor_versions.get(RUST_EXTRACTOR),
+        Some(RUST_EXTRACTOR_VERSION)
+    );
+    let lib = node(&graph, DependencyNodeKind::File, "src/lib.rs");
+    assert_eq!(lib.coverage, DependencyNodeCoverage::Analyzed);
+    assert_eq!(lib.language.as_deref(), Some("rust"));
+    assert_eq!(
+        node(&graph, DependencyNodeKind::Package, "cargo:solo").coverage,
+        DependencyNodeCoverage::Package
+    );
+    assert_eq!(
+        node(&graph, DependencyNodeKind::External, "cargo-external:serde").coverage,
+        DependencyNodeCoverage::External
+    );
+    assert_eq!(
+        node(&graph, DependencyNodeKind::File, "web/index.ts")
+            .language
+            .as_deref(),
+        Some("typescript")
+    );
+    assert!(graph.gaps.iter().all(|gap| !gap.path.is_empty()));
+
+    let (crossed, total) = public_to_private_crossings(&graph, &["/private/**", "/src/secret.rs"])
+        .expect("public to private crossings");
+    assert_eq!(
+        pairs(&crossed),
+        [
+            ("src/lib.rs", "private/data.txt"),
+            ("src/lib.rs", "src/secret.rs")
+        ]
+    );
+    assert_eq!(total, 2);
+    assert!(
+        graph
+            .forward_precisions
+            .contains(&DependencyEdgePrecision::Confirmed)
+            && graph.forward_kinds.contains(&EdgeKind::Module)
+            && graph.forward_kinds.contains(&EdgeKind::Include)
+            && graph.forward_kinds.contains(&EdgeKind::SideEffectImport)
+    );
 }
 
 #[test]
@@ -326,12 +305,15 @@ fn binary_graphs_a_mixed_repository_with_heuristic_keep_alive_references() {
     let manifest = directory.path().join("manifest.json");
     write_snapshot_manifest(&manifest, &SnapshotManifest { files }).expect("manifest");
 
-    let graph = run_graph(&root, &manifest, Some("js-ts,rust,python,go,path-refs"))
-        .expect("explicit languages graph");
-    graph.validate().expect("graph invariants");
+    let graph = run_graph(
+        &root,
+        Some(&manifest),
+        Some("js-ts,rust,python,go,path-refs"),
+    )
+    .expect("explicit languages graph");
     assert_eq!(
         graph,
-        run_graph(&root, &manifest, None).expect("default languages graph"),
+        run_graph(&root, Some(&manifest), None).expect("default languages graph"),
         "omitting --languages runs every analyzer"
     );
     for (extractor, version) in [
@@ -343,12 +325,6 @@ fn binary_graphs_a_mixed_repository_with_heuristic_keep_alive_references() {
     ] {
         assert_eq!(graph.extractor_versions.get(extractor), Some(version));
     }
-    let node = |kind: DependencyNodeKind, key: &str| {
-        let index = graph
-            .node_index(kind, key)
-            .unwrap_or_else(|| panic!("missing {kind:?} node {key}"));
-        &graph.nodes[index]
-    };
     for (path, language) in [
         ("src/lib.rs", "rust"),
         ("web/index.ts", "typescript"),
@@ -356,7 +332,7 @@ fn binary_graphs_a_mixed_repository_with_heuristic_keep_alive_references() {
         ("go/main.go", "go"),
         ("Dockerfile", "dockerfile"),
     ] {
-        let file = node(DependencyNodeKind::File, path);
+        let file = node(&graph, DependencyNodeKind::File, path);
         assert_eq!(file.coverage, DependencyNodeCoverage::Analyzed, "{path}");
         assert_eq!(file.language.as_deref(), Some(language), "{path}");
     }
@@ -388,7 +364,11 @@ fn binary_graphs_a_mixed_repository_with_heuristic_keep_alive_references() {
             GO_EXTRACTOR,
         ),
     ] {
-        assert_eq!(node(kind, key).language.as_deref(), Some(language), "{key}");
+        assert_eq!(
+            node(&graph, kind, key).language.as_deref(),
+            Some(language),
+            "{key}"
+        );
     }
     let dockerfile = graph
         .direct_dependencies("Dockerfile")
@@ -401,24 +381,22 @@ fn binary_graphs_a_mixed_repository_with_heuristic_keep_alive_references() {
                 && neighbor.precision == DependencyEdgePrecision::Heuristic)
     );
 
-    let public = ZoneId::parse("public").expect("public zone");
-    let private = ZoneId::parse("private").expect("private zone");
-    let matrix = graph
-        .view_closure_matrix(&mixed_config(public.clone(), &private), 20)
-        .expect("closure matrix");
-    let crossing = matrix
-        .cells
-        .iter()
-        .find(|cell| cell.source_label == public && cell.target_label == private)
-        .expect("public to private cell");
-    let mut crossed = crossing
-        .sample_edges
-        .iter()
-        .map(|finding| (finding.source_path.as_str(), finding.target_path.as_str()))
-        .collect::<Vec<_>>();
-    crossed.sort_unstable();
+    let (crossed, total) = public_to_private_crossings(
+        &graph,
+        &[
+            "/scripts/**",
+            "/go/internal/**",
+            "/go/secret/**",
+            "/go/lib/lib_test.go",
+            "/go/testkit/**",
+            "/python/src/pyapp/secret_store.py",
+            "/python/src/pyapp/sub/__init__.py",
+            "/tools/helper.py",
+        ],
+    )
+    .expect("public to private crossings");
     assert_eq!(
-        crossed,
+        pairs(&crossed),
         [
             ("go/main.go", "go/internal/vault/keys.go"),
             ("go/main.go", "go/internal/vault/vault.go"),
@@ -433,7 +411,7 @@ fn binary_graphs_a_mixed_repository_with_heuristic_keep_alive_references() {
             ("tools/main.py", "tools/helper.py"),
         ]
     );
-    assert_eq!(matrix.total_crossings, 5);
+    assert_eq!(total, 5);
 
     for (path, source) in [
         ("Dockerfile", "container build file convention"),

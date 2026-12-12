@@ -139,7 +139,7 @@ impl Collector<'_> {
     fn explicit_path_directory(&self) -> &str {
         self.inline_directories
             .last()
-            .map_or(paths::parent(self.context.file), String::as_str)
+            .map_or(paths::parent_directory(self.context.file), String::as_str)
     }
 
     fn gap(&mut self, reason: String) {
@@ -183,7 +183,7 @@ impl Collector<'_> {
     }
 
     fn include(&mut self, name: &str, tokens: TokenStream, precision: EdgePrecision) {
-        let file_directory = paths::parent(self.context.file).to_owned();
+        let file_directory = paths::parent_directory(self.context.file).to_owned();
         let resolved = match include_argument(tokens) {
             Some(IncludeArgument::Relative(path)) => self.join_or_gap(&file_directory, &path, name),
             Some(IncludeArgument::ManifestRelative(path)) => {

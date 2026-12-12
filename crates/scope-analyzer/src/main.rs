@@ -1,8 +1,6 @@
-#[expect(unsafe_code)]
-mod memory;
-
 use rayon::ThreadPoolBuilder;
 use scope_analyzer::model::Language;
+use scope_dependency_analyzer::memory;
 use std::{
     env,
     ffi::OsString,

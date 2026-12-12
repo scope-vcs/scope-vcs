@@ -22,7 +22,7 @@ const UNSUPPORTED_SOURCE_EXTENSIONS: &[&str] = &[
     ".rb", ".rs", ".scala", ".svelte", ".swift", ".vue", ".astro",
 ];
 
-const IGNORED_DIRECTORY_NAMES: &[&str] = &[".git", ".hg", ".svn", "node_modules"];
+pub const IGNORED_DIRECTORY_NAMES: &[&str] = &[".git", ".hg", ".svn", "node_modules"];
 const MAX_MANIFEST_BYTES: u64 =
     (limits::MAX_FILES * (6 * limits::MAX_PATH_BYTES + 128) + 32) as u64;
 
@@ -262,7 +262,7 @@ fn valid_path_component(part: &str) -> bool {
     !part.is_empty() && !matches!(part, "." | "..") && !part.eq_ignore_ascii_case(".git")
 }
 
-fn is_in_ignored_directory(path: &str) -> bool {
+pub fn is_in_ignored_directory(path: &str) -> bool {
     path.split('/')
         .rev()
         .skip(1)

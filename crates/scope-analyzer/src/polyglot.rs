@@ -1,14 +1,64 @@
+mod go;
+mod go_assembly;
+mod go_context;
+mod go_embed;
+mod go_manifest;
+mod go_replace;
+mod go_resolve;
+mod go_semver;
+mod go_source;
+mod go_standard;
+mod go_vendor;
+mod path_refs;
+mod python;
+mod python_builtins;
+mod python_exports;
+mod python_expression_locals;
+mod python_imports;
+mod python_lexer;
+mod python_loader_calls;
+mod python_loader_flow;
+mod python_loader_locals;
+mod python_loader_scopes;
+mod python_loader_sources;
+mod python_loader_values;
+mod python_loaders;
+mod python_patterns;
+mod python_roots;
+mod python_sequences;
+mod python_strings;
+mod text;
+mod types;
+
+#[cfg(test)]
+mod edge_budget_tests;
+#[cfg(test)]
+mod go_constraint_tests;
+#[cfg(test)]
+mod go_workspace_tests;
+#[cfg(test)]
+mod python_dynamic_import_tests;
+#[cfg(test)]
+mod python_export_tests;
+#[cfg(test)]
+mod tests;
+
 use crate::{
-    model::{EdgeKind, EdgePrecision, GraphBuilder, GraphNode, Language},
+    model::{GraphBuilder, GraphNode, Language},
+    paths,
     snapshot::Snapshot,
 };
+use go::{analyze_go, is_go_input, is_go_size_limited_input};
+use path_refs::{analyze_path_references, scans_path_references};
+use python::{analyze_python, is_python_input};
 use scope_domain::dependency_graph::{DependencyRoot, DependencyRootKind};
-use scope_polyglot_adapters::{
-    AdapterEdgeKind, AdapterEdgePrecision, AdapterInputFile, AdapterNodeKind, AdapterResult,
-    analyze_go, analyze_path_references, analyze_python, is_go_input, is_go_size_limited_input,
-    is_python_input, scans_path_references,
-};
 use std::collections::BTreeSet;
+use types::{AdapterInputFile, AdapterResult, NodeKind};
+#[cfg(test)]
+use {
+    crate::model::MAX_EDGES,
+    types::{AdapterEdge, AdapterGap, EDGE_BUDGET_EXHAUSTED, EdgeKind, EdgePrecision},
+};
 
 const MAX_POLYGLOT_SOURCE_BYTES: usize = 64 * 1024 * 1024;
 
@@ -149,12 +199,7 @@ fn record(graph: &mut GraphBuilder, adapter: Adapter, result: AdapterResult) {
     for edge in &result.edges {
         let source = graph.node(graph_node(adapter, edge.source_kind, &edge.source_key));
         let target = graph.node(graph_node(adapter, edge.target_kind, &edge.target_key));
-        graph.edge(
-            &source,
-            &target,
-            edge_kind(edge.kind),
-            precision(edge.precision),
-        );
+        graph.edge(&source, &target, edge.kind, edge.precision);
     }
     for gap in result.gaps {
         graph.gap(gap.path, gap.reason);
@@ -164,33 +209,16 @@ fn record(graph: &mut GraphBuilder, adapter: Adapter, result: AdapterResult) {
     }));
 }
 
-fn graph_node(adapter: Adapter, kind: AdapterNodeKind, key: &str) -> GraphNode {
+fn graph_node(adapter: Adapter, kind: NodeKind, key: &str) -> GraphNode {
     match kind {
-        AdapterNodeKind::File => GraphNode::file(key),
-        AdapterNodeKind::Package => GraphNode::package(
+        NodeKind::File => GraphNode::file(key),
+        NodeKind::Package => GraphNode::package(
             key.to_owned(),
             key.split_once(':').map_or(key, |(_, name)| name),
             adapter.language(),
         ),
-        AdapterNodeKind::External => {
+        NodeKind::External => {
             GraphNode::external(adapter.external_id(key), key, adapter.language())
         }
-    }
-}
-
-fn edge_kind(kind: AdapterEdgeKind) -> EdgeKind {
-    match kind {
-        AdapterEdgeKind::Import => EdgeKind::Import,
-        AdapterEdgeKind::PackageMember => EdgeKind::PackageMember,
-        AdapterEdgeKind::ConfigReference => EdgeKind::ConfigReference,
-        AdapterEdgeKind::ManifestDependency => EdgeKind::Dependency,
-        AdapterEdgeKind::Include => EdgeKind::Include,
-    }
-}
-
-fn precision(precision: AdapterEdgePrecision) -> EdgePrecision {
-    match precision {
-        AdapterEdgePrecision::Confirmed => EdgePrecision::Confirmed,
-        AdapterEdgePrecision::Heuristic => EdgePrecision::Heuristic,
     }
 }
