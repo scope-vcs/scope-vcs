@@ -10,6 +10,7 @@ import {
 test('public repository requests route is anonymously readable', async () => {
   await withPage(`${repoPath}/requests`, async (page) => {
     await assertCurrentRepoSection(page, 'Requests')
+    assert.equal(await page.getByRole('button', { name: 'Request public feedback' }).count(), 0)
     await page.getByRole('heading', { name: 'No open public requests' }).waitFor()
     await page.getByRole('button', { name: 'Copy Git clone command' }).waitFor()
     assert.equal(await page.getByRole('link', { name: 'Browse code' }).getAttribute('href'), `${repoPath}/code`)

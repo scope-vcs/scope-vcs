@@ -7,12 +7,13 @@ import { useParams } from '@tanstack/react-router'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useStableCallback } from '@/lib/use-stable-callback'
 import { requestAsksSidebarLoader, requestQueueLoaders } from '@/routes/-request-workspace-actions'
-import { useRepoLayout } from '../../repo-detail/repo-layout-context'
+import { useRepoLayout, useRepoViews } from '../../repo-detail/repo-layout-context'
 import { repoResourceScope } from '../../repo-detail/repo-resource-scope'
 import { RepoViewingAsPicker, useViewingAs } from '../../repo-detail/use-viewing-as'
 import { REQUEST_ASKS_SIDEBAR_QUERY } from '../backlog/request-backlog-model'
 import { loadMoreRequestBacklog, requestBacklogIdentity } from '../backlog/request-backlog-resource'
 import { useRequestBacklog } from '../backlog/use-request-backlog'
+import { PublicFeedbackDialog } from '../public-feedback-dialog'
 import { PublicRequests } from '../public-requests'
 import { REQUEST_QUEUE_SECTION_ORDER } from './request-list-model'
 import {
@@ -34,12 +35,16 @@ import { useRequestAttentionActions } from './use-request-attention-actions'
 import { useRequestQueue } from './use-request-queue'
 
 export function RequestsPage({ children, params }: { children: ReactNode; params: RepoParams }) {
-  const { userId, isLoaded } = useAuth()
+  const { userId, isLoaded, isSignedIn } = useAuth()
   const { repo } = useRepoLayout()
+  const { anyone } = useRepoViews()
   const scope = isLoaded ? repoResourceScope(repo, userId ?? null) : null
   return (
     <RequestWorkspaceContent
       key={scope ?? 'pending'}
+      feedbackAction={isSignedIn && repo.lifecycle_state === 'Ready' && repo.access.actor === 'Owner' && anyone && (
+        <PublicFeedbackDialog key={anyone} publicView={anyone} repo={`${repo.owner_handle}/${repo.name}`} />
+      )}
       identity={scope}
       maintainer={repo.access.actor !== 'Public'}
       params={params}
@@ -53,6 +58,7 @@ export function RequestsPage({ children, params }: { children: ReactNode; params
 
 function RequestWorkspaceContent({
   children,
+  feedbackAction,
   identity: scope,
   maintainer,
   params,
@@ -60,6 +66,7 @@ function RequestWorkspaceContent({
   version,
 }: {
   children: ReactNode
+  feedbackAction: ReactNode
   identity: string | null
   maintainer: boolean
   params: RepoParams
@@ -192,7 +199,12 @@ function RequestWorkspaceContent({
           params={params}
           pendingId={pendingId}
           selectedId={selectedId}
-          viewingAs={options.length > 1 ? <RepoViewingAsPicker compact /> : null}
+          footer={feedbackAction || options.length > 1 ? (
+            <>
+              {options.length > 1 && <RepoViewingAsPicker compact />}
+              {feedbackAction}
+            </>
+          ) : null}
         />
       }
     >

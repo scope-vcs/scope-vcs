@@ -22,13 +22,13 @@ function focusPreview(heading: HTMLHeadingElement | null) {
   heading?.focus()
 }
 
-export function AskForFeedbackDialog({ repo, publicView }: FeedbackTarget) {
+export function PublicFeedbackDialog({ repo, publicView }: FeedbackTarget) {
   return (
     <Dialog>
       <DialogTrigger asChild>
-        <Button size="sm" type="button" variant="secondary">
+        <Button className="h-auto min-h-7 max-w-full px-2 py-1 text-xs whitespace-normal" size="sm" type="button" variant="secondary">
           <MessageSquarePlus aria-hidden="true" />
-          Ask for feedback
+          Request public feedback
         </Button>
       </DialogTrigger>
       <DialogContent className="grid-cols-1">
