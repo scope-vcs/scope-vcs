@@ -11,21 +11,18 @@ use crate::{
 use axum::http::{HeaderMap, header::AUTHORIZATION};
 use scope_domain::{
     repository::access::RepositoryAccess,
-    requests::{
-        GitFetchAsk, GitFetchCandidates, Request, RequestState, RequestViewer,
-        request_readable_in_git,
-    },
+    requests::{GitFetchCandidates, Request, RequestState, RequestViewer, request_readable_in_git},
     views::ViewId,
 };
-use scope_postgres::db::{
-    GitReadSource, NativeAnchorScope, NativeAnchorTarget, NativeRequestRevision,
-};
+use scope_postgres::db::{GitReadSource, NativeRequestRevision};
 use scope_product_analytics::EventSource;
 use scope_vcs::{DeltaOp, NativeRequestRevisionRequest, UploadedObject};
 use std::collections::BTreeSet;
 
 pub(crate) use super::{paths::MAX_OPS, write::MAX_MESSAGE_BYTES};
-pub(crate) use git_export::{ExportedRepo, MAIN_GIT_REF, REQUEST_GIT_REF_PREFIX, ZoneSeqs};
+pub(crate) use git_export::{
+    ExportedRepo, MAIN_GIT_REF, MainNegotiation, REQUEST_GIT_REF_PREFIX, ZoneSeqs,
+};
 
 const UNBUILDABLE_PARENT: &str =
     "the parent request has no revision this view can build on; push the parent first";
@@ -162,25 +159,14 @@ pub(crate) enum RequestRefs {
 }
 
 impl RequestRefs {
-    pub(crate) fn asked(ask: &GitFetchAsk) -> Self {
-        match ask {
-            GitFetchAsk::Listing { named_refs } => Self::listed(named_refs),
-            GitFetchAsk::Advertisement | GitFetchAsk::Transfer { .. } => Self::Every,
-        }
-    }
-
-    fn listed(named_refs: &BTreeSet<String>) -> Self {
-        if named_refs.is_empty() {
+    pub(crate) fn listed(mut prefixes: BTreeSet<String>) -> Self {
+        if prefixes.is_empty() {
             return Self::Every;
         }
-        let prefixes = named_refs
-            .iter()
-            .filter(|prefix| {
-                REQUEST_GIT_REF_PREFIX.starts_with(prefix.as_str())
-                    || prefix.starts_with(REQUEST_GIT_REF_PREFIX)
-            })
-            .cloned()
-            .collect::<BTreeSet<_>>();
+        prefixes.retain(|prefix| {
+            REQUEST_GIT_REF_PREFIX.starts_with(prefix.as_str())
+                || prefix.starts_with(REQUEST_GIT_REF_PREFIX)
+        });
         if prefixes.is_empty() {
             Self::Skip
         } else {
@@ -357,11 +343,7 @@ async fn export_with_requests(
     (refs, haves): (&RequestRefs, Option<&[String]>),
 ) -> Result<ExportedRepo, ApiError> {
     let tips = request_tips(state, repo, viewer, refs).await?;
-    let target = NativeAnchorTarget {
-        repo_id: &repo.repo_id,
-        incarnation_id: &repo.incarnation_id,
-        scope: NativeAnchorScope::View(repo.view.as_str()),
-    };
+    let target = repo.git_anchor_target();
     let config = || (repo.repo_config.clone(), &repo.view);
     let exported = git_export::export_anchored(state, target, config(), &tips, haves).await?;
     if !git_export::record_anchors(state, target, &exported).await? {
@@ -373,13 +355,37 @@ async fn export_with_requests(
     Ok(exported)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum GitRead {
+    List(RequestRefs),
+    Fetch {
+        anchor_hints: Vec<String>,
+        negotiation: Option<MainNegotiation>,
+    },
+}
+
 pub(crate) async fn export_for_read(
     state: &AppState,
     reader: &NativeGitReader,
-    wanted: (&RequestRefs, Option<&[String]>),
+    wanted: GitRead,
 ) -> Result<ExportedRepo, ApiError> {
     let viewer = (&reader.access, reader.viewer_user_id.as_deref());
-    export_with_requests(state, &reader.repo, viewer, wanted).await
+    let (refs, haves) = match wanted {
+        GitRead::List(refs) => (refs, None),
+        GitRead::Fetch {
+            anchor_hints,
+            negotiation,
+        } => {
+            if let Some(round) = negotiation
+                && let Some(exported) =
+                    git_export::negotiate_main(state, &reader.repo, &round, &anchor_hints).await?
+            {
+                return Ok(exported);
+            }
+            (RequestRefs::Every, Some(anchor_hints))
+        }
+    };
+    export_with_requests(state, &reader.repo, viewer, (&refs, haves.as_deref())).await
 }
 
 pub(crate) async fn export_for_push(

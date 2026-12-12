@@ -20,8 +20,8 @@ use crate::{
     state::AppState,
     use_cases::request_base_publication::RequestBasePublicationHeaders,
     vcs::git_bridge::{
-        self, ExportedRepo, MAIN_GIT_REF, NativeGitPusher, NativeGitReader, REQUEST_GIT_REF_PREFIX,
-        RequestRefs,
+        self, ExportedRepo, GitRead, MAIN_GIT_REF, NativeGitPusher, NativeGitReader,
+        REQUEST_GIT_REF_PREFIX, RequestRefs,
     },
 };
 use axum::{extract::Request, response::Response};
@@ -45,7 +45,7 @@ async fn export_read(
     state: &AppState,
     read: AuthorizedGitRead,
     view: &ViewId,
-    wanted: (&RequestRefs, Option<&[String]>),
+    wanted: GitRead,
 ) -> Result<HeldExport, ApiError> {
     let permit = state.runtime_budgets.admit_native_vcs_read().await?;
     let reader = NativeGitReader::new(read.source, read.viewer_user_id, view);
@@ -67,7 +67,7 @@ pub(super) async fn upload_advertisement(
         GitProtocol::V2 => RequestRefs::Skip,
         GitProtocol::V0 => RequestRefs::Every,
     };
-    let held = match export_read(state, read, view, (&refs, None)).await {
+    let held = match export_read(state, read, view, GitRead::List(refs)).await {
         Ok(held) => held,
         Err(error) => return git_advertisement_error(error.into_public_message()),
     };
@@ -91,8 +91,8 @@ pub(super) async fn upload_pack(
     (body, protocol): (Vec<u8>, GitProtocol),
     permit: RuntimePermit,
 ) -> Response {
-    let exported = match upload_wants(protocol, &body) {
-        Ok((refs, haves)) => export_read(state, read, view, (&refs, haves.as_deref())).await,
+    let exported = match protocol.upload_pack_request(&body) {
+        Ok(wanted) => export_read(state, read, view, wanted).await,
         Err(error) => Err(error),
     };
     let held = match exported {
@@ -103,14 +103,6 @@ pub(super) async fn upload_pack(
     reachable_upload_pack_response(held, &body, protocol, limits, permit)
         .await
         .unwrap_or_else(|error| git_upload_pack_error(error.into_public_message()))
-}
-
-fn upload_wants(
-    protocol: GitProtocol,
-    body: &[u8],
-) -> Result<(RequestRefs, Option<Vec<String>>), ApiError> {
-    let refs = RequestRefs::asked(&protocol.upload_pack_ask(body)?);
-    Ok((refs, protocol.upload_pack_haves(body)?))
 }
 
 pub(super) async fn receive_advertisement(state: AppState, pusher: NativeGitPusher) -> Response {

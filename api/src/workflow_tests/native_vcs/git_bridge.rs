@@ -455,3 +455,63 @@ async fn git_pushes_to_request_refs_record_mergeable_native_revisions() {
         Some("feature over git\n")
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn negotiating_unrelated_history_does_not_read_file_contents() {
+    use crate::git::upload::pkt_line;
+    let bridge = GitBridge::start(native().await).await;
+    bridge.native.seed_main().await;
+    let bytes = slabs::large(1024 * 1024, 5);
+    bridge
+        .native
+        .push(
+            "private",
+            &owner(),
+            &[upsert("/asset", &bytes)],
+            vec![upload(&bytes)],
+        )
+        .await;
+    bridge.clone_ok("private", Some(&owner()), "reader").await;
+    let tip = bridge.ok("reader", None, &["rev-parse", "HEAD"]).await;
+    let parent = bridge.ok("reader", None, &["rev-parse", "HEAD^"]).await;
+    let mut body = pkt_line(b"command=fetch\n");
+    body.extend(b"0001");
+    body.extend(pkt_line(format!("want {tip}\n").as_bytes()));
+    for i in 1..=1024 {
+        body.extend(pkt_line(format!("have {i:040x}\n").as_bytes()));
+    }
+    let request = |bearer: String, common: bool| {
+        let mut body = body.clone();
+        if common {
+            body.extend(pkt_line(format!("have {parent}\n").as_bytes()));
+        }
+        body.extend(b"0000");
+        Request::builder()
+            .method("POST")
+            .uri("/git/private/owner/repo/git-upload-pack")
+            .header("Git-Protocol", "version=2")
+            .header(AUTHORIZATION, bearer)
+            .body(Body::from(body))
+            .unwrap()
+    };
+    let mut state = bridge.native.state.clone();
+    assert_eq!(state.test_object_backend.object_count(), 1);
+    state.object_backend = Arc::new(scope_storage::MemoryBackend::default());
+    let app = router(state);
+    let denied = app.clone().oneshot(request(member(), false)).await.unwrap();
+    assert_eq!(denied.status(), StatusCode::NOT_FOUND);
+    let response = app.oneshot(request(owner(), false)).await.unwrap();
+    let data = to_bytes(response.into_body(), 1024).await.unwrap();
+    assert_eq!(&data[..], b"0014acknowledgments\n0008NAK\n0000");
+
+    let response = bridge
+        .native
+        .app
+        .oneshot(request(owner(), true))
+        .await
+        .unwrap();
+    let data = to_bytes(response.into_body(), 2 * 1024 * 1024)
+        .await
+        .unwrap();
+    assert!(data.windows(4).any(|window| window == b"PACK"));
+}
