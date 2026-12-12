@@ -1,7 +1,7 @@
 use crate::{
     config::{MAX_RECEIVE_PACK_BYTES, parse_positive_usize_env, parse_usize_env},
     error::ApiError,
-    git::transfer::GitTransferLimits,
+    git::GitTransferLimits,
 };
 use std::{
     convert::Infallible,

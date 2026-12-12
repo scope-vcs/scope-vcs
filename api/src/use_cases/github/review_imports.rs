@@ -158,13 +158,8 @@ async fn run_job(
     state: &AppState,
     job: &GitHubReviewImportJob,
 ) -> Result<Option<String>, ApiError> {
-    let Some(connection) = state
-        .metadata
-        .repositories()
-        .github_connection(&job.repo_id)
-        .await?
-        .filter(|connection| connection.is_connected_to(job.github_repository_id))
-    else {
+    let connected = super::connected_github(state, &job.repo_id, job.github_repository_id);
+    let Some(connection) = connected.await? else {
         return Ok(None);
     };
     let mut authors = ImportAuthors::load(state, &connection).await?;
@@ -463,13 +458,15 @@ async fn skip_review(
             unix_now()?,
         )
         .await?;
-    if recorded && let Some(incarnation) = state.repository_incarnation(&job.repo_id).await? {
-        state.after_commit([AfterCommit::request_summary(
-            &incarnation,
-            RepoChangeReason::GitHubConnectionChanged,
-        )]);
+    if !recorded {
+        return Ok(());
     }
-    Ok(())
+    let reason = RepoChangeReason::GitHubConnectionChanged;
+    state
+        .after_commit_for_repo(&job.repo_id, |incarnation| {
+            [AfterCommit::request_summary(incarnation, reason)]
+        })
+        .await
 }
 
 async fn revisions_for_commits<'a>(

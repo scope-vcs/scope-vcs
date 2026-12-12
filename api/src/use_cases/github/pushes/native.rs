@@ -48,7 +48,7 @@ pub(super) async fn publish_main(
         .await?;
     let timeout = state.runtime_budgets.git_command_timeout();
     let git_ref = push.branch.git_ref();
-    let Some(exported) = crate::git::blocking::run(move || {
+    let Some(exported) = crate::git::run_blocking(move || {
         remote
             .fetch_merge_parents(exported.as_ref(), &mut parents)
             .map_err(crate::error::ApiError::infrastructure_unavailable)?;
@@ -94,7 +94,7 @@ pub(super) async fn push_request(
     let exporting = (record, push.destination.github_repository_id);
     match github_export::export_tested(state, exporting, request, evaluation).await? {
         ExportedTested::Exported(exported, oid) if oid == expected_oid => {
-            return crate::git::blocking::run(move || {
+            return crate::git::run_blocking(move || {
                 Ok(push_when_current((*exported).as_ref(), &oid))
             })
             .await?;

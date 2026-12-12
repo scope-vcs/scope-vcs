@@ -111,19 +111,16 @@ pub(super) async fn finish_claimed_import<T>(
 }
 
 pub(super) async fn announce_import_change(state: &AppState, repo_id: &str) {
-    match state.repository_incarnation(repo_id).await {
-        Ok(Some(incarnation)) => {
-            state.after_commit([AfterCommit::request_summary(
-                &incarnation,
-                RepoChangeReason::GitHubConnectionChanged,
-            )]);
-        }
-        Ok(None) => {}
-        Err(error) => tracing::warn!(
+    let reason = RepoChangeReason::GitHubConnectionChanged;
+    let announced = state.after_commit_for_repo(repo_id, |incarnation| {
+        [AfterCommit::request_summary(incarnation, reason)]
+    });
+    if let Err(error) = announced.await {
+        tracing::warn!(
             repo_id,
             error = %error.operator_diagnostic(),
             "could not announce a GitHub import"
-        ),
+        );
     }
 }
 
@@ -135,11 +132,9 @@ async fn import_runs(
 ) -> Result<u32, JobFailure> {
     let app = state.github_app()?;
     let repositories = state.metadata.repositories();
-    let Some(connection) = repositories
-        .github_connection(&import.repository_id)
-        .await?
-        .filter(|connection| connection.is_connected_to(import.github_repository_id))
-    else {
+    let connected =
+        super::connected_github(state, &import.repository_id, import.github_repository_id);
+    let Some(connection) = connected.await? else {
         return Err(JobFailure::GiveUp(
             "This repository is no longer connected to that GitHub repository.".to_string(),
         ));

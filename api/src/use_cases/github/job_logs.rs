@@ -220,11 +220,8 @@ async fn read_log(
     now_unix: u64,
 ) -> Result<LogReadOutcome, ApiError> {
     let repositories = state.metadata.repositories();
-    let Some(connection) = repositories
-        .github_connection(&read.repo_id)
-        .await?
-        .filter(|connection| connection.is_connected_to(read.github_repository_id))
-    else {
+    let connected = super::connected_github(state, &read.repo_id, read.github_repository_id);
+    let Some(connection) = connected.await? else {
         return Ok(LogReadOutcome::Settled);
     };
     let Some(job) = repositories

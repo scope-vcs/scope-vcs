@@ -156,6 +156,17 @@ impl AppState {
         }
     }
 
+    pub(crate) async fn after_commit_for_repo<I: IntoIterator<Item = AfterCommit>>(
+        &self,
+        repo_id: &str,
+        effects: impl FnOnce(&RepositoryIncarnation) -> I,
+    ) -> Result<(), crate::error::ApiError> {
+        if let Some(incarnation) = self.repository_incarnation(repo_id).await? {
+            self.after_commit(effects(&incarnation));
+        }
+        Ok(())
+    }
+
     pub(crate) async fn after_commit_request_state(
         &self,
         incarnation: &RepositoryIncarnation,

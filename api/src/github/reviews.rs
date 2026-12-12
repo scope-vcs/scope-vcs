@@ -1,5 +1,5 @@
 use super::GitHubApp;
-use super::client::{parse_enum, parse_time, send, unavailable};
+use super::client::{Id, parse_enum, parse_time, send, unavailable};
 use crate::error::ApiError;
 use reqwest::{Method, StatusCode};
 use scope_domain::{
@@ -10,6 +10,7 @@ use scope_domain::{
     },
 };
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 const GHOST_ACCOUNT_ID: u64 = 10137;
 const GHOST_LOGIN: &str = "ghost";
@@ -47,11 +48,6 @@ struct Review {
     html_url: String,
     commit_id: Option<String>,
     submitted_at: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct ListedReviewComment {
-    id: u64,
 }
 
 #[derive(Deserialize)]
@@ -197,12 +193,7 @@ pub(crate) struct GitHubReviewThread {
 #[derive(Deserialize)]
 struct RepositoryPermission {
     permission: String,
-    user: Option<PermissionUser>,
-}
-
-#[derive(Deserialize)]
-struct PermissionUser {
-    id: u64,
+    user: Option<Id>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -303,7 +294,7 @@ impl GitHubApp {
         review_id: u64,
     ) -> Result<Option<Vec<GitHubPullReviewComment>>, ApiError> {
         let Some(listed) = self
-            .installation_pages::<Vec<ListedReviewComment>, _>(
+            .installation_pages::<Vec<Id>, _>(
                 installation_id,
                 &format!("/repos/{full_name}/pulls/{pull_number}/reviews/{review_id}/comments"),
                 "/repos/{owner}/{repo}/pulls/{pull_number}/reviews/{review_id}/comments",
@@ -314,7 +305,7 @@ impl GitHubApp {
             return Ok(None);
         };
         let mut comments = Vec::with_capacity(listed.len());
-        for ListedReviewComment { id } in listed {
+        for Id { id } in listed {
             comments.extend(
                 self.pull_request_review_comment(installation_id, full_name, id)
                     .await?,
@@ -349,23 +340,10 @@ impl GitHubApp {
         let Some(token) = self.installation_token(installation_id).await? else {
             return Ok(None);
         };
-        let request = self
-            .request(Method::POST, "/graphql")
-            .bearer_auth(token)
-            .json(&serde_json::json!({
-                "query": REVIEW_THREAD_QUERY,
-                "variables": { "id": node_id },
-            }));
-        let Some(answer) = send::<GraphQlAnswer<ThreadData>>(request, "/graphql").await? else {
-            return Ok(None);
-        };
-        if let Some(error) = answer.errors.first() {
-            return Err(unavailable(format!(
-                "GitHub could not read review thread {node_id}: {}",
-                error.message
-            )));
-        }
-        let Some(node) = answer.data.and_then(|data| data.node) else {
+        let variables = serde_json::json!({ "id": node_id });
+        let reading = || format!("read review thread {node_id}");
+        let data = self.graphql::<ThreadData>(&token, REVIEW_THREAD_QUERY, variables, reading);
+        let Some(node) = data.await?.and_then(|data| data.node) else {
             return Ok(None);
         };
         let Some(resolved) = node.is_resolved else {
@@ -401,26 +379,12 @@ impl GitHubApp {
         let mut threads = Vec::new();
         let mut after = None::<String>;
         loop {
-            let request = self
-                .request(Method::POST, "/graphql")
-                .bearer_auth(&token)
-                .json(&serde_json::json!({
-                    "query": PULL_REQUEST_THREADS_QUERY,
-                    "variables": { "owner": owner, "name": name, "number": number, "after": after },
-                }));
-            let Some(answer) =
-                send::<GraphQlAnswer<PullRequestThreadsData>>(request, "/graphql").await?
-            else {
-                return Ok(threads);
-            };
-            if let Some(error) = answer.errors.first() {
-                return Err(unavailable(format!(
-                    "GitHub could not list the review threads of {full_name}#{number}: {}",
-                    error.message
-                )));
-            }
-            let Some(page) = answer
-                .data
+            let variables = serde_json::json!({ "owner": owner, "name": name, "number": number, "after": after });
+            let reading = || format!("list the review threads of {full_name}#{number}");
+            let query = PULL_REQUEST_THREADS_QUERY;
+            let data = self.graphql::<PullRequestThreadsData>(&token, query, variables, reading);
+            let Some(page) = data
+                .await?
                 .and_then(|data| data.repository)
                 .and_then(|repository| repository.pull_request)
                 .map(|pull_request| pull_request.review_threads)
@@ -458,21 +422,12 @@ impl GitHubApp {
                 "GitHub {answer} when Scope asked whether {login} can write to {full_name}."
             ))
         };
-        let Some(token) = self.installation_token(installation_id).await? else {
+        let username = url::form_urlencoded::byte_serialize(login.as_bytes()).collect::<String>();
+        let path = format!("/repos/{full_name}/collaborators/{username}/permission");
+        let call = (Method::GET, path.as_str(), ROUTE);
+        let Some(response) = self.installation_raw(installation_id, call, |r| r).await? else {
             return Ok(refused("refused an installation token".to_string()));
         };
-        let username = url::form_urlencoded::byte_serialize(login.as_bytes()).collect::<String>();
-        let request = self
-            .request(
-                Method::GET,
-                &format!("/repos/{full_name}/collaborators/{username}/permission"),
-            )
-            .bearer_auth(token);
-        let response = scope_service_runtime::outbound_http::send_traced(request, ROUTE)
-            .await
-            .map_err(|error| {
-                unavailable(format!("GitHub was unreachable: {}", error.without_url()))
-            })?;
         let status = response.status();
         if matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND) {
             return Ok(refused(format!("answered {status}")));
@@ -501,5 +456,29 @@ impl GitHubApp {
                 )),
             },
         )
+    }
+
+    async fn graphql<T: DeserializeOwned>(
+        &self,
+        token: &str,
+        query: &str,
+        variables: serde_json::Value,
+        reading: impl FnOnce() -> String,
+    ) -> Result<Option<T>, ApiError> {
+        let request = self
+            .request(Method::POST, "/graphql")
+            .bearer_auth(token)
+            .json(&serde_json::json!({ "query": query, "variables": variables }));
+        let Some(answer) = send::<GraphQlAnswer<T>>(request, "/graphql").await? else {
+            return Ok(None);
+        };
+        if let Some(error) = answer.errors.first() {
+            let message = &error.message;
+            return Err(unavailable(format!(
+                "GitHub could not {}: {message}",
+                reading()
+            )));
+        }
+        Ok(answer.data)
     }
 }

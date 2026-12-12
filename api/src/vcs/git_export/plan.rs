@@ -7,7 +7,7 @@ use crate::{
     state::AppState,
     vcs::{
         access::NativeRepo,
-        redaction::{Credit, credit},
+        read::{Credit, credit},
     },
 };
 use scope_domain::views::ZoneId;

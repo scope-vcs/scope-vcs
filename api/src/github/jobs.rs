@@ -129,23 +129,22 @@ impl GitHubApp {
         full_name: &str,
         job_id: u64,
     ) -> Result<Option<GitHubJobLogState>, ApiError> {
-        let Some(token) = self.installation_token(installation_id).await? else {
+        let path = format!("/repos/{full_name}/actions/jobs/{job_id}/logs");
+        let call = (
+            Method::GET,
+            path.as_str(),
+            "/repos/{owner}/{repo}/actions/jobs/{job_id}/logs",
+        );
+        let probe = self.installation_raw(installation_id, call, |request| {
+            request
+                .header(RANGE, "bytes=0-0")
+                .timeout(LOG_DOWNLOAD_TIMEOUT)
+        });
+        let Some(probe) = probe.await? else {
             return Err(unavailable(format!(
                 "GitHub installation {installation_id} no longer exists"
             )));
         };
-        let probe = scope_service_runtime::outbound_http::send_traced(
-            self.request(
-                Method::GET,
-                &format!("/repos/{full_name}/actions/jobs/{job_id}/logs"),
-            )
-            .bearer_auth(token)
-            .header(RANGE, "bytes=0-0")
-            .timeout(LOG_DOWNLOAD_TIMEOUT),
-            "/repos/{owner}/{repo}/actions/jobs/{job_id}/logs",
-        )
-        .await
-        .map_err(|error| unavailable(format!("GitHub was unreachable: {}", error.without_url())))?;
         match probe.status() {
             StatusCode::NOT_FOUND => return Ok(None),
             StatusCode::GONE => return Ok(Some(GitHubJobLogState::Expired)),

@@ -1,31 +1,32 @@
-pub(crate) mod blocking;
 pub(crate) mod command;
-mod credentials;
 pub(crate) mod http_backend;
 mod native;
 mod native_push;
-mod receive_pack;
-pub(crate) mod receive_protocol;
-pub(crate) mod transfer;
 pub(crate) mod upload;
 
-pub(crate) use credentials::git_read_scope_user;
-
-use crate::{config::*, error::ApiError, git::upload::*, state::AppState};
+use crate::{
+    auth::scope::require_scope_user, config::*, error::ApiError, git::upload::*,
+    persistence::unix_now, state::AppState,
+};
 use axum::{
     Json,
     body::{Body, Bytes, to_bytes},
     extract::{Path, Query, Request, State},
     http::{
         HeaderMap, HeaderValue, StatusCode,
-        header::{CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, WWW_AUTHENTICATE},
+        header::{AUTHORIZATION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, WWW_AUTHENTICATE},
     },
     response::{IntoResponse, Response},
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use flate2::read::GzDecoder;
+use futures_util::{Stream, StreamExt as _};
+use scope_domain::account::UserAccount;
 use scope_domain::views::ViewId;
+use scope_git_process::ProcessLimits;
 use serde::Deserialize;
 use std::{io::Read, time::Duration};
+use tokio::time::Instant;
 use tracing::Instrument as _;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,7 +156,7 @@ async fn git_v2_capabilities(
                 Err(error) => return git_advertisement_error(error.into_public_message()),
             };
             let timeout = state.runtime_budgets.git_command_timeout();
-            blocking::run(move || {
+            run_blocking(move || {
                 let _permit = permit;
                 upload::v2_capabilities(timeout)
             })
@@ -263,7 +264,7 @@ pub(crate) async fn git_upload_pack_rpc(
         Err(_) => return git_upload_pack_error("Git upload-pack body read timed out; retry fetch"),
     };
     let decode_headers = headers.clone();
-    let (body, permit) = match blocking::run(move || {
+    let (body, permit) = match run_blocking(move || {
         decode_git_request_body(&decode_headers, body, MAX_UPLOAD_PACK_BYTES)
             .map(|body| (body, permit))
     })
@@ -323,5 +324,128 @@ impl ReceivePackBody {
             content_length,
             content_type,
         })
+    }
+}
+
+pub(crate) async fn run_blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
+) -> Result<T, ApiError> {
+    let span = tracing::Span::current();
+    tokio::task::spawn_blocking(move || span.in_scope(work))
+        .await
+        .map_err(|error| {
+            ApiError::internal_message(format!("Git blocking operation failed: {error}"))
+        })?
+}
+
+pub(crate) fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    tokio::runtime::Handle::current().block_on(future)
+}
+
+pub(crate) async fn git_read_scope_user(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<UserAccount, ApiError> {
+    let Some(value) = headers.get(AUTHORIZATION) else {
+        return Err(ApiError::unauthorized("Git credentials required"));
+    };
+    let value = value
+        .to_str()
+        .map_err(|_| ApiError::unauthorized("invalid authorization header"))?;
+
+    if let Some(encoded) = value.strip_prefix("Basic ") {
+        let (username, password) = basic_auth_parts(encoded)?;
+        let token = password.trim();
+        if username.trim() != "scope" || !token.starts_with(CLI_SESSION_TOKEN_PREFIX) {
+            return Err(invalid_git_credentials());
+        }
+        return state
+            .cli_auth()
+            .verify_session_token(token, unix_now()?)
+            .await
+            .map_err(git_credential_error);
+    }
+
+    require_scope_user(state, headers)
+        .await
+        .map_err(git_credential_error)
+}
+
+fn basic_auth_parts(encoded: &str) -> Result<(String, String), ApiError> {
+    let decoded = BASE64
+        .decode(encoded.trim())
+        .map_err(|_| ApiError::unauthorized("invalid basic authorization"))?;
+    let decoded = String::from_utf8(decoded)
+        .map_err(|_| ApiError::unauthorized("invalid basic authorization"))?;
+    let (username, password) = decoded.split_once(':').unwrap_or((decoded.as_str(), ""));
+    Ok((username.to_string(), password.to_string()))
+}
+
+fn invalid_git_credentials() -> ApiError {
+    ApiError::unauthorized("invalid Git credentials")
+}
+
+fn git_credential_error(error: ApiError) -> ApiError {
+    if error.status() == StatusCode::UNAUTHORIZED {
+        invalid_git_credentials()
+    } else {
+        error
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GitTransferLimits {
+    pub(crate) idle: Duration,
+    pub(crate) pack_processing: Duration,
+    pub(crate) total: Duration,
+}
+
+impl GitTransferLimits {
+    pub(crate) fn streaming_process(self) -> ProcessLimits {
+        ProcessLimits::new(self.total).with_stdout_idle_timeout(self.idle)
+    }
+
+    pub(crate) fn start(self) -> GitTransferClock {
+        GitTransferClock {
+            idle: self.idle,
+            pack_processing: self.pack_processing,
+            deadline: Instant::now() + self.total,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GitTransferClock {
+    idle: Duration,
+    pack_processing: Duration,
+    deadline: Instant,
+}
+
+impl GitTransferClock {
+    pub(crate) fn deadline(self) -> Instant {
+        self.deadline
+    }
+
+    pub(crate) fn pack_processing_deadline(self) -> Instant {
+        (Instant::now() + self.pack_processing).min(self.deadline)
+    }
+
+    pub(crate) async fn next_upload_chunk<S>(
+        self,
+        chunks: &mut S,
+    ) -> Result<Option<S::Item>, ApiError>
+    where
+        S: Stream + Unpin,
+    {
+        let idle_deadline = Instant::now() + self.idle;
+        tokio::time::timeout_at(idle_deadline.min(self.deadline), chunks.next())
+            .await
+            .map_err(|_| {
+                ApiError::infrastructure_unavailable(if idle_deadline < self.deadline {
+                    "git request upload stalled"
+                } else {
+                    "git request upload timed out"
+                })
+            })
     }
 }
