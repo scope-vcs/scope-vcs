@@ -15,7 +15,6 @@ use crate::{
 use scope_media_storage::MediaStorage;
 use scope_postgres::db::{MetadataStore, RepoChangeListener};
 use scope_product_analytics::{EventSource, ProductAnalytics};
-use scope_storage::ObjectStore;
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::Semaphore;
 
@@ -31,7 +30,6 @@ pub struct AppState {
     pub(crate) data_dir: Arc<PathBuf>,
     pub(crate) clerk: ClerkVerifier,
     pub(crate) auth_cache: AuthCache,
-    pub(crate) object_store: Arc<dyn ObjectStore>,
     pub(crate) media_storage: MediaStorage,
     pub(crate) media_tokens: MediaTokenSigner,
     pub(crate) media_upload_slots: Arc<Semaphore>,
@@ -169,7 +167,6 @@ impl AppState {
             data_dir: storage.data_dir,
             clerk: integrations.clerk,
             auth_cache: AuthCache::default(),
-            object_store: storage.object_store,
             media_storage: storage.media.storage,
             media_tokens: storage.media.tokens,
             media_upload_slots: storage.media.upload_slots,

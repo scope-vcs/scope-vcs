@@ -90,11 +90,7 @@ async fn mint_cli_session(
     let now_unix = unix_now()?;
     let auth = state.cli_auth();
     let grant = auth.create_exchange_grant(user, now_unix).await?;
-    let token = auth.exchange_grant(&grant.exchange_token, now_unix).await?;
-
-    Ok(Json(CliSessionTokenResponse {
-        session_token: token.session_token,
-        expires_at_unix: token.expires_at_unix,
-        identity: token.identity.into(),
-    }))
+    Ok(Json(
+        auth.exchange_grant(&grant.exchange_token, now_unix).await?,
+    ))
 }

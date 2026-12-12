@@ -20,7 +20,12 @@ const REPLAY_CLOCK_SKEW_MS: u64 = 5_000;
 pub(crate) const REQUEST_SUMMARY_REFRESH_VERSION: u64 = 0;
 
 macro_rules! repo_change_reasons {
-    ($($reason:ident => $name:literal),+ $(,)?) => {
+    (@flags) => { (false, false) };
+    (@flags access) => { (true, false) };
+    (@flags visibility) => { (false, true) };
+    (@flags access visibility) => { (true, true) };
+    (@flags visibility access) => { (true, true) };
+    ($($reason:ident => $name:literal $($flag:ident)*),+ $(,)?) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub(crate) enum RepoChangeReason {
             $($reason),+
@@ -34,20 +39,32 @@ macro_rules! repo_change_reasons {
                     $(Self::$reason => $name),+
                 }
             }
+
+            pub(crate) fn affects_repository_access(self) -> bool {
+                match self {
+                    $(Self::$reason => repo_change_reasons!(@flags $($flag)*).0),+
+                }
+            }
+
+            fn affects_request_visibility(self) -> bool {
+                match self {
+                    $(Self::$reason => repo_change_reasons!(@flags $($flag)*).1),+
+                }
+            }
         }
     };
 }
 
 repo_change_reasons! {
-    Redacted => "repo-changed",
-    Lagged => "lagged",
-    RepoDeleted => "repo-deleted",
-    ConfigApplied => "config-applied",
+    Redacted => "repo-changed" access visibility,
+    Lagged => "lagged" access visibility,
+    RepoDeleted => "repo-deleted" access,
+    ConfigApplied => "config-applied" access,
     MetadataUpdated => "metadata-updated",
-    RequestMerged => "request-merged",
-    RequestDeleted => "request-deleted",
-    RequestClosed => "request-closed",
-    RequestReopened => "request-reopened",
+    RequestMerged => "request-merged" access visibility,
+    RequestDeleted => "request-deleted" visibility,
+    RequestClosed => "request-closed" visibility,
+    RequestReopened => "request-reopened" visibility,
     RequestStarted => "request-started",
     RequestIdentityEdited => "request-identity-edited",
     RequestWorkChanged => "request-work-changed",
@@ -56,15 +73,15 @@ repo_change_reasons! {
     RequestRevised => "request-revised",
     RequestChecksUpdated => "request-checks-updated",
     RequestStackUpdated => "request-stack-updated",
-    MemberAdded => "member-added",
-    InviteUpdated => "invite-updated",
-    MemberPermissionsChanged => "member-permissions-changed",
-    InviteRevoked => "invite-revoked",
-    MemberRemoved => "member-removed",
-    ContributorDeleted => "contributor-deleted",
-    FirstPushApplied => "first-push-applied",
-    PushReceived => "push-received",
-    RequestSubmitted => "request-submitted",
+    MemberAdded => "member-added" access,
+    InviteUpdated => "invite-updated" access,
+    MemberPermissionsChanged => "member-permissions-changed" access,
+    InviteRevoked => "invite-revoked" access,
+    MemberRemoved => "member-removed" access,
+    ContributorDeleted => "contributor-deleted" access,
+    FirstPushApplied => "first-push-applied" access,
+    PushReceived => "push-received" access,
+    RequestSubmitted => "request-submitted" visibility,
     RequestRated => "request-rated",
     RequestInviteeAdded => "request-invitee-added",
     RequestInviteeRemoved => "request-invitee-removed",
@@ -78,42 +95,6 @@ impl RepoChangeReason {
             .iter()
             .copied()
             .find(|known| known.as_str() == reason)
-    }
-
-    pub(crate) fn affects_repository_access(self) -> bool {
-        match self {
-            Self::Redacted
-            | Self::Lagged
-            | Self::RepoDeleted
-            | Self::ConfigApplied
-            | Self::MemberAdded
-            | Self::InviteUpdated
-            | Self::MemberPermissionsChanged
-            | Self::InviteRevoked
-            | Self::MemberRemoved
-            | Self::ContributorDeleted
-            | Self::FirstPushApplied
-            | Self::PushReceived
-            | Self::RequestMerged => true,
-            Self::MetadataUpdated
-            | Self::RequestDeleted
-            | Self::RequestClosed
-            | Self::RequestReopened
-            | Self::RequestStarted
-            | Self::RequestIdentityEdited
-            | Self::RequestWorkChanged
-            | Self::RequestLinksChanged
-            | Self::RequestInviteeLeft
-            | Self::RequestRevised
-            | Self::RequestChecksUpdated
-            | Self::RequestStackUpdated
-            | Self::RequestSubmitted
-            | Self::RequestRated
-            | Self::RequestInviteeAdded
-            | Self::RequestInviteeRemoved
-            | Self::RequestAttentionChanged
-            | Self::GitHubConnectionChanged => false,
-        }
     }
 }
 
@@ -138,18 +119,7 @@ fn affects_request_visibility(kind: &RepoChangeKind) -> bool {
     match kind {
         RepoChangeKind::Lagged | RepoChangeKind::RequestStateChanged { .. } => true,
         RepoChangeKind::RepositoryChanged { reason } => {
-            RepoChangeReason::parse(reason).is_none_or(|reason| {
-                matches!(
-                    reason,
-                    RepoChangeReason::Redacted
-                        | RepoChangeReason::Lagged
-                        | RepoChangeReason::RequestDeleted
-                        | RepoChangeReason::RequestClosed
-                        | RepoChangeReason::RequestReopened
-                        | RepoChangeReason::RequestSubmitted
-                        | RepoChangeReason::RequestMerged
-                )
-            })
+            RepoChangeReason::parse(reason).is_none_or(RepoChangeReason::affects_request_visibility)
         }
         RepoChangeKind::Synced { .. }
         | RepoChangeKind::DependenciesChanged
@@ -452,63 +422,39 @@ impl RepoChangeBus {
     }
 }
 
-pub(crate) fn repository_change_event(
+pub(crate) fn repo_event(
     incarnation: &RepositoryIncarnation,
     version: u64,
-    reason: RepoChangeReason,
+    kind: RepoChangeKind,
 ) -> RepoChangeEvent {
     RepoChangeEvent {
         repo_id: incarnation.repository_id().to_string(),
         incarnation_id: incarnation.incarnation_id().to_string(),
         version,
-        kind: match reason {
-            RepoChangeReason::Lagged => RepoChangeKind::Lagged,
-            reason @ (RepoChangeReason::Redacted
-            | RepoChangeReason::RepoDeleted
-            | RepoChangeReason::ConfigApplied
-            | RepoChangeReason::MetadataUpdated
-            | RepoChangeReason::RequestMerged
-            | RepoChangeReason::RequestDeleted
-            | RepoChangeReason::RequestClosed
-            | RepoChangeReason::RequestReopened
-            | RepoChangeReason::RequestStarted
-            | RepoChangeReason::RequestIdentityEdited
-            | RepoChangeReason::RequestWorkChanged
-            | RepoChangeReason::RequestLinksChanged
-            | RepoChangeReason::RequestInviteeLeft
-            | RepoChangeReason::RequestRevised
-            | RepoChangeReason::RequestChecksUpdated
-            | RepoChangeReason::RequestStackUpdated
-            | RepoChangeReason::MemberAdded
-            | RepoChangeReason::InviteUpdated
-            | RepoChangeReason::MemberPermissionsChanged
-            | RepoChangeReason::InviteRevoked
-            | RepoChangeReason::MemberRemoved
-            | RepoChangeReason::ContributorDeleted
-            | RepoChangeReason::FirstPushApplied
-            | RepoChangeReason::PushReceived
-            | RepoChangeReason::RequestSubmitted
-            | RepoChangeReason::RequestRated
-            | RepoChangeReason::RequestInviteeAdded
-            | RepoChangeReason::RequestInviteeRemoved
-            | RepoChangeReason::RequestAttentionChanged
-            | RepoChangeReason::GitHubConnectionChanged) => RepoChangeKind::RepositoryChanged {
-                reason: reason.as_str().to_string(),
-            },
-        },
+        kind,
     }
+}
+
+pub(crate) fn repository_change_event(
+    incarnation: &RepositoryIncarnation,
+    version: u64,
+    reason: RepoChangeReason,
+) -> RepoChangeEvent {
+    let kind = if reason == RepoChangeReason::Lagged {
+        RepoChangeKind::Lagged
+    } else {
+        RepoChangeKind::RepositoryChanged {
+            reason: reason.as_str().to_string(),
+        }
+    };
+    repo_event(incarnation, version, kind)
 }
 
 pub(crate) fn synced_event(
     incarnation: &RepositoryIncarnation,
     through_unix_ms: u64,
 ) -> RepoChangeEvent {
-    RepoChangeEvent {
-        repo_id: incarnation.repository_id().to_string(),
-        incarnation_id: incarnation.incarnation_id().to_string(),
-        version: 0,
-        kind: RepoChangeKind::Synced { through_unix_ms },
-    }
+    repo_event(incarnation, 0, RepoChangeKind::Synced { through_unix_ms })
 }
 
 pub(crate) fn unix_now_ms() -> u64 {
@@ -526,17 +472,13 @@ pub(crate) fn request_timeline_change_event(
     through_position: u64,
     view: ViewId,
 ) -> RepoChangeEvent {
-    RepoChangeEvent {
-        repo_id: incarnation.repository_id().to_string(),
-        incarnation_id: incarnation.incarnation_id().to_string(),
-        version: 0,
-        kind: RepoChangeKind::RequestTimelineChanged {
-            request_id,
-            discussion_id,
-            through_position,
-            view: view.into(),
-        },
-    }
+    let kind = RepoChangeKind::RequestTimelineChanged {
+        request_id,
+        discussion_id,
+        through_position,
+        view: view.into(),
+    };
+    repo_event(incarnation, 0, kind)
 }
 
 impl crate::state::AppState {

@@ -1,7 +1,7 @@
 use crate::{
     repo_events::{
         REQUEST_SUMMARY_REFRESH_VERSION, RepoChangeEvent, RepoChangeKind, RepoChangeReason,
-        repository_change_event, request_timeline_change_event,
+        repo_event, repository_change_event, request_timeline_change_event,
     },
     runtime_role::RuntimeRole,
     state::AppState,
@@ -9,55 +9,41 @@ use crate::{
 use scope_domain::{repository::RepositoryIncarnation, requests::Request, views::ViewId};
 use scope_product_analytics::ProductEvent;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Wakeup {
-    AutoMerge,
-    ClerkUserDeletion,
-    GitHubJobLogs,
-    GitHubJobReads,
-    GitHubPullRequests,
-    GitHubPushes,
-    GitHubReviewBotStatuses,
-    GitHubIssueImports,
-    GitHubReviewImports,
-    GitHubRunImports,
-    GitHubWebhookDeliveries,
-    InviteEmails,
+macro_rules! wakeups {
+    ($($wakeup:ident => $name:literal),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(crate) enum Wakeup {
+            $($wakeup),+
+        }
+
+        impl Wakeup {
+            pub(crate) const ALL: [Self; [$($name),+].len()] = [$(Self::$wakeup),+];
+
+            pub(crate) fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$wakeup => $name),+
+                }
+            }
+        }
+    };
+}
+
+wakeups! {
+    AutoMerge => "auto_merge",
+    ClerkUserDeletion => "clerk_user_deletion",
+    GitHubJobLogs => "github_job_logs",
+    GitHubJobReads => "github_job_reads",
+    GitHubPullRequests => "github_pull_requests",
+    GitHubPushes => "github_pushes",
+    GitHubReviewBotStatuses => "github_review_bot_statuses",
+    GitHubIssueImports => "github_issue_imports",
+    GitHubReviewImports => "github_review_imports",
+    GitHubRunImports => "github_run_imports",
+    GitHubWebhookDeliveries => "github_webhook_deliveries",
+    InviteEmails => "invite_emails",
 }
 
 impl Wakeup {
-    pub(crate) const ALL: [Self; 12] = [
-        Self::AutoMerge,
-        Self::ClerkUserDeletion,
-        Self::GitHubJobLogs,
-        Self::GitHubJobReads,
-        Self::GitHubPullRequests,
-        Self::GitHubPushes,
-        Self::GitHubReviewBotStatuses,
-        Self::GitHubIssueImports,
-        Self::GitHubReviewImports,
-        Self::GitHubRunImports,
-        Self::GitHubWebhookDeliveries,
-        Self::InviteEmails,
-    ];
-
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::AutoMerge => "auto_merge",
-            Self::ClerkUserDeletion => "clerk_user_deletion",
-            Self::GitHubJobLogs => "github_job_logs",
-            Self::GitHubJobReads => "github_job_reads",
-            Self::GitHubPullRequests => "github_pull_requests",
-            Self::GitHubPushes => "github_pushes",
-            Self::GitHubReviewBotStatuses => "github_review_bot_statuses",
-            Self::GitHubIssueImports => "github_issue_imports",
-            Self::GitHubReviewImports => "github_review_imports",
-            Self::GitHubRunImports => "github_run_imports",
-            Self::GitHubWebhookDeliveries => "github_webhook_deliveries",
-            Self::InviteEmails => "invite_emails",
-        }
-    }
-
     pub(crate) fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|wakeup| wakeup.as_str() == name)
     }
@@ -73,6 +59,18 @@ pub(crate) enum AfterCommit {
 }
 
 impl AfterCommit {
+    fn live(
+        incarnation: &RepositoryIncarnation,
+        version: u64,
+        kind: RepoChangeKind,
+        description: &'static str,
+    ) -> Self {
+        Self::Live {
+            event: repo_event(incarnation, version, kind),
+            description,
+        }
+    }
+
     pub(crate) fn repo_change(
         incarnation: &RepositoryIncarnation,
         version: u64,
@@ -92,18 +90,16 @@ impl AfterCommit {
     }
 
     pub(crate) fn request_state(incarnation: &RepositoryIncarnation, request: &Request) -> Self {
-        Self::Live {
-            event: RepoChangeEvent {
-                repo_id: incarnation.repository_id().to_string(),
-                incarnation_id: incarnation.incarnation_id().to_string(),
-                version: REQUEST_SUMMARY_REFRESH_VERSION,
-                kind: RepoChangeKind::RequestStateChanged {
-                    request_id: request.id.clone(),
-                    view: request.view.clone().into(),
-                },
-            },
-            description: "request state",
-        }
+        let kind = RepoChangeKind::RequestStateChanged {
+            request_id: request.id.clone(),
+            view: request.view.clone().into(),
+        };
+        Self::live(
+            incarnation,
+            REQUEST_SUMMARY_REFRESH_VERSION,
+            kind,
+            "request state",
+        )
     }
 
     pub(crate) fn request_timeline(
@@ -126,54 +122,26 @@ impl AfterCommit {
     }
 
     pub(crate) fn dependencies_changed(incarnation: &RepositoryIncarnation, version: u64) -> Self {
-        Self::Live {
-            event: RepoChangeEvent {
-                repo_id: incarnation.repository_id().to_string(),
-                incarnation_id: incarnation.incarnation_id().to_string(),
-                version,
-                kind: RepoChangeKind::DependenciesChanged,
-            },
-            description: "dependency report change",
-        }
+        let kind = RepoChangeKind::DependenciesChanged;
+        Self::live(incarnation, version, kind, "dependency report change")
     }
 
     pub(crate) fn github_workflow_runs(incarnation: &RepositoryIncarnation) -> Self {
-        Self::Live {
-            event: RepoChangeEvent {
-                repo_id: incarnation.repository_id().to_string(),
-                incarnation_id: incarnation.incarnation_id().to_string(),
-                version: 0,
-                kind: RepoChangeKind::GitHubWorkflowRunsChanged,
-            },
-            description: "GitHub workflow run",
-        }
+        let kind = RepoChangeKind::GitHubWorkflowRunsChanged;
+        Self::live(incarnation, 0, kind, "GitHub workflow run")
     }
 
     pub(crate) fn github_workflow_run(
         incarnation: &RepositoryIncarnation,
         github_run_id: u64,
     ) -> Self {
-        Self::Live {
-            event: RepoChangeEvent {
-                repo_id: incarnation.repository_id().to_string(),
-                incarnation_id: incarnation.incarnation_id().to_string(),
-                version: 0,
-                kind: RepoChangeKind::GitHubWorkflowRunChanged { github_run_id },
-            },
-            description: "GitHub workflow job",
-        }
+        let kind = RepoChangeKind::GitHubWorkflowRunChanged { github_run_id };
+        Self::live(incarnation, 0, kind, "GitHub workflow job")
     }
 
     pub(crate) fn github_workflow_runs_expired(incarnation: &RepositoryIncarnation) -> Self {
-        Self::Live {
-            event: RepoChangeEvent {
-                repo_id: incarnation.repository_id().to_string(),
-                incarnation_id: incarnation.incarnation_id().to_string(),
-                version: 0,
-                kind: RepoChangeKind::GitHubWorkflowRunsExpired,
-            },
-            description: "GitHub workflow run retention",
-        }
+        let kind = RepoChangeKind::GitHubWorkflowRunsExpired;
+        Self::live(incarnation, 0, kind, "GitHub workflow run retention")
     }
 }
 

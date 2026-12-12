@@ -1,15 +1,10 @@
-use crate::after_commit::Wakeup;
-use crate::background_work::{BackgroundLoop, BackgroundWork, Cadence, Readiness};
 use crate::{
     auth::tokens::random_token,
     clerk_backend::{CLERK_REQUEST_TIMEOUT, ClerkUserDeletion},
     error::ApiError,
-    persistence::unix_now,
     state::AppState,
 };
-use std::time::Duration;
 
-const POLL_INTERVAL: Duration = Duration::from_secs(30);
 const BATCH_SIZE: u64 = 5;
 
 const CLAIM_LEASE_SECS: u64 = BATCH_SIZE * CLERK_REQUEST_TIMEOUT.as_secs() + 60;
@@ -51,20 +46,4 @@ pub(crate) async fn delete_due_clerk_users(
         }
     }
     Ok(claimed.len())
-}
-
-impl BackgroundWork {
-    pub(crate) fn start_clerk_user_deletion(&mut self) {
-        self.spawn(
-            BackgroundLoop {
-                name: "Clerk user deletion pass",
-                cadence: Cadence::AfterPass {
-                    delay: POLL_INTERVAL,
-                    wakeup: Some(Wakeup::ClerkUserDeletion),
-                },
-                readiness: Readiness::SchemaRequired,
-            },
-            |state| async move { delete_due_clerk_users(&state, &unix_now).await },
-        );
-    }
 }

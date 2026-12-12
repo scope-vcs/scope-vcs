@@ -31,14 +31,7 @@ pub(crate) async fn start_cli_device_login(
         .cli_auth()
         .start_device_login(&app_origin, unix_now()?)
         .await?;
-
-    Ok(Json(DeviceLoginStartResponse {
-        device_code: login.device_code,
-        user_code: login.user_code,
-        verification_url: login.verification_url,
-        expires_at_unix: login.expires_at_unix,
-        poll_interval_secs: login.poll_interval_secs,
-    }))
+    Ok(Json(login))
 }
 
 pub(crate) async fn complete_cli_device_login(

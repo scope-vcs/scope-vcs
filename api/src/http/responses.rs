@@ -1,10 +1,43 @@
+macro_rules! response_enum {
+    ($response:ident { $($variant:ident),+ $(,)? }) => {
+        #[derive(Debug, Serialize)]
+        #[serde(rename_all = "snake_case")]
+        #[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
+        #[cfg_attr(feature = "type-export", ts(rename_all = "snake_case"))]
+        pub(crate) enum $response {
+            $($variant),+
+        }
+    };
+    ($response:ident => $domain:ident { $($variant:ident),+ $(,)? }) => {
+        response_enum!($response { $($variant),+ });
+
+        impl From<$domain> for $response {
+            fn from(value: $domain) -> Self {
+                match value {
+                    $($domain::$variant => Self::$variant),+
+                }
+            }
+        }
+    };
+}
+
+macro_rules! api_structs {
+    ($($derive:ident $name:ident {
+        $($(#[$field_meta:meta])* $field:ident: $type:ty),* $(,)?
+    })*) => {$(
+        #[derive(Debug, serde::$derive)]
+        #[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
+        pub(crate) struct $name {
+            $($(#[$field_meta])* pub(crate) $field: $type,)*
+        }
+    )*};
+}
+
 mod github;
-mod projections;
 mod repo_collaboration;
 mod requests;
 
 pub(crate) use github::*;
-pub(crate) use projections::*;
 pub(crate) use repo_collaboration::*;
 pub(crate) use requests::*;
 #[cfg(feature = "type-export")]
@@ -15,11 +48,13 @@ use scope_api_contract::{
 };
 pub(crate) use scope_api_contract::{HistoryEntryKind, ViewsTransition};
 
-use crate::error::ApiError;
+use crate::{error::ApiError, languages::language_breakdown};
 use scope_domain::{
     account::UserAccount,
+    policy::ScopePath,
     repository::RepoRecord,
     repository::access::{RepositoryAccess, can_read_repository},
+    repository::repo_relative_scope_path,
     views::Views,
 };
 use serde::{Deserialize, Serialize};
@@ -91,46 +126,124 @@ pub(crate) fn git_oid_response(value: String) -> Result<GitOid, ApiError> {
         .map_err(|error| ApiError::internal_message(format!("persisted {error}")))
 }
 
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct DeviceLoginCompleteResponse {
-    pub(crate) status: DeviceLoginStatus,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct BrowserLoginCompleteResponse {
-    pub(crate) callback_url: String,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct CliExchangeGrantResponse {
-    pub(crate) exchange_token: String,
-    pub(crate) expires_at_unix: u64,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct CliSessionsResponse {
-    pub(crate) sessions: Vec<CliSessionResponse>,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct CliSessionResponse {
-    pub(crate) id: String,
-    pub(crate) label: String,
-    pub(crate) created_at_unix: u64,
-    pub(crate) last_used_at_unix: Option<u64>,
-    pub(crate) expires_at_unix: u64,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct DeleteRepoResponse {
-    pub(crate) id: String,
-    pub(crate) deleted: bool,
+api_structs! {
+    Serialize DeviceLoginCompleteResponse { status: DeviceLoginStatus }
+    Serialize BrowserLoginCompleteResponse { callback_url: String }
+    Serialize CliExchangeGrantResponse { exchange_token: String, expires_at_unix: u64 }
+    Serialize CliSessionsResponse { sessions: Vec<CliSessionResponse> }
+    Serialize CliSessionResponse {
+        id: String,
+        label: String,
+        created_at_unix: u64,
+        last_used_at_unix: Option<u64>,
+        expires_at_unix: u64,
+    }
+    Serialize DeleteRepoResponse { id: String, deleted: bool }
+    Deserialize HistoryPageRequest {
+        feed: Option<HistoryFeed>,
+        view: Option<ViewId>,
+        before: Option<String>,
+        search: Option<String>,
+    }
+    Deserialize HistoryEntryRequest { view: Option<ViewId> }
+    Deserialize HistoryEntryFileDiffRequest {
+        commit_oid: Option<String>,
+        visibility_change: Option<String>,
+        view: Option<ViewId>,
+        path: String,
+        format: Option<ReviewFileDiffFormat>,
+    }
+    Deserialize RequestFileDiffRequest { path: String, format: Option<ReviewFileDiffFormat> }
+    Deserialize RepoFileContentRequest {
+        path: String,
+        view: Option<ViewId>,
+        request: Option<String>,
+        update: Option<String>,
+    }
+    Deserialize RepoFilesRequest {
+        view: Option<ViewId>,
+        request: Option<String>,
+        update: Option<String>,
+    }
+    Deserialize RepoLanguagesRequest { view: Option<ViewId> }
+    Serialize HistoryPageResponse {
+        feed: HistoryFeed,
+        view: ViewId,
+        repo_id: String,
+        generation: String,
+        head_oid: Option<String>,
+        entries: Vec<HistoryEntrySummaryResponse>,
+        next_cursor: Option<String>,
+    }
+    Serialize HistoryEntrySummaryResponse {
+        occurred_at_unix: Option<i64>,
+        id: String,
+        source_id: String,
+        parent_id: Option<String>,
+        kind: HistoryEntryKind,
+        author: Option<String>,
+        message: String,
+        file_change_count: usize,
+        visibility_summary: HistoryVisibilitySummaryResponse,
+        views: Option<ViewsTransition>,
+    }
+    Serialize HistoryEntryDetailResponse {
+        native_commits: Option<HistoryNativeCommitsResponse>,
+        view: ViewId,
+        repo_id: String,
+        occurred_at_unix: Option<i64>,
+        id: String,
+        source_id: String,
+        older_source_id: Option<String>,
+        newer_source_id: Option<String>,
+        kind: HistoryEntryKind,
+        author: Option<String>,
+        message: String,
+        file_change_count: usize,
+        visibility_summary: HistoryVisibilitySummaryResponse,
+        files: Vec<HistoryEntryFileResponse>,
+        visibility_changes: Vec<HistoryVisibilityChangeResponse>,
+        views: Option<ViewsTransition>,
+    }
+    Serialize HistoryNativeCommitsResponse {
+        view: ViewId,
+        commits: Vec<NativeHistoryCommitResponse>,
+    }
+    Serialize NativeHistoryCommitResponse {
+        oid: String,
+        parent_oids: Vec<String>,
+        tree_oid: String,
+        author: String,
+        message: String,
+        occurred_at_unix: i64,
+        files: Vec<HistoryEntryFileResponse>,
+    }
+    Serialize HistoryVisibilitySummaryResponse { entered_count: usize, left_count: usize }
+    Serialize HistoryVisibilityChangeResponse {
+        id: String,
+        file: Option<HistoryEntryFileResponse>,
+        path: String,
+        old_label: ZoneId,
+        new_label: ZoneId,
+    }
+    Serialize HistoryEntryFileResponse {
+        path: String,
+        kind: FileChangeKind,
+        old_mode: Option<String>,
+        new_mode: Option<String>,
+        old_oid: Option<String>,
+        new_oid: Option<String>,
+        label: ZoneId,
+    }
+    Serialize RepoFileResponse { path: String, oid: String, tracked: bool, label: ZoneId }
+    Serialize RepoLanguageResponse { name: String, color: String, bytes: u64 }
+    Serialize RepoFileContentResponse {
+        path: String,
+        oid: String,
+        label: ZoneId,
+        size_bytes: u64,
+        content: ReviewFileContentResponse,
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -144,161 +257,10 @@ pub(crate) enum HistoryFeed {
     Visibility,
 }
 
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct HistoryPageRequest {
-    pub(crate) feed: Option<HistoryFeed>,
-    pub(crate) view: Option<ViewId>,
-    pub(crate) before: Option<String>,
-    pub(crate) search: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct HistoryEntryRequest {
-    pub(crate) view: Option<ViewId>,
-}
-
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct HistoryEntryFileDiffRequest {
-    pub(crate) commit_oid: Option<String>,
-    pub(crate) visibility_change: Option<String>,
-    pub(crate) view: Option<ViewId>,
-    pub(crate) path: String,
-    pub(crate) format: Option<ReviewFileDiffFormat>,
-}
-
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct RequestFileDiffRequest {
-    pub(crate) path: String,
-    pub(crate) format: Option<ReviewFileDiffFormat>,
-}
-
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct RepoFileContentRequest {
-    pub(crate) path: String,
-    pub(crate) view: Option<ViewId>,
-    pub(crate) request: Option<String>,
-    pub(crate) update: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct RepoFilesRequest {
-    pub(crate) view: Option<ViewId>,
-    pub(crate) request: Option<String>,
-    pub(crate) update: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct RepoLanguagesRequest {
-    pub(crate) view: Option<ViewId>,
-}
-
 pub(crate) use scope_api_contract::{
     ReviewFileContentResponse, ReviewFileDiffFormat, ReviewFileDiffResponse,
     ReviewFilePatchResponse, ReviewTextMetricsResponse,
 };
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct HistoryPageResponse {
-    pub(crate) feed: HistoryFeed,
-    pub(crate) view: ViewId,
-    pub(crate) repo_id: String,
-    pub(crate) generation: String,
-    pub(crate) head_oid: Option<String>,
-    pub(crate) entries: Vec<HistoryEntrySummaryResponse>,
-    pub(crate) next_cursor: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct HistoryEntrySummaryResponse {
-    pub(crate) occurred_at_unix: Option<i64>,
-    pub(crate) id: String,
-    pub(crate) source_id: String,
-    pub(crate) parent_id: Option<String>,
-    pub(crate) kind: HistoryEntryKind,
-    pub(crate) author: Option<String>,
-    pub(crate) message: String,
-    pub(crate) file_change_count: usize,
-    pub(crate) visibility_summary: HistoryVisibilitySummaryResponse,
-    pub(crate) views: Option<ViewsTransition>,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct HistoryEntryDetailResponse {
-    pub(crate) native_commits: Option<HistoryNativeCommitsResponse>,
-    pub(crate) view: ViewId,
-    pub(crate) repo_id: String,
-    pub(crate) occurred_at_unix: Option<i64>,
-    pub(crate) id: String,
-    pub(crate) source_id: String,
-    pub(crate) older_source_id: Option<String>,
-    pub(crate) newer_source_id: Option<String>,
-    pub(crate) kind: HistoryEntryKind,
-    pub(crate) author: Option<String>,
-    pub(crate) message: String,
-    pub(crate) file_change_count: usize,
-    pub(crate) visibility_summary: HistoryVisibilitySummaryResponse,
-    pub(crate) files: Vec<HistoryEntryFileResponse>,
-    pub(crate) visibility_changes: Vec<HistoryVisibilityChangeResponse>,
-    pub(crate) views: Option<ViewsTransition>,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct HistoryNativeCommitsResponse {
-    pub(crate) view: ViewId,
-    pub(crate) commits: Vec<NativeHistoryCommitResponse>,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct NativeHistoryCommitResponse {
-    pub(crate) oid: String,
-    pub(crate) parent_oids: Vec<String>,
-    pub(crate) tree_oid: String,
-    pub(crate) author: String,
-    pub(crate) message: String,
-    pub(crate) occurred_at_unix: i64,
-    pub(crate) files: Vec<HistoryEntryFileResponse>,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct HistoryVisibilitySummaryResponse {
-    pub(crate) entered_count: usize,
-    pub(crate) left_count: usize,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct HistoryVisibilityChangeResponse {
-    pub(crate) id: String,
-    pub(crate) file: Option<HistoryEntryFileResponse>,
-    pub(crate) path: String,
-    pub(crate) old_label: ZoneId,
-    pub(crate) new_label: ZoneId,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct HistoryEntryFileResponse {
-    pub(crate) path: String,
-    pub(crate) kind: FileChangeKind,
-    pub(crate) old_mode: Option<String>,
-    pub(crate) new_mode: Option<String>,
-    pub(crate) old_oid: Option<String>,
-    pub(crate) new_oid: Option<String>,
-    pub(crate) label: ZoneId,
-}
 
 pub(crate) fn repo_summary_for_access(
     record: &RepoRecord,
@@ -369,4 +331,23 @@ pub(crate) fn repository_git_remote_url(
         git_origin.trim_end_matches('/'),
         scope_api_contract::routes::git_repo(view.as_str(), owner, repo)
     )
+}
+
+pub(crate) fn language_responses(file_sizes: &[(String, u64)]) -> Vec<RepoLanguageResponse> {
+    language_breakdown(
+        file_sizes
+            .iter()
+            .map(|(path, bytes)| (path.as_str(), *bytes)),
+    )
+    .into_iter()
+    .map(|share| RepoLanguageResponse {
+        name: share.name.to_string(),
+        color: share.color.to_string(),
+        bytes: share.bytes,
+    })
+    .collect()
+}
+
+pub(crate) fn repo_scope_path(path: &str) -> Result<ScopePath, ApiError> {
+    repo_relative_scope_path(path).map_err(ApiError::bad_request)
 }
