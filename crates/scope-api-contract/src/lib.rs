@@ -1,3 +1,6 @@
+#[macro_use]
+mod macros;
+
 pub mod attachments;
 mod error;
 mod git_oid;

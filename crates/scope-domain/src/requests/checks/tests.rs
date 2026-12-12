@@ -1,5 +1,7 @@
 use super::*;
-use crate::github::connection::GitHubConnection;
+use crate::github::connection::{
+    GitHubConnection, GitHubConnectionStatus, GitHubDisconnectReason, GitHubRepositoryVisibility,
+};
 
 fn context(request_id: impl Into<String>, head_oid: impl Into<String>) -> RequestCheckContext {
     RequestCheckContext::new(request_id, "revision_1", head_oid, 1, "f".repeat(40)).unwrap()
@@ -35,6 +37,29 @@ fn github_run(
     }
 }
 
+fn results(github: GitHubCheckResults) -> RequestCheckResults {
+    RequestCheckResults {
+        github,
+        withheld_from_github: Vec::new(),
+        canonical_main_oid: None,
+    }
+}
+
+fn connection(publishes_main: bool) -> GitHubConnection {
+    GitHubConnection {
+        repository_id: "owner/repo".into(),
+        installation_id: 7,
+        github_repository_id: 42,
+        github_full_name: "octo/repo".into(),
+        connected_by: None,
+        connected_at_unix: 1,
+        status: GitHubConnectionStatus::Connected,
+        visibility: GitHubRepositoryVisibility::Private,
+        review_bots: Default::default(),
+        publishes_main,
+    }
+}
+
 #[test]
 fn approval_starts_waiting_checks_once() {
     let mut evaluation = RequestCheckEvaluation::awaiting_approval(
@@ -66,16 +91,8 @@ fn the_latest_github_run_on_the_tested_commit_decides_each_required_name() {
     )
     .unwrap();
     let outcome = |runs: Vec<GitHubCheckRun>| {
-        request_checks_outcome(
-            "req_1",
-            HEAD,
-            Some(&started),
-            &RequestCheckResults {
-                github: GitHubCheckResults::Connected(runs),
-                withheld_from_github: Vec::new(),
-                canonical_main_oid: None,
-            },
-        )
+        let results = results(GitHubCheckResults::Connected(runs));
+        request_checks_outcome("req_1", HEAD, Some(&started), &results)
     };
     let success = Some(GitHubCheckConclusion::Success);
     let failure = Some(GitHubCheckConclusion::Failure);
@@ -116,51 +133,26 @@ fn the_latest_github_run_on_the_tested_commit_decides_each_required_name() {
         ]),
         RequestChecksOutcome::Pending
     );
-    assert_eq!(
-        request_checks_outcome(
-            "req_1",
-            HEAD,
-            Some(&started),
-            &RequestCheckResults {
-                github: GitHubCheckResults::Disconnected,
-                withheld_from_github: Vec::new(),
-                canonical_main_oid: None,
-            },
-        ),
-        RequestChecksOutcome::ConfigurationError
-    );
     let awaiting =
         RequestCheckEvaluation::awaiting_approval(&context("req_1", HEAD), vec![github("test")], 1)
             .unwrap();
-    assert_eq!(
-        request_checks_outcome(
-            "req_1",
-            HEAD,
-            Some(&awaiting),
-            &RequestCheckResults {
-                github: GitHubCheckResults::Disconnected,
-                withheld_from_github: Vec::new(),
-                canonical_main_oid: None,
-            },
-        ),
-        RequestChecksOutcome::ConfigurationError
-    );
+    let disconnected = results(GitHubCheckResults::Disconnected);
+    for evaluation in [&started, &awaiting] {
+        assert_eq!(
+            request_checks_outcome("req_1", HEAD, Some(evaluation), &disconnected),
+            RequestChecksOutcome::ConfigurationError
+        );
+    }
 }
 
 #[test]
 fn a_request_withheld_from_a_public_github_repository_cannot_pass_and_says_why() {
     let started =
         RequestCheckEvaluation::started(&context("req_1", HEAD), vec![github("ci")], 1).unwrap();
-    let mut results = RequestCheckResults {
-        github: GitHubCheckResults::Connected(vec![github_run(
-            HEAD,
-            "ci",
-            1,
-            Some(GitHubCheckConclusion::Success),
-        )]),
-        withheld_from_github: Vec::new(),
-        canonical_main_oid: None,
-    };
+    let success = Some(GitHubCheckConclusion::Success);
+    let mut results = results(GitHubCheckResults::Connected(vec![github_run(
+        HEAD, "ci", 1, success,
+    )]));
     assert_eq!(
         request_checks_outcome("req_1", HEAD, Some(&started), &results),
         RequestChecksOutcome::Clear
@@ -178,19 +170,7 @@ fn a_request_withheld_from_a_public_github_repository_cannot_pass_and_says_why()
 
 #[test]
 fn a_push_is_revoked_by_a_disconnect_or_a_reconnect_elsewhere() {
-    use crate::github::connection::{GitHubConnectionStatus, GitHubDisconnectReason};
-    let connection = GitHubConnection {
-        repository_id: "owner/repo".into(),
-        installation_id: 7,
-        github_repository_id: 42,
-        github_full_name: "octo/repo".into(),
-        connected_by: None,
-        connected_at_unix: 1,
-        status: GitHubConnectionStatus::Connected,
-        visibility: crate::github::connection::GitHubRepositoryVisibility::Private,
-        review_bots: Default::default(),
-        publishes_main: false,
-    };
+    let connection = connection(false);
     let destination = GitHubPushDestination::of(&connection);
     assert!(destination.is_connected_through(&connection));
     for changed in [
@@ -233,19 +213,7 @@ fn paths_under_or_replacing_github_workflows_are_workflow_changes() {
 
 #[test]
 fn a_merged_carrier_closes_only_once_scope_main_is_published_and_github_main_lacks_its_head() {
-    use crate::github::connection::{GitHubConnectionStatus, GitHubRepositoryVisibility};
-    let connection = GitHubConnection {
-        repository_id: "owner/repo".into(),
-        installation_id: 7,
-        github_repository_id: 42,
-        github_full_name: "octo/repo".into(),
-        connected_by: None,
-        connected_at_unix: 1,
-        status: GitHubConnectionStatus::Connected,
-        visibility: GitHubRepositoryVisibility::Private,
-        review_bots: Default::default(),
-        publishes_main: true,
-    };
+    let connection = connection(true);
     let mut request = crate::requests::fixtures::open_request();
     request.lifecycle.merged_at_unix = Some(30);
     request.lifecycle.merged_main_oid = Some(HEAD.into());
@@ -290,22 +258,15 @@ fn a_merged_carrier_closes_only_once_scope_main_is_published_and_github_main_lac
         Some(GitHubMergeOutlook::Pending { retarget, .. }) => retarget,
         other => panic!("expected a pending merge, got {other:?}"),
     };
-    assert_eq!(
-        pending(outlook(false, true, GitHubMainContainment::Lacks)),
-        retarget
-    );
-    assert_eq!(
-        pending(outlook(true, false, GitHubMainContainment::Lacks)),
-        retarget
-    );
-    assert_eq!(
-        pending(outlook(false, false, GitHubMainContainment::Contains)),
-        retarget
-    );
-    assert_eq!(
-        pending(outlook(false, false, GitHubMainContainment::Unknown)),
-        retarget
-    );
+    for (scope_push_pending, main_publication_pending, github_main) in [
+        (false, true, GitHubMainContainment::Lacks),
+        (true, false, GitHubMainContainment::Lacks),
+        (false, false, GitHubMainContainment::Contains),
+        (false, false, GitHubMainContainment::Unknown),
+    ] {
+        let read = outlook(scope_push_pending, main_publication_pending, github_main);
+        assert_eq!(pending(read), retarget);
+    }
     assert_eq!(
         outlook(false, false, GitHubMainContainment::Lacks),
         Some(GitHubMergeOutlook::Never {

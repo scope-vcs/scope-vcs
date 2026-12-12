@@ -5,7 +5,7 @@ use crate::{
 };
 use scope_domain::{
     repository::RepositoryIncarnation,
-    requests::{StartRequestInput, StartRequestMutation},
+    requests::{RequestTimelineMutation, StartRequestInput},
 };
 use scope_postgres::db::OpenNativeAskCommand;
 use scope_product_analytics::{EventSource, ProductEvent};
@@ -17,7 +17,7 @@ pub(crate) async fn start_request(
     resolves: &[String],
     input: StartRequestInput,
     source: EventSource,
-) -> Result<StartRequestMutation, ApiError> {
+) -> Result<RequestTimelineMutation, ApiError> {
     let author_user_id = input.author_user_id.clone();
     let view = input.view.clone();
     let author_role = input.author_role;
@@ -48,7 +48,7 @@ pub(crate) async fn open_native_ask(
     state: &AppState,
     incarnation: &RepositoryIncarnation,
     command: OpenNativeAskCommand,
-) -> Result<StartRequestMutation, ApiError> {
+) -> Result<RequestTimelineMutation, ApiError> {
     let mutation = state
         .metadata
         .requests()

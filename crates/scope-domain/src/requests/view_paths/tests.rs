@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    repo_config::RepoConfigFileRule,
+    repo_config::fixtures::with_views,
     requests::fixtures::{agent, agent_zone, views_with_agent},
     views::ZoneId,
 };
@@ -10,20 +10,8 @@ fn config(default_zone: ZoneId) -> RepoConfig {
 }
 
 fn agent_config() -> RepoConfig {
-    let mut config = config(ZoneId::public());
-    config.views = views_with_agent();
-    config.files.rules = vec![
-        RepoConfigFileRule {
-            path: "/src/**".into(),
-            zone: agent_zone(),
-        },
-        RepoConfigFileRule {
-            path: "/ops/**".into(),
-            zone: ZoneId::private(),
-        },
-    ];
-    config.validate().unwrap();
-    config
+    let rules = [("/src/**", "agent"), ("/ops/**", "private")];
+    with_views(views_with_agent(), "public", &rules)
 }
 
 fn path(value: &str) -> ScopePath {

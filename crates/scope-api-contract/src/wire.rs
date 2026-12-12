@@ -30,50 +30,12 @@ use scope_domain::{
 };
 use serde::{Deserialize, Serialize};
 
-macro_rules! wire_enum {
-    ($(#[$meta:meta])* $wire:ident => $domain:ident { $($variant:ident),+ $(,)? }) => {
-        #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-        $(#[$meta])*
-        pub enum $wire {
-            $($variant),+
-        }
-
-        impl From<$domain> for $wire {
-            fn from(value: $domain) -> Self {
-                match value {
-                    $($domain::$variant => Self::$variant),+
-                }
-            }
-        }
-
-        impl From<$wire> for $domain {
-            fn from(value: $wire) -> Self {
-                match value {
-                    $($wire::$variant => Self::$variant),+
-                }
-            }
-        }
-    };
-}
-
-pub(crate) use wire_enum;
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct SessionIdentity {
-    pub user_id: String,
-    pub email: Option<String>,
-    pub email_verified: bool,
-}
-
-impl From<DomainSessionIdentity> for SessionIdentity {
-    fn from(value: DomainSessionIdentity) -> Self {
-        Self {
-            user_id: value.user_id,
-            email: value.email,
-            email_verified: value.email_verified,
-        }
+contract_types! {
+    #[derive(Eq, PartialEq)]
+    pub struct SessionIdentity: From<DomainSessionIdentity> {
+        pub user_id: String,
+        pub email: Option<String>,
+        pub email_verified: bool,
     }
 }
 
@@ -159,31 +121,14 @@ wire_enum!(
     }
 );
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RepositoryMemberPermissions {
-    pub can_push: bool,
-    pub can_change_file_visibility: bool,
-    pub view: ViewId,
-}
-
-impl From<DomainRepositoryMemberPermissions> for RepositoryMemberPermissions {
-    fn from(value: DomainRepositoryMemberPermissions) -> Self {
-        Self {
-            can_push: value.can_push,
-            can_change_file_visibility: value.can_change_file_visibility,
-            view: value.view.into(),
-        }
-    }
-}
-
-impl From<RepositoryMemberPermissions> for DomainRepositoryMemberPermissions {
-    fn from(value: RepositoryMemberPermissions) -> Self {
-        Self {
-            can_push: value.can_push,
-            can_change_file_visibility: value.can_change_file_visibility,
-            view: value.view.into(),
-        }
+contract_types! {
+    #[derive(Eq, PartialEq)]
+    pub struct RepositoryMemberPermissions:
+        From<DomainRepositoryMemberPermissions> + Into<DomainRepositoryMemberPermissions>
+    {
+        pub can_push: bool,
+        pub can_change_file_visibility: bool,
+        pub view: ViewId => into,
     }
 }
 
@@ -323,92 +268,81 @@ wire_enum!(
     GitHubAccountType => DomainGitHubAccountType { User, Bot, Organization }
 );
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RequestIdentityAuditFact {
-    pub title_sha256: String,
-    pub title_byte_count: u64,
-    pub description_sha256: String,
-    pub description_byte_count: u64,
-}
-
-impl From<DomainRequestIdentityAuditFact> for RequestIdentityAuditFact {
-    fn from(value: DomainRequestIdentityAuditFact) -> Self {
-        Self {
-            title_sha256: value.title_sha256,
-            title_byte_count: value.title_byte_count,
-            description_sha256: value.description_sha256,
-            description_byte_count: value.description_byte_count,
-        }
+contract_types! {
+    #[derive(Eq, PartialEq)]
+    pub struct RequestIdentityAuditFact: From<DomainRequestIdentityAuditFact> {
+        pub title_sha256: String,
+        pub title_byte_count: u64,
+        pub description_sha256: String,
+        pub description_byte_count: u64,
     }
-}
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub enum RequestEventPayload {
-    BaseRetargeted {
-        old_base: crate::RequestBase,
-        landed_head_oid: String,
-        main_oid: Option<String>,
-    },
-    Started {
-        identity: RequestIdentityAuditFact,
-    },
-    Submitted {
-        head_oid: String,
-    },
-    RevisionPushed {
-        old_head_oid: String,
-        new_head_oid: String,
-        note: Option<String>,
-    },
-    Merged {
-        head_oid: String,
-        main_oid: Option<String>,
-    },
-    Closed {
-        head_oid: Option<String>,
-    },
-    Reopened {
-        head_oid: Option<String>,
-    },
-    IdentityEdited {
-        before: RequestIdentityAuditFact,
-        after: RequestIdentityAuditFact,
-    },
-    WorkStarted {},
-    WorkReleased {},
-    ChangeAttached {
-        branch_name: String,
-    },
-    DiscussionResolved {
-        discussion_id: String,
-    },
-    DiscussionReopened {
-        discussion_id: String,
-    },
-    AutoMergeEnabled {
-        intent_id: String,
-        revision_id: String,
-        head_oid: String,
-    },
-    AutoMergeCancelled {
-        intent_id: String,
-        revision_id: String,
-        head_oid: String,
-    },
-    AutoMergeStopped {
-        intent_id: String,
-        revision_id: String,
-        head_oid: String,
-        reason: crate::RequestAutoMergeStopReason,
-    },
-    AutoMergeFulfilled {
-        intent_id: String,
-        revision_id: String,
-        head_oid: String,
-        main_oid: Option<String>,
-    },
+    #[derive(Eq, PartialEq)]
+    pub enum RequestEventPayload {
+        BaseRetargeted {
+            old_base: crate::RequestBase,
+            landed_head_oid: String,
+            main_oid: Option<String>,
+        },
+        Started {
+            identity: RequestIdentityAuditFact,
+        },
+        Submitted {
+            head_oid: String,
+        },
+        RevisionPushed {
+            old_head_oid: String,
+            new_head_oid: String,
+            note: Option<String>,
+        },
+        Merged {
+            head_oid: String,
+            main_oid: Option<String>,
+        },
+        Closed {
+            head_oid: Option<String>,
+        },
+        Reopened {
+            head_oid: Option<String>,
+        },
+        IdentityEdited {
+            before: RequestIdentityAuditFact,
+            after: RequestIdentityAuditFact,
+        },
+        WorkStarted {},
+        WorkReleased {},
+        ChangeAttached {
+            branch_name: String,
+        },
+        DiscussionResolved {
+            discussion_id: String,
+        },
+        DiscussionReopened {
+            discussion_id: String,
+        },
+        AutoMergeEnabled {
+            intent_id: String,
+            revision_id: String,
+            head_oid: String,
+        },
+        AutoMergeCancelled {
+            intent_id: String,
+            revision_id: String,
+            head_oid: String,
+        },
+        AutoMergeStopped {
+            intent_id: String,
+            revision_id: String,
+            head_oid: String,
+            reason: crate::RequestAutoMergeStopReason,
+        },
+        AutoMergeFulfilled {
+            intent_id: String,
+            revision_id: String,
+            head_oid: String,
+            main_oid: Option<String>,
+        },
+    }
 }
 
 impl TryFrom<DomainRequestEventPayload> for RequestEventPayload {
@@ -503,13 +437,14 @@ impl TryFrom<DomainRequestEventPayload> for RequestEventPayload {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RepoChangeEvent {
-    pub repo_id: String,
-    pub incarnation_id: String,
-    pub version: u64,
-    pub kind: RepoChangeKind,
+contract_types! {
+    #[derive(Eq, PartialEq)]
+    pub struct RepoChangeEvent {
+        pub repo_id: String,
+        pub incarnation_id: String,
+        pub version: u64,
+        pub kind: RepoChangeKind,
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -518,35 +453,36 @@ pub struct RepoChangeNotification {
     pub origin_id: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub enum RepoChangeKind {
-    Synced {
-        through_unix_ms: u64,
-    },
-    Lagged,
-    DependenciesChanged,
-    GitHubWorkflowRunsChanged,
-    GitHubWorkflowRunsExpired,
-    GitHubWorkflowRunChanged {
-        github_run_id: u64,
-    },
-    RepositoryChanged {
-        reason: String,
-    },
-    RequestStateChanged {
-        request_id: String,
-        view: ViewId,
-    },
-    RequestTimelineChanged {
-        request_id: String,
-        discussion_id: String,
-        through_position: u64,
-        view: ViewId,
-    },
-    RequestAttachmentChanged {
-        request_id: String,
-        attachment_id: String,
-        view: ViewId,
-    },
+contract_types! {
+    #[derive(Eq, PartialEq)]
+    pub enum RepoChangeKind {
+        Synced {
+            through_unix_ms: u64,
+        },
+        Lagged,
+        DependenciesChanged,
+        GitHubWorkflowRunsChanged,
+        GitHubWorkflowRunsExpired,
+        GitHubWorkflowRunChanged {
+            github_run_id: u64,
+        },
+        RepositoryChanged {
+            reason: String,
+        },
+        RequestStateChanged {
+            request_id: String,
+            view: ViewId,
+        },
+        RequestTimelineChanged {
+            request_id: String,
+            discussion_id: String,
+            through_position: u64,
+            view: ViewId,
+        },
+        RequestAttachmentChanged {
+            request_id: String,
+            attachment_id: String,
+            view: ViewId,
+        },
+    }
 }

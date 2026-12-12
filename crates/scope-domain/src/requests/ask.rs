@@ -1,9 +1,9 @@
 use super::{
     PUBLIC_OPEN_ASK_LIMIT, REQUEST_ASK_TEXT_MAX_BYTES, REQUEST_TITLE_MAX_BYTES, Request,
     RequestActor, RequestActorRole, RequestChange, RequestEvent, RequestEventKind,
-    RequestEventPayload, RequestTimelineMutation, StartRequestMutation, advance_request_activity,
-    ensure_event_id_available, ensure_request_matches, links::RESOLVE_INSTEAD_OF_ATTACHING,
-    request_actor_role, request_identity_audit_fact, validate_body_size,
+    RequestEventPayload, RequestTimelineMutation, advance_request_activity,
+    ensure_event_id_available, ensure_request_matches, lifecycle::started_request,
+    links::RESOLVE_INSTEAD_OF_ATTACHING, request_actor_role, validate_body_size,
     validate_chosen_request_name, validate_required, validate_start_request_view,
 };
 use crate::{
@@ -187,13 +187,8 @@ pub fn open_request_from_ask(
     facts: OpenRequestFromAskFacts,
     input: OpenRequestFromAskInput,
     views: &Views,
-) -> Result<StartRequestMutation, DomainError> {
-    if views.get(&input.view).is_none() {
-        return Err(DomainError::invalid_input(format!(
-            "this repository has no {} view",
-            input.view
-        )));
-    }
+) -> Result<RequestTimelineMutation, DomainError> {
+    ensure_view_exists(views, &input.view)?;
     if facts.github_issue_has_request {
         return Err(DomainError::conflict(
             "this GitHub issue already has a request",
@@ -227,14 +222,9 @@ pub fn open_native_ask_request(
     facts: OpenNativeAskFacts,
     input: OpenNativeAskInput,
     views: &Views,
-) -> Result<StartRequestMutation, DomainError> {
+) -> Result<RequestTimelineMutation, DomainError> {
     validate_required("asker user id", &input.asker_user_id)?;
-    if views.get(&input.view).is_none() {
-        return Err(DomainError::invalid_input(format!(
-            "this repository has no {} view",
-            input.view
-        )));
-    }
+    ensure_view_exists(views, &input.view)?;
     validate_start_request_view(input.asker_role, &input.asker_view, &input.view, views)
         .map_err(|error| DomainError::forbidden(error.message))?;
     if input.asker_role == RequestActorRole::Public {
@@ -263,11 +253,20 @@ pub fn open_native_ask_request(
     )
 }
 
+fn ensure_view_exists(views: &Views, view: &ViewId) -> Result<(), DomainError> {
+    if views.get(view).is_none() {
+        return Err(DomainError::invalid_input(format!(
+            "this repository has no {view} view"
+        )));
+    }
+    Ok(())
+}
+
 fn open_asked_request(
     request_id_exists: bool,
     input: OpenRequestFromAskInput,
     actor_user_id: Option<String>,
-) -> Result<StartRequestMutation, DomainError> {
+) -> Result<RequestTimelineMutation, DomainError> {
     validate_required("request id", &input.id)?;
     validate_required("repo id", &input.repo_id)?;
     validate_required("title", &input.title)?;
@@ -291,19 +290,7 @@ fn open_asked_request(
         created_at_unix: input.now_unix,
         updated_at_unix: input.now_unix,
     };
-    request.validate_facts()?;
-    let event = RequestEvent {
-        id: input.event_id,
-        request_id: request.id.clone(),
-        actor_user_id,
-        kind: RequestEventKind::Started,
-        position: 1,
-        payload: RequestEventPayload::Started {
-            identity: request_identity_audit_fact(&request.title, &request.description_markdown)?,
-        },
-        created_at_unix: input.now_unix,
-    };
-    Ok(StartRequestMutation { request, event })
+    started_request(request, input.event_id, actor_user_id)
 }
 
 #[derive(Clone, Debug)]

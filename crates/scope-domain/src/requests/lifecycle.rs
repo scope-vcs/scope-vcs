@@ -1,9 +1,9 @@
 use super::{
     NamedRequest, PUBLIC_WORKING_REQUEST_LIMIT, REQUEST_TITLE_MAX_BYTES, Request, RequestActor,
     RequestActorRole, RequestChange, RequestCloseReason, RequestEvent, RequestEventKind,
-    RequestEventPayload, RequestRevision, RequestState, advance_request_activity,
-    ask::reserved_request_name, ensure_event_id_available, ensure_request_matches,
-    request_identity_audit_fact, validate_body_size, validate_required,
+    RequestEventPayload, RequestRevision, RequestState, RequestTimelineMutation,
+    advance_request_activity, ask::reserved_request_name, ensure_event_id_available,
+    ensure_request_matches, request_identity_audit_fact, validate_body_size, validate_required,
 };
 use crate::error::DomainError;
 use crate::views::{ViewId, Views};
@@ -41,12 +41,6 @@ pub struct StartRequestInput {
     pub main_ancestor_oid: String,
     pub event_id: String,
     pub now_unix: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StartRequestMutation {
-    pub request: Request,
-    pub event: RequestEvent,
 }
 
 #[derive(Clone, Debug)]
@@ -175,7 +169,7 @@ pub fn start_request(
     facts: StartRequestFacts,
     input: StartRequestInput,
     views: &Views,
-) -> Result<StartRequestMutation, DomainError> {
+) -> Result<RequestTimelineMutation, DomainError> {
     validate_chosen_request_name(&input.name)?;
     open_request(facts, input, views)
 }
@@ -184,7 +178,7 @@ pub(super) fn open_request(
     facts: StartRequestFacts,
     input: StartRequestInput,
     views: &Views,
-) -> Result<StartRequestMutation, DomainError> {
+) -> Result<RequestTimelineMutation, DomainError> {
     validate_start_request_input(&input, views)?;
     if facts.request_id_exists {
         return Err(DomainError::conflict("request already exists"));
@@ -224,19 +218,28 @@ pub(super) fn open_request(
         created_at_unix: input.now_unix,
         updated_at_unix: input.now_unix,
     };
+    let actor_user_id = request.author_user_id.clone();
+    started_request(request, input.event_id, actor_user_id)
+}
+
+pub(super) fn started_request(
+    request: Request,
+    event_id: String,
+    actor_user_id: Option<String>,
+) -> Result<RequestTimelineMutation, DomainError> {
     request.validate_facts()?;
     let event = RequestEvent {
-        id: input.event_id,
+        id: event_id,
         request_id: request.id.clone(),
-        actor_user_id: request.author_user_id.clone(),
+        actor_user_id,
         kind: RequestEventKind::Started,
         position: 1,
         payload: RequestEventPayload::Started {
             identity: request_identity_audit_fact(&request.title, &request.description_markdown)?,
         },
-        created_at_unix: input.now_unix,
+        created_at_unix: request.created_at_unix,
     };
-    Ok(StartRequestMutation { request, event })
+    Ok(RequestTimelineMutation { request, event })
 }
 
 pub fn record_working_request_upload(

@@ -3,9 +3,16 @@ use super::requests::{
     *,
 };
 use crate::{
-    repository::access::{RepositoryAccess, RepositoryActor},
-    views::ViewId,
+    repository::{
+        RepoLifecycleState,
+        access::{RepositoryAccess, RepositoryActor},
+    },
+    views::{ViewId, Views},
 };
+
+fn member(view: ViewId, can_push: bool) -> RepositoryAccess {
+    access(RepositoryActor::Member, view, can_push)
+}
 
 fn agent_request() -> Request {
     let mut request = open_request();
@@ -26,22 +33,32 @@ fn policy(
     )
 }
 
+fn can_merge(request: &Request, access: RepositoryAccess, user_id: &str) -> bool {
+    policy(request, access, Some(user_id)).permissions.can_merge
+}
+
+fn mergeability(request: &Request, viewer: &RequestViewer, views: &Views) -> RequestMergeability {
+    request_mergeability(
+        request,
+        &Default::default(),
+        viewer,
+        views,
+        RequestChecksOutcome::Clear,
+        RequestReviewsOutcome::Clear,
+        RepoLifecycleState::Ready,
+    )
+}
+
 #[test]
 fn agent_requests_are_visible_only_to_members_who_read_the_agent_view() {
     let request = agent_request();
     for (access, user_id) in [
+        (RepositoryAccess::anonymous(&Views::builtin()), None),
         (
-            RepositoryAccess::anonymous(&crate::views::Views::builtin()),
-            None,
-        ),
-        (
-            RepositoryAccess::anonymous(&crate::views::Views::builtin()),
+            RepositoryAccess::anonymous(&Views::builtin()),
             Some("visitor"),
         ),
-        (
-            access(RepositoryActor::Member, ViewId::public(), true),
-            Some("public-member"),
-        ),
+        (member(ViewId::public(), true), Some("public-member")),
     ] {
         let decision = policy(&request, access, user_id);
         assert!(!decision.listable);
@@ -49,10 +66,7 @@ fn agent_requests_are_visible_only_to_members_who_read_the_agent_view() {
         assert!(!decision.permissions.can_pull_branch);
         assert!(!decision.permissions.can_open_discussion);
     }
-    for access in [
-        access(RepositoryActor::Member, agent(), false),
-        access(RepositoryActor::Member, ViewId::private(), false),
-    ] {
+    for access in [member(agent(), false), member(ViewId::private(), false)] {
         let decision = policy(&request, access, Some("reader"));
         assert!(decision.listable);
         assert!(decision.exact_visible);
@@ -65,53 +79,17 @@ fn agent_requests_are_visible_only_to_members_who_read_the_agent_view() {
 #[test]
 fn merging_needs_the_full_view_unless_the_author_may_push_through_the_request_view() {
     let request = agent_request();
-    assert!(
-        policy(
-            &request,
-            access(RepositoryActor::Member, ViewId::private(), false),
-            Some("owner")
-        )
-        .permissions
-        .can_merge
-    );
-    assert!(
-        !policy(
-            &request,
-            access(RepositoryActor::Member, agent(), true),
-            Some("other-agent")
-        )
-        .permissions
-        .can_merge
-    );
-    assert!(
-        !policy(
-            &request,
-            access(RepositoryActor::Member, agent(), false),
-            Some("author")
-        )
-        .permissions
-        .can_merge
-    );
-    assert!(
-        policy(
-            &request,
-            access(RepositoryActor::Member, agent(), true),
-            Some("author")
-        )
-        .permissions
-        .can_merge
-    );
+    for (access, user_id, expected) in [
+        (member(ViewId::private(), false), "owner", true),
+        (member(agent(), true), "other-agent", false),
+        (member(agent(), false), "author", false),
+        (member(agent(), true), "author", true),
+    ] {
+        assert_eq!(can_merge(&request, access, user_id), expected, "{user_id}");
+    }
     let mut public_request = request;
     public_request.view = ViewId::public();
-    assert!(
-        !policy(
-            &public_request,
-            access(RepositoryActor::Member, agent(), true),
-            Some("author")
-        )
-        .permissions
-        .can_merge
-    );
+    assert!(!can_merge(&public_request, member(agent(), true), "author"));
 }
 
 #[test]
@@ -119,30 +97,16 @@ fn mergeability_reports_ready_only_to_viewers_who_may_merge() {
     let request = agent_request();
     let views = views_with_agent();
     for (access, user_id) in [
-        (
-            access(RepositoryActor::Member, ViewId::private(), false),
-            "owner",
-        ),
-        (
-            access(RepositoryActor::Member, agent(), true),
-            "other-agent",
-        ),
-        (access(RepositoryActor::Member, agent(), false), "author"),
-        (access(RepositoryActor::Member, agent(), true), "author"),
+        (member(ViewId::private(), false), "owner"),
+        (member(agent(), true), "other-agent"),
+        (member(agent(), false), "author"),
+        (member(agent(), true), "author"),
     ] {
         let viewer = RequestViewer::new(access, Some(user_id), false);
         let can_merge = request_policy(&request, viewer.clone(), &views)
             .permissions
             .can_merge;
-        let mergeability = request_mergeability(
-            &request,
-            &Default::default(),
-            &viewer,
-            &views,
-            RequestChecksOutcome::Clear,
-            crate::requests::RequestReviewsOutcome::Clear,
-            crate::repository::RepoLifecycleState::Ready,
-        );
+        let mergeability = mergeability(&request, &viewer, &views);
         assert_eq!(
             mergeability.status == RequestMergeabilityStatus::Ready,
             can_merge,
@@ -150,32 +114,19 @@ fn mergeability_reports_ready_only_to_viewers_who_may_merge() {
         );
         assert_eq!(
             request_list_mergeability(
-                crate::requests::RequestMergeSubject::new(&request, &Default::default()),
+                RequestMergeSubject::new(&request, &Default::default()),
                 &viewer,
                 &views,
                 RequestChecksOutcome::Clear,
-                crate::requests::RequestReviewsOutcome::Clear,
-                crate::repository::RepoLifecycleState::Ready
+                RequestReviewsOutcome::Clear,
+                RepoLifecycleState::Ready
             ),
             mergeability
         );
     }
-    let narrower = RequestViewer::new(
-        access(RepositoryActor::Member, agent(), true),
-        Some("other-agent"),
-        false,
-    );
+    let narrower = RequestViewer::new(member(agent(), true), Some("other-agent"), false);
     assert_eq!(
-        request_mergeability(
-            &request,
-            &Default::default(),
-            &narrower,
-            &views,
-            RequestChecksOutcome::Clear,
-            crate::requests::RequestReviewsOutcome::Clear,
-            crate::repository::RepoLifecycleState::Ready
-        )
-        .reason,
+        mergeability(&request, &narrower, &views).reason,
         Some("merging needs a maintainer who reads the full view")
     );
 }
@@ -183,7 +134,7 @@ fn mergeability_reports_ready_only_to_viewers_who_may_merge() {
 #[test]
 fn every_full_view_maintainer_sees_exactly_the_requests_shared_across_maintainers() {
     let views = views_with_agent();
-    let maintainer = access(RepositoryActor::Member, ViewId::private(), true);
+    let maintainer = member(ViewId::private(), true);
     for view in [ViewId::public(), ViewId::private(), agent()] {
         for submitted in [false, true] {
             let mut request = if submitted {

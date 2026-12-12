@@ -1,29 +1,29 @@
 use crate::{CommitFileResponse, GitOid, RequestRevisionInspectionState};
 use scope_domain::requests::RequestStackStatus as DomainRequestStackStatus;
-use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum RequestBase {
-    Main {
-        #[cfg_attr(
-            feature = "ts",
-            schemars(with = "crate::git_oid::GitOidSchema"),
-            ts(as = "crate::git_oid::GitOidSchema")
-        )]
-        review_base_oid: GitOid,
-    },
-    Request {
-        request_id: String,
-        revision_id: String,
-        #[cfg_attr(
-            feature = "ts",
-            schemars(with = "crate::git_oid::GitOidSchema"),
-            ts(as = "crate::git_oid::GitOidSchema")
-        )]
-        head_oid: GitOid,
-    },
+contract_types! {
+    #[derive(Eq, PartialEq)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    pub enum RequestBase {
+        Main {
+            #[cfg_attr(
+                feature = "ts",
+                schemars(with = "crate::git_oid::GitOidSchema"),
+                ts(as = "crate::git_oid::GitOidSchema")
+            )]
+            review_base_oid: GitOid,
+        },
+        Request {
+            request_id: String,
+            revision_id: String,
+            #[cfg_attr(
+                feature = "ts",
+                schemars(with = "crate::git_oid::GitOidSchema"),
+                ts(as = "crate::git_oid::GitOidSchema")
+            )]
+            head_oid: GitOid,
+        },
+    }
 }
 
 impl TryFrom<scope_domain::requests::RequestBase> for RequestBase {
@@ -66,7 +66,7 @@ impl From<RequestBase> for scope_domain::requests::RequestBase {
     }
 }
 
-crate::wire::wire_enum!(
+wire_enum!(
     #[serde(rename_all = "snake_case")]
     RequestStackStatus => DomainRequestStackStatus {
         Main,
@@ -80,74 +80,65 @@ crate::wire::wire_enum!(
     }
 );
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
-pub enum RequestComparisonMode {
-    Request,
-    Push,
-    Commit,
-}
+contract_types! {
+    #[derive(Copy, Eq, PartialEq)]
+    #[serde(rename_all = "snake_case")]
+    pub enum RequestComparisonMode {
+        Request,
+        Push,
+        Commit,
+    }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RequestComparisonResponse {
-    pub revision_id: String,
-    pub mode: RequestComparisonMode,
-    #[cfg_attr(
-        feature = "ts",
-        schemars(with = "Option<crate::git_oid::GitOidSchema>"),
-        ts(as = "Option<crate::git_oid::GitOidSchema>")
-    )]
-    pub base_oid: Option<GitOid>,
-    #[cfg_attr(
-        feature = "ts",
-        schemars(with = "Option<crate::git_oid::GitOidSchema>"),
-        ts(as = "Option<crate::git_oid::GitOidSchema>")
-    )]
-    pub head_oid: Option<GitOid>,
-    pub files: Vec<CommitFileResponse>,
-    pub inspection: RequestRevisionInspectionState,
-}
+    pub struct RequestComparisonResponse {
+        pub revision_id: String,
+        pub mode: RequestComparisonMode,
+        #[cfg_attr(
+            feature = "ts",
+            schemars(with = "Option<crate::git_oid::GitOidSchema>"),
+            ts(as = "Option<crate::git_oid::GitOidSchema>")
+        )]
+        pub base_oid: Option<GitOid>,
+        #[cfg_attr(
+            feature = "ts",
+            schemars(with = "Option<crate::git_oid::GitOidSchema>"),
+            ts(as = "Option<crate::git_oid::GitOidSchema>")
+        )]
+        pub head_oid: Option<GitOid>,
+        pub files: Vec<CommitFileResponse>,
+        pub inspection: RequestRevisionInspectionState,
+    }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RequestStackNodeResponse {
-    pub id: String,
-    pub handle: String,
-    pub title: String,
-    pub state: crate::RequestState,
-    pub stack_status: RequestStackStatus,
-    pub stack_depth: u32,
-    #[cfg_attr(
-        feature = "ts",
-        schemars(with = "crate::git_oid::GitOidSchema"),
-        ts(as = "crate::git_oid::GitOidSchema")
-    )]
-    pub head_oid: GitOid,
-    pub current_revision_id: Option<String>,
-}
+    pub struct RequestStackNodeResponse {
+        pub id: String,
+        pub handle: String,
+        pub title: String,
+        pub state: crate::RequestState,
+        pub stack_status: RequestStackStatus,
+        pub stack_depth: u32,
+        #[cfg_attr(
+            feature = "ts",
+            schemars(with = "crate::git_oid::GitOidSchema"),
+            ts(as = "crate::git_oid::GitOidSchema")
+        )]
+        pub head_oid: GitOid,
+        pub current_revision_id: Option<String>,
+    }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum RequestStackParentResponse {
-    Available { request: RequestStackNodeResponse },
-    Unavailable,
-}
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    pub enum RequestStackParentResponse {
+        Available { request: RequestStackNodeResponse },
+        Unavailable,
+    }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RequestChildrenPageResponse {
-    pub requests: Vec<RequestStackNodeResponse>,
-    pub next_cursor: Option<String>,
-}
+    pub struct RequestChildrenPageResponse {
+        pub requests: Vec<RequestStackNodeResponse>,
+        pub next_cursor: Option<String>,
+    }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RequestStackNavigationResponse {
-    pub parent: Option<RequestStackParentResponse>,
-    pub ancestors: Vec<RequestStackNodeResponse>,
-    pub ancestors_unavailable: bool,
-    pub children: RequestChildrenPageResponse,
+    pub struct RequestStackNavigationResponse {
+        pub parent: Option<RequestStackParentResponse>,
+        pub ancestors: Vec<RequestStackNodeResponse>,
+        pub ancestors_unavailable: bool,
+        pub children: RequestChildrenPageResponse,
+    }
 }

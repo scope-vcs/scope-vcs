@@ -1,4 +1,4 @@
-use crate::{ViewId, ZoneId, wire::wire_enum};
+use crate::{ViewId, ZoneId};
 use scope_domain::{
     dependency_analysis::{
         DependencyCheckStatus as DomainDependencyCheckStatus,
@@ -11,7 +11,6 @@ use scope_domain::{
         DependencyNodeKind as DomainDependencyNodeKind, FileDependencyMap, ViewClosureMatrix,
     },
 };
-use serde::{Deserialize, Serialize};
 
 wire_enum!(RepositoryDependencyCheckStatus => DomainDependencyCheckStatus {
     Pending,
@@ -26,22 +25,22 @@ wire_enum!(RepositoryDependencyCrossingSeverity => DomainDependencyCrossingSever
     Assigned,
 });
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RepositoryDependencyGapResponse {
-    pub path: String,
-    pub reason: String,
-}
+contract_types! {
+    #[derive(Eq, PartialEq)]
+    pub struct RepositoryDependencyGapResponse: From<DependencyGap> {
+        pub path: String,
+        pub reason: String,
+    }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RepositoryDependencyFindingResponse {
-    pub source_path: String,
-    pub target_path: String,
-    pub source_label: ZoneId,
-    pub target_label: ZoneId,
-    pub exposed_views: Vec<ViewId>,
-    pub severity: RepositoryDependencyCrossingSeverity,
+    #[derive(Eq, PartialEq)]
+    pub struct RepositoryDependencyFindingResponse: From<DependencyFinding> {
+        pub source_path: String,
+        pub target_path: String,
+        pub source_label: ZoneId => into,
+        pub target_label: ZoneId => into,
+        pub exposed_views: Vec<ViewId> => into_vec,
+        pub severity: RepositoryDependencyCrossingSeverity => into,
+    }
 }
 
 wire_enum!(RepositoryDependencyNodeKind => DomainDependencyNodeKind {
@@ -86,68 +85,32 @@ wire_enum!(RepositoryDependencyEdgeKind => DomainDependencyEdgeKind {
     ConfigReference,
 });
 
-impl From<DependencyGap> for RepositoryDependencyGapResponse {
-    fn from(gap: DependencyGap) -> Self {
-        Self {
-            path: gap.path,
-            reason: gap.reason,
-        }
+contract_types! {
+    #[derive(Eq, PartialEq)]
+    pub struct RepositoryDependencyNeighborResponse: From<DependencyNeighbor> {
+        pub key: String,
+        pub node_kind: RepositoryDependencyNodeKind => into,
+        pub edge_kind: RepositoryDependencyEdgeKind => into,
+        pub precision: RepositoryDependencyEdgePrecision => into,
+        pub coverage: RepositoryDependencyNodeCoverage => into,
+        pub language: Option<String>,
     }
-}
 
-impl From<DependencyFinding> for RepositoryDependencyFindingResponse {
-    fn from(finding: DependencyFinding) -> Self {
-        Self {
-            source_path: finding.source_path,
-            target_path: finding.target_path,
-            source_label: finding.source_label.into(),
-            target_label: finding.target_label.into(),
-            exposed_views: finding.exposed_views.into_iter().map(Into::into).collect(),
-            severity: finding.severity.into(),
-        }
+    #[derive(Eq, PartialEq)]
+    pub struct RepositoryBlastRadiusEntryResponse {
+        pub key: String,
+        pub node_kind: RepositoryDependencyNodeKind,
+        pub depth: usize,
+        pub via_precision: RepositoryDependencyEdgePrecision,
     }
-}
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RepositoryDependencyNeighborResponse {
-    pub key: String,
-    pub node_kind: RepositoryDependencyNodeKind,
-    pub edge_kind: RepositoryDependencyEdgeKind,
-    pub precision: RepositoryDependencyEdgePrecision,
-    pub coverage: RepositoryDependencyNodeCoverage,
-    pub language: Option<String>,
-}
-
-impl From<DependencyNeighbor> for RepositoryDependencyNeighborResponse {
-    fn from(neighbor: DependencyNeighbor) -> Self {
-        Self {
-            key: neighbor.key,
-            node_kind: neighbor.node_kind.into(),
-            edge_kind: neighbor.edge_kind.into(),
-            precision: neighbor.precision.into(),
-            coverage: neighbor.coverage.into(),
-            language: neighbor.language,
-        }
+    #[derive(Eq, PartialEq)]
+    pub struct RepositoryBlastRadiusResponse {
+        pub entries: Vec<RepositoryBlastRadiusEntryResponse>,
+        pub truncated: bool,
+        pub total_visited: usize,
+        pub max_depth: usize,
     }
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RepositoryBlastRadiusEntryResponse {
-    pub key: String,
-    pub node_kind: RepositoryDependencyNodeKind,
-    pub depth: usize,
-    pub via_precision: RepositoryDependencyEdgePrecision,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RepositoryBlastRadiusResponse {
-    pub entries: Vec<RepositoryBlastRadiusEntryResponse>,
-    pub truncated: bool,
-    pub total_visited: usize,
-    pub max_depth: usize,
 }
 
 impl From<BlastRadius> for RepositoryBlastRadiusResponse {
@@ -170,96 +133,73 @@ impl From<BlastRadius> for RepositoryBlastRadiusResponse {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RepositoryFileDependencyDetailResponse {
-    pub path: String,
-    pub coverage: RepositoryDependencyNodeCoverage,
-    pub language: Option<String>,
-    pub direct_dependencies: Vec<RepositoryDependencyNeighborResponse>,
-    pub direct_dependents: Vec<RepositoryDependencyNeighborResponse>,
-    pub blast_radius: RepositoryBlastRadiusResponse,
-    pub gaps: Vec<RepositoryDependencyGapResponse>,
-}
-
-impl From<FileDependencyMap> for RepositoryFileDependencyDetailResponse {
-    fn from(map: FileDependencyMap) -> Self {
-        Self {
-            path: map.path,
-            coverage: map.coverage.into(),
-            language: map.language,
-            direct_dependencies: map
-                .direct_dependencies
-                .into_iter()
-                .map(Into::into)
-                .collect(),
-            direct_dependents: map.direct_dependents.into_iter().map(Into::into).collect(),
-            blast_radius: map.blast_radius.into(),
-            gaps: map.gaps.into_iter().map(Into::into).collect(),
-        }
+contract_types! {
+    #[derive(Eq, PartialEq)]
+    pub struct RepositoryFileDependencyDetailResponse: From<FileDependencyMap> {
+        pub path: String,
+        pub coverage: RepositoryDependencyNodeCoverage => into,
+        pub language: Option<String>,
+        pub direct_dependencies: Vec<RepositoryDependencyNeighborResponse> => into_vec,
+        pub direct_dependents: Vec<RepositoryDependencyNeighborResponse> => into_vec,
+        pub blast_radius: RepositoryBlastRadiusResponse => into,
+        pub gaps: Vec<RepositoryDependencyGapResponse> => into_vec,
     }
-}
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RepositoryFileDependencyMapResponse {
-    pub status: RepositoryDependencyCheckStatus,
-    pub commit_oid: Option<String>,
-    pub file: Option<RepositoryFileDependencyDetailResponse>,
-    pub error: Option<String>,
-}
+    #[derive(Eq, PartialEq)]
+    pub struct RepositoryFileDependencyMapResponse {
+        pub status: RepositoryDependencyCheckStatus,
+        pub commit_oid: Option<String>,
+        pub file: Option<RepositoryFileDependencyDetailResponse>,
+        pub error: Option<String>,
+    }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RepositoryViewFileDependencyMapResponse {
-    pub view: ViewId,
-    pub status: RepositoryDependencyCheckStatus,
-    pub file: Option<RepositoryFileDependencyDetailResponse>,
-    pub error: Option<String>,
-}
+    #[derive(Eq, PartialEq)]
+    pub struct RepositoryViewFileDependencyMapResponse {
+        pub view: ViewId,
+        pub status: RepositoryDependencyCheckStatus,
+        pub file: Option<RepositoryFileDependencyDetailResponse>,
+        pub error: Option<String>,
+    }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RepositoryViewSafeFlowResponse {
-    pub target_label: ZoneId,
-    pub edge_count: usize,
-}
+    #[derive(Eq, PartialEq)]
+    pub struct RepositoryViewSafeFlowResponse {
+        pub target_label: ZoneId,
+        pub edge_count: usize,
+    }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RepositoryViewClosureColumnResponse {
-    pub id: ViewId,
-    pub name: String,
-    pub anyone: bool,
-    pub file_count: usize,
-    pub broken_edge_count: usize,
-    pub safe_flows: Vec<RepositoryViewSafeFlowResponse>,
-}
+    #[derive(Eq, PartialEq)]
+    pub struct RepositoryViewClosureColumnResponse {
+        pub id: ViewId,
+        pub name: String,
+        pub anyone: bool,
+        pub file_count: usize,
+        pub broken_edge_count: usize,
+        pub safe_flows: Vec<RepositoryViewSafeFlowResponse>,
+    }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RepositoryViewClosureCellResponse {
-    pub source_label: ZoneId,
-    pub target_label: ZoneId,
-    pub edge_count: usize,
-    pub crossing: bool,
-    pub exposed_views: Vec<ViewId>,
-    pub severity: Option<RepositoryDependencyCrossingSeverity>,
-    pub sample_edges: Vec<RepositoryDependencyFindingResponse>,
-}
+    #[derive(Eq, PartialEq)]
+    pub struct RepositoryViewClosureCellResponse {
+        pub source_label: ZoneId,
+        pub target_label: ZoneId,
+        pub edge_count: usize,
+        pub crossing: bool,
+        pub exposed_views: Vec<ViewId>,
+        pub severity: Option<RepositoryDependencyCrossingSeverity>,
+        pub sample_edges: Vec<RepositoryDependencyFindingResponse>,
+    }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RepositoryViewClosureMatrixDetailResponse {
-    pub commit_oid: String,
-    pub views: Vec<RepositoryViewClosureColumnResponse>,
-    pub cells: Vec<RepositoryViewClosureCellResponse>,
-    pub total_confirmed_edges: usize,
-    pub total_crossings: usize,
-    pub analyzed_file_count: usize,
-    pub unsupported_file_count: usize,
-    pub languages: Vec<String>,
-    pub gaps: Vec<RepositoryDependencyGapResponse>,
+    #[derive(Eq, PartialEq)]
+    pub struct RepositoryViewClosureMatrixDetailResponse {
+        pub commit_oid: String,
+        pub views: Vec<RepositoryViewClosureColumnResponse>,
+        pub cells: Vec<RepositoryViewClosureCellResponse>,
+        pub total_confirmed_edges: usize,
+        pub total_crossings: usize,
+        pub analyzed_file_count: usize,
+        pub unsupported_file_count: usize,
+        pub languages: Vec<String>,
+        pub gaps: Vec<RepositoryDependencyGapResponse>,
+    }
 }
 
 impl From<ViewClosureMatrix> for RepositoryViewClosureMatrixDetailResponse {
@@ -315,10 +255,11 @@ impl From<ViewClosureMatrix> for RepositoryViewClosureMatrixDetailResponse {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RepositoryViewClosureMatrixResponse {
-    pub status: RepositoryDependencyCheckStatus,
-    pub matrix: Option<RepositoryViewClosureMatrixDetailResponse>,
-    pub error: Option<String>,
+contract_types! {
+    #[derive(Eq, PartialEq)]
+    pub struct RepositoryViewClosureMatrixResponse {
+        pub status: RepositoryDependencyCheckStatus,
+        pub matrix: Option<RepositoryViewClosureMatrixDetailResponse>,
+        pub error: Option<String>,
+    }
 }

@@ -1,34 +1,30 @@
-use crate::wire::wire_enum;
 use scope_domain::requests::attachments::{
-    RequestAttachmentDerivativeKind as DomainRequestAttachmentDerivativeKind,
+    self as domain, RequestAttachmentDerivativeKind as DomainRequestAttachmentDerivativeKind,
     RequestAttachmentFailureCode as DomainRequestAttachmentFailureCode,
     RequestAttachmentKind as DomainRequestAttachmentKind,
     RequestAttachmentState as DomainRequestAttachmentState,
 };
-use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub enum RequestAttachmentTargetKind {
-    Description,
-    Discussion,
-    Reply,
+contract_types! {
+    #[derive(Copy, Eq, PartialEq)]
+    pub enum RequestAttachmentTargetKind {
+        Description,
+        Discussion,
+        Reply,
+    }
+
+    #[derive(Eq, PartialEq)]
+    pub struct RequestAttachmentTargetInput {
+        pub kind: RequestAttachmentTargetKind,
+        pub discussion_id: Option<String>,
+    }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RequestAttachmentTargetInput {
-    pub kind: RequestAttachmentTargetKind,
-    pub discussion_id: Option<String>,
-}
-
-impl TryFrom<RequestAttachmentTargetInput>
-    for scope_domain::requests::attachments::RequestAttachmentTarget
-{
+impl TryFrom<RequestAttachmentTargetInput> for domain::RequestAttachmentTarget {
     type Error = scope_domain::error::DomainError;
 
     fn try_from(value: RequestAttachmentTargetInput) -> Result<Self, Self::Error> {
-        use scope_domain::requests::attachments::RequestAttachmentTarget;
+        use domain::RequestAttachmentTarget;
         let discussion_id = value
             .discussion_id
             .map(|value| value.trim().to_string())
@@ -83,39 +79,36 @@ wire_enum!(RequestAttachmentFailureCode => DomainRequestAttachmentFailureCode {
     Internal,
 });
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RequestAttachmentLimitsResponse {
-    pub accepted_photo_media_types: Vec<String>,
-    pub accepted_video_media_types: Vec<String>,
-    pub max_photo_bytes: u64,
-    pub max_video_bytes: u64,
-    pub max_video_duration_seconds: u64,
-    pub max_attachments_per_content: usize,
-    pub max_request_source_bytes: u64,
-    pub max_repository_storage_bytes: u64,
-    pub max_photo_pixels: u64,
-    pub preferred_part_bytes: u64,
-    pub max_concurrent_parts: usize,
-    pub incomplete_upload_ttl_seconds: u64,
-    pub unbound_attachment_ttl_seconds: u64,
+contract_types! {
+    #[derive(Eq, PartialEq)]
+    pub struct RequestAttachmentLimitsResponse {
+        pub accepted_photo_media_types: Vec<String>,
+        pub accepted_video_media_types: Vec<String>,
+        pub max_photo_bytes: u64,
+        pub max_video_bytes: u64,
+        pub max_video_duration_seconds: u64,
+        pub max_attachments_per_content: usize,
+        pub max_request_source_bytes: u64,
+        pub max_repository_storage_bytes: u64,
+        pub max_photo_pixels: u64,
+        pub preferred_part_bytes: u64,
+        pub max_concurrent_parts: usize,
+        pub incomplete_upload_ttl_seconds: u64,
+        pub unbound_attachment_ttl_seconds: u64,
+    }
 }
 
-impl From<scope_domain::requests::attachments::RequestAttachmentLimits>
-    for RequestAttachmentLimitsResponse
-{
-    fn from(value: scope_domain::requests::attachments::RequestAttachmentLimits) -> Self {
+impl From<domain::RequestAttachmentLimits> for RequestAttachmentLimitsResponse {
+    fn from(value: domain::RequestAttachmentLimits) -> Self {
         Self {
-            accepted_photo_media_types:
-                scope_domain::requests::attachments::REQUEST_ATTACHMENT_PHOTO_MEDIA_TYPES
-                    .iter()
-                    .map(|value| (*value).to_string())
-                    .collect(),
-            accepted_video_media_types:
-                scope_domain::requests::attachments::REQUEST_ATTACHMENT_VIDEO_MEDIA_TYPES
-                    .iter()
-                    .map(|value| (*value).to_string())
-                    .collect(),
+            accepted_photo_media_types: domain::REQUEST_ATTACHMENT_PHOTO_MEDIA_TYPES
+                .iter()
+                .map(|value| (*value).to_string())
+                .collect(),
+            accepted_video_media_types: domain::REQUEST_ATTACHMENT_VIDEO_MEDIA_TYPES
+                .iter()
+                .map(|value| (*value).to_string())
+                .collect(),
             max_photo_bytes: value.max_photo_bytes,
             max_video_bytes: value.max_video_bytes,
             max_video_duration_seconds: value.max_video_duration_seconds,
@@ -131,118 +124,90 @@ impl From<scope_domain::requests::attachments::RequestAttachmentLimits>
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct PrepareRequestAttachmentRequest {
-    pub operation_id: String,
-    pub target: RequestAttachmentTargetInput,
-    pub filename: String,
-    pub declared_media_type: String,
-    pub size_bytes: u64,
-    pub sha256: String,
-}
+contract_types! {
+    #[derive(Eq, PartialEq)]
+    pub struct PrepareRequestAttachmentRequest {
+        pub operation_id: String,
+        pub target: RequestAttachmentTargetInput,
+        pub filename: String,
+        pub declared_media_type: String,
+        pub size_bytes: u64,
+        pub sha256: String,
+    }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct PrepareRequestAttachmentResponse {
-    pub attachment: RequestAttachmentResponse,
-    pub transfer: RequestAttachmentTransferResponse,
-}
+    #[derive(Eq, PartialEq)]
+    pub struct PrepareRequestAttachmentResponse {
+        pub attachment: RequestAttachmentResponse,
+        pub transfer: RequestAttachmentTransferResponse,
+    }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RequestAttachmentTransferResponse {
-    pub upload_id: String,
-    pub media_base_url: String,
-    pub grant: String,
-    pub expires_at_unix: u64,
-    pub preferred_part_bytes: u64,
-    pub max_concurrent_parts: usize,
-    pub acknowledged_parts: Vec<RequestAttachmentPartReceiptResponse>,
-}
+    #[derive(Eq, PartialEq)]
+    pub struct RequestAttachmentTransferResponse {
+        pub upload_id: String,
+        pub media_base_url: String,
+        pub grant: String,
+        pub expires_at_unix: u64,
+        pub preferred_part_bytes: u64,
+        pub max_concurrent_parts: usize,
+        pub acknowledged_parts: Vec<RequestAttachmentPartReceiptResponse>,
+    }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RequestAttachmentPartReceiptResponse {
-    pub part_number: u32,
-    pub size_bytes: u64,
-    pub sha256: String,
-}
+    #[derive(Eq, PartialEq)]
+    pub struct RequestAttachmentPartReceiptResponse:
+        From<domain::RequestAttachmentPartReceipt> + Into<domain::RequestAttachmentPartReceipt>
+    {
+        pub part_number: u32,
+        pub size_bytes: u64,
+        pub sha256: String,
+    }
 
-impl From<scope_domain::requests::attachments::RequestAttachmentPartReceipt>
-    for RequestAttachmentPartReceiptResponse
-{
-    fn from(value: scope_domain::requests::attachments::RequestAttachmentPartReceipt) -> Self {
-        Self {
-            part_number: value.part_number,
-            size_bytes: value.size_bytes,
-            sha256: value.sha256,
-        }
+    #[derive(Eq, PartialEq)]
+    pub struct FinishRequestAttachmentRequest {
+        pub upload_id: String,
+        pub parts: Vec<RequestAttachmentPartReceiptResponse>,
+    }
+
+    #[derive(Eq, PartialEq)]
+    pub struct RetryRequestAttachmentRequest {
+        pub operation_id: String,
+    }
+
+    #[derive(Eq, PartialEq)]
+    pub struct RequestAttachmentListResponse {
+        pub attachments: Vec<RequestAttachmentResponse>,
+        pub media_cache_key: String,
+    }
+
+    #[derive(Eq, PartialEq)]
+    pub struct RequestAttachmentResponse {
+        pub id: String,
+        pub request_id: String,
+        pub uploader_user_id: String,
+        pub filename: String,
+        pub declared_media_type: String,
+        pub detected_media_type: Option<String>,
+        pub kind: RequestAttachmentKind,
+        pub size_bytes: u64,
+        pub sha256: String,
+        pub state: RequestAttachmentState,
+        pub original_download_available: bool,
+        pub failure: Option<RequestAttachmentFailureResponse>,
+        pub image: Option<RequestAttachmentImageMetadataResponse>,
+        pub video: Option<RequestAttachmentVideoMetadataResponse>,
+        pub derivatives: Vec<RequestAttachmentDerivativeResponse>,
+        pub created_at_unix: u64,
+        pub updated_at_unix: u64,
     }
 }
 
-impl From<RequestAttachmentPartReceiptResponse>
-    for scope_domain::requests::attachments::RequestAttachmentPartReceipt
-{
-    fn from(value: RequestAttachmentPartReceiptResponse) -> Self {
-        Self {
-            part_number: value.part_number,
-            size_bytes: value.size_bytes,
-            sha256: value.sha256,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct FinishRequestAttachmentRequest {
-    pub upload_id: String,
-    pub parts: Vec<RequestAttachmentPartReceiptResponse>,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RetryRequestAttachmentRequest {
-    pub operation_id: String,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RequestAttachmentListResponse {
-    pub attachments: Vec<RequestAttachmentResponse>,
-    pub media_cache_key: String,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RequestAttachmentResponse {
-    pub id: String,
-    pub request_id: String,
-    pub uploader_user_id: String,
-    pub filename: String,
-    pub declared_media_type: String,
-    pub detected_media_type: Option<String>,
-    pub kind: RequestAttachmentKind,
-    pub size_bytes: u64,
-    pub sha256: String,
-    pub state: RequestAttachmentState,
-    pub original_download_available: bool,
-    pub failure: Option<RequestAttachmentFailureResponse>,
-    pub image: Option<RequestAttachmentImageMetadataResponse>,
-    pub video: Option<RequestAttachmentVideoMetadataResponse>,
-    pub derivatives: Vec<RequestAttachmentDerivativeResponse>,
-    pub created_at_unix: u64,
-    pub updated_at_unix: u64,
-}
-
-impl From<scope_domain::requests::attachments::RequestAttachment> for RequestAttachmentResponse {
-    fn from(value: scope_domain::requests::attachments::RequestAttachment) -> Self {
+impl From<domain::RequestAttachment> for RequestAttachmentResponse {
+    fn from(value: domain::RequestAttachment) -> Self {
         Self::from(&value)
     }
 }
 
-impl From<&scope_domain::requests::attachments::RequestAttachment> for RequestAttachmentResponse {
-    fn from(value: &scope_domain::requests::attachments::RequestAttachment) -> Self {
+impl From<&domain::RequestAttachment> for RequestAttachmentResponse {
+    fn from(value: &domain::RequestAttachment) -> Self {
         Self {
             id: value.id.clone(),
             request_id: value.request_id.clone(),
@@ -265,60 +230,38 @@ impl From<&scope_domain::requests::attachments::RequestAttachment> for RequestAt
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RequestAttachmentImageMetadataResponse {
-    pub width: u32,
-    pub height: u32,
-}
+contract_types! {
+    #[derive(Eq, PartialEq)]
+    pub struct RequestAttachmentImageMetadataResponse:
+        From<&domain::RequestAttachmentImageMetadata>
+    {
+        pub width: u32,
+        pub height: u32,
+    }
 
-impl From<&scope_domain::requests::attachments::RequestAttachmentImageMetadata>
-    for RequestAttachmentImageMetadataResponse
-{
-    fn from(value: &scope_domain::requests::attachments::RequestAttachmentImageMetadata) -> Self {
-        Self {
-            width: value.width,
-            height: value.height,
-        }
+    #[derive(Eq, PartialEq)]
+    pub struct RequestAttachmentVideoMetadataResponse:
+        From<&domain::RequestAttachmentVideoMetadata>
+    {
+        pub width: u32,
+        pub height: u32,
+        pub duration_millis: u64,
+    }
+
+    #[derive(Eq, PartialEq)]
+    pub struct RequestAttachmentDerivativeResponse {
+        pub id: String,
+        pub kind: RequestAttachmentDerivativeKind,
+        pub media_type: String,
+        pub size_bytes: u64,
+        pub width: Option<u32>,
+        pub height: Option<u32>,
+        pub duration_millis: Option<u64>,
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RequestAttachmentVideoMetadataResponse {
-    pub width: u32,
-    pub height: u32,
-    pub duration_millis: u64,
-}
-
-impl From<&scope_domain::requests::attachments::RequestAttachmentVideoMetadata>
-    for RequestAttachmentVideoMetadataResponse
-{
-    fn from(value: &scope_domain::requests::attachments::RequestAttachmentVideoMetadata) -> Self {
-        Self {
-            width: value.width,
-            height: value.height,
-            duration_millis: value.duration_millis,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RequestAttachmentDerivativeResponse {
-    pub id: String,
-    pub kind: RequestAttachmentDerivativeKind,
-    pub media_type: String,
-    pub size_bytes: u64,
-    pub width: Option<u32>,
-    pub height: Option<u32>,
-    pub duration_millis: Option<u64>,
-}
-
-impl From<&scope_domain::requests::attachments::RequestAttachmentDerivative>
-    for RequestAttachmentDerivativeResponse
-{
-    fn from(value: &scope_domain::requests::attachments::RequestAttachmentDerivative) -> Self {
+impl From<&domain::RequestAttachmentDerivative> for RequestAttachmentDerivativeResponse {
+    fn from(value: &domain::RequestAttachmentDerivative) -> Self {
         Self {
             id: value.id.clone(),
             kind: value.kind.into(),
@@ -331,18 +274,17 @@ impl From<&scope_domain::requests::attachments::RequestAttachmentDerivative>
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RequestAttachmentFailureResponse {
-    pub code: RequestAttachmentFailureCode,
-    pub message: String,
-    pub retryable: bool,
+contract_types! {
+    #[derive(Eq, PartialEq)]
+    pub struct RequestAttachmentFailureResponse {
+        pub code: RequestAttachmentFailureCode,
+        pub message: String,
+        pub retryable: bool,
+    }
 }
 
-impl From<&scope_domain::requests::attachments::RequestAttachmentFailure>
-    for RequestAttachmentFailureResponse
-{
-    fn from(value: &scope_domain::requests::attachments::RequestAttachmentFailure) -> Self {
+impl From<&domain::RequestAttachmentFailure> for RequestAttachmentFailureResponse {
+    fn from(value: &domain::RequestAttachmentFailure) -> Self {
         Self {
             code: value.code.into(),
             message: value.message.clone(),
@@ -351,15 +293,16 @@ impl From<&scope_domain::requests::attachments::RequestAttachmentFailure>
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RequestAttachmentUploadGrantClaims {
-    pub attachment_id: String,
-    pub repository_id: String,
-    pub request_id: String,
-    pub uploader_user_id: String,
-    pub upload_id: String,
-    pub expires_at_unix: u64,
+contract_types! {
+    #[derive(Eq, PartialEq)]
+    pub struct RequestAttachmentUploadGrantClaims {
+        pub attachment_id: String,
+        pub repository_id: String,
+        pub request_id: String,
+        pub uploader_user_id: String,
+        pub upload_id: String,
+        pub expires_at_unix: u64,
+    }
 }
 
 impl RequestAttachmentUploadGrantClaims {

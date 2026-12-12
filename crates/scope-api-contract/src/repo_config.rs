@@ -1,38 +1,36 @@
-use crate::{ViewId, ZoneId, wire::wire_enum};
+use crate::{ViewId, ZoneId};
 use scope_domain::repo_config::HistoryRewriteAction as DomainHistoryRewriteAction;
 use scope_domain::views::ViewReaders as DomainViewReaders;
 use scope_domain::{repo_config as domain, views as domain_views};
-use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RepoConfig {
-    pub kind: String,
-    pub version: u64,
-    pub zones: Vec<ZoneId>,
-    pub views: Vec<ViewDefinition>,
-    pub files: RepoConfigFiles,
-    #[serde(default)]
-    pub history: RepoConfigHistory,
-    #[serde(default, skip_serializing_if = "RepoConfigDependencies::is_empty")]
-    pub dependencies: RepoConfigDependencies,
-}
+contract_types! {
+    #[derive(Eq, PartialEq)]
+    pub struct RepoConfig {
+        pub kind: String,
+        pub version: u64,
+        pub zones: Vec<ZoneId>,
+        pub views: Vec<ViewDefinition>,
+        pub files: RepoConfigFiles,
+        #[serde(default)]
+        pub history: RepoConfigHistory,
+        #[serde(default, skip_serializing_if = "RepoConfigDependencies::is_empty")]
+        pub dependencies: RepoConfigDependencies,
+    }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct ViewDefinition {
-    pub id: ViewId,
-    pub name: String,
-    pub zones: ViewZones,
-    pub readers: ViewReaders,
-}
+    #[derive(Eq, PartialEq)]
+    pub struct ViewDefinition {
+        pub id: ViewId,
+        pub name: String,
+        pub zones: ViewZones,
+        pub readers: ViewReaders,
+    }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(untagged)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub enum ViewZones {
-    All(String),
-    Some(Vec<ZoneId>),
+    #[derive(Eq, PartialEq)]
+    #[serde(untagged)]
+    pub enum ViewZones {
+        All(String),
+        Some(Vec<ZoneId>),
+    }
 }
 
 wire_enum!(
@@ -41,18 +39,18 @@ wire_enum!(
     ViewReaders => DomainViewReaders { Anyone, Assigned }
 );
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct Views {
-    pub zones: Vec<ZoneId>,
-    pub views: Vec<ViewDefinition>,
-}
+contract_types! {
+    #[derive(Eq, PartialEq)]
+    pub struct Views {
+        pub zones: Vec<ZoneId>,
+        pub views: Vec<ViewDefinition>,
+    }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct ViewsTransition {
-    pub before: Views,
-    pub after: Views,
+    #[derive(Eq, PartialEq)]
+    pub struct ViewsTransition {
+        pub before: Views,
+        pub after: Views,
+    }
 }
 
 impl From<&domain_views::Views> for Views {
@@ -89,33 +87,31 @@ impl From<&domain_views::ViewsTransition> for ViewsTransition {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RepoConfigFiles {
-    pub default: ZoneId,
-    #[serde(default)]
-    pub rules: Vec<RepoConfigFileRule>,
-}
+contract_types! {
+    #[derive(Eq, PartialEq)]
+    pub struct RepoConfigFiles: From<domain::RepoConfigFiles> {
+        pub default: ZoneId => into,
+        #[serde(default)]
+        pub rules: Vec<RepoConfigFileRule> => into_vec,
+    }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RepoConfigFileRule {
-    pub path: String,
-    pub zone: ZoneId,
-}
+    #[derive(Eq, PartialEq)]
+    pub struct RepoConfigFileRule: From<domain::RepoConfigFileRule> {
+        pub path: String,
+        pub zone: ZoneId => into,
+    }
 
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RepoConfigHistory {
-    #[serde(default)]
-    pub rewrites: Vec<HistoryRewriteRequest>,
-}
+    #[derive(Default, Eq, PartialEq)]
+    pub struct RepoConfigHistory: From<domain::RepoConfigHistory> {
+        #[serde(default)]
+        pub rewrites: Vec<HistoryRewriteRequest> => into_vec,
+    }
 
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RepoConfigDependencies {
-    #[serde(default)]
-    pub roots: Vec<String>,
+    #[derive(Default, Eq, PartialEq)]
+    pub struct RepoConfigDependencies: From<domain::RepoConfigDependencies> {
+        #[serde(default)]
+        pub roots: Vec<String>,
+    }
 }
 
 impl RepoConfigDependencies {
@@ -124,19 +120,19 @@ impl RepoConfigDependencies {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct HistoryRewriteRequest {
-    pub path: String,
-    pub action: HistoryRewriteAction,
-}
+contract_types! {
+    #[derive(Eq, PartialEq)]
+    pub struct HistoryRewriteRequest: From<domain::HistoryRewriteRequest> {
+        pub path: String,
+        pub action: HistoryRewriteAction => into,
+    }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(tag = "kind", rename_all = "kebab-case"))]
-pub enum HistoryRewriteAction {
-    RedactHistory { to: ZoneId },
+    #[derive(Eq, PartialEq)]
+    #[serde(tag = "kind", rename_all = "kebab-case")]
+    #[cfg_attr(feature = "ts", ts(tag = "kind", rename_all = "kebab-case"))]
+    pub enum HistoryRewriteAction {
+        RedactHistory { to: ZoneId },
+    }
 }
 
 impl From<DomainHistoryRewriteAction> for HistoryRewriteAction {
@@ -180,47 +176,6 @@ impl TryFrom<RepoConfig> for domain::RepoConfig {
             serde_json::to_vec(&value).map_err(scope_domain::error::DomainError::invalid_input)?;
         domain::RepoConfig::parse_json(&bytes)
             .map_err(scope_domain::error::DomainError::invalid_input)
-    }
-}
-
-impl From<domain::RepoConfigFiles> for RepoConfigFiles {
-    fn from(value: domain::RepoConfigFiles) -> Self {
-        Self {
-            default: value.default.into(),
-            rules: value.rules.into_iter().map(Into::into).collect(),
-        }
-    }
-}
-
-impl From<domain::RepoConfigFileRule> for RepoConfigFileRule {
-    fn from(value: domain::RepoConfigFileRule) -> Self {
-        Self {
-            path: value.path,
-            zone: value.zone.into(),
-        }
-    }
-}
-
-impl From<domain::RepoConfigHistory> for RepoConfigHistory {
-    fn from(value: domain::RepoConfigHistory) -> Self {
-        Self {
-            rewrites: value.rewrites.into_iter().map(Into::into).collect(),
-        }
-    }
-}
-
-impl From<domain::RepoConfigDependencies> for RepoConfigDependencies {
-    fn from(value: domain::RepoConfigDependencies) -> Self {
-        Self { roots: value.roots }
-    }
-}
-
-impl From<domain::HistoryRewriteRequest> for HistoryRewriteRequest {
-    fn from(value: domain::HistoryRewriteRequest) -> Self {
-        Self {
-            path: value.path,
-            action: value.action.into(),
-        }
     }
 }
 

@@ -20,8 +20,8 @@ use {
     crate::error::PostgresError,
     scope_domain::requests::{
         RecordRequestRevisionInput, RecordWorkingRequestUploadInput, Request,
-        RequestAutoMergeStopReason, RequestEvent, RequestRevisionMutation, StartRequestFacts,
-        StartRequestInput, StartRequestMutation, WorkingRequestUploadMutation,
+        RequestAutoMergeStopReason, RequestEvent, RequestRevisionMutation, RequestTimelineMutation,
+        StartRequestFacts, StartRequestInput, WorkingRequestUploadMutation,
         record_request_revision, record_working_request_upload, start_request,
         stop_request_auto_merge,
     },
@@ -106,7 +106,7 @@ impl RequestStore {
     pub async fn start_request(
         &self,
         input: StartRequestInput,
-    ) -> Result<StartRequestMutation, PostgresError> {
+    ) -> Result<RequestTimelineMutation, PostgresError> {
         self.start_request_resolving(input, &[]).await
     }
 
@@ -115,7 +115,7 @@ impl RequestStore {
         &self,
         input: StartRequestInput,
         resolves: &[String],
-    ) -> Result<StartRequestMutation, PostgresError> {
+    ) -> Result<RequestTimelineMutation, PostgresError> {
         let tx = self.db.begin().await?;
         lock_repository(&tx, &input.repo_id, RepositoryLock::Work).await?;
         acquire_aggregate_lock(&tx, "request-start", &input.repo_id).await?;

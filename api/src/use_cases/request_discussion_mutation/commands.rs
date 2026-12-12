@@ -240,42 +240,33 @@ async fn persist_reply_reopening(
         None => None,
     };
     let wait_after_reply = command.wait_after_reply;
+    let reply = CreateRequestDiscussionReplyInput {
+        request_id: command.request_id,
+        discussion_id: command.discussion_id,
+        id: command.id,
+        actor_user_id: command.actor_user_id,
+        client_reply_id: command.client_reply_id,
+        body_markdown: command.body_markdown,
+        reply_to_reply_id: command.reply_to_reply_id,
+        now_unix,
+    };
     let mutation = match reopen_event_id {
         Some(event_id) => reopen_and_reply_to_request_discussion(
             tx.request().clone(),
             tx.actor(),
             discussion,
             quoted_reply.as_ref(),
-            ReopenAndReplyToRequestDiscussionInput {
-                request_id: command.request_id,
-                discussion_id: command.discussion_id,
-                reply_id: command.id,
-                actor_user_id: command.actor_user_id,
-                event_id,
-                client_reply_id: command.client_reply_id,
-                body_markdown: command.body_markdown,
-                reply_to_reply_id: command.reply_to_reply_id,
-                now_unix,
-            },
+            ReopenAndReplyToRequestDiscussionInput { reply, event_id },
         )?,
         None => {
-            let reply_id_exists = tx.reply(&command.id).await?.is_some();
+            let reply_id_exists = tx.reply(&reply.id).await?.is_some();
             create_request_discussion_reply(
                 tx.request().clone(),
                 tx.actor(),
                 discussion,
                 quoted_reply.as_ref(),
                 reply_id_exists,
-                CreateRequestDiscussionReplyInput {
-                    request_id: command.request_id,
-                    discussion_id: command.discussion_id,
-                    id: command.id,
-                    actor_user_id: command.actor_user_id,
-                    client_reply_id: command.client_reply_id,
-                    body_markdown: command.body_markdown,
-                    reply_to_reply_id: command.reply_to_reply_id,
-                    now_unix,
-                },
+                reply,
             )?
         }
     };
