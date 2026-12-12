@@ -17,25 +17,19 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 type OpenInvite = Extract<RepositoryInviteLandingResponse, { status: 'open' }>
 
-export function InvitePage({
-  acceptInvite,
-  invite,
-  token,
-}: {
-  acceptInvite: (
-    input: RepoInviteTokenInput,
-  ) => Promise<AcceptRepositoryInviteResponse>
-  invite: RepositoryInviteLandingResponse
+type InviteProps<Invite extends RepositoryInviteLandingResponse = RepositoryInviteLandingResponse> = {
+  acceptInvite: (input: RepoInviteTokenInput) => Promise<AcceptRepositoryInviteResponse>
+  invite: Invite
   token: string
-}) {
-  useSignedInLanding(invite)
+}
+
+export function InvitePage(props: InviteProps) {
+  useSignedInLanding(props.invite)
 
   return (
-    <AppShell
-      header={<ApplicationTopbar contextLabel="Repository invite" />}
-    >
+    <AppShell header={<ApplicationTopbar contextLabel="Repository invite" />}>
       <PageContent>
-        <InviteLanding acceptInvite={acceptInvite} invite={invite} token={token} />
+        <InviteLanding {...props} />
       </PageContent>
     </AppShell>
   )
@@ -56,20 +50,31 @@ function useSignedInLanding(invite: RepositoryInviteLandingResponse) {
   }, [answeredWithoutViewer, isLoaded, isSignedIn, router])
 }
 
-function InviteLanding({
-  acceptInvite,
-  invite,
-  token,
-}: {
-  acceptInvite: (
-    input: RepoInviteTokenInput,
-  ) => Promise<AcceptRepositoryInviteResponse>
-  invite: RepositoryInviteLandingResponse
-  token: string
-}) {
+type ClosedInviteStatus = Exclude<RepositoryInviteLandingResponse['status'], 'open' | 'member' | 'expired'>
+
+const CLOSED_INVITES: Record<ClosedInviteStatus, { description: string; title: string }> = {
+  revoked: {
+    description: 'The owner withdrew this invite. Contact the person who shared it if you still need access.',
+    title: 'This invite was revoked',
+  },
+  access_removed: {
+    description: 'This invite was already used. Ask the repository owner for a new invite if you need to rejoin.',
+    title: 'You no longer have member access',
+  },
+  used: {
+    description: 'If you accepted it, sign in with that account to open the repository.',
+    title: 'This invite was already used',
+  },
+  invalid: {
+    description: 'Check that you copied the whole link, or ask the sender for a new invite.',
+    title: "This link doesn't work",
+  },
+}
+
+function InviteLanding({ invite, ...props }: InviteProps) {
   switch (invite.status) {
     case 'open':
-      return <OpenInviteLanding acceptInvite={acceptInvite} invite={invite} token={token} />
+      return <OpenInviteLanding {...props} invite={invite} />
     case 'member':
       return (
         <ClosedInvite
@@ -77,10 +82,7 @@ function InviteLanding({
           title={`You're a member of ${invite.owner_handle}/${invite.repo_name}`}
         >
           <Button asChild>
-            <Link
-              params={{ owner: invite.owner_handle, repo: invite.repo_name }}
-              to="/$owner/$repo"
-            >
+            <Link params={{ owner: invite.owner_handle, repo: invite.repo_name }} to="/$owner/$repo">
               Open repository
             </Link>
           </Button>
@@ -94,33 +96,10 @@ function InviteLanding({
         />
       )
     case 'revoked':
-      return (
-        <ClosedInvite
-          description="The owner withdrew this invite. Contact the person who shared it if you still need access."
-          title="This invite was revoked"
-        />
-      )
     case 'access_removed':
-      return (
-        <ClosedInvite
-          description="This invite was already used. Ask the repository owner for a new invite if you need to rejoin."
-          title="You no longer have member access"
-        />
-      )
     case 'used':
-      return (
-        <ClosedInvite
-          description="If you accepted it, sign in with that account to open the repository."
-          title="This invite was already used"
-        />
-      )
     case 'invalid':
-      return (
-        <ClosedInvite
-          description="Check that you copied the whole link, or ask the sender for a new invite."
-          title="This link doesn't work"
-        />
-      )
+      return <ClosedInvite {...CLOSED_INVITES[invite.status]} />
   }
 }
 
@@ -147,17 +126,8 @@ function ClosedInvite({
   )
 }
 
-function OpenInviteLanding({
-  acceptInvite,
-  invite,
-  token,
-}: {
-  acceptInvite: (
-    input: RepoInviteTokenInput,
-  ) => Promise<AcceptRepositoryInviteResponse>
-  invite: OpenInvite
-  token: string
-}) {
+function OpenInviteLanding(props: InviteProps<OpenInvite>) {
+  const { invite } = props
   return (
     <>
       <PageHeader
@@ -183,24 +153,14 @@ function OpenInviteLanding({
               Expires {formatUnixDateUtc(invite.expires_at_unix)} UTC.
             </p>
           </div>
-          <InviteViewerActions acceptInvite={acceptInvite} invite={invite} token={token} />
+          <InviteViewerActions {...props} />
         </section>
       </div>
     </>
   )
 }
 
-function InviteViewerActions({
-  acceptInvite,
-  invite,
-  token,
-}: {
-  acceptInvite: (
-    input: RepoInviteTokenInput,
-  ) => Promise<AcceptRepositoryInviteResponse>
-  invite: OpenInvite
-  token: string
-}) {
+function InviteViewerActions({ acceptInvite, invite, token }: InviteProps<OpenInvite>) {
   const clerk = useClerk()
   const navigate = useNavigate()
   const router = useRouter()

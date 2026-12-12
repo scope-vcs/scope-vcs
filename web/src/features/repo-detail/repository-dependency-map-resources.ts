@@ -2,7 +2,6 @@ import type {
   RepositoryDependencyProjectionsResponse,
   RepositoryDependencyReachabilityResponse,
   RepositoryFileDependencyMapResponse,
-  RepositoryReachabilityProfile,
   RepositoryRequestDependencyDiffResponse,
   RepositoryViewClosureMatrixResponse,
   RepositoryVisibilityWhatIfResponse,
@@ -50,21 +49,9 @@ export const repositoryRequestDependenciesResource =
 export const repositoryDependencyWhatIfResource =
   createRepositoryDependencyResource<RepositoryVisibilityWhatIfResponse>({ maxEntries: 16 })
 
-export function repositoryDependencyClosureIdentity(repo: RepoSummaryResponse, viewerId: string | null) {
-  return repositoryDependencyIdentity(repo, viewerId)
-}
-
-export function repositoryDependencyProjectionsIdentity(repo: RepoSummaryResponse, viewerId: string | null) {
-  return repositoryDependencyIdentity(repo, viewerId)
-}
-
-export function repositoryDependencyFileIdentity(
-  repo: RepoSummaryResponse,
-  viewerId: string | null,
-  path: string,
-) {
+export function dependencyResourceKey(repo: RepoSummaryResponse, viewerId: string | null, ...parts: string[]) {
   const scope = repositoryDependencyIdentity(repo, viewerId)
-  return scope === null ? null : repoResourceKey(scope, path)
+  return scope === null ? null : repoResourceKey(scope, ...parts)
 }
 
 export function repositoryViewDependencyFileIdentity(
@@ -74,32 +61,4 @@ export function repositoryViewDependencyFileIdentity(
   path: string,
 ) {
   return repoResourceKey(repoResourceScope(repo, viewerId), 'view', view, repo.content_version, path)
-}
-
-export function repositoryDependencyReachabilityIdentity(
-  repo: RepoSummaryResponse,
-  viewerId: string | null,
-  profile: RepositoryReachabilityProfile,
-) {
-  const scope = repositoryDependencyIdentity(repo, viewerId)
-  return scope === null ? null : repoResourceKey(scope, 'reachability', profile)
-}
-
-export function repositoryRequestDependenciesIdentity(
-  repo: RepoSummaryResponse,
-  viewerId: string | null,
-  requestId: string,
-) {
-  const scope = repositoryDependencyIdentity(repo, viewerId)
-  return scope === null ? null : repoResourceKey(scope, 'request', requestId)
-}
-
-export function repositoryDependencyWhatIfIdentity(
-  repo: RepoSummaryResponse,
-  viewerId: string | null,
-  path: string,
-  targetZone: string,
-) {
-  const scope = repositoryDependencyIdentity(repo, viewerId)
-  return scope === null ? null : repoResourceKey(scope, 'what-if', path, targetZone)
 }

@@ -15,6 +15,7 @@ import {
   type WhatIfDraft,
   type WhatIfPresentation,
 } from './repository-dependency-what-if-model'
+import { DependencyImportEdge } from './repository-file-reachability'
 
 const countTones: Record<WhatIfCount['tone'], string> = {
   better: 'text-success-strong',
@@ -202,24 +203,14 @@ function SimulatorFindingList({
         const targetTone = finding.severity === 'Anyone' ? 'text-danger-strong' : 'text-warning-strong'
         return (
           <li className="py-2" key={`${finding.source_path}\0${finding.target_path}`}>
-            <button
-              className="block rounded text-left font-mono text-foreground [overflow-wrap:anywhere] hover:underline focus-visible:outline-2 focus-visible:outline-ring"
-              onClick={() => onSelectFilePath(finding.source_path)}
-              type="button"
+            <DependencyImportEdge
+              onSelectFilePath={onSelectFilePath}
+              sourcePath={finding.source_path}
+              targetPath={finding.target_path}
+              targetTone={targetTone}
             >
-              {finding.source_path}
-            </button>
-            <div className="mt-0.5 flex flex-wrap items-baseline gap-x-1.5 text-muted-foreground">
-              <span>↳ imports</span>
-              <button
-                className={cn('rounded text-left font-mono [overflow-wrap:anywhere] hover:underline focus-visible:outline-2 focus-visible:outline-ring', targetTone)}
-                onClick={() => onSelectFilePath(finding.target_path)}
-                type="button"
-              >
-                {finding.target_path}
-              </button>
               <span>({views.zoneName(finding.source_label)} → {views.zoneName(finding.target_label)})</span>
-            </div>
+            </DependencyImportEdge>
           </li>
         )
       })}

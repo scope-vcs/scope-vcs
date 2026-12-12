@@ -100,26 +100,14 @@ test('public repository exposes only its projected source', async () => {
 
     await waitForClientHydration(page.getByRole('tab', { name: 'README.html', exact: true }))
     const readmeHistoryLength = await page.evaluate(() => history.length)
-    const selectedReadmeRequests = []
-    const recordSelectedReadmeRequest = (request) => {
-      if (request.url().includes('/_serverFn/')) {
-        selectedReadmeRequests.push(request.url())
-      }
-    }
-    page.on('request', recordSelectedReadmeRequest)
+    const selectedReadmeRequests = recordServerFns(page)
     await page.getByRole('button', { name: 'README.html', exact: true }).click()
     await page.getByRole('tab', { name: 'README.html', exact: true }).dblclick()
-    page.off('request', recordSelectedReadmeRequest)
-    assert.deepEqual(selectedReadmeRequests, [])
+    assert.deepEqual(selectedReadmeRequests(), [])
     assert.equal(new URL(page.url()).searchParams.has('file'), false)
     assert.equal(await page.evaluate(() => history.length), readmeHistoryLength)
     await preview.waitFor()
-    assert.equal(
-      await previewFrame.evaluate(() =>
-        document.documentElement.dataset.persistenceProbe
-      ),
-      'same-document',
-    )
+    assert.equal(await previewProbe(previewFrame), 'same-document')
 
     await sourceButton.click()
     await page.locator('pre code').filter({ hasText: '<!doctype html>' }).waitFor()
@@ -128,25 +116,14 @@ test('public repository exposes only its projected source', async () => {
     await previewDocument
       .getByRole('heading', { level: 1, name: 'Public by design.' })
       .waitFor()
-    assert.equal(
-      await previewFrame.evaluate(() =>
-        document.documentElement.dataset.persistenceProbe
-      ),
-      'same-document',
-    )
+    assert.equal(await previewProbe(previewFrame), 'same-document')
 
     await page
       .getByRole('navigation', { name: 'Primary' })
       .getByRole('link', { name: 'Requests', exact: true })
       .click()
     await assertPageHeading(page, 'No open public requests')
-    const codeReturnRequests = []
-    const recordCodeReturnRequest = (request) => {
-      if (request.url().includes('/_serverFn/')) {
-        codeReturnRequests.push(decodeURIComponent(request.url()))
-      }
-    }
-    page.on('request', recordCodeReturnRequest)
+    const codeReturnRequests = recordServerFns(page)
     await page.evaluate(() => {
       globalThis.__scopeCodeReturnSawLoading = false
       globalThis.__scopeTrackCodeReturn = true
@@ -166,18 +143,10 @@ test('public repository exposes only its projected source', async () => {
       globalThis.__scopeTrackCodeReturn = false
       return globalThis.__scopeCodeReturnSawLoading
     })
-    page.off('request', recordCodeReturnRequest)
+    const returnedRequests = codeReturnRequests()
     assert.equal(sawCodeReturnLoading, false)
-    assert.equal(
-      codeReturnRequests.some((request) => request.includes('loadRepoContent')),
-      false,
-    )
-    assert.equal(
-      await previewFrame.evaluate(() =>
-        document.documentElement.dataset.persistenceProbe
-      ),
-      'same-document',
-    )
+    assert.equal(returnedRequests.some((request) => request.includes('loadRepoContent')), false)
+    assert.equal(await previewProbe(previewFrame), 'same-document')
     const navigator = page.getByLabel('Repository file navigator')
     const codeMatchId = await page.evaluate(() => globalThis.__TSR_ROUTER__.state.matches
       .find((match) => match.routeId === '/$owner/$repo/_code/code').id)
@@ -193,14 +162,7 @@ test('public repository exposes only its projected source', async () => {
     const fileRequestReleased = new Promise((resolve) => {
       releaseFileRequest = resolve
     })
-    await page.route('**/_serverFn/**', async (route) => {
-      if (
-        route.request().method() !== 'GET' ||
-        !decodeURIComponent(route.request().url()).includes('src/app.ts')
-      ) {
-        await route.continue()
-        return
-      }
+    await routeAppFile(page, async (route) => {
       appFileRequests += 1
       markFileRequestStarted()
       await fileRequestReleased
@@ -251,10 +213,7 @@ test('public repository exposes only its projected source', async () => {
     await pendingFileViewer.waitFor()
     await assertPassiveSkeleton(page, '#repository-code-files-panel')
     assert.equal(await preview.isVisible(), false)
-    assert.equal(
-      await navigator.getAttribute('data-persistence-probe'),
-      'same-route',
-    )
+    assert.equal(await navigator.getAttribute('data-persistence-probe'), 'same-route')
     releaseFileRequest()
     await openFile
     await page.locator('pre code').filter({ hasText: 'export function greet' }).waitFor()
@@ -269,23 +228,12 @@ test('public repository exposes only its projected source', async () => {
     })
     assert.equal(transitionFrames.emptyViewer, false)
     assert.equal(transitionFrames.hiddenRepository, false, JSON.stringify(transitionFrames))
-    assert.equal(
-      await navigator.getAttribute('data-persistence-probe'),
-      'same-route',
-    )
+    assert.equal(await navigator.getAttribute('data-persistence-probe'), 'same-route')
     await page.goBack()
     await page.waitForURL((url) => !url.searchParams.has('file'))
     await preview.waitFor()
-    assert.equal(
-      await navigator.getAttribute('data-persistence-probe'),
-      'same-route',
-    )
-    assert.equal(
-      await previewFrame.evaluate(() =>
-        document.documentElement.dataset.persistenceProbe
-      ),
-      'same-document',
-    )
+    assert.equal(await navigator.getAttribute('data-persistence-probe'), 'same-route')
+    assert.equal(await previewProbe(previewFrame), 'same-document')
     await page.getByRole('button', { name: 'app.ts', exact: true }).click()
     await page.locator('pre code').filter({ hasText: 'export function greet' }).waitFor()
     assert.equal(appFileRequests, 1)
@@ -301,16 +249,7 @@ test('public repository exposes only its projected source', async () => {
       element.dataset.persistenceProbe = 'failed-file-local'
     })
     await page.unroute('**/_serverFn/**')
-    await page.route('**/_serverFn/**', async (route) => {
-      if (
-        route.request().method() !== 'GET' ||
-        !decodeURIComponent(route.request().url()).includes('src/app.ts')
-      ) {
-        await route.continue()
-        return
-      }
-      await route.fulfill({ body: 'file unavailable', status: 500 })
-    })
+    await routeAppFile(page, (route) => route.fulfill({ body: 'file unavailable', status: 500 }))
     await expandFailedSrc.click()
     await page.getByRole('button', { name: 'app.ts', exact: true }).click()
     await page.waitForURL((url) => url.searchParams.get('file') === 'src/app.ts')
@@ -335,3 +274,29 @@ test('public repository exposes only its projected source', async () => {
     assert.equal(await page.getByRole('heading', { name: 'Runners' }).count(), 0)
   }, { prepare: (page) => controlRepositoryEvents(page) })
 })
+
+function previewProbe(frame) {
+  return frame.evaluate(() => document.documentElement.dataset.persistenceProbe)
+}
+
+function recordServerFns(page) {
+  const urls = []
+  const record = (request) => {
+    if (request.url().includes('/_serverFn/')) urls.push(decodeURIComponent(request.url()))
+  }
+  page.on('request', record)
+  return () => {
+    page.off('request', record)
+    return urls
+  }
+}
+
+function routeAppFile(page, handle) {
+  return page.route('**/_serverFn/**', async (route) => {
+    if (route.request().method() !== 'GET' || !decodeURIComponent(route.request().url()).includes('src/app.ts')) {
+      await route.continue()
+      return
+    }
+    await handle(route)
+  })
+}

@@ -17,6 +17,7 @@ import { useCallback, type ReactNode } from 'react'
 import { repoResourceScope } from './repo-resource-scope'
 import { useViewingAs } from './use-viewing-as'
 import { viewingAsSearch } from './viewing-as'
+import { useRepoScope } from './repo-layout-context'
 
 const STRIP = 'flex min-h-11 flex-wrap items-center gap-x-5 gap-y-0.5 border-t px-(--app-inset) py-2 text-xs sm:flex-nowrap'
 const LINK = 'shrink-0 rounded font-medium text-foreground underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-ring'
@@ -84,9 +85,8 @@ export function RepositoryUpdateStrip({
   repo: RepoSummaryResponse
   selectedPath: string | null
 }) {
-  const { isLoaded, userId } = useAuth()
   const { reader, view } = useViewingAs()
-  const scope = isLoaded ? repoResourceScope(repo, userId ?? null) : null
+  const scope = useRepoScope(repo)
   const load = useCallback(async (signal: AbortSignal) => {
     const { entry } = await loadHistoryEntry({
       data: { entry: entryId, owner: params.owner, repo: params.repo, view },

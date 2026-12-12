@@ -1,28 +1,9 @@
-import type {
-  CreateRepoInviteInput,
-  RepoInviteInput,
-  DeleteRepoMemberInput,
-  RepoParams,
-  SetRepoGitHubMainPublicationInput,
-  SetRepoGitHubRequiredChecksInput,
-  SetRepoGitHubReviewBotsInput,
-  SetRepoGitHubReviewBotPullRequestsInput,
-  SetRepoGitHubReviewRequestCommentInput,
-  SetRepoGitHubRunImportCountInput,
-  StartRepoGitHubIssueImportInput,
-  UpdateRepoMemberInput,
-  UpdateRepoMetadataInput,
-} from '@/api/types'
+import type { RepoParams, UpdateRepoMetadataInput } from '@/api/types'
 import type {
   DeleteRepoResponse,
   GitHubChecksResponse,
   GitHubConnectionResponse,
-  GitHubConnectionTestResponse,
-  GitHubAuthorizeResponse,
   RepositoryCollaborationResponse,
-  RepositoryInviteLinkResponse,
-  RepositoryInviteResponse,
-  RepositoryMemberResponse,
   RepoSummaryResponse,
 } from '@/api/types.generated'
 import { PageErrorAlert } from '@/components/page-error-alert'
@@ -33,85 +14,37 @@ import { resourceErrorMessage, type CachedResource } from '@/lib/use-cached-reso
 import { ShieldCheck } from 'lucide-react'
 import { useNavigate, useRouter } from '@tanstack/react-router'
 import { useReducer, useState, type ReactNode } from 'react'
-import { RepositoryMembersSection } from './repo-members-section'
+import { RepositoryMembersSection, type RepoCollaborationActions } from './repo-members-section'
 import { MemberAccessSummary } from './repo-member-permissions'
-import { RepoCiSection } from './repo-ci-section'
+import { RepoCiSection, type RepoCiActions } from './repo-ci-section'
 import { RepositoryMetadataForm } from './repository-metadata-form'
 import { AccessSection, DangerZoneSection } from './repo-settings-sections'
 import { useRepoLayout, useRepoSummaryRetention, useRepoViews } from './repo-layout-context'
 import { RepositoryViewsSection } from './repo-views-section'
 
 export function RepoSettingsPage({
-  createInvite,
-  createInviteLink,
-  deleteInvite,
-  sendInviteEmail,
-  deleteMember,
+  ciActions,
   collaboration,
-  dependencyCheck,
+  collaborationActions,
   collaborationLoading,
+  dependencyCheck,
   deleteRepo,
-  confirmPublicGitHub,
-  disconnectGitHub,
   github,
   githubChecks,
   params,
-  setGitHubMainPublication,
-  setGitHubRequiredChecks,
-  setGitHubReviewBots,
-  setGitHubReviewBotPullRequests,
-  setGitHubReviewRequestComment,
-  setGitHubRunImportCount,
-  startGitHubAuthorization,
-  startGitHubIssueImport,
-  startGitHubRunImport,
-  testGitHubConnection,
-  updateMember,
   updateMetadata,
   visibilityLog,
 }: {
-  createInvite: (
-    input: CreateRepoInviteInput,
-  ) => Promise<RepositoryInviteResponse>
-  createInviteLink: (input: RepoInviteInput) => Promise<RepositoryInviteLinkResponse>
-  deleteInvite: (input: RepoInviteInput) => Promise<RepositoryInviteResponse>
-  sendInviteEmail: (input: RepoInviteInput) => Promise<RepositoryInviteResponse>
-  deleteMember: (input: DeleteRepoMemberInput) => Promise<RepositoryMemberResponse>
+  ciActions: RepoCiActions
   collaboration: RepositoryCollaborationResponse | null
-  dependencyCheck?: ReactNode
+  collaborationActions: RepoCollaborationActions
   collaborationLoading: boolean
+  dependencyCheck?: ReactNode
   deleteRepo: (params: RepoParams) => Promise<DeleteRepoResponse>
-  confirmPublicGitHub: (params: RepoParams) => Promise<GitHubConnectionResponse>
-  disconnectGitHub: (params: RepoParams) => Promise<GitHubConnectionResponse>
   github: GitHubConnectionResponse | null
   githubChecks: CachedResource<GitHubChecksResponse>
   params: RepoParams
-  setGitHubMainPublication: (
-    input: SetRepoGitHubMainPublicationInput,
-  ) => Promise<GitHubConnectionResponse>
-  setGitHubRequiredChecks: (
-    input: SetRepoGitHubRequiredChecksInput,
-  ) => Promise<GitHubConnectionResponse>
-  setGitHubReviewBots: (
-    input: SetRepoGitHubReviewBotsInput,
-  ) => Promise<GitHubConnectionResponse>
-  setGitHubReviewBotPullRequests: (
-    input: SetRepoGitHubReviewBotPullRequestsInput,
-  ) => Promise<GitHubConnectionResponse>
-  setGitHubReviewRequestComment: (
-    input: SetRepoGitHubReviewRequestCommentInput,
-  ) => Promise<GitHubConnectionResponse>
-  setGitHubRunImportCount: (
-    input: SetRepoGitHubRunImportCountInput,
-  ) => Promise<GitHubConnectionResponse>
-  startGitHubAuthorization: (params: RepoParams) => Promise<GitHubAuthorizeResponse>
-  startGitHubIssueImport: (
-    input: StartRepoGitHubIssueImportInput,
-  ) => Promise<GitHubConnectionResponse>
-  startGitHubRunImport: (params: RepoParams) => Promise<GitHubConnectionResponse>
-  testGitHubConnection: (params: RepoParams) => Promise<GitHubConnectionTestResponse>
-  updateMember: (input: UpdateRepoMemberInput) => Promise<RepositoryMemberResponse>
-  updateMetadata: (input: UpdateRepoMetadataInput) => Promise<RepoSummaryResponse>
+  updateMetadata: (input: Omit<UpdateRepoMetadataInput, keyof RepoParams>) => Promise<RepoSummaryResponse>
   visibilityLog?: ReactNode
 }) {
   const navigate = useNavigate()
@@ -157,22 +90,15 @@ export function RepoSettingsPage({
     }
   }
 
-  async function createMemberInvite(input: CreateRepoInviteInput) {
-    return mutateAndRefresh(createInvite(input))
-  }
-
-  async function updateRepositoryMember(input: UpdateRepoMemberInput) {
-    return mutateAndRefresh(updateMember(input))
-  }
-
-  async function removeRepositoryMember(memberUserId: string) {
-    return mutateAndRefresh(
-      deleteMember({ ...params, member_user_id: memberUserId }),
-    )
-  }
-
-  async function removeRepositoryInvite(inviteId: string) {
-    return mutateAndRefresh(deleteInvite({ ...params, invite_id: inviteId }))
+  const refreshing = <Args extends unknown[], T>(action: (...args: Args) => Promise<T>) =>
+    (...args: Args) => mutateAndRefresh(action(...args))
+  const memberActions: RepoCollaborationActions = {
+    createInvite: refreshing(collaborationActions.createInvite),
+    createInviteLink: collaborationActions.createInviteLink,
+    deleteInvite: refreshing(collaborationActions.deleteInvite),
+    deleteMember: refreshing(collaborationActions.deleteMember),
+    sendInviteEmail: refreshing(collaborationActions.sendInviteEmail),
+    updateMember: refreshing(collaborationActions.updateMember),
   }
 
   return (
@@ -199,7 +125,7 @@ export function RepoSettingsPage({
         <RepositoryMetadataForm
           key={repo.id}
           repo={repo}
-          save={(metadata) => mutateAndRefresh(updateMetadata({ ...params, ...metadata }))}
+          save={(metadata) => mutateAndRefresh(updateMetadata(metadata))}
         />
       )}
 
@@ -210,22 +136,7 @@ export function RepoSettingsPage({
       {readsFullView && visibilityLog}
 
       {readsFullView && (
-        <RepoCiSection
-          checks={githubChecks}
-          confirmPublic={() => confirmPublicGitHub(params)}
-          disconnect={() => disconnectGitHub(params)}
-          github={github}
-          setMainPublication={(enabled) => setGitHubMainPublication({ ...params, enabled })}
-          setRequiredChecks={(names) => setGitHubRequiredChecks({ ...params, names })}
-          setReviewBots={(bots) => setGitHubReviewBots({ ...params, bots })}
-          setReviewBotPullRequests={(enabled) => setGitHubReviewBotPullRequests({ ...params, enabled })}
-          setReviewRequestComment={(comment) => setGitHubReviewRequestComment({ ...params, comment })}
-          setRunImportCount={(count) => setGitHubRunImportCount({ ...params, count })}
-          startAuthorization={() => startGitHubAuthorization(params)}
-          startIssueImport={(view) => startGitHubIssueImport({ ...params, view })}
-          startRunImport={() => startGitHubRunImport(params)}
-          testConnection={() => testGitHubConnection(params)}
-        />
+        <RepoCiSection {...ciActions} checks={githubChecks} github={github} />
       )}
 
       {repo.access.actor === 'Owner' && (
@@ -250,17 +161,10 @@ export function RepoSettingsPage({
 
       {collaboration && (
         <RepositoryMembersSection
+          actions={memberActions}
           collaboration={collaboration}
-          createInvite={createMemberInvite}
-          createInviteLink={(inviteId) =>
-            createInviteLink({ ...params, invite_id: inviteId })}
-          deleteInvite={removeRepositoryInvite}
-          sendInviteEmail={(inviteId) =>
-            mutateAndRefresh(sendInviteEmail({ ...params, invite_id: inviteId }))}
-          deleteMember={removeRepositoryMember}
           params={params}
           repo={repo}
-          updateMember={updateRepositoryMember}
         />
       )}
 

@@ -1,12 +1,9 @@
-import type {
-  CreateRepoInviteInput,
-  RepoParams,
-  UpdateRepoMemberInput,
-} from '@/api/types'
+import type { RepoParams } from '@/api/types'
 import type {
   RepositoryCollaborationResponse,
   RepositoryInviteLinkResponse,
   RepositoryInviteResponse,
+  RepositoryMemberPermissions,
   RepositoryMemberResponse,
   RepoSummaryResponse,
 } from '@/api/types.generated'
@@ -19,69 +16,52 @@ import { AccessSection } from './repo-settings-sections'
 import { PermissionEditor } from './repo-member-permissions'
 import { useRepoViews } from './repo-layout-context'
 
-export function RepositoryMembersSection({
-  collaboration,
-  createInvite,
-  createInviteLink,
-  deleteInvite,
-  deleteMember,
-  params,
-  repo,
-  sendInviteEmail,
-  updateMember,
-}: {
-  collaboration: RepositoryCollaborationResponse
-  createInvite: (
-    input: CreateRepoInviteInput,
-  ) => Promise<RepositoryInviteResponse>
+export type RepoCollaborationActions = {
+  createInvite: (input: { email: string; permissions: RepositoryMemberPermissions }) => Promise<RepositoryInviteResponse>
   createInviteLink: (inviteId: string) => Promise<RepositoryInviteLinkResponse>
   deleteInvite: (inviteId: string) => Promise<RepositoryInviteResponse>
   deleteMember: (memberUserId: string) => Promise<RepositoryMemberResponse>
+  sendInviteEmail: (inviteId: string) => Promise<RepositoryInviteResponse>
+  updateMember: (memberUserId: string, permissions: RepositoryMemberPermissions) => Promise<RepositoryMemberResponse>
+}
+
+export function RepositoryMembersSection({
+  actions,
+  collaboration,
+  params,
+  repo,
+}: {
+  actions: RepoCollaborationActions
+  collaboration: RepositoryCollaborationResponse
   params: RepoParams
   repo: RepoSummaryResponse
-  sendInviteEmail: (inviteId: string) => Promise<RepositoryInviteResponse>
-  updateMember: (input: UpdateRepoMemberInput) => Promise<RepositoryMemberResponse>
 }) {
   const [inviting, setInviting] = useState(false)
-  const canInvite = repo.lifecycle_state === 'Ready'
   const invitations = visibleInvitations(
     collaboration.invites,
     collaboration.members.map((member) => member.email),
   )
-  const invite = (input: Omit<CreateRepoInviteInput, 'owner' | 'repo'>) =>
-    createInvite({ ...input, owner: params.owner, repo: params.repo })
 
   return (
     <AccessSection
-      canInvite={canInvite}
+      canInvite={repo.lifecycle_state === 'Ready'}
       onInvite={() => setInviting(true)}
       ownerHandle={repo.owner_handle}
     >
       {collaboration.members.length > 0 && (
         <div className="border-t border-border pt-4">
-          <MemberList
-            deleteMember={deleteMember}
-            members={collaboration.members}
-            params={params}
-            updateMember={updateMember}
-          />
+          <MemberList actions={actions} members={collaboration.members} />
         </div>
       )}
 
       {invitations.length > 0 && (
         <div className="border-t border-border pt-4">
-          <InvitationList
-            createInviteLink={createInviteLink}
-            deleteInvite={deleteInvite}
-            invites={invitations}
-            sendInviteEmail={sendInviteEmail}
-            sendNewInvitation={invite}
-          />
+          <InvitationList actions={actions} invites={invitations} />
         </div>
       )}
 
       <InviteMemberDialog
-        createInvite={invite}
+        createInvite={actions.createInvite}
         onOpenChange={setInviting}
         open={inviting}
         repoLabel={`${params.owner}/${params.repo}`}
@@ -91,15 +71,11 @@ export function RepositoryMembersSection({
 }
 
 function MemberList({
-  deleteMember,
+  actions: { deleteMember, updateMember },
   members,
-  params,
-  updateMember,
 }: {
-  deleteMember: (memberUserId: string) => Promise<RepositoryMemberResponse>
+  actions: RepoCollaborationActions
   members: RepositoryMemberResponse[]
-  params: RepoParams
-  updateMember: (input: UpdateRepoMemberInput) => Promise<RepositoryMemberResponse>
 }) {
   const views = useRepoViews()
   return (
@@ -129,12 +105,7 @@ function MemberList({
           </div>
           <PermissionEditor
             disabled={actions.pending}
-            onChange={(permissions) =>
-              actions.run(() => updateMember({
-                ...params,
-                member_user_id: member.user_id,
-                permissions,
-              }))}
+            onChange={(permissions) => actions.run(() => updateMember(member.user_id, permissions))}
             permissions={member.permissions}
             views={views}
           />

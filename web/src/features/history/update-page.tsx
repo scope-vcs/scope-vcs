@@ -1,11 +1,9 @@
 import type { RepoParams, ReviewDiffRenderBudget } from '@/api/types'
 import { WorkbenchPane } from '@/components/page-header'
-import { useRepoLayout } from '@/features/repo-detail/repo-layout-context'
-import { repoResourceScope } from '@/features/repo-detail/repo-resource-scope'
+import { useRepoLayout, useRepoScope } from '@/features/repo-detail/repo-layout-context'
 import { useReviewFileDiffResource } from '@/features/review/review-file-diff-resource'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { loadHistoryEntry, loadHistoryEntryFileDiff } from '@/routes/-repo-history-actions'
-import { useAuth } from '@clerk/tanstack-react-start'
 import { useNavigate } from '@tanstack/react-router'
 import { useCallback } from 'react'
 import { HistoryEntryDetailPanel } from './history-entry-detail'
@@ -74,9 +72,8 @@ export function UpdatePage(props: UpdatePageProps) {
 
 function useUpdatePageModel({ params, search }: UpdatePageProps) {
   const navigate = useNavigate()
-  const { userId, isLoaded } = useAuth()
   const { repo } = useRepoLayout()
-  const scope = isLoaded ? repoResourceScope(repo, userId ?? null) : null
+  const scope = useRepoScope(repo)
   const { view } = useViewingAs()
   const { owner, repo: repoName, entryId } = params
   const version = String(repo.content_version)

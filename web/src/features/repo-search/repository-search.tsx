@@ -9,12 +9,10 @@ import { diffStatWithChanges } from '@/lib/diff-stat'
 import { resourceErrorMessage, useCachedResource } from '@/lib/use-cached-resource'
 import { cn } from '@/lib/utils'
 import { loadRepoContent } from '@/routes/-repo-code-actions'
-import { useAuth } from '@clerk/tanstack-react-start'
 import { Link, useLocation, useSearch } from '@tanstack/react-router'
 import { Eye, File, GitBranch, GitPullRequest, History, MessageCircleQuestion } from 'lucide-react'
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { repoContentResource } from '../repo-detail/repo-content-cache'
-import { repoResourceScope } from '../repo-detail/repo-resource-scope'
 import {
   parseRepositoryVersionSearch,
   repositoryVersion,
@@ -34,6 +32,7 @@ import {
 } from './repository-search-model'
 import { REPOSITORY_SEARCH_INPUT_ID, useRepositorySearch } from './repository-search-context'
 import { useRepositorySearchResults } from './use-repository-search-results'
+import { useRepoScope } from '../repo-detail/repo-layout-context'
 
 const FILTERS: { label: string; value: RepositorySearchFilter }[] = [
   { label: 'All', value: 'all' },
@@ -48,7 +47,6 @@ const SEARCH_DELAY_MS = 200
 const PAGE_SEARCH_ROUTE = /\/(?:updates\/|requests\/[^/]+\/changes(?:\/|$))/
 
 export function RepositorySearch({ params, repo }: { params: RepoParams; repo: RepoSummaryResponse }) {
-  const { isLoaded, userId } = useAuth()
   const { view } = useViewingAs()
   const pathname = useLocation({ select: (location) => location.pathname })
   const routeSearch = useSearch({ strict: false })
@@ -65,7 +63,7 @@ export function RepositorySearch({ params, repo }: { params: RepoParams; repo: R
   const rootRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const listId = useId()
-  const scope = isLoaded ? repoResourceScope(repo, userId ?? null) : null
+  const scope = useRepoScope(repo)
   const search = query.trim()
 
   useEffect(() => {

@@ -252,8 +252,3 @@
   border-color: var(--muted-foreground);
   color: var(--foreground);
 }
-
-.request-workspace-rail-more:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-}

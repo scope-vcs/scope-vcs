@@ -5,9 +5,10 @@ import { Button } from '@/components/ui/button'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { loadRepositoryDependencyReachability } from '@/routes/-repo-dependency-actions'
-import { Fragment, useCallback, useState } from 'react'
+import { Fragment, useCallback, useState, type ReactNode } from 'react'
+import { cn } from '@/lib/utils'
 import {
-  repositoryDependencyReachabilityIdentity,
+  dependencyResourceKey,
   repositoryDependencyReachabilityResource,
 } from './repository-dependency-map-resources'
 import {
@@ -43,7 +44,7 @@ export function useRepositoryFileReachability({
   viewerId: string | null
 }): RepositoryFileReachability {
   const [profile, setProfile] = useState<RepositoryReachabilityProfile>('All')
-  const identity = enabled ? repositoryDependencyReachabilityIdentity(repo, viewerId, profile) : null
+  const identity = enabled ? dependencyResourceKey(repo, viewerId, 'reachability', profile) : null
   const { owner, repo: repoName } = params
   const load = useCallback((signal: AbortSignal) => loadRepositoryDependencyReachability({
     data: { owner, profile, repo: repoName },
@@ -150,14 +151,59 @@ export function FileReachabilityDetail({
   )
 }
 
-export function FileLink({ onSelectFilePath, path }: { onSelectFilePath: (path: string) => void; path: string }) {
+export function DependencyFilePathButton({
+  className,
+  onSelectFilePath,
+  path,
+}: {
+  className?: string
+  onSelectFilePath: (path: string) => void
+  path: string
+}) {
   return (
     <button
-      className="min-w-0 cursor-pointer break-all rounded text-left font-mono text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+      className={cn('rounded text-left font-mono [overflow-wrap:anywhere] hover:underline focus-visible:outline-2 focus-visible:outline-ring', className)}
       onClick={() => onSelectFilePath(path)}
       type="button"
     >
       {path}
     </button>
+  )
+}
+
+export function FileLink({ onSelectFilePath, path }: { onSelectFilePath: (path: string) => void; path: string }) {
+  return (
+    <DependencyFilePathButton
+      className="min-w-0 cursor-pointer break-all text-foreground"
+      onSelectFilePath={onSelectFilePath}
+      path={path}
+    />
+  )
+}
+
+export function DependencyImportEdge({
+  children,
+  className,
+  onSelectFilePath,
+  sourcePath,
+  targetPath,
+  targetTone,
+}: {
+  children: ReactNode
+  className?: string
+  onSelectFilePath: (path: string) => void
+  sourcePath: string
+  targetPath: string
+  targetTone: string
+}) {
+  return (
+    <div className={className}>
+      <DependencyFilePathButton className="block max-w-full text-foreground" onSelectFilePath={onSelectFilePath} path={sourcePath} />
+      <div className="mt-0.5 flex flex-wrap items-baseline gap-x-1.5 text-muted-foreground">
+        <span>↳ imports</span>
+        <DependencyFilePathButton className={targetTone} onSelectFilePath={onSelectFilePath} path={targetPath} />
+        {children}
+      </div>
+    </div>
   )
 }

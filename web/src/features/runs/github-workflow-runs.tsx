@@ -13,12 +13,10 @@ import { Select } from '@/components/ui/select'
 import { TextSkeleton } from '@/components/ui/skeleton'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { cn } from '@/lib/utils'
-import { useAuth } from '@clerk/tanstack-react-start'
 import { Link } from '@tanstack/react-router'
 import { ExternalLink, FlaskConical, LoaderCircle, TerminalSquare } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
-import { useRepoLayout } from '../repo-detail/repo-layout-context'
-import { repoResourceScope } from '../repo-detail/repo-resource-scope'
+import { useRepoLayout, useRepoScope } from '../repo-detail/repo-layout-context'
 import {
   type GitHubWorkflowRunRow,
   githubWorkflowFilterOptions,
@@ -54,9 +52,8 @@ export function GitHubWorkflowRunsPage({
   loadRunDetail: (runId: string, signal: AbortSignal) => Promise<GitHubWorkflowRunDetailResponse>
   params: RepoParams
 }) {
-  const { isLoaded, userId } = useAuth()
   const { repo } = useRepoLayout()
-  const scope = isLoaded ? repoResourceScope(repo, userId ?? null) : null
+  const scope = useRepoScope(repo)
   const [workflow, setWorkflow] = useState<string | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
   const identity = scope ? githubWorkflowRunsIdentity(scope, workflow) : null

@@ -1,6 +1,8 @@
 import { repoViews, type RepoViews } from '../../api/repo-views'
 import type { RepoLiveState } from '@/api/types'
-import type { RepoChangeEvent } from '@/api/types.generated'
+import type { RepoChangeEvent, RepoSummaryResponse } from '@/api/types.generated'
+import { useAuth } from '@clerk/tanstack-react-start'
+import { repoResourceScope } from './repo-resource-scope'
 import {
   createContext,
   type ReactNode,
@@ -42,6 +44,11 @@ export function RepoLayoutProvider({
 
 export function useRepoLayout() {
   return useRepoLayoutContext().live
+}
+
+export function useRepoScope(repo: RepoSummaryResponse) {
+  const { isLoaded, userId } = useAuth()
+  return isLoaded ? repoResourceScope(repo, userId ?? null) : null
 }
 
 export function useLoadedRepoLayout(): RepoLiveState | null {

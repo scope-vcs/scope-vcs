@@ -46,10 +46,8 @@ import { RepoContentError } from '@/components/repo-content-error'
 import { WorkbenchBar, WorkbenchBody, WorkbenchPane } from '@/components/page-header'
 import { PageErrorAlert } from '@/components/page-error-alert'
 import { Button } from '@/components/ui/button'
-import { useAuth } from '@clerk/tanstack-react-start'
 import { useCallback, useEffect } from 'react'
-import { useRepoLayout, useRepoViews } from '@/features/repo-detail/repo-layout-context'
-import { repoResourceScope } from '@/features/repo-detail/repo-resource-scope'
+import { useRepoLayout, useRepoViews, useRepoScope } from '@/features/repo-detail/repo-layout-context'
 import {
   refreshWhenNextInviteExpires,
   repoSettingsResource,
@@ -57,6 +55,9 @@ import {
   retainGitHubConnection,
 } from '@/features/repo-detail/repo-settings-resource'
 import type { CollaborationResult } from '@/features/repo-detail/repo-collaboration-results'
+import type { RepoCiActions } from '@/features/repo-detail/repo-ci-section'
+import type { RepoCollaborationActions } from '@/features/repo-detail/repo-members-section'
+import type { GitHubConnectionResponse, RepositoryInviteResponse } from '@/api/types.generated'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { githubChecksVersion } from '@/features/repo-detail/repo-github-checks-model'
 import { repoGitHubChecksResource } from '@/features/repo-detail/repo-github-checks-resource'
@@ -150,8 +151,7 @@ function RepoSettingsRoute() {
   const params = Route.useParams()
   const { repo } = useRepoLayout()
   const views = useRepoViews()
-  const { isLoaded, userId } = useAuth()
-  const scope = isLoaded ? repoResourceScope(repo, userId ?? null) : null
+  const scope = useRepoScope(repo)
   const { owner, repo: repoName } = params
   const load = useCallback(
     (signal: AbortSignal) => loadRepoSettingsData({ owner, repo: repoName }, signal),
@@ -193,6 +193,47 @@ function RepoSettingsRoute() {
     return result
   }
 
+  async function retainGitHub(mutation: Promise<GitHubConnectionResponse>) {
+    const github = await mutation
+    if (scope) retainGitHubConnection(scope, github)
+    return github
+  }
+
+  const retainInvite = (mutation: Promise<RepositoryInviteResponse>) =>
+    retainResult(mutation, (invite) => ({ type: 'inviteUpdated', invite }))
+
+  const ciActions: RepoCiActions = {
+    confirmPublic: () => retainGitHub(confirmRepoGitHubPublic({ data: params })),
+    disconnect: () => retainGitHub(disconnectRepoGitHub({ data: params })),
+    setMainPublication: (enabled) => retainGitHub(setRepoGitHubMainPublication({ data: { ...params, enabled } })),
+    setRequiredChecks: (names) => retainGitHub(setRepoGitHubRequiredChecks({ data: { ...params, names } })),
+    setReviewBots: (bots) => retainGitHub(setRepoGitHubReviewBots({ data: { ...params, bots } })),
+    setReviewBotPullRequests: (enabled) =>
+      retainGitHub(setRepoGitHubReviewBotPullRequests({ data: { ...params, enabled } })),
+    setReviewRequestComment: (comment) =>
+      retainGitHub(setRepoGitHubReviewRequestComment({ data: { ...params, comment } })),
+    setRunImportCount: (count) => retainGitHub(setRepoGitHubRunImportCount({ data: { ...params, count } })),
+    startAuthorization: () => startRepoGitHubAuthorization(params),
+    startIssueImport: (view) => retainGitHub(startRepoGitHubIssueImport({ data: { ...params, view } })),
+    startRunImport: () => retainGitHub(startRepoGitHubRunImport({ data: params })),
+    testConnection: () => testRepoGitHubConnection({ data: params }),
+  }
+
+  const collaborationActions: RepoCollaborationActions = {
+    createInvite: (input) => retainInvite(createRepoInvite({ data: { ...input, ...params } })),
+    createInviteLink: (invite_id) => createRepoInviteLink({ data: { ...params, invite_id } }),
+    deleteInvite: (invite_id) => retainInvite(deleteRepoInvite({ data: { ...params, invite_id } })),
+    sendInviteEmail: (invite_id) => retainInvite(sendRepoInviteEmail({ data: { ...params, invite_id } })),
+    deleteMember: (member_user_id) => retainResult(
+      deleteRepoMember({ data: { ...params, member_user_id } }),
+      (member) => ({ type: 'memberRemoved', member }),
+    ),
+    updateMember: (member_user_id, permissions) => retainResult(
+      updateRepoMember({ data: { ...params, member_user_id, permissions } }),
+      (member) => ({ type: 'memberUpdated', member }),
+    ),
+  }
+
   return (
     <WorkbenchPane>
       <WorkbenchBar title="Settings" />
@@ -208,86 +249,15 @@ function RepoSettingsRoute() {
             key={scope}
             dependencyCheck={<RepositoryDependencySection params={params} repo={repo} />}
             visibilityLog={views.full && <VisibilityLogSection params={params} view={views.full} />}
-            createInvite={(data) => retainResult(
-              createRepoInvite({ data }),
-              (invite) => ({ type: 'inviteUpdated', invite }),
-            )}
-            createInviteLink={(data) => createRepoInviteLink({ data })}
-            sendInviteEmail={(data) => retainResult(
-              sendRepoInviteEmail({ data }),
-              (invite) => ({ type: 'inviteUpdated', invite }),
-            )}
-            deleteInvite={(data) => retainResult(
-              deleteRepoInvite({ data }),
-              (invite) => ({ type: 'inviteUpdated', invite }),
-            )}
+            ciActions={ciActions}
+            collaboration={collaboration}
+            collaborationActions={collaborationActions}
+            collaborationLoading={!settings}
             deleteRepo={(data) => deleteRepo({ data })}
-            confirmPublicGitHub={async (data) => {
-              const github = await confirmRepoGitHubPublic({ data })
-              if (scope) retainGitHubConnection(scope, github)
-              return github
-            }}
-            disconnectGitHub={async (data) => {
-              const github = await disconnectRepoGitHub({ data })
-              if (scope) retainGitHubConnection(scope, github)
-              return github
-            }}
             github={github}
             githubChecks={githubChecks}
-            setGitHubMainPublication={async (data) => {
-              const github = await setRepoGitHubMainPublication({ data })
-              if (scope) retainGitHubConnection(scope, github)
-              return github
-            }}
-            setGitHubRequiredChecks={async (data) => {
-              const github = await setRepoGitHubRequiredChecks({ data })
-              if (scope) retainGitHubConnection(scope, github)
-              return github
-            }}
-            setGitHubReviewBots={async (data) => {
-              const github = await setRepoGitHubReviewBots({ data })
-              if (scope) retainGitHubConnection(scope, github)
-              return github
-            }}
-            setGitHubRunImportCount={async (data) => {
-              const github = await setRepoGitHubRunImportCount({ data })
-              if (scope) retainGitHubConnection(scope, github)
-              return github
-            }}
-            setGitHubReviewBotPullRequests={async (data) => {
-              const github = await setRepoGitHubReviewBotPullRequests({ data })
-              if (scope) retainGitHubConnection(scope, github)
-              return github
-            }}
-            setGitHubReviewRequestComment={async (data) => {
-              const github = await setRepoGitHubReviewRequestComment({ data })
-              if (scope) retainGitHubConnection(scope, github)
-              return github
-            }}
-            startGitHubAuthorization={startRepoGitHubAuthorization}
-            startGitHubIssueImport={async (data) => {
-              const github = await startRepoGitHubIssueImport({ data })
-              if (scope) retainGitHubConnection(scope, github)
-              return github
-            }}
-            startGitHubRunImport={async (data) => {
-              const github = await startRepoGitHubRunImport({ data })
-              if (scope) retainGitHubConnection(scope, github)
-              return github
-            }}
-            testGitHubConnection={(data) => testRepoGitHubConnection({ data })}
-            deleteMember={(data) => retainResult(
-              deleteRepoMember({ data }),
-              (member) => ({ type: 'memberRemoved', member }),
-            )}
-            collaboration={collaboration}
-            collaborationLoading={!settings}
             params={params}
-            updateMember={(data) => retainResult(
-              updateRepoMember({ data }),
-              (member) => ({ type: 'memberUpdated', member }),
-            )}
-            updateMetadata={(data) => updateRepoMetadata({ data })}
+            updateMetadata={(metadata) => updateRepoMetadata({ data: { ...params, ...metadata } })}
           />
         ) : null}
       </WorkbenchBody>

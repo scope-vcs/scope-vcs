@@ -10,11 +10,9 @@ import { SeparatedMetaItem } from '@/components/separated-meta'
 import { RelativeTimestamp } from '@/components/timestamp'
 import { buttonVariants } from '@/components/ui/button'
 import { useCachedResource } from '@/lib/use-cached-resource'
-import { useAuth } from '@clerk/tanstack-react-start'
 import { Link } from '@tanstack/react-router'
 import { useMemo, useState, useLayoutEffect, useRef } from 'react'
-import { useRepoLayout } from '../repo-detail/repo-layout-context'
-import { repoResourceScope } from '../repo-detail/repo-resource-scope'
+import { useRepoLayout, useRepoScope } from '../repo-detail/repo-layout-context'
 import { githubRunResult } from './github-run-status'
 import { GitHubWorkflowJobPane } from './github-workflow-job-pane'
 import {
@@ -49,10 +47,9 @@ export function GitHubWorkflowRunDetailPage({
   loadLog,
   params,
 }: GitHubWorkflowRunDetailPageProps) {
-  const { isLoaded, userId } = useAuth()
   const { repo } = useRepoLayout()
   useRunLogTimingPage(params.run_id)
-  const scope = isLoaded ? repoResourceScope(repo, userId ?? null) : null
+  const scope = useRepoScope(repo)
   const identity = scope ? githubWorkflowRunDetailIdentity(scope, params.run_id) : null
   const load = useMemo(() => recordingFetch(loadDetail), [loadDetail])
   const resource = useCachedResource({

@@ -14,7 +14,7 @@ import { ChevronDown, Network } from 'lucide-react'
 import { useCallback, useId, useState } from 'react'
 import { useRepoViews } from './repo-layout-context'
 import {
-  repositoryRequestDependenciesIdentity,
+  dependencyResourceKey,
   repositoryRequestDependenciesResource,
 } from './repository-dependency-map-resources'
 
@@ -54,7 +54,7 @@ export function useRepositoryRequestDependencyDiff({
   const readsFullView = views.full !== null && views.mayRead(repo.access.view, views.full)
   const change = request.permissions.can_read_change ? request.change : null
   const identity = readsFullView && change && repo.lifecycle_state === 'Ready'
-    ? repositoryRequestDependenciesIdentity(repo, viewerId, request.id)
+    ? dependencyResourceKey(repo, viewerId, 'request', request.id)
     : null
   const { owner, repo: repoName } = params
   const requestId = request.id

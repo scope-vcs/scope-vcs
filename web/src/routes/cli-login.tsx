@@ -22,7 +22,8 @@ import { SignInButton, useUser } from '@clerk/tanstack-react-start'
 import { createFileRoute } from '@tanstack/react-router'
 import { createServerFn } from '@tanstack/react-start'
 import { CheckCircle2, LoaderCircle, LogIn, ShieldCheck } from 'lucide-react'
-import { type SubmitEvent, useEffect, useState } from 'react'
+import { type ReactNode, type SubmitEvent, useEffect, useState } from 'react'
+import { cn } from '@/lib/utils'
 
 const completeCliLogin = createServerFn({ method: 'POST' })
   .validator(parseCompleteCliLoginInput)
@@ -79,13 +80,10 @@ function CliLoginRoute() {
     }
   }, [callbackUrl])
 
-  async function authorizeCli(event: SubmitEvent<HTMLFormElement>) {
-    event.preventDefault()
+  async function authorize(complete: () => Promise<CliLoginRouteState>) {
     setState({ kind: 'pending' })
     try {
-      await completeCliLogin({ data: { code } })
-      setCode('')
-      setState({ kind: 'complete' })
+      setState(await complete())
     } catch (error) {
       setState({
         kind: 'error',
@@ -94,35 +92,30 @@ function CliLoginRoute() {
     }
   }
 
-  async function authorizeBrowserCli() {
-    if (!browserRequestId) {
-      return
-    }
+  function authorizeCli(event: SubmitEvent<HTMLFormElement>) {
+    event.preventDefault()
+    void authorize(async () => {
+      await completeCliLogin({ data: { code } })
+      setCode('')
+      return { kind: 'complete' }
+    })
+  }
 
-    setState({ kind: 'pending' })
-    try {
-      const result = await completeBrowserCliLogin({
-        data: { requestId: browserRequestId },
-      })
-      setState({
+  function authorizeBrowserCli(requestId: string) {
+    void authorize(async () => {
+      const result = await completeBrowserCliLogin({ data: { requestId } })
+      return {
         kind: 'callback-handoff',
         callbackUrl: parseCliCallbackHandoffUrl(result.callback_url),
         fallbackAvailable: false,
-      })
-    } catch (error) {
-      setState({
-        kind: 'error',
-        message: error instanceof Error ? error.message : 'CLI authorization failed',
-      })
-    }
+      }
+    })
   }
 
+  const loginAction = { isLoaded, isPending: state.kind === 'pending', isSignedIn }
+
   return (
-    <AppShell
-      header={
-        <ApplicationTopbar contextLabel="CLI login" />
-      }
-    >
+    <AppShell header={<ApplicationTopbar contextLabel="CLI login" />}>
       <PageContent>
         <PageHeader
           description={
@@ -180,62 +173,41 @@ function CliLoginRoute() {
 
         {!isTerminalLoginComplete(state) && browserRequestId && (
           <section className="mt-8 border-y border-border py-5">
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 text-sm font-semibold leading-5">
-                  <ShieldCheck className="size-4" />
-                  <span>Terminal authorization</span>
-                </div>
-                <p className="mt-1 max-w-[560px] text-sm leading-5 text-muted-foreground">
-                  This approves a short-lived Scope CLI session on this machine.
-                </p>
-              </div>
-              <CliLoginAction
-                isLoaded={isLoaded}
-                isSignedIn={isSignedIn}
-                isPending={state.kind === 'pending'}
-                onAuthorize={() => void authorizeBrowserCli()}
-              />
-            </div>
+            <TerminalAuthorization
+              action={<CliLoginAction {...loginAction} onAuthorize={() => authorizeBrowserCli(browserRequestId)} />}
+              className="sm:items-center"
+            >
+              <p className="mt-1 max-w-[560px] text-sm leading-5 text-muted-foreground">
+                This approves a short-lived Scope CLI session on this machine.
+              </p>
+            </TerminalAuthorization>
           </section>
         )}
 
         {!isTerminalLoginComplete(state) && !browserRequestId && (
-          <form
-            className="mt-8 border-y border-border py-5"
-            onSubmit={(event) => void authorizeCli(event)}
-          >
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 text-sm font-semibold leading-5">
-                  <ShieldCheck className="size-4" />
-                  <span>Terminal authorization</span>
-                </div>
-                <label
-                  className="mt-3 block text-xs font-medium leading-4 text-muted-foreground"
-                  htmlFor="cli-login-code"
-                >
-                  Code
-                </label>
-                <Input
-                  autoCapitalize="characters"
-                  autoComplete="one-time-code"
-                  className="mt-1 max-w-[320px] font-mono uppercase"
-                  disabled={state.kind === 'pending'}
-                  id="cli-login-code"
-                  inputMode="text"
-                  onChange={(event) => setCode(event.target.value)}
-                  placeholder="A1B2-C3D4-E5F6-A7B8"
-                  value={code}
-                />
-              </div>
-              <CliLoginAction
-                disabled={code.trim().length === 0}
-                isLoaded={isLoaded}
-                isPending={state.kind === 'pending'}
-                isSignedIn={isSignedIn}
+          <form className="mt-8 border-y border-border py-5" onSubmit={authorizeCli}>
+            <TerminalAuthorization
+              action={<CliLoginAction {...loginAction} disabled={code.trim().length === 0} />}
+              className="sm:items-end"
+            >
+              <label
+                className="mt-3 block text-xs font-medium leading-4 text-muted-foreground"
+                htmlFor="cli-login-code"
+              >
+                Code
+              </label>
+              <Input
+                autoCapitalize="characters"
+                autoComplete="one-time-code"
+                className="mt-1 max-w-[320px] font-mono uppercase"
+                disabled={state.kind === 'pending'}
+                id="cli-login-code"
+                inputMode="text"
+                onChange={(event) => setCode(event.target.value)}
+                placeholder="A1B2-C3D4-E5F6-A7B8"
+                value={code}
               />
-            </div>
+            </TerminalAuthorization>
           </form>
         )}
       </PageContent>
@@ -256,6 +228,29 @@ type CliLoginRouteState =
 
 function isTerminalLoginComplete(state: CliLoginRouteState) {
   return state.kind === 'complete' || state.kind === 'callback-handoff'
+}
+
+function TerminalAuthorization({
+  action,
+  children,
+  className,
+}: {
+  action: ReactNode
+  children: ReactNode
+  className: string
+}) {
+  return (
+    <div className={cn('flex flex-col gap-4 sm:flex-row sm:justify-between', className)}>
+      <div className="min-w-0">
+        <div className="flex items-center gap-2 text-sm font-semibold leading-5">
+          <ShieldCheck className="size-4" />
+          <span>Terminal authorization</span>
+        </div>
+        {children}
+      </div>
+      {action}
+    </div>
+  )
 }
 
 function CliLoginAction({

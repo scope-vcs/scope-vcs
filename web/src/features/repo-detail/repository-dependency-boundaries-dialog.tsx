@@ -11,6 +11,7 @@ import { ArrowLeft, ChevronRight } from 'lucide-react'
 import { useState } from 'react'
 import { CiPill } from './repo-ci-ledger'
 import { FlowColumn } from './repository-dependency-flow-column'
+import { DependencyFilePathButton, DependencyImportEdge } from './repository-file-reachability'
 import {
   filterCoverageGaps,
   filterViewBoundaries,
@@ -45,23 +46,24 @@ function viewAudienceLabel(viewId: ViewId, views: Pick<RepoViews, 'get' | 'zoneN
   return `Assigned, shows ${zones.map(views.zoneName).join(', ')}`
 }
 
-export function ViewBoundariesDialogBody({
-  activeSimulation,
-  onResetSimulation,
-  onSelectFilePath,
-  onSimulateMove,
-  projections,
-  summary,
-  views,
-}: {
+type ViewBoundaryDialogProps = {
   activeSimulation: ActiveDependencySimulation | null
   onResetSimulation: () => void
   onSelectFilePath: (path: string) => void
   onSimulateMove: (path: string, targetZone: ZoneId) => void
   projections: ProjectionsPresentation | null
-  summary: DependencyClosureSummary
   views: Pick<RepoViews, 'full' | 'get' | 'name' | 'zoneName' | 'zonesOf'>
-}) {
+}
+
+function projectionFor(projections: ProjectionsPresentation | null, viewId: ViewId) {
+  return projections?.kind === 'views' ? projections.rows.find((row) => row.viewId === viewId) ?? null : null
+}
+
+export function ViewBoundariesDialogBody({
+  summary,
+  ...props
+}: ViewBoundaryDialogProps & { summary: DependencyClosureSummary }) {
+  const { activeSimulation, onResetSimulation, projections, views } = props
   const [selectedViewId, setSelectedViewId] = useState<ViewId | null>(null)
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<ViewBoundaryFilter>('all')
@@ -71,22 +73,14 @@ export function ViewBoundariesDialogBody({
     : null
 
   if (selectedView) {
-    const projectionRow = projections?.kind === 'views'
-      ? projections.rows.find((row) => row.viewId === selectedView.viewId) ?? null
-      : null
     return (
       <ViewBoundaryDetail
-        activeSimulation={activeSimulation}
+        {...props}
         allViews={summary.views}
         onBack={() => setSelectedViewId(null)}
-        onResetSimulation={onResetSimulation}
-        onSelectFilePath={onSelectFilePath}
         onSelectView={setSelectedViewId}
-        onSimulateMove={onSimulateMove}
-        projection={projectionRow}
-        projections={projections}
+        projection={projectionFor(projections, selectedView.viewId)}
         view={selectedView}
-        views={views}
       />
     )
   }
@@ -146,21 +140,16 @@ export function ViewBoundariesDialogBody({
         </p>
       ) : (
         <ul aria-label="View boundaries" className="divide-y divide-border border-t border-border">
-          {visibleViews.map((view) => {
-            const projectionRow = projections?.kind === 'views'
-              ? projections.rows.find((row) => row.viewId === view.viewId) ?? null
-              : null
-            return (
-              <li key={view.viewId}>
-                <ViewBoundaryOverviewRow
-                  onSelect={() => setSelectedViewId(view.viewId)}
-                  projection={projectionRow}
-                  view={view}
-                  views={views}
-                />
-              </li>
-            )
-          })}
+          {visibleViews.map((view) => (
+            <li key={view.viewId}>
+              <ViewBoundaryOverviewRow
+                onSelect={() => setSelectedViewId(view.viewId)}
+                projection={projectionFor(projections, view.viewId)}
+                view={view}
+                views={views}
+              />
+            </li>
+          ))}
         </ul>
       )}
     </>
@@ -244,18 +233,12 @@ function ViewBoundaryDetail({
   projections,
   view,
   views,
-}: {
-  activeSimulation: ActiveDependencySimulation | null
+}: ViewBoundaryDialogProps & {
   allViews: readonly ViewBoundaryRow[]
   onBack: () => void
-  onResetSimulation: () => void
-  onSelectFilePath: (path: string) => void
   onSelectView: (viewId: ViewId) => void
-  onSimulateMove: (path: string, targetZone: ZoneId) => void
   projection: ProjectionViewRow | null
-  projections: ProjectionsPresentation | null
   view: ViewBoundaryRow
-  views: Pick<RepoViews, 'full' | 'get' | 'name' | 'zoneName' | 'zonesOf'>
 }) {
   const maxOut = Math.max(1, ...view.dependsOn.map((flow) => flow.edgeCount))
   const maxIn = Math.max(1, ...view.usedBy.map((flow) => flow.edgeCount))
@@ -446,26 +429,15 @@ function BrokenBoundaryGroup({
             className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 py-2 pl-2.5 text-xs"
             key={`${edge.source_path}\0${edge.target_path}`}
           >
-            <div className="min-w-0 space-y-0.5">
-              <button
-                className="block max-w-full rounded text-left font-mono text-foreground [overflow-wrap:anywhere] hover:underline focus-visible:outline-2 focus-visible:outline-ring"
-                onClick={() => onSelectFilePath(edge.source_path)}
-                type="button"
-              >
-                {edge.source_path}
-              </button>
-              <div className="flex flex-wrap items-baseline gap-x-1.5 text-muted-foreground">
-                <span>↳ imports</span>
-                <button
-                  className={cn('rounded text-left font-mono [overflow-wrap:anywhere] hover:underline focus-visible:outline-2 focus-visible:outline-ring', targetTone)}
-                  onClick={() => onSelectFilePath(edge.target_path)}
-                  type="button"
-                >
-                  {edge.target_path}
-                </button>
-                <span>in {group.targetZoneName}</span>
-              </div>
-            </div>
+            <DependencyImportEdge
+              className="min-w-0"
+              onSelectFilePath={onSelectFilePath}
+              sourcePath={edge.source_path}
+              targetPath={edge.target_path}
+              targetTone={targetTone}
+            >
+              <span>in {group.targetZoneName}</span>
+            </DependencyImportEdge>
             <Button
               onClick={() => onSimulateMove(edge.target_path, group.sourceZoneId)}
               size="sm"
@@ -495,13 +467,11 @@ function DivergenceRow({
 }) {
   return (
     <li className="border-l-2 border-l-warning py-2 pl-2.5 text-xs">
-      <button
-        className="block rounded text-left font-mono text-foreground [overflow-wrap:anywhere] hover:underline focus-visible:outline-2 focus-visible:outline-ring"
-        onClick={() => onSelectFilePath(divergence.sourcePath)}
-        type="button"
-      >
-        {divergence.sourcePath}
-      </button>
+      <DependencyFilePathButton
+        className="block text-foreground"
+        onSelectFilePath={onSelectFilePath}
+        path={divergence.sourcePath}
+      />
       <p className="mt-0.5 text-muted-foreground">
         {divergence.parts.map((part) => part.kind === 'text' ? (
           <span key={part.key}>{part.text}</span>
@@ -618,13 +588,7 @@ export function CoverageGapsDialogBody({
               {gap.path === '.' ? (
                 <span className="font-medium text-foreground">Repository</span>
               ) : (
-                <button
-                  className="rounded text-left font-mono text-foreground [overflow-wrap:anywhere] hover:underline focus-visible:outline-2 focus-visible:outline-ring"
-                  onClick={() => onSelectFilePath(gap.path)}
-                  type="button"
-                >
-                  {gap.path}
-                </button>
+                <DependencyFilePathButton className="text-foreground" onSelectFilePath={onSelectFilePath} path={gap.path} />
               )}
               <span className="text-muted-foreground [overflow-wrap:anywhere]">{gap.reason}</span>
             </li>

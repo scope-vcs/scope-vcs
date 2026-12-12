@@ -60,7 +60,6 @@ function PhotoAttachment({
   label: string
   priority: boolean
 }) {
-  const environment = useRequestAttachments()
   const [open, setOpen] = useState(false)
   const [loadState, setLoadState] = useState<'loading' | 'loaded' | 'failed'>('loading')
   const [instant, setInstant] = useState(false)
@@ -71,18 +70,8 @@ function PhotoAttachment({
     setLoadState('failed')
   })
 
-  const derivative = derivativeOf(attachment, 'ImagePreview')
+  const { derivative, url: source } = useAttachmentDerivative(attachment, 'ImagePreview')
   const alt = label || attachment.filename
-  const mediaCacheKey = environment.mediaCacheKey
-  const source = derivative && mediaCacheKey
-    ? requestAttachmentDerivativeUrl(environment.params, attachment.id, derivative.id, mediaCacheKey)
-    : null
-
-  const frame = frameStyle(
-    derivative?.width ?? attachment.image?.width,
-    derivative?.height ?? attachment.image?.height,
-    PHOTO_FALLBACK_DIMENSIONS,
-  )
 
   const imgRef = useCallback((node: HTMLImageElement | null) => {
     if (!node) return
@@ -110,51 +99,51 @@ function PhotoAttachment({
 
   return (
     <>
-      <figure className="my-3 min-w-0">
-        <div
-          className="group relative max-w-full overflow-hidden rounded-md border border-border bg-muted/30"
-          style={frame}
-        >
-          {loadState === 'failed' ? (
-            <MediaErrorOverlay message="Couldn’t load image." onRetry={retry} />
-          ) : (
-            <button
-              aria-label={`Enlarge ${alt}`}
-              className="block size-full focus-visible:outline-2 focus-visible:outline-ring"
-              disabled={!source || loadState !== 'loaded'}
-              onClick={() => setOpen(true)}
-              type="button"
-            >
-              {source ? (
-                <img
-                  alt={alt}
-                  className={cn(
-                    'absolute inset-0 size-full object-contain transition-opacity duration-200 motion-reduce:transition-none data-[instant=true]:transition-none',
-                    loadState === 'loaded' ? 'opacity-100' : 'opacity-0',
-                  )}
-                  data-instant={instant ? 'true' : undefined}
-                  decoding="async"
-                  fetchPriority={priority ? 'high' : undefined}
-                  height={derivative.height ?? undefined}
-                  key={attempt}
-                  loading={priority ? 'eager' : 'lazy'}
-                  onError={handleError}
-                  onLoad={handleLoad}
-                  ref={imgRef}
-                  src={source}
-                  width={derivative.width ?? undefined}
-                />
-              ) : null}
-              {loadState === 'loaded' ? (
-                <span className="absolute bottom-2 right-2 rounded bg-background/90 p-1.5 opacity-0 shadow transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
-                  <Expand className="size-4" />
-                </span>
-              ) : null}
-            </button>
-          )}
-        </div>
-        <AttachmentCaption attachment={attachment} />
-      </figure>
+      <MediaFrame
+        attachment={attachment}
+        className="group bg-muted/30"
+        fallback={PHOTO_FALLBACK_DIMENSIONS}
+        height={derivative.height ?? attachment.image?.height}
+        width={derivative.width ?? attachment.image?.width}
+      >
+        {loadState === 'failed' ? (
+          <MediaErrorOverlay message="Couldn’t load image." onRetry={retry} />
+        ) : (
+          <button
+            aria-label={`Enlarge ${alt}`}
+            className="block size-full focus-visible:outline-2 focus-visible:outline-ring"
+            disabled={!source || loadState !== 'loaded'}
+            onClick={() => setOpen(true)}
+            type="button"
+          >
+            {source ? (
+              <img
+                alt={alt}
+                className={cn(
+                  'absolute inset-0 size-full object-contain transition-opacity duration-200 motion-reduce:transition-none data-[instant=true]:transition-none',
+                  loadState === 'loaded' ? 'opacity-100' : 'opacity-0',
+                )}
+                data-instant={instant ? 'true' : undefined}
+                decoding="async"
+                fetchPriority={priority ? 'high' : undefined}
+                height={derivative.height ?? undefined}
+                key={attempt}
+                loading={priority ? 'eager' : 'lazy'}
+                onError={handleError}
+                onLoad={handleLoad}
+                ref={imgRef}
+                src={source}
+                width={derivative.width ?? undefined}
+              />
+            ) : null}
+            {loadState === 'loaded' ? (
+              <span className="absolute bottom-2 right-2 rounded bg-background/90 p-1.5 opacity-0 shadow transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+                <Expand className="size-4" />
+              </span>
+            ) : null}
+          </button>
+        )}
+      </MediaFrame>
       {source ? (
         <Dialog.Root onOpenChange={setOpen} open={open}>
           <Dialog.Portal>
@@ -197,22 +186,13 @@ function VideoAttachment({
   attachment: RequestAttachmentResponse
   label: string
 }) {
-  const environment = useRequestAttachments()
-  const playback = derivativeOf(attachment, 'VideoPlayback')
-  const poster = derivativeOf(attachment, 'VideoPoster')
+  const { derivative: playback, url: source } = useAttachmentDerivative(attachment, 'VideoPlayback')
+  const poster = useAttachmentDerivative(attachment, 'VideoPoster')
   const [failed, setFailed] = useState(false)
   const videoRef = useRef<HTMLVideoElement>(null)
   const positionRef = useRef(0)
   const playingRef = useRef(false)
   const retryControl = useMediaSessionRetry(() => setFailed(false), () => setFailed(true))
-
-  const mediaCacheKey = environment.mediaCacheKey
-  const source = playback && mediaCacheKey
-    ? requestAttachmentDerivativeUrl(environment.params, attachment.id, playback.id, mediaCacheKey)
-    : null
-  const posterUrl = poster && mediaCacheKey
-    ? requestAttachmentDerivativeUrl(environment.params, attachment.id, poster.id, mediaCacheKey)
-    : undefined
 
   useEffect(() => {
     const video = videoRef.current
@@ -232,37 +212,68 @@ function VideoAttachment({
 
   if (!playback) return <MissingDerivative attachment={attachment} label="Video playback" />
 
-  const frame = frameStyle(
-    playback.width ?? attachment.video?.width,
-    playback.height ?? attachment.video?.height,
-    VIDEO_FALLBACK_DIMENSIONS,
+  return (
+    <MediaFrame
+      attachment={attachment}
+      className="bg-black"
+      fallback={VIDEO_FALLBACK_DIMENSIONS}
+      height={playback.height ?? attachment.video?.height}
+      width={playback.width ?? attachment.video?.width}
+    >
+      {failed ? (
+        <MediaErrorOverlay message="Couldn’t load video." onRetry={retryControl.retry} />
+      ) : source ? (
+        <video
+          aria-label={label || attachment.filename}
+          className="absolute inset-0 size-full bg-black object-contain"
+          controls
+          key={retryControl.attempt}
+          onError={retryControl.handleError}
+          onPause={() => { playingRef.current = false }}
+          onPlay={() => { playingRef.current = true }}
+          onTimeUpdate={(event) => { positionRef.current = event.currentTarget.currentTime }}
+          playsInline
+          poster={poster.url ?? undefined}
+          preload="metadata"
+          ref={videoRef}
+          src={source}
+        />
+      ) : null}
+    </MediaFrame>
   )
+}
 
+function useAttachmentDerivative(attachment: RequestAttachmentResponse, kind: RequestAttachmentDerivativeKind) {
+  const { mediaCacheKey, params } = useRequestAttachments()
+  const derivative = attachment.derivatives.find((candidate) => candidate.kind === kind)
+  const url = derivative && mediaCacheKey
+    ? `${attachmentMediaBase(params, attachment.id)}/derivatives/${encodeURIComponent(derivative.id)}?k=${encodeURIComponent(mediaCacheKey)}`
+    : null
+  return { derivative, url }
+}
+
+function MediaFrame({
+  attachment,
+  children,
+  className,
+  fallback,
+  height,
+  width,
+}: {
+  attachment: RequestAttachmentResponse
+  children: ReactNode
+  className: string
+  fallback: { height: number; width: number }
+  height: number | null | undefined
+  width: number | null | undefined
+}) {
   return (
     <figure className="my-3 min-w-0">
       <div
-        className="relative max-w-full overflow-hidden rounded-md border border-border bg-black"
-        style={frame}
+        className={cn('relative max-w-full overflow-hidden rounded-md border border-border', className)}
+        style={frameStyle(width, height, fallback)}
       >
-        {failed ? (
-          <MediaErrorOverlay message="Couldn’t load video." onRetry={retryControl.retry} />
-        ) : source ? (
-          <video
-            aria-label={label || attachment.filename}
-            className="absolute inset-0 size-full bg-black object-contain"
-            controls
-            key={retryControl.attempt}
-            onError={retryControl.handleError}
-            onPause={() => { playingRef.current = false }}
-            onPlay={() => { playingRef.current = true }}
-            onTimeUpdate={(event) => { positionRef.current = event.currentTarget.currentTime }}
-            playsInline
-            poster={posterUrl}
-            preload="metadata"
-            ref={videoRef}
-            src={source}
-          />
-        ) : null}
+        {children}
       </div>
       <AttachmentCaption attachment={attachment} />
     </figure>
@@ -392,7 +403,7 @@ function AttachmentCaption({ attachment }: { attachment: RequestAttachmentRespon
 
 function OriginalDownload({ attachment }: { attachment: RequestAttachmentResponse }) {
   const environment = useRequestAttachments()
-  const originalUrl = requestAttachmentOriginalUrl(environment.params, attachment.id)
+  const originalUrl = `${attachmentMediaBase(environment.params, attachment.id)}/original`
   return (
     <Button
       asChild
@@ -427,13 +438,6 @@ function MissingDerivative({
   )
 }
 
-function derivativeOf(
-  attachment: RequestAttachmentResponse,
-  kind: RequestAttachmentDerivativeKind,
-) {
-  return attachment.derivatives.find((derivative) => derivative.kind === kind)
-}
-
 function frameStyle(
   width: number | null | undefined,
   height: number | null | undefined,
@@ -449,22 +453,6 @@ function frameStyle(
     aspectRatio: `${fallback.width} / ${fallback.height}`,
     width: `min(100%, calc(38rem * ${fallback.width} / ${fallback.height}))`,
   }
-}
-
-function requestAttachmentDerivativeUrl(
-  params: RequestParams,
-  attachmentId: string,
-  derivativeId: string,
-  mediaCacheKey: string,
-) {
-  return `${attachmentMediaBase(params, attachmentId)}/derivatives/${encodeURIComponent(derivativeId)}?k=${encodeURIComponent(mediaCacheKey)}`
-}
-
-function requestAttachmentOriginalUrl(
-  params: RequestParams,
-  attachmentId: string,
-) {
-  return `${attachmentMediaBase(params, attachmentId)}/original`
 }
 
 function attachmentMediaBase(params: RequestParams, attachmentId: string) {
