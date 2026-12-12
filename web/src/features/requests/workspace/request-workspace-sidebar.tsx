@@ -5,7 +5,7 @@ import type {
   RequestQueueSection,
 } from '@/api/types.generated'
 import { Button } from '@/components/ui/button'
-import { TextSkeleton } from '@/components/ui/text-skeleton'
+import { TextSkeleton } from '@/components/ui/skeleton'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { overlayIsOpen } from '@/lib/keyboard-target'
 import { cn } from '@/lib/utils'

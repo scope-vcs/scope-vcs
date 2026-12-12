@@ -42,3 +42,48 @@ export function TextSkeleton({
     />
   )
 }
+
+export function BlockSkeleton({
+  className,
+  ...props
+}: Omit<ComponentProps<'div'>, 'style'>) {
+  return (
+    <div
+      aria-hidden="true"
+      className={cn('scope-skeleton max-w-full rounded-md bg-muted', className)}
+      data-skeleton-kind="block"
+      data-slot="skeleton"
+      {...props}
+    />
+  )
+}
+
+const LINE_WIDTH = {
+  long: '85%',
+  medium: '65%',
+  short: '45%',
+} as const
+
+export type LineSkeletonLength = keyof typeof LINE_WIDTH
+
+export function LineSkeleton({
+  className,
+  length = 'medium',
+  ...props
+}: Omit<ComponentProps<'span'>, 'style'> & {
+  length?: LineSkeletonLength
+}) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        'scope-skeleton block h-3 max-w-full rounded-md bg-muted',
+        className,
+      )}
+      data-skeleton-kind="line"
+      data-slot="skeleton"
+      style={{ width: LINE_WIDTH[length] }}
+      {...props}
+    />
+  )
+}

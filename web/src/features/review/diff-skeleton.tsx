@@ -1,5 +1,4 @@
-import { LineSkeleton, type LineSkeletonLength } from '@/components/ui/line-skeleton'
-import { TextSkeleton } from '@/components/ui/text-skeleton'
+import { LineSkeleton, type LineSkeletonLength, TextSkeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 
 const PENDING_DIFF_LINES: {

@@ -2,7 +2,6 @@ import type { RepoLanguageResponse } from '@/api/types.generated'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { useState, type CSSProperties } from 'react'
-import { languageSegments, languageSummary, type LanguageSegment } from './repository-languages'
 
 export function RepositoryLanguageBar({ languages }: { languages: readonly RepoLanguageResponse[] | null }) {
   const [openName, setOpenName] = useState<string | null>(null)
@@ -73,4 +72,37 @@ function swatchClass({ color }: LanguageSegment) {
 
 function swatchStyle({ color }: LanguageSegment): CSSProperties | undefined {
   return color ? { '--language-color': color } as CSSProperties : undefined
+}
+
+const NAMED_LANGUAGE_LIMIT = 6
+
+type LanguageSegment = {
+  color: string | null
+  name: string
+  percent: string
+  share: number
+}
+
+function languageSegments(languages: readonly RepoLanguageResponse[]): LanguageSegment[] {
+  const total = languages.reduce((bytes, language) => bytes + language.bytes, 0)
+  if (total === 0) return []
+  const named = languages.length > NAMED_LANGUAGE_LIMIT + 1
+    ? languages.slice(0, NAMED_LANGUAGE_LIMIT)
+    : languages
+  const segments = named.map(({ bytes, color, name }) => segment(name, color, bytes / total))
+  const otherBytes = languages.slice(named.length).reduce((bytes, language) => bytes + language.bytes, 0)
+  return otherBytes > 0 ? [...segments, segment('Other', null, otherBytes / total)] : segments
+}
+
+function languageSummary(segments: readonly LanguageSegment[]) {
+  return `Languages: ${segments.map(({ name, percent }) => `${name} ${percent}`).join(', ')}`
+}
+
+function segment(name: string, color: string | null, share: number): LanguageSegment {
+  return { color, name, percent: percentLabel(share), share }
+}
+
+function percentLabel(share: number) {
+  const percent = share * 100
+  return percent > 0 && percent < 0.1 ? '<0.1%' : `${percent.toFixed(1)}%`
 }

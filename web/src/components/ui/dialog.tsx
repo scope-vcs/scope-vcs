@@ -7,33 +7,24 @@ import { X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 
-function Dialog({
-  ...props
-}: React.ComponentProps<typeof DialogPrimitive.Root>) {
-  return <DialogPrimitive.Root data-slot="dialog" {...props} />
+export function withSlot<C extends React.ElementType>(Component: C, slot: string, base?: string) {
+  const Element: React.ElementType = Component
+  function Slotted({ className, ...props }: { className?: string }) {
+    return <Element data-slot={slot} className={base === undefined ? className : cn(base, className)} {...props} />
+  }
+  return Slotted as (props: React.ComponentProps<C>) => React.ReactElement
 }
 
-function DialogTrigger({
-  ...props
-}: React.ComponentProps<typeof DialogPrimitive.Trigger>) {
-  return <DialogPrimitive.Trigger data-slot="dialog-trigger" {...props} />
-}
+export const overlayClass = "fixed inset-0 z-50 bg-background/80 backdrop-blur-sm"
+export const titleClass = "text-base font-semibold leading-6"
+export const descriptionClass = "text-sm leading-5 text-muted-foreground"
 
-function DialogOverlay({
-  className,
-  ...props
-}: React.ComponentProps<typeof DialogPrimitive.Overlay>) {
-  return (
-    <DialogPrimitive.Overlay
-      data-slot="dialog-overlay"
-      className={cn(
-        "fixed inset-0 z-50 bg-background/80 backdrop-blur-sm",
-        className
-      )}
-      {...props}
-    />
-  )
-}
+const Dialog = withSlot(DialogPrimitive.Root, "dialog")
+const DialogTrigger = withSlot(DialogPrimitive.Trigger, "dialog-trigger")
+const DialogOverlay = withSlot(DialogPrimitive.Overlay, "dialog-overlay", overlayClass)
+const DialogHeader = withSlot("div", "dialog-header", "grid gap-1.5 pr-8 text-left")
+const DialogTitle = withSlot(DialogPrimitive.Title, "dialog-title", titleClass)
+const DialogDescription = withSlot(DialogPrimitive.Description, "dialog-description", descriptionClass)
 
 function clearsSearchFirst(event: KeyboardEvent) {
   const target = event.target
@@ -76,45 +67,6 @@ function DialogContent({
         </DialogPrimitive.Close>
       </DialogPrimitive.Content>
     </DialogPrimitive.Portal>
-  )
-}
-
-function DialogHeader({
-  className,
-  ...props
-}: React.ComponentProps<"div">) {
-  return (
-    <div
-      data-slot="dialog-header"
-      className={cn("grid gap-1.5 pr-8 text-left", className)}
-      {...props}
-    />
-  )
-}
-
-function DialogTitle({
-  className,
-  ...props
-}: React.ComponentProps<typeof DialogPrimitive.Title>) {
-  return (
-    <DialogPrimitive.Title
-      data-slot="dialog-title"
-      className={cn("text-base font-semibold leading-6", className)}
-      {...props}
-    />
-  )
-}
-
-function DialogDescription({
-  className,
-  ...props
-}: React.ComponentProps<typeof DialogPrimitive.Description>) {
-  return (
-    <DialogPrimitive.Description
-      data-slot="dialog-description"
-      className={cn("text-sm leading-5 text-muted-foreground", className)}
-      {...props}
-    />
   )
 }
 

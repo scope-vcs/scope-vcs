@@ -26,36 +26,17 @@ const windowsArchitectures: Record<string, string> = {
   'windows-arm64': 'Arm64',
 }
 
-export function posixInstallScript(
-  apiOrigin: string,
-  release: CliRelease,
-  targets: readonly CliDistributionTarget[],
+function installScript(
+  template: string,
+  patterns: Record<string, string>,
+  renderCase: (target: ReturnType<typeof installable>[number]) => string,
 ) {
-  const cases = installable(release, targets, posixPatterns)
-    .map(
-      ({ pattern, artifact, checksum }) =>
-        `  ${pattern})\n    artifact="${artifact}"\n    expected="${checksum}"\n    ;;\n`,
-    )
-    .join('\n')
-  return posixTemplate
-    .replace('{download_url}', () => downloadUrl(apiOrigin, release))
-    .replace('{cases}', () => cases)
-}
-
-export function windowsInstallScript(
-  apiOrigin: string,
-  release: CliRelease,
-  targets: readonly CliDistributionTarget[],
-) {
-  const cases = installable(release, targets, windowsArchitectures)
-    .map(
-      ({ pattern, artifact, checksum }) =>
-        `  "${pattern}" {\n    $artifact = "${artifact}"\n    $expected = "${checksum}"\n  }\n`,
-    )
-    .join('\n')
-  return windowsTemplate
-    .replace('{download_url}', () => downloadUrl(apiOrigin, release))
-    .replace('{cases}', () => cases)
+  return (apiOrigin: string, release: CliRelease, targets: readonly CliDistributionTarget[]) => {
+    const cases = installable(release, targets, patterns).map(renderCase).join('\n')
+    return template
+      .replace('{download_url}', () => downloadUrl(apiOrigin, release))
+      .replace('{cases}', () => cases)
+  }
 }
 
 function downloadUrl(apiOrigin: string, release: CliRelease) {
@@ -136,21 +117,9 @@ select_install_dir() {
     fi
   done
 
-  old_ifs="$IFS"
-  IFS=:
-  for candidate in \${PATH:-}; do
-    IFS="$old_ifs"
-    case "$candidate" in
-      /*)
-        if [ -d "$candidate" ] && [ -w "$candidate" ]; then
-          install_dir="$candidate"
-          return
-        fi
-        ;;
-    esac
-    IFS=:
-  done
-  IFS="$old_ifs"
+  if select_path_dir writable; then
+    return
+  fi
 
   if can_sudo; then
     for candidate in "/usr/local/bin" "/opt/homebrew/bin"; do
@@ -161,23 +130,29 @@ select_install_dir() {
       fi
     done
 
-    old_ifs="$IFS"
-    IFS=:
-    for candidate in \${PATH:-}; do
-      IFS="$old_ifs"
-      case "$candidate" in
-        /*)
-          if [ -d "$candidate" ]; then
-            install_dir="$candidate"
-            install_with_sudo=1
-            return
-          fi
-          ;;
-      esac
-      IFS=:
-    done
-    IFS="$old_ifs"
+    if select_path_dir any; then
+      install_with_sudo=1
+    fi
   fi
+}
+
+select_path_dir() {
+  old_ifs="$IFS"
+  IFS=:
+  for candidate in \${PATH:-}; do
+    IFS="$old_ifs"
+    case "$candidate" in
+      /*)
+        if [ -d "$candidate" ] && { [ "$1" = any ] || [ -w "$candidate" ]; }; then
+          install_dir="$candidate"
+          return 0
+        fi
+        ;;
+    esac
+    IFS=:
+  done
+  IFS="$old_ifs"
+  return 1
 }
 
 install_dir=""
@@ -298,6 +273,13 @@ function Test-PathListContains([string] $pathList, [string] $directory) {
   return $false
 }
 
+function Add-PathListEntry([string] $pathList, [string] $directory) {
+  if ([string]::IsNullOrWhiteSpace($pathList)) {
+    return $directory
+  }
+  return "$pathList$([System.IO.Path]::PathSeparator)$directory"
+}
+
 $tar = Join-Path $env:SystemRoot "System32\\tar.exe"
 if (-not (Test-Path -LiteralPath $tar)) {
   throw "scope installer needs $tar, which Windows 10 version 1803 and later include."
@@ -341,22 +323,11 @@ try {
     -not (Test-PathListContains $userPath $installDir) -and
     -not (Test-PathListContains $machinePath $installDir)
   ) {
-    $separator = [System.IO.Path]::PathSeparator
-    $nextUserPath = if ([string]::IsNullOrWhiteSpace($userPath)) {
-      $installDir
-    } else {
-      "$userPath$separator$installDir"
-    }
-    [Environment]::SetEnvironmentVariable("Path", $nextUserPath, "User")
+    [Environment]::SetEnvironmentVariable("Path", (Add-PathListEntry $userPath $installDir), "User")
   }
 
   if (-not (Test-PathListContains $env:Path $installDir)) {
-    $separator = [System.IO.Path]::PathSeparator
-    $env:Path = if ([string]::IsNullOrWhiteSpace($env:Path)) {
-      $installDir
-    } else {
-      "$env:Path$separator$installDir"
-    }
+    $env:Path = Add-PathListEntry $env:Path $installDir
   }
 
   Write-Output "scope installed to $destination"
@@ -369,3 +340,17 @@ try {
   Remove-Item -LiteralPath $stagePath -Recurse -Force -ErrorAction SilentlyContinue
 }
 `
+
+export const posixInstallScript = installScript(
+  posixTemplate,
+  posixPatterns,
+  ({ pattern, artifact, checksum }) =>
+    `  ${pattern})\n    artifact="${artifact}"\n    expected="${checksum}"\n    ;;\n`,
+)
+
+export const windowsInstallScript = installScript(
+  windowsTemplate,
+  windowsArchitectures,
+  ({ pattern, artifact, checksum }) =>
+    `  "${pattern}" {\n    $artifact = "${artifact}"\n    $expected = "${checksum}"\n  }\n`,
+)

@@ -1,22 +1,28 @@
-import type { RequestDiffStatResponse } from '@/api/types.generated'
+import type { RequestDiffStatResponse, RequestEventResponse } from '@/api/types.generated'
 import { DiffStatSummary } from '@/components/diff-stat'
 import { PanelState } from '@/components/empty-state'
-import { MENU_LIST_ROW_CLASS, MenuListPanel } from '@/components/menu-list-panel'
 import { PendingSurface } from '@/components/pending-surface'
 import { RelativeTimestamp } from '@/components/timestamp'
 import { Button } from '@/components/ui/button'
 import { Popover } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { TextSkeleton } from '@/components/ui/text-skeleton'
-import { type DiffStat, diffStatFilesLabel, diffStatLabel, diffStatWithChanges } from '@/lib/diff-stat'
+import { TextSkeleton } from '@/components/ui/skeleton'
+import {
+  type DiffStat,
+  diffStatFilesLabel,
+  diffStatLabel,
+  diffStatWithChanges,
+} from '@/lib/diff-stat'
 import { shortOid } from '@/lib/short-oid'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { Link } from '@tanstack/react-router'
 import { ChevronDown, GitCommit, Search } from 'lucide-react'
-import { type ReactElement, useMemo, useState } from 'react'
-import { requestActivityResource, type RequestActivitySource } from '../detail/request-activity-resource'
+import { type ReactElement, useMemo, useState, type ReactNode } from 'react'
+import {
+  requestActivityResource,
+  type RequestActivitySource,
+} from '../detail/request-activity-resource'
 import { REQUEST_ACTIVITY_PAGE_SIZE } from '../discussion/request-discussion-api'
-import { requestRevisionPushes, searchRequestRevisionPushes } from './request-revision-pushes'
 import { actorHandle } from '../detail/request-actor'
 
 type RequestRouteParams = { owner: string; repo: string; requestId: string }
@@ -140,9 +146,8 @@ function RequestChangesMenuPanel({
         {changes ? <span className="ml-auto font-normal text-muted-foreground">{diffStatFilesLabel(changes.changed_files)}</span> : null}
       </Link>
       {resource.status === 'failed' ? (
-        <PanelState tone="error">
+        <PanelState onRetry={resource.retry} tone="error">
           <span>{resource.error}</span>
-          <Button onClick={resource.retry} size="sm" variant="secondary">Retry</Button>
         </PanelState>
       ) : resource.status !== 'loaded' ? (
         <PendingSurface label="Loading request pushes" onRetry={resource.retry}>
@@ -197,4 +202,61 @@ function RequestChangesMenuPanel({
       ) : null}
     </MenuListPanel>
   )
+}
+
+const MENU_LIST_ROW_CLASS =
+  'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 px-3 py-2.5 text-left hover:bg-muted focus-visible:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring'
+
+function MenuListPanel({ children, controls }: { children: ReactNode; controls: ReactNode }) {
+  return (
+    <div className="text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border p-2">
+        {controls}
+      </div>
+      <div className="max-h-[min(26rem,60vh)] overflow-y-auto">{children}</div>
+    </div>
+  )
+}
+
+type RequestRevisionPush = {
+  actor: RequestEventResponse['actor']
+  createdAtUnix: number
+  id: string
+  newHeadOid: string
+  note: string | null
+  oldHeadOid: string
+  position: number
+}
+
+function requestRevisionPushes(events: readonly RequestEventResponse[]): RequestRevisionPush[] {
+  return events
+    .flatMap((event) => {
+      if (!('RevisionPushed' in event.payload)) return []
+      const payload = event.payload.RevisionPushed
+      return [{
+        actor: event.actor,
+        createdAtUnix: event.created_at_unix,
+        id: event.id,
+        newHeadOid: payload.new_head_oid,
+        note: payload.note,
+        oldHeadOid: payload.old_head_oid,
+        position: event.position,
+      }]
+    })
+    .sort((left, right) => right.position - left.position)
+}
+
+function searchRequestRevisionPushes(pushes: readonly RequestRevisionPush[], query: string) {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  if (!words.length) return pushes
+  return pushes.filter((push) => {
+    const text = [
+      `revision ${push.position}`,
+      actorHandle(push.actor),
+      push.note ?? '',
+      push.oldHeadOid,
+      push.newHeadOid,
+    ].join(' ').toLowerCase()
+    return words.every((word) => text.includes(word))
+  })
 }

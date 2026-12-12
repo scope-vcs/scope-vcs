@@ -6,24 +6,25 @@ import type {
   RequestAutoMergeResponse,
   RequestRatingResponse,
   RequestRatingsResponse,
+  LinkedRequestResponse,
 } from '@/api/types.generated'
 import type { RateRequestInput } from '@/api/requests'
 import { EmptyState } from '@/components/empty-state'
 import { PageContent } from '@/components/page-header'
 import { Button } from '@/components/ui/button'
 import { Link } from '@tanstack/react-router'
+import { ArrowLeft, ShieldQuestion, UserRound, UserRoundMinus, CirclePlay } from 'lucide-react'
 import {
-  ArrowLeft,
-  ShieldQuestion,
-  UserRound,
-  UserRoundMinus,
-} from 'lucide-react'
-import { type ReactNode, useLayoutEffect, useMemo, useState } from 'react'
+  type ReactNode,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  useId,
+  useCallback,
+  useSyncExternalStore,
+} from 'react'
 import { mainScrollContainer } from '@/components/main-content'
-import type {
-  RequestActionCommand,
-  RequestActionResult,
-} from './request-actions-api'
+import type { RequestActionCommand, RequestActionResult } from './request-actions-api'
 import type {
   AuthorizeRequestAutoMergeInput,
   CancelRequestAutoMergeInput,
@@ -32,11 +33,14 @@ import { loadRequestChildrenForViewer } from '@/routes/-request-state-actions'
 import { loadMoreRequestChildren } from './request-state-resource'
 import { RequestStackContext } from './request-stack-context'
 import { RequestChecksSection } from '../checks/request-checks-section'
-import { RequestCiApproval } from '../checks/request-ci-approval'
 import { isOwnerAsk } from '../public-request-model'
 import { PublicAskActions } from '../public-requests'
 import { RequestDetailHeader } from './request-detail-header'
-import { requestAskerName, requestDetailSections } from './request-detail-model'
+import {
+  requestAskerName,
+  requestDetailSections,
+  type RequestResolutionProgress,
+} from './request-detail-model'
 import { RequestDetailsMenu } from './request-details'
 import type { RequestActivityPage } from '../discussion/request-discussion-types'
 import { RequestActivityTimeline } from './request-activity-timeline'
@@ -44,10 +48,8 @@ import { RequestDescription } from './request-description'
 import type { UpdateDescriptionInput } from '../discussion/request-discussion-api'
 import { RequestLifecycleActions } from './request-lifecycle-actions'
 import { RequestMoreMenu } from './request-more-menu'
-import { RequestResolvedBy } from './request-resolved-by'
-import { useElementHeight } from './use-element-height'
 import { useRequestActions } from './use-request-actions'
-import { useRequestChecks } from '../checks/use-request-checks'
+import { useRequestChecks, type RequestChecksController } from '../checks/use-request-checks'
 import { useRequestAutoMerge } from '../checks/use-request-auto-merge'
 import { requestActivityIdentity } from './request-activity-resource'
 import { RequestChangesMenu } from '../changes/request-changes-menu'
@@ -63,6 +65,16 @@ import {
 } from '../../repo-detail/repository-request-dependency-diff'
 import './request-detail.css'
 import { Entrance } from '@/components/entrance'
+import { RequestConfirmDialog } from './request-confirm-dialog'
+import {
+  requestChecksWorkflowWarning,
+  requestPublicChecksNote,
+  REQUEST_LINK_WORDS,
+  requestStatusMark,
+  requestStatusPhrase,
+} from './request-labels'
+import { LinkedRequestLink } from './request-fact-link'
+import { RequestStateMark } from './request-state-mark'
 
 export function RequestUnavailablePage({ params }: { params: RepoParams }) {
   return (
@@ -321,4 +333,112 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
       </Entrance>
     </RequestAttachmentProvider>
   )
+}
+
+function RequestCiApproval({ controller }: { controller: RequestChecksController }) {
+  const [reviewed, setReviewed] = useState<RequestChecksResponse & { head_oid: string } | null>(null)
+  const head = controller.checks.head_oid
+  const warning = reviewed && requestChecksWorkflowWarning(reviewed)
+  const publicNote = reviewed && requestPublicChecksNote(reviewed)
+
+  return (
+    <>
+      {controller.checks.can_approve && head ? (
+        <Button
+          disabled={controller.approving}
+          onClick={() => setReviewed({ ...controller.checks, head_oid: head })}
+          size="sm"
+          type="button"
+          variant="secondary"
+        >
+          <CirclePlay />
+          Allow CI to run
+        </Button>
+      ) : null}
+      {reviewed ? (
+        <RequestConfirmDialog
+          confirmLabel="Allow CI to run"
+          onConfirm={() => controller.approve(reviewed.head_oid)}
+          onOpenChange={(open) => { if (!open) setReviewed(null) }}
+          open
+          pending={controller.approving}
+          title="Allow CI to run?"
+        >
+          <p>Run CI for this revision. This does not approve or merge the contribution.</p>
+          <p className="break-all font-mono text-xs text-foreground">{reviewed.head_oid}</p>
+          {warning ? <p className="text-warning-strong">{warning}</p> : null}
+          {publicNote ? <p className="text-warning-strong">{publicNote}</p> : null}
+          {controller.error ? <p className="text-danger-strong" role="alert">{controller.error}</p> : null}
+        </RequestConfirmDialog>
+      ) : null}
+    </>
+  )
+}
+
+function RequestResolvedBy({
+  params,
+  progress,
+  requests,
+}: {
+  params: RepoParams
+  progress: RequestResolutionProgress | null
+  requests: readonly LinkedRequestResponse[]
+}) {
+  const headingId = useId()
+  if (requests.length === 0 && !progress) return null
+  return (
+    <section
+      aria-labelledby={headingId}
+      className="mt-2 -mb-px border-y border-border px-(--app-inset) py-2.5 text-xs leading-5"
+    >
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+        <h2 className="text-muted-foreground" id={headingId}>{REQUEST_LINK_WORDS.resolvedBy}</h2>
+        {progress ? <ResolutionProgress progress={progress} /> : null}
+      </div>
+      {requests.length > 0 ? (
+        <ul className="mt-1">
+          {requests.map((request) => (
+            <li className="flex min-w-0 items-start gap-2.5 py-[3px]" key={request.id}>
+              <RequestStateMark className="mt-[3px] size-3.5" mark={requestStatusMark(request.status)} />
+              <span className="flex min-w-0 flex-wrap gap-x-2.5 [overflow-wrap:anywhere]">
+                <LinkedRequestLink className="text-foreground" params={params} request={request} />
+                <span className="text-muted-foreground">
+                  {request.author ? `${request.author.handle}, ` : null}
+                  {requestStatusPhrase(request.status)}
+                </span>
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </section>
+  )
+}
+
+function ResolutionProgress({ progress }: { progress: RequestResolutionProgress }) {
+  const percent = Math.round((progress.merged / progress.total) * 100)
+  return (
+    <p className="flex min-w-0 items-center gap-2 text-foreground">
+      <span
+        aria-hidden="true"
+        className="h-1 w-20 shrink-0 overflow-hidden rounded-full bg-muted"
+      >
+        <span className="block h-full rounded-full bg-success" style={{ width: `${percent}%` }} />
+      </span>
+      <span className="tabular-nums">{progress.label}</span>
+    </p>
+  )
+}
+
+function useElementHeight(element: HTMLElement | null) {
+  const subscribe = useCallback(
+    (notify: () => void) => {
+      if (!element) return () => {}
+      const observer = new ResizeObserver(notify)
+      observer.observe(element)
+      return () => observer.disconnect()
+    },
+    [element],
+  )
+  return useSyncExternalStore(subscribe, () => element?.getBoundingClientRect().height ?? 0, () => 0)
 }

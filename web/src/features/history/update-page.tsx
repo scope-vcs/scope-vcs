@@ -17,13 +17,12 @@ import {
   readHistoryDiffScroll,
   writeHistoryDiffScroll,
 } from './history-resource-cache'
-import { historyFileSelection } from './history-selection'
 import { resourceToDiffState, type CommitFileDiffState } from './history-state'
 import type { HistoryVisibilityChange } from './changed-paths-model'
 import { UpdateNavigation } from './update-navigation'
-import { RepoViewingAsPicker } from '../repo-detail/use-viewing-as'
+import { RepoViewingAsPicker, useViewingAs } from '../repo-detail/use-viewing-as'
 import type { UpdateSearch } from './update-search'
-import { useViewingAs } from '@/features/repo-detail/use-viewing-as'
+import type { HistoryEntryDetailResponse } from '@/api/types.generated'
 
 type UpdatePageProps = {
   params: RepoParams & { entryId: string }
@@ -169,4 +168,18 @@ function useUpdatePageModel({ params, search }: UpdatePageProps) {
     selectedFilePath,
     selectedVisibilityId,
   }
+}
+
+function historyFileSelection(
+  search: { path?: string; visibility_change?: string },
+  detail: Pick<HistoryEntryDetailResponse, 'files' | 'visibility_changes'> | null,
+) {
+  const visibilityId = search.visibility_change ?? null
+  if (visibilityId) {
+    const change = detail?.visibility_changes.find((change) => change.id === visibilityId)
+    const path = search.path ?? change?.path ?? null
+    return { path, file: change?.path === path ? change.file : null, visibilityId }
+  }
+  const path = search.path ?? null
+  return { path, file: detail?.files.find((file) => file.path === path) ?? null, visibilityId }
 }

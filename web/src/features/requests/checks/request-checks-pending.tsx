@@ -1,4 +1,4 @@
-import { TextSkeleton } from '@/components/ui/text-skeleton'
+import { TextSkeleton } from '@/components/ui/skeleton'
 
 export const CHECKS_SECTION_CLASS = 'request-checks px-(--app-inset) py-2'
 

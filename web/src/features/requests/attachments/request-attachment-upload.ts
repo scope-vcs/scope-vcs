@@ -13,7 +13,6 @@ import {
   registerRequestAttachmentDraftUploadCanceller,
   type RequestAttachmentDraftTarget,
 } from './request-attachment-drafts'
-import { hashAttachmentFile } from './request-attachment-hash-client'
 import { HttpError } from '../../../api/http'
 import { resourceErrorMessage } from '../../../lib/use-cached-resource'
 
@@ -419,4 +418,52 @@ function safeMediaBaseUrl(value: string) {
     throw new Error('The media service returned an invalid upload URL.')
   }
   return url.origin
+}
+
+type HashWorker = Pick<Worker, 'onmessage' | 'onerror' | 'postMessage' | 'terminate'>
+
+async function hashAttachmentFile(blob: Blob, signal: AbortSignal) {
+  signal.throwIfAborted()
+  const { default: AttachmentHashWorker } = await import('./request-attachment-hash.worker?worker')
+  signal.throwIfAborted()
+  return runAttachmentHashWorker(blob, signal, new AttachmentHashWorker())
+}
+
+function runAttachmentHashWorker(blob: Blob, signal: AbortSignal, worker: HashWorker) {
+  return new Promise<string>((resolve, reject) => {
+    function release() {
+      signal.removeEventListener('abort', abort)
+      worker.onmessage = null
+      worker.onerror = null
+      worker.terminate()
+    }
+    function succeed(sha256: string) {
+      release()
+      resolve(sha256)
+    }
+    function fail(error: Error) {
+      release()
+      reject(error)
+    }
+    function abort() {
+      fail(new DOMException('Upload cancelled', 'AbortError'))
+    }
+    worker.onmessage = (event: MessageEvent<{ sha256?: string; error?: string }>) => {
+      if (event.data.sha256 && /^[a-f0-9]{64}$/.test(event.data.sha256)) {
+        succeed(event.data.sha256)
+      } else {
+        fail(new Error(event.data.error ?? 'The file could not be hashed. Try again.'))
+      }
+    }
+    worker.onerror = (event) => {
+      event.preventDefault()
+      fail(new Error('The file could not be hashed. Try again.'))
+    }
+    signal.addEventListener('abort', abort, { once: true })
+    if (signal.aborted) abort()
+    else {
+      try { worker.postMessage(blob) }
+      catch (error) { fail(error instanceof Error ? error : new Error('The file could not be read.')) }
+    }
+  })
 }

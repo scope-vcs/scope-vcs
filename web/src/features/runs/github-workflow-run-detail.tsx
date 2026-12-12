@@ -8,16 +8,21 @@ import { WorkbenchPane } from '@/components/page-header'
 import { RouteErrorContent } from '@/components/route-error-page'
 import { SeparatedMetaItem } from '@/components/separated-meta'
 import { RelativeTimestamp } from '@/components/timestamp'
-import { buttonVariants } from '@/components/ui/button-variants'
+import { buttonVariants } from '@/components/ui/button'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { useAuth } from '@clerk/tanstack-react-start'
 import { Link } from '@tanstack/react-router'
-import { useMemo, useState } from 'react'
+import { useMemo, useState, useLayoutEffect, useRef } from 'react'
 import { useRepoLayout } from '../repo-detail/repo-layout-context'
 import { repoResourceScope } from '../repo-detail/repo-resource-scope'
 import { githubRunResult } from './github-run-status'
 import { GitHubWorkflowJobPane } from './github-workflow-job-pane'
-import { githubJobKey, githubRunCanChange, githubRunEnd, githubSettledResult } from './github-workflow-run-detail-model'
+import {
+  githubJobKey,
+  githubRunCanChange,
+  githubRunEnd,
+  githubSettledResult,
+} from './github-workflow-run-detail-model'
 import {
   githubWorkflowRunDetailIdentity,
   githubWorkflowRunDetailResource,
@@ -26,7 +31,6 @@ import {
 } from './github-workflow-run-detail-resource'
 import { RunDuration } from './run-duration'
 import { startRunJobTiming, useRunLogAbsence, useRunLogTimingPage } from './run-log-timing'
-import { useRunJobHash } from './run-job-hash'
 import { runJobLinkForHash, runJobPanelId, type RunJobLink } from './run-job-ids'
 import { RunJobTree } from './run-job-tree'
 import { RUN_BODY_CLASS } from './run-layout'
@@ -242,4 +246,30 @@ export function RunDetailPageError({ error }: { error: unknown }) {
       />
     </WorkbenchPane>
   )
+}
+
+function useRunJobHash(select: (hash: string) => string | null) {
+  const selectRef = useRef(select)
+  useLayoutEffect(() => {
+    selectRef.current = select
+  })
+  useLayoutEffect(() => {
+    let frame = 0
+    const onHash = () => {
+      const key = selectRef.current(window.location.hash)
+      if (key === null) return
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        document
+          .querySelector(`button[aria-controls="${CSS.escape(runJobPanelId(key))}"]`)
+          ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      })
+    }
+    onHash()
+    window.addEventListener('hashchange', onHash)
+    return () => {
+      cancelAnimationFrame(frame)
+      window.removeEventListener('hashchange', onHash)
+    }
+  }, [])
 }

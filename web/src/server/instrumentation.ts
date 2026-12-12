@@ -1,6 +1,6 @@
 import type { IncomingMessage } from 'node:http'
 import { createRequire } from 'node:module'
-import { context, propagation, trace } from '@opentelemetry/api'
+import { context, propagation, trace, SpanKind } from '@opentelemetry/api'
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks'
 import { W3CTraceContextPropagator } from '@opentelemetry/core'
 import { OTLPLogExporter } from '@opentelemetry/exporter-logs-otlp-http'
@@ -11,13 +11,95 @@ import { HttpInstrumentation } from '@opentelemetry/instrumentation-http'
 import { UndiciInstrumentation } from '@opentelemetry/instrumentation-undici'
 import { resourceFromAttributes } from '@opentelemetry/resources'
 import { BatchLogRecordProcessor, LoggerProvider } from '@opentelemetry/sdk-logs'
-import { BatchSpanProcessor, TracerProvider } from '@opentelemetry/sdk-trace'
+import {
+  BatchSpanProcessor,
+  TracerProvider,
+  ParentBasedSampler,
+  SamplingDecision,
+  type Sampler,
+  type SamplingResult,
+} from '@opentelemetry/sdk-trace'
 import { serverLog } from './log'
 import { AllowedAttributesExporter } from './telemetry-allowed-attributes'
-import { getTelemetryConfig, INJECTED_OTLP_VARIABLES_MESSAGE } from './telemetry-config'
-import { requestSpanRoute } from './request-span-route'
-import { requestTraceSampler } from './telemetry-sampler'
 import { registerTelemetryShutdown } from './telemetry-shutdown'
+import { analyticsRouteForPathname } from '../analytics/routes'
+
+type RuntimeEnvironment = Readonly<Record<string, string | undefined>>
+
+const DEFAULT_POSTHOG_HOST = 'https://us.i.posthog.com'
+const OTLP_REDIRECT_VARIABLE =
+  /^OTEL_EXPORTER_OTLP_(?:(?:TRACES|LOGS)_)?(?:ENDPOINT|HEADERS)$/
+
+const INJECTED_OTLP_VARIABLES_MESSAGE =
+  'PostHog telemetry export disabled because Railway still injects OTEL_EXPORTER_OTLP endpoint or header variables; disable Railway tracing for this service'
+
+type TelemetryConfig =
+  | {
+    enabled: true
+    headers: { Authorization: string }
+    logsUrl: string
+    resourceAttributes: Record<string, string>
+    tracesUrl: string
+  }
+  | { enabled: false; reason: 'unconfigured' | 'injected-otlp-variables' }
+
+function getTelemetryConfig(
+  runtime: RuntimeEnvironment = process.env,
+): TelemetryConfig {
+  const token = trimmed(runtime.POSTHOG_PROJECT_TOKEN)
+  if (!token) return { enabled: false, reason: 'unconfigured' }
+  if (Object.keys(runtime).some((name) => OTLP_REDIRECT_VARIABLE.test(name) && trimmed(runtime[name]))) {
+    return { enabled: false, reason: 'injected-otlp-variables' }
+  }
+  const host = (trimmed(runtime.POSTHOG_HOST) ?? DEFAULT_POSTHOG_HOST).replace(/\/+$/, '')
+
+  return {
+    enabled: true,
+    headers: { Authorization: `Bearer ${token}` },
+    logsUrl: `${host}/i/v1/logs`,
+    resourceAttributes: resourceAttributes(runtime),
+    tracesUrl: `${host}/i/v1/traces`,
+  }
+}
+
+function resourceAttributes(runtime: RuntimeEnvironment) {
+  const attributes: Record<string, string> = { 'service.name': 'web' }
+  const release = trimmed(runtime.SCOPE_ANALYTICS_RELEASE)
+  if (release) attributes['service.version'] = release
+  const environment = trimmed(runtime.RAILWAY_ENVIRONMENT_NAME)
+  if (environment) attributes['deployment.environment.name'] = environment
+  return attributes
+}
+
+function trimmed(value: string | undefined) {
+  const result = value?.trim()
+  return result === undefined || result === '' ? null : result
+}
+
+class ServerRequestSampler implements Sampler {
+  shouldSample(...[, , , kind]: Parameters<Sampler['shouldSample']>): SamplingResult {
+    return {
+      decision: kind === SpanKind.SERVER
+        ? SamplingDecision.RECORD_AND_SAMPLED
+        : SamplingDecision.NOT_RECORD,
+    }
+  }
+
+  toString() {
+    return 'ServerRequestSampler'
+  }
+}
+
+function requestTraceSampler(): Sampler {
+  return new ParentBasedSampler({ root: new ServerRequestSampler() })
+}
+
+const SERVER_FUNCTION_ROUTE = '/_serverFn'
+
+function requestSpanRoute(pathname: string) {
+  if (pathname.startsWith(`${SERVER_FUNCTION_ROUTE}/`)) return SERVER_FUNCTION_ROUTE
+  return analyticsRouteForPathname(pathname)?.path ?? null
+}
 
 const UNTRACED_PATHS = new Set(['/healthz', '/readyz'])
 

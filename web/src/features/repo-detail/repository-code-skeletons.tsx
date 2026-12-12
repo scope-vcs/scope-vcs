@@ -1,6 +1,5 @@
 import { FileSystemTreeSkeleton } from '@/components/file-system-tree'
-import { LineSkeleton, type LineSkeletonLength } from '@/components/ui/line-skeleton'
-import { TextSkeleton } from '@/components/ui/text-skeleton'
+import { LineSkeleton, type LineSkeletonLength, TextSkeleton } from '@/components/ui/skeleton'
 
 const PENDING_SOURCE_LINES: { id: string; length: LineSkeletonLength }[] = [
   { id: 'first', length: 'long' },

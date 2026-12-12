@@ -1,7 +1,7 @@
 import type { RepoGitHubWorkflowRunsInput, RepoParams } from '@/api/types'
 import { PageErrorAlert } from '@/components/page-error-alert'
 import { WorkbenchBar, WorkbenchBody, WorkbenchPane } from '@/components/page-header'
-import { useCachedResource } from '@/lib/use-cached-resource'
+import { useCachedResource, resourceErrorMessage } from '@/lib/use-cached-resource'
 import { GitHubWorkflowRunsPage } from '@/features/runs/github-workflow-runs'
 import {
   loadRepoGitHubWorkflowRun,
@@ -11,13 +11,18 @@ import {
 } from '@/routes/-run-history-actions'
 import { loadRepoSettingsData, startRepoGitHubAuthorization } from '@/routes/-repo-settings-actions'
 import { useAuth } from '@clerk/tanstack-react-start'
-import { useCallback, useMemo } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { useRepoLayout } from '../repo-detail/repo-layout-context'
 import { repoResourceScope } from '../repo-detail/repo-resource-scope'
-import { RunsCiEmptyState } from './runs-ci-empty-state'
 import { RunsPageError } from './runs-page-error'
 import { RunsPagePending } from './runs-page-pending'
 import { runsPageResource, seedGitHubWorkflowRuns } from './runs-page-resource'
+import type { GitHubAuthorizeResponse, GitHubConnectionResponse } from '@/api/types.generated'
+import { EmptyState } from '@/components/empty-state'
+import { Button } from '@/components/ui/button'
+import { LoaderCircle, Plug, TerminalSquare } from 'lucide-react'
+import { openGitHubAuthorization } from '../github/github-authorization'
+import { type RepoSettingsData, repoSettingsResource } from '../repo-detail/repo-settings-resource'
 
 export function RepositoryRunsRoute({ params }: { params: RepoParams }) {
   const { userId, isLoaded } = useAuth()
@@ -87,4 +92,91 @@ export function RepositoryRunsRoute({ params }: { params: RepoParams }) {
       </WorkbenchBody>
     </WorkbenchPane>
   )
+}
+
+type RunsGitHubActions = {
+  configured: boolean
+  loadSettings: (params: RepoParams, signal: AbortSignal) => Promise<RepoSettingsData>
+  startAuthorization: (params: RepoParams) => Promise<GitHubAuthorizeResponse>
+}
+
+function RunsCiEmptyState({
+  github,
+  params,
+}: {
+  github: RunsGitHubActions
+  params: RepoParams
+}) {
+  const { isLoaded, userId } = useAuth()
+  const { repo } = useRepoLayout()
+  const maintainer = repo.access.actor !== 'Public'
+  const scope = isLoaded && maintainer && github.configured ? repoResourceScope(repo, userId ?? null) : null
+  const { loadSettings, startAuthorization } = github
+  const { owner, repo: repoName } = params
+  const settings = useCachedResource({
+    fallbackError: 'Repository settings could not be loaded.',
+    identity: scope,
+    load: useCallback(
+      (signal: AbortSignal) => loadSettings({ owner, repo: repoName }, signal),
+      [loadSettings, owner, repoName],
+    ),
+    resource: repoSettingsResource,
+  })
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const offer = runsCiOffer({
+    configured: github.configured,
+    github: settings.value?.github ?? null,
+    maintainer,
+  })
+  if (offer.kind === 'none') return <EmptyState icon={<TerminalSquare />} title="No runs yet" />
+
+  async function connect() {
+    setError(null)
+    setPending(true)
+    try {
+      await openGitHubAuthorization(() => startAuthorization({ owner, repo: repoName }))
+    } catch (cause) {
+      setPending(false)
+      setError(resourceErrorMessage(cause, 'Try again.'))
+    }
+  }
+
+  return (
+    <div>
+      <EmptyState
+        action={offer.canConnect ? (
+          <Button disabled={pending} onClick={() => void connect()} size="sm" type="button">
+            {pending ? <LoaderCircle className="size-3.5 animate-spin" /> : <Plug className="size-3.5" />}
+            <span>Connect GitHub</span>
+          </Button>
+        ) : undefined}
+        description={RUNS_COME_FROM_GITHUB}
+        icon={<TerminalSquare />}
+        title="No runs yet"
+      />
+      {error && <PageErrorAlert title="GitHub could not be opened">{error}</PageErrorAlert>}
+    </div>
+  )
+}
+
+type RunsCiOffer =
+  | { kind: 'none' }
+  | { kind: 'connect'; canConnect: boolean }
+
+const RUNS_COME_FROM_GITHUB = 'Runs come from this project’s GitHub Actions workflows once GitHub is connected.'
+
+function runsCiOffer({
+  configured,
+  github,
+  maintainer,
+}: {
+  configured: boolean
+  github: GitHubConnectionResponse | null
+  maintainer: boolean
+}): RunsCiOffer {
+  if (!configured) return { kind: 'none' }
+  if (!maintainer || !github) return { kind: 'connect', canConnect: false }
+  if (!github.configured || github.connection) return { kind: 'none' }
+  return { kind: 'connect', canConnect: true }
 }
