@@ -6,7 +6,7 @@ use axum::{
     http::StatusCode,
     routing::{get, post},
 };
-use scope_api_contract::routes;
+use scope_api_contract::{SERVICE_UNAVAILABLE_MESSAGE, routes};
 use scope_vcs::{DeltaOp, NativeRequestRevisionRequest, decode_upload};
 use serde_json::{Value, json};
 use std::{
@@ -23,6 +23,7 @@ pub(crate) struct RequestLog {
     reject_revision: bool,
     pub(crate) revisions: Vec<(String, NativeRequestRevisionRequest)>,
     pub(crate) submitted: Vec<String>,
+    checks_calls: usize,
 }
 
 pub(crate) type SharedRequests = Arc<Mutex<RequestLog>>;
@@ -107,6 +108,7 @@ async fn detail(
             public["request"]["view"] = json!("public");
             public
         }
+        _ if log.lock().unwrap().submitted.contains(&request_id) => submitted(&request_id),
         _ => summary(&request_id),
     };
     detail["links"] = json!({"resolves": [], "resolved_by": [], "close_named": null});
@@ -116,23 +118,43 @@ async fn detail(
     Json(detail)
 }
 
-async fn checks(Path((_, _, request_id)): Path<(String, String, String)>) -> Json<Value> {
-    Json(
-        json!({"request_id": request_id, "head_oid": OID, "state": "no-checks",
-        "message": null, "outcome": "clear", "checks": [], "can_approve": false,
-        "github_push": null, "changes_github_workflows": false,
-        "private_request_on_public_github": false, "review_bots": [],
-        "review_bots_enforced": false, "mergeability": {"status": "Draft",
-        "current_main_oid": OID, "request_head_oid": OID, "reason": null}}),
+fn submitted(id: &str) -> Value {
+    let mut response = summary(id);
+    if id == "req_new_head" {
+        response["request"]["change"]["head_oid"] = json!("a".repeat(40));
+    }
+    response["request"]["state"] = json!("Open");
+    response["request"]["submitted_at_unix"] = json!(2);
+    response["request"]["permissions"]["can_submit"] = json!(false);
+    response
+}
+
+fn unavailable() -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(
+            json!({"code": "service_unavailable", "message": SERVICE_UNAVAILABLE_MESSAGE, "retryable": true}),
+        ),
     )
 }
 
 async fn submit(
     State(log): State<SharedRequests>,
     Path((_, _, request_id)): Path<(String, String, String)>,
-) -> Json<Value> {
+) -> (StatusCode, Json<Value>) {
+    if request_id == "req_still_draft" {
+        return unavailable();
+    }
     log.lock().unwrap().submitted.push(request_id.clone());
-    Json(summary(&request_id))
+    if matches!(request_id.as_str(), "req_lost_response" | "req_new_head") {
+        return unavailable();
+    }
+    (StatusCode::OK, Json(submitted(&request_id)))
+}
+
+async fn checks(State(log): State<SharedRequests>) -> (StatusCode, Json<Value>) {
+    log.lock().unwrap().checks_calls += 1;
+    unavailable()
 }
 
 pub(crate) fn router(log: SharedRequests) -> Router {
@@ -144,6 +166,56 @@ pub(crate) fn router(log: SharedRequests) -> Router {
         .route(routes::REPO_REQUEST_CHECKS, get(checks))
         .route(routes::REPO_REQUEST_SUBMIT, post(submit))
         .with_state(log)
+}
+
+fn request_command(harness: &Harness, action: &str, id: &str) -> std::process::Command {
+    let mut command = harness.server.command(harness.work.path());
+    command.args(["--repo", "owner/repo", "request", action, "--request", id]);
+    command
+}
+
+#[test]
+fn submit_preserves_receipt_when_checks_are_unavailable() {
+    let harness = Harness::new();
+    let output = request_command(&harness, "submit", "req_native")
+        .arg("--yes")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let receipt = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        receipt.contains("Submitted") && receipt.contains("scope request ci"),
+        "{receipt}"
+    );
+
+    let ci = request_command(&harness, "ci", "req_native")
+        .output()
+        .unwrap();
+    assert_eq!(ci.status.code(), Some(6), "{ci:?}");
+}
+
+#[test]
+fn submit_recovers_only_confirmed_submissions_after_a_503() {
+    let harness = Harness::new();
+    let submit = |id| {
+        request_command(&harness, "submit", id)
+            .args(["--yes", "--json"])
+            .output()
+            .unwrap()
+    };
+    for id in ["req_still_draft", "req_new_head"] {
+        let failed = submit(id);
+        assert_eq!(failed.status.code(), Some(6), "{failed:?}");
+        let failure: Value = serde_json::from_slice(&failed.stderr).unwrap();
+        assert_eq!(failure["code"], "service_unavailable");
+    }
+    let output = submit("req_lost_response");
+    assert!(output.status.success(), "{output:?}");
+    let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(receipt["result"]["response"]["request"]["state"], "Open");
+    let log = harness.requests.lock().unwrap();
+    assert_eq!(log.submitted, ["req_new_head", "req_lost_response"]);
+    assert_eq!(log.checks_calls, 0);
 }
 
 fn upserted(revision: &NativeRequestRevisionRequest) -> Vec<String> {
@@ -212,6 +284,7 @@ fn native_request_start_uploads_workspace_edits_and_push_sends_new_revisions() {
         ["/README.md", "/docs/new.md"]
     );
     assert_eq!(log.submitted, ["req_native"]);
+    assert_eq!(log.checks_calls, 0);
 }
 
 fn marker_frontier(marker: &Value) -> std::collections::BTreeMap<scope_domain::views::ZoneId, u64> {

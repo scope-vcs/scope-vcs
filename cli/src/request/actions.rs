@@ -72,16 +72,29 @@ pub(super) fn submit_request_command(
     target: RequestTargetArgs,
     yes: bool,
 ) -> anyhow::Result<RequestCommandOutcome> {
-    let (context, request_id, _) = load_exact_request(git_repo, api, target)?;
-    let prompt = "Submit this request to its maintainers";
-    require_confirmation(prompt, yes)?;
-    let response = api_submit_request(api, api_target(&context, &request_id))?;
+    let (context, request_id, before) = load_exact_request(git_repo, api, target)?;
+    require_confirmation("Submit this request to its maintainers", yes)?;
+    let target = api_target(&context, &request_id);
+    let response = api_submit_request(api, target).or_else(|error| {
+        if !matches!(
+            crate::error::response(&error).code,
+            ErrorCode::ServiceUnavailable | ErrorCode::RequestTimeout
+        ) {
+            return Err(error);
+        }
+        confirmed_submission(api, target, &before.request).ok_or(error)
+    })?;
     let mut human_lines = request_mutation_receipt_lines("Submitted", &response);
-    let checks = crate::api::request_checks(api, api_target(&context, &request_id))
-        .with_context(|| {
-            format!("submitted request {request_id}, but could not read whether its head reached GitHub; run `scope request ci`")
-        })?;
-    human_lines.extend(super::render::github_delivery_lines(&checks));
+    if !crate::execution::json() {
+        match crate::api::request_checks(api, target) {
+            Ok(checks) => human_lines.extend(super::render::github_delivery_lines(&checks)),
+            Err(error) => human_lines.push(format!(
+                "Could not confirm GitHub delivery. Run `scope request ci --request {}`.\n{}",
+                terminal_text(&request_id),
+                terminal_text(&error.to_string())
+            )),
+        }
+    }
     Ok(RequestCommandOutcome::new(
         "request.submit",
         RequestCommandResult::Mutation(MutationResult {
@@ -91,6 +104,23 @@ pub(super) fn submit_request_command(
         }),
         human_lines,
     ))
+}
+
+fn confirmed_submission(
+    api: ApiSession<'_>,
+    target: RequestTarget<'_>,
+    before: &crate::api::RequestSummaryResponse,
+) -> Option<crate::api::RequestMutationResponse> {
+    if !before.permissions.can_submit || before.submitted_at_unix.is_some() {
+        return None;
+    }
+    let head = &before.change.as_ref()?.head_oid;
+    let request = get_request(api, target).ok()?.request;
+    (request.id == before.id
+        && request.state == crate::api::RequestState::Open
+        && request.submitted_at_unix.is_some()
+        && &request.change.as_ref()?.head_oid == head)
+        .then_some(crate::api::RequestMutationResponse { request })
 }
 
 pub(super) fn reopen_request_command(
