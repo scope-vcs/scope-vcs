@@ -2,6 +2,8 @@
 mod asked_requests;
 #[path = "seed/dependency_repositories.rs"]
 mod dependency_repositories;
+#[path = "seed/relay.rs"]
+mod relay;
 #[path = "seed/request_discussion_gallery.rs"]
 mod request_discussion_gallery;
 #[path = "seed/request_revisions.rs"]
@@ -24,8 +26,8 @@ use scope_domain::{
     repository::collaboration::{RepositoryMember, RepositoryMemberPermissions},
     repository::{RepoLifecycleState, Repository, VcsBackend},
     requests::{
-        EditRequestIdentityInput, Request, RequestActor, RequestActorRole, RequestBase,
-        StartRequestFacts, StartRequestInput, edit_request_identity, start_request,
+        EditRequestIdentityInput, Request, RequestActor, StartRequestFacts, StartRequestInput,
+        edit_request_identity, request_actor_role, start_request,
     },
     views::{ViewId, Views, ZoneId},
 };
@@ -201,25 +203,39 @@ const UPDATE_DEMO_CACHE_NOTE: &str =
     "# Cache note\n\nRecord the tradeoff without changing repository behavior.\n";
 const UPDATE_DEMO_CSV_EXPORT: &str = "export function toCsv(columns: string[], rows: string[][]) {\n  return [columns, ...rows].map((row) => row.join(',')).join('\\n')\n}\n";
 
-pub(crate) async fn seed(state: &AppState, seed_user: DevSeedUser) -> Result<(), ApiError> {
-    let owner = seed_user_account(seed_user);
-    let mut catalog = CatalogFixture::default();
-    for user in std::iter::once(owner.clone()).chain(collaborators()) {
-        catalog.users.insert(user.id.clone(), user);
-    }
-    let public_demo = repo(&owner, "public-demo")?;
-    let mut update_demo = repo(&owner, "update-demo")?;
-    update_demo.collaboration.members.push(RepositoryMember {
-        repo_id: update_demo.record.id.clone(),
+fn add_maintainer(repo: &mut Repository, joined: u64) {
+    repo.collaboration.members.push(RepositoryMember {
+        repo_id: repo.record.id.clone(),
         user_id: MAINTAINER_ID.to_string(),
         permissions: RepositoryMemberPermissions {
             can_push: true,
             can_change_file_visibility: true,
             view: full_view(),
         },
-        created_at_unix: 1_800_000_000,
-        updated_at_unix: 1_800_000_000,
+        created_at_unix: joined,
+        updated_at_unix: joined,
     });
+}
+
+pub(crate) async fn seed(
+    state: &AppState,
+    seed_user: DevSeedUser,
+    showcase: bool,
+) -> Result<(), ApiError> {
+    let owner = seed_user_account(seed_user);
+    if relay::already_seeded(state, &owner, showcase).await? {
+        return Ok(());
+    }
+    let mut catalog = CatalogFixture::default();
+    for user in std::iter::once(owner.clone()).chain(collaborators()) {
+        catalog.users.insert(user.id.clone(), user);
+    }
+    if showcase {
+        return relay::seed(state, catalog, &owner).await;
+    }
+    let public_demo = repo(&owner, "public-demo")?;
+    let mut update_demo = repo(&owner, "update-demo")?;
+    add_maintainer(&mut update_demo, 1_800_000_000);
     let dependencies = dependency_repositories::REPOSITORIES
         .iter()
         .map(|fixture| Ok((repo(&owner, fixture.name)?, fixture)))
@@ -255,6 +271,13 @@ pub(crate) async fn seed(state: &AppState, seed_user: DevSeedUser) -> Result<(),
         ..CatalogFixture::default()
     };
     seed_update_demo(state, &mut requests, &owner, &update_demo).await?;
+    save_requests(state, requests).await?;
+    request_discussion_gallery::seed_request_discussion_gallery(&state.metadata, 1_800_000_120)
+        .await
+}
+
+async fn save_requests(state: &AppState, requests: CatalogFixture) -> Result<(), ApiError> {
+    let admin = state.metadata.admin();
     let uploads = requests.native_request_uploads.values();
     let slabs = uploads
         .flat_map(|upload| upload.slabs.clone())
@@ -263,7 +286,7 @@ pub(crate) async fn seed(state: &AppState, seed_user: DevSeedUser) -> Result<(),
         native::discard(state, &slabs, &error).await;
         return Err(error.into());
     }
-    request_discussion_gallery::seed_request_discussion_gallery(&state.metadata).await
+    Ok(())
 }
 
 pub(crate) fn actor_account(seed_user: DevSeedUser, handle: &str) -> Option<UserAccount> {
@@ -339,25 +362,13 @@ async fn seed_update_demo(
     native::commit_main(state, repo, release_commit, release).await?;
     let main = native::main_base(state, repo, &full).await?;
     let public_main = native::main_base(state, repo, &public).await?;
-    let request = |id, name, title, view: &ViewId, base: &SeedBase| SeedRequest {
-        id,
-        name,
-        title,
-        view: view.clone(),
-        base: base.clone(),
-        files: &[],
-        description_markdown: None,
-        revisions: &[],
-        outcome: SeedRequestOutcome::Open,
-        now_unix: 0,
-    };
     let requests = [
         SeedRequest {
             files: &[("/docs/request-queue.md", UPDATE_DEMO_QUEUE_DRAFT)],
             description_markdown: Some("A private working draft for the request author."),
             outcome: SeedRequestOutcome::Draft,
             now_unix: 1_800_000_050,
-            ..request(
+            ..SeedRequest::new(
                 "req_demo_working",
                 "request-queue-copy",
                 "Tighten request queue copy",
@@ -375,7 +386,7 @@ async fn seed_update_demo(
             )),
             revisions: BOUNDED_RETRY_REVISIONS,
             now_unix: 1_800_000_100,
-            ..request(
+            ..SeedRequest::new(
                 "req_demo_ready",
                 "bounded-retry-timing",
                 "Add bounded retry timing",
@@ -386,7 +397,7 @@ async fn seed_update_demo(
         SeedRequest {
             files: &[("/docs/troubleshooting.md", UPDATE_DEMO_TROUBLESHOOTING)],
             now_unix: 1_800_000_200,
-            ..request(
+            ..SeedRequest::new(
                 "req_demo_held",
                 "remote-troubleshooting",
                 "Add remote troubleshooting",
@@ -400,7 +411,7 @@ async fn seed_update_demo(
                 main_oid: main.main_oid.clone(),
             },
             now_unix: 1_800_000_300,
-            ..request(
+            ..SeedRequest::new(
                 "req_demo_accepted",
                 "document-release-flow",
                 "Document the release flow",
@@ -412,7 +423,7 @@ async fn seed_update_demo(
             files: &[("/experiments/cli-output.txt", UPDATE_DEMO_CLI_EXPERIMENT)],
             outcome: SeedRequestOutcome::Closed,
             now_unix: 1_800_000_400,
-            ..request(
+            ..SeedRequest::new(
                 "req_demo_rejected",
                 "verbose-cli-output",
                 "Try verbose CLI output",
@@ -425,7 +436,7 @@ async fn seed_update_demo(
             description_markdown: Some("A public request kept as closed history."),
             outcome: SeedRequestOutcome::Closed,
             now_unix: 1_800_000_500,
-            ..request(
+            ..SeedRequest::new(
                 "req_demo_neutral",
                 "cache-observability-note",
                 "Document the cache tradeoff",
@@ -435,14 +446,14 @@ async fn seed_update_demo(
         },
     ];
     for request in requests {
-        seed_owner_request(state, catalog, (owner, repo), request).await?;
+        seed_request(state, catalog, (&owner.id, repo), request).await?;
     }
     let draft_files = [("/src/export.ts", UPDATE_DEMO_CSV_EXPORT)];
     let draft = native::request_revision(
         state,
         repo,
         ("req_demo_asked_draft", &public),
-        &public_main.seqs,
+        &public_main,
         (&draft_files, "Write the CSV header row"),
     )
     .await?;
@@ -461,6 +472,29 @@ struct SeedRequest {
     revisions: &'static [RevisionSpec],
     outcome: SeedRequestOutcome,
     now_unix: u64,
+}
+
+impl SeedRequest {
+    fn new(
+        id: &'static str,
+        name: &'static str,
+        title: &'static str,
+        view: &ViewId,
+        base: &SeedBase,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            title,
+            view: view.clone(),
+            base: base.clone(),
+            files: &[],
+            description_markdown: None,
+            revisions: &[],
+            outcome: SeedRequestOutcome::Open,
+            now_unix: 0,
+        }
+    }
 }
 
 enum SeedRequestOutcome {
@@ -483,15 +517,15 @@ async fn revise(
         .collect::<Vec<_>>();
     let target = (request.id.as_str(), &request.view);
     let change = (files.as_slice(), revised.note);
-    let native = native::request_revision(state, repo, target, &base.seqs, change).await?;
+    let native = native::request_revision(state, repo, target, base, change).await?;
     let author = (request, actor_user_id);
     request_revisions::record(catalog, actor, author, (base, native), revised)
 }
 
-async fn seed_owner_request(
+async fn seed_request(
     state: &AppState,
     catalog: &mut CatalogFixture,
-    (owner, repo): (&UserAccount, &Repository),
+    (author_id, repo): (&str, &Repository),
     request: SeedRequest,
 ) -> Result<(), ApiError> {
     let SeedRequest {
@@ -508,9 +542,10 @@ async fn seed_owner_request(
     } = request;
     let repo_id = repo.record.id.as_str();
     let views = Views::builtin();
+    let access = repo.access_for_user_id(author_id);
     let started = start_request(
         StartRequestFacts {
-            stack_depth: 1,
+            stack_depth: base.stack_depth,
             request_id_exists: catalog.requests.contains_key(id),
             request_name_exists: catalog
                 .requests
@@ -519,16 +554,14 @@ async fn seed_owner_request(
             public_working_request_count: 0,
         },
         StartRequestInput {
-            base: RequestBase::Main {
-                review_base_oid: base.main_oid.clone(),
-            },
+            base: base.review.clone(),
             id: id.to_string(),
             repo_id: repo_id.to_string(),
-            author_user_id: owner.id.clone(),
+            author_user_id: author_id.to_string(),
             name: name.to_string(),
             title: Some(title.to_string()),
-            author_role: RequestActorRole::Owner,
-            author_view: full_view(),
+            author_role: request_actor_role(access.clone()),
+            author_view: access.required_reader_view()?.clone(),
             view,
             main_ancestor_oid: base.main_oid.clone(),
             event_id: format!("event_{id}_started"),
@@ -539,13 +572,12 @@ async fn seed_owner_request(
     catalog
         .request_events
         .insert(started.event.id.clone(), started.event);
-    let access = scope_domain::repository::access::RepositoryAccess::full_view_reader(&views);
     let actor = RequestActor {
         access: &access,
         is_invitee: false,
         views: &views,
     };
-    let author = (repo, actor, owner.id.as_str());
+    let author = (repo, actor, author_id);
     let mut tree = files.iter().copied().collect::<BTreeMap<_, _>>();
     let uploaded = Revised {
         event_id: format!("event_{id}_uploaded"),
@@ -568,7 +600,7 @@ async fn seed_owner_request(
             catalog.request_events.contains_key(&event_id),
             EditRequestIdentityInput {
                 request_id: id.to_string(),
-                actor_user_id: owner.id.clone(),
+                actor_user_id: author_id.to_string(),
                 event_id,
                 title: None,
                 description_markdown: Some(description_markdown.to_string()),
@@ -593,7 +625,12 @@ async fn seed_owner_request(
         request = revise(state, catalog, author, (request, &base), step).await?;
         lifecycle_at_unix = now_unix + 4 + index;
     }
-    let request = finish(request, &owner.id, outcome, lifecycle_at_unix)?;
+    let request = finish(
+        request,
+        &repo.record.owner_user_id,
+        outcome,
+        lifecycle_at_unix,
+    )?;
     catalog.requests.insert(request.id.clone(), request);
     Ok(())
 }

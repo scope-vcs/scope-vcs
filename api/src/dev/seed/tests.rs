@@ -10,8 +10,8 @@ fn seed_user() -> DevSeedUser {
 
 async fn seeded() -> AppState {
     let state = AppState::test_state();
-    seed(&state, seed_user()).await.unwrap();
-    seed(&state, seed_user()).await.unwrap();
+    seed(&state, seed_user(), false).await.unwrap();
+    seed(&state, seed_user(), false).await.unwrap();
     state
 }
 
@@ -78,4 +78,108 @@ async fn seed_stores_every_repository_and_request_in_native_scope_vcs() {
         let revision = native.latest_request_revision(id).await.unwrap().unwrap();
         assert_eq!(revision.head_oid, request.change().unwrap().head_oid);
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn interrupted_showcase_still_opens_without_replacing_existing_data() {
+    let state = AppState::test_state();
+    let owner = seed_user_account(seed_user());
+    let relay = repo(&owner, "relay").unwrap();
+    let mut catalog = CatalogFixture::default();
+    catalog.users.insert(owner.id.clone(), owner);
+    catalog.repositories.insert(relay.record.id.clone(), relay);
+    state
+        .metadata
+        .admin()
+        .insert_catalog_for_seed(catalog)
+        .await
+        .unwrap();
+    seed(&state, seed_user(), true).await.unwrap();
+    assert!(seed(&state, seed_user(), false).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn showcase_keeps_edits_and_pins_the_complete_parent_tree_on_restart() {
+    let state = AppState::test_state();
+    let metadata = &state.metadata;
+    let other = UserAccount {
+        id: "other_user".into(),
+        handle: "other".into(),
+        email: "other@example.com".into(),
+        email_verified: true,
+    };
+    metadata
+        .auth()
+        .insert_user_for_tests(other.clone())
+        .await
+        .unwrap();
+    seed(&state, seed_user(), true).await.unwrap();
+    metadata
+        .requests()
+        .mutate_request_for_tests("req_demo_ready", |request| {
+            request.title = "Owner's local edit".to_string();
+        })
+        .await
+        .unwrap();
+    seed(&state, seed_user(), true).await.unwrap();
+    assert!(seed(&state, seed_user(), false).await.is_err());
+    assert_eq!(
+        metadata.auth().user_for_tests(&other.id).await.unwrap(),
+        Some(other)
+    );
+    assert_eq!(
+        metadata
+            .repositories()
+            .repository_count_for_tests()
+            .await
+            .unwrap(),
+        1
+    );
+    let requests = metadata.requests();
+    let root = requests
+        .request_by_id("req_demo_ready")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(root.title, "Owner's local edit");
+    let native = metadata.native_vcs();
+    let mut parent = native
+        .latest_request_revision(&root.id)
+        .await
+        .unwrap()
+        .unwrap();
+    for id in [
+        "req_relay_delivery",
+        "req_relay_attempts",
+        "req_relay_trace",
+    ] {
+        let child = requests.request_by_id(id).await.unwrap().unwrap();
+        let head = native.latest_request_revision(id).await.unwrap().unwrap();
+        assert_eq!(
+            child.change().unwrap().base,
+            scope_domain::requests::RequestBase::Request {
+                request_id: parent.request_id.clone(),
+                revision_id: parent.revision_id.clone(),
+                head_oid: parent.head_oid.clone(),
+            }
+        );
+        assert_eq!(head.base_ops, parent.tree_ops());
+        parent = head;
+    }
+
+    let repos = metadata.repositories();
+    let relay = repos.repository("dev", "relay").await.unwrap().unwrap();
+    repos
+        .delete_repo(
+            "dev",
+            "relay",
+            &relay.incarnation(),
+            &relay.record.owner_user_id,
+            crate::persistence::unix_now().unwrap(),
+        )
+        .await
+        .unwrap();
+    seed(&state, seed_user(), true).await.unwrap();
+    assert!(repos.repository("dev", "relay").await.unwrap().is_none());
+    assert!(seed(&state, seed_user(), false).await.is_err());
 }

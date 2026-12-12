@@ -39,7 +39,7 @@ pub async fn app_state_from_env(runtime_role: crate::RuntimeRole) -> anyhow::Res
     )
     .await?;
     if runtime_role != crate::RuntimeRole::Worker {
-        seed::seed(&state, settings.seed_user)
+        seed::seed(&state, settings.seed_user, settings.showcase)
             .await
             .map_err(|error| {
                 anyhow::anyhow!(

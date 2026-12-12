@@ -6,9 +6,14 @@ use super::{
     write::{self, ZoneOps},
 };
 use crate::{error::ApiError, state::AppState};
-use scope_domain::{policy::ScopePath, repository::Repository, views::ViewId};
+use scope_domain::{
+    policy::ScopePath, repository::Repository, requests::RequestBase, views::ViewId,
+};
 use scope_postgres::{
-    db::{NativeCommit, NativeRequestUpload, NativeSlabWrite, NativeZoneCommit},
+    db::{
+        NativeCommit, NativeRequestUpload, NativeSlabWrite, NativeZoneCommit, NativeZoneOps,
+        compose_ops,
+    },
     error::PostgresError,
 };
 use scope_vcs::{ChangeId, DeltaOp, FileMode, UploadedObject, blob_id, native_revision_oid};
@@ -18,7 +23,10 @@ pub(crate) type SeedFiles<'a> = [(&'a str, &'a str)];
 
 #[derive(Clone, Debug)]
 pub(crate) struct SeedBase {
-    pub(crate) seqs: BaseSeqs,
+    seqs: BaseSeqs,
+    overlay: NativeZoneOps,
+    pub(crate) review: RequestBase,
+    pub(crate) stack_depth: u32,
     pub(crate) main_oid: String,
 }
 
@@ -146,7 +154,40 @@ pub(crate) async fn main_base(
         .ok_or_else(|| ApiError::internal_message("seeded native main is empty"))?;
     Ok(SeedBase {
         seqs: current_frontier(state, &native).await?,
+        overlay: NativeZoneOps::new(),
+        review: RequestBase::Main {
+            review_base_oid: main_oid.clone(),
+        },
+        stack_depth: 1,
         main_oid,
+    })
+}
+
+pub(crate) async fn parent_base(state: &AppState, id: &str) -> Result<SeedBase, ApiError> {
+    let missing = || ApiError::internal_message(format!("missing seeded parent {id}"));
+    let parent = state
+        .metadata
+        .requests()
+        .request_by_id(id)
+        .await?
+        .ok_or_else(missing)?;
+    let change = parent.change()?;
+    let revision = state
+        .metadata
+        .native_vcs()
+        .latest_request_revision(id)
+        .await?
+        .ok_or_else(missing)?;
+    Ok(SeedBase {
+        overlay: revision.tree_ops(),
+        seqs: revision.base_zone_seqs,
+        review: RequestBase::Request {
+            request_id: revision.request_id,
+            revision_id: revision.revision_id,
+            head_oid: revision.head_oid,
+        },
+        stack_depth: change.stack_depth + 1,
+        main_oid: change.main_ancestor_oid.clone(),
     })
 }
 
@@ -154,15 +195,15 @@ pub(crate) async fn request_revision(
     state: &AppState,
     repo: &Repository,
     (request_id, view): (&str, &ViewId),
-    base: &BaseSeqs,
+    base: &SeedBase,
     (files, message): (&SeedFiles<'_>, &str),
 ) -> Result<SeedRevision, ApiError> {
     let native = native_repo(repo, view);
     let (ops, uploads) = changes(files)?;
     let zone_ops = write::zone_ops(&native.repo_config, view, &ops)?;
     let side = |ops| RevisionSide {
-        base,
-        overlay: None,
+        base: &base.seqs,
+        overlay: Some(&base.overlay),
         ops,
     };
     let touched = revisions::touched(&[&zone_ops]);
@@ -170,13 +211,21 @@ pub(crate) async fn request_revision(
     let changed = revisions::changes(state, &native.repo_id, sides, &touched).await?;
     let diff_stat = revisions::diff_stat(state, &native, &changed, uploads.blobs()).await?;
     let staged = stage(state, (&native, Some(request_id)), &zone_ops, &uploads).await?;
+    let tree = compose_ops(&[&base.overlay, &zone_ops]);
+    let tree_ops = tree.into_values().flatten().collect::<Vec<_>>();
     Ok(SeedRevision {
-        head_oid: native_revision_oid(&native.incarnation_id, request_id, base, &ops, message),
+        head_oid: native_revision_oid(
+            &native.incarnation_id,
+            request_id,
+            &base.seqs,
+            &tree_ops,
+            message,
+        ),
         upload: NativeRequestUpload {
             incarnation_id: native.incarnation_id,
             repo_config: native.repo_config,
-            base_zone_seqs: base.clone(),
-            base_ops: Default::default(),
+            base_zone_seqs: base.seqs.clone(),
+            base_ops: base.overlay.clone(),
             zone_ops,
             message: message.to_string(),
             slabs: staged.slabs,
