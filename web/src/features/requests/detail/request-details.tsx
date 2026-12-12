@@ -1,5 +1,10 @@
 import type { RequestParams } from '@/api/types'
-import type { RequestChangeResponse, RequestRatingResponse, RequestRatingsResponse, RequestSummaryResponse } from '@/api/types.generated'
+import type {
+  RequestChangeResponse,
+  RequestRatingResponse,
+  RequestRatingsResponse,
+  RequestSummaryResponse,
+} from '@/api/types.generated'
 import type { RateRequestInput } from '@/api/requests'
 import { AbsoluteTimestamp } from '@/components/timestamp'
 import { Button } from '@/components/ui/button'
@@ -8,7 +13,7 @@ import { shortOid } from '@/lib/short-oid'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { ChevronDown, Copy, SlidersHorizontal } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { toast } from 'sonner'
+import { copyText } from '@/lib/clipboard'
 import { useRepoViews } from '../../repo-detail/repo-layout-context'
 import { requestAuthorRoleLabel, requestViewLabel } from './request-labels'
 import { DetailsRow } from './request-details-layout'
@@ -118,17 +123,8 @@ function DetailsGroup({ children }: { children: ReactNode }) {
 }
 
 function CopyButton({ label, value }: { label: string; value: string }) {
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(value)
-    } catch {
-      toast.error('Copy failed')
-      return
-    }
-    toast.success('Copied')
-  }
   return (
-    <Button aria-label={`Copy ${label}`} onClick={() => void copy()} size="icon-xs" title={`Copy ${label}`} type="button" variant="ghost">
+    <Button aria-label={`Copy ${label}`} onClick={() => void copyText(value)} size="icon-xs" title={`Copy ${label}`} type="button" variant="ghost">
       <Copy />
     </Button>
   )

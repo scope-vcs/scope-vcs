@@ -1,31 +1,26 @@
-import { parseRepoParams } from './repo-params'
-import { parseFilePath } from './file-path-input'
-import { parseReviewDiffRenderBudget } from './review-diff-budget-input'
+import {
+  parseFilePath,
+  parseRepoParams,
+  parseReviewDiffRenderBudget,
+  requiredText,
+  trimmedOrNull,
+} from './input-primitives'
 import { parseViewId } from './repo-views'
-import type {
-  HistoryEntryDetailInput,
-  HistoryEntryFileDiffInput,
-  HistoryPageInput,
-} from './types'
+import type { HistoryEntryDetailInput, HistoryEntryFileDiffInput, HistoryPageInput } from './types'
 import type { HistoryFeed, ViewId } from './types.generated'
 
 export function parseHistoryPageInput(input: unknown): HistoryPageInput {
   return {
     ...parseRepoParams(input),
     view: parseOptionalView(input),
-    before: parseOptionalBefore(input),
-    search: parseOptionalSearch(input),
+    before: trimmedOrNull((input as { before?: unknown } | null)?.before),
+    search: trimmedOrNull((input as { search?: unknown } | null)?.search),
     feed: parseHistoryFeed((input as { feed?: unknown } | null)?.feed),
   }
 }
 
 export function parseHistoryEntryDetailInput(input: unknown): HistoryEntryDetailInput {
-  const data = input as Partial<HistoryEntryDetailInput> | null
-  const entry = typeof data?.entry === 'string' ? data.entry.trim() : ''
-  if (!entry) {
-    throw new Error('A history entry id is required.')
-  }
-
+  const entry = requiredText((input as Partial<HistoryEntryDetailInput> | null)?.entry, 'A history entry id is required.')
   return {
     ...parseRepoParams(input),
     view: parseOptionalView(input),
@@ -49,17 +44,6 @@ function parseOptionalView(input: unknown): ViewId | null {
     return null
   }
   return parseViewId(view)
-}
-
-function parseOptionalSearch(input: unknown) {
-  const data = input as { search?: unknown } | null
-  return typeof data?.search === 'string' ? data.search.trim() || null : null
-}
-
-function parseOptionalBefore(input: unknown) {
-  const data = input as Partial<HistoryPageInput> | null
-  if (typeof data?.before !== 'string') return null
-  return data.before.trim() || null
 }
 
 export function parseHistoryFeed(value: unknown): HistoryFeed {

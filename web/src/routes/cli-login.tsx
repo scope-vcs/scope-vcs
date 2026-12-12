@@ -1,16 +1,14 @@
 import {
   completeBrowserCliLoginForRequest,
   completeCliLoginForRequest,
-} from '@/api/cli-login'
-import {
   parseCompleteBrowserCliLoginInput,
   parseCompleteCliLoginInput,
-} from '@/api/cli-login-input'
+} from '@/api/cli-login'
 import { ApplicationTopbar } from '@/components/application-topbar'
 import { AppShell } from '@/components/app-shell'
 import { PageContent, PageHeader } from '@/components/page-header'
 import { PageErrorAlert } from '@/components/page-error-alert'
-import { BlockSkeleton } from '@/components/ui/block-skeleton'
+import { BlockSkeleton } from '@/components/ui/skeleton'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'

@@ -1,5 +1,8 @@
-import { parseRequestBacklogQuery } from '../../../api/request-backlog-input'
-import type { RequestBacklogItemResponse, RequestBacklogPageResponse } from '../../../api/types.generated'
+import { parseRequestBacklogQuery } from '../../../api/request-inputs'
+import type {
+  RequestBacklogItemResponse,
+  RequestBacklogPageResponse,
+} from '../../../api/types.generated'
 import { requestAskerName, requestAskOriginLabel } from '../detail/request-detail-model'
 
 export const REQUEST_ASKS_SIDEBAR_QUERY = parseRequestBacklogQuery({ sort: 'newest' })

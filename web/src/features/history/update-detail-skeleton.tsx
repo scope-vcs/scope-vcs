@@ -1,6 +1,6 @@
 import { PanelState } from '@/components/empty-state'
 import { FileWorkbench } from '@/components/file-workbench'
-import { TextSkeleton } from '@/components/ui/text-skeleton'
+import { TextSkeleton } from '@/components/ui/skeleton'
 import { useState } from 'react'
 import { ChangedPathsSkeleton, ChangedPathsToolbarSkeleton } from './changed-paths-navigator'
 

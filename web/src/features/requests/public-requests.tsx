@@ -1,24 +1,25 @@
 import type { RepoParams } from '@/api/types'
-import type { RequestBacklogPageResponse, RequestQueuePageResponse, RequestSummaryResponse } from '@/api/types.generated'
+import type {
+  RequestBacklogPageResponse,
+  RequestQueuePageResponse,
+  RequestSummaryResponse,
+} from '@/api/types.generated'
 import { PageContent } from '@/components/page-header'
 import { Button } from '@/components/ui/button'
 import { Link } from '@tanstack/react-router'
 import { Copy, MessageCircleQuestion } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
+import { writeClipboard } from '@/lib/clipboard'
 import { featuredAsk } from './public-request-model'
 import type { RequestQueuePages } from './workspace/request-list-model'
 
 function CopyAction({ label, value, secondary }: { label: string; value: string; secondary?: boolean }) {
   const [manual, setManual] = useState(false)
   async function copy() {
-    try {
-      await navigator.clipboard.writeText(value)
-      setManual(false)
-      toast.success('Copied')
-    } catch {
-      setManual(true)
-    }
+    const copied = await writeClipboard(value)
+    setManual(!copied)
+    if (copied) toast.success('Copied')
   }
   return (
     <>

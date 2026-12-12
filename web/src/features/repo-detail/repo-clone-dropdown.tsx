@@ -4,9 +4,8 @@ import { Popover } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
 import { ChevronDown, Code2 } from 'lucide-react'
 import type { ComponentProps } from 'react'
-import { cloneCommands } from './clone-command'
 import type { ReadableRepoSummary } from '@/api/types'
-import type { ViewId } from '@/api/types.generated'
+import type { ViewId, RepositoryActor } from '@/api/types.generated'
 
 export function RepoCloneDropdown({
   cloneRemoteUrl,
@@ -61,4 +60,35 @@ export function CloneButton(props: ComponentProps<typeof Button>) {
       />
     </Button>
   )
+}
+
+type CloneCommand = {
+  copyLabel: string
+  label: string
+  value: string
+}
+
+function cloneCommands({
+  actor,
+  owner,
+  readerView,
+  remoteUrl,
+  repo,
+  view,
+}: {
+  actor: RepositoryActor
+  owner: string
+  readerView: ViewId
+  remoteUrl: string
+  repo: string
+  view: ViewId
+}): CloneCommand[] {
+  if (actor === 'Public') {
+    return [{ copyLabel: 'Copy Git clone command', label: 'Git over HTTPS', value: `git clone ${remoteUrl}` }]
+  }
+  const viewFlag = view === readerView ? '' : ` --view ${view}`
+  return [
+    { copyLabel: 'Copy Scope CLI clone command', label: 'Scope CLI', value: `scope clone ${owner}/${repo}${viewFlag}` },
+    { copyLabel: 'Copy Git remote URL', label: 'Git remote', value: remoteUrl },
+  ]
 }

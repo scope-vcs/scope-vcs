@@ -2,23 +2,28 @@ import type { RepoParams } from '@/api/types'
 import type { HistoryEntrySummaryResponse, ViewId } from '@/api/types.generated'
 import { formatUnixMonthDay } from '@/lib/date-format'
 import { useHydrated } from '@/lib/use-hydrated'
-import { barY, defineChart, ruleY, text, type ChartMarkStateContext, type ChartScale } from '@tanstack/charts'
+import {
+  barY,
+  defineChart,
+  ruleY,
+  text,
+  type ChartMarkStateContext,
+  type ChartScale,
+} from '@tanstack/charts'
 import { decorative } from '@tanstack/charts/mark/decorative'
 import { Chart } from '@tanstack/charts/react'
 import { scaleBand } from '@tanstack/charts/scales/band'
 import { useNavigate } from '@tanstack/react-router'
 import { scaleSqrt } from 'd3-scale'
 import { useMemo, useState } from 'react'
-import { historyCommitTitle, historyEntryCountLabel, historyEntryKindLabel } from './history-row-labels'
+import {
+  historyCommitTitle,
+  historyEntryCountLabel,
+  historyEntryKindLabel,
+} from './history-row-labels'
 import type { RepoViews } from '@/api/repo-views'
 import { useRepoViews } from '@/features/repo-detail/repo-layout-context'
 import type { ViewingAsSearch } from '@/features/repo-detail/viewing-as'
-import {
-  VISIBILITY_TIMELINE_ENTRY_LIMIT,
-  visibilityTimelineBars,
-  type VisibilityDirection,
-  type VisibilityTimelineBar,
-} from './visibility-timeline-rows'
 
 const BAR_FILL: Record<VisibilityDirection, string> = {
   entered: 'var(--success)',
@@ -166,5 +171,39 @@ function TimelineEntryDetail({
       <span className="truncate">{[historyEntryKindLabel(entry.kind), entry.author].filter(Boolean).join(' · ')}</span>
       <span className="truncate tabular-nums">{historyEntryCountLabel(entry, view, views)}</span>
     </div>
+  )
+}
+
+const VISIBILITY_TIMELINE_ENTRY_LIMIT = 50
+
+type VisibilityDirection = 'entered' | 'left'
+
+type VisibilityTimelineBar = {
+  direction: VisibilityDirection
+  entry: HistoryEntrySummaryResponse
+  labeled: boolean
+  signedCount: number
+}
+
+function visibilityTimelineBars(newestFirst: readonly HistoryEntrySummaryResponse[]): VisibilityTimelineBar[] {
+  const oldestFirst = newestFirst.slice(0, VISIBILITY_TIMELINE_ENTRY_LIMIT).reverse()
+  const bars = oldestFirst.flatMap(entryBars)
+  const newest = oldestFirst.at(-1)
+  const labeled = new Set([bars.find((bar) => bar.entry === newest), largestBar(bars)])
+  return bars.map((bar) => ({ ...bar, labeled: labeled.has(bar) }))
+}
+
+function entryBars(entry: HistoryEntrySummaryResponse): VisibilityTimelineBar[] {
+  const { entered_count: entered, left_count: left } = entry.visibility_summary
+  return [
+    ...entered > 0 ? [{ direction: 'entered' as const, entry, labeled: false, signedCount: entered }] : [],
+    ...left > 0 ? [{ direction: 'left' as const, entry, labeled: false, signedCount: -left }] : [],
+  ]
+}
+
+function largestBar(bars: readonly VisibilityTimelineBar[]) {
+  return bars.reduce<VisibilityTimelineBar | undefined>(
+    (largest, bar) => !largest || Math.abs(bar.signedCount) > Math.abs(largest.signedCount) ? bar : largest,
+    undefined,
   )
 }

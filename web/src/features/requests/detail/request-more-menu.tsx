@@ -5,13 +5,13 @@ import { Popover } from '@/components/ui/popover'
 import { Link } from '@tanstack/react-router'
 import { Code, Copy, Ellipsis } from 'lucide-react'
 import { useRef, useState } from 'react'
-import { copyCommand } from './copy-command'
 import { RequestConfirmDialog } from './request-confirm-dialog'
 import { requestCloseCommand, requestCloseDraft } from './request-close-model'
 import { RequestCloseReasonField } from './request-close-reason-field'
 import type { RequestChangeCommands } from './request-detail-model'
 import { RequestOutcomeIcon } from './request-outcome-icon'
 import type { RequestActionController } from './use-request-actions'
+import { copyText } from '@/lib/clipboard'
 
 const ITEM_CLASS = 'flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-muted focus-visible:bg-muted focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-45 [&_svg]:size-3.5'
 const MENU_WIDTH_PX = 240
@@ -148,7 +148,7 @@ function CopyCommandItem({ command, label, onCopy }: { command: string; label: s
       className={ITEM_CLASS}
       onClick={() => {
         onCopy()
-        void copyCommand(command)
+        void copyText(command)
       }}
       title={command}
       type="button"

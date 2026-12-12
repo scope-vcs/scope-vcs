@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button'
 import { Link2, LoaderCircle, Send } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
+import { writeClipboard } from '@/lib/clipboard'
 import { RemovableRowList, RemoveButton, type RowActions } from './removable-row-list'
 import { emailActionLabel, invitationDetail, notEmailedNotice } from './repo-invite-model'
 import { permissionSummaryText } from './repo-member-permission-model'
@@ -36,12 +37,8 @@ export function InvitationList({
   async function copyNewLink(inviteId: string) {
     setUncopiedLink(null)
     const { invite_url } = await createInviteLink(inviteId)
-    try {
-      await navigator.clipboard.writeText(invite_url)
-      toast.success('New link copied. Earlier links still work.')
-    } catch {
-      setUncopiedLink(invite_url)
-    }
+    if (await writeClipboard(invite_url)) toast.success('New link copied. Earlier links still work.')
+    else setUncopiedLink(invite_url)
   }
 
   async function sendEmail(invite: RepositoryInviteResponse) {

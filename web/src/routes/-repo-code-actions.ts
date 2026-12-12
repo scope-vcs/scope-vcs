@@ -5,7 +5,7 @@ import {
   loadRepoFileForRequest,
   loadRepoLanguagesForRequest,
 } from '@/api/repo-detail'
-import { parseRepoVersionViewInput, parseRepoViewInput } from '@/api/repo-params'
+import { parseRepoVersionViewInput, parseRepoViewInput } from '@/api/input-primitives'
 import type { RepoFileLoadResult } from '@/features/repo-detail/repo-code-route-data'
 import { createServerFn } from '@tanstack/react-start'
 import { getRequest } from '@tanstack/react-start/server'

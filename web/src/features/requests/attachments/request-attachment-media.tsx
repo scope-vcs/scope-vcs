@@ -13,13 +13,10 @@ import { type CSSProperties, type ReactNode, useCallback, useEffect, useRef, use
 import { repoResourceKey } from '../../repo-detail/repo-resource'
 import { useRequestAttachments } from './request-attachment-context'
 import {
-  requestAttachmentDerivativeUrl,
-  requestAttachmentOriginalUrl,
-} from './request-attachment-media-url'
-import {
   requestAttachmentResource,
   requestAttachmentResourceIdentity,
 } from './request-attachment-resource'
+import type { RequestParams } from '@/api/types'
 
 const PHOTO_FALLBACK_DIMENSIONS = { height: 3, width: 4 }
 const VIDEO_FALLBACK_DIMENSIONS = { height: 9, width: 16 }
@@ -452,4 +449,30 @@ function frameStyle(
     aspectRatio: `${fallback.width} / ${fallback.height}`,
     width: `min(100%, calc(38rem * ${fallback.width} / ${fallback.height}))`,
   }
+}
+
+function requestAttachmentDerivativeUrl(
+  params: RequestParams,
+  attachmentId: string,
+  derivativeId: string,
+  mediaCacheKey: string,
+) {
+  return `${attachmentMediaBase(params, attachmentId)}/derivatives/${encodeURIComponent(derivativeId)}?k=${encodeURIComponent(mediaCacheKey)}`
+}
+
+function requestAttachmentOriginalUrl(
+  params: RequestParams,
+  attachmentId: string,
+) {
+  return `${attachmentMediaBase(params, attachmentId)}/original`
+}
+
+function attachmentMediaBase(params: RequestParams, attachmentId: string) {
+  return [
+    '/api/media',
+    encodeURIComponent(params.owner),
+    encodeURIComponent(params.repo),
+    encodeURIComponent(params.request_id),
+    encodeURIComponent(attachmentId),
+  ].join('/')
 }

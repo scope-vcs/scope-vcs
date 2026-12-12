@@ -1,7 +1,6 @@
 import { WorkbenchPane } from '@/components/page-header'
 import { PendingSurface } from '@/components/pending-surface'
-import { BlockSkeleton } from '@/components/ui/block-skeleton'
-import { TextSkeleton, type TextSkeletonLength } from '@/components/ui/text-skeleton'
+import { BlockSkeleton, TextSkeleton, type TextSkeletonLength } from '@/components/ui/skeleton'
 import { RUN_BODY_CLASS } from './run-layout'
 
 const PENDING_JOBS: { id: string; length: TextSkeletonLength }[] = [

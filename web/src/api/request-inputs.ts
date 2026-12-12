@@ -1,12 +1,28 @@
-import { parseRepoParams, parseRepoVersionViewInput } from './repo-params'
+import {
+  id,
+  object,
+  optionalId,
+  optionalViewId,
+  parseFilePath,
+  parseRepoParams,
+  parseRepoVersionViewInput,
+  parseReviewDiffRenderBudget,
+  position,
+  text,
+  trimmedOrNull,
+  validated,
+} from './input-primitives'
 import { parseViewId, parseZoneId } from './repo-views'
-import { parseFilePath } from './file-path-input'
-import { parseReviewDiffRenderBudget } from './review-diff-budget-input'
-import type { ApproveRequestChecksInput, RequestParams } from './types'
+import type { ApproveRequestChecksInput, RequestParams, RepoParams } from './types'
 import type {
   RepositoryReachabilityProfile,
   RequestCloseReason,
   RequestDiscussionLineRange,
+  RequestQueueSection,
+  ViewId,
+  RequestBacklogSort,
+  RequestBacklogWorking,
+  RequestAttentionActionRequest,
 } from './types.generated'
 import type { RequestActionInput } from '../features/requests/detail/request-actions-api'
 import type {
@@ -14,8 +30,13 @@ import type {
   CancelRequestAutoMergeInput,
 } from '../features/requests/checks/request-auto-merge-api'
 import type {
-  CreateDiscussionInput, CreateReplyInput, LoadDiscussionsInput, LoadRepliesInput,
-  MarkDiscussionReadInput, RequestDiscussionActionInput, UpdateDescriptionInput,
+  CreateDiscussionInput,
+  CreateReplyInput,
+  LoadDiscussionsInput,
+  LoadRepliesInput,
+  MarkDiscussionReadInput,
+  RequestDiscussionActionInput,
+  UpdateDescriptionInput,
 } from '../features/requests/discussion/request-discussion-api'
 import type {
   FinishAttachmentInput,
@@ -31,42 +52,9 @@ import {
   PrepareRequestAttachmentRequestValidator,
   RepositoryVisibilityWhatIfRequestValidator,
   RetryRequestAttachmentRequestValidator,
+  RequestAttentionActionRequestValidator,
   type ApiValidator,
 } from './validators.generated'
-
-function object(input: unknown): Record<string, unknown> {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) {
-    throw new Error('Input must be an object.')
-  }
-  return input as Record<string, unknown>
-}
-
-function text(value: unknown, field: string, maxBytes: number, allowEmpty = false): string {
-  if (typeof value !== 'string' || (!allowEmpty && !value.trim())) {
-    throw new Error(`${field} must be a string${allowEmpty ? '' : ' that is not empty'}.`)
-  }
-  if (new TextEncoder().encode(value).length > maxBytes) {
-    throw new Error(`${field} exceeds ${maxBytes} bytes.`)
-  }
-  return value
-}
-
-function id(value: unknown, field: string): string {
-  const result = text(value, field, 128).trim()
-  if (/[\s/\\\p{Cc}]/u.test(result)) throw new Error(`${field} is invalid.`)
-  return result
-}
-
-function optionalId(value: unknown, field: string): string | undefined {
-  return value === undefined ? undefined : id(value, field)
-}
-
-function position(value: unknown, field: string, min = 0, max = Number.MAX_SAFE_INTEGER): number {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || value > max) {
-    throw new Error(`${field} must be an integer between ${min} and ${max}.`)
-  }
-  return value
-}
 
 export function parseRequestParams(input: unknown): RequestParams {
   const data = object(input)
@@ -269,11 +257,6 @@ export function parseRetryAttachmentInput(input: unknown): RetryAttachmentInput 
   }
 }
 
-function validated<T>(label: string, validator: ApiValidator<T>, value: unknown): T {
-  if (!validator(value)) throw new Error(`Invalid ${label} input.`)
-  return value
-}
-
 export function parseRateRequestInput(input: unknown) {
   const data = object(input)
   return {
@@ -328,40 +311,33 @@ function closeReason(value: unknown): RequestCloseReason {
 }
 
 export function parseApproveRequestChecksInput(input: unknown): ApproveRequestChecksInput {
-  const data = object(input)
-  const body = validated(
-    'check approval',
-    ApproveRequestChecksRequestValidator,
-    { expected_head_oid: id(data.expected_head_oid, 'expected_head_oid') },
-  )
-  return { ...parseRequestParams(data), ...body }
+  return requestValidatedInput(input, 'check approval', ApproveRequestChecksRequestValidator, (data) => ({
+    expected_head_oid: id(data.expected_head_oid, 'expected_head_oid'),
+  }))
 }
 
-export function parseAuthorizeRequestAutoMergeInput(
-  input: unknown,
-): AuthorizeRequestAutoMergeInput {
-  const data = object(input)
-  const body = validated(
-    'auto-merge authorization',
-    AuthorizeRequestAutoMergeRequestValidator,
-    {
-      expected_head_oid: id(data.expected_head_oid, 'expected_head_oid'),
-      expected_revision_id: id(data.expected_revision_id, 'expected_revision_id'),
-    },
-  )
-  return { ...parseRequestParams(data), ...body }
+export function parseAuthorizeRequestAutoMergeInput(input: unknown): AuthorizeRequestAutoMergeInput {
+  return requestValidatedInput(input, 'auto-merge authorization', AuthorizeRequestAutoMergeRequestValidator, (data) => ({
+    expected_head_oid: id(data.expected_head_oid, 'expected_head_oid'),
+    expected_revision_id: id(data.expected_revision_id, 'expected_revision_id'),
+  }))
 }
 
-export function parseCancelRequestAutoMergeInput(
+export function parseCancelRequestAutoMergeInput(input: unknown): CancelRequestAutoMergeInput {
+  return requestValidatedInput(input, 'auto-merge cancellation', CancelRequestAutoMergeRequestValidator, (data) => ({
+    expected_intent_id: id(data.expected_intent_id, 'expected_intent_id'),
+  }))
+}
+
+function requestValidatedInput<T>(
   input: unknown,
-): CancelRequestAutoMergeInput {
+  label: string,
+  validator: ApiValidator<T>,
+  body: (data: Record<string, unknown>) => unknown,
+) {
   const data = object(input)
-  const body = validated(
-    'auto-merge cancellation',
-    CancelRequestAutoMergeRequestValidator,
-    { expected_intent_id: id(data.expected_intent_id, 'expected_intent_id') },
-  )
-  return { ...parseRequestParams(data), ...body }
+  const validBody = validated(label, validator, body(data))
+  return { ...parseRequestParams(data), ...validBody }
 }
 
 function parseRequestComparison(input: unknown): 'request' | 'push' | 'commit' {
@@ -373,4 +349,89 @@ function parseRequestComparison(input: unknown): 'request' | 'push' | 'commit' {
 export function parseLoadRequestChildrenInput(input: unknown) {
   const data = object(input)
   return { ...parseRequestParams(data), cursor: text(data.cursor, 'cursor', 4096) }
+}
+
+export type { RequestQueueSection } from './types.generated'
+
+const REQUEST_QUEUE_SECTIONS = [
+  'active',
+  'unclaimed',
+  'set_aside',
+  'done',
+] as const satisfies readonly RequestQueueSection[]
+
+export type LoadRequestQueueBootstrapInput = RepoParams & {
+  search?: string | null
+  view?: ViewId | null
+}
+
+export type LoadRequestQueueInput = LoadRequestQueueBootstrapInput & {
+  cursor?: string | null
+  section: RequestQueueSection
+}
+
+export function parseLoadRequestQueueInput(input: unknown): LoadRequestQueueInput {
+  const data = (input ?? {}) as Record<string, unknown>
+  const params = parseRepoParams(data)
+  const section = REQUEST_QUEUE_SECTIONS.find((candidate) => candidate === data.section)
+  if (!section) {
+    throw new Error('Request queue section is invalid.')
+  }
+  return { ...params, cursor: trimmedOrNull(data.cursor), search: trimmedOrNull(data.search), section, view: optionalViewId(data.view) }
+}
+
+export function parseLoadRequestQueueBootstrapInput(input: unknown): LoadRequestQueueBootstrapInput {
+  const data = (input ?? {}) as Record<string, unknown>
+  return { ...parseRepoParams(data), search: trimmedOrNull(data.search), view: optionalViewId(data.view) }
+}
+
+const REQUEST_BACKLOG_WORKING = ['anyone', 'nobody', 'me'] as const satisfies readonly RequestBacklogWorking[]
+const REQUEST_BACKLOG_SORTS = ['oldest', 'newest'] as const satisfies readonly RequestBacklogSort[]
+
+export type RequestBacklogQuery = {
+  search: string
+  working: RequestBacklogWorking
+  sort: RequestBacklogSort
+}
+
+export type LoadRequestBacklogInput = RepoParams & RequestBacklogQuery & {
+  cursor: string | null
+  limit: number | null
+  view: ViewId | null
+}
+
+export function parseRequestBacklogQuery(input: { search?: unknown; working?: unknown; sort?: unknown }): RequestBacklogQuery {
+  return {
+    search: typeof input.search === 'string' ? input.search.trim() : '',
+    working: REQUEST_BACKLOG_WORKING.find((working) => working === input.working) ?? 'anyone',
+    sort: REQUEST_BACKLOG_SORTS.find((sort) => sort === input.sort) ?? 'oldest',
+  }
+}
+
+export function parseLoadRequestBacklogInput(input: unknown): LoadRequestBacklogInput {
+  const data = (input ?? {}) as Partial<Record<keyof LoadRequestBacklogInput, unknown>>
+  return {
+    ...parseRepoParams(data),
+    ...parseRequestBacklogQuery(data),
+    cursor: trimmedOrNull(data.cursor),
+    limit: typeof data.limit === 'number' && Number.isInteger(data.limit) && data.limit > 0 ? data.limit : null,
+    view: optionalViewId(data.view),
+  }
+}
+
+export type RequestAttentionInput = RequestParams & RequestAttentionActionRequest
+
+export function parseRequestAttentionInput(input: unknown): RequestAttentionInput {
+  const params = parseRequestParams(input)
+  const data = input as RequestAttentionInput
+  const body =
+    data.action === 'snooze'
+      ? {
+          action: data.action,
+          expected_activity_version: data.expected_activity_version,
+          until_unix: data.until_unix,
+        }
+      : { action: data.action, expected_activity_version: data.expected_activity_version }
+  if (!RequestAttentionActionRequestValidator(body)) throw new Error('Request attention action is invalid.')
+  return { ...params, ...body }
 }

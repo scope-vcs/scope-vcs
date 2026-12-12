@@ -1,18 +1,9 @@
 import { createApiClient } from '@/api/client'
-import { requestRoute } from './paths'
+import { apiPath } from './paths'
 import { renderReviewFileDiff } from '@/features/code-render/code-render-server'
-import type { ApproveRequestChecksInput, ReviewDiffRenderBudget, ReviewFileDiff, RequestParams } from './types'
-import type {
-  RequestBacklogPageResponse,
-  RequestChecksResponse,
-  RequestComparisonMode,
-  RequestQueueBootstrapResponse,
-  RequestQueuePageResponse,
-  RequestRatingResponse,
-  RequestRatingsResponse,
-  RequestRevisionListResponse,
-} from './types.generated'
-import { ApiRouteTemplates, buildApiPath } from './types.generated'
+import type { ApproveRequestChecksInput, ReviewDiffRenderBudget, RequestParams } from './types'
+import type { RequestComparisonMode } from './types.generated'
+import { ApiRouteTemplates } from './types.generated'
 import {
   RequestBacklogPageResponseValidator,
   RequestChecksResponseValidator,
@@ -25,19 +16,20 @@ import {
   RequestChildrenPageResponseValidator,
   ReviewFileDiffResponseValidator,
 } from './validators.generated'
-import type { LoadRequestBacklogInput } from './request-backlog-input'
-import { setReviewDiffFormat } from './review-diff-budget-input'
 import type {
+  LoadRequestBacklogInput,
   LoadRequestQueueBootstrapInput,
   LoadRequestQueueInput,
-} from './request-queue-input'
+} from './request-inputs'
 
-export async function loadRequestQueueForRequest(
-  data: LoadRequestQueueInput,
-  signal?: AbortSignal,
-): Promise<RequestQueuePageResponse> {
+export async function loadRequestQueueForRequest(data: LoadRequestQueueInput, signal?: AbortSignal) {
   return createApiClient().get(
-    requestQueuePath(data),
+    apiPath(ApiRouteTemplates.repoRequestQueue, data, {
+      section: data.section,
+      cursor: data.cursor,
+      search: data.search,
+      view: data.view,
+    }),
     RequestQueuePageResponseValidator,
     { auth: 'optional', signal },
   )
@@ -46,41 +38,34 @@ export async function loadRequestQueueForRequest(
 export async function loadRequestQueueBootstrapForRequest(
   data: LoadRequestQueueBootstrapInput,
   signal?: AbortSignal,
-): Promise<RequestQueueBootstrapResponse> {
+) {
   return createApiClient().get(
-    requestQueueScopedPath(ApiRouteTemplates.repoRequestQueueBootstrap, data),
+    apiPath(ApiRouteTemplates.repoRequestQueueBootstrap, data, { search: data.search, view: data.view }),
     RequestQueueBootstrapResponseValidator,
     { auth: 'optional', signal },
   )
 }
 
-export async function loadRequestBacklogForRequest(
-  data: LoadRequestBacklogInput,
-  signal?: AbortSignal,
-): Promise<RequestBacklogPageResponse> {
-  const path = buildApiPath(ApiRouteTemplates.repoRequestBacklog, {
-    owner: data.owner,
-    repo: data.repo,
-  })
-  const search = new URLSearchParams({ working: data.working, sort: data.sort })
-  if (data.search) search.set('search', data.search)
-  if (data.cursor) search.set('cursor', data.cursor)
-  if (data.limit) search.set('limit', String(data.limit))
-  if (data.view) search.set('view', data.view)
+export async function loadRequestBacklogForRequest(data: LoadRequestBacklogInput, signal?: AbortSignal) {
   return createApiClient().get(
-    `${path}?${search}`,
+    apiPath(ApiRouteTemplates.repoRequestBacklog, data, {
+      working: data.working,
+      sort: data.sort,
+      search: data.search,
+      cursor: data.cursor,
+      limit: data.limit,
+      view: data.view,
+    }),
     RequestBacklogPageResponseValidator,
     { auth: 'optional', signal },
   )
 }
 
-export async function approveRequestChecks(
-  data: ApproveRequestChecksInput,
-): Promise<RequestChecksResponse> {
+export async function approveRequestChecks({ expected_head_oid, ...data }: ApproveRequestChecksInput) {
   return createApiClient().post(
-    requestRoute(ApiRouteTemplates.repoRequestChecksApprove, data),
+    apiPath(ApiRouteTemplates.repoRequestChecksApprove, data),
     RequestChecksResponseValidator,
-    { auth: 'required', body: { expected_head_oid: data.expected_head_oid } },
+    { auth: 'required', body: { expected_head_oid } },
   )
 }
 
@@ -89,46 +74,36 @@ export type RateRequestInput = RequestParams & {
   reason: string
 }
 
-export async function loadRequestRatingsForRequest(
-  data: RequestParams,
-  signal?: AbortSignal,
-): Promise<RequestRatingsResponse> {
+export async function loadRequestRatingsForRequest(data: RequestParams, signal?: AbortSignal) {
   return createApiClient().get(
-    requestRoute(ApiRouteTemplates.repoRequestRatings, data),
+    apiPath(ApiRouteTemplates.repoRequestRatings, data),
     RequestRatingsResponseValidator,
     { auth: 'optional', signal },
   )
 }
 
-export async function rateRequestForRequest(
-  data: RateRequestInput,
-): Promise<RequestRatingResponse> {
+export async function rateRequestForRequest(data: RateRequestInput) {
   return createApiClient().post(
-    requestRoute(ApiRouteTemplates.repoRequestRatings, data),
+    apiPath(ApiRouteTemplates.repoRequestRatings, data),
     RequestRatingResponseValidator,
-    {
-      auth: 'required',
-      body: { reason: data.reason, score: data.score },
-    },
+    { auth: 'required', body: { reason: data.reason, score: data.score } },
   )
 }
 
 export async function loadRequestRevisionsForRequest(
   data: RequestParams & { commit_oid?: string; revision_id?: string; comparison?: RequestComparisonMode },
-): Promise<RequestRevisionListResponse> {
-  const search = new URLSearchParams({ files: 'selected' })
-  if (data.revision_id) search.set('revision', data.revision_id)
-  if (data.commit_oid) search.set('commit', data.commit_oid)
-  if (data.comparison) search.set('comparison', data.comparison)
-  const path = requestRoute(ApiRouteTemplates.repoRequestRevisions, data)
+) {
   return createApiClient().get(
-    `${path}?${search}`,
+    apiPath(ApiRouteTemplates.repoRequestRevisions, data, {
+      files: 'selected',
+      revision: data.revision_id,
+      commit: data.commit_oid,
+      comparison: data.comparison,
+    }),
     RequestRevisionListResponseValidator,
     { auth: 'optional' },
   )
 }
-
-export type { RequestComparisonMode } from './types.generated'
 
 export type LoadRequestRevisionDiffInput = RequestParams & {
   budget: ReviewDiffRenderBudget
@@ -141,97 +116,35 @@ export type LoadRequestRevisionDiffInput = RequestParams & {
 export async function loadRequestRevisionFileDiffForRequest(
   data: LoadRequestRevisionDiffInput,
   signal?: AbortSignal,
-): Promise<ReviewFileDiff> {
+) {
+  const format = data.budget === 'standard' ? 'hunks' : undefined
+  let path: string
   if (data.comparison === 'commit') {
     if (!data.commit_oid) throw new Error('Select a commit.')
-    return loadRequestRevisionCommitFileDiffForRequest({ ...data, commit_oid: data.commit_oid }, signal)
+    path = apiPath(ApiRouteTemplates.repoRequestRevisionCommitFileDiff, data, { path: data.path, format })
+  } else {
+    path = apiPath(ApiRouteTemplates.repoRequestRevisionFileDiff, data, {
+      comparison: data.comparison,
+      path: data.path,
+      format,
+    })
   }
-  const path = buildApiPath(ApiRouteTemplates.repoRequestRevisionFileDiff, {
-    owner: data.owner,
-    repo: data.repo,
-    request_id: data.request_id,
-    revision_id: data.revision_id,
-  })
-  const search = new URLSearchParams({ comparison: data.comparison, path: data.path })
-  setReviewDiffFormat(search, data.budget)
-  const diff = await createApiClient().get(
-    `${path}?${search}`,
-    ReviewFileDiffResponseValidator,
-    { auth: 'optional', signal },
-  )
+  const diff = await createApiClient().get(path, ReviewFileDiffResponseValidator, { auth: 'optional', signal })
   return renderReviewFileDiff(diff, data.budget, signal)
 }
 
-export type LoadRequestRevisionCommitInput = RequestParams & {
-  commit_oid: string
-  revision_id: string
-}
-
-async function loadRequestRevisionCommitFileDiffForRequest(
-  data: LoadRequestRevisionCommitInput & { budget: ReviewDiffRenderBudget; path: string },
-  signal?: AbortSignal,
-): Promise<ReviewFileDiff> {
-  const path = requestRevisionCommitRoute(
-    ApiRouteTemplates.repoRequestRevisionCommitFileDiff,
-    data,
-  )
-  const search = new URLSearchParams({ path: data.path })
-  setReviewDiffFormat(search, data.budget)
-  const diff = await createApiClient().get(
-    `${path}?${search}`,
-    ReviewFileDiffResponseValidator,
-    { auth: 'optional', signal },
-  )
-
-  return renderReviewFileDiff(diff, data.budget, signal)
-}
-
-function requestQueuePath(data: LoadRequestQueueInput) {
-  return requestQueueScopedPath(ApiRouteTemplates.repoRequestQueue, data, {
-    section: data.section,
-    ...data.cursor ? { cursor: data.cursor } : {},
-  })
-}
-
-function requestQueueScopedPath(
-  template: string,
-  data: LoadRequestQueueBootstrapInput,
-  extra: Record<string, string> = {},
-) {
-  const path = buildApiPath(template, { owner: data.owner, repo: data.repo })
-  const search = new URLSearchParams(extra)
-  if (data.search) search.set('search', data.search)
-  if (data.view) search.set('view', data.view)
-  const query = search.toString()
-  return query ? `${path}?${query}` : path
-}
-
-function requestRevisionCommitRoute(
-  template: string,
-  data: LoadRequestRevisionCommitInput,
-) {
-  return buildApiPath(template, {
-    commit_oid: data.commit_oid,
-    owner: data.owner,
-    repo: data.repo,
-    request_id: data.request_id,
-    revision_id: data.revision_id,
-  })
-}
-
-export async function loadRequestStateForRequest(
-  data: RequestParams,
-  signal?: AbortSignal,
-) {
+export async function loadRequestStateForRequest(data: RequestParams, signal?: AbortSignal) {
   return createApiClient().get(
-    requestRoute(ApiRouteTemplates.repoRequestState, data),
+    apiPath(ApiRouteTemplates.repoRequestState, data),
     RequestStateResponseValidator,
     { auth: 'optional', signal },
   )
 }
 
 export function loadRequestChildrenForRequest(data: RequestParams & { cursor: string }, signal?: AbortSignal) {
-  const path = requestRoute(ApiRouteTemplates.repoRequestChildren, data)
-  const search = new URLSearchParams({ cursor: data.cursor })
-  return createApiClient().get(`${path}?${search}`, RequestChildrenPageResponseValidator, { auth: 'optional', signal })
+  return createApiClient().get(
+    apiPath(ApiRouteTemplates.repoRequestChildren, data, { cursor: data.cursor }),
+    RequestChildrenPageResponseValidator,
+    { auth: 'optional', signal },
+  )
 }

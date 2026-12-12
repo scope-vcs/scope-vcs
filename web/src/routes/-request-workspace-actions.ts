@@ -1,15 +1,18 @@
-import { parseRequestAttentionInput } from '@/api/request-attention-input'
-import { updateRequestAttentionForRequest } from '@/features/requests/workspace/request-attention-api'
+import {
+  parseRequestAttentionInput,
+  parseLoadRequestBacklogInput,
+  type RequestBacklogQuery,
+  parseLoadRequestQueueBootstrapInput,
+  parseLoadRequestQueueInput,
+} from '@/api/request-inputs'
+import {
+  updateRequestAttentionForRequest,
+} from '@/features/requests/workspace/request-attention-api'
 import {
   loadRequestBacklogForRequest,
   loadRequestQueueBootstrapForRequest,
   loadRequestQueueForRequest,
 } from '@/api/requests'
-import { parseLoadRequestBacklogInput, type RequestBacklogQuery } from '@/api/request-backlog-input'
-import {
-  parseLoadRequestQueueBootstrapInput,
-  parseLoadRequestQueueInput,
-} from '@/api/request-queue-input'
 import type { RepoParams } from '@/api/types'
 import type { ViewId } from '@/api/types.generated'
 import {

@@ -1,6 +1,5 @@
 import { getCliInstallConnection } from '@/api/client'
-import type { CliInstallCommands, CliInstallState } from '@/api/types'
-import { detectCliPlatform } from '@/lib/cli-platform'
+import type { CliInstallCommands, CliInstallState, CliPlatform } from '@/api/types'
 
 function buildCliInstallCommands(): CliInstallCommands {
   const baseUrl = getCliInstallConnection()
@@ -19,4 +18,10 @@ export async function loadCliInstallStateForRequest(): Promise<CliInstallState> 
     cliInstallCommands: buildCliInstallCommands(),
     initialCliPlatform: detectCliPlatform(platformHeader),
   }
+}
+
+function detectCliPlatform(userAgent: string | undefined): CliPlatform {
+  return userAgent && /windows|win32|win64/i.test(userAgent)
+    ? 'windows'
+    : 'posix'
 }

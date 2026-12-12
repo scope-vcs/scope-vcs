@@ -10,7 +10,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog'
-import { TextSkeleton } from '@/components/ui/text-skeleton'
+import { TextSkeleton } from '@/components/ui/skeleton'
 import type { CachedResource } from '@/lib/use-cached-resource'
 import { CircleCheck, ChevronRight, CircleHelp, ExternalLink, RefreshCw, TriangleAlert } from 'lucide-react'
 import { useState } from 'react'

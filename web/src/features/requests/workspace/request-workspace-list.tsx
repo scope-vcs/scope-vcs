@@ -1,9 +1,12 @@
 import type { RepoParams } from '@/api/types'
-import type { RequestAttentionReason, RequestQueueItemResponse, RequestQueueSection } from '@/api/types.generated'
+import type {
+  RequestAttentionReason,
+  RequestQueueItemResponse,
+  RequestQueueSection,
+} from '@/api/types.generated'
 import { Button } from '@/components/ui/button'
-import { BlockSkeleton } from '@/components/ui/block-skeleton'
+import { BlockSkeleton, TextSkeleton } from '@/components/ui/skeleton'
 import { DiffStatSummary } from '@/components/diff-stat'
-import { TextSkeleton } from '@/components/ui/text-skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { diffStatWithChanges } from '@/lib/diff-stat'
 import { useHydrated } from '@/lib/use-hydrated'
@@ -12,13 +15,12 @@ import { useStableCallback } from '@/lib/use-stable-callback'
 import { useUnixClock } from '@/lib/use-unix-clock'
 import { cn } from '@/lib/utils'
 import { Link } from '@tanstack/react-router'
-import { Check, Layers, LoaderCircle, Undo2, UserRound, UserRoundMinus } from 'lucide-react'
+import { Check, Layers, LoaderCircle, Undo2, UserRound, UserRoundMinus, Clock3 } from 'lucide-react'
 import { memo, useRef, useState, type CSSProperties } from 'react'
 import type { RequestAttentionCommand } from './request-attention-api'
 import { RequestAuthorRecord } from '../detail/request-author-record'
 import { authorRecordTokens } from '../detail/request-author-record-model'
 import { RequestStatusGlyph } from '../detail/request-status-glyph'
-import { RequestSnoozeMenu } from './request-snooze-menu'
 import { RequestTitleTooltip } from './request-title-tooltip'
 import {
   REQUEST_NEXT_STEP_ACTIONS,
@@ -27,6 +29,9 @@ import {
   requestHasNewActivity,
   requestStackParentLabel,
   requestStatusLabel,
+  REQUEST_SNOOZE_OPTIONS,
+  requestSnoozeLandingLabel,
+  requestSnoozeUntil,
 } from './request-workspace-model'
 import { actorHandle } from '../detail/request-actor'
 import {
@@ -38,6 +43,7 @@ import {
   type VisibleStackedRequestRow,
 } from './request-workspace-stack'
 import './request-workspace-stack.css'
+import { ANCHORED_MENU_CLASS, useAnchoredMenu } from '@/components/ui/use-anchored-menu'
 
 const REQUEST_STACK_FOLD_MS = 100
 const REQUEST_STACK_DOTS = 5
@@ -432,5 +438,71 @@ function RequestStackLines({ placement: { depth, guides, elbow, children } }: { 
       {elbow && <span data-line={elbow} style={{ '--stack-column': elbow === 'chain' ? depth : depth - 1 } as CSSProperties} />}
       {children && <span data-line="down" style={{ '--stack-column': depth } as CSSProperties} />}
     </span>
+  )
+}
+
+function RequestSnoozeMenu({
+  requestId,
+  disabled,
+  onSnooze,
+  onCustomSnooze,
+}: {
+  requestId: string
+  disabled: boolean
+  onSnooze: (until: number) => void
+  onCustomSnooze: () => void
+}) {
+  const [openedAt, setOpenedAt] = useState<Date | null>(null)
+  const menu = useAnchoredMenu({
+    align: 'end',
+    onOpenChange: (open) => setOpenedAt(open ? new Date() : null),
+  })
+
+  return (
+    <>
+      <button
+        {...menu.triggerProps}
+        aria-label={`Snooze request ${requestId}`}
+        className="request-workspace-row-action"
+        disabled={disabled}
+        title="Snooze"
+        type="button"
+      >
+        <Clock3 aria-hidden="true" />
+      </button>
+      <div {...menu.menuProps} aria-label={`Snooze request ${requestId}`} className={cn(ANCHORED_MENU_CLASS, 'w-48')}>
+        <p className="px-2 pt-1 pb-0.5 text-xs text-muted-foreground">Snooze</p>
+        {REQUEST_SNOOZE_OPTIONS.map((option) => (
+          <button
+            className="flex w-full items-baseline justify-between gap-3 rounded-sm px-2 py-1.5 text-left text-xs hover:bg-muted focus-visible:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
+            key={option.value}
+            onClick={() => {
+              if (!openedAt) return
+              const until = requestSnoozeUntil(option.value, openedAt)
+              menu.hide()
+              onSnooze(until)
+            }}
+            role="menuitem"
+            type="button"
+          >
+            <span>{option.label}</span>
+            <span className="text-xs text-muted-foreground tabular-nums">
+              {openedAt && requestSnoozeLandingLabel(option.value, openedAt)}
+            </span>
+          </button>
+        ))}
+        <button
+          className="mt-1 w-full rounded-sm border-t border-border px-2 py-1.5 text-left text-xs hover:bg-muted focus-visible:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
+          onClick={() => {
+            menu.hide()
+            onCustomSnooze()
+          }}
+          role="menuitem"
+          type="button"
+        >
+          Custom…
+        </button>
+      </div>
+    </>
   )
 }

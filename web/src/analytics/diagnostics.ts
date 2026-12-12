@@ -46,8 +46,9 @@ type DiagnosticInstallation = {
 
 const installations = new Set<DiagnosticInstallation>()
 let documentRelease: string | null | undefined
-const pendingErrors: FrontendErrorReport[] = []
-const pendingRunLogTimings: RunLogTimingReport[] = []
+const pendingErrors = pendingReports(captureError)
+const pendingRunLogTimings = pendingReports((installation, report: RunLogTimingReport) =>
+  installation.capture('runs:log_timing', report.properties, report.occurredAt) !== false)
 
 export type RunLogTiming = {
   trigger: 'job_click' | 'list_click' | 'page_load'
@@ -72,7 +73,7 @@ export function reportFrontendError(
 ) {
   if (isCancellation(error)) return
   const installation = currentInstallation()
-  const report: FrontendErrorReport = {
+  pendingErrors.report({
     kind: classifyFrontendError(error),
     origin,
     name: frontendErrorName(error),
@@ -80,8 +81,7 @@ export function reportFrontendError(
     occurredAt: new Date().toISOString(),
     routeName: installation ? installation.routeName : documentRouteName(),
     release: installation ? installation.release : documentRelease,
-  }
-  if (!installation || !captureError(installation, report)) retainPending(pendingErrors, report)
+  })
 }
 
 function classifyFrontendError(error: unknown): FrontendErrorKind {
@@ -147,21 +147,31 @@ function captureError(installation: DiagnosticInstallation, report: FrontendErro
 function flushPendingReports() {
   const installation = currentInstallation()
   if (!installation) return
-  for (const report of pendingErrors.splice(0)) {
-    if (!captureError(installation, report)) retainPending(pendingErrors, report)
-  }
-  for (const report of pendingRunLogTimings.splice(0)) {
-    if (!captureRunLogTimingReport(installation, report)) retainPending(pendingRunLogTimings, report)
-  }
+  pendingErrors.flush(installation)
+  pendingRunLogTimings.flush(installation)
 }
 
-function retainPending<Report>(reports: Report[], report: Report) {
-  if (reports.length === 10) reports.shift()
-  reports.push(report)
+function pendingReports<Report>(
+  capture: (installation: DiagnosticInstallation, report: Report) => boolean,
+) {
+  const reports: Report[] = []
+  const deliver = (installation: DiagnosticInstallation | undefined, report: Report) => {
+    if (installation && capture(installation, report)) return
+    if (reports.length === 10) reports.shift()
+    reports.push(report)
+  }
+  return {
+    flush(installation: DiagnosticInstallation) {
+      for (const report of reports.splice(0)) deliver(installation, report)
+    },
+    report(report: Report) {
+      deliver(currentInstallation(), report)
+    },
+  }
 }
 
 export function captureRunLogTiming(timing: RunLogTiming) {
-  const report: RunLogTimingReport = {
+  pendingRunLogTimings.report({
     properties: {
       duration_ms: timing.durationMs,
       log_bytes: timing.logBytes,
@@ -170,15 +180,7 @@ export function captureRunLogTiming(timing: RunLogTiming) {
       trigger: timing.trigger,
     },
     occurredAt: new Date().toISOString(),
-  }
-  const installation = currentInstallation()
-  if (!installation || !captureRunLogTimingReport(installation, report)) {
-    retainPending(pendingRunLogTimings, report)
-  }
-}
-
-function captureRunLogTimingReport(installation: DiagnosticInstallation, report: RunLogTimingReport) {
-  return installation.capture('runs:log_timing', report.properties, report.occurredAt) !== false
+  })
 }
 
 export function captureWebVital(properties: Record<string, number | string | null>) {

@@ -1,9 +1,11 @@
 import { cn } from '@/lib/utils'
-import { Link } from '@tanstack/react-router'
+import { Link, useLocation } from '@tanstack/react-router'
 import type { ReactNode } from 'react'
-import { AccountControl } from '@/components/account-control'
 import { ScopeMark } from '@/components/scope-logo'
 import { PageRail } from '@/components/page-header'
+import { Button } from '@/components/ui/button'
+import { UserButton, useAuth } from '@clerk/tanstack-react-start'
+import { Settings } from 'lucide-react'
 
 export type TopbarItem = {
   active?: boolean
@@ -144,6 +146,36 @@ function RepositoryIdentity({
             </span>
           ))}
         </div>
+      )}
+    </div>
+  )
+}
+
+function AccountControl() {
+  const { isLoaded, isSignedIn } = useAuth()
+  const href = useLocation({ select: (location) => location.href })
+
+  if (isLoaded && !isSignedIn) {
+    return (
+      <Button asChild size="sm" variant="secondary">
+        <Link params={{ _splat: '' }} search={{ redirect_url: href }} to="/sign-in/$">
+          Sign in
+        </Link>
+      </Button>
+    )
+  }
+  return (
+    <div className="flex size-7 items-center justify-center">
+      {isLoaded && (
+        <UserButton>
+          <UserButton.MenuItems>
+            <UserButton.Link
+              href="/settings"
+              label="Settings"
+              labelIcon={<Settings className="size-4" />}
+            />
+          </UserButton.MenuItems>
+        </UserButton>
       )}
     </div>
   )

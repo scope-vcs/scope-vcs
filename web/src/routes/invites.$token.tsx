@@ -1,12 +1,8 @@
 import { parseRepoInviteTokenInput } from '@/api/repo-inputs'
-import {
-  acceptRepoInviteForRequest,
-  loadRepoInviteForRequest,
-} from '@/api/repo-settings'
+import { acceptRepoInviteForRequest, loadRepoInviteForRequest } from '@/api/repo-settings'
 import { PageHeader } from '@/components/page-header'
 import { ApplicationPendingShell } from '@/components/application-pending-shell'
-import { BlockSkeleton } from '@/components/ui/block-skeleton'
-import { TextSkeleton } from '@/components/ui/text-skeleton'
+import { BlockSkeleton, TextSkeleton } from '@/components/ui/skeleton'
 import { InvitePage } from '@/features/invites/invite-page'
 import { createFileRoute } from '@tanstack/react-router'
 import { createServerFn } from '@tanstack/react-start'

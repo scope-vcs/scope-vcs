@@ -1,14 +1,18 @@
-import type { RepoParams, RequestParams } from './types'
 import { buildApiPath } from './types.generated'
 
-export function repoRoute(template: string, params: RepoParams) {
-  return buildApiPath(template, { owner: params.owner, repo: params.repo })
-}
+type QueryValue = string | number | null | undefined
 
-export function requestRoute(template: string, params: RequestParams) {
-  return buildApiPath(template, {
-    owner: params.owner,
-    repo: params.repo,
-    request_id: params.request_id,
-  })
+export function apiPath(
+  template: string,
+  params: object = {},
+  query: Readonly<Record<string, QueryValue>> = {},
+) {
+  const path = buildApiPath(template, Object.fromEntries(
+    Object.entries(params).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
+  ))
+  const search = new URLSearchParams()
+  for (const [name, value] of Object.entries(query)) {
+    if (value !== undefined && value !== null && value !== '') search.set(name, String(value))
+  }
+  return search.size ? `${path}?${search}` : path
 }
