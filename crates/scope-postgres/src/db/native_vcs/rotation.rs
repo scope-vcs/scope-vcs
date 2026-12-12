@@ -2,7 +2,7 @@ use super::{
     commit::fence_repository,
     rows::{object_id, zone},
 };
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
+use crate::db::{sql::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::{db::NativeVcsStore, error::PostgresError};
 use scope_domain::views::ZoneId;
 use scope_vcs::{Incarnation, ObjectId};

@@ -6,12 +6,12 @@ use super::{
     object_rows::{require_zone_objects, upserted_objects, write_objects},
     rows::{object_id, seq, zone, zone_ids},
 };
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
+use crate::db::{sql::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::{
     db::{
         NativeVcsStore,
-        json::{decode_json, encode_json},
         request_diff_stats::insert_diff_stat,
+        sql::{decode_json, encode_json},
     },
     error::PostgresError,
 };

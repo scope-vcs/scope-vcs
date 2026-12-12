@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::integer_columns::IntColExt;
+use crate::db::sql::IntColExt;
 use scope_domain::requests::{RequestAutoMergeIntent, RequestAutoMergeStopReason};
 use sea_orm::{IntoActiveModel, Set};
 

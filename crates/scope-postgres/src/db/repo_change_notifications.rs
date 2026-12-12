@@ -1,4 +1,4 @@
-use super::{RepositoryStore, connection::session_database_url};
+use super::{JobStore, RepositoryStore, connection::session_database_url};
 use crate::db::sql::PgConnExt;
 use crate::error::PostgresError;
 use sea_orm::DatabaseConnection;
@@ -254,5 +254,31 @@ pub(in crate::db) async fn resubscribe(database_url: &str, channel: &str) -> PgL
             Err(error) => tracing::warn!(%error, channel, "Postgres listener failed to subscribe"),
         }
         tokio::time::sleep(RECONNECT_DELAY).await;
+    }
+}
+
+impl JobStore {
+    pub fn queue_worker_wakeup(&self, wakeup: &'static str) -> Result<(), PostgresError> {
+        self.worker_wakeup_notifier
+            .queue(&self.db, wakeup.to_owned())
+    }
+
+    pub async fn follow_worker_wakeups(
+        &self,
+        on_wakeup: impl Fn(&str),
+        on_reconnected: impl Fn(),
+    ) -> Result<Infallible, PostgresError> {
+        let database_url =
+            session_database_url(self.direct_database_url.as_ref(), "worker wakeup listener")?;
+        let listener = resubscribe(&database_url, POSTGRES_WORKER_WAKEUP_CHANNEL).await;
+        on_reconnected();
+        match receive_notifications(
+            &database_url,
+            POSTGRES_WORKER_WAKEUP_CHANNEL,
+            listener,
+            |payload| on_wakeup(&payload),
+            on_reconnected,
+        )
+        .await {}
     }
 }

@@ -107,10 +107,7 @@ impl NativeVcsStore {
                 "repository visibility policy changed during checkout; retry",
             ));
         }
-        let mut heads = zones
-            .iter()
-            .map(|zone| (zone.clone(), NativeZoneHead::default()))
-            .collect::<BTreeMap<_, _>>();
+        let mut heads = empty_heads(zones);
         let mut latest = None;
         for row in tx
             .pg_all(
@@ -122,11 +119,7 @@ impl NativeVcsStore {
             )
             .await?
         {
-            let head = NativeZoneHead {
-                head_seq: row.seq("head_seq")?,
-                history_floor_seq: row.seq("history_floor_seq")?,
-                policy_digest: row.col("policy_digest")?,
-            };
+            let head = zone_head(&row)?;
             if head.head_seq > 0 && head.policy_digest != policy {
                 return Err(PostgresError::conflict(
                     "zone visibility policy changed during checkout; retry",
@@ -153,30 +146,7 @@ impl NativeVcsStore {
         repo_id: &str,
         zones: &[ZoneId],
     ) -> Result<BTreeMap<ZoneId, NativeZoneHead>, PostgresError> {
-        let mut heads = zones
-            .iter()
-            .map(|zone| (zone.clone(), NativeZoneHead::default()))
-            .collect::<BTreeMap<_, _>>();
-        for row in self
-            .db
-            .pg_all(
-                "SELECT zone_id, head_seq, history_floor_seq, policy_digest
-                 FROM scope_vcs_zone_frontiers
-                 WHERE repo_id = $1 AND zone_id = ANY($2::text[])",
-                vec![repo_id.into(), zone_ids(zones).into()],
-            )
-            .await?
-        {
-            heads.insert(
-                row.zone("zone_id")?,
-                NativeZoneHead {
-                    head_seq: row.seq("head_seq")?,
-                    history_floor_seq: row.seq("history_floor_seq")?,
-                    policy_digest: row.col("policy_digest")?,
-                },
-            );
-        }
-        Ok(heads)
+        self.read_zone_heads(repo_id, zones, Some(zones)).await
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_all_zone_heads"))]
@@ -185,28 +155,27 @@ impl NativeVcsStore {
         repo_id: &str,
         zones: &[ZoneId],
     ) -> Result<BTreeMap<ZoneId, NativeZoneHead>, PostgresError> {
-        let mut heads = zones
-            .iter()
-            .map(|zone| (zone.clone(), NativeZoneHead::default()))
-            .collect::<BTreeMap<_, _>>();
+        self.read_zone_heads(repo_id, zones, None).await
+    }
+
+    async fn read_zone_heads(
+        &self,
+        repo_id: &str,
+        zones: &[ZoneId],
+        only: Option<&[ZoneId]>,
+    ) -> Result<BTreeMap<ZoneId, NativeZoneHead>, PostgresError> {
+        let mut heads = empty_heads(zones);
         for row in self
             .db
             .pg_all(
                 "SELECT zone_id, head_seq, history_floor_seq, policy_digest
                  FROM scope_vcs_zone_frontiers
-                 WHERE repo_id = $1",
-                vec![repo_id.into()],
+                 WHERE repo_id = $1 AND ($2::text[] IS NULL OR zone_id = ANY($2::text[]))",
+                vec![repo_id.into(), only.map(zone_ids).into()],
             )
             .await?
         {
-            heads.insert(
-                row.zone("zone_id")?,
-                NativeZoneHead {
-                    head_seq: row.seq("head_seq")?,
-                    history_floor_seq: row.seq("history_floor_seq")?,
-                    policy_digest: row.col("policy_digest")?,
-                },
-            );
+            heads.insert(row.zone("zone_id")?, zone_head(&row)?);
         }
         Ok(heads)
     }
@@ -537,6 +506,21 @@ impl NativeVcsStore {
             })
             .collect()
     }
+}
+
+fn empty_heads(zones: &[ZoneId]) -> BTreeMap<ZoneId, NativeZoneHead> {
+    zones
+        .iter()
+        .map(|zone| (zone.clone(), NativeZoneHead::default()))
+        .collect()
+}
+
+fn zone_head(row: &sea_orm::QueryResult) -> Result<NativeZoneHead, PostgresError> {
+    Ok(NativeZoneHead {
+        head_seq: row.seq("head_seq")?,
+        history_floor_seq: row.seq("history_floor_seq")?,
+        policy_digest: row.col("policy_digest")?,
+    })
 }
 
 async fn read_frontiers(

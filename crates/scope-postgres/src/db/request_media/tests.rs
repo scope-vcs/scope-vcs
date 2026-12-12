@@ -1,12 +1,11 @@
 use super::*;
 use crate::db::sql::{PgConnExt, RowExt};
+use crate::db::test_support::{ready_repository, test_user};
 use crate::{
     db::{CatalogFixture, MetadataStore, TestDatabaseTarget},
     error::{PostgresError, PostgresErrorKind},
 };
 use scope_domain::{
-    account::UserAccount,
-    repository::{RepoLifecycleState, Repository},
     requests::{
         RequestActorRole, StartRequestInput,
         attachments::{
@@ -15,11 +14,10 @@ use scope_domain::{
             RequestAttachmentTarget,
         },
     },
-    views::{ViewId, ZoneId},
+    views::ViewId,
 };
 
 const OWNER_ID: &str = "media_owner";
-const VIEWER_ID: &str = "media_viewer";
 const SOURCE_SHA256: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 struct Fixture {
@@ -29,36 +27,12 @@ struct Fixture {
 
 fn fixture() -> Fixture {
     let target = TestDatabaseTarget::required().unwrap();
-    seeded_fixture(MetadataStore::connect_fresh_for_tests(&target).unwrap())
-}
-
-fn seeded_fixture(store: MetadataStore) -> Fixture {
-    let owner = UserAccount {
-        id: OWNER_ID.to_string(),
-        handle: "media-owner".to_string(),
-        email: "media-owner@example.com".to_string(),
-        email_verified: true,
-    };
-    let mut repository = Repository::new(
-        &owner,
-        "media",
-        ZoneId::parse("public").unwrap(),
-        "repoi_media_tests",
-    )
-    .unwrap();
-    repository.record.lifecycle_state = RepoLifecycleState::Ready;
+    let store = MetadataStore::connect_fresh_for_tests(&target).unwrap();
+    let owner = test_user(OWNER_ID, "media-owner");
+    let repository = ready_repository(&owner, "media", "repoi_media_tests");
     let repository_id = repository.record.id.clone();
     let mut catalog = CatalogFixture::default();
     catalog.users.insert(owner.id.clone(), owner);
-    catalog.users.insert(
-        VIEWER_ID.to_string(),
-        UserAccount {
-            id: VIEWER_ID.to_string(),
-            handle: "media-viewer".to_string(),
-            email: "media-viewer@example.com".to_string(),
-            email_verified: true,
-        },
-    );
     catalog
         .repositories
         .insert(repository_id.clone(), repository);
@@ -152,42 +126,18 @@ async fn upload_attachment(
         .await
         .unwrap();
     let stored_part = part(attachment_id, "part-1");
+    let upload = Upload::new(fixture, attachment_id, &prepared.upload_id);
+    let token = format!("write_{attachment_id}");
     assert_eq!(
-        fixture
-            .store
-            .media()
-            .reserve_upload_part(
-                AttachmentUploadSession {
-                    attachment_id,
-                    upload_id: &prepared.upload_id,
-                    uploader_user_id: OWNER_ID
-                },
-                stored_part.clone(),
-                &format!("write_{attachment_id}"),
-                now_unix + 1,
-                now_unix + 10
-            )
-            .await
-            .unwrap(),
+        upload
+            .reserve(stored_part.clone(), &token, now_unix + 1, now_unix + 10)
+            .await,
         ReserveUploadPartResult::Write(stored_part.clone())
     );
     assert_eq!(
-        fixture
-            .store
-            .media()
-            .mark_upload_part_stored(
-                AttachmentUploadSession {
-                    attachment_id,
-                    upload_id: &prepared.upload_id,
-                    uploader_user_id: OWNER_ID
-                },
-                1,
-                &stored_part.object_key,
-                &format!("write_{attachment_id}"),
-                now_unix + 2
-            )
-            .await
-            .unwrap(),
+        upload
+            .store(&stored_part.object_key, &token, now_unix + 2)
+            .await,
         StorePartResult::Recorded
     );
     fixture
@@ -205,6 +155,44 @@ async fn upload_attachment(
         .unwrap();
 }
 
+struct Upload<'a> {
+    fixture: &'a Fixture,
+    session: AttachmentUploadSession<'a>,
+}
+
+impl<'a> Upload<'a> {
+    fn new(fixture: &'a Fixture, attachment_id: &'a str, upload_id: &'a str) -> Self {
+        let session = AttachmentUploadSession {
+            attachment_id,
+            upload_id,
+            uploader_user_id: OWNER_ID,
+        };
+        Self { fixture, session }
+    }
+
+    async fn reserve(
+        &self,
+        part: RequestAttachmentStagedPart,
+        token: &str,
+        now_unix: u64,
+        expires_at_unix: u64,
+    ) -> ReserveUploadPartResult {
+        let media = self.fixture.store.media();
+        media
+            .reserve_upload_part(self.session, part, token, now_unix, expires_at_unix)
+            .await
+            .unwrap()
+    }
+
+    async fn store(&self, object_key: &str, token: &str, now_unix: u64) -> StorePartResult {
+        let media = self.fixture.store.media();
+        media
+            .mark_upload_part_stored(self.session, 1, object_key, token, now_unix)
+            .await
+            .unwrap()
+    }
+}
+
 fn attachment_markdown(attachment_id: &str) -> String {
     format!("![attachment](/request-attachments/{attachment_id})")
 }
@@ -218,138 +206,43 @@ async fn upload_part_reservation_is_idempotent_and_fences_expired_writers() {
         .unwrap();
     let first = part("lease_attachment", "first");
     let replacement = part("lease_attachment", "replacement");
+    let upload = Upload::new(&fixture, "lease_attachment", &prepared.upload_id);
 
     assert_eq!(
-        fixture
-            .store
-            .media()
-            .reserve_upload_part(
-                AttachmentUploadSession {
-                    attachment_id: "lease_attachment",
-                    upload_id: &prepared.upload_id,
-                    uploader_user_id: OWNER_ID
-                },
-                first.clone(),
-                "first-token",
-                11,
-                20
-            )
-            .await
-            .unwrap(),
+        upload.reserve(first.clone(), "first-token", 11, 20).await,
         ReserveUploadPartResult::Write(first.clone())
     );
     assert_eq!(
-        fixture
-            .store
-            .media()
-            .reserve_upload_part(
-                AttachmentUploadSession {
-                    attachment_id: "lease_attachment",
-                    upload_id: &prepared.upload_id,
-                    uploader_user_id: OWNER_ID
-                },
-                replacement.clone(),
-                "competing-token",
-                12,
-                21
-            )
-            .await
-            .unwrap(),
+        upload
+            .reserve(replacement.clone(), "competing-token", 12, 21)
+            .await,
         ReserveUploadPartResult::Busy
     );
     assert_eq!(
-        fixture
-            .store
-            .media()
-            .reserve_upload_part(
-                AttachmentUploadSession {
-                    attachment_id: "lease_attachment",
-                    upload_id: &prepared.upload_id,
-                    uploader_user_id: OWNER_ID
-                },
-                replacement.clone(),
-                "replacement-token",
-                20,
-                30
-            )
-            .await
-            .unwrap(),
+        upload
+            .reserve(replacement.clone(), "replacement-token", 20, 30)
+            .await,
         ReserveUploadPartResult::Write(replacement.clone())
     );
     assert_eq!(
-        fixture
-            .store
-            .media()
-            .mark_upload_part_stored(
-                AttachmentUploadSession {
-                    attachment_id: "lease_attachment",
-                    upload_id: &prepared.upload_id,
-                    uploader_user_id: OWNER_ID
-                },
-                1,
-                &first.object_key,
-                "first-token",
-                21
-            )
-            .await
-            .unwrap(),
+        upload.store(&first.object_key, "first-token", 21).await,
         StorePartResult::WriteLeaseLost
     );
     assert_eq!(
-        fixture
-            .store
-            .media()
-            .mark_upload_part_stored(
-                AttachmentUploadSession {
-                    attachment_id: "lease_attachment",
-                    upload_id: &prepared.upload_id,
-                    uploader_user_id: OWNER_ID
-                },
-                1,
-                &replacement.object_key,
-                "replacement-token",
-                21
-            )
-            .await
-            .unwrap(),
+        upload
+            .store(&replacement.object_key, "replacement-token", 21)
+            .await,
         StorePartResult::Recorded
     );
     assert_eq!(
-        fixture
-            .store
-            .media()
-            .mark_upload_part_stored(
-                AttachmentUploadSession {
-                    attachment_id: "lease_attachment",
-                    upload_id: &prepared.upload_id,
-                    uploader_user_id: OWNER_ID
-                },
-                1,
-                &replacement.object_key,
-                "replacement-token",
-                22
-            )
-            .await
-            .unwrap(),
+        upload
+            .store(&replacement.object_key, "replacement-token", 22)
+            .await,
         StorePartResult::AlreadyRecorded(replacement.clone())
     );
+    let ignored = part("lease_attachment", "ignored-after-store");
     assert_eq!(
-        fixture
-            .store
-            .media()
-            .reserve_upload_part(
-                AttachmentUploadSession {
-                    attachment_id: "lease_attachment",
-                    upload_id: &prepared.upload_id,
-                    uploader_user_id: OWNER_ID
-                },
-                part("lease_attachment", "ignored-after-store"),
-                "ignored-token",
-                22,
-                31
-            )
-            .await
-            .unwrap(),
+        upload.reserve(ignored, "ignored-token", 22, 31).await,
         ReserveUploadPartResult::Stored(replacement)
     );
 

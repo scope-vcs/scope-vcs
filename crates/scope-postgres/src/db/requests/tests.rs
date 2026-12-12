@@ -4,9 +4,8 @@ mod state_reads;
 use super::super::MetadataStore;
 use super::*;
 use crate::db::sql::PgConnExt;
+use crate::db::test_support::{ready_repository, test_user};
 use scope_domain::{
-    account::UserAccount,
-    repository::{RepoLifecycleState, Repository},
     requests::{
         CloseRequestMutation, RecordRequestRevisionInput, RequestActorRole,
         RequestRevisionGitFacts, RequestState,
@@ -23,23 +22,13 @@ async fn revision_window_bounds_recent_rows_and_keeps_an_explicit_older_revision
     let mut revision_ids = Vec::new();
     for number in 1..=3 {
         let new_head = format!("head_{number}");
+        let event_id = format!("revision_event_{number}");
+        let input = revision_input("req_1", "user_public", &old_head, &new_head, &event_id);
         let mutation = store
             .requests()
             .record_request_revision(RecordRequestRevisionInput {
-                new_base: None,
-                new_base_stack_depth: None,
-                request_id: "req_1".to_string(),
-                actor_user_id: "user_public".to_string(),
-                expected_old_head_oid: Some(old_head),
-                new_head_oid: new_head.clone(),
-                git_facts: RequestRevisionGitFacts {
-                    contains_old_head: true,
-                    contained_main_oid: None,
-                    contained_main_descends_from_base: false,
-                },
-                event_id: format!("revision_event_{number}"),
-                body: None,
                 now_unix: 3 + number,
+                ..input
             })
             .await
             .unwrap();
@@ -71,20 +60,13 @@ async fn rewritten_revision_moves_the_stored_request_base() {
     let mutation = store
         .requests()
         .record_request_revision(RecordRequestRevisionInput {
-            new_base: None,
-            new_base_stack_depth: None,
-            request_id: "req_1".to_string(),
-            actor_user_id: "user_public".to_string(),
-            expected_old_head_oid: Some("head".to_string()),
-            new_head_oid: "rebased".to_string(),
             git_facts: RequestRevisionGitFacts {
                 contains_old_head: false,
                 contained_main_oid: Some("newer-main".to_string()),
                 contained_main_descends_from_base: true,
             },
-            event_id: "event_rebased".to_string(),
-            body: None,
             now_unix: 4,
+            ..revision_input("req_1", "user_public", "head", "rebased", "event_rebased")
         })
         .await
         .unwrap();
@@ -218,22 +200,12 @@ async fn discussion_replies_are_read_as_flat_chronological_pages() {
 #[tokio::test]
 async fn close_open_request_persists_exact_closer() {
     let store = postgres_store();
-    let mut request = store
+    let started = store
         .requests()
         .start_request(public_start_input())
         .await
-        .unwrap()
-        .request;
-    request = scope_domain::requests::Request::restore(scope_domain::requests::StoredRequest {
-        lifecycle: scope_domain::requests::RequestLifecycle {
-            submitted_at_unix: Some(3),
-            ..request.lifecycle().clone()
-        },
-        updated_at_unix: 3,
-        ..request.stored()
-    })
-    .unwrap();
-    save_request_row(store.db.as_ref(), &request).await.unwrap();
+        .unwrap();
+    let request = mark_submitted(&store, started.request).await;
     store
         .requests()
         .add_request_invitee(crate::db::AddRequestInviteeCommand {
@@ -287,6 +259,45 @@ async fn close_open_request_persists_exact_closer() {
     );
 }
 
+pub(crate) fn revision_input(
+    request_id: &str,
+    actor_user_id: &str,
+    old_head: &str,
+    new_head: &str,
+    event_id: &str,
+) -> RecordRequestRevisionInput {
+    RecordRequestRevisionInput {
+        new_base: None,
+        new_base_stack_depth: None,
+        request_id: request_id.to_string(),
+        actor_user_id: actor_user_id.to_string(),
+        expected_old_head_oid: Some(old_head.to_string()),
+        new_head_oid: new_head.to_string(),
+        git_facts: RequestRevisionGitFacts {
+            contains_old_head: true,
+            contained_main_oid: None,
+            contained_main_descends_from_base: false,
+        },
+        event_id: event_id.to_string(),
+        body: None,
+        now_unix: 5,
+    }
+}
+
+pub(crate) async fn mark_submitted(store: &MetadataStore, request: Request) -> Request {
+    let request = Request::restore(scope_domain::requests::StoredRequest {
+        lifecycle: scope_domain::requests::RequestLifecycle {
+            submitted_at_unix: Some(3),
+            ..request.lifecycle().clone()
+        },
+        updated_at_unix: 3,
+        ..request.stored()
+    })
+    .unwrap();
+    save_request_row(store.db.as_ref(), &request).await.unwrap();
+    request
+}
+
 pub(crate) fn native_main(head_seq: u64) -> String {
     let zone = ZoneId::parse("public").unwrap();
     scope_vcs::native_main_oid("repoi_test", [(&zone, head_seq, None)]).unwrap()
@@ -317,37 +328,16 @@ pub(crate) fn postgres_store() -> MetadataStore {
 }
 
 fn catalog_with_repo() -> crate::db::CatalogFixture {
-    let owner = UserAccount {
-        id: "user_owner".to_string(),
-        handle: "owner".to_string(),
-        email: "owner@example.com".to_string(),
-        email_verified: true,
-    };
-    let public_user = UserAccount {
-        id: "user_public".to_string(),
-        handle: "public".to_string(),
-        email: "public@example.com".to_string(),
-        email_verified: true,
-    };
-    let guest = UserAccount {
-        id: "user_guest".to_string(),
-        handle: "guest".to_string(),
-        email: "guest@example.com".to_string(),
-        email_verified: true,
-    };
-    let mut repo = Repository::new(
-        &owner,
-        "repo",
-        ZoneId::parse("public").unwrap(),
-        "repoi_test",
-    )
-    .unwrap();
-    repo.record.lifecycle_state = RepoLifecycleState::Ready;
-
+    let owner = test_user("user_owner", "owner");
+    let repo = ready_repository(&owner, "repo", "repoi_test");
     let mut catalog = crate::db::CatalogFixture::default();
-    catalog.users.insert(owner.id.clone(), owner);
-    catalog.users.insert(public_user.id.clone(), public_user);
-    catalog.users.insert(guest.id.clone(), guest);
+    for user in [
+        owner,
+        test_user("user_public", "public"),
+        test_user("user_guest", "guest"),
+    ] {
+        catalog.users.insert(user.id.clone(), user);
+    }
     catalog.repositories.insert(repo.record.id.clone(), repo);
     catalog
 }

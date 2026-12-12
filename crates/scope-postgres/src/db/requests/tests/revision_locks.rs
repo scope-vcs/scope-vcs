@@ -15,22 +15,14 @@ async fn store_with_independent_request() -> MetadataStore {
 }
 
 fn independent_revision(new_head: &str) -> RecordRequestRevisionInput {
-    RecordRequestRevisionInput {
-        new_base: None,
-        new_base_stack_depth: None,
-        request_id: "req_independent".to_string(),
-        actor_user_id: "user_public".to_string(),
-        expected_old_head_oid: Some("base".to_string()),
-        new_head_oid: new_head.to_string(),
-        git_facts: RequestRevisionGitFacts {
-            contains_old_head: true,
-            contained_main_oid: None,
-            contained_main_descends_from_base: false,
-        },
-        event_id: format!("revision_{new_head}"),
-        body: None,
-        now_unix: 5,
-    }
+    let event_id = format!("revision_{new_head}");
+    revision_input(
+        "req_independent",
+        "user_public",
+        "base",
+        new_head,
+        &event_id,
+    )
 }
 
 #[tokio::test]

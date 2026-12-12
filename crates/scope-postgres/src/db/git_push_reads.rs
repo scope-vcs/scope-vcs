@@ -1,8 +1,8 @@
-use super::joined_rows::{joined, prefixed_columns};
+use super::sql::{joined_member_permissions, repo_columns};
 use super::{RepositoryStore, entities};
-use crate::db::integer_columns::IntColExt;
+use crate::db::sql::IntColExt;
 use crate::db::sql::PgConnExt;
-use sea_orm::{ConnectionTrait, FromQueryResult, IdenStatic, QueryResult};
+use sea_orm::{ConnectionTrait, FromQueryResult, QueryResult};
 use std::sync::OnceLock;
 use {
     crate::error::PostgresError,
@@ -56,15 +56,7 @@ fn git_push_state_from_row(
     user_id: &str,
 ) -> Result<GitPushState, PostgresError> {
     let repo_row = PushRepositoryRow::from_query_result(row, "r_")?;
-    let permissions = if joined(row, "m_repo_id")? {
-        Some(
-            entities::repository_member::Model::from_query_result(row, "m_")?
-                .try_into_domain()?
-                .permissions,
-        )
-    } else {
-        None
-    };
+    let permissions = joined_member_permissions(row)?;
     let lifecycle_state = entities::decode_enum(repo_row.publication_state)?;
     let vcs_backend = entities::decode_enum(repo_row.vcs_backend)?;
     let repo_config: RepoConfig =
@@ -107,23 +99,15 @@ struct PushRepositoryRow {
 
 fn git_push_state_columns() -> String {
     use entities::repository::Column;
-    [
-        [
-            Column::IncarnationId,
-            Column::OwnerUserId,
-            Column::PublicationState,
-            Column::VcsBackend,
-            Column::ChangeVersion,
-            Column::ContentVersion,
-            Column::RepoConfig,
-        ]
-        .iter()
-        .map(|column| format!("repo.\"{0}\" AS \"r_{0}\"", column.as_str()))
-        .collect::<Vec<_>>()
-        .join(", "),
-        prefixed_columns::<entities::repository_member::Column>("member", "m_"),
-    ]
-    .join(", ")
+    repo_columns(&[
+        Column::IncarnationId,
+        Column::OwnerUserId,
+        Column::PublicationState,
+        Column::VcsBackend,
+        Column::ChangeVersion,
+        Column::ContentVersion,
+        Column::RepoConfig,
+    ])
 }
 
 const GIT_PUSH_STATE_FROM: &str = "FROM scope_repositories repo

@@ -1,6 +1,6 @@
 use super::DependencyAnalysisClaim;
 use crate::db::sql::RowExt;
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt};
+use crate::db::{sql::IntColExt, sql::PgConnExt};
 use crate::error::PostgresError;
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use scope_domain::{

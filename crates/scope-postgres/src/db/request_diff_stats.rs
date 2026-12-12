@@ -1,5 +1,5 @@
 use super::{RequestStore, request_revision_rows::current_revision_ids};
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt};
+use crate::db::{sql::IntColExt, sql::PgConnExt};
 use crate::error::PostgresError;
 use scope_domain::{
     policy::ScopePath,

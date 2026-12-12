@@ -1,42 +1,137 @@
 use super::{
     CompletedRequestAttachmentDerivative,
     access::cleanup_tombstone_exists,
-    budget::{lock_media_budget, media_usage, storage_limit},
-    locks::lock_attachment,
-    persistence::{attachment_by_id, enum_string, insert_manifest},
+    persistence::{attachment_by_id, enum_string, insert_manifest, lock_attachment},
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt};
+use crate::db::{sql::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::error::PostgresError;
 use scope_domain::requests::attachments::{
-    RequestAttachment, RequestMediaChunk, RequestMediaObject,
+    RequestAttachment, RequestAttachmentLimits, RequestMediaChunk, RequestMediaObject,
 };
-use sea_orm::ConnectionTrait;
+use sea_orm::{
+    ConnectionTrait, DatabaseConnection, DatabaseTransaction, QueryResult, TransactionTrait, Value,
+};
+use serde::{Deserialize, de::DeserializeOwned};
 
-async fn lock_live_job<C: ConnectionTrait>(
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub(super) enum UploadPartState {
+    Pending,
+    Stored,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub(super) enum ProcessingJobState {
+    Queued,
+    Leased,
+    Completed,
+    Canceled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub(super) enum ProcessingObjectState {
+    Pending,
+    Adopted,
+    Orphaned,
+    Deleted,
+}
+
+pub(super) fn stored_state<T: DeserializeOwned>(row: &QueryResult) -> Result<T, PostgresError> {
+    row.enum_col("state")
+}
+
+pub(super) fn lease_counters(row: &QueryResult, kind: &str) -> Result<(u64, u32), PostgresError> {
+    Ok((
+        row.u64("lease_generation", &format!("{kind} lease generation"))?,
+        row.col::<i32>("attempt")?
+            .to_u32(&format!("{kind} attempt"))?,
+    ))
+}
+
+pub(super) fn next_lease_counters(
+    (generation, attempt): (u64, u32),
+    kind: &str,
+) -> Result<(u64, u32), PostgresError> {
+    Ok((
+        generation.checked_add(1).ok_or_else(|| {
+            PostgresError::internal_message(format!("{kind} lease generation overflow"))
+        })?,
+        attempt
+            .checked_add(1)
+            .ok_or_else(|| PostgresError::internal_message(format!("{kind} attempt overflow")))?,
+    ))
+}
+
+pub(super) struct MediaUsage {
+    pub request_source_bytes: u64,
+    pub repository_bytes: u64,
+}
+
+pub(super) fn storage_limit() -> u64 {
+    RequestAttachmentLimits::default().max_repository_storage_bytes
+}
+
+pub(super) async fn media_usage<C: ConnectionTrait>(
     conn: &C,
+    repository_id: &str,
+    request_id: Option<&str>,
+    exclude_attachment_id: Option<&str>,
+) -> Result<MediaUsage, PostgresError> {
+    let row = conn.pg_one(
+        "SELECT COALESCE(SUM(reserved_source_bytes) FILTER (WHERE request_id = $2), 0)::bigint AS source_bytes,
+                COALESCE(SUM(reserved_source_bytes + COALESCE(actual_derivative_bytes, reserved_derivative_bytes)), 0)::bigint AS total_bytes
+         FROM scope_request_media_attachments
+         WHERE repository_id = $1 AND budget_released_at_unix IS NULL
+           AND ($3::text IS NULL OR id <> $3)",
+        [
+            repository_id.into(),
+            request_id.map(str::to_owned).into(),
+            exclude_attachment_id.map(str::to_owned).into(),
+        ],
+    )
+    .await?
+    .ok_or_else(|| PostgresError::internal_message("attachment usage missing"))?;
+    Ok(MediaUsage {
+        request_source_bytes: row.u64("source_bytes", "media source usage")?,
+        repository_bytes: row.u64("total_bytes", "media repository usage")?,
+    })
+}
+
+pub(super) async fn lock_media_budget<C: ConnectionTrait>(
+    conn: &C,
+    repository_id: &str,
+) -> Result<(), PostgresError> {
+    conn.pg_run(
+        "SELECT pg_advisory_xact_lock(hashtextextended('scope:request-media-budget:' || $1, 0))",
+        [repository_id.into()],
+    )
+    .await
+}
+
+pub(super) const LIVE_PROCESSING_LEASE: &str = "job.attachment_id = $1 AND job.state = 'Leased'
+       AND job.lease_token = $2 AND job.lease_generation = $3
+       AND job.lease_expires_at_unix > $4";
+
+pub(super) const WITHOUT_CLEANUP_JOB: &str = "NOT EXISTS (
+        SELECT 1 FROM scope_request_media_cleanup_jobs cleanup
+        WHERE cleanup.attachment_id = job.attachment_id
+   )";
+
+pub(super) fn live_lease_values(
     attachment_id: &str,
     lease_token: &str,
     lease_generation: u64,
     now_unix: u64,
-) -> Result<bool, PostgresError> {
-    Ok(conn
-        .pg_one(
-            "SELECT * FROM scope_request_media_processing_jobs
-         WHERE attachment_id = $1 AND state = 'Leased' AND lease_token = $2
-           AND lease_generation = $3 AND lease_expires_at_unix > $4
-         FOR UPDATE",
-            [
-                attachment_id.into(),
-                lease_token.into(),
-                lease_generation
-                    .to_i64("processing lease generation")?
-                    .into(),
-                now_unix.to_i64("processing lease operation time")?.into(),
-            ],
-        )
-        .await?
-        .is_some())
+    now_label: &str,
+) -> Result<Vec<Value>, PostgresError> {
+    Ok(vec![
+        attachment_id.into(),
+        lease_token.into(),
+        lease_generation
+            .to_i64("processing lease generation")?
+            .into(),
+        now_unix.to_i64(now_label)?.into(),
+    ])
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,8 +140,35 @@ pub(super) enum BudgetLock {
     Acquire,
 }
 
-pub(super) async fn lock_lease_attachment(
-    conn: &sea_orm::DatabaseTransaction,
+pub(super) async fn begin_lease(
+    db: &DatabaseConnection,
+    attachment_id: &str,
+    lease_token: &str,
+    lease_generation: u64,
+    now_unix: u64,
+    budget: BudgetLock,
+) -> Result<Option<(DatabaseTransaction, RequestAttachment)>, PostgresError> {
+    let tx = db.begin().await?;
+    match lock_lease_attachment(
+        &tx,
+        attachment_id,
+        lease_token,
+        lease_generation,
+        now_unix,
+        budget,
+    )
+    .await?
+    {
+        Some(attachment) => Ok(Some((tx, attachment))),
+        None => {
+            tx.commit().await?;
+            Ok(None)
+        }
+    }
+}
+
+async fn lock_lease_attachment(
+    conn: &DatabaseTransaction,
     attachment_id: &str,
     lease_token: &str,
     lease_generation: u64,
@@ -60,9 +182,23 @@ pub(super) async fn lock_lease_attachment(
     if budget == BudgetLock::Acquire {
         lock_media_budget(conn, &observed.repository_id).await?;
     }
-    if !lock_live_job(conn, attachment_id, lease_token, lease_generation, now_unix).await?
-        || cleanup_tombstone_exists(conn, attachment_id).await?
-    {
+    let live_job = conn
+        .pg_one(
+            format!(
+                "SELECT * FROM scope_request_media_processing_jobs job
+                 WHERE {LIVE_PROCESSING_LEASE} FOR UPDATE"
+            ),
+            live_lease_values(
+                attachment_id,
+                lease_token,
+                lease_generation,
+                now_unix,
+                "processing lease operation time",
+            )?,
+        )
+        .await?
+        .is_some();
+    if !live_job || cleanup_tombstone_exists(conn, attachment_id).await? {
         return Ok(None);
     }
     let attachment = lock_attachment(conn, attachment_id).await?;
@@ -77,6 +213,28 @@ pub(super) async fn lock_lease_attachment(
         .await?
         .is_some();
     Ok(repository_exists.then_some(attachment))
+}
+
+pub(super) async fn orphan_pending_objects<C: ConnectionTrait>(
+    conn: &C,
+    attachment_id: &str,
+    lease_generation: u64,
+    now_unix: u64,
+    now_label: &str,
+) -> Result<(), PostgresError> {
+    conn.pg_run(
+        "UPDATE scope_request_media_processing_objects
+         SET state = 'Orphaned', updated_at_unix = $3
+         WHERE attachment_id = $1 AND lease_generation = $2 AND state = 'Pending'",
+        [
+            attachment_id.into(),
+            lease_generation
+                .to_i64("processing lease generation")?
+                .into(),
+            now_unix.to_i64(now_label)?.into(),
+        ],
+    )
+    .await
 }
 
 pub(super) async fn save_attachment<C: ConnectionTrait>(

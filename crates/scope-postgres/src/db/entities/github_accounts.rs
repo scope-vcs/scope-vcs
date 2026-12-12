@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::integer_columns::IntColExt;
+use crate::db::sql::IntColExt;
 use scope_domain::github::account::{GitHubAccount, GitHubAccountType};
 use scope_domain::requests::{RequestDiscussionAuthor, RequestDiscussionResolver};
 

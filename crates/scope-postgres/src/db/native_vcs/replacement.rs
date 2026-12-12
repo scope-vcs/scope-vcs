@@ -3,7 +3,7 @@ use super::{
     commit::{NativeSlabWrite, clear_pending_slabs, fence_repository, lock_repository},
     rows::{NativeSlabRecord, SLAB_COLUMNS},
 };
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
+use crate::db::{sql::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::{db::NativeVcsStore, error::PostgresError};
 use scope_vcs::{ObjectId, slab_storage_key};
 use sea_orm::{ConnectionTrait, DatabaseTransaction, TransactionTrait, Value};

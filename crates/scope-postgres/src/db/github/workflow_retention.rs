@@ -5,7 +5,7 @@ use super::super::{
         workflow_runs::{SELECT_RUN, WorkflowRunRow},
     },
 };
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt};
+use crate::db::{sql::IntColExt, sql::PgConnExt};
 use crate::error::PostgresError;
 use scope_domain::github::{
     workflow_jobs::{GitHubJobLogState, GitHubWorkflowJob},

@@ -6,7 +6,7 @@ use super::{
     request_ratings::author_standings,
     request_rows::{RequestListModel, RequestListReader},
 };
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt};
+use crate::db::{sql::IntColExt, sql::PgConnExt};
 use crate::error::PostgresError;
 use scope_domain::{
     account::UserAccount,
@@ -211,17 +211,12 @@ async fn read_queue_section_rows<C: ConnectionTrait>(
     input: &RequestQueuePageQuery<'_>,
 ) -> Result<Vec<RequestQueueRow>, PostgresError> {
     let viewer = input.viewer_user_id.map(str::to_string);
-    let search_text = input
-        .search
-        .and_then(|search| search.text.as_deref())
-        .map(escaped_search_pattern);
-    let search_number = |number: Option<u64>| number.and_then(|number| i64::try_from(number).ok());
+    let search = search_values(input.search);
     let after_time = input
         .after
         .map(|cursor| cursor.updated_at_unix.to_i64("queue cursor time"))
         .transpose()?;
     let after_id = input.after.map(|cursor| cursor.request_id.clone());
-    let limit = input.limit.min((REQUEST_LIST_MAX_PAGE_SIZE + 1) as u64);
     let rows = conn
         .pg_model_all::<QueueModel>(
             sql.to_string(),
@@ -229,24 +224,19 @@ async fn read_queue_section_rows<C: ConnectionTrait>(
                 input.repo_id.into(),
                 viewer.into(),
                 input.access.is_maintainer().into(),
-                search_text.into(),
+                search.text.into(),
                 input.section.as_str().into(),
                 input.now_unix.to_i64("queue time")?.into(),
                 after_time.into(),
                 after_id.into(),
-                i64::try_from(limit)
-                    .map_err(PostgresError::internal)?
-                    .into(),
-                input.search.is_some().into(),
-                search_number(input.search.and_then(|search| search.ask_number)).into(),
-                search_number(input.search.and_then(|search| search.github_issue_number)).into(),
+                page_limit(input.limit)?.into(),
+                search.active.into(),
+                search.ask_number.into(),
+                search.github_issue_number.into(),
             ],
         )
-        .instrument(tracing::info_span!(
+        .instrument(db_span!(
             "request_queue_rows",
-            otel.kind = "client",
-            db.system.name = "postgresql",
-            db.operation.name = "request_queue_rows",
             scope.request_queue.section = input.section.as_str()
         ))
         .await?;
@@ -419,7 +409,7 @@ impl QueueModel {
     }
 }
 
-pub(super) fn escaped_search_pattern(value: &str) -> String {
+fn escaped_search_pattern(value: &str) -> String {
     format!(
         "%{}%",
         value
@@ -427,6 +417,30 @@ pub(super) fn escaped_search_pattern(value: &str) -> String {
             .replace('%', "\\%")
             .replace('_', "\\_")
     )
+}
+
+pub(super) struct SearchValues {
+    pub active: bool,
+    pub text: Option<String>,
+    pub ask_number: Option<i64>,
+    pub github_issue_number: Option<i64>,
+}
+
+pub(super) fn search_values(search: Option<&RequestSearch>) -> SearchValues {
+    let number = |number: Option<u64>| number.and_then(|number| i64::try_from(number).ok());
+    SearchValues {
+        active: search.is_some(),
+        text: search
+            .and_then(|search| search.text.as_deref())
+            .map(escaped_search_pattern),
+        ask_number: number(search.and_then(|search| search.ask_number)),
+        github_issue_number: number(search.and_then(|search| search.github_issue_number)),
+    }
+}
+
+pub(super) fn page_limit(limit: u64) -> Result<i64, PostgresError> {
+    i64::try_from(limit.min((REQUEST_LIST_MAX_PAGE_SIZE + 1) as u64))
+        .map_err(PostgresError::internal)
 }
 
 fn queue_sql(

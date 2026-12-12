@@ -5,7 +5,7 @@ use super::{
     request_lifecycle_effects::persist_lifecycle_mutation,
     request_rows::request_by_id,
 };
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
+use crate::db::{sql::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::error::PostgresError;
 use scope_domain::{
     repository::access::RepositoryAccessContext,

@@ -5,7 +5,7 @@ use super::{
     },
     request_rows::{request_by_id, save_request_row},
 };
-use crate::db::integer_columns::IntColExt;
+use crate::db::sql::IntColExt;
 use crate::db::sql::PgConnExt;
 use crate::error::PostgresError;
 use scope_domain::requests::{

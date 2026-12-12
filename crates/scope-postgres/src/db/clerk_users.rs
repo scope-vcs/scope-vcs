@@ -3,7 +3,7 @@ use super::{
     auth_invalidations::notify_auth_invalidation,
     clerk_user_deletions::clerk_user_deletion_recorded,
     entities,
-    joined_rows::{joined, prefixed_columns},
+    sql::{joined, prefixed_columns},
 };
 use crate::db::sql::{PgConnExt, RowExt};
 use crate::error::PostgresError;

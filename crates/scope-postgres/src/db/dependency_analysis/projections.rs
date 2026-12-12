@@ -8,7 +8,7 @@ use super::{
     },
 };
 use crate::db::sql::RowExt;
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt};
+use crate::db::{sql::IntColExt, sql::PgConnExt};
 use crate::{
     db::{
         JobStore, RepositoryStore, begin_metadata_read_snapshot,

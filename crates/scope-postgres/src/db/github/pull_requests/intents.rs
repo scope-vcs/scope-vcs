@@ -1,6 +1,6 @@
 use super::{REQUEUE, github_pull_request};
 use crate::db::locks::{RepositoryLock, lock_repository};
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
+use crate::db::{sql::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::{
     db::{
         RequestStore,

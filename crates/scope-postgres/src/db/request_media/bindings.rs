@@ -1,9 +1,8 @@
 use super::{
     access::cleanup_tombstone_exists,
-    locks::lock_attachment,
-    persistence::{binding_target_parts, bindings_for_attachment},
+    persistence::{binding_target_parts, bindings_for_attachment, lock_attachment},
 };
-use crate::db::integer_columns::IntColExt;
+use crate::db::sql::IntColExt;
 use crate::db::sql::{PgConnExt, RowExt};
 use crate::error::PostgresError;
 use scope_domain::requests::attachments::{
