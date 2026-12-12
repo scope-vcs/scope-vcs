@@ -45,10 +45,8 @@ impl ProductEvent {
         repository_id: &str,
         kind: InviteKind,
     ) -> Self {
-        let mut event =
-            Self::repository_event("repository:invite_create", actor_user_id, repository_id);
-        event.insert_string("invite_kind", kind.as_str());
-        event
+        Self::repository_event("repository:invite_create", actor_user_id, repository_id)
+            .string("invite_kind", kind.as_str())
     }
 
     pub fn repository_initialized(actor_user_id: &str, repository_id: &str) -> Self {
@@ -66,29 +64,25 @@ impl ProductEvent {
     }
 
     pub fn repository_invite_accepted(actor_user_id: &str, repository_id: &str) -> Self {
-        let mut event =
-            Self::repository_event("repository:invite_accept", actor_user_id, repository_id);
-        event.insert_string("actor_role", "member");
-        event
+        Self::repository_event("repository:invite_accept", actor_user_id, repository_id)
+            .string("actor_role", "member")
     }
 
     pub fn cli_session_created(actor_user_id: &str, method: CliSessionMethod) -> Self {
-        let mut event = Self::new("cli:session_create", ProductActor::User(actor_user_id))
-            .with_source(EventSource::Cli);
-        event.insert_string("authentication_method", method.as_str());
-        event
+        Self::new("cli:session_create", ProductActor::User(actor_user_id))
+            .with_source(EventSource::Cli)
+            .string("authentication_method", method.as_str())
     }
 
     pub fn cli_artifact_downloaded(download: CliArtifactDownload<'_>) -> Self {
-        let mut event = Self::new("cli:artifact_download", ProductActor::System)
-            .with_source(EventSource::CliDownloads);
-        event.insert_string("version", download.version);
-        event.insert_string("artifact", download.artifact);
-        event.insert_string("target", download.target_triple);
-        event.insert_string("os", download.os);
-        event.insert_string("arch", download.arch);
-        event.insert_string("installer", download.installer.as_str());
-        event
+        Self::new("cli:artifact_download", ProductActor::System)
+            .with_source(EventSource::CliDownloads)
+            .string("version", download.version)
+            .string("artifact", download.artifact)
+            .string("target", download.target_triple)
+            .string("os", download.os)
+            .string("arch", download.arch)
+            .string("installer", download.installer.as_str())
     }
 
     pub fn request_started(
@@ -99,16 +93,15 @@ impl ProductEvent {
         actor_role: RequestActorRole,
         stack_depth: u32,
     ) -> Self {
-        let mut event = Self::request_event(
+        Self::request_event(
             "request:request_start",
             actor_user_id,
             repository_id,
             request_id,
             view,
             actor_role,
-        );
-        event.insert_stack_depth(stack_depth);
-        event
+        )
+        .stack_depth(stack_depth)
     }
 
     pub fn request_submitted(
@@ -119,16 +112,15 @@ impl ProductEvent {
         actor_role: RequestActorRole,
         stack_depth: u32,
     ) -> Self {
-        let mut event = Self::request_event(
+        Self::request_event(
             "request:request_submit",
             actor_user_id,
             repository_id,
             request_id,
             view,
             actor_role,
-        );
-        event.insert_stack_depth(stack_depth);
-        event
+        )
+        .stack_depth(stack_depth)
     }
 
     pub fn request_merged(
@@ -140,17 +132,16 @@ impl ProductEvent {
         merge_mode: RequestMergeMode,
         stack_depth: u32,
     ) -> Self {
-        let mut event = Self::request_event(
+        Self::request_event(
             "request:request_merge",
             actor_user_id,
             repository_id,
             request_id,
             view,
             actor_role,
-        );
-        event.insert_string("merge_mode", merge_mode.as_str());
-        event.insert_stack_depth(stack_depth);
-        event
+        )
+        .string("merge_mode", merge_mode.as_str())
+        .stack_depth(stack_depth)
     }
 
     pub fn request_revised(
@@ -162,13 +153,13 @@ impl ProductEvent {
         revision_kind: RequestRevisionKind,
         stack_depth: u32,
     ) -> Self {
-        let mut event = Self::new("request:revision_create", ProductActor::User(actor_user_id));
-        event.insert_repository_id(repository_id);
-        event.insert_string("request_id", request_id);
-        event.insert_request_view(view);
-        event.insert_string("revision_kind", revision_kind.as_str());
-        event.insert_stack_depth(stack_depth);
-        event.with_source(source)
+        Self::new("request:revision_create", ProductActor::User(actor_user_id))
+            .with_repository_id(repository_id)
+            .with_request_id(request_id)
+            .request_view(view)
+            .string("revision_kind", revision_kind.as_str())
+            .stack_depth(stack_depth)
+            .with_source(source)
     }
 
     pub fn request_auto_merge_authorized(
@@ -210,12 +201,11 @@ impl ProductEvent {
         request_id: &str,
         stop_reason: &str,
     ) -> Self {
-        let mut event = Self::new("request:auto_merge_stop", ProductActor::System)
-            .with_source(EventSource::AutoMerge);
-        event.insert_repository_id(repository_id);
-        event.insert_string("request_id", request_id);
-        event.insert_string("stop_reason", stop_reason);
-        event
+        Self::new("request:auto_merge_stop", ProductActor::System)
+            .with_source(EventSource::AutoMerge)
+            .with_repository_id(repository_id)
+            .with_request_id(request_id)
+            .string("stop_reason", stop_reason)
     }
 
     pub fn request_rated(
@@ -225,12 +215,11 @@ impl ProductEvent {
         view: ViewId,
         score: u8,
     ) -> Self {
-        let mut event = Self::new("request:rating_create", ProductActor::User(actor_user_id));
-        event.insert_repository_id(repository_id);
-        event.insert_string("request_id", request_id);
-        event.insert_request_view(view);
-        event.insert_number("score", score.into());
-        event
+        Self::new("request:rating_create", ProductActor::User(actor_user_id))
+            .with_repository_id(repository_id)
+            .with_request_id(request_id)
+            .request_view(view)
+            .number("score", score.into())
     }
 
     pub fn discussion_created(
@@ -242,17 +231,16 @@ impl ProductEvent {
         actor_role: RequestActorRole,
         anchored: bool,
     ) -> Self {
-        let mut event = Self::discussion_event(
+        Self::request_event(
             "discussion:discussion_create",
             actor_user_id,
             repository_id,
             request_id,
-            discussion_id,
             view,
             actor_role,
-        );
-        event.insert_bool("anchored", anchored);
-        event
+        )
+        .string("discussion_id", discussion_id)
+        .bool("anchored", anchored)
     }
 
     pub fn discussion_reply_created(
@@ -263,15 +251,15 @@ impl ProductEvent {
         view: ViewId,
         actor_role: RequestActorRole,
     ) -> Self {
-        Self::discussion_event(
+        Self::request_event(
             "discussion:reply_create",
             actor_user_id,
             repository_id,
             request_id,
-            discussion_id,
             view,
             actor_role,
         )
+        .string("discussion_id", discussion_id)
     }
 
     pub fn discussion_resolved(
@@ -282,15 +270,15 @@ impl ProductEvent {
         view: ViewId,
         actor_role: RequestActorRole,
     ) -> Self {
-        Self::discussion_event(
+        Self::request_event(
             "discussion:discussion_resolve",
             actor_user_id,
             repository_id,
             request_id,
-            discussion_id,
             view,
             actor_role,
         )
+        .string("discussion_id", discussion_id)
     }
 
     pub fn request_closed(
@@ -301,16 +289,15 @@ impl ProductEvent {
         actor_role: RequestActorRole,
         outcome: RequestCloseOutcome,
     ) -> Self {
-        let mut event = Self::request_event(
+        Self::request_event(
             "request:request_close",
             actor_user_id,
             repository_id,
             request_id,
             view,
             actor_role,
-        );
-        event.insert_string("outcome", outcome.as_str());
-        event
+        )
+        .string("outcome", outcome.as_str())
     }
 
     pub fn request_reopened(
@@ -337,13 +324,12 @@ impl ProductEvent {
         outcome: McpToolOutcome,
         duration_ms: u64,
     ) -> Self {
-        let mut event = Self::new("mcp:tool_call", ProductActor::User(actor_user_id))
-            .with_source(EventSource::Mcp);
-        event.insert_string("tool", tool);
-        event.insert_string("protocol_era", protocol_era.as_str());
-        event.insert_string("outcome", outcome.as_str());
-        event.insert_number("duration_ms", duration_ms.into());
-        event
+        Self::new("mcp:tool_call", ProductActor::User(actor_user_id))
+            .with_source(EventSource::Mcp)
+            .string("tool", tool)
+            .string("protocol_era", protocol_era.as_str())
+            .string("outcome", outcome.as_str())
+            .number("duration_ms", duration_ms.into())
     }
 
     pub fn github_repository_connected(actor_user_id: &str, repository_id: &str) -> Self {
@@ -359,21 +345,19 @@ impl ProductEvent {
         repository_id: &str,
         check_count: usize,
     ) -> Self {
-        let mut event = Self::repository_event(
+        Self::repository_event(
             "github:required_checks_update",
             actor_user_id,
             repository_id,
-        );
-        event.insert_number("check_count", check_count.into());
-        event
+        )
+        .number("check_count", check_count.into())
     }
 
     pub fn github_workflow_run_completed(repository_id: &str, conclusion: &str) -> Self {
-        let mut event = Self::new("github:workflow_run_complete", ProductActor::System)
-            .with_source(EventSource::GitHub);
-        event.insert_repository_id(repository_id);
-        event.insert_string("conclusion", conclusion);
-        event
+        Self::new("github:workflow_run_complete", ProductActor::System)
+            .with_source(EventSource::GitHub)
+            .with_repository_id(repository_id)
+            .string("conclusion", conclusion)
     }
 
     pub fn operation_failed(
@@ -382,21 +366,18 @@ impl ProductEvent {
         reason: OperationFailureReason,
         duration_ms: u64,
     ) -> Self {
-        let mut event = Self::new("operation:failure", actor);
-        event.insert_string("operation", operation.as_str());
-        event.insert_string("reason", reason.as_str());
-        event.insert_number("duration_ms", duration_ms.into());
-        event
+        Self::new("operation:failure", actor)
+            .string("operation", operation.as_str())
+            .string("reason", reason.as_str())
+            .number("duration_ms", duration_ms.into())
     }
 
-    pub fn with_repository_id(mut self, repository_id: &str) -> Self {
-        self.insert_repository_id(repository_id);
-        self
+    pub fn with_repository_id(self, repository_id: &str) -> Self {
+        self.string("repository_id", repository_id)
     }
 
-    pub fn with_request_id(mut self, request_id: &str) -> Self {
-        self.insert_string("request_id", request_id);
-        self
+    pub fn with_request_id(self, request_id: &str) -> Self {
+        self.string("request_id", request_id)
     }
 
     pub fn with_source(mut self, source: EventSource) -> Self {
@@ -405,9 +386,7 @@ impl ProductEvent {
     }
 
     fn repository_event(name: &'static str, actor_user_id: &str, repository_id: &str) -> Self {
-        let mut event = Self::new(name, ProductActor::User(actor_user_id));
-        event.insert_repository_id(repository_id);
-        event
+        Self::new(name, ProductActor::User(actor_user_id)).with_repository_id(repository_id)
     }
 
     fn request_event(
@@ -418,59 +397,40 @@ impl ProductEvent {
         view: ViewId,
         actor_role: RequestActorRole,
     ) -> Self {
-        let mut event = Self::repository_event(name, actor_user_id, repository_id);
-        event.insert_string("request_id", request_id);
-        event.insert_request_view(view);
-        event.insert_string("actor_role", request_actor_role_name(actor_role));
-        event
+        Self::repository_event(name, actor_user_id, repository_id)
+            .with_request_id(request_id)
+            .request_view(view)
+            .string("actor_role", request_actor_role_name(actor_role))
     }
 
-    fn discussion_event(
-        name: &'static str,
-        actor_user_id: &str,
-        repository_id: &str,
-        request_id: &str,
-        discussion_id: &str,
-        view: ViewId,
-        actor_role: RequestActorRole,
-    ) -> Self {
-        let mut event = Self::request_event(
-            name,
-            actor_user_id,
-            repository_id,
-            request_id,
-            view,
-            actor_role,
-        );
-        event.insert_string("discussion_id", discussion_id);
-        event
+    fn stack_depth(self, stack_depth: u32) -> Self {
+        self.number("stack_depth", stack_depth.into())
+            .bool("is_stacked", stack_depth > 1)
     }
 
-    fn insert_repository_id(&mut self, repository_id: &str) {
-        self.insert_string("repository_id", repository_id);
+    fn request_view(self, view: ViewId) -> Self {
+        self.string("request_audience", view.as_str())
     }
 
-    fn insert_stack_depth(&mut self, stack_depth: u32) {
-        self.insert_number("stack_depth", stack_depth.into());
-        self.insert_bool("is_stacked", stack_depth > 1);
+    fn string(mut self, name: &str, value: &str) -> Self {
+        self.insert_string(name, value);
+        self
     }
 
-    fn insert_request_view(&mut self, view: ViewId) {
-        self.insert_string("request_audience", view.as_str());
+    fn bool(mut self, name: &str, value: bool) -> Self {
+        self.properties.insert(name.to_string(), Value::Bool(value));
+        self
+    }
+
+    fn number(mut self, name: &str, value: serde_json::Number) -> Self {
+        self.properties
+            .insert(name.to_string(), Value::Number(value));
+        self
     }
 
     fn insert_string(&mut self, name: &str, value: &str) {
         self.properties
             .insert(name.to_string(), Value::String(value.to_string()));
-    }
-
-    fn insert_bool(&mut self, name: &str, value: bool) {
-        self.properties.insert(name.to_string(), Value::Bool(value));
-    }
-
-    fn insert_number(&mut self, name: &str, value: serde_json::Number) {
-        self.properties
-            .insert(name.to_string(), Value::Number(value));
     }
 
     fn apply_context(&mut self, context: &ProductEventContext) {

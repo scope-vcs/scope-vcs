@@ -5,7 +5,10 @@ use crate::{
 use async_trait::async_trait;
 use bytes::Bytes;
 use sha2::{Digest, Sha256};
-use std::{ops::Range, path::PathBuf};
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+};
 use tokio::{
     fs::{self, File, OpenOptions},
     io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
@@ -66,22 +69,12 @@ impl ObjectBackend for FileBackend {
             .uploads_root()
             .join(format!("{}.put", random_upload_id()?));
         let result = async {
-            let mut file = OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&temp_path)
-                .await?;
+            let mut file = create_new(&temp_path).await?;
             file.write_all(&bytes).await?;
-            file.sync_all().await?;
-            drop(file);
-            fs::rename(&temp_path, &final_path).await?;
-            sync_directory(parent).await.map_err(BackendError::from)
+            commit_temp(file, &temp_path, &final_path, parent, None).await
         }
         .await;
-        if result.is_err() {
-            fs::remove_file(&temp_path).await.ok();
-        }
-        result
+        remove_temp_on_error(&temp_path, result).await
     }
 
     async fn begin(&self, key: &str) -> Result<MultipartUpload, BackendError> {
@@ -90,12 +83,7 @@ impl ObjectBackend for FileBackend {
         let upload_id = random_upload_id()?;
         let directory = self.upload_path(&upload_id)?;
         fs::create_dir(&directory).await?;
-        let mut metadata = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(directory.join("key"))
-            .await
-            .map_err(BackendError::from)?;
+        let mut metadata = create_new(&directory.join("key")).await?;
         metadata
             .write_all(key.as_bytes())
             .await
@@ -123,30 +111,20 @@ impl ObjectBackend for FileBackend {
         let part_name = format!("{part_number:08}.part");
         let temp_path = directory.join(format!("{part_name}.tmp"));
         let final_path = directory.join(part_name);
-        let mut file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&temp_path)
-            .await?;
+        let mut file = create_new(&temp_path).await?;
         let result = async {
             file.write_all(&bytes).await?;
-            file.sync_all().await?;
-            drop(file);
-            if fs::try_exists(&final_path).await? {
-                return Err(BackendError::new(
-                    "filesystem multipart part already exists",
-                ));
-            }
-            fs::rename(&temp_path, &final_path)
-                .await
-                .map_err(BackendError::from)?;
-            sync_directory(directory).await.map_err(BackendError::from)
+            commit_temp(
+                file,
+                &temp_path,
+                &final_path,
+                directory,
+                Some("filesystem multipart part already exists"),
+            )
+            .await
         }
         .await;
-        if let Err(error) = result {
-            fs::remove_file(&temp_path).await.ok();
-            return Err(error);
-        }
+        remove_temp_on_error(&temp_path, result).await?;
         Ok(UploadedPart {
             part_number,
             etag: hex::encode(Sha256::digest(&bytes)),
@@ -175,11 +153,7 @@ impl ObjectBackend for FileBackend {
             ));
         }
         let temp_path = upload_directory.join("object.tmp");
-        let mut output = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&temp_path)
-            .await?;
+        let mut output = create_new(&temp_path).await?;
         let result = async {
             for (index, part) in parts.iter().enumerate() {
                 let expected = i32::try_from(index + 1)
@@ -193,14 +167,7 @@ impl ObjectBackend for FileBackend {
                 let mut input = File::open(path).await?;
                 tokio::io::copy(&mut input, &mut output).await?;
             }
-            output.sync_all().await?;
-            drop(output);
-            fs::rename(&temp_path, &final_path)
-                .await
-                .map_err(BackendError::from)?;
-            sync_directory(parent.to_path_buf())
-                .await
-                .map_err(BackendError::from)?;
+            commit_temp(output, &temp_path, &final_path, parent.to_path_buf(), None).await?;
             if let Err(error) = fs::remove_dir_all(&upload_directory).await {
                 tracing::warn!(
                     path = %upload_directory.display(),
@@ -211,10 +178,7 @@ impl ObjectBackend for FileBackend {
             Ok(())
         }
         .await;
-        if result.is_err() {
-            fs::remove_file(&temp_path).await.ok();
-        }
-        result
+        remove_temp_on_error(&temp_path, result).await
     }
 
     async fn abort(&self, upload: MultipartUpload) -> Result<(), BackendError> {
@@ -331,6 +295,42 @@ fn random_hex_id() -> Result<String, getrandom::Error> {
     let mut bytes = [0_u8; 16];
     getrandom::fill(&mut bytes)?;
     Ok(hex::encode(bytes))
+}
+
+async fn create_new(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(path)
+        .await
+}
+
+async fn commit_temp(
+    file: File,
+    temp_path: &Path,
+    final_path: &Path,
+    directory: PathBuf,
+    existing_error: Option<&'static str>,
+) -> Result<(), BackendError> {
+    file.sync_all().await?;
+    drop(file);
+    if let Some(message) = existing_error
+        && fs::try_exists(final_path).await?
+    {
+        return Err(BackendError::new(message));
+    }
+    fs::rename(temp_path, final_path).await?;
+    sync_directory(directory).await.map_err(BackendError::from)
+}
+
+async fn remove_temp_on_error<T>(
+    temp_path: &Path,
+    result: Result<T, BackendError>,
+) -> Result<T, BackendError> {
+    if result.is_err() {
+        fs::remove_file(temp_path).await.ok();
+    }
+    result
 }
 
 async fn sync_directory(directory: PathBuf) -> std::io::Result<()> {

@@ -19,6 +19,8 @@ use inspection::{
 pub(crate) use video::PlaybackConversion;
 
 const IMAGE_MAX_EDGE: u32 = 2_048;
+type ListedIn = fn(&str, &str) -> bool;
+const STRIPPED_OUTPUT: [&str; 6] = ["-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1"];
 const PROCESS_COUNT_BACKSTOP: u64 = 4_096;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -135,41 +137,23 @@ impl CodecPipeline {
         let ffmpeg_version = self
             .tool_output(&self.programs.ffmpeg, &os_args(["-version"]), cwd)
             .await?;
-        let encoders = self
-            .tool_output(
-                &self.programs.ffmpeg,
-                &os_args(["-hide_banner", "-encoders"]),
-                cwd,
-            )
-            .await?;
         const REQUIRED_ENCODERS: [&str; 4] = ["libx264", "aac", "libwebp", "gif"];
-        for encoder in REQUIRED_ENCODERS {
-            if !encoders.split_whitespace().any(|word| word == encoder) {
-                anyhow::bail!("required FFmpeg encoder is unavailable: {encoder}");
-            }
-        }
-        let filters = self
-            .tool_output(
-                &self.programs.ffmpeg,
-                &os_args(["-hide_banner", "-filters"]),
-                cwd,
-            )
-            .await?;
-        for filter in ["zscale", "tonemap"] {
-            if !filters.split_whitespace().any(|word| word == filter) {
-                anyhow::bail!("required FFmpeg filter is unavailable: {filter}");
-            }
-        }
-        let bitstream_filters = self
-            .tool_output(
-                &self.programs.ffmpeg,
-                &os_args(["-hide_banner", "-bsfs"]),
-                cwd,
-            )
-            .await?;
-        for filter in ["h264_metadata", "filter_units"] {
-            if !bitstream_filters.lines().any(|line| line.trim() == filter) {
-                anyhow::bail!("required FFmpeg bitstream filter is unavailable: {filter}");
+        let requirements: [(&str, &str, &[&str], ListedIn); 3] = [
+            ("-encoders", "encoder", &REQUIRED_ENCODERS, lists_word),
+            ("-filters", "filter", &["zscale", "tonemap"], lists_word),
+            (
+                "-bsfs",
+                "bitstream filter",
+                &["h264_metadata", "filter_units"],
+                lists_line,
+            ),
+        ];
+        for (flag, label, names, listed) in requirements {
+            let output = self
+                .tool_output(&self.programs.ffmpeg, &os_args(["-hide_banner", flag]), cwd)
+                .await?;
+            if let Some(missing) = names.iter().find(|name| !listed(&output, name)) {
+                anyhow::bail!("required FFmpeg {label} is unavailable: {missing}");
             }
         }
         let heif_output = self
@@ -251,8 +235,7 @@ impl CodecPipeline {
         if strict {
             args.push("-xerror".into());
         }
-        args.push("-y".into());
-        args.extend(["-i".into(), path_arg(source)]);
+        args.extend(["-y".into(), "-i".into(), path_arg(source)]);
         args
     }
 
@@ -315,7 +298,25 @@ impl CodecPipeline {
             duration_millis: None,
         };
 
-        let animated_gif = format == InputFormat::Gif;
+        match self
+            .finish_image(probe_path, work_dir, format == InputFormat::Gif)
+            .await
+        {
+            Ok(derivative) => Ok(CodecOutput {
+                source: validated_source,
+                derivatives: vec![derivative],
+                playback: None,
+            }),
+            Err(error) => Err(error.after_validation(validated_source)),
+        }
+    }
+
+    async fn finish_image(
+        &self,
+        probe_path: &Path,
+        work_dir: &Path,
+        animated_gif: bool,
+    ) -> Result<CodecDerivative, CodecFailure> {
         let preview = work_dir.join(if animated_gif {
             "image-preview.gif"
         } else {
@@ -324,22 +325,11 @@ impl CodecPipeline {
         let filter = format!(
             "scale=w='min({IMAGE_MAX_EDGE},iw)':h='min({IMAGE_MAX_EDGE},ih)':force_original_aspect_ratio=decrease,setsar=1"
         );
+        let threads = self.threads();
         let mut args = self.transcode_input(probe_path, true);
-        args.extend([
-            "-map".into(),
-            "0:v:0".into(),
-            "-vf".into(),
-            filter.into(),
-            "-an".into(),
-            "-sn".into(),
-            "-dn".into(),
-            "-map_metadata".into(),
-            "-1".into(),
-            "-map_chapters".into(),
-            "-1".into(),
-            "-threads".into(),
-            self.limits.process_threads.to_string().into(),
-        ]);
+        args.extend(os_args(["-map", "0:v:0", "-vf", &filter, "-an"]));
+        args.extend(os_args(STRIPPED_OUTPUT));
+        args.extend(os_args(["-threads", &threads]));
         if animated_gif {
             args.extend(os_args([
                 "-c:v",
@@ -364,33 +354,22 @@ impl CodecPipeline {
         args.push(path_arg(&preview));
         self.run_codec(&self.programs.ffmpeg, &args, work_dir)
             .await
-            .map_err(|error| {
-                codec_process_failure(error, CodecFailureKind::CodecFailed)
-                    .after_validation(validated_source.clone())
-            })?;
+            .map_err(|error| codec_process_failure(error, CodecFailureKind::CodecFailed))?;
         if !animated_gif {
-            reject_webp_metadata(&preview)
-                .map_err(|error| error.after_validation(validated_source.clone()))?;
+            reject_webp_metadata(&preview)?;
         }
-        let derivative = self
-            .derivative(
-                RequestAttachmentDerivativeKind::ImagePreview,
-                preview,
-                if animated_gif {
-                    "image/gif"
-                } else {
-                    "image/webp"
-                },
-                None,
-                work_dir,
-            )
-            .await
-            .map_err(|error| error.after_validation(validated_source.clone()))?;
-        Ok(CodecOutput {
-            source: validated_source,
-            derivatives: vec![derivative],
-            playback: None,
-        })
+        self.derivative(
+            RequestAttachmentDerivativeKind::ImagePreview,
+            preview,
+            if animated_gif {
+                "image/gif"
+            } else {
+                "image/webp"
+            },
+            None,
+            work_dir,
+        )
+        .await
     }
 
     async fn derivative(
@@ -443,42 +422,43 @@ impl CodecPipeline {
     }
 
     async fn probe(&self, path: &Path, cwd: &Path) -> Result<Probe, CodecFailure> {
-        let args = vec![
-            "-v".into(),
-            "error".into(),
-            "-protocol_whitelist".into(),
-            "file,pipe".into(),
-            "-show_entries".into(),
-            "format=format_name,duration:stream=index,codec_type,codec_name,profile,level,width,height,duration,pix_fmt,color_range,color_transfer,color_primaries,color_space:stream_tags=rotate:stream_side_data=rotation"
-                .into(),
-            "-of".into(),
-            "json".into(),
-            "-threads".into(),
-            self.limits.process_threads.to_string().into(),
-            path_arg(path),
-        ];
+        let threads = self.threads();
+        let mut args = os_args([
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file,pipe",
+            "-show_entries",
+            "format=format_name,duration:stream=index,codec_type,codec_name,profile,level,width,height,duration,pix_fmt,color_range,color_transfer,color_primaries,color_space:stream_tags=rotate:stream_side_data=rotation",
+            "-of",
+            "json",
+            "-threads",
+            &threads,
+        ]);
+        args.push(path_arg(path));
         self.run_ffprobe(&args, cwd, "JSON").await
     }
 
     async fn probe_first_frame(&self, path: &Path, cwd: &Path) -> Result<Probe, CodecFailure> {
-        let args = vec![
-            "-v".into(),
-            "error".into(),
-            "-protocol_whitelist".into(),
-            "file,pipe".into(),
-            "-select_streams".into(),
-            "v:0".into(),
-            "-read_intervals".into(),
-            "%+#1".into(),
-            "-show_frames".into(),
-            "-show_entries".into(),
-            "frame=width,height:frame_side_data=rotation".into(),
-            "-of".into(),
-            "json".into(),
-            "-threads".into(),
-            self.limits.process_threads.to_string().into(),
-            path_arg(path),
-        ];
+        let threads = self.threads();
+        let mut args = os_args([
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file,pipe",
+            "-select_streams",
+            "v:0",
+            "-read_intervals",
+            "%+#1",
+            "-show_frames",
+            "-show_entries",
+            "frame=width,height:frame_side_data=rotation",
+            "-of",
+            "json",
+            "-threads",
+            &threads,
+        ]);
+        args.push(path_arg(path));
         self.run_ffprobe(&args, cwd, "frame JSON").await
     }
 
@@ -507,27 +487,22 @@ impl CodecPipeline {
         include_audio: bool,
     ) -> Result<(), CodecFailure> {
         let mut args = self.bounded_ffmpeg_prefix();
-        args.extend(os_args(["-xerror"]));
-        args.extend(vec![
-            "-i".into(),
-            path_arg(path),
-            "-map".into(),
-            "0:v:0".into(),
-        ]);
+        args.extend([OsString::from("-xerror"), "-i".into(), path_arg(path)]);
+        args.extend(os_args(["-map", "0:v:0"]));
         if include_audio {
             args.extend(os_args(["-map", "0:a?"]));
         } else {
             args.push("-an".into());
         }
-        args.extend(vec![
-            "-sn".into(),
-            "-dn".into(),
-            "-f".into(),
-            "null".into(),
-            "-threads".into(),
-            self.limits.process_threads.to_string().into(),
-            "-".into(),
-        ]);
+        args.extend(os_args([
+            "-sn",
+            "-dn",
+            "-f",
+            "null",
+            "-threads",
+            &self.threads(),
+            "-",
+        ]));
         self.run_codec(&self.programs.ffmpeg, &args, cwd)
             .await
             .map_err(|error| codec_process_failure(error, CodecFailureKind::CorruptMedia))?;
@@ -555,8 +530,9 @@ impl CodecPipeline {
         Ok(String::from_utf8_lossy(&combined).into_owned())
     }
 
-    fn bounded_ffmpeg_prefix(&self) -> Vec<std::ffi::OsString> {
-        let mut args = os_args([
+    fn bounded_ffmpeg_prefix(&self) -> Vec<OsString> {
+        let threads = self.threads();
+        os_args([
             "-hide_banner",
             "-loglevel",
             "error",
@@ -564,11 +540,14 @@ impl CodecPipeline {
             "-protocol_whitelist",
             "file,pipe",
             "-filter_threads",
-        ]);
-        args.push(self.limits.process_threads.to_string().into());
-        args.push("-threads".into());
-        args.push(self.limits.process_threads.to_string().into());
-        args
+            &threads,
+            "-threads",
+            &threads,
+        ])
+    }
+
+    fn threads(&self) -> String {
+        self.limits.process_threads.to_string()
     }
 
     fn process_limits(&self) -> CodecProcessLimits {
@@ -598,6 +577,14 @@ fn codec_process_failure(error: ProcessFailure, default_kind: CodecFailureKind) 
         ProcessFailure::Exit { .. } => default_kind,
     };
     CodecFailure::new(kind, error.to_string())
+}
+
+fn lists_word(output: &str, name: &str) -> bool {
+    output.split_whitespace().any(|word| word == name)
+}
+
+fn lists_line(output: &str, name: &str) -> bool {
+    output.lines().any(|line| line.trim() == name)
 }
 
 fn first_line(output: &str) -> String {

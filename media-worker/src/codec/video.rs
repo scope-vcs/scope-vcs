@@ -1,6 +1,6 @@
 use super::{
-    CodecFailure, CodecFailureKind, CodecOutput, CodecPipeline, InputFormat, ValidatedSource,
-    codec_process_failure,
+    CodecDerivative, CodecFailure, CodecFailureKind, CodecOutput, CodecPipeline, InputFormat,
+    STRIPPED_OUTPUT, ValidatedSource, codec_process_failure,
     inspection::{
         Probe, ProbeStream, duration_millis, media_type, parse_duration_millis,
         reject_webp_metadata, single_video_stream, validate_pixels, verify_faststart,
@@ -8,7 +8,11 @@ use super::{
 };
 use crate::process::{os_args, path_arg};
 use scope_domain::requests::attachments::{RequestAttachmentDerivativeKind, RequestAttachmentKind};
-use std::{ffi::OsString, fs, path::Path};
+use std::{
+    ffi::OsString,
+    fs,
+    path::{Path, PathBuf},
+};
 
 const VIDEO_MAX_WIDTH: u32 = 1_920;
 const VIDEO_MAX_HEIGHT: u32 = 1_080;
@@ -112,33 +116,66 @@ impl CodecPipeline {
 
         let playback = work_dir.join("video-playback.mp4");
         let hdr = source_stream.is_hdr();
-        let mut conversion = PlaybackConversion::choose(
+        let conversion = PlaybackConversion::choose(
             format,
             &source_probe,
             source_stream,
             frame_probe.has_rotated_frame(),
         );
-        let mut playback_probe = self
-            .encode_playback(conversion, source, hdr, &playback, work_dir)
+        let (conversion, playback_probe) = match self
+            .encode_within_bitrate(conversion, source, hdr, &playback, work_dir)
             .await
-            .map_err(|error| error.after_validation(validated_source.clone()))?;
-        if conversion == PlaybackConversion::Remux
-            && exceeds_remux_bitrate(&playback, &playback_probe)
-                .map_err(|error| error.after_validation(validated_source.clone()))?
         {
-            conversion = PlaybackConversion::Transcode;
-            playback_probe = self
-                .encode_playback(conversion, source, hdr, &playback, work_dir)
-                .await
-                .map_err(|error| error.after_validation(validated_source.clone()))?;
-        }
+            Ok(encoded) => encoded,
+            Err(error) => return Err(error.after_validation(validated_source)),
+        };
         let playback_stream = single_video_stream(&playback_probe)?;
+        match self
+            .finish_video(playback, &playback_probe, playback_stream, work_dir)
+            .await
+        {
+            Ok(derivatives) => Ok(CodecOutput {
+                source: validated_source,
+                derivatives,
+                playback: Some(conversion),
+            }),
+            Err(error) => Err(error.after_validation(validated_source)),
+        }
+    }
+
+    async fn encode_within_bitrate(
+        &self,
+        conversion: PlaybackConversion,
+        source: &Path,
+        hdr: bool,
+        playback: &Path,
+        work_dir: &Path,
+    ) -> Result<(PlaybackConversion, Probe), CodecFailure> {
+        let probe = self
+            .encode_playback(conversion, source, hdr, playback, work_dir)
+            .await?;
+        if conversion == PlaybackConversion::Remux && exceeds_remux_bitrate(playback, &probe)? {
+            let conversion = PlaybackConversion::Transcode;
+            let probe = self
+                .encode_playback(conversion, source, hdr, playback, work_dir)
+                .await?;
+            return Ok((conversion, probe));
+        }
+        Ok((conversion, probe))
+    }
+
+    async fn finish_video(
+        &self,
+        playback: PathBuf,
+        playback_probe: &Probe,
+        playback_stream: &ProbeStream,
+        work_dir: &Path,
+    ) -> Result<Vec<CodecDerivative>, CodecFailure> {
         if playback_stream.codec_name.as_deref() != Some("h264") {
             return Err(CodecFailure::new(
                 CodecFailureKind::CodecFailed,
                 "video derivative is not H.264",
-            )
-            .after_validation(validated_source));
+            ));
         }
         if playback_probe.streams.iter().any(|stream| {
             stream.codec_type.as_deref() == Some("audio")
@@ -147,52 +184,35 @@ impl CodecPipeline {
             return Err(CodecFailure::new(
                 CodecFailureKind::CodecFailed,
                 "video derivative audio is not AAC",
-            )
-            .after_validation(validated_source));
+            ));
         }
-        let playback_duration = duration_millis(&playback_probe, playback_stream)
-            .map_err(|error| error.after_validation(validated_source.clone()))?;
-        let playback_derivative = self
-            .file_derivative(
-                RequestAttachmentDerivativeKind::VideoPlayback,
-                playback,
-                "video/mp4",
-                playback_stream.width,
-                playback_stream.height,
-                Some(playback_duration),
-            )
-            .map_err(|error| error.after_validation(validated_source.clone()))?;
+        let playback_duration = duration_millis(playback_probe, playback_stream)?;
+        let playback_derivative = self.file_derivative(
+            RequestAttachmentDerivativeKind::VideoPlayback,
+            playback,
+            "video/mp4",
+            playback_stream.width,
+            playback_stream.height,
+            Some(playback_duration),
+        )?;
 
         let poster = work_dir.join("video-poster.webp");
         let mut poster_args = self.transcode_input(&playback_derivative.path, false);
-        poster_args.extend([
-            "-map".into(),
-            "0:v:0".into(),
-            "-frames:v".into(),
-            "1".into(),
-            "-an".into(),
-            "-sn".into(),
-            "-dn".into(),
-            "-map_metadata".into(),
-            "-1".into(),
-            "-map_chapters".into(),
-            "-1".into(),
-            "-c:v".into(),
-            "libwebp".into(),
-            "-quality".into(),
-            "82".into(),
-            "-threads".into(),
-            self.limits.process_threads.to_string().into(),
-            path_arg(&poster),
-        ]);
+        poster_args.extend(os_args(["-map", "0:v:0", "-frames:v", "1", "-an"]));
+        poster_args.extend(os_args(STRIPPED_OUTPUT));
+        poster_args.extend(os_args([
+            "-c:v",
+            "libwebp",
+            "-quality",
+            "82",
+            "-threads",
+            &self.threads(),
+        ]));
+        poster_args.push(path_arg(&poster));
         self.run_codec(&self.programs.ffmpeg, &poster_args, work_dir)
             .await
-            .map_err(|error| {
-                codec_process_failure(error, CodecFailureKind::CodecFailed)
-                    .after_validation(validated_source.clone())
-            })?;
-        reject_webp_metadata(&poster)
-            .map_err(|error| error.after_validation(validated_source.clone()))?;
+            .map_err(|error| codec_process_failure(error, CodecFailureKind::CodecFailed))?;
+        reject_webp_metadata(&poster)?;
         let poster_derivative = self
             .derivative(
                 RequestAttachmentDerivativeKind::VideoPoster,
@@ -201,14 +221,8 @@ impl CodecPipeline {
                 None,
                 work_dir,
             )
-            .await
-            .map_err(|error| error.after_validation(validated_source.clone()))?;
-
-        Ok(CodecOutput {
-            source: validated_source,
-            derivatives: vec![playback_derivative, poster_derivative],
-            playback: Some(conversion),
-        })
+            .await?;
+        Ok(vec![playback_derivative, poster_derivative])
     }
 
     async fn encode_playback(
@@ -241,15 +255,9 @@ impl CodecPipeline {
             "copy",
             "-bsf:v",
             REMUX_BITSTREAM_FILTERS,
-            "-sn",
-            "-dn",
-            "-map_metadata",
-            "-1",
-            "-map_chapters",
-            "-1",
-            "-movflags",
-            "+faststart",
         ]));
+        args.extend(os_args(STRIPPED_OUTPUT));
+        args.extend(os_args(["-movflags", "+faststart"]));
         args.extend(os_args(PLAYBACK_AUDIO));
         args.push(path_arg(playback));
         args
@@ -267,44 +275,34 @@ impl CodecPipeline {
             format!("{scale},format=yuv420p,setsar=1")
         };
         let mut args = self.transcode_input(source, false);
-        args.extend([
-            "-map".into(),
-            "0:v:0".into(),
-            "-map".into(),
-            "0:a:0?".into(),
-            "-vf".into(),
-            filter.into(),
-            "-sn".into(),
-            "-dn".into(),
-            "-map_metadata".into(),
-            "-1".into(),
-            "-map_chapters".into(),
-            "-1".into(),
-            "-metadata:s:v:0".into(),
-            "rotate=0".into(),
-            "-c:v".into(),
-            "libx264".into(),
-            "-x264-params".into(),
-            "colorprim=bt709:transfer=bt709:colormatrix=bt709".into(),
-            "-preset".into(),
-            "veryfast".into(),
-            "-crf".into(),
-            "23".into(),
-            "-pix_fmt".into(),
-            "yuv420p".into(),
-            "-color_primaries".into(),
-            "bt709".into(),
-            "-color_trc".into(),
-            "bt709".into(),
-            "-colorspace".into(),
-            "bt709".into(),
-            "-color_range".into(),
-            "tv".into(),
-            "-movflags".into(),
-            "+faststart".into(),
-            "-threads".into(),
-            self.limits.process_threads.to_string().into(),
-        ]);
+        args.extend(os_args(["-map", "0:v:0", "-map", "0:a:0?", "-vf", &filter]));
+        args.extend(os_args(STRIPPED_OUTPUT));
+        args.extend(os_args([
+            "-metadata:s:v:0",
+            "rotate=0",
+            "-c:v",
+            "libx264",
+            "-x264-params",
+            "colorprim=bt709:transfer=bt709:colormatrix=bt709",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "23",
+            "-pix_fmt",
+            "yuv420p",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-colorspace",
+            "bt709",
+            "-color_range",
+            "tv",
+            "-movflags",
+            "+faststart",
+            "-threads",
+            &self.threads(),
+        ]));
         args.extend(os_args(PLAYBACK_AUDIO));
         args.push(path_arg(playback));
         args
