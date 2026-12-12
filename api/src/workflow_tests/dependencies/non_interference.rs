@@ -1,5 +1,4 @@
 use super::*;
-use crate::dependency_analysis::analyze_claim_for_tests;
 use scope_domain::{
     dependency_analysis::DependencyCheckStatus,
     views::{ViewDefinition, ViewReaders, ViewZones, Views},
@@ -38,14 +37,6 @@ const REPO_B_HIDDEN_FILES: &[(&str, &str)] = &[
 
 const HIDDEN_MARKERS: [&str; 4] = ["private/", "secret", "broken", "tsconfig"];
 
-pub(super) fn view(id: &str) -> ViewId {
-    ViewId::parse(id).unwrap()
-}
-
-pub(super) fn zone(id: &str) -> ZoneId {
-    ZoneId::parse(id).unwrap()
-}
-
 pub(super) fn projection_config() -> scope_domain::repo_config::RepoConfig {
     let mut config = repo_config(zone("private"));
     let builtin = Views::builtin();
@@ -77,30 +68,14 @@ async fn analyzed_claim(
     message: &str,
     hidden: &[(&str, &str)],
 ) -> (AppState, DependencyAnalysisClaim) {
-    let state = native_state(projection_config()).await;
+    let state = configured_state(projection_config()).await;
     let files = VISIBLE_FILES
         .iter()
         .chain(hidden)
         .copied()
         .collect::<Vec<_>>();
-    let main_oid = seed(&state, message, &files).await;
-    let claim = state
-        .metadata
-        .jobs()
-        .claim_dependency_analysis(
-            "dependency-projection-test",
-            DEPENDENCY_ANALYZER_VERSION,
-            unix_now(),
-            60,
-            &[],
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(claim.head_oid, main_oid);
-    analyze_claim_for_tests(&state, claim.clone())
-        .await
-        .unwrap();
+    seed(&state, message, &files).await;
+    let claim = analyze_main(&state).await;
     (state, claim)
 }
 

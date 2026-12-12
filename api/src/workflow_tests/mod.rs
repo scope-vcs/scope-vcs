@@ -81,6 +81,14 @@ fn unix_now() -> u64 {
         .as_secs()
 }
 
+fn zone(id: &str) -> ZoneId {
+    ZoneId::parse(id).unwrap()
+}
+
+fn view(id: &str) -> ViewId {
+    ViewId::parse(id).unwrap()
+}
+
 fn test_owner_id() -> String {
     scope_postgres::db::scope_user_id_for_auth_identity("clerk", TEST_CLERK_USER_ID)
 }
@@ -136,13 +144,30 @@ async fn repo_with_readme(state: &AppState) -> Repository {
 }
 
 async fn set_test_default_zone(state: &AppState, zone: &str) {
-    let zone = ZoneId::parse(zone).unwrap();
+    set_test_config(state, repo_config(ZoneId::parse(zone).unwrap())).await;
+}
+
+async fn set_test_config(state: &AppState, config: RepoConfig) {
+    config.validate().unwrap();
     mutate_test_repo(state, move |repo| {
-        repo.repo_config = repo_config(zone.clone());
-        repo.policy = Policy::new(zone);
+        repo.policy = Policy::new(config.files.default.clone());
+        repo.repo_config = config;
         repo.bump_content_version();
     })
     .await;
+}
+
+async fn configured_state(config: RepoConfig) -> AppState {
+    let state = test_state_with_repo();
+    cache_test_jwks(&state);
+    set_test_config(&state, config).await;
+    state
+}
+
+async fn native_main_oid(state: &AppState) -> String {
+    let store = state.metadata.native_vcs();
+    let main = store.main_state(TEST_REPO_ID).await.unwrap().unwrap();
+    main.main_oid
 }
 
 async fn set_test_file_zones(state: &AppState, rules: &[(&str, &str)]) {
@@ -311,6 +336,21 @@ async fn insert_test_user(state: &AppState, user: UserAccount) {
         .insert_user_for_tests(user)
         .await
         .unwrap();
+}
+
+async fn add_test_member(
+    state: &AppState,
+    (subject, handle, email): (&str, &str, &str),
+    permissions: RepositoryMemberPermissions,
+) -> String {
+    let id = scope_postgres::db::scope_user_id_for_auth_identity("clerk", subject);
+    insert_test_user(state, test_user(&id, handle, email)).await;
+    mutate_test_repo(state, |repo| {
+        let member = test_repository_member(TEST_REPO_ID, id, permissions);
+        repo.collaboration.members.push(member);
+    })
+    .await;
+    bearer_header_for(subject, email)
 }
 
 async fn mutate_test_repo(state: &AppState, op: impl FnOnce(&mut Repository)) {

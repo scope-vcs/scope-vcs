@@ -1,10 +1,9 @@
 use super::{FakeGitHub, Hit, found, reply};
 use axum::{
     Json, Router,
-    extract::State as AxumState,
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::get,
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, atomic::Ordering};
@@ -43,7 +42,6 @@ fn review_listing(comment: &Value) -> Value {
 
 pub(super) fn routes() -> Router<Arc<FakeGitHub>> {
     Router::new()
-        .route("/graphql", post(graphql))
         .route(
             "/repos/{owner}/{repo}/pulls/{number}/reviews/{id}",
             get(review),
@@ -60,25 +58,6 @@ pub(super) fn routes() -> Router<Arc<FakeGitHub>> {
             "/repos/{owner}/{repo}/pulls/comments/{id}",
             get(review_comment),
         )
-}
-
-async fn graphql(
-    AxumState(fake): AxumState<Arc<FakeGitHub>>,
-    Json(body): Json<Value>,
-) -> Json<Value> {
-    let threads = fake.review_threads.lock().unwrap();
-    if body["variables"]["number"].is_u64() {
-        let mut nodes = threads.values().cloned().collect::<Vec<_>>();
-        nodes.sort_by_key(|thread| thread["id"].as_str().map(str::to_string));
-        return Json(json!({ "data": { "repository": {
-            "pullRequest": { "reviewThreads": {
-                "pageInfo": { "hasNextPage": false, "endCursor": null },
-                "nodes": nodes,
-            } },
-        } } }));
-    }
-    let node_id = body["variables"]["id"].as_str().unwrap_or_default();
-    Json(json!({ "data": { "node": threads.get(node_id).cloned() } }))
 }
 
 async fn review(h: Hit) -> Response {

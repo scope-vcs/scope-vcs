@@ -203,6 +203,19 @@ mod tests {
         }
     }
 
+    fn private_token_snapshot() -> (tempfile::TempDir, std::path::PathBuf, Snapshot) {
+        let temp = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let path = temp.path().join("exchange-token");
+        let mut snapshot = valid_snapshot();
+        snapshot.exchange_token_path = Some(path.to_str().unwrap().into());
+        (temp, path, snapshot)
+    }
+
     #[tokio::test]
     async fn preserves_existing_catalog_and_issues_redeemable_login() {
         use scope_domain::{account::UserAccount, repository::Repository, views::ZoneId};
@@ -234,15 +247,7 @@ mod tests {
             .repositories
             .insert(repository.record.id.clone(), repository.clone());
         metadata.admin().seed_catalog_for_tests(fixture).unwrap();
-        let temp = tempfile::tempdir().unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        let path = temp.path().join("exchange-token");
-        let mut snapshot = valid_snapshot();
-        snapshot.exchange_token_path = Some(path.to_str().unwrap().into());
+        let (_temp, path, snapshot) = private_token_snapshot();
         run_with_snapshot(snapshot, std::future::ready(Ok(metadata.clone())))
             .await
             .unwrap();
@@ -292,16 +297,7 @@ mod tests {
                 snapshot.actual_environment_id = snapshot.production_environment_id.clone();
             },
         ] {
-            let temp = tempfile::tempdir().unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700))
-                    .unwrap();
-            }
-            let path = temp.path().join("exchange-token");
-            let mut snapshot = valid_snapshot();
-            snapshot.exchange_token_path = Some(path.to_str().unwrap().into());
+            let (_temp, path, mut snapshot) = private_token_snapshot();
             mutate(&mut snapshot);
             let result = run_with_snapshot(snapshot, async {
                 panic!("rejected target must not connect to the database")

@@ -1,12 +1,13 @@
 use super::{
     fake_github::{
-        FakeGitHub, GITHUB_FULL_NAME, GITHUB_REPOSITORY_ID, INSTALLATION_ID, WEBHOOK_SECRET,
-        check_run, connect_test_repository, deliver_event, github_repository, webhook,
+        FakeGitHub, GITHUB_FULL_NAME, GITHUB_REPOSITORY_ID, INSTALLATION_ID, InstallationState,
+        WEBHOOK_SECRET, check_run, connect_test_repository, deliver_event, github_repository,
+        webhook,
     },
     native_vcs::{Native, native, owner, requests::revision, upload, upsert},
     *,
 };
-use crate::use_cases::github;
+use crate::use_cases::{github, request_checks::checks_view};
 use scope_api_contract::routes::{repo_request_checks, repo_request_merge};
 use scope_domain::requests::{Request as ScopeRequest, RequestCheckEvaluation};
 use std::sync::{Mutex, atomic::Ordering};
@@ -35,6 +36,16 @@ pub(super) async fn connect_github(state: &mut AppState, required: &[&str]) -> A
         .await
         .unwrap();
     fake
+}
+
+pub(super) async fn uninstall_github(state: &AppState, fake: &FakeGitHub) {
+    let states = &fake.installation_states;
+    let gone = InstallationState::Uninstalled;
+    states.lock().unwrap().insert(INSTALLATION_ID, gone);
+    let installation = serde_json::json!({ "id": INSTALLATION_ID });
+    let body = serde_json::json!({ "action": "deleted", "installation": installation });
+    let uninstalled = webhook(state, "installation", body, WEBHOOK_SECRET).await;
+    assert_eq!(uninstalled.status(), StatusCode::NO_CONTENT);
 }
 
 pub(super) async fn checks(state: &AppState, request_id: &str, bearer: &str) -> serde_json::Value {
@@ -91,21 +102,10 @@ pub(super) fn reader() -> String {
     bearer_header_for(READER_SUBJECT, "member@example.com")
 }
 
-pub(super) fn reader_id() -> String {
-    scope_postgres::db::scope_user_id_for_auth_identity("clerk", READER_SUBJECT)
-}
-
 pub(super) async fn insert_reader(state: &AppState) {
-    let reader = test_user(reader_id(), "member", "member@example.com");
-    insert_test_user(state, reader).await;
-    mutate_test_repo(state, |repo| {
-        repo.collaboration.members.push(test_repository_member(
-            TEST_REPO_ID,
-            reader_id(),
-            RepositoryMemberPermissions::read_only(ViewId::parse("private").unwrap()),
-        ));
-    })
-    .await;
+    let identity = (READER_SUBJECT, "member", "member@example.com");
+    let permissions = RepositoryMemberPermissions::read_only(view("private"));
+    add_test_member(state, identity, permissions).await;
 }
 
 pub(super) async fn contributor_request(required: &[&str]) -> OwnerRequest {
@@ -139,6 +139,15 @@ impl OwnerRequest {
         name: &str,
     ) -> Self {
         let request_id = native.start_request_id(&author.1, name, author.0).await;
+        Self::adopt(native, fake, author, request_id).await
+    }
+
+    async fn adopt(
+        native: Native,
+        fake: Arc<FakeGitHub>,
+        author: (&'static str, String),
+        request_id: String,
+    ) -> Self {
         let head = stored_request(&native.state, &request_id)
             .await
             .change()
@@ -153,6 +162,20 @@ impl OwnerRequest {
             author,
             head: Mutex::new(head),
         }
+    }
+
+    pub(super) async fn stacked(&self, name: &str) -> Self {
+        let requests = self.state.metadata.requests();
+        let parent = requests.latest_request_revision(&self.request_id).await;
+        let parent = parent.unwrap().unwrap();
+        let base = serde_json::json!({
+            "kind": "request", "request_id": self.request_id,
+            "revision_id": parent.id, "head_oid": parent.new_head_oid,
+        });
+        let body = serde_json::json!({ "name": name, "view": self.author.0, "base": base });
+        let request_id = self.native.start_with(&self.author.1, body).await;
+        let (native, fake) = (self.native.clone(), self.fake.clone());
+        Self::adopt(native, fake, self.author.clone(), request_id).await
     }
 
     pub(super) fn head(&self) -> String {
@@ -211,6 +234,14 @@ impl OwnerRequest {
             .unwrap()
     }
 
+    pub(super) async fn current_evaluation(&self) -> RequestCheckEvaluation {
+        let repositories = self.state.metadata.repositories();
+        let record = repositories.repository_record(TEST_REPO_ID).await;
+        let stored = self.stored().await;
+        let view = checks_view(&self.state, &record.unwrap().unwrap(), &stored).await;
+        view.unwrap().evaluation.unwrap()
+    }
+
     pub(super) async fn tested(&self) -> String {
         self.evaluation().await.tested_oid
     }
@@ -265,16 +296,6 @@ pub(super) fn github_file_at(repository: &FsPath, revision: &str, path: &str) ->
         .status
         .success()
         .then(|| String::from_utf8(output.stdout).unwrap())
-}
-
-pub(super) async fn native_main_oid(state: &AppState) -> String {
-    let store = state.metadata.native_vcs();
-    store
-        .main_state(TEST_REPO_ID)
-        .await
-        .unwrap()
-        .unwrap()
-        .main_oid
 }
 
 pub(super) async fn stored_request(state: &AppState, request_id: &str) -> ScopeRequest {

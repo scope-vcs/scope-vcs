@@ -1,6 +1,5 @@
-use super::non_interference::{projection_config, view};
+use super::non_interference::projection_config;
 use super::*;
-use crate::dependency_analysis::analyze_claim_for_tests;
 
 const FILES: &[(&str, &str)] = &[
     (
@@ -18,46 +17,21 @@ const FILES: &[(&str, &str)] = &[
     ),
 ];
 
-const PARTNER_SUBJECT: &str = "viewer_exposure_partner";
-const PARTNER_EMAIL: &str = "viewer-exposure-partner@example.com";
-
 async fn analyzed_repository(config: scope_domain::repo_config::RepoConfig) -> AppState {
-    let state = native_state(config).await;
+    let state = configured_state(config).await;
     seed(&state, "add viewer exposure fixture", FILES).await;
-    analyze_next_claim(&state).await;
+    analyze_main(&state).await;
     state
 }
 
-async fn analyze_next_claim(state: &AppState) {
-    let claim = state
-        .metadata
-        .jobs()
-        .claim_dependency_analysis(
-            "dependency-viewer-exposure-test",
-            DEPENDENCY_ANALYZER_VERSION,
-            unix_now(),
-            60,
-            &[],
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    analyze_claim_for_tests(state, claim).await.unwrap();
-}
-
 async fn add_partner(state: &AppState) -> String {
-    let member_id = scope_postgres::db::scope_user_id_for_auth_identity("clerk", PARTNER_SUBJECT);
-    let partner = test_user(&member_id, "viewer-exposure-partner", PARTNER_EMAIL);
-    insert_test_user(state, partner).await;
-    mutate_test_repo(state, |repo| {
-        repo.collaboration.members.push(test_repository_member(
-            TEST_REPO_ID,
-            &member_id,
-            RepositoryMemberPermissions::read_only(view("partners")),
-        ));
-    })
-    .await;
-    bearer_header_for(PARTNER_SUBJECT, PARTNER_EMAIL)
+    let identity = (
+        "viewer_exposure_partner",
+        "viewer-exposure-partner",
+        "viewer-exposure-partner@example.com",
+    );
+    let permissions = RepositoryMemberPermissions::read_only(view("partners"));
+    add_test_member(state, identity, permissions).await
 }
 
 async fn read_view_file(

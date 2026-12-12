@@ -1,4 +1,3 @@
-use super::super::fake_github::{INSTALLATION_ID, InstallationState, WEBHOOK_SECRET, webhook};
 use super::*;
 use scope_api_contract::routes::repo_request_auto_merge;
 use std::sync::atomic::Ordering;
@@ -6,7 +5,27 @@ use std::sync::atomic::Ordering;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_maintainers_push_reaches_github_and_github_results_decide_the_merge() {
     let request = owner_request(&[REQUIRED_CHECK]).await;
-    let (state, fake, head) = (&request.state, &request.fake, request.tested().await);
+    let (state, fake) = (&request.state, &request.fake);
+    let requests = state.metadata.requests();
+    let recovering = requests.requests_needing_check_recovery(None, 100).await;
+    assert!(
+        recovering
+            .unwrap()
+            .iter()
+            .all(|r| r.id != request.request_id)
+    );
+    let evaluation = request.evaluation().await;
+    assert!(evaluation.asks_github(), "{evaluation:?}");
+    assert!(evaluation.check_commit_base.is_none());
+    assert_ne!(evaluation.tested_oid, request.head());
+    assert_eq!(evaluation.changes_github_workflows, Some(false));
+    let unrelated: [(&str, &[u8]); 1] = [("/unrelated.md", b"unrelated\n")];
+    request
+        .native
+        .push_files("private", &owner(), &unrelated)
+        .await;
+    assert_eq!(request.current_evaluation().await.id, evaluation.id);
+    let head = evaluation.tested_oid;
 
     let waiting = request.checks().await;
     assert_eq!(waiting["state"], "started");
@@ -25,6 +44,10 @@ async fn a_maintainers_push_reaches_github_and_github_results_decide_the_merge()
 
     assert_eq!(push_pass(state, unix_now()).await, 1);
     assert_eq!(fake.branch_head(&request.branch()), Some(head.clone()));
+    assert_eq!(
+        github_file(fake, &head, "request.txt").as_deref(),
+        Some("request work\n")
+    );
     assert_eq!(request.checks().await["github_push"]["state"], "sent");
 
     fake.report_check_runs(&head, vec![check_run(1, REQUIRED_CHECK, &head, None)]);
@@ -161,20 +184,7 @@ async fn required_checks_gate_auto_merge_and_a_passing_rerun_completes_it() {
 async fn a_disconnected_repository_cannot_pass_its_checks_and_gives_up_pushing() {
     let request = owner_request(&[REQUIRED_CHECK]).await;
     let state = &request.state;
-    request
-        .fake
-        .installation_states
-        .lock()
-        .unwrap()
-        .insert(INSTALLATION_ID, InstallationState::Uninstalled);
-    let uninstalled = webhook(
-        state,
-        "installation",
-        serde_json::json!({ "action": "deleted", "installation": { "id": INSTALLATION_ID } }),
-        WEBHOOK_SECRET,
-    )
-    .await;
-    assert_eq!(uninstalled.status(), StatusCode::NO_CONTENT);
+    uninstall_github(state, &request.fake).await;
 
     let checks = request.checks().await;
     assert_eq!(checks["mergeability"]["status"], "ChecksConfigurationError");
@@ -193,4 +203,60 @@ async fn a_disconnected_repository_cannot_pass_its_checks_and_gives_up_pushing()
             .unwrap()
             .contains("no longer connected")
     );
+}
+
+fn parent_of(fake: &FakeGitHub, oid: &str) -> String {
+    let args = ["rev-parse", &format!("{oid}^")];
+    let output = run_git_output(Some(&fake.repository_path()), &args, "read a parent").unwrap();
+    String::from_utf8(output.stdout).unwrap().trim().to_string()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stacked_carriers_descend_from_the_tested_parent_when_edits_overlap() {
+    let bottom = owner_request(&[REQUIRED_CHECK]).await;
+    let (state, fake) = (&bottom.state, &bottom.fake);
+    let bottom_oid = bottom.tested().await;
+    push_pass(state, unix_now()).await;
+    let delete = scope_vcs::DeltaOp::Delete {
+        path: ScopePath::parse("/secret/key.txt").unwrap(),
+    };
+    bottom
+        .native
+        .push("private", &owner(), &[delete], vec![])
+        .await;
+    let submitted = async |request: &OwnerRequest, contents: &str| {
+        request.revise(contents).await;
+        request.native.submit(&owner(), &request.request_id).await;
+        request.tested().await
+    };
+    let middle = bottom.stacked("middle").await;
+    let middle_oid = submitted(&middle, "middle\n").await;
+    push_pass(state, unix_now()).await;
+    let top = middle.stacked("top").await;
+    let top_oid = submitted(&top, "top\n").await;
+
+    middle.revise_files(&[("/later", b"later")]).await;
+    push_pass(state, unix_now()).await;
+    assert_eq!(fake.branch_head(&top.branch()), Some(top_oid.clone()));
+    assert_eq!(parent_of(fake, &top_oid), middle_oid);
+    assert_eq!(parent_of(fake, &middle_oid), bottom_oid);
+    assert_eq!(
+        github_file(fake, &top_oid, "request.txt").as_deref(),
+        Some("top\n")
+    );
+    assert_eq!(github_file(fake, &top_oid, "secret/key.txt"), None);
+    assert_eq!(github_file(fake, &top_oid, "later"), None);
+    top.deliver(&[(1, REQUIRED_CHECK, Some("success"))]).await;
+    assert_eq!(top.checks().await["outcome"], "clear");
+
+    middle.revise_files(&[("/queued", b"queued")]).await;
+    let queued = middle.tested().await;
+    assert_ne!(fake.branch_head(&middle.branch()), Some(queued.clone()));
+    bottom
+        .deliver(&[(1, REQUIRED_CHECK, Some("success"))])
+        .await;
+    merge(state, &bottom.request_id).ok().await;
+    push_pass(state, unix_now()).await;
+    assert_eq!(fake.branch_head(&bottom.branch()), None);
+    assert_eq!(fake.branch_head(&middle.branch()), Some(queued));
 }

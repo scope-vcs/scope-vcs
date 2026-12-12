@@ -29,7 +29,7 @@ async fn same_agent_view_stack_retargets_to_actual_view_main_and_lands_native_co
             }),
         )
         .await;
-    repo.fetch_requests("agent", &member, "agent").await;
+    repo.fetch_requests("agent", Some(&member), "agent").await;
     repo.ok(
         "agent",
         None,

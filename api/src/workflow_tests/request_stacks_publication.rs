@@ -3,8 +3,6 @@ use scope_domain::requests::{
     Request as StackRequest, RequestBase, RequestRevision, RequestStackStatus,
 };
 
-use super::requests::start_private_request;
-
 mod auto_merge;
 mod native_stack;
 

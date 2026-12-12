@@ -1,7 +1,7 @@
 use super::super::native_vcs::requests::KEY;
 use super::*;
 use scope_api_contract::routes::repo_request_checks_approve;
-use scope_domain::requests::GitHubTestedCommit;
+use scope_domain::requests::{GitHubTestedCommit, PRIVATE_CODE_CONFLICT_MESSAGE};
 
 const PRIVATE_FILE: &str = "secret/key.txt";
 
@@ -94,6 +94,24 @@ async fn a_public_contribution_is_tested_merged_onto_private_main() {
         }
     );
 
+    let owner_push = async |path: &str, contents: &[u8]| {
+        let native = &request.native;
+        native
+            .push_files("private", &owner(), &[(path, contents)])
+            .await;
+        request.current_evaluation().await
+    };
+    let renewed = owner_push("/secret/two.txt", b"private two\n").await;
+    let renewed_tested = renewed.tested_oid;
+    assert_ne!(renewed_tested, tested);
+    let renewed_base = renewed.check_commit_base.unwrap().canonical_main_oid;
+    assert_eq!(renewed_base, native_main_oid(state).await);
+    assert_eq!(push_pass(state, unix_now()).await, 1);
+    assert_eq!(
+        fake.branch_head(&request.branch()),
+        Some(renewed_tested.clone())
+    );
+
     request
         .deliver(&[(1, REQUIRED_CHECK, Some("success"))])
         .await;
@@ -112,10 +130,19 @@ async fn a_public_contribution_is_tested_merged_onto_private_main() {
     );
     let request_view = state.get(route, &public).ok().await;
     for view in [&contributor_view, &request_view] {
-        for private_oid in [&tested, &base.canonical_main_oid] {
+        for private_oid in [
+            &tested,
+            &base.canonical_main_oid,
+            &renewed_tested,
+            &renewed_base,
+        ] {
             assert!(!view.to_string().contains(private_oid.as_str()), "{view}");
         }
     }
+
+    let conflict = owner_push("/request.txt", b"owner\n").await;
+    let conflict = conflict.message.as_deref();
+    assert_eq!(conflict, Some(PRIVATE_CODE_CONFLICT_MESSAGE));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

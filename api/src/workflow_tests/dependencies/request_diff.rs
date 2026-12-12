@@ -8,7 +8,7 @@ const A_LEAK: &[u8] = b"import { leaked } from './leak';\nexport const shown = l
 const A_SECRET: &[u8] = b"import { secret } from '../internal/c';\nexport const shown = secret;\n";
 
 async fn request_fixture() -> Native {
-    let state = native_state(internal_private_config()).await;
+    let state = configured_state(internal_private_config()).await;
     let files = [
         ("src/main.ts", MAIN),
         ("src/a.ts", A),
@@ -16,10 +16,7 @@ async fn request_fixture() -> Native {
         ("internal/c.ts", C),
     ];
     seed(&state, "add dependency diff fixture", &files).await;
-    Native {
-        app: router(state.clone()),
-        state,
-    }
+    Native::of(state)
 }
 
 async fn push_leaking_revision(native: &Native, request_id: &str) -> String {
@@ -66,7 +63,7 @@ fn finding_pairs(findings: &serde_json::Value) -> Vec<(String, String)> {
 async fn request_dependency_diff_reports_added_edges_and_new_crossings() {
     let native = request_fixture().await;
     let state = &native.state;
-    let base_oid = main_oid(state).await;
+    let base_oid = native_main_oid(state).await;
     let request_id =
         crate::workflow_tests::requests::start_private_request(state, REQUEST_NAME, None).await;
     let owner = bearer_header();
@@ -135,11 +132,11 @@ async fn request_dependency_diff_reports_added_edges_and_new_crossings() {
         .await;
 }
 
-async fn start_public_view_request(state: &AppState) -> String {
+async fn start_public_view_request(state: &AppState, author: &str) -> String {
     let started = state
         .post(
             format!("/v1/repos/{TEST_REPO_ID}/requests"),
-            &bearer_header(),
+            author,
             serde_json::json!({ "name": REQUEST_NAME, "view": "public" }),
         )
         .ok()
@@ -148,7 +145,10 @@ async fn start_public_view_request(state: &AppState) -> String {
     started["request"]["id"].as_str().unwrap().to_string()
 }
 
-async fn push_public_view_import_of_hidden_file(native: &Native, request_id: &str) -> String {
+async fn push_public_view_import_of_hidden_file(
+    native: &Native,
+    (request_id, author): (&str, &str),
+) -> String {
     let public = native.open("public", &owner()).await;
     let visible = manifest_paths(&public, "public");
     assert!(visible.contains(&"/src/a.ts".to_string()), "{visible:?}");
@@ -158,7 +158,7 @@ async fn push_public_view_import_of_hidden_file(native: &Native, request_id: &st
     );
     assert!(manifest_paths(&public, "private").is_empty());
     native
-        .revise_files(("public", &owner()), request_id, &[("/src/a.ts", A_SECRET)])
+        .revise_files(("public", author), request_id, &[("/src/a.ts", A_SECRET)])
         .await
         .head_oid
 }
@@ -167,9 +167,23 @@ async fn push_public_view_import_of_hidden_file(native: &Native, request_id: &st
 async fn public_view_request_diff_sees_hidden_files_from_full_main() {
     let native = request_fixture().await;
     let state = &native.state;
-    let base_oid = main_oid(state).await;
-    let request_id = start_public_view_request(state).await;
-    let head_oid = push_public_view_import_of_hidden_file(&native, &request_id).await;
+    let base_oid = native_main_oid(state).await;
+    let pusher = RepositoryMemberPermissions {
+        can_push: true,
+        can_change_file_visibility: false,
+        view: view("public"),
+    };
+    let identity = (
+        "dependency_author",
+        "dependency-author",
+        "author@example.com",
+    );
+    let author = add_test_member(state, identity, pusher).await;
+    let request_id = start_public_view_request(state, &author).await;
+    let pushed = (request_id.as_str(), author.as_str());
+    let head_oid = push_public_view_import_of_hidden_file(&native, pushed).await;
+    native.submit(&author, &request_id).await;
+    analyze_main(state).await;
     let read = || state.get(diff_uri(&request_id), &bearer_header()).ok();
 
     let ready = read().await;
@@ -202,12 +216,15 @@ async fn public_view_request_diff_sees_hidden_files_from_full_main() {
     let ready = read().await;
     assert_eq!(ready["diff"]["base_commit_oid"], moved);
     assert_eq!(ready["diff"]["head_commit_oid"], head_oid);
-    let (status, merged) = native.submit_and_merge(&request_id).await;
+    let (status, merged) = native.merge_request(&request_id).await;
     assert_eq!(status, StatusCode::OK, "{merged}");
     assert_eq!(merged["request"]["state"], "Merged", "{merged}");
-    assert_ne!(main_oid(state).await, base_oid);
+    assert_ne!(native_main_oid(state).await, base_oid);
     let after_merge = read().await;
     assert_eq!(after_merge, ready);
+    let (status, denied) = state.get(diff_uri(&request_id), &author).bytes().await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(!String::from_utf8_lossy(&denied).contains("internal/c.ts"));
     native.prune_public().await;
     let pruned = read().await;
     assert_eq!(pruned["status"], "Failed");
