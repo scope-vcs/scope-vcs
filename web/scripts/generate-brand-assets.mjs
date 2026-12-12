@@ -30,7 +30,9 @@ try {
   }, master)
   const svg = (width, height, content) => `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${content}</svg>\n`
   const mark = svg(24, 24, artwork.markBody)
-  const iconBody = `<rect width="32" height="32" rx="6" fill="#24231f"/><g color="#f4f2ec" transform="translate(3 3) scale(${26 / 24})">${artwork.markBody}</g>`
+  const ink = '#132b24'
+  const paper = '#fbfbf6'
+  const iconBody = `<rect width="32" height="32" rx="6" fill="${ink}"/><g color="${paper}" transform="translate(3 3) scale(${26 / 24})">${artwork.markBody}</g>`
   await mkdir(output, { recursive: true })
 
   async function save(name, bytes) {
@@ -61,7 +63,7 @@ try {
     const scaled = svg(size, size, `<g transform="scale(${size / 32})">${iconBody}</g>`)
     await raster(name, scaled, size, size)
   }
-  const social = svg(1200, 630, `<rect width="1200" height="630" fill="#24231f"/><g color="#f4f2ec" transform="translate(${(1200 - artwork.width * 6) / 2} ${(630 - artwork.height * 6) / 2}) scale(6)">${artwork.lockupBody}</g>`)
+  const social = svg(1200, 630, `<rect width="1200" height="630" fill="${ink}"/><g color="${paper}" transform="translate(${(1200 - artwork.width * 6) / 2} ${(630 - artwork.height * 6) / 2}) scale(6)">${artwork.lockupBody}</g>`)
   await raster('scope-social.png', social, 1200, 630)
   const email = svg(188, 48, `<rect width="188" height="48" fill="#f4f2ec"/><g transform="translate(${94 - artwork.width} 0) scale(2)">${artwork.lockupBody}</g>`)
   await raster('scope-email.png', email, 188, 48)

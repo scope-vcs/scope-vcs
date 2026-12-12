@@ -21,6 +21,7 @@ import commitMono400 from '@fontsource/commit-mono/files/commit-mono-latin-400-n
 import commitMono500 from '@fontsource/commit-mono/files/commit-mono-latin-500-normal.woff2?url'
 import inter from '@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url'
 
+const description = 'Share just the code you want help with. Contributors propose fixes. You decide what to merge.'
 const preloadedFonts = [inter, commitMono400, commitMono500]
 
 const AnalyticsRoot = lazy(() => import('@/analytics/analytics-root').then(
@@ -57,7 +58,7 @@ export const Route = createRootRoute({
       },
       {
         name: 'description',
-        content: 'Permissioned source-control projections.',
+        content: description,
       },
       {
         property: 'og:type',
@@ -73,7 +74,7 @@ export const Route = createRootRoute({
       },
       {
         property: 'og:description',
-        content: 'Permissioned source-control projections.',
+        content: description,
       },
       {
         property: 'og:image',
@@ -101,7 +102,7 @@ export const Route = createRootRoute({
       },
       {
         name: 'twitter:description',
-        content: 'Permissioned source-control projections.',
+        content: description,
       },
       {
         name: 'twitter:image',
