@@ -94,7 +94,7 @@ async fn claim_job(
 ) -> Option<DependencyAnalysisClaim> {
     store
         .jobs()
-        .claim_dependency_analysis(worker, DEPENDENCY_ANALYZER_VERSION, now, lease_seconds)
+        .claim_dependency_analysis(worker, DEPENDENCY_ANALYZER_VERSION, now, lease_seconds, &[])
         .await
         .unwrap()
 }
@@ -355,4 +355,54 @@ async fn completion_stores_a_graph_that_maintainers_can_load_by_key() {
             .is_none()
     );
     assert!(graph_state(&store, "stranger-id").await.is_none());
+}
+
+#[tokio::test]
+async fn a_repository_projecting_views_does_not_take_the_next_worker() {
+    let store = seeded_store().await;
+    let mut other = repository();
+    other.record.id = "dependency-owner/second".into();
+    other.record.name = "second".into();
+    other.record.incarnation_id = "repoi_second".into();
+    seed_repository(&store, other, 'b').await;
+    let jobs = store.jobs();
+    jobs.enqueue_dependency_analysis_backfill(DEPENDENCY_ANALYZER_VERSION, NOW, 10)
+        .await
+        .unwrap();
+    let next = jobs
+        .claim_dependency_analysis(
+            "worker-b",
+            DEPENDENCY_ANALYZER_VERSION,
+            NOW,
+            30,
+            &[REPO_ID.into()],
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.incarnation.repository_id(), "dependency-owner/second");
+    let deferred = claim_job(&store, "worker-a", NOW, 30).await.unwrap();
+    assert_eq!(deferred.incarnation.repository_id(), REPO_ID);
+
+    jobs.fail_dependency_analysis_claim(
+        &deferred,
+        "unsupported",
+        DependencyFailureKind::Terminal,
+        NOW + 1,
+    )
+    .await
+    .unwrap();
+    let due = NOW + 1 + backfill::VIEW_PROJECTION_RETRY_SECONDS;
+    assert!(
+        jobs.claim_terminal_view_projections(DEPENDENCY_ANALYZER_VERSION, due, &[REPO_ID.into()])
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        jobs.claim_terminal_view_projections(DEPENDENCY_ANALYZER_VERSION, due, &[])
+            .await
+            .unwrap()
+            .is_some()
+    );
 }

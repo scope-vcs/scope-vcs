@@ -214,6 +214,7 @@ impl JobStore {
         &self,
         analyzer_version: &str,
         now_unix: u64,
+        busy_repositories: &[String],
     ) -> Result<Option<DependencyAnalysisClaim>, PostgresError> {
         validate_analyzer_version(analyzer_version)?;
         let now = dependency_time(now_unix)?;
@@ -235,6 +236,7 @@ impl JobStore {
                         JOIN scope_repositories repository ON repository.id = candidate.repo_id
                         JOIN {HEAD_LATERAL}
                         WHERE candidate.terminal_failure
+                          AND candidate.repo_id <> ALL($4::text[])
                           AND candidate.analyzer_version = $2
                           AND ROW(
                               candidate.incarnation_id, candidate.repo_version, candidate.head_oid
@@ -251,7 +253,12 @@ impl JobStore {
                     RETURNING job.*
                 "#
                 ),
-                [now.into(), analyzer_version.into(), retry_cutoff.into()],
+                [
+                    now.into(),
+                    analyzer_version.into(),
+                    retry_cutoff.into(),
+                    busy_repositories.to_vec().into(),
+                ],
             ))
             .await?
         else {

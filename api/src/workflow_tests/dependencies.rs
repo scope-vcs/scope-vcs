@@ -128,7 +128,13 @@ async fn complete_analysis(state: &AppState, output: AnalyzerOutput) -> String {
     let claim = state
         .metadata
         .jobs()
-        .claim_dependency_analysis("dependency-map-test", DEPENDENCY_ANALYZER_VERSION, now, 60)
+        .claim_dependency_analysis(
+            "dependency-map-test",
+            DEPENDENCY_ANALYZER_VERSION,
+            now,
+            60,
+            &[],
+        )
         .await
         .unwrap()
         .unwrap();
@@ -219,7 +225,8 @@ async fn dependency_closure_is_persisted_and_maintainer_only() {
                 "after-read",
                 DEPENDENCY_ANALYZER_VERSION,
                 unix_now() + 2,
-                60
+                60,
+                &[]
             )
             .await
             .unwrap()

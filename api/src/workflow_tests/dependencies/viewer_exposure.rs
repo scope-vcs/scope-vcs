@@ -37,6 +37,7 @@ async fn analyze_next_claim(state: &AppState) {
             DEPENDENCY_ANALYZER_VERSION,
             unix_now(),
             60,
+            &[],
         )
         .await
         .unwrap()

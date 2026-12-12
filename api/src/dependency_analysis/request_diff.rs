@@ -5,7 +5,7 @@ use super::{
 use crate::{error::ApiError, state::AppState};
 use scope_dependency_analyzer::discover_js_ts_roots;
 use scope_domain::{
-    dependency_analysis::DependencyAnalysisError,
+    dependency_analysis::{DependencyAnalysisError, ExtractorVersions},
     dependency_graph::{
         DependencyGraph, DependencyGraphDiff, DependencyRoot, diff_dependency_graphs, sorted_roots,
     },
@@ -34,7 +34,8 @@ struct RevisionSnapshots {
     head: Option<Snapshot>,
 }
 
-struct DiffCommits {
+struct DiffInputs {
+    versions: ExtractorVersions,
     base_oid: String,
     head_oid: String,
 }
@@ -46,12 +47,19 @@ pub(crate) async fn cached_dependency_graph(
     let Some(key) = key else {
         return Ok(None);
     };
-    let repositories = state.metadata.repositories();
-    state
-        .dependency_graphs
-        .load_or_fetch(key, || repositories.load_dependency_graph(key))
-        .await
-        .map_err(ApiError::from)
+    if let Some(graph) = state.dependency_cache.graph(key) {
+        return Ok(Some(graph));
+    }
+    let graph = state
+        .metadata
+        .repositories()
+        .load_dependency_graph(key)
+        .await?
+        .map(Arc::new);
+    if let Some(graph) = &graph {
+        state.dependency_cache.insert_graph(key, graph);
+    }
+    Ok(graph)
 }
 
 pub(crate) async fn request_dependency_diff(
@@ -62,24 +70,6 @@ pub(crate) async fn request_dependency_diff(
     main_graph: Option<&DependencyGraphCacheKey>,
 ) -> Result<RequestDependencyDiff, ApiError> {
     native::request_dependency_diff(state, incarnation, request, repo_config, main_graph).await
-}
-
-async fn finish_diff(
-    snapshots: anyhow::Result<RevisionSnapshots>,
-    (cached_base, commits): (Option<Arc<DependencyGraph>>, DiffCommits),
-    repo_config: &RepoConfig,
-    cancellation: ProcessCancellation,
-) -> Result<RequestDependencyDiff, ApiError> {
-    let config = repo_config.clone();
-    let diff = tokio::task::spawn_blocking(move || {
-        diff_snapshots(snapshots?, cached_base, &commits, &config, &cancellation)
-    })
-    .await
-    .map_err(ApiError::internal)?;
-    Ok(match diff {
-        Ok(diff) => RequestDependencyDiff::Ready(diff),
-        Err(error) => RequestDependencyDiff::Failed(classify_failure(&error)),
-    })
 }
 
 struct CancelOnDrop(ProcessCancellation);
@@ -93,15 +83,16 @@ impl Drop for CancelOnDrop {
 fn diff_snapshots(
     snapshots: RevisionSnapshots,
     cached_base: Option<Arc<DependencyGraph>>,
-    commits: &DiffCommits,
+    inputs: &DiffInputs,
     config: &RepoConfig,
     cancellation: &ProcessCancellation,
-) -> anyhow::Result<DependencyGraphDiff> {
+) -> anyhow::Result<(DependencyGraphDiff, bool)> {
     let head = snapshots
         .head
         .as_ref()
         .map(|snapshot| {
-            analyzed_graph(snapshot, &commits.head_oid, cancellation).map(|graph| (snapshot, graph))
+            analyze_snapshot(snapshot, &inputs.head_oid, cancellation)
+                .map(|graph| (snapshot, graph))
         })
         .transpose()?;
     let base_graph = match cached_base.filter(|graph| {
@@ -109,9 +100,9 @@ fn diff_snapshots(
             .is_none_or(|(_, head)| head.extractor_versions == graph.extractor_versions)
     }) {
         Some(graph) => graph,
-        None => Arc::new(analyzed_graph(
+        None => Arc::new(analyze_snapshot(
             &snapshots.base,
-            &commits.base_oid,
+            &inputs.base_oid,
             cancellation,
         )?),
     };
@@ -120,21 +111,10 @@ fn diff_snapshots(
         Some((snapshot, graph)) => (graph, graph_roots(graph, snapshot, config)),
         None => (base_graph.as_ref(), base_roots.clone()),
     };
-    Ok(diff_dependency_graphs(
-        &base_graph,
-        head_graph,
-        config,
-        &base_roots,
-        &head_roots,
-    )?)
-}
-
-fn analyzed_graph(
-    snapshot: &Snapshot,
-    commit_oid: &str,
-    cancellation: &ProcessCancellation,
-) -> anyhow::Result<DependencyGraph> {
-    analyze_snapshot(snapshot, commit_oid, cancellation)
+    let cacheable = head_graph.extractor_versions == inputs.versions
+        && base_graph.extractor_versions == inputs.versions;
+    let diff = diff_dependency_graphs(&base_graph, head_graph, config, &base_roots, &head_roots)?;
+    Ok((diff, cacheable))
 }
 
 fn graph_roots(

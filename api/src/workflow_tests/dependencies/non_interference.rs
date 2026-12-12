@@ -92,6 +92,7 @@ async fn analyzed_claim(
             DEPENDENCY_ANALYZER_VERSION,
             unix_now(),
             60,
+            &[],
         )
         .await
         .unwrap()

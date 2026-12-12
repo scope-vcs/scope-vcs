@@ -1,9 +1,13 @@
 use super::{
-    CancelOnDrop, DiffCommits, RequestDependencyDiff, RevisionSnapshots, TERMINAL_FAILURE,
-    UNRECORDED_LANDING, cached_dependency_graph, finish_diff,
+    CancelOnDrop, DiffInputs, RETRYABLE_FAILURE, RequestDependencyDiff, RevisionSnapshots,
+    TERMINAL_FAILURE, UNRECORDED_LANDING, cached_dependency_graph, classify_failure,
+    diff_snapshots,
 };
 use crate::{
-    dependency_analysis::snapshot, error::ApiError, state::AppState, vcs::merge_dependency_request,
+    dependency_analysis::{analyzer::active_extractor_versions, cache::DiffLookup, snapshot},
+    error::ApiError,
+    state::AppState,
+    vcs::merge_dependency_request,
 };
 use scope_domain::{
     policy::ScopePath,
@@ -18,6 +22,7 @@ use scope_postgres::db::{
     native_snapshot_files,
 };
 use scope_vcs::{DeltaOp, ObjectId, ZoneEntry, native_empty_main_oid};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 const PRUNED_HISTORY: &str = "Dependency diff is unavailable because Scope pruned the main history this request compares against.";
@@ -93,6 +98,27 @@ pub(super) async fn request_dependency_diff(
             }
         }
     };
+    let versions = active_extractor_versions();
+    let request_base = &request.change()?.base;
+    let key = Sha256::digest(
+        serde_json::to_vec(&(
+            incarnation,
+            &request.id,
+            &request.view,
+            request_base,
+            &recorded.id,
+            &recorded.base,
+            &revision.head_oid,
+            &main_oid,
+            &seqs,
+            repo_config,
+            &versions,
+        ))
+        .map_err(ApiError::internal)?,
+    )
+    .into();
+    let cache = &state.dependency_cache;
+    let lookup = cache.lookup_diff(key).await;
     let floors = store.all_zone_heads(repo_id, &[]).await?;
     let pruned = |zone: &ZoneId, seqs: &NativeZoneSeqs| {
         floors.get(zone).is_some_and(|head| {
@@ -106,6 +132,11 @@ pub(super) async fn request_dependency_diff(
     {
         return Ok(RequestDependencyDiff::Failed(PRUNED_HISTORY));
     }
+    let guard = match lookup {
+        DiffLookup::Hit(diff) => return Ok(RequestDependencyDiff::Ready((*diff).clone())),
+        DiffLookup::Busy => return Ok(RequestDependencyDiff::Failed(RETRYABLE_FAILURE)),
+        DiffLookup::Compute(guard) => guard,
+    };
     let mut main = Tree::new();
     for (zone, seq) in seqs.iter().filter(|(_, seq)| **seq > 0) {
         for entry in store.zone_entries_at(repo_id, zone, *seq).await? {
@@ -126,7 +157,7 @@ pub(super) async fn request_dependency_diff(
         let stacked = !revision.base_ops.is_empty();
         (stacked, (base, head), Blobs::new())
     } else {
-        let merged = match &request.change()?.base {
+        let merged = match request_base {
             RequestBase::Main { .. } => target
                 .merge(&revision.zone_ops, Some(&revision.base_ops))
                 .await?
@@ -146,7 +177,8 @@ pub(super) async fn request_dependency_diff(
         };
         merged
     };
-    let commits = DiffCommits {
+    let inputs = DiffInputs {
+        versions,
         base_oid: match (&main_oid, stacked) {
             (Some(main_oid), false) => main_oid.clone(),
             _ => recorded.base.review_base_oid().to_owned(),
@@ -161,7 +193,24 @@ pub(super) async fn request_dependency_diff(
     let cancellation = ProcessCancellation::new();
     let _cancel_on_drop = CancelOnDrop(cancellation.clone());
     let snapshots = target.materialize(trees, &merged, &cancellation).await;
-    finish_diff(snapshots, (cached_base, commits), repo_config, cancellation).await
+    let config = repo_config.clone();
+    let (_guard, result) = tokio::task::spawn_blocking(move || {
+        let result = snapshots.and_then(|snapshots| {
+            diff_snapshots(snapshots, cached_base, &inputs, &config, &cancellation)
+        });
+        (guard, result)
+    })
+    .await
+    .map_err(ApiError::internal)?;
+    Ok(match result {
+        Ok((diff, cacheable)) => {
+            if cacheable {
+                cache.insert_diff(key, &diff);
+            }
+            RequestDependencyDiff::Ready(diff)
+        }
+        Err(error) => RequestDependencyDiff::Failed(classify_failure(&error)),
+    })
 }
 
 impl Target<'_> {

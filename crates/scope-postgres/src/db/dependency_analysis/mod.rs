@@ -152,6 +152,7 @@ impl JobStore {
         analyzer_version: &str,
         now_unix: u64,
         lease_seconds: u64,
+        busy_repositories: &[String],
     ) -> Result<Option<DependencyAnalysisClaim>, PostgresError> {
         if worker_id.trim().is_empty() {
             return Err(PostgresError::internal_message(
@@ -179,6 +180,7 @@ impl JobStore {
                           AND (lease_expires_at_unix IS NULL OR lease_expires_at_unix <= $1)
                           AND analyzer_version = $5
                           AND NOT terminal_failure
+                          AND repo_id <> ALL($6::text[])
                         ORDER BY next_run_at_unix, updated_at_unix, repo_id
                         FOR UPDATE SKIP LOCKED LIMIT 1
                     ) claimed
@@ -191,6 +193,7 @@ impl JobStore {
                     lease_generation.clone().into(),
                     worker_id.into(),
                     analyzer_version.into(),
+                    busy_repositories.to_vec().into(),
                 ],
             ))
             .await?
