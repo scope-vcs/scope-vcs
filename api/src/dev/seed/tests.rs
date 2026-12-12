@@ -1,4 +1,3 @@
-use super::request_discussions::{CONTRIBUTOR_ID, MAINTAINER_ID};
 use super::*;
 use scope_domain::requests::RequestState;
 

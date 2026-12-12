@@ -1,5 +1,6 @@
 use super::{malformed, required};
 use crate::error::ApiError;
+use crate::github::client::Id;
 use crate::github::reviews::{GitHubUser, github_account};
 use scope_domain::{
     github::account::GitHubAccount,
@@ -34,11 +35,6 @@ struct Payload {
 }
 
 #[derive(Deserialize)]
-struct Id {
-    id: u64,
-}
-
-#[derive(Deserialize)]
 struct PullRequest {
     number: u64,
     head: Head,
@@ -47,7 +43,7 @@ struct PullRequest {
 #[derive(Deserialize)]
 struct Head {
     #[serde(rename = "ref")]
-    branch: String,
+    name: String,
     repo: Option<Id>,
 }
 
@@ -109,7 +105,7 @@ pub(super) fn parse(event: &str, body: &[u8]) -> Result<Option<GitHubReviewDeliv
     if pull_request.head.repo.map(|repo| repo.id) != Some(repository.id) {
         return Ok(None);
     }
-    let Some(GitHubBranch::Request(request_id)) = GitHubBranch::parse(&pull_request.head.branch)
+    let Some(GitHubBranch::Request(request_id)) = GitHubBranch::parse(&pull_request.head.name)
     else {
         return Ok(None);
     };

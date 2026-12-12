@@ -1,3 +1,21 @@
+macro_rules! env_snapshot {
+    ($name:ident { $($field:ident: $env:expr),* $(,)? }) => {
+        #[derive(Default)]
+        struct $name {
+            $($field: Option<String>,)*
+        }
+
+        impl $name {
+            fn from_env() -> Self {
+                Self {
+                    $($field: crate::config::non_empty_env($env),)*
+                }
+            }
+        }
+    };
+}
+pub(crate) use env_snapshot;
+
 pub(crate) fn required<'a>(name: &str, value: &'a Option<String>) -> anyhow::Result<&'a str> {
     value
         .as_deref()

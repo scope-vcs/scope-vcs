@@ -56,16 +56,15 @@ pub(crate) async fn apply_github_workflow_retention_page(
         .map(|run| run.repo_id.as_str())
         .collect::<BTreeSet<_>>();
     for repo_id in repositories {
-        match state.repository_incarnation(repo_id).await {
-            Ok(Some(incarnation)) => {
-                state.after_commit([AfterCommit::github_workflow_runs_expired(&incarnation)]);
-            }
-            Ok(None) => {}
-            Err(error) => tracing::warn!(
+        let announced = state.after_commit_for_repo(repo_id, |incarnation| {
+            [AfterCommit::github_workflow_runs_expired(incarnation)]
+        });
+        if let Err(error) = announced.await {
+            tracing::warn!(
                 repo_id,
                 error = %error.operator_diagnostic(),
                 "could not announce GitHub workflow run retention"
-            ),
+            );
         }
     }
     Ok(page)

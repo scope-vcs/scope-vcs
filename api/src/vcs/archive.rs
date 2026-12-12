@@ -97,13 +97,12 @@ async fn publish(state: &AppState, segment: NativeHistorySegment) -> Result<(), 
     let kek = storage::zone_kek(state, repo, &segment.zone)?;
     let raw = segment.encode()?;
     let digest = blob_id(&raw);
-    let sealed = tokio::task::spawn_blocking(move || {
+    let sealed = storage::blocking("history write failed", move || {
         let mut writer = SlabWriter::new(&kek)?;
         writer.append(digest, &raw)?;
         writer.seal()
     })
-    .await
-    .map_err(|error| ApiError::internal_message(format!("history write failed: {error}")))?
+    .await?
     .map_err(storage::vcs_error)?;
     let slab = storage::upload_slab(state, repo, &segment.zone, sealed).await?;
     let location = NativeArchiveLocation {

@@ -4,8 +4,6 @@ mod asked_requests;
 mod dependency_repositories;
 #[path = "seed/request_discussion_gallery.rs"]
 mod request_discussion_gallery;
-#[path = "seed/request_discussions.rs"]
-mod request_discussions;
 #[path = "seed/request_revisions.rs"]
 mod request_revisions;
 #[cfg(test)]
@@ -23,6 +21,7 @@ use scope_domain::{
     account::UserAccount,
     policy::{LabelRule, ScopePath},
     repo_config::RepoConfigFileRule,
+    repository::collaboration::{RepositoryMember, RepositoryMemberPermissions},
     repository::{RepoLifecycleState, Repository, VcsBackend},
     requests::{
         EditRequestIdentityInput, Request, RequestActor, RequestActorRole, RequestBase,
@@ -34,6 +33,8 @@ use scope_postgres::db::CatalogFixture;
 use std::collections::BTreeMap;
 
 const SEEDED_AT_UNIX: i64 = 1_700_000_000;
+const CONTRIBUTOR_ID: &str = "scope_usr_dev_contributor";
+const MAINTAINER_ID: &str = "scope_usr_dev_maintainer";
 
 fn seed_commit<'a>(id: &'a str, message: &'a str, offset: i64) -> SeedCommit<'a> {
     SeedCommit {
@@ -203,12 +204,22 @@ const UPDATE_DEMO_CSV_EXPORT: &str = "export function toCsv(columns: string[], r
 pub(crate) async fn seed(state: &AppState, seed_user: DevSeedUser) -> Result<(), ApiError> {
     let owner = seed_user_account(seed_user);
     let mut catalog = CatalogFixture::default();
-    for user in std::iter::once(owner.clone()).chain(request_discussions::collaborators()) {
+    for user in std::iter::once(owner.clone()).chain(collaborators()) {
         catalog.users.insert(user.id.clone(), user);
     }
     let public_demo = repo(&owner, "public-demo")?;
     let mut update_demo = repo(&owner, "update-demo")?;
-    request_discussions::add_maintainer(&mut update_demo);
+    update_demo.collaboration.members.push(RepositoryMember {
+        repo_id: update_demo.record.id.clone(),
+        user_id: MAINTAINER_ID.to_string(),
+        permissions: RepositoryMemberPermissions {
+            can_push: true,
+            can_change_file_visibility: true,
+            view: full_view(),
+        },
+        created_at_unix: 1_800_000_000,
+        updated_at_unix: 1_800_000_000,
+    });
     let dependencies = dependency_repositories::REPOSITORIES
         .iter()
         .map(|fixture| Ok((repo(&owner, fixture.name)?, fixture)))
@@ -260,9 +271,30 @@ pub(crate) fn actor_account(seed_user: DevSeedUser, handle: &str) -> Option<User
     if owner.handle == handle {
         return Some(owner);
     }
-    request_discussions::collaborators()
+    collaborators()
         .into_iter()
         .find(|actor| actor.handle == handle)
+}
+
+fn collaborators() -> [UserAccount; 2] {
+    let user = |id: &str, handle: &str, email: &str| UserAccount {
+        id: id.to_string(),
+        handle: handle.to_string(),
+        email: email.to_string(),
+        email_verified: true,
+    };
+    [
+        user(
+            CONTRIBUTOR_ID,
+            "river-contributor",
+            "river.contributor+clerk_test@example.com",
+        ),
+        user(
+            MAINTAINER_ID,
+            "maya-maintainer",
+            "maya.maintainer+clerk_test@example.com",
+        ),
+    ]
 }
 
 fn repo(owner: &UserAccount, name: &str) -> Result<Repository, ApiError> {
@@ -335,7 +367,12 @@ async fn seed_update_demo(
         },
         SeedRequest {
             files: &[("/src/retry.ts", UPDATE_DEMO_RETRY_HELPER)],
-            description_markdown: Some(request_discussions::READY_REQUEST_DESCRIPTION),
+            description_markdown: Some(concat!(
+                "This request adds bounded retry timing to the remote client.\n\n",
+                "The implementation caps exponential backoff at two seconds and keeps the ",
+                "helper small enough to reuse from fetch and push paths. Please focus review ",
+                "on the cap, jitter behavior, and whether the exported API communicates units."
+            )),
             revisions: BOUNDED_RETRY_REVISIONS,
             now_unix: 1_800_000_100,
             ..request(

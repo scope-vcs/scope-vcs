@@ -130,10 +130,8 @@ pub(crate) async fn retry_github_workflow_job_reads_once(
         else {
             break;
         };
-        let connection = repositories
-            .github_connection(&job.repo_id)
-            .await?
-            .filter(|connection| connection.is_connected_to(job.github_repository_id));
+        let connected = github::connected_github(state, &job.repo_id, job.github_repository_id);
+        let connection = connected.await?;
         let outcome = match &connection {
             Some(connection) => {
                 read_queued_jobs(state, connection, job.github_run_id, claimed_at).await
@@ -252,14 +250,9 @@ pub(in crate::use_cases) async fn publish(
     connection: &GitHubConnection,
     github_run_id: u64,
 ) -> Result<(), ApiError> {
-    if let Some(incarnation) = state
-        .repository_incarnation(&connection.repository_id)
-        .await?
-    {
-        state.after_commit([AfterCommit::github_workflow_run(
-            &incarnation,
-            github_run_id,
-        )]);
-    }
-    Ok(())
+    state
+        .after_commit_for_repo(&connection.repository_id, |incarnation| {
+            [AfterCommit::github_workflow_run(incarnation, github_run_id)]
+        })
+        .await
 }
