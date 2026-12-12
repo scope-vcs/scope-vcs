@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { readRailway } from './railway-read.mjs';
 import {
-  RAILWAY_MUTATION_TIMEOUT_MS, RailwayRequestError, describeProcessFailure, describeRailwayErrors, parseRailwayResponse,
+  RAILWAY_MUTATION_TIMEOUT_MS, RailwayRequestError, describeProcessFailure, describeRailwayErrors, parseRailwayResponse, pauseSync,
 } from './railway-retry.mjs';
 
 export function mutateRailway(query, variables, { execute = execFileSync, env } = {}) {
@@ -24,6 +24,12 @@ export function mutateRailway(query, variables, { execute = execFileSync, env } 
   return response;
 }
 
+export function isolatedRailwayEnv(env) {
+  const isolated = { ...env };
+  if (isolated.RAILWAY_API_TOKEN) delete isolated.RAILWAY_TOKEN;
+  return isolated;
+}
+
 export function railwayClient() {
   return {
     query(query, variables) {
@@ -32,9 +38,7 @@ export function railwayClient() {
     mutate(query, variables) {
       return mutateRailway(query, variables).data;
     },
-    pause(milliseconds) {
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
-    },
+    pause: pauseSync,
     now: () => Date.now(),
   };
 }

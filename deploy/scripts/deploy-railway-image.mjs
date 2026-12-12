@@ -4,7 +4,7 @@ import { loadComponentConfig } from "./deployment-components.mjs";
 import { runtimeDeploySettings } from "./railway-artifact.mjs";
 import { RAILWAY_MUTATION_TIMEOUT_MS, retryRailway } from "./railway-retry.mjs";
 import { readRailway } from "./railway-read.mjs";
-import { mutateRailway } from "./railway-client.mjs";
+import { isolatedRailwayEnv, mutateRailway } from "./railway-client.mjs";
 import { activePredecessors, excludeActivated, recordPredecessors } from "./railway-predecessor-teardown.mjs";
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
@@ -12,8 +12,7 @@ import { appendFileSync } from "node:fs";
 const projectId = process.env.RAILWAY_PROJECT_ID;
 const environmentId = process.env.SCOPE_RAILWAY_ENVIRONMENT_ID;
 const mutationToken = process.env.RAILWAY_API_TOKEN || process.env.RAILWAY_TOKEN;
-const railwayEnvironment = { ...process.env };
-if (process.env.RAILWAY_API_TOKEN) delete railwayEnvironment.RAILWAY_TOKEN;
+const railwayEnvironment = isolatedRailwayEnv(process.env);
 
 function railway(args, { input, timeout = RAILWAY_MUTATION_TIMEOUT_MS } = {}) {
   return execFileSync("railway", args, {

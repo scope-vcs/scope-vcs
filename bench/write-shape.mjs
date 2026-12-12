@@ -17,9 +17,7 @@ export async function writeChangedFiles(directory, count, bytesPerFile, update) 
     throw new Error('changed-file fixture values must be safe integers with positive file size');
   }
   await mkdir(directory, { recursive: true });
-  const content = Buffer.alloc(bytesPerFile, 'x');
-  const marker = Buffer.from(`scope-load-update:${update}\n`);
-  marker.copy(content, 0, 0, Math.min(marker.length, content.length));
+  const content = markedContent(bytesPerFile, `scope-load-update:${update}\n`);
   for (let offset = 0; offset < count; offset += 64) {
     await Promise.all(Array.from({ length: Math.min(64, count - offset) }, (_, index) => writeFile(
       join(directory, `${String(offset + index).padStart(6, '0')}.txt`),
@@ -83,8 +81,11 @@ export async function writeChunkedRandomPayload(
 }
 
 export async function writeLandingFile(directory, bytes, update) {
-  const marker = Buffer.from(`<p>Scope load-test README update ${update}</p>\n`);
+  await writeFile(join(directory, 'README.html'), markedContent(bytes, `<p>Scope load-test README update ${update}</p>\n`));
+}
+
+export function markedContent(bytes, marker) {
   const content = Buffer.alloc(bytes, 'x');
-  marker.copy(content, 0, 0, Math.min(marker.length, content.length));
-  await writeFile(join(directory, 'README.html'), content);
+  Buffer.from(marker).copy(content);
+  return content;
 }

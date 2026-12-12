@@ -152,17 +152,16 @@ if [[ -d "$HOME/.cargo/bin" ]]; then
   export PATH="$HOME/.cargo/bin:$PATH"
 fi
 
+fail() {
+  echo "$1" >&2
+  exit 1
+}
+
 get_clerk_issuer() {
   local publishable_key payload mod clerk_host
   publishable_key="$(read_dotenv_value "$WEB_ENV_FILE" "VITE_CLERK_PUBLISHABLE_KEY")"
-  if [[ -z "$publishable_key" ]]; then
-    echo "web/.env.local must define VITE_CLERK_PUBLISHABLE_KEY" >&2
-    exit 1
-  fi
-  if [[ "$publishable_key" != pk_test_* ]]; then
-    echo "local dev requires a Clerk development publishable key (pk_test_)" >&2
-    exit 1
-  fi
+  [[ -n "$publishable_key" ]] || fail "web/.env.local must define VITE_CLERK_PUBLISHABLE_KEY"
+  [[ "$publishable_key" == pk_test_* ]] || fail "local dev requires a Clerk development publishable key (pk_test_)"
 
   payload="${publishable_key#pk_test_}"
   payload="${payload//_/\/}"
@@ -174,25 +173,18 @@ get_clerk_issuer() {
     payload="${payload}="
   fi
 
-  if ! clerk_host="$(printf '%s' "$payload" | base64 --decode 2>/dev/null)"; then
-    echo "VITE_CLERK_PUBLISHABLE_KEY is not valid base64url" >&2
-    exit 1
-  fi
+  clerk_host="$(printf '%s' "$payload" | base64 --decode 2>/dev/null)" ||
+    fail "VITE_CLERK_PUBLISHABLE_KEY is not valid base64url"
   clerk_host="${clerk_host%$}"
-  if [[ "$clerk_host" != *.clerk.accounts.dev ]]; then
-    echo "local dev Clerk issuer must end with .clerk.accounts.dev, got $clerk_host" >&2
-    exit 1
-  fi
+  [[ "$clerk_host" == *.clerk.accounts.dev ]] ||
+    fail "local dev Clerk issuer must end with .clerk.accounts.dev, got $clerk_host"
   printf 'https://%s\n' "$clerk_host"
 }
 
 get_dev_user_email() {
   local email
   email="$(read_dotenv_value "$ENV_FILE" "SCOPE_DEV_USER_EMAIL")"
-  if [[ -z "$email" ]]; then
-    echo "root .env.local must define SCOPE_DEV_USER_EMAIL for seeded local repos" >&2
-    exit 1
-  fi
+  [[ -n "$email" ]] || fail "root .env.local must define SCOPE_DEV_USER_EMAIL for seeded local repos"
   printf '%s\n' "$email"
 }
 
@@ -221,33 +213,23 @@ get_tailnet_origin() {
   value="$(read_dotenv_value "$ENV_FILE" "$name")"
   value="${value%/}"
   if [[ -n "$value" && ! "$value" =~ ^https://[^/]+$ ]]; then
-    echo "$name must be an https origin such as https://host.example.ts.net:8443, got $value" >&2
-    exit 1
+    fail "$name must be an https origin such as https://host.example.ts.net:8443, got $value"
   fi
   printf '%s\n' "$value"
 }
 
-get_object_key() {
+ensure_key_file() {
   mkdir -p "$DATA_DIR"
-  if [[ ! -f "$KEY_FILE" ]]; then
-    openssl rand -base64 32 > "$KEY_FILE"
+  if [[ ! -f "$1" ]]; then
+    openssl rand -base64 32 > "$1"
   fi
-  tr -d '\r\n' < "$KEY_FILE"
-}
-
-ensure_media_keys() {
-  mkdir -p "$DATA_DIR"
-  if [[ ! -f "$MEDIA_KEY_FILE" ]]; then
-    openssl rand -base64 32 > "$MEDIA_KEY_FILE"
-  fi
-  chmod 0600 "$MEDIA_KEY_FILE"
 }
 
 assert_command() {
-  if ! command -v "$1" >/dev/null 2>&1; then
-    echo "$1 is required for local dev" >&2
-    exit 1
-  fi
+  local tool
+  for tool; do
+    command -v "$tool" >/dev/null 2>&1 || fail "$tool is required for local dev"
+  done
 }
 
 port_owner() {
@@ -258,14 +240,9 @@ port_owner() {
 }
 
 assert_port_free() {
-  local port="$1"
-  local name="$2"
   local owner
-  owner="$(port_owner "$port")"
-  if [[ -n "$owner" ]]; then
-    echo "$name port $port is already in use by PID $owner" >&2
-    exit 1
-  fi
+  owner="$(port_owner "$1")"
+  [[ -z "$owner" ]] || fail "$2 port $1 is already in use by PID $owner"
 }
 
 stop_owned_processes() {
@@ -288,6 +265,7 @@ down() {
 write_runner_preamble() {
   local runner="$1"
   local workdir="$2"
+  local mode="$3"
   cat > "$runner" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
@@ -298,26 +276,34 @@ while IFS='=' read -r name _; do
   esac
 done < <(env)
 EOF
+  chmod "$mode" "$runner"
+}
+
+export_dotenv_values() {
+  local file="$1" runner="$2" name value
+  shift 2
+  for name; do
+    value="$(read_dotenv_value "$file" "$name")"
+    if [[ -n "$value" ]]; then
+      printf 'export %s=%q\n' "$name" "$value" >> "$runner"
+    fi
+  done
 }
 
 write_api_runner() {
-  local issuer="$1"
-  local dev_email="$2"
-  local dev_handle="$3"
-  local object_key="$4"
-  local database_url tailnet_api_origin tailnet_web_origin
+  local issuer dev_email dev_handle object_key database_url tailnet_api_origin tailnet_web_origin
+  issuer="$(get_clerk_issuer)"
+  dev_email="$(get_dev_user_email)"
+  dev_handle="$(get_dev_user_handle)"
+  object_key="$(ensure_key_file "$KEY_FILE"; tr -d '\r\n' < "$KEY_FILE")"
   database_url="$(stack_database_url)"
   tailnet_api_origin="$(get_tailnet_origin SCOPE_DEV_TAILNET_API_ORIGIN)"
   tailnet_web_origin="$(get_tailnet_origin SCOPE_DEV_TAILNET_WEB_ORIGIN)"
   local runner="$STATE_DIR/api.sh"
 
-  if [[ -z "$database_url" ]]; then
-    echo "DATABASE_URL is required for local development" >&2
-    exit 1
-  fi
+  [[ -n "$database_url" ]] || fail "DATABASE_URL is required for local development"
 
-  write_runner_preamble "$runner" "$ROOT"
-  chmod 700 "$runner"
+  write_runner_preamble "$runner" "$ROOT" 700
   printf 'export SCOPE_DEV_TAILNET_API_ORIGIN=%q\n' "$tailnet_api_origin" >> "$runner"
   cat >> "$runner" <<EOF
 export SCOPE_ENV="local"
@@ -339,14 +325,8 @@ export CLERK_AUTHORIZED_PARTIES="$LOCAL_WEB_ORIGIN${tailnet_web_origin:+,$tailne
 export SCOPE_DEV_USER_EMAIL="$dev_email"
 EOF
   printf 'export DATABASE_URL=%q\n' "$database_url" >> "$runner"
-  local name value
-  for name in SCOPE_GITHUB_APP_ID SCOPE_GITHUB_APP_SLUG SCOPE_GITHUB_APP_PRIVATE_KEY \
-    SCOPE_GITHUB_APP_CLIENT_ID SCOPE_GITHUB_APP_CLIENT_SECRET SCOPE_GITHUB_WEBHOOK_SECRET; do
-    value="$(read_dotenv_value "$ENV_FILE" "$name")"
-    if [[ -n "$value" ]]; then
-      printf 'export %s=%q\n' "$name" "$value" >> "$runner"
-    fi
-  done
+  export_dotenv_values "$ENV_FILE" "$runner" SCOPE_GITHUB_APP_ID SCOPE_GITHUB_APP_SLUG SCOPE_GITHUB_APP_PRIVATE_KEY \
+    SCOPE_GITHUB_APP_CLIENT_ID SCOPE_GITHUB_APP_CLIENT_SECRET SCOPE_GITHUB_WEBHOOK_SECRET
   if [[ -n "$dev_handle" ]]; then
     printf 'export SCOPE_DEV_USER_HANDLE=%q\n' "$dev_handle" >> "$runner"
   else
@@ -366,9 +346,9 @@ write_media_worker_runner() {
   local database_url runner
   database_url="$(stack_database_url)"
   runner="$STATE_DIR/media-worker.sh"
-  [[ -n "$database_url" ]] || { echo "DATABASE_URL is required for the media worker" >&2; exit 1; }
+  [[ -n "$database_url" ]] || fail "DATABASE_URL is required for the media worker"
 
-  write_runner_preamble "$runner" "$ROOT"
+  write_runner_preamble "$runner" "$ROOT" +x
   cat >> "$runner" <<EOF
 export PORT="$MEDIA_WORKER_PORT"
 export SCOPE_MEDIA_OBJECT_STORE="filesystem"
@@ -377,7 +357,6 @@ export SCOPE_MEDIA_ENCRYPTION_KEY="\$(tr -d '\\r\\n' < "$MEDIA_KEY_FILE")"
 EOF
   printf 'export DATABASE_URL=%q\n' "$database_url" >> "$runner"
   printf 'exec %q\n' "$LOCAL_BIN_DIR/scope-media-worker" >> "$runner"
-  chmod +x "$runner"
 }
 
 write_web_runner() {
@@ -387,21 +366,14 @@ write_web_runner() {
   tailnet_web_host="${tailnet_web_origin#*://}"
   tailnet_web_host="${tailnet_web_host%%:*}"
 
-  write_runner_preamble "$runner" "$ROOT/web"
-  chmod 700 "$runner"
+  write_runner_preamble "$runner" "$ROOT/web" 700
   cat >> "$runner" <<EOF
 export SCOPE_API_INTERNAL_URL="$LOCAL_API_ORIGIN"
 export SCOPE_API_PUBLIC_URL="${tailnet_api_origin:-$LOCAL_API_ORIGIN}"
 export VITE_SCOPE_WEB_FORCE_SIGNED_OUT="$((1 - SIGNED_IN))"
 ${tailnet_web_host:+export SCOPE_WEB_ALLOWED_HOST="$tailnet_web_host"}
 EOF
-  local name value
-  for name in VITE_CLERK_PUBLISHABLE_KEY CLERK_SECRET_KEY; do
-    value="$(read_dotenv_value "$WEB_ENV_FILE" "$name")"
-    if [[ -n "$value" ]]; then
-      printf 'export %s=%q\n' "$name" "$value" >> "$runner"
-    fi
-  done
+  export_dotenv_values "$WEB_ENV_FILE" "$runner" VITE_CLERK_PUBLISHABLE_KEY CLERK_SECRET_KEY
   printf 'exec pnpm dev --host 0.0.0.0 --port %s --strictPort\n' "$WEB_PORT" >> "$runner"
 }
 
@@ -410,19 +382,8 @@ start_service() {
   setsid "$STATE_DIR/$service.sh" > "$STATE_DIR/$service.out.log" 2> "$STATE_DIR/$service.err.log" {CHECKOUT_LOCK}<&- &
   python3 "$ROOT/dev/local-process.py" record "$STATE_DIR/$service.pid" "$!"
   if [[ -n "$readiness" ]] && ! wait_http "$readiness" "$timeout"; then
-    echo "${service//-/ } did not become ready; see $STATE_DIR/$service.err.log" >&2
-    exit 1
+    fail "${service//-/ } did not become ready; see $STATE_DIR/$service.err.log"
   fi
-}
-
-prepare_local_schema() {
-  local issuer dev_email dev_handle object_key
-  issuer="$(get_clerk_issuer)"
-  dev_email="$(get_dev_user_email)"
-  dev_handle="$(get_dev_user_handle)"
-  object_key="$(get_object_key)"
-  write_api_runner "$issuer" "$dev_email" "$dev_handle" "$object_key"
-  SCOPE_DEV_MAINTENANCE_ONLY=1 "$STATE_DIR/api.sh"
 }
 
 build_local_services() {
@@ -441,10 +402,7 @@ build_local_services() {
   fi
   local binary
   for binary in "${binaries[@]}"; do
-    if [[ ! -x "$LOCAL_BIN_DIR/$binary" ]]; then
-      echo "missing or non-executable local stack binary: $LOCAL_BIN_DIR/$binary" >&2
-      exit 1
-    fi
+    [[ -x "$LOCAL_BIN_DIR/$binary" ]] || fail "missing or non-executable local stack binary: $LOCAL_BIN_DIR/$binary"
   done
   local services=("api=$LOCAL_BIN_DIR/api")
   if (( WITH_MEDIA )); then
@@ -470,18 +428,13 @@ wait_http() {
 }
 
 doctor() {
-  local tool
   if [[ -z "$LOCAL_BIN_DIR" ]]; then
     assert_command cargo
   fi
-  for tool in curl flock git node npm openssl python3 setsid ss; do
-    assert_command "$tool"
-  done
+  assert_command curl flock git node npm openssl python3 setsid ss
   if (( WITH_MEDIA )); then
-    for tool in "${SCOPE_MEDIA_FFMPEG:-ffmpeg}" "${SCOPE_MEDIA_FFPROBE:-ffprobe}" \
-      "${SCOPE_MEDIA_HEIF_CONVERT:-heif-convert}" "${SCOPE_MEDIA_HEIF_INFO:-heif-info}"; do
-      assert_command "$tool"
-    done
+    assert_command "${SCOPE_MEDIA_FFMPEG:-ffmpeg}" "${SCOPE_MEDIA_FFPROBE:-ffprobe}" \
+      "${SCOPE_MEDIA_HEIF_CONVERT:-heif-convert}" "${SCOPE_MEDIA_HEIF_INFO:-heif-info}"
   fi
 
   local issuer dev_email secret_key
@@ -490,10 +443,7 @@ doctor() {
   if [[ "${SCOPE_DEV_HEADLESS_E2E:-0}" != "1" ]]; then
     assert_command pnpm
     secret_key="$(read_dotenv_value "$WEB_ENV_FILE" "CLERK_SECRET_KEY")"
-    if [[ -z "$secret_key" || "$secret_key" != sk_test_* ]]; then
-      echo "web/.env.local must define a Clerk development secret key (sk_test_)" >&2
-      exit 1
-    fi
+    [[ "$secret_key" == sk_test_* ]] || fail "web/.env.local must define a Clerk development secret key (sk_test_)"
   fi
 
   echo "doctor ok"
@@ -516,18 +466,14 @@ mint_bench_auth_token() {
 }
 
 bench() {
-  assert_command curl
-  assert_command git
-  assert_command node
+  assert_command curl git node
 
   local bench_api_origin
   bench_api_origin="${SCOPE_BENCH_API_URL:-$LOCAL_API_ORIGIN}"
   bench_api_origin="${bench_api_origin%/}"
 
-  if ! wait_http "$bench_api_origin/readyz" 5; then
-    echo "api is not ready at $bench_api_origin; run ./dev/scope-dev up first or set SCOPE_BENCH_API_URL" >&2
-    exit 1
-  fi
+  wait_http "$bench_api_origin/readyz" 5 ||
+    fail "api is not ready at $bench_api_origin; run ./dev/scope-dev up first or set SCOPE_BENCH_API_URL"
 
   local dev_email dev_handle
   dev_email="$(get_dev_user_email)"
@@ -573,7 +519,8 @@ up() {
     assert_port_free "$WEB_PORT" "web"
   fi
   mkdir -p "$STATE_DIR" "$DATA_DIR" "$MEDIA_OBJECT_DIR"
-  ensure_media_keys
+  ensure_key_file "$MEDIA_KEY_FILE"
+  chmod 0600 "$MEDIA_KEY_FILE"
   local service
   for service in api web media-worker; do
     rm -f "$STATE_DIR/$service.out.log" "$STATE_DIR/$service.err.log"
@@ -582,7 +529,8 @@ up() {
   if (( SLOT != 0 )); then
     with_stacks_lock recreate_owned_database
   fi
-  prepare_local_schema
+  write_api_runner
+  SCOPE_DEV_MAINTENANCE_ONLY=1 "$STATE_DIR/api.sh"
   start_service api "$LOCAL_API_ORIGIN/readyz" 45
   if (( WITH_MEDIA )); then
     write_media_worker_runner
@@ -602,35 +550,23 @@ up() {
   fi
 }
 
-identity_arguments() {
-  printf '%s\n' --root "$ROOT" --state "$STATE_DIR" \
+identity() {
+  local arguments=(--root "$ROOT" --state "$STATE_DIR" \
     --port "api=$API_PORT" \
     --port "media-worker=$MEDIA_WORKER_PORT" --port "web=$WEB_PORT" \
     --private "web=$(get_tailnet_origin SCOPE_DEV_TAILNET_WEB_ORIGIN)" \
-    --private "api=$(get_tailnet_origin SCOPE_DEV_TAILNET_API_ORIGIN)"
-}
-
-stack_header() {
+    --private "api=$(get_tailnet_origin SCOPE_DEV_TAILNET_API_ORIGIN)")
   if (( SLOT == 0 )); then
     echo "stack: primary"
   else
     echo "stack: isolated slot $SLOT, database $(isolated_database name)"
   fi
+  python3 "$ROOT/dev/local-identity.py" "$1" "${arguments[@]}" "${@:2}"
 }
 
 status() {
-  local arguments
-  mapfile -t arguments < <(identity_arguments)
-  stack_header
-  python3 "$ROOT/dev/local-identity.py" status "${arguments[@]}"
+  identity status
   echo "expiry process: $(python3 "$ROOT/dev/local-process.py" status "$STATE_DIR/expiry.pid")"
-}
-
-verify() {
-  local arguments
-  mapfile -t arguments < <(identity_arguments)
-  stack_header
-  python3 "$ROOT/dev/local-identity.py" verify "${arguments[@]}" ${CHANGE:+"$CHANGE"}
 }
 
 reset() {
@@ -638,10 +574,7 @@ reset() {
   resolved_root="$(realpath -m "$ROOT")"
   for target in "$DATA_DIR" "$STATE_DIR"; do
     resolved_target="$(realpath -m "$target")"
-    if [[ "$resolved_target" != "$resolved_root"/* ]]; then
-      echo "refusing to remove data outside repo: $resolved_target" >&2
-      exit 1
-    fi
+    [[ "$resolved_target" == "$resolved_root"/* ]] || fail "refusing to remove data outside repo: $resolved_target"
   done
   down
   rm -rf -- "$DATA_DIR" "$STATE_DIR"
@@ -654,6 +587,6 @@ case "$COMMAND" in
   up) up ;;
   down) down; echo "local dev stopped" ;;
   status) status ;;
-  verify) verify ;;
+  verify) identity verify ${CHANGE:+"$CHANGE"} ;;
   reset) reset ;;
 esac

@@ -58,11 +58,6 @@ export function configuration(env = process.env) {
   };
 }
 
-export function publicConfig(config) {
-  const { token: _token, ...safe } = config;
-  return safe;
-}
-
 function stageList(value) {
   try { return parseStages(value); }
   catch (error) { throw new Error(`SCOPE_AGENT_STAGES ${error.message}`); }
