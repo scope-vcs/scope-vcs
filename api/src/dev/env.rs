@@ -12,6 +12,7 @@ pub(super) const SCOPE_ENV_ENV: &str = "SCOPE_ENV";
 pub(super) const LOCAL_SCOPE_ENV: &str = "local";
 pub(super) const SCOPE_DEV_USER_EMAIL_ENV: &str = "SCOPE_DEV_USER_EMAIL";
 pub(super) const SCOPE_DEV_USER_HANDLE_ENV: &str = "SCOPE_DEV_USER_HANDLE";
+const SCOPE_DEV_TAILNET_API_ORIGIN_ENV: &str = "SCOPE_DEV_TAILNET_API_ORIGIN";
 
 #[derive(Clone, Debug)]
 pub(super) struct LocalDevSettings {
@@ -34,6 +35,7 @@ struct DevEnvSnapshot {
     database_url: Option<String>,
     app_origin: Option<String>,
     api_public_url: Option<String>,
+    tailnet_api_origin: Option<String>,
     clerk_issuer: Option<String>,
     clerk_authorized_parties: Option<String>,
     railway_environment_name: Option<String>,
@@ -49,6 +51,7 @@ impl DevEnvSnapshot {
             database_url: non_empty_env(DATABASE_URL),
             app_origin: non_empty_env(SCOPE_APP_ORIGIN_ENV),
             api_public_url: non_empty_env(SCOPE_API_PUBLIC_URL_ENV),
+            tailnet_api_origin: non_empty_env(SCOPE_DEV_TAILNET_API_ORIGIN_ENV),
             clerk_issuer: non_empty_env(CLERK_ISSUER_ENV),
             clerk_authorized_parties: non_empty_env(CLERK_AUTHORIZED_PARTIES_ENV),
             railway_environment_name: non_empty_env("RAILWAY_ENVIRONMENT_NAME"),
@@ -65,8 +68,12 @@ fn validate_snapshot(snapshot: &DevEnvSnapshot) -> anyhow::Result<LocalDevSettin
         snapshot.scope_env.as_deref(),
         LOCAL_SCOPE_ENV,
     )?;
-    let app_origin = require_localhost_origin(SCOPE_APP_ORIGIN_ENV, &snapshot.app_origin)?;
-    require_localhost_origin(SCOPE_API_PUBLIC_URL_ENV, &snapshot.api_public_url)?;
+    let app_origin = require_local_origin(SCOPE_APP_ORIGIN_ENV, &snapshot.app_origin, None)?;
+    require_local_origin(
+        SCOPE_API_PUBLIC_URL_ENV,
+        &snapshot.api_public_url,
+        snapshot.tailnet_api_origin.as_deref(),
+    )?;
 
     if snapshot.railway_environment_name.is_some() || snapshot.railway_project_id.is_some() {
         anyhow::bail!("{SCOPE_ENV_ENV}=local cannot run with Railway environment variables");
@@ -90,14 +97,28 @@ fn validate_snapshot(snapshot: &DevEnvSnapshot) -> anyhow::Result<LocalDevSettin
     })
 }
 
-fn require_localhost_origin<'a>(name: &str, value: &'a Option<String>) -> anyhow::Result<&'a str> {
+fn require_local_origin<'a>(
+    name: &str,
+    value: &'a Option<String>,
+    tailnet_origin: Option<&str>,
+) -> anyhow::Result<&'a str> {
     let origin = required(name, value)?;
-    let is_localhost_origin = url::Url::parse(origin).is_ok_and(|url| {
-        url.scheme() == "http"
-            && url.host_str() == Some("localhost")
-            && url.origin().ascii_serialization() == origin
+    let allowed = url::Url::parse(origin).is_ok_and(|url| {
+        url.origin().ascii_serialization() == origin
+            && match (url.scheme(), url.host_str()) {
+                ("http", Some("localhost")) => true,
+                ("https", Some(host)) => {
+                    tailnet_origin == Some(origin) && host.ends_with(".ts.net")
+                }
+                _ => false,
+            }
     });
-    if !is_localhost_origin {
+    if !allowed {
+        if tailnet_origin.is_some() {
+            anyhow::bail!(
+                "{name} must be an http://localhost:<port> origin or match the HTTPS .ts.net origin in {SCOPE_DEV_TAILNET_API_ORIGIN_ENV}"
+            );
+        }
         anyhow::bail!("{name} must be an http://localhost:<port> origin in local dev");
     }
     Ok(origin)
@@ -148,6 +169,38 @@ fn dev_seed_user(snapshot: &DevEnvSnapshot) -> anyhow::Result<DevSeedUser> {
 mod tests {
     use super::*;
     use crate::config::{LOCAL_API_ORIGIN, LOCAL_APP_ORIGIN};
+
+    #[test]
+    fn only_the_configured_tailnet_api_origin_is_allowed_in_local_dev() {
+        let api = "https://machine.example.ts.net:48090";
+        let mut snapshot = DevEnvSnapshot {
+            api_public_url: Some(api.into()),
+            ..local_snapshot()
+        };
+        assert!(validate_snapshot(&snapshot).is_err());
+        snapshot.tailnet_api_origin = Some(api.into());
+        validate_snapshot(&snapshot).unwrap();
+
+        let remote_app = DevEnvSnapshot {
+            app_origin: Some(api.into()),
+            clerk_authorized_parties: Some(api.into()),
+            tailnet_api_origin: Some(api.into()),
+            ..local_snapshot()
+        };
+        assert!(validate_snapshot(&remote_app).is_err());
+
+        snapshot.api_public_url = Some("https://machine.example.ts.net:48100".into());
+        assert!(validate_snapshot(&snapshot).is_err());
+        for invalid in [
+            "http://machine.example.ts.net:48090",
+            "https://machine.example.ts.net.attacker.com",
+            "https://machine.example.ts.net:48090/path",
+        ] {
+            snapshot.api_public_url = Some(invalid.into());
+            snapshot.tailnet_api_origin = Some(invalid.into());
+            assert!(validate_snapshot(&snapshot).is_err(), "{invalid}");
+        }
+    }
 
     #[test]
     fn local_runtime_rejects_unsafe_or_incomplete_settings() {

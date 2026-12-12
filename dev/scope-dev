@@ -46,7 +46,7 @@ primary checkout's.
 optional configuration in .env.local, for reaching the primary stack from
 another device through a proxy such as `tailscale serve`:
   SCOPE_DEV_TAILNET_WEB_ORIGIN    origin that proxies to http://localhost:3000
-  SCOPE_DEV_TAILNET_API_ORIGIN    origin that proxies to http://localhost:8080
+  SCOPE_DEV_TAILNET_API_ORIGIN    HTTPS .ts.net origin that proxies to http://localhost:8080
 The web dev server accepts the web origin's host automatically.
 
 optional configuration in .env.local, for connecting repositories to GitHub
@@ -318,6 +318,7 @@ write_api_runner() {
 
   write_runner_preamble "$runner" "$ROOT"
   chmod 700 "$runner"
+  printf 'export SCOPE_DEV_TAILNET_API_ORIGIN=%q\n' "$tailnet_api_origin" >> "$runner"
   cat >> "$runner" <<EOF
 export SCOPE_ENV="local"
 export SCOPE_OBJECT_STORE="filesystem"
@@ -326,7 +327,7 @@ export SCOPE_OBJECT_STORE_DIR="$OBJECT_DIR"
 export SCOPE_OBJECT_ENCRYPTION_KEY="$object_key"
 export PORT="$API_PORT"
 export SCOPE_APP_ORIGIN="$LOCAL_WEB_ORIGIN"
-export SCOPE_API_PUBLIC_URL="${tailnet_api_origin:-$LOCAL_API_ORIGIN}"
+export SCOPE_API_PUBLIC_URL="\${SCOPE_DEV_TAILNET_API_ORIGIN:-$LOCAL_API_ORIGIN}"
 export SCOPE_MEDIA_OBJECT_STORE="filesystem"
 export SCOPE_MEDIA_OBJECT_STORE_DIR="$MEDIA_OBJECT_DIR"
 if [[ -f "$MEDIA_KEY_FILE" ]]; then
