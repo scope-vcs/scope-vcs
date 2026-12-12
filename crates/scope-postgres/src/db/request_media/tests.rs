@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     db::{CatalogFixture, MetadataStore, TestDatabaseTarget},
-    error::PostgresErrorKind,
+    error::{PostgresError, PostgresErrorKind},
 };
 use scope_domain::{
     account::UserAccount,
@@ -9,7 +9,7 @@ use scope_domain::{
     requests::{
         RequestActorRole, StartRequestInput,
         attachments::{
-            RequestAttachmentImageMetadata, RequestAttachmentPartReceipt,
+            RequestAttachmentImageMetadata, RequestAttachmentLimits, RequestAttachmentPartReceipt,
             RequestAttachmentProcessingLane, RequestAttachmentSource, RequestAttachmentStagedPart,
             RequestAttachmentTarget,
         },
@@ -98,18 +98,7 @@ async fn prepare_attachment(
     request_id: &str,
     attachment_id: &str,
     now_unix: u64,
-) -> PreparedRequestAttachment {
-    prepare_attachment_as(fixture, request_id, attachment_id, "image/png", now_unix).await
-}
-
-async fn prepare_attachment_as(
-    fixture: &Fixture,
-    request_id: &str,
-    attachment_id: &str,
-    media_type: &str,
-    now_unix: u64,
-) -> PreparedRequestAttachment {
-    let extension = media_type.rsplit('/').next().unwrap();
+) -> Result<PreparedRequestAttachment, PostgresError> {
     fixture
         .store
         .media()
@@ -120,14 +109,13 @@ async fn prepare_attachment_as(
             request_id: request_id.to_string(),
             actor_user_id: OWNER_ID.to_string(),
             target: RequestAttachmentTarget::Description,
-            filename: format!("{attachment_id}.{extension}"),
-            declared_media_type: media_type.to_string(),
+            filename: format!("{attachment_id}.png"),
+            declared_media_type: "image/png".into(),
             size_bytes: 4,
             sha256: SOURCE_SHA256.to_string(),
             now_unix,
         })
         .await
-        .unwrap()
 }
 
 fn png_source() -> RequestAttachmentSource {
@@ -160,18 +148,9 @@ async fn upload_attachment(
     attachment_id: &str,
     now_unix: u64,
 ) {
-    upload_attachment_as(fixture, request_id, attachment_id, "image/png", now_unix).await;
-}
-
-async fn upload_attachment_as(
-    fixture: &Fixture,
-    request_id: &str,
-    attachment_id: &str,
-    media_type: &str,
-    now_unix: u64,
-) {
-    let prepared =
-        prepare_attachment_as(fixture, request_id, attachment_id, media_type, now_unix).await;
+    let prepared = prepare_attachment(fixture, request_id, attachment_id, now_unix)
+        .await
+        .unwrap();
     let stored_part = part(attachment_id, "part-1");
     assert_eq!(
         fixture
@@ -234,7 +213,9 @@ fn attachment_markdown(attachment_id: &str) -> String {
 async fn upload_part_reservation_is_idempotent_and_fences_expired_writers() {
     let fixture = fixture();
     start_request(&fixture, "lease_request", "lease-request", 1).await;
-    let prepared = prepare_attachment(&fixture, "lease_request", "lease_attachment", 10).await;
+    let prepared = prepare_attachment(&fixture, "lease_request", "lease_attachment", 10)
+        .await
+        .unwrap();
     let first = part("lease_attachment", "first");
     let replacement = part("lease_attachment", "replacement");
 
@@ -387,6 +368,60 @@ async fn upload_part_reservation_is_idempotent_and_fences_expired_writers() {
         abandoned.try_get::<String>("", "object_key").unwrap(),
         first.object_key
     );
+}
+
+#[tokio::test]
+async fn replacing_description_attachments_frees_upload_slots_before_cleanup() {
+    let fixture = fixture();
+    let request_id = "proof_request";
+    start_request(&fixture, request_id, "proof-request", 1).await;
+    let limits = RequestAttachmentLimits::default();
+    let mut screenshots = Vec::new();
+    for index in 0..limits.max_attachments_per_content {
+        let id = format!("screenshot_{index}");
+        upload_attachment(&fixture, request_id, &id, 10).await;
+        screenshots.push(attachment_markdown(&id));
+    }
+    let error = prepare_attachment(&fixture, request_id, "overflow", 15)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind, PostgresErrorKind::InvalidInput);
+
+    let edit = async |before: &str, after: &str, now_unix: u64| {
+        crate::db::test_support::request_fixtures::identity_edited(
+            &fixture.store.requests(),
+            scope_domain::requests::EditRequestIdentityInput {
+                request_id: request_id.into(),
+                actor_user_id: OWNER_ID.into(),
+                event_id: format!("event_edit_{now_unix}"),
+                title: None,
+                description_markdown: Some(after.into()),
+                expected_description_markdown: Some(before.into()),
+                now_unix,
+            },
+        )
+        .await;
+    };
+    let original = screenshots.join("\n");
+    edit("", &original, 20).await;
+    upload_attachment(&fixture, request_id, "replacement", 30).await;
+    let replacement = attachment_markdown("replacement");
+    edit(&original, &replacement, 40).await;
+
+    upload_attachment(&fixture, request_id, "next", 50).await;
+    edit(
+        &replacement,
+        &format!("{}\n{}", screenshots[0], attachment_markdown("next")),
+        60,
+    )
+    .await;
+    let expired = fixture
+        .store
+        .media()
+        .enqueue_expired_attachment_cleanup(40 + limits.unbound_attachment_ttl_seconds)
+        .await
+        .unwrap();
+    assert_eq!(expired as usize, screenshots.len() - 1);
 }
 
 #[tokio::test]

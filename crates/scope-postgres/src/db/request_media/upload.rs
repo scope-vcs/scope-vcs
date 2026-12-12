@@ -283,10 +283,7 @@ where
              WHERE attachment.request_id = $1
                AND attachment.uploader_user_id = $2
                AND attachment.target_json = $3
-               AND NOT EXISTS (
-                    SELECT 1 FROM scope_request_media_bindings binding
-                    WHERE binding.attachment_id = attachment.id
-               )
+               AND NOT attachment.has_been_bound
                AND NOT EXISTS (
                     SELECT 1 FROM scope_request_media_cleanup_jobs cleanup
                     WHERE cleanup.attachment_id = attachment.id
@@ -462,4 +459,68 @@ pub(super) fn authorize_active_upload(
         return Err(PostgresError::conflict("request attachment upload expired"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{db::migration_tests::isolated_database, migrations};
+    use sea_orm_migration::MigratorTrait;
+
+    #[tokio::test]
+    async fn upgrade_counts_only_drafts_and_ambiguous_same_second_removals_as_pending() {
+        let (_, db, _lease) = isolated_database().await;
+        let through_m0149 = 4;
+        migrations::Migrator::up(db.as_ref(), Some(through_m0149))
+            .await
+            .unwrap();
+        db.execute_unprepared(
+            r#"INSERT INTO scope_request_media_attachments (
+                   id, repository_id, request_id, uploader_user_id, upload_id, operation_id,
+                   target_json, filename, declared_media_type, kind, size_bytes, sha256, state,
+                   original_manifest_id, reserved_source_bytes, reserved_derivative_bytes,
+                   created_at_unix, updated_at_unix, upload_expires_at_unix, unbound_expires_at_unix
+               )
+               SELECT id, 'repo', 'request', 'owner', id, id, '"Description"', 'proof.png',
+                      'image/png', 'Photo', 4, repeat('a', 64), 'Uploaded', id || ':original',
+                      4, 0, 1, 10, 900, unbound_at + 604800
+               FROM (VALUES ('draft', 10), ('published', NULL), ('removed', 11),
+                            ('same_second', 10)) AS uploads(id, unbound_at);
+               INSERT INTO scope_request_media_manifests (
+                   id, attachment_id, media_type, size_bytes, sha256, completed_at_unix
+               ) SELECT original_manifest_id, id, declared_media_type, size_bytes, sha256, 10
+                 FROM scope_request_media_attachments;
+               INSERT INTO scope_request_media_bindings (
+                   attachment_id, request_id, target_key, target_kind, bound_at_unix
+               ) VALUES ('published', 'request', 'description', 'Description', 10);"#,
+        )
+        .await
+        .unwrap();
+
+        migrations::apply_in_maintenance(db.as_ref(), Default::default())
+            .await
+            .unwrap();
+
+        let bound = db
+            .query_one_raw(Statement::from_string(
+                DatabaseBackend::Postgres,
+                "SELECT array_agg(id ORDER BY id) AS ids
+                 FROM scope_request_media_attachments WHERE has_been_bound",
+            ))
+            .await
+            .unwrap()
+            .unwrap()
+            .try_get::<Vec<String>>("", "ids")
+            .unwrap();
+        assert_eq!(bound, ["published", "removed"]);
+        let pending = count_target_attachments(
+            db.as_ref(),
+            "request",
+            "owner",
+            &RequestAttachmentTarget::Description,
+        )
+        .await
+        .unwrap();
+        assert_eq!(pending, 2);
+    }
 }

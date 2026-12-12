@@ -4,5 +4,6 @@
   "m0147_native_push_receipts.rs": "3208e6215beabc1116d33b4b7e474dffeaada07adae463a411001abe42f349a3",
   "m0148_native_history.rs": "ab3a61e4afef657a184dbcfb7c0e43428c28c6ceccc4c4b2287b4246fe1293a4",
   "m0148_native_history.sql": "d1fdc38c08352c7e561731f08a2867575d4d39b9d66cec7f13731e028c4b2080",
-  "m0149_slab_replacement.rs": "9bb2c71921c4818628429bcf0296755f5fb7fe23e9d9037765731308e2059ecd"
+  "m0149_slab_replacement.rs": "9bb2c71921c4818628429bcf0296755f5fb7fe23e9d9037765731308e2059ecd",
+  "m0150_request_attachment_binding_history.rs": "65299e34f45d4430b39c12159c8bad60629e14bbe21c4b36adc09c2c0f9fc8e1"
 }
