@@ -7,14 +7,11 @@ pub(crate) mod github_export;
 mod manifest_pages;
 mod merge;
 mod objects;
-mod paths;
 mod read;
 mod rebuild;
-mod redaction;
 pub(crate) mod replacement;
 pub(crate) mod request_merge;
 pub(crate) mod request_reads;
-pub(crate) mod request_tree;
 mod requests;
 mod revisions;
 pub(crate) mod rotation;
@@ -22,7 +19,6 @@ pub(crate) mod rotation;
 pub(crate) mod seed;
 mod slab_reads;
 mod storage;
-mod sync_cursor;
 pub(crate) mod web;
 mod write;
 
@@ -100,7 +96,7 @@ pub(crate) async fn merge_dependency_request(
     state: &AppState,
     incarnation: &scope_domain::repository::RepositoryIncarnation,
     config: &scope_domain::repo_config::RepoConfig,
-    request: (&paths::ZoneOps, &ZoneSeqs, Option<&paths::ZoneOps>),
+    request: (&write::ZoneOps, &ZoneSeqs, Option<&write::ZoneOps>),
     onto: &ZoneSeqs,
 ) -> Result<merge::MergedOnto, ApiError> {
     let repo = NativeRepo::new(

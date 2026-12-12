@@ -2,7 +2,7 @@ use super::{Anchor, BARE_REPO, Blobs, Content, InvalidAnchor, Plan, Planned, SYS
 use crate::{
     error::ApiError,
     git::command::{
-        git_command_output_with_timeout, prepare_git_subprocess, record_git_exit,
+        git_command_output_with_timeout, init_bare, prepare_git_subprocess, record_git_exit,
         truncated_git_stderr,
     },
 };
@@ -200,17 +200,6 @@ pub(super) fn write_object(repo: &Path, kind: &str, body: &[u8]) -> Result<Strin
     Ok(oid)
 }
 
-fn init(repo: &Path, timeout: Duration) -> Result<(), ApiError> {
-    git_command_output_with_timeout(
-        Command::new("git")
-            .args(["init", "--bare", "--quiet", "--initial-branch=main"])
-            .arg(repo),
-        None,
-        timeout,
-    )
-    .map(drop)
-}
-
 fn write_anchors<'a>(
     repo: &Path,
     anchors: impl IntoIterator<Item = (&'a Anchor, bool)>,
@@ -237,7 +226,7 @@ pub(super) fn advertise(
     chain: Vec<Anchor>,
     timeout: Duration,
 ) -> Result<(), ApiError> {
-    init(repo, timeout)?;
+    init_bare(repo, timeout)?;
     let root = chain.len().saturating_sub(1);
     write_anchors(
         repo,
@@ -400,7 +389,7 @@ pub(super) fn materialize(
     timeout: Duration,
 ) -> Result<(Vec<String>, Vec<InvalidAnchor>), ApiError> {
     let repo = root.join(BARE_REPO);
-    init(&repo, timeout)?;
+    init_bare(&repo, timeout)?;
     let marks = blobs
         .keys()
         .enumerate()

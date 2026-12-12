@@ -108,7 +108,7 @@ async fn advertised(
     let path = dir.path().join(BARE_REPO);
     let anchors = chain.iter().map(|anchor| anchor.commit.clone()).collect();
     let timeout = state.runtime_budgets.git_command_timeout();
-    crate::git::blocking::run(move || fast_import::advertise(&path, anchors, timeout)).await?;
+    crate::git::run_blocking(move || fast_import::advertise(&path, anchors, timeout)).await?;
     Ok(Some(ExportedRepo {
         repo: dir.path().join(BARE_REPO),
         _dir: dir,
@@ -197,7 +197,7 @@ pub(crate) async fn record_anchors(
         return Ok(false);
     }
     let timeout = state.runtime_budgets.git_command_timeout();
-    let anchors = crate::git::blocking::run(move || {
+    let anchors = crate::git::run_blocking(move || {
         let oids = states
             .iter()
             .map(|(.., oid)| oid.as_str())

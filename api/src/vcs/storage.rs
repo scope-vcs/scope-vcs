@@ -201,9 +201,8 @@ async fn stage_slabs(
             .iter()
             .map(|(id, bytes)| (*id, bytes.len() as u64))
             .collect::<BTreeMap<_, _>>();
-        let sealed = tokio::task::spawn_blocking(move || seal_slabs(&kek, objects))
-            .await
-            .map_err(|error| ApiError::internal_message(format!("slab task failed: {error}")))?
+        let sealed = blocking("slab task failed", move || seal_slabs(&kek, objects))
+            .await?
             .map_err(vcs_error)?;
         for (slab, ids) in sealed {
             let write = upload_slab(state, repo, &zone, slab).await?;
@@ -373,17 +372,14 @@ pub(super) async fn locate(
         let owned_repo_id = repo.repo_id.to_string();
         let owned_incarnation_id = repo.incarnation_id.to_string();
         let keys = state.vcs_master_keys.clone();
-        tokio::task::spawn_blocking(move || {
+        blocking("inline decrypt task failed", move || {
             let repo = Incarnation {
                 repo_id: &owned_repo_id,
                 incarnation_id: &owned_incarnation_id,
             };
             open_inline_batch(&keys, repo, sealed_items)
         })
-        .await
-        .map_err(|error| {
-            ApiError::internal_message(format!("inline decrypt task failed: {error}"))
-        })??
+        .await??
     } else {
         open_inline_batch(&state.vcs_master_keys, repo, sealed_items)?
     };
@@ -493,6 +489,15 @@ fn record_slab_io(operation: &str, started: Instant, bytes: u64, success: bool) 
         success,
         "object store operation timing"
     );
+}
+
+pub(super) async fn blocking<T: Send + 'static>(
+    failed: &str,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|error| ApiError::internal_message(format!("{failed}: {error}")))
 }
 
 #[cfg(test)]

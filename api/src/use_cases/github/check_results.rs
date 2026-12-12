@@ -173,13 +173,9 @@ pub(crate) async fn reconcile_github_checks_once(
         {
             continue;
         }
-        let Some(connection) = state
-            .metadata
-            .repositories()
-            .github_connection(&commit.repo_id)
-            .await?
-            .filter(|connection| connection.is_connected_to(commit.github_repository_id))
-        else {
+        let connected =
+            super::connected_github(state, &commit.repo_id, commit.github_repository_id);
+        let Some(connection) = connected.await? else {
             continue;
         };
         match refresh_commit_checks(state, &connection, &commit.commit_oid).await {

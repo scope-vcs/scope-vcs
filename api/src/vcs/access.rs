@@ -5,7 +5,7 @@ use scope_domain::{
     policy::ScopePath,
     repo_config::RepoConfig,
     repository::{
-        RepoLifecycleState,
+        RepoLifecycleState, RepoRecord,
         access::{MainPushMode, RepositoryAccess, RepositoryActor},
     },
     requests::{Request, RequestViewer, request_policy},
@@ -40,6 +40,11 @@ impl NativeRepo {
             view: view.clone(),
             zones,
         }
+    }
+
+    pub(super) fn from_record(record: &RepoRecord, repo_config: RepoConfig, view: &ViewId) -> Self {
+        let (repo_id, incarnation_id) = (record.id.clone(), record.incarnation_id.clone());
+        Self::new(repo_id, incarnation_id, repo_config, view)
     }
 
     pub(super) fn reads_zone(&self, zone: &ZoneId) -> bool {
@@ -122,9 +127,8 @@ pub(super) async fn native_repo_for_source(
     let context = &source.context;
     let repository_readable = context.can_read(public_files_visible);
     match (repository_readable, context.can_read_view(view), anonymous) {
-        (true, true, _) => Ok(NativeRepo::new(
-            context.record.id.clone(),
-            context.record.incarnation_id.clone(),
+        (true, true, _) => Ok(NativeRepo::from_record(
+            &context.record,
             source.repo_config,
             view,
         )),
@@ -161,9 +165,8 @@ pub(super) async fn web_read_access(
     if !context.can_read_view(&view) {
         return Err(ApiError::forbidden("view access required"));
     }
-    Ok(NativeRepo::new(
-        context.record.id.clone(),
-        context.record.incarnation_id.clone(),
+    Ok(NativeRepo::from_record(
+        &context.record,
         source.repo_config,
         &view,
     ))
@@ -179,12 +182,7 @@ async fn public_files_visible(state: &AppState, source: &GitReadSource) -> Resul
     let Some(anyone) = context.views.anyone() else {
         return Ok(false);
     };
-    let repo = NativeRepo::new(
-        context.record.id.clone(),
-        context.record.incarnation_id.clone(),
-        source.repo_config.clone(),
-        anyone,
-    );
+    let repo = NativeRepo::from_record(&context.record, source.repo_config.clone(), anyone);
     ensure_current_policy(state, &repo).await?;
     Ok(state
         .metadata

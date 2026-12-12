@@ -1,11 +1,8 @@
 use crate::{
     error::ApiError,
-    git::{
-        command::{git_command_output_with_timeout, prepare_git_subprocess, record_git_exit},
-        receive_pack::ReceivePackRun,
-        transfer::GitTransferClock,
-    },
+    git::command::{git_command_output_with_timeout, prepare_git_subprocess, record_git_exit},
     runtime_budgets::RuntimeBudgets,
+    state::AppState,
 };
 use axum::{
     body::Body,
@@ -23,10 +20,7 @@ use tokio::{
 };
 use tracing::Instrument as _;
 
-pub(crate) fn git_receive_pack_advertisement(
-    staging_repo: &FsPath,
-    remote_user: &str,
-) -> Result<CgiResponse, ApiError> {
+fn cgi_repo(staging_repo: &FsPath) -> Result<(&FsPath, &str), ApiError> {
     let staging_parent = staging_repo
         .parent()
         .ok_or_else(|| ApiError::internal_message("staging repo is missing a parent"))?;
@@ -34,6 +28,14 @@ pub(crate) fn git_receive_pack_advertisement(
         .file_name()
         .and_then(|value| value.to_str())
         .ok_or_else(|| ApiError::internal_message("staging repo has invalid path"))?;
+    Ok((staging_parent, repo_name))
+}
+
+pub(crate) fn git_receive_pack_advertisement(
+    staging_repo: &FsPath,
+    remote_user: &str,
+) -> Result<CgiResponse, ApiError> {
+    let (staging_parent, repo_name) = cgi_repo(staging_repo)?;
     let mut command = Command::new("git");
     command
         .arg("http-backend")
@@ -56,31 +58,34 @@ pub(crate) fn git_receive_pack_advertisement(
     CgiResponse::parse(output)
 }
 
-pub(super) async fn git_receive_pack_streaming(
-    run: &ReceivePackRun<'_>,
+pub(super) struct ReceivePackRun<'a> {
+    pub(super) staging_repo: &'a FsPath,
+    pub(super) content_length: Option<u64>,
+    pub(super) max_bytes: usize,
+    pub(super) content_type: Option<String>,
+    pub(super) remote_user: &'a str,
+}
+
+pub(super) async fn receive_pack(
+    state: &AppState,
+    run: ReceivePackRun<'_>,
     body: Body,
-    clock: GitTransferClock,
 ) -> Result<CgiResponse, ApiError> {
+    let clock = state.runtime_budgets.git_transfer_limits().start();
     let ReceivePackRun {
         staging_repo,
         content_length,
         max_bytes,
-        ref content_type,
+        content_type,
         remote_user,
-    } = *run;
+    } = run;
     let receive_started = Instant::now();
     if content_length.is_some_and(|length| length > max_bytes as u64) {
         return Err(ApiError::payload_too_large(
             "git receive-pack body is too large",
         ));
     }
-    let staging_parent = staging_repo
-        .parent()
-        .ok_or_else(|| ApiError::internal_message("staging repo is missing a parent"))?;
-    let repo_name = staging_repo
-        .file_name()
-        .and_then(|value| value.to_str())
-        .ok_or_else(|| ApiError::internal_message("staging repo has invalid path"))?;
+    let (staging_parent, repo_name) = cgi_repo(staging_repo)?;
     let mut command = tokio::process::Command::new("git");
     command
         .arg("http-backend")

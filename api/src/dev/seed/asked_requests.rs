@@ -17,7 +17,7 @@ use scope_domain::{
         create_request_discussion, create_request_discussion_reply, edit_request_identity,
         edit_request_links, import_github_issue, open_native_ask_request, start_request_work,
     },
-    views::{ViewId, Views},
+    views::Views,
 };
 use scope_postgres::db::CatalogFixture;
 
@@ -26,33 +26,10 @@ pub(super) struct SeedAskedRequests {
     pub(super) draft: SeedRevision,
 }
 
-struct SeedAsk<'a> {
-    id: &'a str,
-    asker: (u64, &'static str),
-    github_issue_number: u64,
-    title: &'a str,
-    text_markdown: &'a str,
-    asked_at_unix: u64,
-    comments: &'static [SeedComment],
-    now_unix: u64,
-}
-
-struct SeedNativeAsk<'a> {
-    id: &'a str,
-    asker_user_id: &'a str,
-    asker_role: RequestActorRole,
-    view: ViewId,
-    title: &'a str,
-    text_markdown: &'a str,
-    now_unix: u64,
-}
-
-struct SeedComment {
-    id: u64,
-    author: (u64, &'static str),
-    body: &'static str,
-    created_at_unix: u64,
-}
+type Asker = (u64, &'static str);
+type SeedAsk<'a> = (&'a str, Asker, u64, &'a str, &'a str, u64, u64);
+type SeedNativeAsk<'a> = (&'a str, &'a str, RequestActorRole, &'a str, &'a str, u64);
+type SeedComment = (u64, Asker, &'static str, u64);
 
 const TOMASZ: (u64, &str) = (9_000_142, "tomasz-k");
 const INES: (u64, &str) = (9_000_151, "ines-r");
@@ -91,24 +68,24 @@ const LOGIN_TIMEOUT_TEXT: &str = concat!(
     "better, since the server does answer in the end."
 );
 const LOGIN_TIMEOUT_COMMENTS: &[SeedComment] = &[
-    SeedComment {
-        id: 2_901_114_207,
-        author: INES,
-        body: concat!(
+    (
+        2_901_114_207,
+        INES,
+        concat!(
             "Same here on hotel wifi. The request in the network tab is still pending when ",
             "the error shows, so the page gives up before the server does."
         ),
-        created_at_unix: 1_782_086_400,
-    },
-    SeedComment {
-        id: 2_903_550_981,
-        author: TOMASZ,
-        body: concat!(
+        1_782_086_400,
+    ),
+    (
+        2_903_550_981,
+        TOMASZ,
+        concat!(
             "Confirmed on 2.14.2 as well. Setting `session.timeout_ms` to 60000 in the ",
             "config works around it for now."
         ),
-        created_at_unix: 1_782_345_600,
-    },
+        1_782_345_600,
+    ),
 ];
 const CSV_HEADER_TEXT: &str = concat!(
     "Exporting the retry log to CSV writes the rows but not the header row, so the ",
@@ -117,6 +94,54 @@ const CSV_HEADER_TEXT: &str = concat!(
     "2. Choose Export, then CSV.\n\n",
     "The first line of the file should name the columns."
 );
+
+const LATER_ASKS: [SeedAsk<'static>; 5] = [
+    (
+        "req_demo_asked_taken",
+        TOMASZ,
+        97,
+        "Rework sign-in for slow and offline networks",
+        "Sign-in should queue while the network is down and finish when it returns.",
+        1_777_000_000,
+        1_790_000_610,
+    ),
+    (
+        "req_demo_asked_draft",
+        INES,
+        151,
+        "Export to CSV drops the header row",
+        CSV_HEADER_TEXT,
+        1_785_000_000,
+        1_790_000_620,
+    ),
+    (
+        "req_demo_asked_closed",
+        INES,
+        104,
+        "Billing page ignores the system theme",
+        "The billing page stays light when the system theme is dark.",
+        1_779_000_000,
+        1_790_000_630,
+    ),
+    (
+        "req_demo_asked_fixed",
+        MAREK,
+        88,
+        "The docs do not say how to cut a release",
+        "I could not find the release steps anywhere in the docs.",
+        1_776_000_000,
+        1_790_000_700,
+    ),
+    (
+        "req_demo_asked_duplicate",
+        INES,
+        105,
+        "Billing settings stay light in dark mode",
+        "The billing settings ignore the dark theme.",
+        1_780_000_000,
+        1_790_000_710,
+    ),
+];
 
 pub(super) fn seed(
     catalog: &mut CatalogFixture,
@@ -134,53 +159,33 @@ pub(super) fn seed(
         is_invitee: false,
         views: &views,
     };
-
-    let asked = opened(
-        catalog,
-        repo_id,
-        SeedAsk {
-            id: "req_demo_asked",
-            asker: TOMASZ,
-            github_issue_number: 142,
-            title: "Login times out after 30 seconds on slow connections",
-            text_markdown: LOGIN_TIMEOUT_TEXT,
-            asked_at_unix: 1_782_000_000,
-            comments: LOGIN_TIMEOUT_COMMENTS,
-            now_unix: 1_790_000_600,
-        },
-    )?;
+    let title = "Login times out after 30 seconds on slow connections";
+    let login = (
+        "req_demo_asked",
+        TOMASZ,
+        142,
+        title,
+        LOGIN_TIMEOUT_TEXT,
+        1_782_000_000,
+        1_790_000_600,
+    );
+    let asked = opened(catalog, repo_id, login, LOGIN_TIMEOUT_COMMENTS)?;
     discussed(catalog, asked.clone(), actor, &owner.id)?;
     backlog(catalog, repo_id)?;
-    asked_natively(
-        catalog,
-        repo_id,
-        SeedNativeAsk {
-            id: "req_demo_asked_native_private",
-            asker_user_id: &owner.id,
-            asker_role: RequestActorRole::Owner,
-            view: super::full_view(),
-            title: "Rotate the staging signing key before the next release",
-            text_markdown: "The staging signing key is older than our rotation policy allows.",
-            now_unix: 1_790_000_605,
-        },
-    )?;
-
-    let taken = opened(
-        catalog,
-        repo_id,
-        SeedAsk {
-            id: "req_demo_asked_taken",
-            asker: TOMASZ,
-            github_issue_number: 97,
-            title: "Rework sign-in for slow and offline networks",
-            text_markdown: "Sign-in should queue while the network is down and finish when it returns.",
-            asked_at_unix: 1_777_000_000,
-            comments: &[],
-            now_unix: 1_790_000_610,
-        },
-    )?;
+    let private = (
+        "req_demo_asked_native_private",
+        owner.id.as_str(),
+        RequestActorRole::Owner,
+        "Rotate the staging signing key before the next release",
+        "The staging signing key is older than our rotation policy allows.",
+        1_790_000_605,
+    );
+    asked_natively(catalog, repo_id, private)?;
+    for ask in LATER_ASKS {
+        opened(catalog, repo_id, ask, &[])?;
+    }
     let taken = start_request_work(
-        taken,
+        seeded(catalog, "req_demo_asked_taken")?.clone(),
         actor,
         false,
         RequestWorkInput {
@@ -191,23 +196,8 @@ pub(super) fn seed(
         },
     )?;
     saved(catalog, taken.request, [taken.event]);
-
-    let draft = opened(
-        catalog,
-        repo_id,
-        SeedAsk {
-            id: "req_demo_asked_draft",
-            asker: INES,
-            github_issue_number: 151,
-            title: "Export to CSV drops the header row",
-            text_markdown: CSV_HEADER_TEXT,
-            asked_at_unix: 1_785_000_000,
-            comments: &[],
-            now_unix: 1_790_000_620,
-        },
-    )?;
     let attached = attach_request_change(
-        draft,
+        seeded(catalog, "req_demo_asked_draft")?.clone(),
         actor,
         AttachRequestChangeFacts::default(),
         AttachRequestChangeInput {
@@ -247,70 +237,24 @@ pub(super) fn seed(
         },
     )?;
     saved(catalog, described.request, [described.event]);
-
-    let declined = opened(
-        catalog,
-        repo_id,
-        SeedAsk {
-            id: "req_demo_asked_closed",
-            asker: INES,
-            github_issue_number: 104,
-            title: "Billing page ignores the system theme",
-            text_markdown: "The billing page stays light when the system theme is dark.",
-            asked_at_unix: 1_779_000_000,
-            comments: &[],
-            now_unix: 1_790_000_630,
-        },
-    )?;
-    closed(catalog, declined, &owner.id, RequestCloseAs::NotPlanned)?;
-
+    let not_planned = RequestCloseAs::NotPlanned;
+    closed(catalog, "req_demo_asked_closed", &owner.id, not_planned)?;
     for resolving_id in ["req_demo_ready", "req_demo_working", "req_demo_accepted"] {
         resolving(catalog, actor, &owner.id, resolving_id, &asked)?;
     }
-    let fixed = opened(
-        catalog,
-        repo_id,
-        SeedAsk {
-            id: "req_demo_asked_fixed",
-            asker: MAREK,
-            github_issue_number: 88,
-            title: "The docs do not say how to cut a release",
-            text_markdown: "I could not find the release steps anywhere in the docs.",
-            asked_at_unix: 1_776_000_000,
-            comments: &[],
-            now_unix: 1_790_000_700,
-        },
-    )?;
-    let fixed_by = named(catalog, actor, &owner.id, "req_demo_accepted")?;
-    closed(
-        catalog,
-        fixed,
-        &owner.id,
-        RequestCloseAs::Completed {
-            fixed_by: Some(fixed_by),
-        },
-    )?;
-    let duplicate = opened(
-        catalog,
-        repo_id,
-        SeedAsk {
-            id: "req_demo_asked_duplicate",
-            asker: INES,
-            github_issue_number: 105,
-            title: "Billing settings stay light in dark mode",
-            text_markdown: "The billing settings ignore the dark theme.",
-            asked_at_unix: 1_780_000_000,
-            comments: &[],
-            now_unix: 1_790_000_710,
-        },
-    )?;
+    let fixed_by = Some(named(catalog, actor, &owner.id, "req_demo_accepted")?);
+    let completed = RequestCloseAs::Completed { fixed_by };
+    closed(catalog, "req_demo_asked_fixed", &owner.id, completed)?;
     let of = named(catalog, actor, &owner.id, "req_demo_backlog_1")?;
-    closed(
-        catalog,
-        duplicate,
-        &owner.id,
-        RequestCloseAs::Duplicate { of },
-    )
+    let duplicate = RequestCloseAs::Duplicate { of };
+    closed(catalog, "req_demo_asked_duplicate", &owner.id, duplicate)
+}
+
+fn seeded<'a>(catalog: &'a CatalogFixture, request_id: &str) -> Result<&'a Request, ApiError> {
+    catalog
+        .requests
+        .get(request_id)
+        .ok_or_else(|| ApiError::internal_message("a seeded request is missing"))
 }
 
 fn named(
@@ -319,10 +263,7 @@ fn named(
     owner_id: &str,
     request_id: &str,
 ) -> Result<NamedRequest, ApiError> {
-    let request = catalog
-        .requests
-        .get(request_id)
-        .ok_or_else(|| ApiError::internal_message("a seeded request to name is missing"))?;
+    let request = seeded(catalog, request_id)?;
     Ok(NamedRequest::seen_by_actor(request, actor, owner_id)?)
 }
 
@@ -333,10 +274,7 @@ fn resolving(
     resolving_id: &str,
     resolved: &Request,
 ) -> Result<(), ApiError> {
-    let resolving = catalog
-        .requests
-        .get(resolving_id)
-        .ok_or_else(|| ApiError::internal_message("a seeded resolving request is missing"))?;
+    let resolving = seeded(catalog, resolving_id)?;
     let mutation = edit_request_links(
         resolving,
         actor,
@@ -354,10 +292,11 @@ fn resolving(
 
 fn closed(
     catalog: &mut CatalogFixture,
-    request: Request,
+    request_id: &str,
     owner_id: &str,
     reason: RequestCloseAs,
 ) -> Result<(), ApiError> {
+    let request = seeded(catalog, request_id)?;
     let CloseRequestMutation::Closed { request, event } = close_request(
         request.clone(),
         Vec::new(),
@@ -436,36 +375,28 @@ fn backlog(catalog: &mut CatalogFixture, repo_id: &str) -> Result<(), ApiError> 
     });
     for (index, title) in (0_u64..).zip(titles) {
         let text_markdown = format!("{title}. Seen on version 2.14.{}.", index % 4);
+        let id = format!("req_demo_backlog_{index}");
+        let asked_at_unix = 1_770_000_000 + index * 250_000;
         if index % 4 == 3 {
-            asked_natively(
-                catalog,
-                repo_id,
-                SeedNativeAsk {
-                    id: &format!("req_demo_backlog_{index}"),
-                    asker_user_id: super::request_discussions::CONTRIBUTOR_ID,
-                    asker_role: RequestActorRole::Public,
-                    view: super::open_view()?,
-                    title: &title,
-                    text_markdown: &text_markdown,
-                    now_unix: 1_770_000_000 + index * 250_000,
-                },
-            )?;
+            let asker = super::CONTRIBUTOR_ID;
+            let role = RequestActorRole::Public;
+            let ask = (&*id, asker, role, &*title, &*text_markdown, asked_at_unix);
+            asked_natively(catalog, repo_id, ask)?;
             continue;
         }
-        opened(
-            catalog,
-            repo_id,
-            SeedAsk {
-                id: &format!("req_demo_backlog_{index}"),
-                asker: [TOMASZ, INES, MAREK][index as usize % 3],
-                github_issue_number: 200 + index,
-                title: &title,
-                text_markdown: &text_markdown,
-                asked_at_unix: 1_770_000_000 + index * 250_000,
-                comments: &[],
-                now_unix: 1_790_000_640 + index,
-            },
-        )?;
+        let asker = [TOMASZ, INES, MAREK][index as usize % 3];
+        let now_unix = 1_790_000_640 + index;
+        let number = 200 + index;
+        let ask = (
+            &*id,
+            asker,
+            number,
+            &*title,
+            &*text_markdown,
+            asked_at_unix,
+            now_unix,
+        );
+        opened(catalog, repo_id, ask, &[])?;
     }
     Ok(())
 }
@@ -485,83 +416,79 @@ fn next_ask_number(catalog: &CatalogFixture, repo_id: &str) -> u64 {
 fn asked_natively(
     catalog: &mut CatalogFixture,
     repo_id: &str,
-    ask: SeedNativeAsk<'_>,
-) -> Result<Request, ApiError> {
-    let asker_view = match ask.asker_role {
+    (id, asker_user_id, asker_role, title, text_markdown, now_unix): SeedNativeAsk<'_>,
+) -> Result<(), ApiError> {
+    let view = match asker_role {
         RequestActorRole::Public => super::open_view()?,
         RequestActorRole::Member | RequestActorRole::Owner => super::full_view(),
     };
     let opened = open_native_ask_request(
         OpenNativeAskFacts::default(),
         OpenNativeAskInput {
-            id: ask.id.to_string(),
+            id: id.to_string(),
             repo_id: repo_id.to_string(),
             number: next_ask_number(catalog, repo_id),
-            asker_user_id: ask.asker_user_id.to_string(),
-            asker_role: ask.asker_role,
-            asker_view,
-            title: ask.title.to_string(),
-            text_markdown: ask.text_markdown.to_string(),
-            view: ask.view,
-            event_id: format!("event_{}_started", ask.id),
-            now_unix: ask.now_unix,
+            asker_user_id: asker_user_id.to_string(),
+            asker_role,
+            asker_view: view.clone(),
+            title: title.to_string(),
+            text_markdown: text_markdown.to_string(),
+            view,
+            event_id: format!("event_{id}_started"),
+            now_unix,
         },
         &Views::builtin(),
     )?;
-    saved(catalog, opened.request.clone(), [opened.event]);
-    Ok(opened.request)
+    saved(catalog, opened.request, [opened.event]);
+    Ok(())
 }
 
 fn opened(
     catalog: &mut CatalogFixture,
     repo_id: &str,
-    ask: SeedAsk<'_>,
+    (id, asker, number, title, text_markdown, asked_at_unix, now_unix): SeedAsk<'_>,
+    comments: &[SeedComment],
 ) -> Result<Request, ApiError> {
-    let source_url = format!(
-        "https://github.com/{repo_id}/issues/{}",
-        ask.github_issue_number
-    );
+    let source_url = format!("https://github.com/{repo_id}/issues/{number}");
     let result = import_github_issue(
         OpenRequestFromAskFacts::default(),
         GitHubIssue {
-            number: ask.github_issue_number,
-            title: ask.title.to_string(),
-            body: ask.text_markdown.to_string(),
-            author: account(ask.asker)?,
+            number,
+            title: title.to_string(),
+            body: text_markdown.to_string(),
+            author: account(asker)?,
             source_url: source_url.clone(),
-            created_at_unix: Some(ask.asked_at_unix),
+            created_at_unix: Some(asked_at_unix),
         },
-        ask.comments
+        comments
             .iter()
-            .map(|comment| {
+            .map(|&(comment_id, author, body, created_at_unix)| {
                 Ok(GitHubIssueComment {
-                    id: comment.id,
-                    author: account(comment.author)?,
-                    body: comment.body.to_string(),
-                    source_url: format!("{source_url}#issuecomment-{}", comment.id),
-                    created_at_unix: Some(comment.created_at_unix),
+                    id: comment_id,
+                    author: account(author)?,
+                    body: body.to_string(),
+                    source_url: format!("{source_url}#issuecomment-{comment_id}"),
+                    created_at_unix: Some(created_at_unix),
                 })
             })
             .collect::<Result<_, ApiError>>()?,
         ImportGitHubIssueInput {
-            request_id: ask.id.to_string(),
+            request_id: id.to_string(),
             repo_id: repo_id.to_string(),
             view: super::open_view()?,
             ask_number: next_ask_number(catalog, repo_id),
-            started_event_id: format!("event_{}_started", ask.id),
-            discussion_ids: ask
-                .comments
+            started_event_id: format!("event_{id}_started"),
+            discussion_ids: comments
                 .iter()
-                .map(|comment| format!("discussion_{}_{}", ask.id, comment.id))
+                .map(|comment| format!("discussion_{id}_{}", comment.0))
                 .collect(),
-            now_unix: ask.now_unix,
+            now_unix,
         },
         &Views::builtin(),
     )?;
     let GitHubIssueImportResult::Imported(imported) = result else {
         return Err(ApiError::internal_message(format!(
-            "seeded issue {} was not imported: {result:?}",
-            ask.github_issue_number
+            "seeded issue {number} was not imported: {result:?}"
         )));
     };
     catalog.request_discussions.extend(
@@ -574,7 +501,7 @@ fn opened(
     Ok(imported.request)
 }
 
-fn account((id, login): (u64, &str)) -> Result<GitHubAccount, ApiError> {
+fn account((id, login): Asker) -> Result<GitHubAccount, ApiError> {
     Ok(GitHubAccount::new(
         id,
         login,

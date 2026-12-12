@@ -2,7 +2,7 @@ use crate::config::{
     CLERK_AUTHORIZED_PARTIES_ENV, CLERK_ISSUER_ENV, SCOPE_API_PUBLIC_URL_ENV, SCOPE_APP_ORIGIN_ENV,
     non_empty_env,
 };
-use crate::env_guard::{require_exact, required};
+use crate::env_guard::{env_snapshot, require_exact, required};
 use crate::seed_user::DevSeedUser;
 use scope_domain::account::handles::{normalize_email, normalize_handle};
 use scope_postgres::local_dev_database::LocalDevDatabase;
@@ -29,38 +29,19 @@ pub(super) fn validate_local_dev_environment() -> anyhow::Result<LocalDevSetting
     validate_snapshot(&snapshot)
 }
 
-#[derive(Default)]
-struct DevEnvSnapshot {
-    scope_env: Option<String>,
-    database_url: Option<String>,
-    app_origin: Option<String>,
-    api_public_url: Option<String>,
-    tailnet_api_origin: Option<String>,
-    clerk_issuer: Option<String>,
-    clerk_authorized_parties: Option<String>,
-    railway_environment_name: Option<String>,
-    railway_project_id: Option<String>,
-    dev_user_email: Option<String>,
-    dev_user_handle: Option<String>,
-}
-
-impl DevEnvSnapshot {
-    fn from_env() -> Self {
-        Self {
-            scope_env: non_empty_env(SCOPE_ENV_ENV),
-            database_url: non_empty_env(DATABASE_URL),
-            app_origin: non_empty_env(SCOPE_APP_ORIGIN_ENV),
-            api_public_url: non_empty_env(SCOPE_API_PUBLIC_URL_ENV),
-            tailnet_api_origin: non_empty_env(SCOPE_DEV_TAILNET_API_ORIGIN_ENV),
-            clerk_issuer: non_empty_env(CLERK_ISSUER_ENV),
-            clerk_authorized_parties: non_empty_env(CLERK_AUTHORIZED_PARTIES_ENV),
-            railway_environment_name: non_empty_env("RAILWAY_ENVIRONMENT_NAME"),
-            railway_project_id: non_empty_env("RAILWAY_PROJECT_ID"),
-            dev_user_email: non_empty_env(SCOPE_DEV_USER_EMAIL_ENV),
-            dev_user_handle: non_empty_env(SCOPE_DEV_USER_HANDLE_ENV),
-        }
-    }
-}
+env_snapshot!(DevEnvSnapshot {
+    scope_env: SCOPE_ENV_ENV,
+    database_url: DATABASE_URL,
+    app_origin: SCOPE_APP_ORIGIN_ENV,
+    api_public_url: SCOPE_API_PUBLIC_URL_ENV,
+    tailnet_api_origin: SCOPE_DEV_TAILNET_API_ORIGIN_ENV,
+    clerk_issuer: CLERK_ISSUER_ENV,
+    clerk_authorized_parties: CLERK_AUTHORIZED_PARTIES_ENV,
+    railway_environment_name: "RAILWAY_ENVIRONMENT_NAME",
+    railway_project_id: "RAILWAY_PROJECT_ID",
+    dev_user_email: SCOPE_DEV_USER_EMAIL_ENV,
+    dev_user_handle: SCOPE_DEV_USER_HANDLE_ENV,
+});
 
 fn validate_snapshot(snapshot: &DevEnvSnapshot) -> anyhow::Result<LocalDevSettings> {
     require_exact(

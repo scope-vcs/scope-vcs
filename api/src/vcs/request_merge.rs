@@ -3,7 +3,7 @@ use super::{
     compaction,
     merge::{MERGE_ATTEMPTS, MergeInput, Planned, native_commit, plan_commit},
     objects::Uploads,
-    paths, rebuild, storage,
+    rebuild, storage, write,
     write::notify_repo_change,
 };
 use crate::{
@@ -92,12 +92,7 @@ pub(crate) async fn merge_request(
         .repositories()
         .repository_policy_config(context)
         .await?;
-    let repo = NativeRepo::new(
-        context.record.id.clone(),
-        context.record.incarnation_id.clone(),
-        policy.repo_config,
-        context.views.full(),
-    );
+    let repo = NativeRepo::from_record(&context.record, policy.repo_config, context.views.full());
     rebuild::ensure_current_policy(state, &repo).await?;
     let ops = revision
         .zone_ops
@@ -105,7 +100,7 @@ pub(crate) async fn merge_request(
         .flatten()
         .cloned()
         .collect::<Vec<_>>();
-    if paths::zone_ops(&repo.repo_config, &request.view, &ops)? != revision.zone_ops {
+    if write::zone_ops(&repo.repo_config, &request.view, &ops)? != revision.zone_ops {
         return Err(RequestMergeFailure::Settled(ApiError::conflict(
             "repository visibility changed since this revision was pushed; push a new revision",
         )));

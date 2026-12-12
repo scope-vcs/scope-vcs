@@ -61,7 +61,7 @@ pub(crate) async fn repo_version_files(
         revision,
     } = request_reader(&read, request_id).await?;
     let reading = (&reader, &request, &revision);
-    crate::vcs::request_tree::files(read.state, &repo, reading).await
+    crate::vcs::request_reads::files(read.state, &repo, reading).await
 }
 
 pub(crate) async fn repo_version_file(
@@ -76,7 +76,7 @@ pub(crate) async fn repo_version_file(
         revision,
     } = request_reader(&read, request_id).await?;
     let reading = (&reader, &request, &revision);
-    crate::vcs::request_tree::file(read.state, &repo, reading, &path).await
+    crate::vcs::request_reads::file(read.state, &repo, reading, &path).await
 }
 
 struct RequestReader {

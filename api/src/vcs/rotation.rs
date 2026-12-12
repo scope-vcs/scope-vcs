@@ -81,12 +81,8 @@ pub(crate) async fn rotate_inline_page(
         .await?;
     *after = next;
     let keys = state.vcs_master_keys.clone();
-    let (updates, mut failure) =
-        tokio::task::spawn_blocking(move || prepare_replacements(&keys, objects))
-            .await
-            .map_err(|error| {
-                ApiError::internal_message(format!("inline rotation task failed: {error}"))
-            })?;
+    let rotation = move || prepare_replacements(&keys, objects);
+    let (updates, mut failure) = storage::blocking("inline rotation task failed", rotation).await?;
     let mut rotated = 0;
     for ((repo_id, incarnation_id), replacements) in updates {
         let repo = Incarnation {

@@ -518,7 +518,7 @@ async fn export(
     let dir = repo_dir(state)?;
     let root = dir.path().to_path_buf();
     let timeout = state.runtime_budgets.git_command_timeout();
-    let (plan, (oids, invalid)) = crate::git::blocking::run(move || {
+    let (plan, (oids, invalid)) = crate::git::run_blocking(move || {
         let materialized = materialize(&root, &plan, blobs, timeout)?;
         Ok((plan, materialized))
     })

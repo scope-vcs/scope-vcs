@@ -2,12 +2,12 @@ use crate::{
     config::{AWAITING_FIRST_PUSH_GIT_ERROR, GIT_UPLOAD_PACK},
     error::ApiError,
     git::{
+        GitTransferLimits,
         command::{
-            git_command_output_with_timeout, prepare_git_subprocess, record_git_exit,
+            git_command_output_with_timeout, init_bare, prepare_git_subprocess, record_git_exit,
             truncated_git_stderr,
         },
         git_read_scope_user,
-        transfer::GitTransferLimits,
     },
     runtime_budgets::RuntimePermit,
     state::AppState,
@@ -250,13 +250,7 @@ pub(crate) fn v2_capabilities(timeout: Duration) -> Result<Vec<u8>, ApiError> {
         .prefix("scope-upload-capabilities-")
         .tempdir()
         .map_err(ApiError::internal)?;
-    git_command_output_with_timeout(
-        Command::new("git")
-            .args(["init", "--bare", "--quiet", "--initial-branch=main"])
-            .arg(folder.path()),
-        None,
-        timeout,
-    )?;
+    init_bare(folder.path(), timeout)?;
     let capabilities = git_command_output_with_timeout(
         git_upload_pack_command(GitProtocol::V2)
             .args(["--stateless-rpc", "--advertise-refs"])

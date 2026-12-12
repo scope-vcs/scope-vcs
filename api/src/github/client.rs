@@ -16,7 +16,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 const GITHUB_API_VERSION: &str = "2022-11-28";
 pub(super) const PAGE_SIZE: usize = 100;
-const MAX_LIST_PAGES: usize = 10;
+pub(super) const MAX_LIST_PAGES: usize = 10;
 const APP_JWT_BACKDATE_SECS: u64 = 60;
 const APP_JWT_LIFETIME_SECS: u64 = 9 * 60;
 const INSTALLATION_TOKEN_MARGIN_SECS: u64 = 5 * 60;
@@ -83,13 +83,30 @@ struct OAuthToken {
 }
 
 #[derive(Deserialize)]
-struct InstallationsPage {
-    installations: Vec<InstallationSummary>,
+pub(super) struct Id {
+    pub(super) id: u64,
 }
 
 #[derive(Deserialize)]
-struct InstallationSummary {
-    id: u64,
+pub(super) struct Login {
+    pub(super) login: String,
+}
+
+#[derive(Deserialize)]
+pub(super) struct HeadBranch {
+    #[serde(rename = "ref")]
+    pub(super) name: String,
+    pub(super) repo: Option<Id>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Sha {
+    pub(super) sha: String,
+}
+
+#[derive(Deserialize)]
+struct InstallationsPage {
+    installations: Vec<Id>,
 }
 
 #[derive(Deserialize)]
@@ -117,12 +134,7 @@ struct CheckRun {
     conclusion: Option<String>,
     details_url: Option<String>,
     html_url: Option<String>,
-    check_suite: Option<CheckSuiteReference>,
-}
-
-#[derive(Deserialize)]
-struct CheckSuiteReference {
-    id: u64,
+    check_suite: Option<Id>,
 }
 
 #[derive(Deserialize)]
@@ -519,19 +531,36 @@ impl GitHubApp {
         .map_err(ApiError::internal)
     }
 
+    async fn paused_token(&self, installation_id: u64) -> Result<Option<String>, ApiError> {
+        self.rate_limit_pauses.check(installation_id)?;
+        let minted = self.installation_token(installation_id).await;
+        self.rate_limit_pauses.note(installation_id, minted)
+    }
+
     pub(super) async fn installation_get<T: DeserializeOwned>(
         &self,
         installation_id: u64,
         path: &str,
         route: &'static str,
     ) -> Result<Option<T>, ApiError> {
-        self.rate_limit_pauses.check(installation_id)?;
-        let minted = self.installation_token(installation_id).await;
-        let Some(token) = self.rate_limit_pauses.note(installation_id, minted)? else {
+        let Some(token) = self.paused_token(installation_id).await? else {
             return Ok(None);
         };
         let answer = send(self.request(Method::GET, path).bearer_auth(token), route).await;
         self.rate_limit_pauses.note(installation_id, answer)
+    }
+
+    pub(super) async fn installation_raw(
+        &self,
+        installation_id: u64,
+        (method, path, route): (Method, &str, &'static str),
+        build: impl FnOnce(RequestBuilder) -> RequestBuilder,
+    ) -> Result<Option<reqwest::Response>, ApiError> {
+        let Some(token) = self.installation_token(installation_id).await? else {
+            return Ok(None);
+        };
+        let request = build(self.request(method, path).bearer_auth(token));
+        send_raw(request, route).await.map(Some)
     }
 
     pub(super) async fn installation_pages<P: DeserializeOwned, T>(
@@ -541,9 +570,7 @@ impl GitHubApp {
         route: &'static str,
         items: impl Fn(P) -> Vec<T>,
     ) -> Result<Option<Vec<T>>, ApiError> {
-        self.rate_limit_pauses.check(installation_id)?;
-        let minted = self.installation_token(installation_id).await;
-        let Some(token) = self.rate_limit_pauses.note(installation_id, minted)? else {
+        let Some(token) = self.paused_token(installation_id).await? else {
             return Ok(None);
         };
         let listed = self.pages(&token, path, route, items).await;
@@ -557,26 +584,15 @@ impl GitHubApp {
         route: &'static str,
         items: impl Fn(P) -> Vec<T>,
     ) -> Result<Option<Vec<T>>, ApiError> {
-        let mut all = Vec::new();
         let separator = if path.contains('?') { '&' } else { '?' };
-        for page in 1..=MAX_LIST_PAGES {
-            let request = self
-                .request(
-                    Method::GET,
-                    &format!("{path}{separator}per_page={PAGE_SIZE}&page={page}"),
-                )
-                .bearer_auth(token);
-            let Some(page) = send::<P>(request, route).await? else {
-                return Ok(None);
-            };
-            let page = items(page);
-            let last = page.len() < PAGE_SIZE;
-            all.extend(page);
-            if last {
-                break;
-            }
-        }
-        Ok(Some(all))
+        let items = &items;
+        let listed = numbered_pages(|page| async move {
+            let path = format!("{path}{separator}per_page={PAGE_SIZE}&page={page}");
+            let request = self.request(Method::GET, &path).bearer_auth(token);
+            Ok::<_, ApiError>(send::<P>(request, route).await?.map(items))
+        })
+        .await?;
+        Ok(listed.map(|(all, _)| all))
     }
 
     pub(super) fn request(&self, method: Method, path: &str) -> RequestBuilder {
@@ -587,13 +603,37 @@ impl GitHubApp {
     }
 }
 
+pub(super) async fn numbered_pages<T, E, F: Future<Output = Result<Option<Vec<T>>, E>>>(
+    mut page: impl FnMut(usize) -> F,
+) -> Result<Option<(Vec<T>, bool)>, E> {
+    let mut all = Vec::new();
+    for number in 1..=MAX_LIST_PAGES {
+        let Some(batch) = page(number).await? else {
+            return Ok(None);
+        };
+        let last = batch.len() < PAGE_SIZE;
+        all.extend(batch);
+        if last {
+            return Ok(Some((all, true)));
+        }
+    }
+    Ok(Some((all, false)))
+}
+
+pub(super) async fn send_raw(
+    request: RequestBuilder,
+    route: &'static str,
+) -> Result<reqwest::Response, ApiError> {
+    scope_service_runtime::outbound_http::send_traced(request, route)
+        .await
+        .map_err(|error| unavailable(format!("GitHub was unreachable: {}", error.without_url())))
+}
+
 pub(super) async fn send<T: DeserializeOwned>(
     request: RequestBuilder,
     route: &'static str,
 ) -> Result<Option<T>, ApiError> {
-    let response = scope_service_runtime::outbound_http::send_traced(request, route)
-        .await
-        .map_err(|error| unavailable(format!("GitHub was unreachable: {}", error.without_url())))?;
+    let response = send_raw(request, route).await?;
     let status = response.status();
     if status == StatusCode::NOT_FOUND {
         return Ok(None);

@@ -24,7 +24,7 @@ use scope_product_analytics::EventSource;
 use scope_vcs::{DeltaOp, NativeRequestRevisionRequest, UploadedObject};
 use std::collections::BTreeSet;
 
-pub(crate) use super::{paths::MAX_OPS, write::MAX_MESSAGE_BYTES};
+pub(crate) use super::{write::MAX_MESSAGE_BYTES, write::MAX_OPS};
 pub(crate) use git_export::{ExportedRepo, MAIN_GIT_REF, REQUEST_GIT_REF_PREFIX, ZoneSeqs};
 
 const UNBUILDABLE_PARENT: &str =
@@ -44,12 +44,7 @@ impl NativeGitReader {
     ) -> Self {
         let record = &source.context.record;
         Self {
-            repo: NativeRepo::new(
-                record.id.clone(),
-                record.incarnation_id.clone(),
-                source.repo_config,
-                view,
-            ),
+            repo: NativeRepo::from_record(record, source.repo_config, view),
             access: source.context.access,
             viewer_user_id,
         }

@@ -1,9 +1,9 @@
 use super::{
     access::{NativeRepo, NativeWriter},
     objects::{self, Uploads, ZoneObjects},
-    paths::ZoneOps,
     read, rebuild,
     storage::{self, StagedObjects},
+    write::ZoneOps,
     write::{random_change_id, unix_now},
 };
 use crate::{error::ApiError, state::AppState};
@@ -209,9 +209,7 @@ async fn run_merges(
     plans: Vec<ZonePlan>,
     blobs: BTreeMap<ObjectId, Vec<u8>>,
 ) -> Result<BTreeMap<ZoneId, ZoneMerge>, ApiError> {
-    tokio::task::spawn_blocking(move || merge_plans(plans, &blobs))
-        .await
-        .map_err(|error| ApiError::internal_message(format!("merge task failed: {error}")))?
+    storage::blocking("merge task failed", move || merge_plans(plans, &blobs)).await?
 }
 
 async fn merged_objects(

@@ -1,16 +1,15 @@
 use super::{
     ReceivePackBody, ReceivePackProbe, answer_receive_pack_probe,
     native_push::{self, RefUpdate},
-    receive_pack::{self, ReceivePackRun},
     spawn_git_work,
 };
 use crate::{
     config::MAX_RECEIVE_PACK_BYTES,
     error::ApiError,
     git::{
-        blocking,
         command::git_is_ancestor,
-        http_backend::git_receive_pack_advertisement,
+        http_backend::{ReceivePackRun, git_receive_pack_advertisement, receive_pack},
+        run_blocking,
         upload::{
             AuthorizedGitRead, GitProtocol, git_advertisement_error, git_response,
             git_upload_pack_advertisement, git_upload_pack_error, reachable_upload_pack_response,
@@ -72,7 +71,7 @@ pub(super) async fn upload_advertisement(
         Err(error) => return git_advertisement_error(error.into_public_message()),
     };
     let timeout = state.runtime_budgets.git_command_timeout();
-    blocking::run(move || {
+    run_blocking(move || {
         let _permit = permit;
         Ok(git_upload_pack_advertisement(
             held.as_ref(),
@@ -120,7 +119,7 @@ pub(super) async fn receive_advertisement(state: AppState, pusher: NativeGitPush
         let wanted = (&RequestRefs::Editable, None);
         let exported = git_bridge::export_for_push(&state, &pusher, wanted).await?;
         let remote_user = pusher.user_id().to_string();
-        blocking::run(move || {
+        run_blocking(move || {
             let _permits = (receive, read);
             let cgi = git_receive_pack_advertisement(exported.as_ref(), &remote_user)?;
             Ok(cgi.into_response())
@@ -168,7 +167,7 @@ async fn receive_push(
     .await?;
     let wanted = (&refs, Some(commands.haves.as_slice()));
     let exported = git_bridge::export_for_push(state, pusher, wanted).await?;
-    let cgi = receive_pack::receive_pack(
+    let cgi = receive_pack(
         state,
         ReceivePackRun {
             staging_repo: exported.as_ref(),
@@ -227,7 +226,7 @@ async fn settle(
     let timeout = state.runtime_budgets.git_command_timeout();
     if update.refname == MAIN_GIT_REF {
         let old = update.old.clone();
-        let change = blocking::run(move || {
+        let change = run_blocking(move || {
             native_push::ensure_commit(&repo, &new)?;
             if let Some(old) = &old
                 && !git_is_ancestor(&repo, old, &new, "check a Git fast-forward")?
@@ -288,7 +287,7 @@ async fn settle(
         .request_tips
         .get(&request.id)
         .map(|old| old.oid.clone());
-    let (base, change, kept) = blocking::run(move || {
+    let (base, change, kept) = run_blocking(move || {
         native_push::ensure_commit(&repo, &new)?;
         let base = native_push::merge_base(&repo, &tip, &new, timeout)?;
         let base = match (base, stacked_ref) {

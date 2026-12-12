@@ -1,9 +1,9 @@
 use super::{
     access::NativeRepo,
     objects::{self, Uploads},
-    paths::{self, ZoneOps},
     revisions::{self, BaseSeqs, RevisionSide},
     storage,
+    write::{self, ZoneOps},
 };
 use crate::{error::ApiError, state::AppState};
 use scope_domain::{policy::ScopePath, repository::Repository, views::ViewId};
@@ -41,12 +41,7 @@ pub(crate) fn seed_change_id(id: &str) -> ChangeId {
 }
 
 fn native_repo(repo: &Repository, view: &ViewId) -> NativeRepo {
-    NativeRepo::new(
-        repo.record.id.clone(),
-        repo.record.incarnation_id.clone(),
-        repo.repo_config.clone(),
-        view,
-    )
+    NativeRepo::from_record(&repo.record, repo.repo_config.clone(), view)
 }
 
 fn changes(files: &SeedFiles<'_>) -> Result<(Vec<DeltaOp>, Uploads), ApiError> {
@@ -97,7 +92,7 @@ pub(crate) async fn commit_main(
     let native = native_repo(repo, repo.repo_config.views().full());
     let expected = current_frontier(state, &native).await?;
     let (ops, uploads) = changes(files)?;
-    let zone_ops = paths::zone_ops(&native.repo_config, &native.view, &ops)?;
+    let zone_ops = write::zone_ops(&native.repo_config, &native.view, &ops)?;
     let staged = stage(state, (&native, None), &zone_ops, &uploads).await?;
     let zones = zone_ops
         .into_iter()
@@ -164,7 +159,7 @@ pub(crate) async fn request_revision(
 ) -> Result<SeedRevision, ApiError> {
     let native = native_repo(repo, view);
     let (ops, uploads) = changes(files)?;
-    let zone_ops = paths::zone_ops(&native.repo_config, view, &ops)?;
+    let zone_ops = write::zone_ops(&native.repo_config, view, &ops)?;
     let side = |ops| RevisionSide {
         base,
         overlay: None,

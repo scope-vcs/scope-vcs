@@ -1,7 +1,7 @@
-use crate::env_guard::{require_exact, required};
+use crate::env_guard::{env_snapshot, require_exact, required};
 use crate::{
     auth::cli::CliAuthService,
-    config::{metadata_pool_config_from_env, non_empty_env},
+    config::metadata_pool_config_from_env,
     persistence::unix_now,
     seed_user::{DevSeedUser, seed_user_account},
 };
@@ -27,38 +27,19 @@ struct Target {
     exchange_token_path: PathBuf,
 }
 
-#[derive(Default)]
-struct Snapshot {
-    opt_in: Option<String>,
-    expected_project_id: Option<String>,
-    expected_environment_id: Option<String>,
-    expected_environment_name: Option<String>,
-    production_environment_id: Option<String>,
-    actual_project_id: Option<String>,
-    actual_environment_id: Option<String>,
-    actual_environment_name: Option<String>,
-    seed_user_email: Option<String>,
-    seed_user_handle: Option<String>,
-    exchange_token_path: Option<String>,
-}
-
-impl Snapshot {
-    fn from_env() -> Self {
-        Self {
-            opt_in: non_empty_env(OPT_IN_ENV),
-            expected_project_id: non_empty_env(EXPECTED_PROJECT_ID_ENV),
-            expected_environment_id: non_empty_env(EXPECTED_ENVIRONMENT_ID_ENV),
-            expected_environment_name: non_empty_env(EXPECTED_ENVIRONMENT_NAME_ENV),
-            production_environment_id: non_empty_env(PRODUCTION_ENVIRONMENT_ID_ENV),
-            actual_project_id: non_empty_env("RAILWAY_PROJECT_ID"),
-            actual_environment_id: non_empty_env("RAILWAY_ENVIRONMENT_ID"),
-            actual_environment_name: non_empty_env("RAILWAY_ENVIRONMENT_NAME"),
-            seed_user_email: non_empty_env(SEED_USER_EMAIL_ENV),
-            seed_user_handle: non_empty_env(SEED_USER_HANDLE_ENV),
-            exchange_token_path: non_empty_env(EXCHANGE_TOKEN_PATH_ENV),
-        }
-    }
-}
+env_snapshot!(Snapshot {
+    opt_in: OPT_IN_ENV,
+    expected_project_id: EXPECTED_PROJECT_ID_ENV,
+    expected_environment_id: EXPECTED_ENVIRONMENT_ID_ENV,
+    expected_environment_name: EXPECTED_ENVIRONMENT_NAME_ENV,
+    production_environment_id: PRODUCTION_ENVIRONMENT_ID_ENV,
+    actual_project_id: "RAILWAY_PROJECT_ID",
+    actual_environment_id: "RAILWAY_ENVIRONMENT_ID",
+    actual_environment_name: "RAILWAY_ENVIRONMENT_NAME",
+    seed_user_email: SEED_USER_EMAIL_ENV,
+    seed_user_handle: SEED_USER_HANDLE_ENV,
+    exchange_token_path: EXCHANGE_TOKEN_PATH_ENV,
+});
 
 pub async fn run() -> anyhow::Result<()> {
     run_with_snapshot(Snapshot::from_env(), async {
