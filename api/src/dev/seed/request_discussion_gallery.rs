@@ -124,6 +124,7 @@ async fn create_retry_cap_conversation(metadata: &MetadataStore) -> Result<(), A
             wait_after_reply: false,
             now_unix: 1_800_000_121,
         },
+        None,
     )
     .await?;
     crate::use_cases::request_discussion_mutation::persist_reply(
@@ -143,6 +144,7 @@ async fn create_retry_cap_conversation(metadata: &MetadataStore) -> Result<(), A
             wait_after_reply: false,
             now_unix: 1_800_000_122,
         },
+        None,
     )
     .await?;
     crate::use_cases::request_discussion_mutation::persist_reply(
@@ -162,6 +164,7 @@ async fn create_retry_cap_conversation(metadata: &MetadataStore) -> Result<(), A
             wait_after_reply: false,
             now_unix: 1_800_000_123,
         },
+        None,
     )
     .await?;
     Ok(())
@@ -202,6 +205,7 @@ async fn create_jitter_conversation(metadata: &MetadataStore) -> Result<(), ApiE
             wait_after_reply: false,
             now_unix: 1_800_000_131,
         },
+        None,
     )
     .await?;
     Ok(())
@@ -239,6 +243,7 @@ async fn create_resolved_docs_conversation(metadata: &MetadataStore) -> Result<(
             wait_after_reply: false,
             now_unix: 1_800_000_141,
         },
+        None,
     )
     .await?;
     crate::use_cases::request_discussion_mutation::persist_discussion_transition(

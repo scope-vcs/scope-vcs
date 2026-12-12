@@ -1,7 +1,8 @@
 use super::pushes::{JobFailure, job_outcome, refresh_github_visibility};
 use crate::after_commit::{AfterCommit, Wakeup};
 use crate::{
-    auth::tokens::random_token,
+    auth::random_token,
+    config::public_app_origin,
     error::ApiError,
     github::{
         GitHubApp, RATE_LIMIT_MESSAGE,
@@ -9,7 +10,6 @@ use crate::{
             GitHubPullRequestRecord, PULL_REQUEST_PERMISSION_MESSAGE, PullRequestCallError,
         },
     },
-    http::origins::public_app_origin,
     persistence::unix_now,
     state::AppState,
 };

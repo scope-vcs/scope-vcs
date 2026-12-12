@@ -47,3 +47,11 @@ pub(crate) fn ensure_private_dir(path: &Path) -> Result<(), ApiError> {
 pub(crate) fn unix_now() -> Result<u64, ApiError> {
     scope_service_runtime::unix_now().map_err(ApiError::internal)
 }
+
+pub(crate) fn generate_prefixed_id(prefix: &str) -> Result<String, ApiError> {
+    let mut bytes = [0_u8; 16];
+    getrandom::fill(&mut bytes).map_err(|error| {
+        ApiError::internal_message(format!("failed to generate identifier: {error}"))
+    })?;
+    Ok(format!("{prefix}_{}", hex::encode(bytes)))
+}

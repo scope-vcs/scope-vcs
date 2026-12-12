@@ -1,24 +1,24 @@
 use crate::after_commit::{AfterCommit, Wakeup};
+use crate::config::public_app_origin;
 use crate::{
-    auth::{
-        scope::{caller_event_source, optional_scope_user, require_scope_user},
-        tokens::{generate_repository_invite_token, random_token, token_hash},
-    },
+    auth::{Viewer, generate_repository_invite_token, random_token, token_hash},
     error::ApiError,
-    http::{origins::public_app_origin, responses::*},
+    http::extract::find_read_access,
+    http::{
+        extract::{CallerJson, RepoPath, ScopeCaller, ScopeUser, UserJson, WithBody},
+        responses::*,
+    },
     persistence::unix_now,
-    repo_access::find_read_access,
     repo_events::RepoChangeReason,
     state::AppState,
     use_cases::repository_collaboration::{
-        accept_repository_invite as accept_invite, map_committed_mutation,
-        publish_committed_mutation, record_invite_created,
+        accept_repository_invite as accept_invite, publish_committed_mutation,
+        record_invite_created,
     },
 };
 use axum::{
     Json,
     extract::{Path, State},
-    http::HeaderMap,
 };
 use scope_domain::{
     account::UserAccount,
@@ -26,14 +26,14 @@ use scope_domain::{
     repository::access::RepositoryAccess,
     requests::{Request, RequestViewer, request_policy},
 };
+use scope_postgres::db::RepositoryCollaborationMutation;
 use scope_product_analytics::InviteKind;
 
 pub(crate) async fn list_repository_collaboration(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo_name)): Path<(String, String)>,
+    Path((owner, repo_name)): RepoPath,
+    ScopeUser(user): ScopeUser,
 ) -> Result<Json<RepositoryCollaborationResponse>, ApiError> {
-    let user = require_scope_user(&state, &headers).await?;
     let collaboration = state
         .metadata
         .repositories()
@@ -48,12 +48,10 @@ pub(crate) async fn list_repository_collaboration(
 
 pub(crate) async fn create_repository_invite(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo_name)): Path<(String, String)>,
-    Json(input): Json<CreateRepositoryInviteRequest>,
+    Path((owner, repo_name)): RepoPath,
+    WithBody(caller, Json(input)): CallerJson<CreateRepositoryInviteRequest>,
 ) -> Result<Json<RepositoryInviteResponse>, ApiError> {
-    let user = require_owner(&state, &headers, &owner, &repo_name).await?;
-    let actor_user_id = user.id.clone();
+    ensure_owner(&state, &caller.user, &owner, &repo_name).await?;
     let now = unix_now()?;
     let mutation = state
         .metadata
@@ -61,7 +59,7 @@ pub(crate) async fn create_repository_invite(
         .create_repository_invite(scope_postgres::db::CreateRepositoryInviteMutation {
             owner,
             name: repo_name,
-            owner_user: user,
+            owner_user: caller.user.clone(),
             invited_email: input.email,
             permissions: input.permissions.into(),
             invite_id: random_token("repo_invite_", "failed to generate invite id")?,
@@ -72,29 +70,27 @@ pub(crate) async fn create_repository_invite(
     record_invite_created(
         &state,
         &mutation,
-        &actor_user_id,
+        &caller.user.id,
         InviteKind::Email,
-        caller_event_source(&headers),
+        caller.source,
     );
-    let response = publish_committed_mutation(
+    let response = published(
         &state,
-        map_committed_mutation(mutation, |(invite, email)| {
-            repository_invite_response(&invite, email.as_ref(), now)
-        }),
+        mutation,
         RepoChangeReason::InviteUpdated,
+        |(invite, email)| repository_invite_response(&invite, email.as_ref(), now),
     )
     .await;
     state.after_commit([AfterCommit::Wake(Wakeup::InviteEmails)]);
-
-    Ok(Json(response))
+    Ok(response)
 }
 
 pub(crate) async fn create_repository_invite_email(
     State(state): State<AppState>,
-    headers: HeaderMap,
     Path((owner, repo_name, invite_id)): Path<(String, String, String)>,
+    ScopeUser(user): ScopeUser,
 ) -> Result<Json<RepositoryInviteResponse>, ApiError> {
-    let user = require_owner(&state, &headers, &owner, &repo_name).await?;
+    ensure_owner(&state, &user, &owner, &repo_name).await?;
     let now = unix_now()?;
     let mutation = state
         .metadata
@@ -108,26 +104,23 @@ pub(crate) async fn create_repository_invite_email(
             now_unix: now,
         })
         .await?;
-    let response = publish_committed_mutation(
+    let response = published(
         &state,
-        map_committed_mutation(mutation, |(invite, email)| {
-            repository_invite_response(&invite, Some(&email), now)
-        }),
+        mutation,
         RepoChangeReason::InviteUpdated,
+        |(invite, email)| repository_invite_response(&invite, Some(&email), now),
     )
     .await;
     state.after_commit([AfterCommit::Wake(Wakeup::InviteEmails)]);
-
-    Ok(Json(response))
+    Ok(response)
 }
 
 pub(crate) async fn create_repository_invite_link(
     State(state): State<AppState>,
-    headers: HeaderMap,
     Path((owner, repo_name, invite_id)): Path<(String, String, String)>,
+    caller: ScopeCaller,
 ) -> Result<Json<RepositoryInviteLinkResponse>, ApiError> {
-    let user = require_owner(&state, &headers, &owner, &repo_name).await?;
-    let actor_user_id = user.id.clone();
+    ensure_owner(&state, &caller.user, &owner, &repo_name).await?;
     let (secret, link_hash) = generate_repository_invite_token()?;
     let invite_url = repository_invite_url(&secret)?;
     let mutation = state
@@ -136,7 +129,7 @@ pub(crate) async fn create_repository_invite_link(
         .issue_repository_invite_link(scope_postgres::db::IssueRepositoryInviteLinkCommand {
             owner,
             name: repo_name,
-            owner_user_id: user.id,
+            owner_user_id: caller.user.id.clone(),
             invite_id,
             link_hash,
             now_unix: unix_now()?,
@@ -145,28 +138,25 @@ pub(crate) async fn create_repository_invite_link(
     record_invite_created(
         &state,
         &mutation,
-        &actor_user_id,
+        &caller.user.id,
         InviteKind::Link,
-        caller_event_source(&headers),
+        caller.source,
     );
-    let response = publish_committed_mutation(
-        &state,
-        map_committed_mutation(mutation, |_| RepositoryInviteLinkResponse { invite_url }),
-        RepoChangeReason::InviteUpdated,
+    Ok(
+        published(&state, mutation, RepoChangeReason::InviteUpdated, |_| {
+            RepositoryInviteLinkResponse { invite_url }
+        })
+        .await,
     )
-    .await;
-
-    Ok(Json(response))
 }
 
 pub(crate) async fn update_repository_member(
     State(state): State<AppState>,
-    headers: HeaderMap,
     Path((owner, repo_name, member_user_id)): Path<(String, String, String)>,
-    Json(input): Json<UpdateRepositoryMemberRequest>,
+    WithBody(ScopeUser(user), Json(input)): UserJson<UpdateRepositoryMemberRequest>,
 ) -> Result<Json<RepositoryMemberResponse>, ApiError> {
     let now_unix = unix_now()?;
-    let user = require_owner(&state, &headers, &owner, &repo_name).await?;
+    ensure_owner(&state, &user, &owner, &repo_name).await?;
     let mutation = state
         .metadata
         .repositories()
@@ -182,49 +172,43 @@ pub(crate) async fn update_repository_member(
         )
         .await?;
     let member_user = state.metadata.repositories().user(&member_user_id).await?;
-    let member = publish_committed_mutation(
+    Ok(published(
         &state,
-        map_committed_mutation(mutation, |member| {
-            repository_member_response(&member, &member_user)
-        }),
+        mutation,
         RepoChangeReason::MemberPermissionsChanged,
+        |member| repository_member_response(&member, &member_user),
     )
-    .await;
-
-    Ok(Json(member))
+    .await)
 }
 
 pub(crate) async fn delete_repository_invite(
     State(state): State<AppState>,
-    headers: HeaderMap,
     Path((owner, repo_name, invite_id)): Path<(String, String, String)>,
+    ScopeUser(user): ScopeUser,
 ) -> Result<Json<RepositoryInviteResponse>, ApiError> {
-    let user = require_owner(&state, &headers, &owner, &repo_name).await?;
+    ensure_owner(&state, &user, &owner, &repo_name).await?;
     let now = unix_now()?;
     let mutation = state
         .metadata
         .repositories()
         .revoke_repository_invite(&owner, &repo_name, &user.id, &invite_id, now)
         .await?;
-    let invite = publish_committed_mutation(
+    Ok(published(
         &state,
-        map_committed_mutation(mutation, |invite| {
-            repository_invite_response(&invite, None, now)
-        }),
+        mutation,
         RepoChangeReason::InviteRevoked,
+        |invite| repository_invite_response(&invite, None, now),
     )
-    .await;
-
-    Ok(Json(invite))
+    .await)
 }
 
 pub(crate) async fn delete_repository_member(
     State(state): State<AppState>,
-    headers: HeaderMap,
     Path((owner, repo_name, member_user_id)): Path<(String, String, String)>,
+    ScopeUser(user): ScopeUser,
 ) -> Result<Json<RepositoryMemberResponse>, ApiError> {
     let now_unix = unix_now()?;
-    let user = require_owner(&state, &headers, &owner, &repo_name).await?;
+    ensure_owner(&state, &user, &owner, &repo_name).await?;
     let (mutation, stopped_auto_merges) = state
         .metadata
         .repositories()
@@ -232,24 +216,21 @@ pub(crate) async fn delete_repository_member(
         .await?;
     crate::use_cases::request_auto_merge::after_auto_merges_stopped(&state, stopped_auto_merges);
     let member_user = state.metadata.repositories().user(&member_user_id).await?;
-    let member = publish_committed_mutation(
+    Ok(published(
         &state,
-        map_committed_mutation(mutation, |member| {
-            repository_member_response(&member, &member_user)
-        }),
+        mutation,
         RepoChangeReason::MemberRemoved,
+        |member| repository_member_response(&member, &member_user),
     )
-    .await;
-
-    Ok(Json(member))
+    .await)
 }
 
 pub(crate) async fn get_repository_invite(
     State(state): State<AppState>,
-    headers: HeaderMap,
     Path(token): Path<String>,
+    viewer: Viewer,
 ) -> Result<Json<RepositoryInviteLandingResponse>, ApiError> {
-    let viewer = optional_scope_user(&state, &headers).await?;
+    let viewer = viewer.account();
     let Some((repo, invite)) = state
         .metadata
         .repositories()
@@ -258,32 +239,24 @@ pub(crate) async fn get_repository_invite(
     else {
         return Ok(Json(RepositoryInviteLandingResponse::Invalid));
     };
-    let landing = repository_invite_landing(&repo, &invite, viewer.as_ref(), unix_now()?);
+    let landing = repository_invite_landing(&repo, &invite, viewer, unix_now()?);
     Ok(Json(repository_invite_landing_response(
         landing,
         &repo.record,
         &invite,
-        viewer.as_ref(),
+        viewer,
     )))
 }
 
 pub(crate) async fn accept_repository_invite(
     State(state): State<AppState>,
-    headers: HeaderMap,
     Path(token): Path<String>,
+    ScopeCaller { user, source }: ScopeCaller,
 ) -> Result<Json<AcceptRepositoryInviteResponse>, ApiError> {
     let git_origin = state.git_public_url.to_string();
-    let user = require_scope_user(&state, &headers).await?;
     let now = unix_now()?;
-    let token_hash = token_hash(&token);
-    let (repo, outcome) = accept_invite(
-        &state,
-        &token_hash,
-        user.clone(),
-        now,
-        caller_event_source(&headers),
-    )
-    .await?;
+    let (repo, outcome) =
+        accept_invite(&state, &token_hash(&token), user.clone(), now, source).await?;
     let member = match outcome {
         AcceptRepositoryInviteOutcome::Accepted(member) => {
             state.after_commit([AfterCommit::repo_change(
@@ -312,17 +285,27 @@ pub(crate) async fn accept_repository_invite(
     }))
 }
 
-async fn require_owner(
+async fn ensure_owner(
     state: &AppState,
-    headers: &HeaderMap,
+    user: &UserAccount,
     owner: &str,
     repo_name: &str,
-) -> Result<UserAccount, ApiError> {
-    let user = require_scope_user(state, headers).await?;
+) -> Result<(), ApiError> {
     find_read_access(state, owner, repo_name, Some(&user.id))
         .await?
         .ensure_owner()?;
-    Ok(user)
+    Ok(())
+}
+
+async fn published<T, U>(
+    state: &AppState,
+    mutation: RepositoryCollaborationMutation<T>,
+    reason: RepoChangeReason,
+    response: impl FnOnce(T) -> U,
+) -> Json<U> {
+    Json(response(
+        publish_committed_mutation(state, mutation, reason).await,
+    ))
 }
 
 fn repository_invite_url(secret: &str) -> Result<String, ApiError> {

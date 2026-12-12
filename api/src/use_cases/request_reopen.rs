@@ -1,6 +1,6 @@
 use crate::after_commit::AfterCommit;
 use crate::{
-    error::ApiError, persistence::unix_now, persistence_ids::generate_prefixed_id,
+    error::ApiError, persistence::generate_prefixed_id, persistence::unix_now,
     repo_events::RepoChangeReason, state::AppState,
 };
 use scope_domain::{

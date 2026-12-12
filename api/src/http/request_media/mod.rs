@@ -1,11 +1,8 @@
 mod ranges;
 
 use crate::{
-    auth::viewer::Viewer,
-    http::{
-        conditional::if_none_match_matches,
-        requests::{repo_metadata_and_access, visible_request},
-    },
+    auth::Viewer,
+    http::{conditional::if_none_match_matches, extract::VisibleRequest},
     state::AppState,
 };
 use axum::{
@@ -262,9 +259,15 @@ async fn serve_media_read(
     method: Method,
 ) -> Result<Response, MediaReadError> {
     let viewer = Viewer::resolve(state, headers).await?;
-    let (repo, viewer_user_id) =
-        repo_metadata_and_access(state, &viewer, target.owner, target.repo_name).await?;
-    visible_request(state, &repo, viewer_user_id.as_deref(), target.request_id).await?;
+    let visible = VisibleRequest::load(
+        state,
+        viewer,
+        target.owner,
+        target.repo_name,
+        target.request_id,
+    )
+    .await?;
+    let viewer_user_id = visible.user_id();
 
     let db_target = match target.derivative_id {
         Some(id) => RequestMediaObjectTarget::Derivative(id),
@@ -276,12 +279,12 @@ async fn serve_media_read(
         .request_attachment_media_for_viewer(
             target.request_id,
             target.attachment_id,
-            viewer_user_id.as_deref(),
+            viewer_user_id,
             db_target,
         )
         .await
         .map_err(media_metadata_error)?
-        .filter(|(attachment, _)| attachment.repository_id == repo.record.id)
+        .filter(|(attachment, _)| attachment.repository_id == visible.repo.record.id)
         .ok_or_else(media_not_found)?;
     let object = object.ok_or_else(media_not_found)?;
 
@@ -289,7 +292,7 @@ async fn serve_media_read(
         (Some(_), Some(provided_key))
             if state
                 .media_tokens
-                .verify_media_cache_key(viewer_user_id.as_deref(), provided_key) =>
+                .verify_media_cache_key(viewer_user_id, provided_key) =>
         {
             CACHE_CONTROL_IMMUTABLE
         }

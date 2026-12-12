@@ -1,18 +1,16 @@
-use super::requests::{actor_request, referenced_request_ids};
+use super::{
+    extract::{ActorJson, WithBody},
+    requests::referenced_request_ids,
+};
 use crate::{
     after_commit::AfterCommit,
-    auth::viewer::Viewer,
     error::ApiError,
     persistence::unix_now,
     repo_events::RepoChangeReason,
     state::AppState,
     use_cases::{github::review_bot_statuses::reviews_outcomes, request_checks::checks_outcomes},
 };
-use axum::{
-    Json,
-    extract::{Path, State},
-    http::HeaderMap,
-};
+use axum::{Json, extract::State};
 use scope_api_contract::{
     EditRequestLinksRequest, LinkedRequestResponse, RequestDetailResponse, RequestLinksResponse,
 };
@@ -24,35 +22,25 @@ use scope_postgres::db::RequestStateSnapshot;
 
 pub(crate) async fn edit(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo_name, request_id)): Path<(String, String, String)>,
-    Json(input): Json<EditRequestLinksRequest>,
+    WithBody(actor, Json(input)): ActorJson<EditRequestLinksRequest>,
 ) -> Result<Json<RequestDetailResponse>, ApiError> {
-    let (user, repo, request) =
-        actor_request(&state, &headers, &owner, &repo_name, &request_id).await?;
+    let repo_id = &actor.repo.record.id;
     state
         .metadata
         .requests()
         .edit_request_links(
-            &request.id,
-            &user.id,
-            &referenced_request_ids(&state, &repo.record.id, &input.resolve).await?,
-            &referenced_request_ids(&state, &repo.record.id, &input.stop_resolving).await?,
+            &actor.request.id,
+            &actor.user.id,
+            &referenced_request_ids(&state, repo_id, &input.resolve).await?,
+            &referenced_request_ids(&state, repo_id, &input.stop_resolving).await?,
             unix_now()?,
         )
         .await?;
     state.after_commit([AfterCommit::request_summary(
-        &repo.incarnation(),
+        &actor.repo.incarnation(),
         RepoChangeReason::RequestLinksChanged,
     )]);
-    let snapshot = super::request_state::load(
-        &state,
-        &Viewer::signed_in(user),
-        &owner,
-        &repo_name,
-        &request.id,
-    )
-    .await?;
+    let snapshot = actor.snapshot(&state).await?;
     super::request_state::full_detail_response(&state, &snapshot)
         .await
         .map(Json)

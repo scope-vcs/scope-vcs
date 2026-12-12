@@ -1,5 +1,5 @@
 use crate::{
-    error::ApiError,
+    error::{ApiError, ErrorKind},
     operation_analytics::{ObservedId, ObservedOperation, request_stack_depth},
     state::AppState,
     vcs::request_merge::{MergeAttempts, NativeMergeCommand},
@@ -8,12 +8,10 @@ use scope_domain::{
     repository::{RepoRecord, access::RepositoryAccess},
     requests::{Request, request_actor_role},
 };
-use scope_postgres::db::ExpectedRequestAutoMerge;
+use scope_postgres::{db::ExpectedRequestAutoMerge, error::PostgresError};
 use scope_product_analytics::{EventSource, ProductEvent, ProductOperation, RequestMergeMode};
 
-mod failures;
 mod gate;
-pub(crate) use failures::RequestMergeFailure;
 use gate::{CheckedMerge, authorize_merge, ensure_checks_cleared};
 
 #[derive(Clone)]
@@ -139,7 +137,7 @@ async fn merge_authorized(
         request_stack_depth(&request),
     )
     .with_source(command.source);
-    let merged_event_id = crate::persistence_ids::generate_prefixed_id("event_request_merged")
+    let merged_event_id = crate::persistence::generate_prefixed_id("event_request_merged")
         .map_err(RequestMergeFailure::Other)?;
     let merged = crate::vcs::request_merge::merge_request(
         state,
@@ -164,7 +162,7 @@ async fn merged_result(
     command: &MergeRequestCommand,
     request: Request,
 ) -> Result<MergeRequestResult, RequestMergeFailure> {
-    let reader = crate::repo_access::find_read_access(
+    let reader = crate::http::extract::find_read_access(
         state,
         &command.owner,
         &command.repo_name,
@@ -191,6 +189,42 @@ fn retries_authorization(
     attempts: &MergeAttempts,
 ) -> bool {
     failure.is_conflict() && authorization < AUTHORIZATION_ATTEMPTS && attempts.remain()
+}
+
+pub(crate) enum RequestMergeFailure {
+    Other(ApiError),
+    MergeConflict(ApiError),
+    Settled(ApiError),
+}
+
+impl RequestMergeFailure {
+    fn is_conflict(&self) -> bool {
+        matches!(self, Self::Other(error) if error.kind == ErrorKind::Conflict)
+    }
+
+    pub(crate) fn error(&self) -> &ApiError {
+        match self {
+            Self::Other(error) | Self::MergeConflict(error) | Self::Settled(error) => error,
+        }
+    }
+
+    fn into_api_error(self) -> ApiError {
+        match self {
+            Self::Other(error) | Self::MergeConflict(error) | Self::Settled(error) => error,
+        }
+    }
+}
+
+impl From<ApiError> for RequestMergeFailure {
+    fn from(error: ApiError) -> Self {
+        Self::Other(error)
+    }
+}
+
+impl From<PostgresError> for RequestMergeFailure {
+    fn from(error: PostgresError) -> Self {
+        Self::Other(error.into())
+    }
 }
 
 #[cfg(test)]

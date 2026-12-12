@@ -5,7 +5,7 @@ use scope_domain::{
     requests::{
         GitHubRequestChecks, GitHubTestedCommit, Request, RequestCheckContext,
         RequestCheckEvaluation, RequestCheckPlan, RequestCheckResults, RequestCheckReviewer,
-        RequestChecksOutcome, RequestRevision, request_checks_outcome,
+        RequestChecksOutcome, RequestRevision, changes_github_workflows, request_checks_outcome,
         request_head_awaits_evaluation,
     },
     views::{ViewId, Views},
@@ -13,14 +13,11 @@ use scope_domain::{
 use scope_postgres::db::{
     RebuildCheckCommitCommand, RecordRequestChecksCommand, RequestChecksMutation, RequestListRow,
 };
-use std::{collections::HashMap, future::Future};
-
-mod single_flight;
-mod workflow_changes;
-
-pub(crate) use single_flight::CheckRefreshes;
-
-use workflow_changes::changes_github_workflow_files;
+use std::{
+    collections::HashMap,
+    future::Future,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 struct RequestCheckSource<'a> {
     request: &'a Request,
@@ -545,4 +542,52 @@ pub(crate) async fn reconcile_request_checks_once(
         }
     }
     Ok(recovered)
+}
+
+type Key = (String, String, String);
+type Slot = Arc<tokio::sync::Mutex<()>>;
+
+#[derive(Default)]
+pub(crate) struct CheckRefreshes(Mutex<HashMap<Key, Slot>>);
+
+impl CheckRefreshes {
+    fn slot(&self, repo: &RepoRecord, request: &Request) -> Slot {
+        let head_oid = request.head_oid().unwrap_or_default().to_string();
+        let key = (repo.id.clone(), request.id.clone(), head_oid);
+        let mut slots = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        slots.retain(|_, slot| Arc::strong_count(slot) > 1);
+        slots.entry(key).or_default().clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn settled(&self) {
+        let slots = {
+            let slots = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            slots.values().cloned().collect::<Vec<_>>()
+        };
+        for slot in slots {
+            drop(slot.lock().await);
+        }
+    }
+}
+
+async fn changes_github_workflow_files(
+    state: &AppState,
+    request: &Request,
+    evaluation: &RequestCheckEvaluation,
+) -> Result<bool, ApiError> {
+    if request.head_oid().is_none() {
+        return Ok(true);
+    }
+    let Some(revision) = state
+        .metadata
+        .native_vcs()
+        .request_revision(&request.id, &evaluation.revision_id)
+        .await?
+    else {
+        return Ok(true);
+    };
+    let tree = revision.tree_ops();
+    let paths = tree.values().flatten().map(|op| op.path().as_str());
+    Ok(changes_github_workflows(paths))
 }

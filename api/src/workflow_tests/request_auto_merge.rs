@@ -67,7 +67,7 @@ async fn open_request_with_revision(
         .unwrap();
     let revision_id =
         record_revision(&state, request_id, &author_user_id, None, SECOND_HEAD, 1, 3).await;
-    crate::use_cases::request_submit::persist_submission(
+    crate::use_cases::request_lifecycle::persist_submission(
         &state.metadata.requests(),
         SubmitRequestInput {
             request_id: request_id.to_string(),

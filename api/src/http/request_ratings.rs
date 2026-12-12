@@ -1,18 +1,10 @@
-use super::requests::{actor_request, repo_metadata_and_access, visible_request};
+use super::extract::{ActorJson, ActorRequest, VisibleRequest, WithBody};
 use super::responses::request_actor_summary_response;
 use crate::after_commit::AfterCommit;
 use crate::{
-    auth::{scope::caller_event_source, viewer::Viewer},
-    error::ApiError,
-    persistence::unix_now,
-    repo_events::RepoChangeReason,
-    state::AppState,
+    error::ApiError, persistence::unix_now, repo_events::RepoChangeReason, state::AppState,
 };
-use axum::{
-    Json,
-    extract::{Path, State},
-    http::HeaderMap,
-};
+use axum::{Json, extract::State};
 use scope_api_contract::{
     CreateRequestRatingRequest, RequestRatingResponse, RequestRatingsResponse,
 };
@@ -25,29 +17,27 @@ use std::collections::BTreeMap;
 
 pub(crate) async fn list_request_ratings(
     State(state): State<AppState>,
-    Path((owner, repo_name, request_id)): Path<(String, String, String)>,
-    viewer: Viewer,
+    visible: VisibleRequest,
 ) -> Result<Json<RequestRatingsResponse>, ApiError> {
-    let (repo, viewer_user_id) =
-        repo_metadata_and_access(&state, &viewer, &owner, &repo_name).await?;
-    let (request, _) =
-        visible_request(&state, &repo, viewer_user_id.as_deref(), &request_id).await?;
-    ratings_response(&state, &request, viewer_user_id.as_deref()).await
+    ratings_response(&state, &visible.request, visible.user_id()).await
 }
 
 pub(crate) async fn create_request_rating(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo_name, request_id)): Path<(String, String, String)>,
-    Json(payload): Json<CreateRequestRatingRequest>,
+    WithBody(actor, Json(payload)): ActorJson<CreateRequestRatingRequest>,
 ) -> Result<Json<RequestRatingResponse>, ApiError> {
-    let (user, repo, request) =
-        actor_request(&state, &headers, &owner, &repo_name, &request_id).await?;
+    let ActorRequest {
+        user,
+        source,
+        repo,
+        request,
+        ..
+    } = actor;
     let rating = state
         .metadata
         .requests()
         .create_request_rating(CreateRequestRatingInput {
-            id: crate::persistence_ids::generate_prefixed_id("request_rating")?,
+            id: crate::persistence::generate_prefixed_id("request_rating")?,
             request_id: request.id.clone(),
             actor_user_id: user.id.clone(),
             score: payload.score,
@@ -64,7 +54,7 @@ pub(crate) async fn create_request_rating(
                 request.view,
                 rating.score,
             )
-            .with_source(caller_event_source(&headers)),
+            .with_source(source),
         ),
         AfterCommit::request_summary(&repo.incarnation(), RepoChangeReason::RequestRated),
     ]);

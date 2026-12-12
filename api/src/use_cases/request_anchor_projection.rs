@@ -1,5 +1,5 @@
 use crate::{
-    error::ApiError, state::AppState, use_cases::request_diff_file::RequestDiffRange,
+    error::ApiError, state::AppState, use_cases::request_revision_list::RequestDiffRange,
     vcs::request_reads,
 };
 use scope_domain::{

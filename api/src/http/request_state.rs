@@ -1,23 +1,26 @@
-use crate::{auth::viewer::Viewer, error::ApiError, persistence::unix_now, state::AppState};
+use crate::{auth::Viewer, error::ApiError, persistence::unix_now, state::AppState};
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
+    http::HeaderMap,
 };
 use scope_api_contract::{
-    RequestAskerResponse, RequestDetailResponse, RequestLinksResponse,
+    RequestAskerResponse, RequestChildrenPageResponse, RequestDetailResponse, RequestLinksResponse,
     RequestResolutionRollupResponse, RequestStateResponse, RequestSummaryResponse,
 };
+use scope_domain::requests::REQUEST_LIST_DEFAULT_PAGE_SIZE;
 use scope_domain::requests::{
     DiffStat, RequestAskOrigin, RequestResolutionRollup, RequestViewer, request_policy,
 };
 use scope_postgres::db::RequestStateSnapshot;
+use serde::Deserialize;
 
 pub(crate) async fn get(
     State(state): State<AppState>,
     Path((owner, repo_name, request_id)): Path<(String, String, String)>,
     viewer: Viewer,
 ) -> Result<Json<RequestStateResponse>, ApiError> {
-    let snapshot = load(&state, &viewer, &owner, &repo_name, &request_id).await?;
+    let snapshot = load(&state, viewer.user_id(), &owner, &repo_name, &request_id).await?;
     let viewer = self::viewer(&snapshot);
     Ok(Json(RequestStateResponse {
         viewer: snapshot
@@ -36,9 +39,44 @@ pub(crate) async fn get(
     }))
 }
 
+#[derive(Deserialize)]
+pub(crate) struct ChildrenQuery {
+    cursor: Option<String>,
+    limit: Option<usize>,
+}
+
+pub(crate) async fn children(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((owner, repo_name, request_id)): Path<(String, String, String)>,
+    Query(query): Query<ChildrenQuery>,
+) -> Result<Json<RequestChildrenPageResponse>, ApiError> {
+    let after_id = query
+        .cursor
+        .as_deref()
+        .map(super::requests::parse_request_id_cursor)
+        .transpose()?;
+    let user = crate::auth::scope::optional_scope_user(&state, &headers).await?;
+    let snapshot = state
+        .metadata
+        .requests()
+        .request_state_snapshot_with_children(
+            &owner,
+            &repo_name,
+            &request_id,
+            user.as_ref().map(|user| user.id.as_str()),
+            after_id,
+            query.limit.unwrap_or(REQUEST_LIST_DEFAULT_PAGE_SIZE),
+        )
+        .await?;
+    Ok(Json(super::responses::request_children_page_response(
+        &snapshot.children,
+    )?))
+}
+
 pub(crate) async fn load(
     state: &AppState,
-    viewer: &Viewer,
+    viewer_user_id: Option<&str>,
     owner: &str,
     repo_name: &str,
     request_id: &str,
@@ -46,7 +84,7 @@ pub(crate) async fn load(
     state
         .metadata
         .requests()
-        .request_state_snapshot(owner, repo_name, request_id, viewer.user_id())
+        .request_state_snapshot(owner, repo_name, request_id, viewer_user_id)
         .await
         .map_err(Into::into)
 }

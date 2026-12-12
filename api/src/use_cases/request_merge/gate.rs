@@ -45,7 +45,7 @@ pub(super) async fn authorize_merge(
     state: &AppState,
     command: &MergeRequestCommand,
 ) -> Result<CheckedMerge, RequestMergeFailure> {
-    let context = crate::repo_access::find_read_access(
+    let context = crate::http::extract::find_read_access(
         state,
         &command.owner,
         &command.repo_name,
