@@ -94,12 +94,7 @@ pub(crate) async fn published_main_oids(
 }
 
 fn full_repo(record: &RepoRecord, config: &RepoConfig) -> NativeRepo {
-    NativeRepo::new(
-        record.id.clone(),
-        record.incarnation_id.clone(),
-        config.clone(),
-        config.views().full(),
-    )
+    NativeRepo::from_record(record, config.clone(), config.views().full())
 }
 
 async fn current_main(

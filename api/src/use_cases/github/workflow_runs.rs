@@ -67,11 +67,8 @@ pub(crate) async fn retry_github_workflow_run_reads_once(
         .await?;
     let mut answered = 0;
     for job in jobs {
-        let connection = repositories
-            .github_connection(&job.repo_id)
-            .await?
-            .filter(|connection| connection.is_connected_to(job.github_repository_id));
-        let retry_at = match connection {
+        let connected = super::connected_github(state, &job.repo_id, job.github_repository_id);
+        let retry_at = match connected.await? {
             None => None,
             Some(connection) => {
                 match read_workflow_run(state, &connection, job.github_run_id, now_unix).await {
@@ -151,11 +148,8 @@ async fn save_runs(
     if jobs_reread {
         state.after_commit([AfterCommit::Wake(Wakeup::GitHubJobReads)]);
     }
-    if let Some(incarnation) = state
-        .repository_incarnation(&connection.repository_id)
-        .await?
-    {
-        state.after_commit(
+    state
+        .after_commit_for_repo(&connection.repository_id, |incarnation| {
             completed
                 .into_iter()
                 .map(|conclusion| {
@@ -164,12 +158,10 @@ async fn save_runs(
                         conclusion_name(conclusion),
                     ))
                 })
-                .chain(std::iter::once(AfterCommit::github_workflow_runs(
-                    &incarnation,
-                ))),
-        );
-    }
-    Ok(())
+                .chain([AfterCommit::github_workflow_runs(incarnation)])
+                .collect::<Vec<_>>()
+        })
+        .await
 }
 
 async fn reread_unfinished_jobs(
@@ -222,11 +214,9 @@ pub(crate) async fn publish(
     state: &AppState,
     connection: &GitHubConnection,
 ) -> Result<(), ApiError> {
-    if let Some(incarnation) = state
-        .repository_incarnation(&connection.repository_id)
-        .await?
-    {
-        state.after_commit([AfterCommit::github_workflow_runs(&incarnation)]);
-    }
-    Ok(())
+    state
+        .after_commit_for_repo(&connection.repository_id, |incarnation| {
+            [AfterCommit::github_workflow_runs(incarnation)]
+        })
+        .await
 }

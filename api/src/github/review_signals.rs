@@ -1,29 +1,23 @@
-use super::{GitHubApp, client::parse_time, pull_requests::PullRequestCallError};
+use super::client::{Login, MAX_LIST_PAGES, PAGE_SIZE, numbered_pages, parse_time};
+use super::{GitHubApp, pull_requests::PullRequestCallError};
 use reqwest::{Method, header::HeaderMap};
 use scope_domain::requests::{CodexReviewState, GitHubBotReaction, GitHubReviewBotSignal};
 use serde::{Deserialize, de::DeserializeOwned};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-const PAGE_SIZE: usize = 100;
-const MAX_PAGES: usize = 10;
 const REACTED_COMMENTS_READ: usize = 10;
-
-#[derive(Deserialize)]
-struct Author {
-    login: String,
-}
 
 #[derive(Deserialize)]
 struct Review {
     id: u64,
-    user: Option<Author>,
+    user: Option<Login>,
     commit_id: Option<String>,
     submitted_at: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct Reaction {
-    user: Option<Author>,
+    user: Option<Login>,
     content: String,
     created_at: String,
 }
@@ -31,7 +25,7 @@ struct Reaction {
 #[derive(Deserialize)]
 struct Comment {
     id: u64,
-    user: Option<Author>,
+    user: Option<Login>,
     body: Option<String>,
     #[serde(default)]
     reactions: ReactionCounts,
@@ -160,16 +154,12 @@ impl GitHubApp {
         path: &str,
         route: &'static str,
     ) -> Result<Vec<T>, PullRequestCallError> {
-        let mut items = Vec::new();
-        for page in 1..=MAX_PAGES {
+        let listed = numbered_pages(|page| async move {
             let (batch, _) = self.page::<T>(installation_id, path, route, page).await?;
-            let last = batch.len() < PAGE_SIZE;
-            items.extend(batch);
-            if last {
-                break;
-            }
-        }
-        Ok(items)
+            Ok::<_, PullRequestCallError>(Some(batch))
+        })
+        .await?;
+        Ok(listed.map(|(items, _)| items).unwrap_or_default())
     }
 
     async fn newest_pages<T: DeserializeOwned>(
@@ -183,7 +173,10 @@ impl GitHubApp {
         let (first, headers) = self.page::<T>(installation_id, path, route, 1).await?;
         let mut first = Some(first);
         let mut items = Vec::new();
-        for number in (1..=last_page(&headers).unwrap_or(1)).rev().take(MAX_PAGES) {
+        for number in (1..=last_page(&headers).unwrap_or(1))
+            .rev()
+            .take(MAX_LIST_PAGES)
+        {
             let batch = match first.take_if(|_| number == 1) {
                 Some(first) => first,
                 None => {

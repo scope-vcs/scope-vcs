@@ -157,6 +157,12 @@ fn git_subcommand(command: &Command) -> &'static str {
     "other"
 }
 
+pub(crate) fn init_bare(repo: &FsPath, timeout: Duration) -> Result<(), ApiError> {
+    let mut command = Command::new("git");
+    command.args(["init", "--bare", "--quiet", "--initial-branch=main"]);
+    git_command_output_with_timeout(command.arg(repo), None, timeout).map(drop)
+}
+
 pub(crate) fn git_command_output_with_timeout(
     command: &mut Command,
     stdin: Option<Vec<u8>>,

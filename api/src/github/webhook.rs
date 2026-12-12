@@ -1,4 +1,5 @@
 use super::GitHubApp;
+use super::client::Id;
 use crate::error::ApiError;
 use hmac::{Hmac, KeyInit, Mac};
 use scope_domain::{
@@ -258,11 +259,6 @@ struct PullRequestBranch {
     #[serde(rename = "ref")]
     name: String,
     repo: Option<Id>,
-}
-
-#[derive(Deserialize)]
-struct Id {
-    id: u64,
 }
 
 #[derive(Deserialize)]

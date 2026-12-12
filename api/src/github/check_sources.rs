@@ -1,4 +1,5 @@
-use super::{GitHubApp, GitHubRepository, client::unavailable};
+use super::client::{Sha, unavailable};
+use super::{GitHubApp, GitHubRepository};
 use crate::error::ApiError;
 use reqwest::{Method, StatusCode};
 use scope_domain::github::check_catalog::GitHubWorkflowState;
@@ -8,13 +9,8 @@ const BRANCH_RULES_ROUTE: &str = "/repos/{owner}/{repo}/rules/branches/{branch}"
 
 #[derive(Deserialize)]
 struct Branch {
-    commit: BranchCommit,
+    commit: Sha,
     protection: Option<BranchProtection>,
-}
-
-#[derive(Deserialize)]
-struct BranchCommit {
-    sha: String,
 }
 
 #[derive(Deserialize)]
@@ -122,21 +118,11 @@ impl GitHubApp {
         full_name: &str,
         branch: &str,
     ) -> Result<Vec<BranchRule>, ApiError> {
-        let Some(token) = self.installation_token(installation_id).await? else {
+        let path = format!("/repos/{full_name}/rules/branches/{branch}?per_page=100");
+        let call = (Method::GET, path.as_str(), BRANCH_RULES_ROUTE);
+        let Some(response) = self.installation_raw(installation_id, call, |r| r).await? else {
             return Ok(Vec::new());
         };
-        let request = self
-            .request(
-                Method::GET,
-                &format!("/repos/{full_name}/rules/branches/{branch}?per_page=100"),
-            )
-            .bearer_auth(token);
-        let response =
-            scope_service_runtime::outbound_http::send_traced(request, BRANCH_RULES_ROUTE)
-                .await
-                .map_err(|error| {
-                    unavailable(format!("GitHub was unreachable: {}", error.without_url()))
-                })?;
         match response.status() {
             StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => Ok(Vec::new()),
             status if !status.is_success() => Err(unavailable(format!(

@@ -1,9 +1,9 @@
 use super::{
     access::{NativeRepo, NativeRequestAuthor},
     objects::{self, Uploads},
-    paths, read, rebuild,
+    read, rebuild,
     revisions::{self, BaseSeqs, RevisionSide},
-    storage,
+    storage, write,
 };
 use crate::{
     after_commit::AfterCommit, error::ApiError, operation_analytics::request_stack_depth,
@@ -213,9 +213,8 @@ pub(crate) async fn current_policy(
         .repositories()
         .repository_policy_config(context)
         .await?;
-    let repo = NativeRepo::new(
-        context.record.id.clone(),
-        context.record.incarnation_id.clone(),
+    let repo = NativeRepo::from_record(
+        &context.record,
         policy.repo_config.clone(),
         context.views.full(),
     );
@@ -286,7 +285,7 @@ pub(super) async fn upload_revision(
         ));
     }
     rebuild::ensure_current_policy(state, &repo).await?;
-    let zone_ops: NativeZoneOps = paths::zone_ops(&repo.repo_config, &repo.view, &body.ops)?;
+    let zone_ops: NativeZoneOps = write::zone_ops(&repo.repo_config, &repo.view, &body.ops)?;
     let (base, at_head) = base_seqs(state, &repo, &body.base_zone_seqs).await?;
     let target = selected.as_ref().unwrap_or(&change.base);
     let parent = parent_revision(state, target).await?;

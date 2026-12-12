@@ -1,7 +1,7 @@
 use super::{
     access::{NativeRepo, web_read_access},
+    read::{self, PROJECTED_MESSAGE, credit},
     rebuild::{REBUILD_AUTHOR, ensure_current_policy},
-    redaction::{self, PROJECTED_MESSAGE, credit},
     revisions::applied,
     storage,
 };
@@ -352,7 +352,7 @@ async fn author_handles(
     changes: &[VisibleChange],
 ) -> Result<BTreeMap<String, String>, ApiError> {
     let authors = changes.iter().filter_map(VisibleChange::author);
-    redaction::handles(state, authors.map(str::to_string)).await
+    read::handles(state, authors.map(str::to_string)).await
 }
 
 fn quiet_visibility() -> HistoryVisibilitySummaryResponse {

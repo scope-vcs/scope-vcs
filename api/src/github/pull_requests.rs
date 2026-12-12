@@ -1,6 +1,7 @@
-use super::{
-    GitHubApp,
-    client::{rate_limit_retry_at, unavailable},
+use super::GitHubApp;
+use super::client::{
+    HeadBranch, Login, MAX_LIST_PAGES, PAGE_SIZE, Sha, numbered_pages, rate_limit_retry_at,
+    unavailable,
 };
 use crate::{error::ApiError, persistence::unix_now};
 use reqwest::{Method, StatusCode, header::HeaderMap};
@@ -9,8 +10,6 @@ use scope_domain::requests::{
 };
 use serde::{Deserialize, de::DeserializeOwned};
 
-const PAGE_SIZE: usize = 100;
-const MAX_PAGES: usize = 10;
 const PERMISSION_MISSING_MESSAGE: &str = "Resource not accessible by integration";
 
 pub(crate) const PULL_REQUEST_PERMISSION_MESSAGE: &str = "The Scope GitHub App may not open \
@@ -65,19 +64,7 @@ struct BranchBody {
 
 #[derive(Deserialize)]
 struct PullRequestHeadBody {
-    head: HeadBranchBody,
-}
-
-#[derive(Deserialize)]
-struct HeadBranchBody {
-    #[serde(rename = "ref")]
-    name: String,
-    repo: Option<RepositoryIdBody>,
-}
-
-#[derive(Deserialize)]
-struct RepositoryIdBody {
-    id: u64,
+    head: HeadBranch,
 }
 
 #[derive(Deserialize)]
@@ -100,15 +87,10 @@ struct PullRequestStateBody {
     html_url: String,
     state: String,
     base: BranchBody,
-    head: HeadBody,
+    head: Sha,
     #[serde(default)]
     merged: bool,
     merge_commit_sha: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct HeadBody {
-    sha: String,
 }
 
 #[derive(Deserialize)]
@@ -118,18 +100,13 @@ struct ComparisonBody {
 
 #[derive(Deserialize)]
 struct IssueBody {
-    closed_by: Option<UserBody>,
-}
-
-#[derive(Deserialize)]
-struct UserBody {
-    login: String,
+    closed_by: Option<Login>,
 }
 
 #[derive(Deserialize)]
 struct CommentBody {
     body: Option<String>,
-    user: Option<UserBody>,
+    user: Option<Login>,
 }
 
 impl From<PullRequestBody> for GitHubPullRequestRecord {
@@ -178,8 +155,7 @@ impl GitHubApp {
         full_name: &str,
         base_branch: &str,
     ) -> Result<GitHubPullRequestsBasedOnBranch, PullRequestCallError> {
-        let mut heads = Vec::new();
-        for page in 1..=MAX_PAGES {
+        let listed = numbered_pages(|page| async move {
             let query = url::form_urlencoded::Serializer::new(String::new())
                 .append_pair("state", "open")
                 .append_pair("base", base_branch)
@@ -195,16 +171,20 @@ impl GitHubApp {
                     None,
                 )
                 .await?;
-            let last_page = open.len() < PAGE_SIZE;
-            heads.extend(open.into_iter().map(|pull_request| GitHubPullRequestHead {
-                github_repository_id: pull_request.head.repo.map(|repository| repository.id),
-                branch: pull_request.head.name,
-            }));
-            if last_page {
-                return Ok(GitHubPullRequestsBasedOnBranch::Open(heads));
-            }
-        }
-        Ok(GitHubPullRequestsBasedOnBranch::OpenBeyondListed(heads))
+            Ok::<_, PullRequestCallError>(Some(open))
+        })
+        .await?;
+        let (open, complete) = listed.unwrap_or_default();
+        let heads = open.into_iter().map(|pull_request| GitHubPullRequestHead {
+            github_repository_id: pull_request.head.repo.map(|repository| repository.id),
+            branch: pull_request.head.name,
+        });
+        let heads = heads.collect();
+        Ok(if complete {
+            GitHubPullRequestsBasedOnBranch::Open(heads)
+        } else {
+            GitHubPullRequestsBasedOnBranch::OpenBeyondListed(heads)
+        })
     }
 
     pub(crate) async fn create_pull_request(
@@ -356,7 +336,7 @@ impl GitHubApp {
         marker: &str,
     ) -> Result<bool, PullRequestCallError> {
         let bot_login = self.bot_login();
-        for page in 1..=MAX_PAGES {
+        for page in 1..=MAX_LIST_PAGES {
             let comments: Vec<CommentBody> = self
                 .pull_request_call(
                     installation_id,
@@ -408,18 +388,14 @@ impl GitHubApp {
         route: &'static str,
         body: Option<serde_json::Value>,
     ) -> Result<(T, HeaderMap), PullRequestCallError> {
-        let Some(token) = self.installation_token(installation_id).await? else {
-            return Err(PullRequestCallError::Unreachable);
-        };
-        let mut request = self.request(method, path).bearer_auth(token);
-        if let Some(body) = body {
-            request = request.json(&body);
-        }
-        let response = scope_service_runtime::outbound_http::send_traced(request, route)
-            .await
-            .map_err(|error| {
-                unavailable(format!("GitHub was unreachable: {}", error.without_url()))
-            })?;
+        let call = (method, path, route);
+        let response = self
+            .installation_raw(installation_id, call, |request| match body {
+                Some(body) => request.json(&body),
+                None => request,
+            })
+            .await?
+            .ok_or(PullRequestCallError::Unreachable)?;
         let status = response.status();
         let headers = response.headers().clone();
         if status.is_success() {

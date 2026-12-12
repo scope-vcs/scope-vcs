@@ -1,14 +1,17 @@
 use super::{
-    access::NativeRepo, manifest_pages, rebuild::ensure_current_policy, redaction, storage,
+    access::NativeRepo, manifest_pages, rebuild::REBUILD_AUTHOR, rebuild::ensure_current_policy,
+    storage,
 };
 use crate::{error::ApiError, state::AppState};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use hmac::{Hmac, KeyInit, Mac};
 use scope_domain::views::ZoneId;
 use scope_postgres::db::{
-    NativeCheckoutSnapshot, NativeDeltaPageLimit, NativeObjectLocation, NativeSlabRecord,
-    NativeZoneFrontier, NativeZoneHead,
+    NativeChange, NativeCheckoutSnapshot, NativeDeltaPageLimit, NativeDeltaSource,
+    NativeObjectLocation, NativeSlabRecord, NativeZoneFrontier, NativeZoneHead,
 };
 use scope_vcs::{
-    DeltaOp, MAIN_REF, NATIVE_PROTOCOL_VERSION, ObjectId, ObjectsRequest, OpenRequest,
+    ChangeId, DeltaOp, MAIN_REF, NATIVE_PROTOCOL_VERSION, ObjectId, ObjectsRequest, OpenRequest,
     OpenResponse, PublishedSlabDescriptor, SyncRequest, SyncResponse, WireObject, ZoneDelta,
     ZoneFrontierSummary,
 };
@@ -220,8 +223,7 @@ pub(super) async fn sync_with_limits(
 ) -> Result<SyncResponse, ApiError> {
     ensure_main(&request.ref_name)?;
     let mut snapshot = checkout_snapshot(state, &repo).await?;
-    let identity =
-        super::sync_cursor::pin(state, &repo, &mut snapshot, request.snapshot_id.as_deref())?;
+    let identity = pin(state, &repo, &mut snapshot, request.snapshot_id.as_deref())?;
     let mut response = SyncResponse {
         incarnation_id: Some(repo.incarnation_id.clone()),
         policy_digest: Some(repo.policy_digest.clone()),
@@ -243,7 +245,7 @@ pub(super) async fn sync_with_limits(
     if request.include_objects {
         add_sync_objects(state, &repo, &mut response, limits.max_inline_bytes).await?;
     }
-    redaction::credit_deltas(state, &repo, &mut response.deltas).await?;
+    credit_deltas(state, &repo, &mut response.deltas).await?;
     Ok(response)
 }
 
@@ -340,7 +342,7 @@ async fn select_deltas(
             .deltas
             .into_iter()
             .zip(&page.sources)
-            .map(|delta| redaction::redact_delta(repo, zone, delta))
+            .map(|delta| redact_delta(repo, zone, delta))
             .collect::<Vec<ZoneDelta>>();
         response.deltas.insert(zone.clone(), zone_deltas);
     }
@@ -459,4 +461,171 @@ pub(super) async fn objects(
     ensure_current_policy(state, &repo).await?;
     let wanted = wanted.into_iter().collect::<Vec<_>>();
     storage::load_objects(state, &repo, &wanted, MAX_FETCH_BYTES, true).await
+}
+
+fn pin(
+    state: &AppState,
+    repo: &NativeRepo,
+    snapshot: &mut NativeCheckoutSnapshot,
+    previous: Option<&str>,
+) -> Result<String, ApiError> {
+    let invalid = || {
+        ApiError::conflict(
+            "native sync snapshot expired or invalid, retry from the original checkout",
+        )
+    };
+    let scope = serde_json::to_vec(&(
+        "scope/native-sync/v1",
+        &repo.repo_id,
+        &repo.incarnation_id,
+        &repo.view,
+        &repo.policy_digest,
+        snapshot
+            .heads
+            .iter()
+            .map(|(zone, head)| (zone, head.history_floor_seq))
+            .collect::<Vec<_>>(),
+    ))
+    .map_err(ApiError::internal)?;
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(&state.cursor_signing_key).map_err(ApiError::internal)?;
+    mac.update(&scope);
+    if let Some(token) = previous {
+        let (payload, tag) = token.split_once('.').ok_or_else(invalid)?;
+        mac.update(payload.as_bytes());
+        mac.verify_slice(&URL_SAFE_NO_PAD.decode(tag).map_err(|_| invalid())?)
+            .map_err(|_| invalid())?;
+        let (heads, change_id): (Vec<u64>, Option<ChangeId>) =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).map_err(|_| invalid())?)
+                .map_err(|_| invalid())?;
+        if heads.len() != snapshot.heads.len() {
+            return Err(invalid());
+        }
+        for (head, target) in snapshot.heads.values_mut().zip(heads) {
+            if !(head.history_floor_seq..=head.head_seq).contains(&target) {
+                return Err(invalid());
+            }
+            head.head_seq = target;
+        }
+        snapshot.change_id = change_id;
+        return Ok(token.to_string());
+    }
+    let heads = snapshot
+        .heads
+        .values()
+        .map(|head| head.head_seq)
+        .collect::<Vec<_>>();
+    let payload = URL_SAFE_NO_PAD
+        .encode(serde_json::to_vec(&(heads, snapshot.change_id)).map_err(ApiError::internal)?);
+    mac.update(payload.as_bytes());
+    Ok(format!(
+        "{payload}.{}",
+        URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
+    ))
+}
+
+pub(super) const PROJECTED_MESSAGE: &str = "Projected public update";
+
+pub(super) struct Credit {
+    pub(super) author: String,
+    pub(super) message: String,
+    pub(super) time: Option<i64>,
+}
+
+pub(super) fn credit_parts(
+    repo: &NativeRepo,
+    (author, message, time): (&str, &str, i64),
+    partial: bool,
+) -> Credit {
+    let full = repo.is_full();
+    if partial && !full && author != REBUILD_AUTHOR {
+        return Credit {
+            author: String::new(),
+            message: PROJECTED_MESSAGE.to_string(),
+            time: None,
+        };
+    }
+    Credit {
+        author: author.to_string(),
+        message: message.to_string(),
+        time: (full || author != REBUILD_AUTHOR).then_some(time),
+    }
+}
+
+pub(super) fn credit(repo: &NativeRepo, change: &NativeChange, shown: usize) -> Credit {
+    let total = change
+        .zones
+        .iter()
+        .map(|zone| zone.ops.len())
+        .sum::<usize>();
+    let parts = (
+        change.author_id.as_str(),
+        change.message.as_str(),
+        change.occurred_at_unix,
+    );
+    credit_parts(repo, parts, change.other_zones || shown < total)
+}
+
+pub(super) async fn handles(
+    state: &AppState,
+    authors: impl IntoIterator<Item = String>,
+) -> Result<BTreeMap<String, String>, ApiError> {
+    let ids = authors
+        .into_iter()
+        .filter(|author| !matches!(author.as_str(), "" | REBUILD_AUTHOR))
+        .collect::<BTreeSet<_>>();
+    Ok(state
+        .metadata
+        .auth()
+        .users_by_ids(ids)
+        .await?
+        .into_iter()
+        .map(|(id, user)| (id, user.handle))
+        .collect())
+}
+
+fn redact_delta(
+    repo: &NativeRepo,
+    zone: &ZoneId,
+    (mut delta, source): (ZoneDelta, &NativeDeltaSource),
+) -> ZoneDelta {
+    let total = delta.ops.len();
+    delta.ops.retain(|op| repo.shows(zone, op.path()));
+    let other = source.has_other_zones
+        || source
+            .sibling_zones
+            .iter()
+            .any(|sibling| !repo.reads_zone(sibling));
+    let parts = (
+        delta.author_id.as_str(),
+        delta.message.as_str(),
+        delta.occurred_at_unix,
+    );
+    let credit = credit_parts(repo, parts, other || delta.ops.len() < total);
+    delta.author_id = credit.author;
+    delta.message = credit.message;
+    delta.occurred_at_unix = credit.time.unwrap_or(0);
+    delta
+}
+
+async fn credit_deltas(
+    state: &AppState,
+    repo: &NativeRepo,
+    deltas: &mut BTreeMap<ZoneId, Vec<ZoneDelta>>,
+) -> Result<(), ApiError> {
+    if repo.is_full() {
+        return Ok(());
+    }
+    let authors = deltas
+        .values()
+        .flatten()
+        .map(|delta| delta.author_id.clone())
+        .collect::<Vec<_>>();
+    let handles = handles(state, authors).await?;
+    for delta in deltas.values_mut().flatten() {
+        if delta.author_id != REBUILD_AUTHOR {
+            delta.author_id = handles.get(&delta.author_id).cloned().unwrap_or_default();
+        }
+    }
+    Ok(())
 }

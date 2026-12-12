@@ -74,11 +74,8 @@ async fn import_issues(
     let app = state.github_app()?;
     let repositories = state.metadata.repositories();
     let repo_id = import.repository_id.as_str();
-    let Some(connection) = repositories
-        .github_connection(repo_id)
-        .await?
-        .filter(|connection| connection.is_connected_to(import.github_repository_id))
-    else {
+    let connected = super::connected_github(state, repo_id, import.github_repository_id);
+    let Some(connection) = connected.await? else {
         return Err(JobFailure::GiveUp(
             "This repository is no longer connected to that GitHub repository.".to_string(),
         ));

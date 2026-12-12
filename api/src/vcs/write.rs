@@ -2,7 +2,7 @@ use super::{
     access::{NativeRepo, NativeWriter},
     compaction,
     objects::{self, Uploads},
-    paths, read, rebuild, storage,
+    read, rebuild, storage,
 };
 use crate::{
     after_commit::{AfterCommit, Wakeup},
@@ -10,24 +10,24 @@ use crate::{
     repo_events::RepoChangeReason,
     state::AppState,
 };
-use scope_domain::{repository::RepositoryIncarnation, views::ZoneId};
-use scope_postgres::db::{NativeCommit, NativePushAttempt, NativeUploadTicket, NativeZoneCommit};
-use scope_vcs::{ApplyRequest, ApplyResponse, ChangeId, DeltaOp, PrepareRequest, PrepareResponse};
-use sha2::{Digest, Sha256};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::{SystemTime, UNIX_EPOCH},
+use scope_domain::{
+    repo_config::RepoConfig,
+    repository::RepositoryIncarnation,
+    views::{ViewId, ZoneId},
 };
+use scope_postgres::db::{NativeCommit, NativePushAttempt, NativeUploadTicket, NativeZoneCommit};
+use scope_vcs::{
+    ApplyRequest, ApplyResponse, ChangeId, DeltaOp, PrepareRequest, PrepareResponse, ZoneDelta,
+    authorize_op,
+};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 
 const TICKET_TTL_SECONDS: i64 = 15 * 60;
 pub(crate) const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 
 pub(super) fn unix_now() -> Result<i64, ApiError> {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
-        .ok_or_else(|| ApiError::internal_message("system clock is before the Unix epoch"))
+    i64::try_from(crate::persistence::unix_now()?).map_err(ApiError::internal)
 }
 
 pub(super) fn random_change_id() -> Result<ChangeId, ApiError> {
@@ -96,7 +96,7 @@ pub(super) async fn prepare(
             "repository was recreated; clone again with scope clone --native",
         ));
     }
-    let zone_ops = paths::zone_ops(&repo.repo_config, &repo.view, &request.ops)?;
+    let zone_ops = zone_ops(&repo.repo_config, &repo.view, &request.ops)?;
     let store = state.metadata.native_vcs();
     let touched = zone_ops.keys().cloned().collect::<Vec<_>>();
     rebuild::ensure_current_policy(state, repo).await?;
@@ -163,7 +163,7 @@ pub(super) async fn apply(
 ) -> Result<ApplyResponse, ApiError> {
     let repo = &writer.repo;
     validate_message(&request.message)?;
-    let zone_ops = paths::zone_ops(&repo.repo_config, &repo.view, &request.ops)?;
+    let zone_ops = zone_ops(&repo.repo_config, &repo.view, &request.ops)?;
     let uploads = Uploads::verify(request.uploaded_objects)?;
     let canonical = serde_json::to_vec(&(
         &request.message,
@@ -243,7 +243,7 @@ pub(super) async fn commit_git_push(
 ) -> Result<(), ApiError> {
     let repo = &writer.repo;
     validate_message(&message)?;
-    let zone_ops = paths::zone_ops(&repo.repo_config, &repo.view, &ops)?;
+    let zone_ops = zone_ops(&repo.repo_config, &repo.view, &ops)?;
     let to_store =
         objects::verify_possession(state, (&repo.repo_id, None), &zone_ops, &uploads).await?;
     let zones = zone_ops
@@ -311,4 +311,41 @@ async fn commit_zones(
         compaction::schedule(state, repo, &result.response.committed_zones);
     }
     Ok(result.response)
+}
+
+pub(crate) const MAX_OPS: usize = 100_000;
+
+pub(super) type ZoneOps = BTreeMap<ZoneId, Vec<DeltaOp>>;
+
+pub(super) fn zone_ops(
+    repo_config: &RepoConfig,
+    view: &ViewId,
+    ops: &[DeltaOp],
+) -> Result<ZoneOps, ApiError> {
+    if ops.is_empty() {
+        return Err(ApiError::bad_request(
+            "a change needs at least one operation",
+        ));
+    }
+    if ops.len() > MAX_OPS {
+        return Err(ApiError::payload_too_large(format!(
+            "a change can carry at most {MAX_OPS} operations"
+        )));
+    }
+    let mut seen = BTreeSet::new();
+    let mut grouped = ZoneOps::new();
+    for op in ops {
+        let zone = authorize_op(repo_config, view, op).map_err(ApiError::bad_request)?;
+        if !seen.insert(op.path()) {
+            return Err(ApiError::bad_request(format!(
+                "path {} appears more than once in this change",
+                op.path()
+            )));
+        }
+        grouped.entry(zone).or_default().push(op.clone());
+    }
+    Ok(grouped
+        .into_iter()
+        .map(|(zone, ops)| (zone, ZoneDelta::sorted_ops(ops)))
+        .collect())
 }

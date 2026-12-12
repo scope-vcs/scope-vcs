@@ -272,7 +272,7 @@ async fn send(
         wait_for_pull_requests_based_on(state, &app, push, claim_token, now_unix).await?;
         let remote = app.push_remote(&destination.github_full_name, &token);
         let git_ref = push.branch.git_ref();
-        return crate::git::blocking::run(move || Ok(remote.delete(&git_ref)))
+        return crate::git::run_blocking(move || Ok(remote.delete(&git_ref)))
             .await?
             .map_err(JobFailure::Retry);
     };
@@ -315,7 +315,7 @@ async fn send(
     let (check_state, check_push, check_claim) =
         (state.clone(), push.clone(), claim_token.to_string());
     let check = move || {
-        crate::git::blocking::block_on(ensure_current(
+        crate::git::block_on(ensure_current(
             &check_state,
             &check_push,
             &check_claim,

@@ -1,4 +1,4 @@
-use super::paths::ZoneOps;
+use super::write::ZoneOps;
 use crate::{error::ApiError, state::AppState};
 use scope_domain::views::ZoneId;
 use scope_vcs::{DeltaOp, ObjectId, UploadedObject, blob_id};

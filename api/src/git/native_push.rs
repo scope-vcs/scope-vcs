@@ -2,12 +2,12 @@ use crate::{
     error::ApiError,
     git::{
         command::{git_process_output, git_stdout_text, truncated_git_stderr},
-        receive_protocol::{read_command_prefix, replay},
         upload::{pkt_line, pkt_line_length},
     },
     vcs::git_bridge::{GitPushChange, MAX_MESSAGE_BYTES, MAX_OPS},
 };
-use axum::body::Body;
+use axum::body::{Body, BodyDataStream, Bytes};
+use futures_util::{StreamExt, stream};
 use scope_domain::policy::ScopePath;
 use scope_git_process::ProcessLimits;
 use scope_vcs::{DeltaOp, FileMode, UploadedObject, blob_id};
@@ -159,6 +159,51 @@ fn parse_commands(buffer: &[u8]) -> Result<Option<ParsedCommands>, ApiError> {
         }
         line.push(b'\n');
         rewritten.extend(pkt_line(&line));
+    }
+}
+
+const MAX_COMMAND_BYTES: usize = 1024 * 1024;
+
+fn replay(prefix: Vec<u8>, rest: BodyDataStream) -> Body {
+    let prefix = Bytes::from(prefix);
+    Body::from_stream(stream::once(async move { Ok::<_, axum::Error>(prefix) }).chain(rest))
+}
+
+async fn read_command_prefix<T>(
+    body: Body,
+    deadline: Duration,
+    parse: impl Fn(&[u8]) -> Result<Option<T>, ApiError>,
+) -> Result<(T, Vec<u8>, BodyDataStream), ApiError> {
+    let deadline = tokio::time::Instant::now() + deadline;
+    let mut chunks = body.into_data_stream();
+    let mut buffered = Vec::new();
+    loop {
+        if let Some(parsed) = parse(&buffered)? {
+            return Ok((parsed, buffered, chunks));
+        }
+        if buffered.len() > MAX_COMMAND_BYTES {
+            return Err(ApiError::payload_too_large(
+                "git receive-pack commands are too large",
+            ));
+        }
+        let Ok(chunk) = tokio::time::timeout_at(deadline, chunks.next()).await else {
+            return Err(ApiError::infrastructure_unavailable(
+                "git request upload timed out",
+            ));
+        };
+        match chunk {
+            Some(Ok(chunk)) => buffered.extend_from_slice(&chunk),
+            Some(Err(error)) => {
+                return Err(ApiError::bad_request(format!(
+                    "invalid Git receive-pack body: {error}"
+                )));
+            }
+            None => {
+                return Err(ApiError::bad_request(
+                    "git receive-pack body ended before its commands",
+                ));
+            }
+        }
     }
 }
 
@@ -482,6 +527,9 @@ pub(super) fn read_change(
         },
     })
 }
+
+#[cfg(test)]
+mod command_prefix_tests;
 
 #[cfg(test)]
 mod tests {

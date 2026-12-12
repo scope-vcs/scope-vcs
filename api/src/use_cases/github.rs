@@ -10,3 +10,19 @@ pub(crate) mod run_imports;
 pub(crate) mod webhook_deliveries;
 pub(crate) mod workflow_jobs;
 pub(crate) mod workflow_runs;
+
+use crate::state::AppState;
+use scope_domain::github::connection::GitHubConnection;
+use scope_postgres::error::PostgresError;
+
+pub(crate) async fn connected_github(
+    state: &AppState,
+    repo_id: &str,
+    github_repository_id: u64,
+) -> Result<Option<GitHubConnection>, PostgresError> {
+    let repositories = state.metadata.repositories();
+    Ok(repositories
+        .github_connection(repo_id)
+        .await?
+        .filter(|connection| connection.is_connected_to(github_repository_id)))
+}
