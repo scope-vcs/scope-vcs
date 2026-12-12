@@ -1,17 +1,11 @@
 use super::{
     commit::fence_repository,
-    rows::{object_id, statement, zone},
+    rows::{object_id, zone},
 };
-use crate::{
-    db::{
-        NativeVcsStore,
-        integer_columns::{i64_to_u64, u64_to_i64},
-    },
-    error::PostgresError,
-};
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
+use crate::{db::NativeVcsStore, error::PostgresError};
 use scope_domain::views::ZoneId;
 use scope_vcs::{Incarnation, ObjectId};
-use sea_orm::ConnectionTrait;
 
 #[derive(Clone, Default)]
 pub struct NativeRotationCursor {
@@ -48,7 +42,7 @@ impl NativeVcsStore {
     ) -> Result<(NativeRotationCursor, Vec<NativeInlineCandidate>), PostgresError> {
         let rows = self
             .db
-            .query_all_raw(statement(
+            .pg_all(
                 "WITH page AS (
                 SELECT repo_id, zone_id, object_id, size_bytes, inline_bytes
                 FROM scope_vcs_objects
@@ -69,16 +63,17 @@ impl NativeVcsStore {
                     after.repo_id.as_str().into(),
                     after.zone_id.as_str().into(),
                     after.object_id.as_str().into(),
-                    u64_to_i64(max_rows, "rotation row limit")?.into(),
-                    u64_to_i64(max_bytes, "rotation byte limit")?.into(),
-                    active_version.to_be_bytes().to_vec().into(), repos.into(),
+                    max_rows.to_i64("rotation row limit")?.into(),
+                    max_bytes.to_i64("rotation byte limit")?.into(),
+                    active_version.to_be_bytes().to_vec().into(),
+                    repos.into(),
                 ],
-            ))
+            )
             .await?;
         let mut next = NativeRotationCursor::default();
         let mut objects = Vec::new();
         for row in rows {
-            if row.try_get::<bool>("", "over_budget")? {
+            if row.col::<bool>("over_budget")? {
                 if objects.is_empty() {
                     return Err(PostgresError::internal_message(
                         "inline object exceeds rotation byte limit",
@@ -87,17 +82,17 @@ impl NativeVcsStore {
                 break;
             }
             next = NativeRotationCursor {
-                repo_id: row.try_get("", "repo_id")?,
-                zone_id: row.try_get("", "zone_id")?,
-                object_id: row.try_get("", "object_id")?,
+                repo_id: row.col("repo_id")?,
+                zone_id: row.col("zone_id")?,
+                object_id: row.col("object_id")?,
             };
-            if let Some(sealed) = row.try_get("", "inline_bytes")? {
+            if let Some(sealed) = row.col("inline_bytes")? {
                 objects.push(NativeInlineCandidate {
                     repo_id: next.repo_id.clone(),
-                    incarnation_id: row.try_get("", "incarnation_id")?,
+                    incarnation_id: row.col("incarnation_id")?,
                     zone: zone(next.zone_id.clone())?,
                     object_id: object_id(&next.object_id)?,
-                    size_bytes: i64_to_u64(row.try_get("", "size_bytes")?, "inline object size")?,
+                    size_bytes: row.u64("size_bytes", "inline object size")?,
                     sealed,
                 });
             }
@@ -125,7 +120,7 @@ impl NativeVcsStore {
         let tx = self.begin_locked(repo.repo_id, "rotate_inline").await?;
         fence_repository(&tx, repo.repo_id, repo.incarnation_id, None).await?;
         let changed = tx
-            .execute_raw(statement(
+            .pg_exec(
                 "UPDATE scope_vcs_objects AS object SET inline_bytes = item.replacement
              FROM unnest($2::text[], $3::text[], $4::bytea[], $5::bytea[])
                   AS item(zone_id, object_id, original, replacement)
@@ -139,7 +134,7 @@ impl NativeVcsStore {
                     originals.into(),
                     updated.into(),
                 ],
-            ))
+            )
             .await?
             .rows_affected();
         if changed != count as u64 {

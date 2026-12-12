@@ -4,17 +4,14 @@ use super::super::{
         workflow_jobs::{JobRow, SELECT_JOB},
         workflow_runs::{SELECT_RUN, WorkflowRunRow},
     },
-    integer_columns::{i64_to_u64, u64_to_i64},
 };
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt};
 use crate::error::PostgresError;
 use scope_domain::github::{
     workflow_jobs::{GitHubJobLogState, GitHubWorkflowJob},
     workflow_retention::{GitHubWorkflowRunRetention, github_workflow_retention_cutoff},
 };
-use sea_orm::{
-    ConnectionTrait, DatabaseBackend, DatabaseTransaction, FromQueryResult, Statement,
-    TransactionTrait, Value,
-};
+use sea_orm::{ConnectionTrait, DatabaseTransaction, FromQueryResult, TransactionTrait, Value};
 
 const JOB_OF_RUN_KEYS: &str = "(job.repo_id, job.github_repository_id, job.github_run_id) IN
     (SELECT * FROM unnest($1::text[], $2::bigint[], $3::bigint[]))";
@@ -60,17 +57,17 @@ impl RepositoryStore {
         let Some(cutoff) = github_workflow_retention_cutoff(now_unix) else {
             return Ok(page);
         };
-        let cutoff = u64_to_i64(cutoff, "GitHub workflow retention cutoff")?;
-        let limit = u64_to_i64(page_size, "GitHub workflow retention page size")?;
+        let cutoff = cutoff.to_i64("GitHub workflow retention cutoff")?;
+        let limit = page_size.to_i64("GitHub workflow retention page size")?;
         let after = after.unwrap_or(GitHubWorkflowRetentionCursor {
             updated_at_unix: -1,
             github_run_id: 0,
         });
         let tx = self.db.begin().await?;
-        let rows = CandidateRow::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            format!(
-                "SELECT run.repo_id, run.github_repository_id, {SELECT_RUN},
+        let rows = tx
+            .pg_model_all::<CandidateRow>(
+                format!(
+                    "SELECT run.repo_id, run.github_repository_id, {SELECT_RUN},
                         EXISTS (
                             SELECT 1
                               FROM scope_request_check_evaluations evaluation
@@ -89,28 +86,27 @@ impl RepositoryStore {
                   ORDER BY run.github_updated_at_unix, run.github_run_id
                   LIMIT $4
                     FOR UPDATE OF run SKIP LOCKED"
-            ),
-            [
-                cutoff.into(),
-                after.updated_at_unix.into(),
-                after.github_run_id.into(),
-                limit.into(),
-            ],
-        ))
-        .all(&tx)
-        .await?;
+                ),
+                [
+                    cutoff.into(),
+                    after.updated_at_unix.into(),
+                    after.github_run_id.into(),
+                    limit.into(),
+                ],
+            )
+            .await?;
         let page_full = u64::try_from(rows.len()).is_ok_and(|len| len == page_size);
         let mut last = None;
         let mut expired = Vec::new();
         for row in rows {
             let run = row.run.into_domain()?;
             last = Some(GitHubWorkflowRetentionCursor {
-                updated_at_unix: u64_to_i64(run.updated_at_unix, "GitHub run update")?,
-                github_run_id: u64_to_i64(run.github_run_id, "GitHub workflow run id")?,
+                updated_at_unix: run.updated_at_unix.to_i64("GitHub run update")?,
+                github_run_id: run.github_run_id.to_i64("GitHub workflow run id")?,
             });
             let key = GitHubWorkflowRunKey {
                 repo_id: row.repo_id,
-                github_repository_id: i64_to_u64(row.github_repository_id, "GitHub repository id")?,
+                github_repository_id: row.github_repository_id.to_u64("GitHub repository id")?,
                 github_run_id: run.github_run_id,
             };
             match run.retention(row.tested_by_open_request, now_unix) {
@@ -137,9 +133,9 @@ impl RepositoryStore {
         };
         delete_jobs_without_run(
             self.db.as_ref(),
-            u64_to_i64(cutoff, "GitHub workflow retention cutoff")?,
+            cutoff.to_i64("GitHub workflow retention cutoff")?,
             now_unix,
-            u64_to_i64(page_size, "GitHub workflow retention page size")?,
+            page_size.to_i64("GitHub workflow retention page size")?,
         )
         .await
     }
@@ -151,11 +147,8 @@ fn run_key_columns(runs: &[GitHubWorkflowRunKey]) -> Result<[Value; 3], Postgres
     let mut github_run_ids = Vec::with_capacity(runs.len());
     for run in runs {
         repo_ids.push(run.repo_id.clone());
-        github_repository_ids.push(u64_to_i64(
-            run.github_repository_id,
-            "GitHub repository id",
-        )?);
-        github_run_ids.push(u64_to_i64(run.github_run_id, "GitHub workflow run id")?);
+        github_repository_ids.push(run.github_repository_id.to_i64("GitHub repository id")?);
+        github_run_ids.push(run.github_run_id.to_i64("GitHub workflow run id")?);
     }
     Ok([
         repo_ids.into(),
@@ -173,19 +166,16 @@ async fn delete_runs(
     }
     let keys = run_key_columns(runs)?;
     let github_run_ids = keys[2].clone();
-    tx.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    tx.pg_exec(
         format!("DELETE FROM scope_github_workflow_jobs job WHERE {JOB_OF_RUN_KEYS}"),
         keys,
-    ))
+    )
     .await?;
-    tx.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    tx.pg_run(
         "DELETE FROM scope_github_workflow_runs WHERE github_run_id = ANY($1)",
         [github_run_ids],
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }
 
 async fn expire_run_content(
@@ -196,10 +186,10 @@ async fn expire_run_content(
     if runs.is_empty() {
         return Ok(runs);
     }
-    let jobs = JobRow::find_by_statement(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
-        format!(
-            "SELECT {SELECT_JOB} FROM scope_github_workflow_jobs job
+    let jobs = tx
+        .pg_model_all::<JobRow>(
+            format!(
+                "SELECT {SELECT_JOB} FROM scope_github_workflow_jobs job
               WHERE {JOB_OF_RUN_KEYS}
                 AND (jsonb_array_length(job.steps) > 0
                      OR EXISTS (SELECT 1 FROM scope_github_workflow_job_logs log
@@ -207,14 +197,13 @@ async fn expire_run_content(
                                    AND log.log_text IS NOT NULL))
               ORDER BY job.github_job_id
                 FOR UPDATE OF job"
-        ),
-        run_key_columns(&runs)?,
-    ))
-    .all(tx)
-    .await?
-    .into_iter()
-    .map(JobRow::into_domain)
-    .collect::<Result<Vec<_>, _>>()?;
+            ),
+            run_key_columns(&runs)?,
+        )
+        .await?
+        .into_iter()
+        .map(JobRow::into_domain)
+        .collect::<Result<Vec<_>, _>>()?;
     let mut changed = Vec::new();
     for mut job in jobs {
         let log = job.expire_content();
@@ -235,9 +224,8 @@ async fn save_expired_job(
     log: Option<&GitHubJobLogState>,
     now_unix: u64,
 ) -> Result<(), PostgresError> {
-    let job_id = u64_to_i64(job.github_job_id, "GitHub job id")?;
-    tx.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    let job_id = job.github_job_id.to_i64("GitHub job id")?;
+    tx.pg_exec(
         "UPDATE scope_github_workflow_jobs SET steps = $2 WHERE github_job_id = $1",
         [
             job_id.into(),
@@ -245,14 +233,13 @@ async fn save_expired_job(
                 .map_err(PostgresError::internal)?
                 .into(),
         ],
-    ))
+    )
     .await?;
     let Some(log) = log else {
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        tx.pg_exec(
             "DELETE FROM scope_github_workflow_job_logs WHERE github_job_id = $1",
             [job_id.into()],
-        ))
+        )
         .await?;
         return Ok(());
     };
@@ -260,8 +247,7 @@ async fn save_expired_job(
         GitHubJobLogState::Kept(log) => (Some(log.text.clone()), log.truncated),
         GitHubJobLogState::Expired => (None, false),
     };
-    tx.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    tx.pg_run(
         "INSERT INTO scope_github_workflow_job_logs
             (github_job_id, log_text, truncated, stored_at_unix)
          VALUES ($1, $2, $3, $4)
@@ -271,11 +257,10 @@ async fn save_expired_job(
             job_id.into(),
             text.into(),
             truncated.into(),
-            u64_to_i64(now_unix, "GitHub job log time")?.into(),
+            now_unix.to_i64("GitHub job log time")?.into(),
         ],
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }
 
 async fn delete_jobs_without_run<C: ConnectionTrait>(
@@ -287,44 +272,42 @@ async fn delete_jobs_without_run<C: ConnectionTrait>(
     let mut deleted = 0;
     let mut after = 0_i64;
     loop {
-        let jobs = JobRow::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            format!(
-                "SELECT {SELECT_JOB} FROM scope_github_workflow_jobs job
+        let jobs = conn
+            .pg_model_all::<JobRow>(
+                format!(
+                    "SELECT {SELECT_JOB} FROM scope_github_workflow_jobs job
                   WHERE coalesce(job.completed_at_unix, job.started_at_unix) <= $1
                     AND job.github_job_id > $2
                     AND NOT EXISTS (SELECT 1 FROM scope_github_workflow_runs run
                                      WHERE run.github_run_id = job.github_run_id)
                   ORDER BY job.github_job_id
                   LIMIT $3"
-            ),
-            [cutoff.into(), after.into(), limit.into()],
-        ))
-        .all(conn)
-        .await?
-        .into_iter()
-        .map(JobRow::into_domain)
-        .collect::<Result<Vec<_>, _>>()?;
+                ),
+                [cutoff.into(), after.into(), limit.into()],
+            )
+            .await?
+            .into_iter()
+            .map(JobRow::into_domain)
+            .collect::<Result<Vec<_>, _>>()?;
         let page_full = i64::try_from(jobs.len()).is_ok_and(|len| len == limit);
         let Some(last) = jobs.last() else {
             break;
         };
-        after = u64_to_i64(last.github_job_id, "GitHub job id")?;
+        after = last.github_job_id.to_i64("GitHub job id")?;
         let over = jobs
             .iter()
             .filter(|job| job.retention_over(None, now_unix))
-            .map(|job| u64_to_i64(job.github_job_id, "GitHub job id"))
+            .map(|job| job.github_job_id.to_i64("GitHub job id"))
             .collect::<Result<Vec<_>, _>>()?;
         if !over.is_empty() {
             let result = conn
-                .execute_raw(Statement::from_sql_and_values(
-                    DatabaseBackend::Postgres,
+                .pg_exec(
                     "DELETE FROM scope_github_workflow_jobs job
                       WHERE job.github_job_id = ANY($1)
                         AND NOT EXISTS (SELECT 1 FROM scope_github_workflow_runs run
                                          WHERE run.github_run_id = job.github_run_id)",
                     [over.into()],
-                ))
+                )
                 .await?;
             deleted += usize::try_from(result.rows_affected()).unwrap_or(usize::MAX);
         }

@@ -3,6 +3,7 @@ mod state_reads;
 
 use super::super::MetadataStore;
 use super::*;
+use crate::db::sql::PgConnExt;
 use scope_domain::{
     account::UserAccount,
     repository::{RepoLifecycleState, Repository},
@@ -292,15 +293,14 @@ pub(crate) fn native_main(head_seq: u64) -> String {
 }
 
 pub(crate) async fn set_native_main(conn: &impl sea_orm::ConnectionTrait, head_seq: u64) -> String {
-    conn.execute_raw(sea_orm::Statement::from_sql_and_values(
-        sea_orm::DatabaseBackend::Postgres,
+    conn.pg_exec(
         "INSERT INTO scope_vcs_zone_frontiers
             (repo_id, zone_id, head_seq, last_repo_seq, updated_at_unix)
          VALUES ('owner/repo', 'public', $1, $1, 1)
          ON CONFLICT (repo_id, zone_id)
          DO UPDATE SET head_seq = excluded.head_seq, last_repo_seq = excluded.last_repo_seq",
         [i64::try_from(head_seq).unwrap().into()],
-    ))
+    )
     .await
     .unwrap();
     native_main(head_seq)

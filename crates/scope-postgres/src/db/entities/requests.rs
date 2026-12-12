@@ -2,6 +2,7 @@ use super::github_accounts::{
     AuthorColumns, author_columns, discussion_author, discussion_resolver, resolver_columns,
 };
 use super::*;
+use crate::db::integer_columns::IntColExt;
 use scope_domain::policy::ScopePath;
 use scope_domain::requests::{
     CheckCommitBase, Request, RequestActorRole, RequestAttention, RequestAttentionReason,
@@ -14,31 +15,26 @@ use scope_domain::requests::{
 use scope_domain::views::ViewId;
 
 pub(crate) mod request;
+use request::BaseColumns;
 
 pub(crate) mod request_claim {
     use super::*;
 
-    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-    #[sea_orm(table_name = "scope_request_claims")]
-    pub(crate) struct Model {
+    define_entity!("scope_request_claims" {
         #[sea_orm(primary_key, auto_increment = false)]
         pub request_id: String,
         pub claimer_user_id: String,
         pub claimed_at_unix: i64,
         pub updated_at_unix: i64,
-    }
-
-    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-    pub(crate) enum Relation {}
-    impl ActiveModelBehavior for ActiveModel {}
+    });
 
     impl Model {
         pub(crate) fn from_domain(value: &RequestClaim) -> Result<Self, PostgresError> {
             Ok(Self {
                 request_id: value.request_id.clone(),
                 claimer_user_id: value.claimer_user_id.clone(),
-                claimed_at_unix: u64_to_i64(value.claimed_at_unix, "request claim time")?,
-                updated_at_unix: u64_to_i64(value.updated_at_unix, "request claim update time")?,
+                claimed_at_unix: value.claimed_at_unix.to_i64("request claim time")?,
+                updated_at_unix: value.updated_at_unix.to_i64("request claim update time")?,
             })
         }
 
@@ -46,8 +42,8 @@ pub(crate) mod request_claim {
             Ok(RequestClaim {
                 request_id: self.request_id,
                 claimer_user_id: self.claimer_user_id,
-                claimed_at_unix: i64_to_u64(self.claimed_at_unix, "request claim time")?,
-                updated_at_unix: i64_to_u64(self.updated_at_unix, "request claim update time")?,
+                claimed_at_unix: self.claimed_at_unix.to_u64("request claim time")?,
+                updated_at_unix: self.updated_at_unix.to_u64("request claim update time")?,
             })
         }
     }
@@ -56,9 +52,7 @@ pub(crate) mod request_claim {
 pub(crate) mod request_attention_state {
     use super::*;
 
-    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-    #[sea_orm(table_name = "scope_request_attention_states")]
-    pub(crate) struct Model {
+    define_entity!("scope_request_attention_states" {
         #[sea_orm(primary_key, auto_increment = false)]
         pub request_id: String,
         #[sea_orm(primary_key, auto_increment = false)]
@@ -69,11 +63,7 @@ pub(crate) mod request_attention_state {
         pub snoozed_until_unix: Option<i64>,
         pub updated_at_unix: i64,
         pub revision: i64,
-    }
-
-    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-    pub(crate) enum Relation {}
-    impl ActiveModelBehavior for ActiveModel {}
+    });
 
     impl Model {
         pub(crate) fn from_domain(value: &RequestAttention) -> Result<Self, PostgresError> {
@@ -82,16 +72,12 @@ pub(crate) mod request_attention_state {
                 user_id: value.user_id.clone(),
                 state: encode_enum(value.state)?,
                 reason: encode_enum(value.reason)?,
-                through_activity_version: u64_to_i64(
-                    value.through_activity_version,
-                    "request attention position",
-                )?,
-                snoozed_until_unix: value
-                    .snoozed_until_unix
-                    .map(|value| u64_to_i64(value, "request snooze time"))
-                    .transpose()?,
-                updated_at_unix: u64_to_i64(value.updated_at_unix, "request attention time")?,
-                revision: u64_to_i64(value.revision, "request attention revision")?,
+                through_activity_version: value
+                    .through_activity_version
+                    .to_i64("request attention position")?,
+                snoozed_until_unix: value.snoozed_until_unix.to_i64("request snooze time")?,
+                updated_at_unix: value.updated_at_unix.to_i64("request attention time")?,
+                revision: value.revision.to_i64("request attention revision")?,
             })
         }
 
@@ -101,16 +87,12 @@ pub(crate) mod request_attention_state {
                 user_id: self.user_id,
                 state: decode_enum::<RequestAttentionState>(self.state)?,
                 reason: decode_enum::<RequestAttentionReason>(self.reason)?,
-                through_activity_version: i64_to_u64(
-                    self.through_activity_version,
-                    "request attention position",
-                )?,
-                snoozed_until_unix: self
-                    .snoozed_until_unix
-                    .map(|value| i64_to_u64(value, "request snooze time"))
-                    .transpose()?,
-                updated_at_unix: i64_to_u64(self.updated_at_unix, "request attention time")?,
-                revision: i64_to_u64(self.revision, "request attention revision")?,
+                through_activity_version: self
+                    .through_activity_version
+                    .to_u64("request attention position")?,
+                snoozed_until_unix: self.snoozed_until_unix.to_u64("request snooze time")?,
+                updated_at_unix: self.updated_at_unix.to_u64("request attention time")?,
+                revision: self.revision.to_u64("request attention revision")?,
             })
         }
     }
@@ -119,9 +101,7 @@ pub(crate) mod request_attention_state {
 pub(crate) mod request_rating {
     use super::*;
 
-    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-    #[sea_orm(table_name = "scope_request_ratings")]
-    pub(crate) struct Model {
+    define_entity!("scope_request_ratings" {
         #[sea_orm(primary_key, auto_increment = false)]
         pub id: String,
         pub request_id: String,
@@ -130,12 +110,7 @@ pub(crate) mod request_rating {
         pub score: i32,
         pub reason: String,
         pub created_at_unix: i64,
-    }
-
-    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-    pub(crate) enum Relation {}
-
-    impl ActiveModelBehavior for ActiveModel {}
+    });
 
     impl Model {
         pub(crate) fn from_domain(rating: &RequestRating) -> Result<Self, PostgresError> {
@@ -146,10 +121,9 @@ pub(crate) mod request_rating {
                 subject_user_id: rating.subject_user_id.clone(),
                 score: i32::from(rating.score),
                 reason: rating.reason.clone(),
-                created_at_unix: u64_to_i64(
-                    rating.created_at_unix,
-                    "request rating creation time",
-                )?,
+                created_at_unix: rating
+                    .created_at_unix
+                    .to_i64("request rating creation time")?,
             })
         }
 
@@ -161,7 +135,9 @@ pub(crate) mod request_rating {
                 subject_user_id: self.subject_user_id,
                 score: self.score.try_into().map_err(PostgresError::internal)?,
                 reason: self.reason,
-                created_at_unix: i64_to_u64(self.created_at_unix, "request rating creation time")?,
+                created_at_unix: self
+                    .created_at_unix
+                    .to_u64("request rating creation time")?,
             })
         }
     }
@@ -170,21 +146,14 @@ pub(crate) mod request_rating {
 pub(crate) mod request_invitee {
     use super::*;
 
-    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-    #[sea_orm(table_name = "scope_request_invitees")]
-    pub(crate) struct Model {
+    define_entity!("scope_request_invitees" {
         #[sea_orm(primary_key, auto_increment = false)]
         pub request_id: String,
         #[sea_orm(primary_key, auto_increment = false)]
         pub user_id: String,
         pub invited_by_user_id: Option<String>,
         pub created_at_unix: i64,
-    }
-
-    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-    pub(crate) enum Relation {}
-
-    impl ActiveModelBehavior for ActiveModel {}
+    });
 
     impl Model {
         pub(crate) fn from_domain(invitee: &RequestInvitee) -> Result<Self, PostgresError> {
@@ -192,10 +161,9 @@ pub(crate) mod request_invitee {
                 request_id: invitee.request_id.clone(),
                 user_id: invitee.user_id.clone(),
                 invited_by_user_id: invitee.invited_by_user_id.clone(),
-                created_at_unix: u64_to_i64(
-                    invitee.created_at_unix,
-                    "request invitee creation time",
-                )?,
+                created_at_unix: invitee
+                    .created_at_unix
+                    .to_i64("request invitee creation time")?,
             })
         }
 
@@ -204,7 +172,9 @@ pub(crate) mod request_invitee {
                 request_id: self.request_id,
                 user_id: self.user_id,
                 invited_by_user_id: self.invited_by_user_id,
-                created_at_unix: i64_to_u64(self.created_at_unix, "request invitee creation time")?,
+                created_at_unix: self
+                    .created_at_unix
+                    .to_u64("request invitee creation time")?,
             })
         }
     }
@@ -213,27 +183,20 @@ pub(crate) mod request_invitee {
 pub(crate) mod request_link {
     use super::*;
 
-    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-    #[sea_orm(table_name = "scope_request_links")]
-    pub(crate) struct Model {
+    define_entity!("scope_request_links" {
         #[sea_orm(primary_key, auto_increment = false)]
         pub resolving_request_id: String,
         #[sea_orm(primary_key, auto_increment = false)]
         pub resolved_request_id: String,
         pub created_at_unix: i64,
-    }
-
-    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-    pub(crate) enum Relation {}
-
-    impl ActiveModelBehavior for ActiveModel {}
+    });
 
     impl Model {
         pub(crate) fn from_domain(link: &RequestLink) -> Result<Self, PostgresError> {
             Ok(Self {
                 resolving_request_id: link.resolving_request_id.clone(),
                 resolved_request_id: link.resolved_request_id.clone(),
-                created_at_unix: u64_to_i64(link.created_at_unix, "request link creation time")?,
+                created_at_unix: link.created_at_unix.to_i64("request link creation time")?,
             })
         }
 
@@ -241,20 +204,89 @@ pub(crate) mod request_link {
             Ok(RequestLink {
                 resolving_request_id: self.resolving_request_id,
                 resolved_request_id: self.resolved_request_id,
-                created_at_unix: i64_to_u64(self.created_at_unix, "request link creation time")?,
+                created_at_unix: self.created_at_unix.to_u64("request link creation time")?,
             })
         }
     }
 }
 
-pub(crate) mod request_revision;
+pub(crate) mod request_revision {
+    use super::*;
+
+    define_entity!("scope_request_revisions" {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: String,
+        pub request_id: String,
+        pub position: i64,
+        pub actor_user_id: Option<String>,
+        pub old_head_oid: String,
+        pub new_head_oid: String,
+        pub base_kind: String,
+        pub review_base_oid: String,
+        pub base_version: i64,
+        pub parent_request_id: Option<String>,
+        pub parent_revision_id: Option<String>,
+        pub parent_head_oid: Option<String>,
+        pub main_ancestor_oid: String,
+        pub rewrote_history: bool,
+        pub created_at_unix: i64,
+    });
+
+    impl Model {
+        pub(crate) fn from_domain(value: &RequestRevision) -> Result<Self, PostgresError> {
+            let base = BaseColumns::from_domain(&value.base);
+            Ok(Self {
+                id: value.id.clone(),
+                request_id: value.request_id.clone(),
+                position: value.position.to_i64("request revision position")?,
+                actor_user_id: value.actor_user_id.clone(),
+                old_head_oid: value.old_head_oid.clone(),
+                new_head_oid: value.new_head_oid.clone(),
+                base_kind: base.kind,
+                review_base_oid: base.review_base_oid,
+                base_version: value.base_version.to_i64("request revision base version")?,
+                parent_request_id: base.parent_request_id,
+                parent_revision_id: base.parent_revision_id,
+                parent_head_oid: base.parent_head_oid,
+                main_ancestor_oid: value.main_ancestor_oid.clone(),
+                rewrote_history: value.rewrote_history,
+                created_at_unix: value
+                    .created_at_unix
+                    .to_i64("request revision creation time")?,
+            })
+        }
+
+        pub(crate) fn try_into_domain(self) -> Result<RequestRevision, PostgresError> {
+            Ok(RequestRevision {
+                id: self.id,
+                request_id: self.request_id,
+                position: self.position.to_u64("request revision position")?,
+                actor_user_id: self.actor_user_id,
+                old_head_oid: self.old_head_oid,
+                new_head_oid: self.new_head_oid,
+                base: BaseColumns {
+                    kind: self.base_kind,
+                    review_base_oid: self.review_base_oid,
+                    parent_request_id: self.parent_request_id,
+                    parent_revision_id: self.parent_revision_id,
+                    parent_head_oid: self.parent_head_oid,
+                }
+                .try_into_domain()?,
+                base_version: self.base_version.to_u64("request revision base version")?,
+                main_ancestor_oid: self.main_ancestor_oid,
+                rewrote_history: self.rewrote_history,
+                created_at_unix: self
+                    .created_at_unix
+                    .to_u64("request revision creation time")?,
+            })
+        }
+    }
+}
 
 pub(crate) mod request_event {
     use super::*;
 
-    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-    #[sea_orm(table_name = "scope_request_events")]
-    pub(crate) struct Model {
+    define_entity!("scope_request_events" {
         #[sea_orm(primary_key, auto_increment = false)]
         pub id: String,
         pub request_id: String,
@@ -263,12 +295,7 @@ pub(crate) mod request_event {
         pub position: i64,
         pub payload: Json,
         pub created_at_unix: i64,
-    }
-
-    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-    pub(crate) enum Relation {}
-
-    impl ActiveModelBehavior for ActiveModel {}
+    });
 
     impl Model {
         pub(crate) fn from_domain(event: &RequestEvent) -> Result<Self, PostgresError> {
@@ -277,9 +304,11 @@ pub(crate) mod request_event {
                 request_id: event.request_id.clone(),
                 actor_user_id: event.actor_user_id.clone(),
                 kind: encode_enum(event.kind)?,
-                position: u64_to_i64(event.position, "request event position")?,
+                position: event.position.to_i64("request event position")?,
                 payload: encode_json(&event.payload)?,
-                created_at_unix: u64_to_i64(event.created_at_unix, "request event creation time")?,
+                created_at_unix: event
+                    .created_at_unix
+                    .to_i64("request event creation time")?,
             })
         }
 
@@ -289,9 +318,9 @@ pub(crate) mod request_event {
                 request_id: self.request_id,
                 actor_user_id: self.actor_user_id,
                 kind: decode_enum::<RequestEventKind>(self.kind)?,
-                position: i64_to_u64(self.position, "request event position")?,
+                position: self.position.to_u64("request event position")?,
                 payload: decode_json::<RequestEventPayload>(self.payload)?,
-                created_at_unix: i64_to_u64(self.created_at_unix, "request event creation time")?,
+                created_at_unix: self.created_at_unix.to_u64("request event creation time")?,
             })
         }
     }
@@ -300,9 +329,7 @@ pub(crate) mod request_event {
 pub(crate) mod request_discussion {
     use super::*;
 
-    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-    #[sea_orm(table_name = "scope_request_discussions")]
-    pub(crate) struct Model {
+    define_entity!("scope_request_discussions" {
         #[sea_orm(primary_key, auto_increment = false)]
         pub id: String,
         pub request_id: String,
@@ -324,12 +351,7 @@ pub(crate) mod request_discussion {
         pub author_github_user_id: Option<i64>,
         pub source_url: Option<String>,
         pub resolved_by_github_user_id: Option<i64>,
-    }
-
-    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-    pub(crate) enum Relation {}
-
-    impl ActiveModelBehavior for ActiveModel {}
+    });
 
     impl Model {
         pub(crate) fn from_domain(value: &RequestDiscussion) -> Result<Self, PostgresError> {
@@ -340,11 +362,10 @@ pub(crate) mod request_discussion {
             Ok(Self {
                 id: value.id.clone(),
                 request_id: value.request_id.clone(),
-                opened_position: u64_to_i64(value.opened_position, "discussion opened position")?,
-                last_activity_position: u64_to_i64(
-                    value.last_activity_position,
-                    "discussion last activity position",
-                )?,
+                opened_position: value.opened_position.to_i64("discussion opened position")?,
+                last_activity_position: value
+                    .last_activity_position
+                    .to_i64("discussion last activity position")?,
                 author_user_id: author.user_id,
                 body_markdown: value.body_markdown.clone(),
                 revision_id: value
@@ -362,18 +383,17 @@ pub(crate) mod request_discussion {
                     .map(|path| path.as_str().to_string()),
                 line_side: lines.map(|lines| encode_enum(lines.side)).transpose()?,
                 start_line: lines
-                    .map(|lines| u32_to_i32(lines.range.start_line(), "discussion start line"))
+                    .map(|lines| lines.range.start_line().to_i32("discussion start line"))
                     .transpose()?,
                 end_line: lines
-                    .map(|lines| u32_to_i32(lines.range.end_line(), "discussion end line"))
+                    .map(|lines| lines.range.end_line().to_i32("discussion end line"))
                     .transpose()?,
                 status: encode_enum(value.status)?,
                 client_discussion_id: value.client_discussion_id.clone(),
-                created_at_unix: u64_to_i64(value.created_at_unix, "discussion creation time")?,
-                resolved_at_unix: optional_u64_to_i64(
-                    value.resolved_at_unix,
-                    "discussion resolution time",
-                )?,
+                created_at_unix: value.created_at_unix.to_i64("discussion creation time")?,
+                resolved_at_unix: value
+                    .resolved_at_unix
+                    .to_i64("discussion resolution time")?,
                 resolved_by_user_id,
                 author_github_user_id: author.github_user_id,
                 source_url: author.source_url,
@@ -400,11 +420,10 @@ pub(crate) mod request_discussion {
             Ok(RequestDiscussion {
                 id: self.id,
                 request_id: self.request_id,
-                opened_position: i64_to_u64(self.opened_position, "discussion opened position")?,
-                last_activity_position: i64_to_u64(
-                    self.last_activity_position,
-                    "discussion last activity position",
-                )?,
+                opened_position: self.opened_position.to_u64("discussion opened position")?,
+                last_activity_position: self
+                    .last_activity_position
+                    .to_u64("discussion last activity position")?,
                 author: discussion_author(AuthorColumns {
                     user_id: self.author_user_id,
                     github_user_id: self.author_github_user_id,
@@ -414,11 +433,8 @@ pub(crate) mod request_discussion {
                 anchor,
                 status: decode_enum::<RequestDiscussionStatus>(self.status)?,
                 client_discussion_id: self.client_discussion_id,
-                created_at_unix: i64_to_u64(self.created_at_unix, "discussion creation time")?,
-                resolved_at_unix: optional_i64_to_u64(
-                    self.resolved_at_unix,
-                    "discussion resolution time",
-                )?,
+                created_at_unix: self.created_at_unix.to_u64("discussion creation time")?,
+                resolved_at_unix: self.resolved_at_unix.to_u64("discussion resolution time")?,
                 resolved_by: discussion_resolver(
                     self.resolved_by_user_id,
                     self.resolved_by_github_user_id,
@@ -437,8 +453,8 @@ pub(crate) mod request_discussion {
             (Some(side), Some(start_line), Some(end_line)) => Ok(Some(RequestDiscussionLines {
                 side: decode_enum::<RequestDiffSide>(side)?,
                 range: RequestLineRange::new(
-                    i32_to_u32(start_line, "discussion start line")?,
-                    i32_to_u32(end_line, "discussion end line")?,
+                    start_line.to_u32("discussion start line")?,
+                    end_line.to_u32("discussion end line")?,
                 )
                 .map_err(PostgresError::internal)?,
             })),
@@ -452,9 +468,7 @@ pub(crate) mod request_discussion {
 pub(crate) mod request_discussion_reply {
     use super::*;
 
-    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-    #[sea_orm(table_name = "scope_request_discussion_replies")]
-    pub(crate) struct Model {
+    define_entity!("scope_request_discussion_replies" {
         #[sea_orm(primary_key, auto_increment = false)]
         pub id: String,
         pub discussion_id: String,
@@ -466,12 +480,7 @@ pub(crate) mod request_discussion_reply {
         pub created_at_unix: i64,
         pub author_github_user_id: Option<i64>,
         pub source_url: Option<String>,
-    }
-
-    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-    pub(crate) enum Relation {}
-
-    impl ActiveModelBehavior for ActiveModel {}
+    });
 
     impl Model {
         pub(crate) fn from_domain(value: &RequestDiscussionReply) -> Result<Self, PostgresError> {
@@ -479,15 +488,14 @@ pub(crate) mod request_discussion_reply {
             Ok(Self {
                 id: value.id.clone(),
                 discussion_id: value.discussion_id.clone(),
-                position: u64_to_i64(value.position, "discussion reply position")?,
+                position: value.position.to_i64("discussion reply position")?,
                 author_user_id: author.user_id,
                 body_markdown: value.body_markdown.clone(),
                 reply_to_reply_id: value.reply_to_reply_id.clone(),
                 client_reply_id: value.client_reply_id.clone(),
-                created_at_unix: u64_to_i64(
-                    value.created_at_unix,
-                    "discussion reply creation time",
-                )?,
+                created_at_unix: value
+                    .created_at_unix
+                    .to_i64("discussion reply creation time")?,
                 author_github_user_id: author.github_user_id,
                 source_url: author.source_url,
             })
@@ -497,7 +505,7 @@ pub(crate) mod request_discussion_reply {
             Ok(RequestDiscussionReply {
                 id: self.id,
                 discussion_id: self.discussion_id,
-                position: i64_to_u64(self.position, "discussion reply position")?,
+                position: self.position.to_u64("discussion reply position")?,
                 author: discussion_author(AuthorColumns {
                     user_id: self.author_user_id,
                     github_user_id: self.author_github_user_id,
@@ -506,10 +514,9 @@ pub(crate) mod request_discussion_reply {
                 body_markdown: self.body_markdown,
                 reply_to_reply_id: self.reply_to_reply_id,
                 client_reply_id: self.client_reply_id,
-                created_at_unix: i64_to_u64(
-                    self.created_at_unix,
-                    "discussion reply creation time",
-                )?,
+                created_at_unix: self
+                    .created_at_unix
+                    .to_u64("discussion reply creation time")?,
             })
         }
     }
@@ -518,21 +525,14 @@ pub(crate) mod request_discussion_reply {
 pub(crate) mod request_discussion_read_state {
     use super::*;
 
-    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-    #[sea_orm(table_name = "scope_request_discussion_read_states")]
-    pub(crate) struct Model {
+    define_entity!("scope_request_discussion_read_states" {
         #[sea_orm(primary_key, auto_increment = false)]
         pub discussion_id: String,
         #[sea_orm(primary_key, auto_increment = false)]
         pub user_id: String,
         pub read_through_position: i64,
         pub updated_at_unix: i64,
-    }
-
-    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-    pub(crate) enum Relation {}
-
-    impl ActiveModelBehavior for ActiveModel {}
+    });
 
     impl Model {
         pub(crate) fn from_domain(
@@ -541,11 +541,10 @@ pub(crate) mod request_discussion_read_state {
             Ok(Self {
                 discussion_id: value.discussion_id.clone(),
                 user_id: value.user_id.clone(),
-                read_through_position: u64_to_i64(
-                    value.read_through_position,
-                    "discussion read position",
-                )?,
-                updated_at_unix: u64_to_i64(value.updated_at_unix, "discussion read time")?,
+                read_through_position: value
+                    .read_through_position
+                    .to_i64("discussion read position")?,
+                updated_at_unix: value.updated_at_unix.to_i64("discussion read time")?,
             })
         }
 
@@ -553,16 +552,96 @@ pub(crate) mod request_discussion_read_state {
             Ok(RequestDiscussionReadState {
                 discussion_id: self.discussion_id,
                 user_id: self.user_id,
-                read_through_position: i64_to_u64(
-                    self.read_through_position,
-                    "discussion read position",
-                )?,
-                updated_at_unix: i64_to_u64(self.updated_at_unix, "discussion read time")?,
+                read_through_position: self
+                    .read_through_position
+                    .to_u64("discussion read position")?,
+                updated_at_unix: self.updated_at_unix.to_u64("discussion read time")?,
             })
         }
     }
 }
 
-pub(crate) mod request_check_evaluation;
+pub(crate) mod request_check_evaluation {
+    use super::*;
 
-pub(crate) mod base;
+    define_entity!("scope_request_check_evaluations" {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: String,
+        pub request_id: String,
+        pub revision_id: String,
+        pub base_version: i64,
+        pub review_base_oid: String,
+        pub github_repository_id: Option<i64>,
+        pub head_oid: String,
+        pub tested_oid: String,
+        pub changes_github_workflows: Option<bool>,
+        pub state: String,
+        pub message: Option<String>,
+        pub checks: Json,
+        pub created_at_unix: i64,
+        pub updated_at_unix: i64,
+        pub check_private_main_oid: Option<String>,
+        pub check_public_base_oid: Option<String>,
+    });
+
+    impl Model {
+        pub(crate) fn from_domain(value: &RequestCheckEvaluation) -> Result<Self, PostgresError> {
+            Ok(Self {
+                id: value.id.clone(),
+                revision_id: value.revision_id.clone(),
+                base_version: value.base_version.to_i64("request check base version")?,
+                review_base_oid: value.review_base_oid.clone(),
+                github_repository_id: value.github_repository_id.to_i64("GitHub repository id")?,
+                request_id: value.request_id.clone(),
+                head_oid: value.head_oid.clone(),
+                tested_oid: value.tested_oid.clone(),
+                changes_github_workflows: value.changes_github_workflows,
+                state: encode_enum(value.state)?,
+                message: value.message.clone(),
+                checks: encode_json(&value.checks)?,
+                created_at_unix: value
+                    .created_at_unix
+                    .to_i64("request check creation time")?,
+                updated_at_unix: value.updated_at_unix.to_i64("request check update time")?,
+                check_private_main_oid: value
+                    .check_commit_base
+                    .as_ref()
+                    .map(|base| base.canonical_main_oid.clone()),
+                check_public_base_oid: value
+                    .check_commit_base
+                    .as_ref()
+                    .map(|base| base.view_base_oid.clone()),
+            })
+        }
+
+        pub(crate) fn try_into_domain(self) -> Result<RequestCheckEvaluation, PostgresError> {
+            Ok(RequestCheckEvaluation {
+                id: self.id,
+                revision_id: self.revision_id,
+                base_version: self.base_version.to_u64("request check base version")?,
+                review_base_oid: self.review_base_oid,
+                github_repository_id: self.github_repository_id.to_u64("GitHub repository id")?,
+                request_id: self.request_id,
+                head_oid: self.head_oid,
+                tested_oid: self.tested_oid,
+                changes_github_workflows: self.changes_github_workflows,
+                check_commit_base: match (self.check_private_main_oid, self.check_public_base_oid) {
+                    (Some(canonical_main_oid), Some(view_base_oid)) => {
+                        Some(CheckCommitBase::new(canonical_main_oid, view_base_oid)?)
+                    }
+                    (None, None) => None,
+                    _ => {
+                        return Err(PostgresError::internal_message(
+                            "request check commit names only one of its bases",
+                        ));
+                    }
+                },
+                state: decode_enum(self.state)?,
+                message: self.message,
+                checks: decode_json(self.checks)?,
+                created_at_unix: self.created_at_unix.to_u64("request check creation time")?,
+                updated_at_unix: self.updated_at_unix.to_u64("request check update time")?,
+            })
+        }
+    }
+}

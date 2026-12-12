@@ -1,7 +1,6 @@
 use super::super::{
     RequestStore, begin_metadata_read_snapshot,
     github::connections::repository_github_connection,
-    integer_columns::{i64_to_u64, optional_i64_to_u64, u64_to_i64},
     request_checks::{evaluation_for_head, request_check_results},
     request_lifecycle_commands::{
         ExpectedGitHubCheckRead, ExpectedRequestCheckEvaluation, ExpectedRequestMergeEvidence,
@@ -9,9 +8,10 @@ use super::super::{
     request_revision_rows::latest_revision_for_request,
     request_rows::request_by_id,
 };
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::error::PostgresError;
 use scope_domain::requests::{Request, RequestCheckEvaluation, RequestCheckResults};
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement};
+use sea_orm::DatabaseTransaction;
 
 impl RequestStore {
     pub async fn request_merge_evidence(
@@ -51,7 +51,7 @@ impl RequestStore {
                 None => None,
             },
         };
-        tx.commit().await.map_err(PostgresError::internal)?;
+        tx.commit().await?;
         Ok(expected)
     }
 }
@@ -92,13 +92,11 @@ pub(super) async fn locked_merge_checks(
     {
         return Err(stale_evidence());
     }
-    tx.query_one_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    tx.pg_one(
         "SELECT repo_id FROM scope_github_connections WHERE repo_id = $1 FOR UPDATE",
         [request.repo_id.clone().into()],
-    ))
-    .await
-    .map_err(PostgresError::internal)?;
+    )
+    .await?;
     let evaluation = evaluation_for_head(tx, &request.id, &request.change()?.head_oid).await?;
     let (actual, github_read) = match evaluation.as_ref() {
         Some(evaluation) => {
@@ -199,34 +197,20 @@ async fn read_github_sequence(
         "SELECT started_reads, applied_read, applied_read_started_at_unix FROM scope_github_check_refreshes WHERE repo_id = $1 AND github_repository_id = $2 AND commit_oid = $3"
     };
     let row = tx
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .pg_one(
             sql,
             [
                 repo_id.to_string().into(),
-                u64_to_i64(destination, "GitHub repository id")?.into(),
+                destination.to_i64("GitHub repository id")?.into(),
                 tested_oid.to_string().into(),
             ],
-        ))
-        .await
-        .map_err(PostgresError::internal)?;
+        )
+        .await?;
     row.map(|row| {
         Ok(GitHubReadSequence {
-            started_reads: i64_to_u64(
-                row.try_get("", "started_reads")
-                    .map_err(PostgresError::internal)?,
-                "GitHub check read",
-            )?,
-            applied_read: i64_to_u64(
-                row.try_get("", "applied_read")
-                    .map_err(PostgresError::internal)?,
-                "GitHub check read",
-            )?,
-            started_at: optional_i64_to_u64(
-                row.try_get("", "applied_read_started_at_unix")
-                    .map_err(PostgresError::internal)?,
-                "GitHub check read time",
-            )?,
+            started_reads: row.u64("started_reads", "GitHub check read")?,
+            applied_read: row.u64("applied_read", "GitHub check read")?,
+            started_at: row.opt_u64("applied_read_started_at_unix", "GitHub check read time")?,
         })
     })
     .transpose()

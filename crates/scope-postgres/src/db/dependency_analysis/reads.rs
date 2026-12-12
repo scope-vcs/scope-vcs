@@ -1,13 +1,11 @@
 use super::{
-    database_u64, database_value,
     files::HEAD_LATERAL,
     graph_store::{GRAPH_CODEC_VERSION, decode_graph_bytes},
 };
+use crate::db::sql::PgConnExt;
+use crate::db::sql::RowExt;
 use crate::{
-    db::{
-        RepositoryStore, begin_metadata_read_snapshot, decode_json,
-        repository_access::repository_access,
-    },
+    db::{RepositoryStore, begin_metadata_read_snapshot, repository_access::repository_access},
     error::PostgresError,
 };
 use scope_domain::{
@@ -16,7 +14,7 @@ use scope_domain::{
     repo_config::RepoConfig,
     repository::repo_id,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, QueryResult, Statement};
+use sea_orm::{ConnectionTrait, QueryResult};
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct DependencyGraphCacheKey {
@@ -46,10 +44,7 @@ pub(super) struct CurrentRepository {
 
 impl CurrentRepository {
     pub(super) fn repo_config(&self) -> Result<RepoConfig, PostgresError> {
-        decode_json(database_value::<serde_json::Value>(
-            &self.row,
-            "repo_config",
-        )?)
+        self.row.json("repo_config")
     }
 
     pub(super) fn is_current(
@@ -118,8 +113,7 @@ impl RepositoryStore {
     ) -> Result<Option<DependencyGraph>, PostgresError> {
         let Some(row) = self
             .db
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_one(
                 "SELECT codec_version, graph_bytes FROM scope_dependency_graphs
                  WHERE repo_id = $1 AND view_id = $2 AND view_manifest_hash = $3
                    AND extractor_versions_key = $4 AND incarnation_id = $5 AND head_oid = $6",
@@ -131,17 +125,17 @@ impl RepositoryStore {
                     key.incarnation_id.clone().into(),
                     key.head_oid.clone().into(),
                 ],
-            ))
+            )
             .await?
         else {
             return Ok(None);
         };
-        if database_value::<i16>(&row, "codec_version")? != GRAPH_CODEC_VERSION {
+        if row.col::<i16>("codec_version")? != GRAPH_CODEC_VERSION {
             return Err(PostgresError::internal_message(
                 "dependency graph uses an unknown codec version",
             ));
         }
-        decode_graph_bytes(&database_value::<Vec<u8>>(&row, "graph_bytes")?).map(Some)
+        decode_graph_bytes(&row.col::<Vec<u8>>("graph_bytes")?).map(Some)
     }
 }
 
@@ -153,8 +147,7 @@ pub(super) async fn full_view_graph_state<C: ConnectionTrait>(
     let repo_config = current.repo_config()?;
     let view_id = repo_config.views().full().as_str().to_string();
     let graph_row = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .pg_one(
             "SELECT view_manifest_hash, extractor_versions_key, repo_version, head_oid,
                     analyzer_version, unsupported
                  FROM scope_dependency_graphs
@@ -167,26 +160,24 @@ pub(super) async fn full_view_graph_state<C: ConnectionTrait>(
                 current.incarnation_id.clone().into(),
                 GRAPH_CODEC_VERSION.into(),
             ],
-        ))
+        )
         .await?;
     let mut graph_is_current = false;
     let mut unsupported = false;
     let graph_key = match &graph_row {
         Some(row) => {
-            let head_oid = database_value::<String>(row, "head_oid")?;
-            graph_is_current =
-                database_u64(row, "repo_version", "dependency graph repository version")?
-                    == current.content_version
-                    && current.head_oid.as_deref() == Some(head_oid.as_str())
-                    && database_value::<String>(row, "analyzer_version")?
-                        == DEPENDENCY_ANALYZER_VERSION;
-            unsupported = graph_is_current && database_value::<bool>(row, "unsupported")?;
+            let head_oid = row.col::<String>("head_oid")?;
+            graph_is_current = row.u64("repo_version", "dependency graph repository version")?
+                == current.content_version
+                && current.head_oid.as_deref() == Some(head_oid.as_str())
+                && row.col::<String>("analyzer_version")? == DEPENDENCY_ANALYZER_VERSION;
+            unsupported = graph_is_current && row.col::<bool>("unsupported")?;
             Some(DependencyGraphCacheKey {
                 repo_id: repo_id.to_string(),
                 incarnation_id: current.incarnation_id.clone(),
                 view_id,
-                view_manifest_hash: database_value::<String>(row, "view_manifest_hash")?,
-                extractor_versions_key: database_value::<String>(row, "extractor_versions_key")?,
+                view_manifest_hash: row.col::<String>("view_manifest_hash")?,
+                extractor_versions_key: row.col::<String>("extractor_versions_key")?,
                 head_oid,
             })
         }
@@ -220,8 +211,7 @@ pub(super) async fn current_repository<C: ConnectionTrait>(
     repo_id: &str,
 ) -> Result<Option<CurrentRepository>, PostgresError> {
     let Some(row) = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .pg_one(
             format!(
                 "SELECT repository.incarnation_id, repository.content_version,
                         repository.change_version, repository.repo_config, head.head_oid
@@ -230,16 +220,16 @@ pub(super) async fn current_repository<C: ConnectionTrait>(
                  WHERE repository.id = $1"
             ),
             [repo_id.into()],
-        ))
+        )
         .await?
     else {
         return Ok(None);
     };
     Ok(Some(CurrentRepository {
-        incarnation_id: database_value(&row, "incarnation_id")?,
-        content_version: database_u64(&row, "content_version", "repository content version")?,
-        change_version: database_u64(&row, "change_version", "repository change version")?,
-        head_oid: database_value(&row, "head_oid")?,
+        incarnation_id: row.col("incarnation_id")?,
+        content_version: row.u64("content_version", "repository content version")?,
+        change_version: row.u64("change_version", "repository change version")?,
+        head_oid: row.col("head_oid")?,
         row,
     }))
 }
@@ -249,17 +239,16 @@ async fn dependency_job<C: ConnectionTrait>(
     repo_id: &str,
 ) -> Result<DependencyJob, PostgresError> {
     let job = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .pg_one(
             "SELECT last_error FROM scope_dependency_analysis_jobs WHERE repo_id = $1",
             [repo_id.into()],
-        ))
+        )
         .await?;
     Ok(DependencyJob {
         exists: job.is_some(),
         error: job
             .as_ref()
-            .map(|row| database_value::<Option<String>>(row, "last_error"))
+            .map(|row| row.col::<Option<String>>("last_error"))
             .transpose()?
             .flatten(),
     })

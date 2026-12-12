@@ -1,5 +1,6 @@
-use super::{GeneratedIdKind, JobStore, decode_json, generated_ids::generate_id};
+use super::{GeneratedIdKind, JobStore, generated_ids::generate_id};
 use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::{error::PostgresError, job_trace::QueuedTrace};
 use files::{HEAD_LATERAL, live_snapshot_files};
 use scope_domain::{
@@ -11,10 +12,7 @@ use scope_domain::{
     views::ZoneId,
 };
 use scope_vcs::ObjectId;
-use sea_orm::{
-    ConnectionTrait, DatabaseBackend, IsolationLevel, QueryResult, Statement, TransactionTrait,
-    TryGetable,
-};
+use sea_orm::{ConnectionTrait, IsolationLevel, QueryResult, TransactionTrait};
 
 const MAX_DEPENDENCY_RETRY_SECONDS: i64 = 30 * 60;
 
@@ -74,27 +72,25 @@ pub(super) async fn load_claim_from_job<C: ConnectionTrait>(
     now_unix: u64,
     load_reusable: bool,
 ) -> Result<Option<DependencyAnalysisClaim>, PostgresError> {
-    let repo_id = database_value::<String>(job, "repo_id")?;
+    let repo_id = job.col::<String>("repo_id")?;
     let current = reads::current_repository(conn, &repo_id)
         .await?
         .ok_or_else(|| PostgresError::internal_message("dependency job has no repository"))?;
     let Some(head_oid) = current.head_oid.clone() else {
-        conn.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        conn.pg_exec(
             "DELETE FROM scope_dependency_analysis_jobs WHERE repo_id = $1",
             [repo_id.into()],
-        ))
+        )
         .await?;
         return Ok(None);
     };
     let incarnation = RepositoryIncarnation::new(repo_id.clone(), current.incarnation_id.clone())
         .map_err(PostgresError::internal)?;
-    let content_version =
-        database_u64(job, "repo_version", "dependency target repository version")?;
-    let analyzer_version = database_value::<String>(job, "analyzer_version")?;
-    if incarnation.incarnation_id() != database_value::<String>(job, "incarnation_id")?
+    let content_version = job.u64("repo_version", "dependency target repository version")?;
+    let analyzer_version = job.col::<String>("analyzer_version")?;
+    if incarnation.incarnation_id() != job.col::<String>("incarnation_id")?
         || content_version != current.content_version
-        || head_oid != database_value::<String>(job, "head_oid")?
+        || head_oid != job.col::<String>("head_oid")?
     {
         enqueue_dependency_analysis_target(
             conn,
@@ -131,7 +127,7 @@ pub(super) async fn load_claim_from_job<C: ConnectionTrait>(
         lease_generation,
         files,
         reusable_graph,
-        queued_trace: QueuedTrace::from_column(database_value(job, "traceparent")?),
+        queued_trace: QueuedTrace::from_column(job.col("traceparent")?),
     }))
 }
 
@@ -160,7 +156,7 @@ impl JobStore {
             ));
         }
         validate_analyzer_version(analyzer_version)?;
-        let now = dependency_time(now_unix)?;
+        let now = now_unix.to_i64("dependency analysis time")?;
         let lease_expires = lease_expiry(now, lease_seconds)?;
         let lease_generation = generate_id(GeneratedIdKind::DependencyAnalysisLease)?;
         let tx = self
@@ -168,8 +164,7 @@ impl JobStore {
             .begin_with_config(Some(IsolationLevel::RepeatableRead), None)
             .await?;
         let Some(job) = tx
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_one(
                 r#"
                     UPDATE scope_dependency_analysis_jobs job
                     SET lease_generation = $3, lease_owner = $4,
@@ -195,7 +190,7 @@ impl JobStore {
                     analyzer_version.into(),
                     busy_repositories.to_vec().into(),
                 ],
-            ))
+            )
             .await?
         else {
             tx.commit().await?;
@@ -213,12 +208,11 @@ impl JobStore {
         now_unix: u64,
         lease_seconds: u64,
     ) -> Result<bool, PostgresError> {
-        let now = dependency_time(now_unix)?;
+        let now = now_unix.to_i64("dependency analysis time")?;
         let expires = lease_expiry(now, lease_seconds)?;
         let result = self
             .db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_exec(
                 "UPDATE scope_dependency_analysis_jobs
                  SET lease_expires_at_unix = $3, updated_at_unix = GREATEST(updated_at_unix, $2)
                  WHERE repo_id = $1 AND lease_generation = $4 AND lease_expires_at_unix > $2",
@@ -228,7 +222,7 @@ impl JobStore {
                     expires.into(),
                     claim.lease_generation.clone().into(),
                 ],
-            ))
+            )
             .await?;
         Ok(result.rows_affected() == 1)
     }
@@ -240,7 +234,7 @@ impl JobStore {
         graph: DependencyGraph,
         now_unix: u64,
     ) -> Result<DependencyCompletion, PostgresError> {
-        let now = dependency_time(now_unix)?;
+        let now = now_unix.to_i64("dependency analysis time")?;
         let encoded = graph_store::EncodedDependencyGraph::encode(graph, &claim.head_oid)?;
         let tx = self.db.begin().await?;
         lock_repository(
@@ -253,21 +247,17 @@ impl JobStore {
             tx.commit().await?;
             return Ok(DependencyCompletion::Stale);
         };
-        let config: RepoConfig = decode_json(database_value::<serde_json::Value>(
-            &repository,
-            "repo_config",
-        )?)?;
+        let config: RepoConfig = repository.json("repo_config")?;
         graph_store::store_dependency_graph(&tx, claim, &config, encoded, now).await?;
         let deleted = tx
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_exec(
                 "DELETE FROM scope_dependency_analysis_jobs
              WHERE repo_id = $1 AND lease_generation = $2",
                 [
                     claim.incarnation.repository_id().into(),
                     claim.lease_generation.clone().into(),
                 ],
-            ))
+            )
             .await?;
         if deleted.rows_affected() != 1 {
             tx.rollback().await?;
@@ -288,7 +278,7 @@ impl JobStore {
                 "dependency claim has no reusable graph",
             ));
         }
-        let now = dependency_time(now_unix)?;
+        let now = now_unix.to_i64("dependency analysis time")?;
         let tx = self.db.begin().await?;
         lock_repository(
             &tx,
@@ -300,10 +290,7 @@ impl JobStore {
             tx.commit().await?;
             return Ok(DependencyCompletion::Stale);
         };
-        let config: RepoConfig = decode_json(database_value::<serde_json::Value>(
-            &repository,
-            "repo_config",
-        )?)?;
+        let config: RepoConfig = repository.json("repo_config")?;
         if !graph_store::refresh_reused_dependency_graph(&tx, claim, &config, now).await? {
             tx.rollback().await?;
             return Err(PostgresError::internal_message(
@@ -311,15 +298,14 @@ impl JobStore {
             ));
         }
         let deleted = tx
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_exec(
                 "DELETE FROM scope_dependency_analysis_jobs
              WHERE repo_id = $1 AND lease_generation = $2",
                 [
                     claim.incarnation.repository_id().into(),
                     claim.lease_generation.clone().into(),
                 ],
-            ))
+            )
             .await?;
         if deleted.rows_affected() != 1 {
             tx.rollback().await?;
@@ -337,7 +323,7 @@ impl JobStore {
         failure_kind: DependencyFailureKind,
         now_unix: u64,
     ) -> Result<bool, PostgresError> {
-        let now = dependency_time(now_unix)?;
+        let now = now_unix.to_i64("dependency analysis time")?;
         let error = bounded_dependency_error(error);
         let tx = self.db.begin().await?;
         lock_repository(
@@ -351,8 +337,7 @@ impl JobStore {
             return Ok(false);
         }
         let updated = tx
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_exec(
                 r#"
                 UPDATE scope_dependency_analysis_jobs
                 SET lease_generation = NULL, lease_owner = NULL, lease_expires_at_unix = NULL,
@@ -371,7 +356,7 @@ impl JobStore {
                     MAX_DEPENDENCY_RETRY_SECONDS.into(),
                     (failure_kind == DependencyFailureKind::Terminal).into(),
                 ],
-            ))
+            )
             .await?;
         if updated.rows_affected() != 1 {
             tx.rollback().await?;
@@ -391,11 +376,9 @@ pub(super) async fn enqueue_dependency_analysis_target<C: ConnectionTrait>(
     now_unix: u64,
 ) -> Result<(), PostgresError> {
     validate_analyzer_version(analyzer_version)?;
-    let version = dependency_version(repo_version)?;
-    let now = dependency_time(now_unix)?;
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
-        r#"
+    let version = repo_version.to_i64("dependency repository version")?;
+    let now = now_unix.to_i64("dependency analysis time")?;
+    conn.pg_run(r#"
             INSERT INTO scope_dependency_analysis_jobs (
                 repo_id, incarnation_id, repo_version, head_oid, analyzer_version,
                 attempts, next_run_at_unix, lease_generation, lease_owner,
@@ -424,8 +407,7 @@ pub(super) async fn enqueue_dependency_analysis_target<C: ConnectionTrait>(
                 EXCLUDED.incarnation_id, EXCLUDED.repo_version,
                 EXCLUDED.head_oid, EXCLUDED.analyzer_version
             )
-        "#,
-        [
+        "#, [
             incarnation.repository_id().into(),
             incarnation.incarnation_id().into(),
             version.into(),
@@ -433,10 +415,7 @@ pub(super) async fn enqueue_dependency_analysis_target<C: ConnectionTrait>(
             analyzer_version.into(),
             now.into(),
             QueuedTrace::current().into_column().into(),
-        ],
-    ))
-    .await?;
-    Ok(())
+        ]).await
 }
 
 async fn current_claim_repository<C: ConnectionTrait>(
@@ -444,8 +423,7 @@ async fn current_claim_repository<C: ConnectionTrait>(
     claim: &DependencyAnalysisClaim,
     now: i64,
 ) -> Result<Option<QueryResult>, PostgresError> {
-    conn.query_one_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.pg_one(
         format!(
             r#"
             SELECT repository.repo_config
@@ -466,13 +444,15 @@ async fn current_claim_repository<C: ConnectionTrait>(
             claim.lease_generation.clone().into(),
             now.into(),
             claim.incarnation.incarnation_id().into(),
-            dependency_version(claim.content_version)?.into(),
+            claim
+                .content_version
+                .to_i64("dependency repository version")?
+                .into(),
             claim.head_oid.clone().into(),
             claim.analyzer_version.clone().into(),
         ],
-    ))
+    )
     .await
-    .map_err(PostgresError::internal)
 }
 
 fn validate_analyzer_version(version: &str) -> Result<(), PostgresError> {
@@ -496,26 +476,4 @@ fn lease_expiry(now: i64, lease_seconds: u64) -> Result<i64, PostgresError> {
     .ok_or_else(|| {
         PostgresError::internal_message("dependency analysis lease expiry exceeds database bigint")
     })
-}
-
-fn dependency_version(version: u64) -> Result<i64, PostgresError> {
-    i64::try_from(version).map_err(|_| {
-        PostgresError::internal_message("dependency repository version exceeds database bigint")
-    })
-}
-
-fn dependency_time(now_unix: u64) -> Result<i64, PostgresError> {
-    i64::try_from(now_unix).map_err(|_| {
-        PostgresError::internal_message("dependency analysis time exceeds database bigint")
-    })
-}
-
-fn database_u64(row: &QueryResult, column: &str, label: &str) -> Result<u64, PostgresError> {
-    u64::try_from(database_value::<i64>(row, column)?)
-        .map_err(|_| PostgresError::internal_message(format!("{label} is negative")))
-}
-
-fn database_value<T: TryGetable>(row: &QueryResult, column: &str) -> Result<T, PostgresError> {
-    row.try_get::<T>("", column)
-        .map_err(PostgresError::internal)
 }

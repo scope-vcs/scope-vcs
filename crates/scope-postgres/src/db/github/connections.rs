@@ -6,11 +6,12 @@ use super::super::{
     github::run_imports::{
         delete_github_run_import, queue_github_run_import, save_run_import_count,
     },
-    integer_columns::{i64_to_u64, optional_i64_to_u64, u64_to_i64},
     repository_access::{load_repo_record, repository_access},
 };
 use super::review_bots::delete_review_bots;
 use super::review_imports::delete_review_imports;
+use crate::db::sql::pg_statement;
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt};
 use crate::db::{
     locks::{RepositoryLock, lock_repository},
     native_vcs::clear_github_commits,
@@ -30,8 +31,7 @@ use scope_domain::{
     repository::{RepositoryIncarnation, access::RepositoryAccessContext},
 };
 use sea_orm::{
-    ConnectionTrait, DatabaseBackend, DatabaseTransaction, DbErr, FromQueryResult, Statement,
-    TransactionTrait, Value,
+    ConnectionTrait, DatabaseTransaction, DbErr, FromQueryResult, TransactionTrait, Value,
 };
 
 const BY_REPO: &str = "WHERE connection.repo_id = $1";
@@ -133,8 +133,7 @@ impl RepositoryStore {
             )
             .into());
         }
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        tx.execute_raw(pg_statement(
             "INSERT INTO scope_github_connections (repo_id, installation_id,
                 github_repository_id, github_full_name, connected_by_user_id,
                 connected_at_unix, status, disconnect_reason, disconnected_at_unix,
@@ -252,11 +251,10 @@ impl RepositoryStore {
             current.as_ref(),
             enabled,
         )?;
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        tx.pg_exec(
             "UPDATE scope_github_connections SET publishes_main = $2 WHERE repo_id = $1",
             [repo_id.into(), connection.publishes_main.into()],
-        ))
+        )
         .await?;
         let queued = queue_current_main_publication(&tx, repo_id, now_unix).await?;
         tx.commit().await?;
@@ -274,11 +272,10 @@ impl RepositoryStore {
             .await?;
         let current = repository_github_connection(&tx, repo_id).await?;
         disconnect_github_repository(context.access.clone(), current.as_ref())?;
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        tx.pg_exec(
             "DELETE FROM scope_github_connections WHERE repo_id = $1",
             [repo_id.into()],
-        ))
+        )
         .await?;
         super::forget_github_link(&tx, repo_id).await?;
         tx.commit().await?;
@@ -294,19 +291,17 @@ impl RepositoryStore {
     ) -> Result<Vec<RepositoryIncarnation>, E> {
         let tx = self.db.begin().await.map_err(PostgresError::internal)?;
         acquire_installation_lock(&tx, installation_id).await?;
-        let rows = ConnectionRow::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            format!(
-                "{SELECT_CONNECTION}
+        let rows = tx
+            .pg_model_all::<ConnectionRow>(
+                format!(
+                    "{SELECT_CONNECTION}
                  WHERE connection.installation_id = $1 AND connection.status = 'Connected'
                  ORDER BY connection.repo_id
                  FOR UPDATE OF connection"
-            ),
-            [u64_to_i64(installation_id, "GitHub installation id")?.into()],
-        ))
-        .all(&tx)
-        .await
-        .map_err(PostgresError::internal)?;
+                ),
+                [installation_id.to_i64("GitHub installation id")?.into()],
+            )
+            .await?;
         if rows.is_empty() {
             return Ok(Vec::new());
         }
@@ -325,8 +320,7 @@ impl RepositoryStore {
                 )
                 .into());
             };
-            tx.execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            tx.pg_exec(
                 "UPDATE scope_github_connections
                  SET status = 'Disconnected', disconnect_reason = $2, disconnected_at_unix = $3,
                      open_review_bot_pull_requests = $4, review_request_comment = $5,
@@ -335,14 +329,13 @@ impl RepositoryStore {
                 [
                     connection.repository_id.clone().into(),
                     encode_enum(reason)?.into(),
-                    u64_to_i64(at_unix, "GitHub disconnection time")?.into(),
+                    at_unix.to_i64("GitHub disconnection time")?.into(),
                     connection.review_bots.open_pull_requests.into(),
                     connection.review_bots.review_request_comment.clone().into(),
                     connection.publishes_main.into(),
                 ],
-            ))
-            .await
-            .map_err(PostgresError::internal)?;
+            )
+            .await?;
             super::forget_github_link(&tx, &connection.repository_id).await?;
             if let Some(record) = load_repo_record(&tx, &connection.repository_id).await? {
                 changed.push(record.incarnation());
@@ -427,8 +420,7 @@ async fn save_visibility<C: ConnectionTrait>(
     conn: &C,
     connection: &GitHubConnection,
 ) -> Result<(), PostgresError> {
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.pg_run(
         "UPDATE scope_github_connections SET github_visibility = $2, publishes_main = $3
          WHERE repo_id = $1",
         [
@@ -436,17 +428,15 @@ async fn save_visibility<C: ConnectionTrait>(
             visibility_name(connection.visibility).into(),
             connection.publishes_main.into(),
         ],
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }
 
 async fn save_review_bots<C: ConnectionTrait>(
     conn: &C,
     connection: &GitHubConnection,
 ) -> Result<(), PostgresError> {
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.pg_run(
         "UPDATE scope_github_connections
             SET open_review_bot_pull_requests = $2, review_request_comment = $3
           WHERE repo_id = $1",
@@ -455,9 +445,8 @@ async fn save_review_bots<C: ConnectionTrait>(
             connection.review_bots.open_pull_requests.into(),
             connection.review_bots.review_request_comment.clone().into(),
         ],
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }
 
 async fn acquire_installation_lock(
@@ -497,7 +486,7 @@ async fn connected_github_repository<C: ConnectionTrait>(
     Ok(load_connection(
         conn,
         &format!("{CONNECTED_GITHUB_REPOSITORY}{lock}"),
-        [u64_to_i64(github_repository_id, "GitHub repository id")?.into()],
+        [github_repository_id.to_i64("GitHub repository id")?.into()],
     )
     .await?
     .map(|read| read.connection))
@@ -508,15 +497,10 @@ async fn load_connection<C: ConnectionTrait>(
     filter: &str,
     values: impl IntoIterator<Item = Value>,
 ) -> Result<Option<GitHubConnectionRead>, PostgresError> {
-    ConnectionRow::find_by_statement(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
-        format!("{SELECT_CONNECTION} {filter}"),
-        values,
-    ))
-    .one(conn)
-    .await?
-    .map(ConnectionRow::into_domain)
-    .transpose()
+    conn.pg_model_one::<ConnectionRow>(format!("{SELECT_CONNECTION} {filter}"), values)
+        .await?
+        .map(ConnectionRow::into_domain)
+        .transpose()
 }
 
 fn connection_values(connection: &GitHubConnection) -> Result<Vec<Value>, PostgresError> {
@@ -525,16 +509,25 @@ fn connection_values(connection: &GitHubConnection) -> Result<Vec<Value>, Postgr
         GitHubConnectionStatus::Disconnected { reason, at_unix } => (
             "Disconnected",
             Some(encode_enum(reason)?),
-            Some(u64_to_i64(at_unix, "GitHub disconnection time")?),
+            Some(at_unix.to_i64("GitHub disconnection time")?),
         ),
     };
     Ok(vec![
         connection.repository_id.clone().into(),
-        u64_to_i64(connection.installation_id, "GitHub installation id")?.into(),
-        u64_to_i64(connection.github_repository_id, "GitHub repository id")?.into(),
+        connection
+            .installation_id
+            .to_i64("GitHub installation id")?
+            .into(),
+        connection
+            .github_repository_id
+            .to_i64("GitHub repository id")?
+            .into(),
         connection.github_full_name.clone().into(),
         connection.connected_by.clone().into(),
-        u64_to_i64(connection.connected_at_unix, "GitHub connection time")?.into(),
+        connection
+            .connected_at_unix
+            .to_i64("GitHub connection time")?
+            .into(),
         status.into(),
         reason.into(),
         at_unix.into(),
@@ -560,7 +553,8 @@ impl ConnectionRow {
         let status = match (
             self.status.as_str(),
             self.disconnect_reason,
-            optional_i64_to_u64(self.disconnected_at_unix, "GitHub disconnection time")?,
+            self.disconnected_at_unix
+                .to_u64("GitHub disconnection time")?,
         ) {
             ("Connected", None, None) => GitHubConnectionStatus::Connected,
             ("Disconnected", Some(reason), Some(at_unix)) => GitHubConnectionStatus::Disconnected {
@@ -576,14 +570,11 @@ impl ConnectionRow {
         Ok(GitHubConnectionRead {
             connection: GitHubConnection {
                 repository_id: self.repo_id,
-                installation_id: i64_to_u64(self.installation_id, "GitHub installation id")?,
-                github_repository_id: i64_to_u64(
-                    self.github_repository_id,
-                    "GitHub repository id",
-                )?,
+                installation_id: self.installation_id.to_u64("GitHub installation id")?,
+                github_repository_id: self.github_repository_id.to_u64("GitHub repository id")?,
                 github_full_name: self.github_full_name,
                 connected_by: self.connected_by_user_id,
-                connected_at_unix: i64_to_u64(self.connected_at_unix, "GitHub connection time")?,
+                connected_at_unix: self.connected_at_unix.to_u64("GitHub connection time")?,
                 status,
                 visibility: match self.github_visibility.as_str() {
                     "Private" => GitHubRepositoryVisibility::Private,

@@ -8,10 +8,8 @@ use super::{
         request_visibility_sql, restricted_to_request_views,
     },
 };
-use crate::{
-    db::integer_columns::{i64_to_u64, u64_to_i64},
-    error::PostgresError,
-};
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt};
+use crate::error::PostgresError;
 use scope_domain::{
     account::UserAccount,
     github::account::GitHubAccount,
@@ -22,7 +20,7 @@ use scope_domain::{
     },
     views::{ViewId, Views},
 };
-use sea_orm::{DatabaseBackend, FromQueryResult, Statement, Value};
+use sea_orm::{FromQueryResult, Value};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,11 +104,6 @@ struct ResolutionModel {
     open: i64,
 }
 
-#[derive(Debug, FromQueryResult)]
-struct BacklogTotal {
-    total: i64,
-}
-
 impl RequestStore {
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "request_backlog_page"))]
     pub async fn request_backlog_page(
@@ -161,7 +154,7 @@ impl RequestStore {
                 .and_then(|number| i64::try_from(number).ok())
                 .into(),
             input.viewer.access.is_maintainer().into(),
-            u64_to_i64(input.now_unix, "backlog time")?.into(),
+            input.now_unix.to_i64("backlog time")?.into(),
         ];
         let (after, order) = match input.sort {
             RequestBacklogSort::Oldest => (">", "ASC"),
@@ -175,12 +168,12 @@ impl RequestStore {
         let paged_by: [Value; 3] = [
             input
                 .after
-                .map(|cursor| u64_to_i64(cursor.asked_at_unix, "backlog cursor time"))
+                .map(|cursor| cursor.asked_at_unix.to_i64("backlog cursor time"))
                 .transpose()?
                 .into(),
             input
                 .after
-                .map(|cursor| u64_to_i64(cursor.ask_number, "backlog cursor ask number"))
+                .map(|cursor| cursor.ask_number.to_i64("backlog cursor ask number"))
                 .transpose()?
                 .into(),
             i64::try_from(limit)
@@ -188,25 +181,19 @@ impl RequestStore {
                 .into(),
         ];
         let snapshot = begin_metadata_read_snapshot(self.db.as_ref()).await?;
-        let total = BacklogTotal::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            format!("SELECT count(*) AS total {matching}"),
-            matched_by.clone(),
-        ))
-        .one(&snapshot)
-        .await?
-        .ok_or_else(|| PostgresError::internal_message("backlog count returned no row"))?
-        .total;
-        let rows = BacklogModel::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            page_sql,
-            matched_by.into_iter().chain(paged_by),
-        ))
-        .all(&snapshot)
-        .await?
-        .into_iter()
-        .map(BacklogModel::try_into_row)
-        .collect::<Result<Vec<_>, _>>()?;
+        let total = snapshot
+            .pg_scalar::<i64>(
+                format!("SELECT count(*) AS total {matching}"),
+                matched_by.clone(),
+            )
+            .await?
+            .ok_or_else(|| PostgresError::internal_message("backlog count returned no row"))?;
+        let rows = snapshot
+            .pg_model_all::<BacklogModel>(page_sql, matched_by.into_iter().chain(paged_by))
+            .await?
+            .into_iter()
+            .map(BacklogModel::try_into_row)
+            .collect::<Result<Vec<_>, _>>()?;
         let mut resolutions = resolution_rollups(
             &snapshot,
             input.repo_id,
@@ -250,7 +237,7 @@ impl RequestStore {
             rows,
             users,
             github_askers,
-            total: i64_to_u64(total, "backlog total")?,
+            total: total.to_u64("backlog total")?,
         })
     }
 }
@@ -267,8 +254,8 @@ impl BacklogModel {
             },
             (Some(account_id), Some(issue_number), Some(source_url)) => {
                 RequestAskOrigin::GitHubIssue {
-                    github_account_id: i64_to_u64(account_id, "GitHub account id")?,
-                    github_issue_number: i64_to_u64(issue_number, "GitHub issue number")?,
+                    github_account_id: account_id.to_u64("GitHub account id")?,
+                    github_issue_number: issue_number.to_u64("GitHub issue number")?,
                     source_url,
                 }
             }
@@ -278,7 +265,7 @@ impl BacklogModel {
                 ));
             }
         };
-        let ask_number = i64_to_u64(self.ask_number, "request ask number")?;
+        let ask_number = self.ask_number.to_u64("request ask number")?;
         Ok(RequestBacklogRow {
             request_id: self.id,
             handle: request_ask_handle(ask_number),
@@ -286,9 +273,9 @@ impl BacklogModel {
             title: self.title,
             view: ViewId::parse(&self.audience).map_err(PostgresError::internal)?,
             origin,
-            asked_at_unix: i64_to_u64(self.asked_at_unix, "ask time")?,
+            asked_at_unix: self.asked_at_unix.to_u64("ask time")?,
             worker_user_id: self.author_user_id,
-            message_count: i64_to_u64(self.message_count, "request message count")?,
+            message_count: self.message_count.to_u64("request message count")?,
             resolution: RequestResolutionRollup::default(),
         })
     }
@@ -312,25 +299,23 @@ async fn resolution_rollups<'a, C: sea_orm::ConnectionTrait>(
             views,
         ),
     );
-    ResolutionModel::find_by_statement(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.pg_model_all::<ResolutionModel>(
         sql,
         [
             repo_id.into(),
             viewer.user_id.map(str::to_string).into(),
             serde_json::json!(request_ids).into(),
         ],
-    ))
-    .all(conn)
+    )
     .await?
     .into_iter()
     .map(|model| {
         Ok((
             model.request_id,
             RequestResolutionRollup {
-                total: i64_to_u64(model.total, "resolving request count")?,
-                merged: i64_to_u64(model.merged, "merged resolving request count")?,
-                open: i64_to_u64(model.open, "open resolving request count")?,
+                total: model.total.to_u64("resolving request count")?,
+                merged: model.merged.to_u64("merged resolving request count")?,
+                open: model.open.to_u64("open resolving request count")?,
             },
         ))
     })

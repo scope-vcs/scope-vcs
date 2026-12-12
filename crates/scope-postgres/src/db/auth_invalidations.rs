@@ -1,6 +1,7 @@
 use super::{AuthStore, connection::session_database_url, repo_change_notifications::resubscribe};
+use crate::db::sql::PgConnExt;
 use crate::error::PostgresError;
-use sea_orm::{ConnectionTrait, DbBackend, Statement};
+use sea_orm::ConnectionTrait;
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
 
@@ -70,11 +71,9 @@ pub(super) async fn notify_auth_invalidation<C: ConnectionTrait>(
     invalidation: &AuthInvalidation,
 ) -> Result<(), PostgresError> {
     let payload = serde_json::to_string(invalidation).map_err(PostgresError::internal)?;
-    conn.execute_raw(Statement::from_sql_and_values(
-        DbBackend::Postgres,
+    conn.pg_run(
         "SELECT pg_notify($1, $2)",
         [POSTGRES_AUTH_INVALIDATION_CHANNEL.into(), payload.into()],
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }

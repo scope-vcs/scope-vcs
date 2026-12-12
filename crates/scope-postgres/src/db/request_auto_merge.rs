@@ -1,12 +1,12 @@
 use super::{
     GeneratedIdKind, RequestStore, acquire_aggregate_lock, entities,
     generated_ids::generate_id,
-    integer_columns::u64_to_i64,
     request_access::{ensure_user_exists, lock_request_repository},
     request_checks::{evaluation_for_head, request_check_results},
     request_revision_rows::latest_revision_for_request,
     request_rows::{insert_request_event_row, request_by_id, save_request_row},
 };
+use crate::db::integer_columns::IntColExt;
 use crate::error::PostgresError;
 use scope_domain::requests::{
     AuthorizeRequestAutoMergeInput, CancelRequestAutoMergeInput, MergeGateInput, RequestActor,
@@ -189,6 +189,7 @@ impl RequestStore {
         &self,
         command: ClaimDueRequestAutoMergesCommand,
     ) -> Result<Vec<ClaimedRequestAutoMerge>, PostgresError> {
+        use entities::request_auto_merge_intent::{Column, Entity};
         if command.limit == 0 {
             return Ok(Vec::new());
         }
@@ -197,24 +198,23 @@ impl RequestStore {
                 "auto-merge claim expiry must be in the future",
             ));
         }
-        let now = u64_to_i64(command.now_unix, "auto-merge claim time")?;
-        let lease_expires = u64_to_i64(command.lease_expires_at_unix, "auto-merge claim expiry")?;
+        let now = command.now_unix.to_i64("auto-merge claim time")?;
+        let lease_expires = command
+            .lease_expires_at_unix
+            .to_i64("auto-merge claim expiry")?;
         let tx = self.db.begin().await?;
-        let query = entities::request_auto_merge_intent::Entity::find()
+        let query = Entity::find()
+            .filter(Column::Status.eq(entities::request_auto_merge_intent::ACTIVE))
+            .filter(Column::NextAttemptAtUnix.lte(now))
             .filter(
-                entities::request_auto_merge_intent::Column::Status
-                    .eq(entities::request_auto_merge_intent::Status::Active),
-            )
-            .filter(entities::request_auto_merge_intent::Column::NextAttemptAtUnix.lte(now))
-            .filter(
-                entities::request_auto_merge_intent::Column::ClaimExpiresAtUnix
+                Column::ClaimExpiresAtUnix
                     .is_null()
-                    .or(entities::request_auto_merge_intent::Column::ClaimExpiresAtUnix.lte(now)),
+                    .or(Column::ClaimExpiresAtUnix.lte(now)),
             );
         let rows = query
-            .order_by_asc(entities::request_auto_merge_intent::Column::NextAttemptAtUnix)
-            .order_by_asc(entities::request_auto_merge_intent::Column::CreatedAtUnix)
-            .order_by_asc(entities::request_auto_merge_intent::Column::Id)
+            .order_by_asc(Column::NextAttemptAtUnix)
+            .order_by_asc(Column::CreatedAtUnix)
+            .order_by_asc(Column::Id)
             .limit(command.limit)
             .lock_with_behavior(LockType::Update, LockBehavior::SkipLocked)
             .all(&tx)
@@ -257,43 +257,40 @@ impl RequestStore {
         &self,
         command: ReleaseRequestAutoMergeClaimCommand,
     ) -> Result<bool, PostgresError> {
+        use entities::request_auto_merge_intent::{Column, Entity};
         if command.next_attempt_at_unix < command.now_unix {
             return Err(PostgresError::invalid_input(
                 "auto-merge next attempt cannot predate release",
             ));
         }
-        let next = u64_to_i64(command.next_attempt_at_unix, "auto-merge next attempt time")?;
+        let next = command
+            .next_attempt_at_unix
+            .to_i64("auto-merge next attempt time")?;
         let reset_attempt = command.last_error.is_none();
-        let mut update = entities::request_auto_merge_intent::Entity::update_many()
+        let mut update = Entity::update_many()
             .col_expr(
-                entities::request_auto_merge_intent::Column::ClaimToken,
+                Column::ClaimToken,
                 sea_orm::sea_query::Expr::value(Option::<String>::None),
             )
             .col_expr(
-                entities::request_auto_merge_intent::Column::ClaimExpiresAtUnix,
+                Column::ClaimExpiresAtUnix,
                 sea_orm::sea_query::Expr::value(Option::<i64>::None),
             )
             .col_expr(
-                entities::request_auto_merge_intent::Column::NextAttemptAtUnix,
+                Column::NextAttemptAtUnix,
                 sea_orm::sea_query::Expr::value(next),
             )
             .col_expr(
-                entities::request_auto_merge_intent::Column::LastError,
+                Column::LastError,
                 sea_orm::sea_query::Expr::value(command.last_error),
             );
         if reset_attempt {
-            update = update.col_expr(
-                entities::request_auto_merge_intent::Column::Attempt,
-                sea_orm::sea_query::Expr::value(0),
-            );
+            update = update.col_expr(Column::Attempt, sea_orm::sea_query::Expr::value(0));
         }
         let result = update
-            .filter(entities::request_auto_merge_intent::Column::Id.eq(command.intent_id))
-            .filter(
-                entities::request_auto_merge_intent::Column::Status
-                    .eq(entities::request_auto_merge_intent::Status::Active),
-            )
-            .filter(entities::request_auto_merge_intent::Column::ClaimToken.eq(command.claim_token))
+            .filter(Column::Id.eq(command.intent_id))
+            .filter(Column::Status.eq(entities::request_auto_merge_intent::ACTIVE))
+            .filter(Column::ClaimToken.eq(command.claim_token))
             .exec(self.db.as_ref())
             .await?;
         Ok(result.rows_affected == 1)
@@ -317,7 +314,7 @@ impl RequestStore {
             .one(&tx)
             .await?;
         let Some(row) = row.filter(|row| {
-            row.status == entities::request_auto_merge_intent::Status::Active
+            row.status == entities::request_auto_merge_intent::ACTIVE
                 && row.claim_token.as_deref() == Some(command.claim_token.as_str())
                 && row
                     .claim_expires_at_unix
@@ -362,12 +359,10 @@ pub(super) async fn lock_active_intent_for_request(
     tx: &DatabaseTransaction,
     request_id: &str,
 ) -> Result<Option<StoredIntent>, PostgresError> {
-    entities::request_auto_merge_intent::Entity::find()
-        .filter(entities::request_auto_merge_intent::Column::RequestId.eq(request_id))
-        .filter(
-            entities::request_auto_merge_intent::Column::Status
-                .eq(entities::request_auto_merge_intent::Status::Active),
-        )
+    use entities::request_auto_merge_intent::{Column, Entity};
+    Entity::find()
+        .filter(Column::RequestId.eq(request_id))
+        .filter(Column::Status.eq(entities::request_auto_merge_intent::ACTIVE))
         .lock_exclusive()
         .one(tx)
         .await?
@@ -381,24 +376,22 @@ pub(super) async fn stop_auto_merges_for_revoked_actor(
     actor_user_id: &str,
     now_unix: u64,
 ) -> Result<Vec<StoppedAutoMergeIntent>, PostgresError> {
+    use entities::request_auto_merge_intent::{Column, Entity};
     let mut stopped = Vec::new();
-    let mut rows = entities::request_auto_merge_intent::Entity::find()
-        .filter(entities::request_auto_merge_intent::Column::RepoId.eq(repo_id))
-        .filter(entities::request_auto_merge_intent::Column::ActorUserId.eq(actor_user_id))
-        .filter(
-            entities::request_auto_merge_intent::Column::Status
-                .eq(entities::request_auto_merge_intent::Status::Active),
-        )
-        .order_by_asc(entities::request_auto_merge_intent::Column::RequestId)
+    let mut rows = Entity::find()
+        .filter(Column::RepoId.eq(repo_id))
+        .filter(Column::ActorUserId.eq(actor_user_id))
+        .filter(Column::Status.eq(entities::request_auto_merge_intent::ACTIVE))
+        .order_by_asc(Column::RequestId)
         .all(tx)
         .await?;
     for observed in rows.drain(..) {
         acquire_aggregate_lock(tx, "request", &observed.request_id).await?;
-        let Some(stored) = entities::request_auto_merge_intent::Entity::find_by_id(&observed.id)
+        let Some(stored) = Entity::find_by_id(&observed.id)
             .lock_exclusive()
             .one(tx)
             .await?
-            .filter(|row| row.status == entities::request_auto_merge_intent::Status::Active)
+            .filter(|row| row.status == entities::request_auto_merge_intent::ACTIVE)
         else {
             continue;
         };
@@ -466,11 +459,12 @@ pub(super) async fn latest_intent<C: ConnectionTrait>(
     conn: &C,
     request_id: &str,
 ) -> Result<Option<RequestAutoMergeIntent>, PostgresError> {
-    entities::request_auto_merge_intent::Entity::find()
-        .filter(entities::request_auto_merge_intent::Column::RequestId.eq(request_id))
-        .order_by_desc(entities::request_auto_merge_intent::Column::CreatedPosition)
-        .order_by_desc(entities::request_auto_merge_intent::Column::CreatedAtUnix)
-        .order_by_desc(entities::request_auto_merge_intent::Column::Id)
+    use entities::request_auto_merge_intent::{Column, Entity};
+    Entity::find()
+        .filter(Column::RequestId.eq(request_id))
+        .order_by_desc(Column::CreatedPosition)
+        .order_by_desc(Column::CreatedAtUnix)
+        .order_by_desc(Column::Id)
         .one(conn)
         .await?
         .map(|row| row.try_into_domain())

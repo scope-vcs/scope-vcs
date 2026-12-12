@@ -1,10 +1,8 @@
 use super::super::{
-    RequestStore,
-    entities::{decode_enum, encode_enum},
-    github::connections::repository_github_connection,
+    RequestStore, entities::encode_enum, github::connections::repository_github_connection,
     github::review_bots::review_bots,
-    integer_columns::{i64_to_u64, u64_to_i64},
 };
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::error::PostgresError;
 use scope_domain::{
     requests::{
@@ -14,7 +12,7 @@ use scope_domain::{
     },
     views::Views,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
+use sea_orm::{ConnectionTrait, TransactionTrait};
 use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,8 +35,7 @@ impl RequestStore {
         limit: u64,
     ) -> Result<Vec<GitHubReviewBotReconcile>, PostgresError> {
         self.db
-            .query_all_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_all(
                 format!(
                     "UPDATE scope_github_pull_requests pull_request
                         SET review_bots_due_at_unix = $2
@@ -63,37 +60,34 @@ impl RequestStore {
                     watched_after_ending("$4", "$5")
                 ),
                 [
-                    u64_to_i64(now_unix, "review bot reconcile time")?.into(),
-                    u64_to_i64(lease_until_unix, "review bot reconcile lease")?.into(),
-                    u64_to_i64(limit, "review bot reconcile batch size")?.into(),
+                    now_unix.to_i64("review bot reconcile time")?.into(),
+                    lease_until_unix
+                        .to_i64("review bot reconcile lease")?
+                        .into(),
+                    limit.to_i64("review bot reconcile batch size")?.into(),
                     watched_since(now_unix)?,
                     unfinished_states()?,
                 ],
-            ))
+            )
             .await?
             .into_iter()
             .map(|row| {
-                let column = |name: &str| row.try_get::<i64>("", name);
+                let column = |name: &str| row.col::<i64>(name);
                 Ok(GitHubReviewBotReconcile {
-                    request_id: row.try_get("", "request_id")?,
-                    repo_id: row.try_get("", "repo_id")?,
-                    installation_id: i64_to_u64(
-                        column("installation_id")?,
-                        "GitHub installation id",
-                    )?,
-                    github_repository_id: i64_to_u64(
-                        column("github_repository_id")?,
-                        "GitHub repository id",
-                    )?,
-                    github_full_name: row.try_get("", "github_full_name")?,
-                    number: i64_to_u64(column("number")?, "GitHub pull request number")?,
+                    request_id: row.col("request_id")?,
+                    repo_id: row.col("repo_id")?,
+                    installation_id: column("installation_id")?.to_u64("GitHub installation id")?,
+                    github_repository_id: column("github_repository_id")?
+                        .to_u64("GitHub repository id")?,
+                    github_full_name: row.col("github_full_name")?,
+                    number: column("number")?.to_u64("GitHub pull request number")?,
                     review_request: match (
-                        row.try_get::<Option<String>>("", "commented_head_oid")?,
-                        row.try_get::<Option<i64>>("", "commented_at_unix")?,
+                        row.col::<Option<String>>("commented_head_oid")?,
+                        row.col::<Option<i64>>("commented_at_unix")?,
                     ) {
                         (Some(head_oid), Some(at_unix)) => Some(GitHubReviewRequest {
                             head_oid,
-                            at_unix: i64_to_u64(at_unix, "GitHub review request time")?,
+                            at_unix: at_unix.to_u64("GitHub review request time")?,
                         }),
                         _ => None,
                     },
@@ -112,15 +106,14 @@ impl RequestStore {
     ) -> Result<bool, PostgresError> {
         let request_id = reconcile.request_id.as_str();
         let tx = self.db.begin().await?;
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        tx.pg_exec(
             "UPDATE scope_github_pull_requests SET review_bots_due_at_unix = $2
               WHERE request_id = $1",
             [
                 request_id.into(),
-                u64_to_i64(next_at_unix, "review bot reconcile time")?.into(),
+                next_at_unix.to_i64("review bot reconcile time")?.into(),
             ],
-        ))
+        )
         .await?;
         let Some(statuses) = statuses else {
             tx.commit().await?;
@@ -136,15 +129,13 @@ impl RequestStore {
             tx.commit().await?;
             return Ok(false);
         }
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        tx.pg_exec(
             "DELETE FROM scope_github_review_bot_statuses WHERE request_id = $1",
             [request_id.into()],
-        ))
+        )
         .await?;
         for status in &statuses {
-            tx.execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            tx.pg_exec(
                 "INSERT INTO scope_github_review_bot_statuses
                     (request_id, login, head_oid, state, updated_at_unix,
                      github_repository_id, pull_number)
@@ -154,11 +145,17 @@ impl RequestStore {
                     status.login.clone().into(),
                     status.head_oid.clone().into(),
                     encode_enum(status.state)?.into(),
-                    u64_to_i64(now_unix, "review bot status time")?.into(),
-                    u64_to_i64(reconcile.github_repository_id, "GitHub repository id")?.into(),
-                    u64_to_i64(reconcile.number, "GitHub pull request number")?.into(),
+                    now_unix.to_i64("review bot status time")?.into(),
+                    reconcile
+                        .github_repository_id
+                        .to_i64("GitHub repository id")?
+                        .into(),
+                    reconcile
+                        .number
+                        .to_i64("GitHub pull request number")?
+                        .into(),
                 ],
-            ))
+            )
             .await?;
         }
         tx.commit().await?;
@@ -174,8 +171,7 @@ impl RequestStore {
     ) -> Result<bool, PostgresError> {
         let requeued = self
             .db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_exec(
                 format!(
                     "UPDATE scope_github_pull_requests SET review_bots_due_at_unix = 0
                       WHERE github_repository_id = $1 AND number = $2
@@ -183,12 +179,12 @@ impl RequestStore {
                     watched_after_ending("$3", "$4")
                 ),
                 [
-                    u64_to_i64(github_repository_id, "GitHub repository id")?.into(),
-                    u64_to_i64(number, "GitHub pull request number")?.into(),
+                    github_repository_id.to_i64("GitHub repository id")?.into(),
+                    number.to_i64("GitHub pull request number")?.into(),
                     watched_since(now_unix)?,
                     unfinished_states()?,
                 ],
-            ))
+            )
             .await?;
         Ok(requeued.rows_affected() > 0)
     }
@@ -227,11 +223,10 @@ fn watched_after_ending(since: &str, unfinished: &str) -> String {
 }
 
 fn watched_since(now_unix: u64) -> Result<sea_orm::Value, PostgresError> {
-    Ok(u64_to_i64(
-        now_unix.saturating_sub(ENDED_PULL_REQUEST_BOT_WATCH_SECS),
-        "review bot watch start",
-    )?
-    .into())
+    Ok(now_unix
+        .saturating_sub(ENDED_PULL_REQUEST_BOT_WATCH_SECS)
+        .to_i64("review bot watch start")?
+        .into())
 }
 
 fn unfinished_states() -> Result<sea_orm::Value, PostgresError> {
@@ -257,8 +252,7 @@ pub(in crate::db) async fn request_bot_reviews<C: ConnectionTrait>(
     let mut statuses = request_statuses(conn, request_ids).await?;
     let mut open_findings = HashMap::<String, Vec<String>>::new();
     for row in conn
-        .query_all_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .pg_all(
             "SELECT discussion.request_id, account.login
                FROM scope_request_discussions discussion
                JOIN scope_github_accounts account
@@ -268,13 +262,13 @@ pub(in crate::db) async fn request_bot_reviews<C: ConnectionTrait>(
                 request_ids.to_vec().into(),
                 encode_enum(RequestDiscussionStatus::Open)?.into(),
             ],
-        ))
+        )
         .await?
     {
         open_findings
-            .entry(row.try_get("", "request_id")?)
+            .entry(row.col("request_id")?)
             .or_default()
-            .push(row.try_get("", "login")?);
+            .push(row.col("login")?);
     }
     Ok(request_ids
         .iter()
@@ -318,8 +312,7 @@ async fn request_statuses<C: ConnectionTrait>(
 ) -> Result<HashMap<String, Vec<GitHubReviewBotStatus>>, PostgresError> {
     let mut statuses = HashMap::<String, Vec<GitHubReviewBotStatus>>::new();
     for row in conn
-        .query_all_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .pg_all(
             "SELECT status.request_id, status.login, status.head_oid, status.state
                FROM scope_github_review_bot_statuses status
                JOIN scope_github_pull_requests pull_request
@@ -329,16 +322,16 @@ async fn request_statuses<C: ConnectionTrait>(
               WHERE status.request_id = ANY($1)
               ORDER BY status.request_id, status.login",
             [request_ids.to_vec().into()],
-        ))
+        )
         .await?
     {
         statuses
-            .entry(row.try_get("", "request_id")?)
+            .entry(row.col("request_id")?)
             .or_default()
             .push(GitHubReviewBotStatus {
-                login: row.try_get("", "login")?,
-                head_oid: row.try_get("", "head_oid")?,
-                state: decode_enum(row.try_get("", "state")?)?,
+                login: row.col("login")?,
+                head_oid: row.col("head_oid")?,
+                state: row.enum_col("state")?,
             });
     }
     Ok(statuses)

@@ -1,11 +1,10 @@
 use super::*;
+use crate::db::integer_columns::IntColExt;
 
 pub(crate) mod repository {
     use super::*;
 
-    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-    #[sea_orm(table_name = "scope_repositories")]
-    pub(crate) struct Model {
+    define_entity!("scope_repositories" {
         #[sea_orm(primary_key, auto_increment = false)]
         pub id: String,
         pub incarnation_id: String,
@@ -20,12 +19,7 @@ pub(crate) mod repository {
         pub content_version: i64,
         pub repo_config: Json,
         pub policy: Json,
-    }
-
-    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-    pub(crate) enum Relation {}
-
-    impl ActiveModelBehavior for ActiveModel {}
+    });
 
     impl Model {
         pub(crate) fn from_domain(repo: &Repository) -> Result<Self, PostgresError> {
@@ -39,14 +33,14 @@ pub(crate) mod repository {
                 website_url: repo.record.website_url.clone(),
                 publication_state: encode_enum(repo.record.lifecycle_state)?,
                 vcs_backend: encode_enum(repo.record.vcs_backend)?,
-                change_version: u64_to_i64(
-                    repo.record.change_version,
-                    "repository change version",
-                )?,
-                content_version: u64_to_i64(
-                    repo.record.content_version,
-                    "repository content version",
-                )?,
+                change_version: repo
+                    .record
+                    .change_version
+                    .to_i64("repository change version")?,
+                content_version: repo
+                    .record
+                    .content_version
+                    .to_i64("repository content version")?,
                 repo_config: encode_json(&repo.repo_config)?,
                 policy: encode_json(&repo.policy)?,
             })
@@ -70,8 +64,8 @@ pub(crate) mod repository {
             Ok(RepoRecord {
                 lifecycle_state: decode_enum::<RepoLifecycleState>(self.publication_state)?,
                 vcs_backend: decode_enum(self.vcs_backend)?,
-                change_version: i64_to_u64(self.change_version, "repository change version")?,
-                content_version: i64_to_u64(self.content_version, "repository content version")?,
+                change_version: self.change_version.to_u64("repository change version")?,
+                content_version: self.content_version.to_u64("repository content version")?,
                 id: self.id,
                 incarnation_id: self.incarnation_id,
                 owner_handle: self.owner_handle,

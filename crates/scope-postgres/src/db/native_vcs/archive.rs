@@ -1,9 +1,11 @@
+use super::rows::NativeRowExt;
 use super::{
     commit::{NativeSlabWrite, clear_pending_slabs, fence_repository},
     retention::NativeHistoryRetention,
-    rows::{object_id, seq, seq_column, statement, zone},
+    rows::{object_id, seq_column},
     web_reads::zone_entries_at,
 };
+use crate::db::sql::{PgConnExt, RowExt};
 use crate::{
     db::{NativeVcsStore, begin_metadata_read_snapshot},
     error::PostgresError,
@@ -57,18 +59,18 @@ pub struct NativeArchiveLocation {
 impl NativeArchiveLocation {
     pub(super) fn from_row(row: QueryResult) -> Result<Self, PostgresError> {
         Ok(Self {
-            repo_id: row.try_get("", "repo_id")?,
-            incarnation_id: row.try_get("", "incarnation_id")?,
-            zone: zone(row.try_get("", "zone_id")?)?,
-            first_seq: seq(row.try_get("", "first_seq")?)?,
-            last_seq: seq(row.try_get("", "last_seq")?)?,
-            digest: object_id(&row.try_get::<String>("", "digest")?)?,
-            object_key: row.try_get("", "object_key")?,
-            slab_id: row.try_get("", "slab_id")?,
-            key_version: u32::try_from(row.try_get::<i32>("", "key_version")?)
+            repo_id: row.col("repo_id")?,
+            incarnation_id: row.col("incarnation_id")?,
+            zone: row.zone("zone_id")?,
+            first_seq: row.seq("first_seq")?,
+            last_seq: row.seq("last_seq")?,
+            digest: row.oid("digest")?,
+            object_key: row.col("object_key")?,
+            slab_id: row.col("slab_id")?,
+            key_version: u32::try_from(row.col::<i32>("key_version")?)
                 .map_err(PostgresError::internal)?,
-            stored_bytes: seq(row.try_get("", "stored_bytes")?)?,
-            evicted: row.try_get("", "evicted")?,
+            stored_bytes: row.seq("stored_bytes")?,
+            evicted: row.col("evicted")?,
         })
     }
 }
@@ -125,19 +127,20 @@ pub(super) async fn segment(
         zone.as_str().into(),
         seq_column(base)?.into(),
     ];
-    let row = tx.query_one_raw(statement(
+    let row = tx.pg_one(
         "SELECT r.incarnation_id, f.history_floor_seq, s.digest
          FROM scope_repositories r
          JOIN scope_vcs_zone_frontiers f ON f.repo_id = r.id AND f.zone_id = $2
          LEFT JOIN scope_vcs_history_segments s ON s.repo_id = r.id AND s.zone_id = $2 AND s.last_seq = $3
-         WHERE r.id = $1", values.clone(),
-    )).await?.ok_or_else(inconsistent)?;
+         WHERE r.id = $1",
+        values.clone(),
+    ).await?.ok_or_else(inconsistent)?;
     let previous = row
-        .try_get::<Option<String>>("", "digest")?
+        .col::<Option<String>>("digest")?
         .as_deref()
         .map(object_id)
         .transpose()?;
-    let floor = seq(row.try_get("", "history_floor_seq")?)?;
+    let floor = row.seq("history_floor_seq")?;
     if base < floor || (base > floor && previous.is_none()) {
         return Err(inconsistent());
     }
@@ -150,7 +153,7 @@ pub(super) async fn segment(
     args.push(seq_column(last)?.into());
     let mut changes = Vec::new();
     for row in tx
-        .query_all_raw(statement(
+        .pg_all(
             "SELECT jsonb_build_object(
             'zone_seq', zone_seq, 'change_id', change_id, 'parent_seq', parent_seq,
             'repo_seq', repo_seq, 'author_id', author_id, 'message', message,
@@ -160,11 +163,11 @@ pub(super) async fn segment(
          WHERE repo_id = $1 AND zone_id = $2 AND zone_seq > $3 AND zone_seq <= $4
          ORDER BY zone_seq",
             args,
-        ))
+        )
         .await?
     {
         let change: Change =
-            serde_json::from_value(row.try_get("", "change")?).map_err(PostgresError::internal)?;
+            serde_json::from_value(row.col("change")?).map_err(PostgresError::internal)?;
         let parent = base + changes.len() as u64;
         if change.delta.zone_seq != parent + 1 || change.delta.parent_seq != parent {
             return Err(inconsistent());
@@ -177,7 +180,7 @@ pub(super) async fn segment(
     Ok(NativeHistorySegment {
         format: 1,
         repo_id: repo_id.into(),
-        incarnation_id: row.try_get("", "incarnation_id")?,
+        incarnation_id: row.col("incarnation_id")?,
         zone: zone.clone(),
         base_seq: base,
         last_seq: last,
@@ -195,7 +198,7 @@ impl NativeVcsStore {
         retention: NativeHistoryRetention,
     ) -> Result<Option<NativeHistorySegment>, PostgresError> {
         let tx = begin_metadata_read_snapshot(self.db.as_ref()).await?;
-        let Some(row) = tx.query_one_raw(statement(
+        let Some(row) = tx.pg_one(
             "WITH bounds AS (
                 SELECT COALESCE((SELECT MAX(last_seq) FROM scope_vcs_history_segments
                                   WHERE repo_id = $1 AND zone_id = $2), history_floor_seq) AS base,
@@ -210,11 +213,17 @@ impl NativeVcsStore {
              )
              SELECT base, MAX(zone_seq) AS last FROM batch
              WHERE expired AND (bytes <= $6 OR zone_seq = base + 1) GROUP BY base",
-            vec![repo_id.into(), zone.as_str().into(), seq_column(retention.keep_seqs)?.into(),
-                 retention.older_than_unix.into(), MAX_DELTAS.into(), TARGET_SEGMENT_BYTES.into()],
-        )).await? else {return Ok(None)};
-        let base = seq(row.try_get("", "base")?)?;
-        let last = seq(row.try_get("", "last")?)?;
+            vec![
+                repo_id.into(),
+                zone.as_str().into(),
+                seq_column(retention.keep_seqs)?.into(),
+                retention.older_than_unix.into(),
+                MAX_DELTAS.into(),
+                TARGET_SEGMENT_BYTES.into(),
+            ],
+        ).await? else {return Ok(None)};
+        let base = row.seq("base")?;
+        let last = row.seq("last")?;
         let mut candidate = segment(&tx, repo_id, zone, base, last).await?;
         while candidate.changes.len() > 1
             && serde_json::to_vec(&candidate)
@@ -245,15 +254,15 @@ impl NativeVcsStore {
         let tx = self.begin_locked(repo, "archive").await?;
         fence_repository(&tx, repo, &candidate.incarnation_id, None).await?;
         let head = tx
-            .query_one_raw(statement(
+            .pg_one(
                 "SELECT COALESCE((SELECT MAX(last_seq) FROM scope_vcs_history_segments
                              WHERE repo_id = $1 AND zone_id = $2), history_floor_seq) AS base
              FROM scope_vcs_zone_frontiers WHERE repo_id = $1 AND zone_id = $2",
                 vec![repo.into(), zone.as_str().into()],
-            ))
+            )
             .await?
             .ok_or_else(inconsistent)?;
-        if seq(head.try_get("", "base")?)? != candidate.base_seq
+        if head.seq("base")? != candidate.base_seq
             || segment(&tx, repo, zone, candidate.base_seq, candidate.last_seq).await? != *candidate
         {
             return Err(PostgresError::conflict(
@@ -261,7 +270,7 @@ impl NativeVcsStore {
             ));
         }
         clear_pending_slabs(&tx, std::slice::from_ref(&slab.object_key)).await?;
-        tx.execute_raw(statement(
+        tx.pg_exec(
             "INSERT INTO scope_vcs_history_segments
              (repo_id, zone_id, incarnation_id, first_seq, last_seq, digest, slab_id,
               object_key, key_version, stored_bytes)
@@ -280,7 +289,7 @@ impl NativeVcsStore {
                     .into(),
                 seq_column(slab.compressed_bytes)?.into(),
             ],
-        ))
+        )
         .await?;
         tx.commit().await?;
         Ok(())
@@ -294,7 +303,7 @@ impl NativeVcsStore {
         unprocessed_only: bool,
     ) -> Result<Vec<NativeArchiveLocation>, PostgresError> {
         self.db
-            .query_all_raw(statement(
+            .pg_all(
                 "SELECT * FROM scope_vcs_history_segments WHERE repo_id = $1 AND zone_id = $2
                AND first_seq > $3 AND (NOT $4 OR NOT evicted)
              ORDER BY first_seq LIMIT 64",
@@ -304,7 +313,7 @@ impl NativeVcsStore {
                     seq_column(after)?.into(),
                     unprocessed_only.into(),
                 ],
-            ))
+            )
             .await?
             .into_iter()
             .map(NativeArchiveLocation::from_row)
@@ -356,12 +365,12 @@ impl NativeVcsStore {
         update.push(location.digest.to_hex().into());
         update.push(location.object_key.as_str().into());
         let claimed = tx
-            .execute_raw(statement(
+            .pg_exec(
                 "UPDATE scope_vcs_history_segments SET evicted = true
              WHERE repo_id = $1 AND zone_id = $2 AND first_seq = $3 AND last_seq = $4
                AND digest = $5 AND object_key = $6 AND NOT evicted",
                 update,
-            ))
+            )
             .await?
             .rows_affected();
         if claimed != 1
@@ -372,11 +381,12 @@ impl NativeVcsStore {
                 "native segment changed before eviction",
             ));
         }
-        let count = tx.execute_raw(statement(
+        let count = tx.pg_exec(
             "UPDATE scope_vcs_delta_log SET archived_ops_hash = sha256(convert_to(ops_json::text, 'UTF8')), ops_json = '[]'
              WHERE repo_id = $1 AND zone_id = $2 AND zone_seq BETWEEN $3 AND $4
-               AND archived_ops_hash IS NULL",values,
-        )).await?.rows_affected();
+               AND archived_ops_hash IS NULL",
+            values,
+        ).await?.rows_affected();
         if count != last - first + 1
             || segment(&tx, repo, zone, first - 1, last).await? != *verified
         {
@@ -410,8 +420,8 @@ pub(super) async fn coverage(
     repo_id: &str,
     zone: &ZoneId,
 ) -> Result<NativeHistoryCoverage, PostgresError> {
-    let row = conn.query_one_raw(statement(
-            "WITH chain AS (
+    let row = conn.pg_one(
+        "WITH chain AS (
                SELECT first_seq,last_seq,stored_bytes,evicted,
                       lag(last_seq) OVER (ORDER BY first_seq) AS previous
                FROM scope_vcs_history_segments WHERE repo_id = $1 AND zone_id = $2
@@ -432,16 +442,16 @@ pub(super) async fn coverage(
              FROM scope_vcs_zone_frontiers f LEFT JOIN chain ON TRUE
              WHERE f.repo_id = $1 AND f.zone_id = $2
              GROUP BY f.head_seq,f.history_floor_seq",
-            vec![repo_id.into(),zone.as_str().into()]
-        )).await?.ok_or_else(inconsistent)?;
-    if row.try_get::<bool>("", "gap")? {
+        vec![repo_id.into(), zone.as_str().into()],
+    ).await?.ok_or_else(inconsistent)?;
+    if row.col::<bool>("gap")? {
         return Err(inconsistent());
     }
     Ok(NativeHistoryCoverage {
-        policy_or_legacy_floor: seq(row.try_get("", "floor")?)?,
-        archived_through: seq(row.try_get("", "archive")?)?,
-        hot_after: seq(row.try_get("", "hot")?)?,
-        head: seq(row.try_get("", "head_seq")?)?,
-        archive_bytes: seq(row.try_get("", "bytes")?)?,
+        policy_or_legacy_floor: row.seq("floor")?,
+        archived_through: row.seq("archive")?,
+        hot_after: row.seq("hot")?,
+        head: row.seq("head_seq")?,
+        archive_bytes: row.seq("bytes")?,
     })
 }

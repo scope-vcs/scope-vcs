@@ -1,8 +1,9 @@
-use super::{RequestStore, entities, integer_columns::u64_to_i64};
+use super::{RequestStore, entities};
 use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt};
 use crate::error::PostgresError;
 use scope_domain::{repository::RepositoryIncarnation, requests::Request};
-use sea_orm::{DatabaseBackend, FromQueryResult, Statement, TransactionTrait};
+use sea_orm::TransactionTrait;
 
 impl RequestStore {
     pub async fn requests_needing_check_recovery(
@@ -10,8 +11,7 @@ impl RequestStore {
         after_id: Option<&str>,
         limit: u64,
     ) -> Result<Vec<Request>, PostgresError> {
-        entities::request::Model::find_by_statement(Statement::from_sql_and_values(DatabaseBackend::Postgres,
-            r#"SELECT request.* FROM scope_requests request
+        self.db.as_ref().pg_model_all::<entities::request::Model>(r#"SELECT request.* FROM scope_requests request
              LEFT JOIN scope_request_check_evaluations evaluation ON evaluation.id = request.current_check_evaluation_id
              LEFT JOIN LATERAL (
                SELECT state.main_oid FROM scope_vcs_main_states state
@@ -24,9 +24,7 @@ impl RequestStore {
                     OR (evaluation.state = 'started' AND evaluation.check_private_main_oid IS NOT NULL
                         AND evaluation.check_private_main_oid IS DISTINCT FROM native_head.main_oid)
                     OR (evaluation.changes_github_workflows IS NULL AND jsonb_array_length(evaluation.checks) > 0))
-             ORDER BY request.id LIMIT $2"#,
-             [after_id.map(str::to_string).into(), u64_to_i64(limit, "request check recovery page size")?.into()]
-        )).all(self.db.as_ref()).await?
+             ORDER BY request.id LIMIT $2"#, [after_id.map(str::to_string).into(), limit.to_i64("request check recovery page size")?.into()]).await?
           .into_iter().map(entities::request::Model::try_into_domain).collect()
     }
 

@@ -1,8 +1,9 @@
 use super::{
     RepositoryCollaborationMutation, RepositoryStore,
     collaboration_rows::{lock_collaboration_state, save_collaboration_state},
-    entities, integer_columns,
+    entities,
 };
+use crate::db::integer_columns::IntColExt;
 use crate::error::PostgresError;
 use scope_domain::repo_collaboration::{
     REPOSITORY_INVITE_RETENTION_SECS, prune_ended_repository_invites,
@@ -19,24 +20,25 @@ impl RepositoryStore {
         now_unix: u64,
         limit: u64,
     ) -> Result<Vec<String>, PostgresError> {
+        use entities::repository_invite::{Column, Entity};
         let Some(cutoff) = now_unix.checked_sub(REPOSITORY_INVITE_RETENTION_SECS) else {
             return Ok(Vec::new());
         };
-        let cutoff = integer_columns::u64_to_i64(cutoff, "invite retention cutoff")?;
-        entities::repository_invite::Entity::find()
+        let cutoff = cutoff.to_i64("invite retention cutoff")?;
+        Entity::find()
             .select_only()
-            .column(entities::repository_invite::Column::RepoId)
+            .column(Column::RepoId)
             .distinct()
             .filter(Expr::cust_with_values(
                 "COALESCE(revoked_at_unix, accepted_at_unix, expires_at_unix) <= $1",
                 [cutoff],
             ))
-            .order_by_asc(entities::repository_invite::Column::RepoId)
+            .order_by_asc(Column::RepoId)
             .limit(limit)
             .into_tuple::<String>()
             .all(self.db.as_ref())
             .await
-            .map_err(PostgresError::internal)
+            .map_err(PostgresError::from)
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "prune_ended_repository_invites"))]

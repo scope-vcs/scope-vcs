@@ -16,13 +16,10 @@ pub(super) use list::{
     request_list_projection, request_list_rows,
 };
 
-pub(super) async fn request_by_id<C>(
+pub(super) async fn request_by_id<C: ConnectionTrait>(
     conn: &C,
     request_id: &str,
-) -> Result<Option<Request>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Option<Request>, PostgresError> {
     entities::request::Entity::find_by_id(request_id.to_string())
         .one(conn)
         .await?
@@ -30,57 +27,51 @@ where
         .transpose()
 }
 
-pub(super) async fn request_by_name<C>(
+pub(super) async fn request_by_name<C: ConnectionTrait>(
     conn: &C,
     repo_id: &str,
     request_name: &str,
-) -> Result<Option<Request>, PostgresError>
-where
-    C: ConnectionTrait,
-{
-    entities::request::Entity::find()
-        .filter(entities::request::Column::RepoId.eq(repo_id.to_string()))
-        .filter(entities::request::Column::Name.eq(request_name.to_string()))
+) -> Result<Option<Request>, PostgresError> {
+    use entities::request::{Column, Entity, Model};
+    Entity::find()
+        .filter(Column::RepoId.eq(repo_id.to_string()))
+        .filter(Column::Name.eq(request_name.to_string()))
         .one(conn)
         .await?
-        .map(entities::request::Model::try_into_domain)
+        .map(Model::try_into_domain)
         .transpose()
 }
 
-pub(super) async fn request_by_github_issue_number<C>(
+pub(super) async fn request_by_github_issue_number<C: ConnectionTrait>(
     conn: &C,
     repo_id: &str,
     github_issue_number: u64,
-) -> Result<Option<Request>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Option<Request>, PostgresError> {
+    use entities::request::{Column, Entity, Model};
     let Ok(github_issue_number) = i64::try_from(github_issue_number) else {
         return Ok(None);
     };
-    entities::request::Entity::find()
-        .filter(entities::request::Column::RepoId.eq(repo_id))
-        .filter(entities::request::Column::GithubIssueNumber.eq(github_issue_number))
+    Entity::find()
+        .filter(Column::RepoId.eq(repo_id))
+        .filter(Column::GithubIssueNumber.eq(github_issue_number))
         .one(conn)
         .await?
-        .map(entities::request::Model::try_into_domain)
+        .map(Model::try_into_domain)
         .transpose()
 }
 
-pub(super) async fn requests_by_repo_id<C>(
+pub(super) async fn requests_by_repo_id<C: ConnectionTrait>(
     conn: &C,
     repo_id: &str,
-) -> Result<Vec<Request>, PostgresError>
-where
-    C: ConnectionTrait,
-{
-    entities::request::Entity::find()
-        .filter(entities::request::Column::RepoId.eq(repo_id.to_string()))
-        .order_by_asc(entities::request::Column::Id)
+) -> Result<Vec<Request>, PostgresError> {
+    use entities::request::{Column, Entity, Model};
+    Entity::find()
+        .filter(Column::RepoId.eq(repo_id.to_string()))
+        .order_by_asc(Column::Id)
         .all(conn)
         .await?
         .into_iter()
-        .map(entities::request::Model::try_into_domain)
+        .map(Model::try_into_domain)
         .collect()
 }
 
@@ -89,91 +80,79 @@ pub(super) async fn public_draft_count<C: ConnectionTrait>(
     repo_id: &str,
     author_user_id: &str,
 ) -> Result<usize, PostgresError> {
-    let count = entities::request::Entity::find()
-        .filter(entities::request::Column::RepoId.eq(repo_id))
-        .filter(entities::request::Column::AuthorUserId.eq(author_user_id))
-        .filter(
-            entities::request::Column::AuthorRole
-                .eq(entities::encode_enum(RequestActorRole::Public)?),
-        )
-        .filter(entities::request::Column::SubmittedAtUnix.is_null())
-        .filter(entities::request::Column::ClosedAtUnix.is_null())
-        .filter(entities::request::Column::MergedAtUnix.is_null())
+    use entities::request::{Column, Entity};
+    let count = Entity::find()
+        .filter(Column::RepoId.eq(repo_id))
+        .filter(Column::AuthorUserId.eq(author_user_id))
+        .filter(Column::AuthorRole.eq(entities::encode_enum(RequestActorRole::Public)?))
+        .filter(Column::SubmittedAtUnix.is_null())
+        .filter(Column::ClosedAtUnix.is_null())
+        .filter(Column::MergedAtUnix.is_null())
         .count(conn)
         .await?;
     usize::try_from(count).map_err(PostgresError::internal)
 }
 
-pub(super) async fn request_events_by_request_id<C>(
+pub(super) async fn request_events_by_request_id<C: ConnectionTrait>(
     conn: &C,
     request_id: &str,
-) -> Result<Vec<RequestEvent>, PostgresError>
-where
-    C: ConnectionTrait,
-{
-    entities::request_event::Entity::find()
-        .filter(entities::request_event::Column::RequestId.eq(request_id.to_string()))
-        .order_by_asc(entities::request_event::Column::CreatedAtUnix)
-        .order_by_asc(entities::request_event::Column::Position)
+) -> Result<Vec<RequestEvent>, PostgresError> {
+    use entities::request_event::{Column, Entity, Model};
+    Entity::find()
+        .filter(Column::RequestId.eq(request_id.to_string()))
+        .order_by_asc(Column::CreatedAtUnix)
+        .order_by_asc(Column::Position)
         .all(conn)
         .await?
         .into_iter()
-        .map(entities::request_event::Model::try_into_domain)
+        .map(Model::try_into_domain)
         .collect()
 }
 
-pub(super) async fn request_events_after_position<C>(
+pub(super) async fn request_events_after_position<C: ConnectionTrait>(
     conn: &C,
     request_id: &str,
     after_position: u64,
     limit: u64,
-) -> Result<Vec<RequestEvent>, PostgresError>
-where
-    C: ConnectionTrait,
-{
-    entities::request_event::Entity::find()
-        .filter(entities::request_event::Column::RequestId.eq(request_id))
+) -> Result<Vec<RequestEvent>, PostgresError> {
+    use entities::request_event::{Column, Entity, Model};
+    Entity::find()
+        .filter(Column::RequestId.eq(request_id))
         .filter(
-            entities::request_event::Column::Position
-                .gt(i64::try_from(after_position).map_err(PostgresError::internal)?),
+            Column::Position.gt(i64::try_from(after_position).map_err(PostgresError::internal)?),
         )
-        .order_by_asc(entities::request_event::Column::Position)
+        .order_by_asc(Column::Position)
         .limit(limit)
         .all(conn)
         .await?
         .into_iter()
-        .map(entities::request_event::Model::try_into_domain)
+        .map(Model::try_into_domain)
         .collect()
 }
 
-pub(super) async fn latest_request_events<C>(
+pub(super) async fn latest_request_events<C: ConnectionTrait>(
     conn: &C,
     request_id: &str,
     limit: u64,
-) -> Result<Vec<RequestEvent>, PostgresError>
-where
-    C: ConnectionTrait,
-{
-    let mut events = entities::request_event::Entity::find()
-        .filter(entities::request_event::Column::RequestId.eq(request_id))
-        .order_by_desc(entities::request_event::Column::Position)
+) -> Result<Vec<RequestEvent>, PostgresError> {
+    use entities::request_event::{Column, Entity, Model};
+    let mut events = Entity::find()
+        .filter(Column::RequestId.eq(request_id))
+        .order_by_desc(Column::Position)
         .limit(limit)
         .all(conn)
         .await?
         .into_iter()
-        .map(entities::request_event::Model::try_into_domain)
+        .map(Model::try_into_domain)
         .collect::<Result<Vec<_>, _>>()?;
     events.reverse();
     Ok(events)
 }
 
-pub(super) async fn request_event_by_id<C>(
+pub(super) async fn request_event_by_id<C: ConnectionTrait>(
     conn: &C,
     event_id: &str,
-) -> Result<Option<RequestEvent>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Option<RequestEvent>, PostgresError> {
     entities::request_event::Entity::find_by_id(event_id.to_string())
         .one(conn)
         .await?
@@ -181,14 +160,11 @@ where
         .transpose()
 }
 
-pub(super) async fn insert_request_row<C>(
+pub(super) async fn insert_request_row<C: ConnectionTrait>(
     conn: &C,
     request: &Request,
     views: &Views,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     entities::request::Model::from_domain(request, views)?
         .into_active_model()
         .insert(conn)
@@ -196,10 +172,10 @@ where
     Ok(())
 }
 
-pub(super) async fn delete_request_rows<C>(conn: &C, request_id: &str) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+pub(super) async fn delete_request_rows<C: ConnectionTrait>(
+    conn: &C,
+    request_id: &str,
+) -> Result<(), PostgresError> {
     entities::request_invitee::Entity::delete_many()
         .filter(entities::request_invitee::Column::RequestId.eq(request_id.to_string()))
         .exec(conn)
@@ -214,118 +190,50 @@ where
     Ok(())
 }
 
-pub(super) async fn save_request_row<C>(conn: &C, request: &Request) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
-    let row = entities::request::Model::saved_columns(request)?;
-    let result = entities::request::Entity::update_many()
-        .filter(entities::request::Column::Id.eq(row.id))
-        .col_expr(entities::request::Column::Name, Expr::value(row.name))
-        .col_expr(
-            entities::request::Column::AuthorUserId,
-            Expr::value(row.author_user_id),
-        )
-        .col_expr(
-            entities::request::Column::AuthorRole,
-            Expr::value(row.author_role),
-        )
-        .col_expr(entities::request::Column::Title, Expr::value(row.title))
-        .col_expr(
-            entities::request::Column::DescriptionMarkdown,
-            Expr::value(row.description_markdown),
-        )
-        .col_expr(
-            entities::request::Column::MainAncestorOid,
-            Expr::value(row.main_ancestor_oid),
-        )
-        .col_expr(
-            entities::request::Column::BaseKind,
-            Expr::value(row.base_kind),
-        )
-        .col_expr(
-            entities::request::Column::ReviewBaseOid,
-            Expr::value(row.review_base_oid),
-        )
-        .col_expr(
-            entities::request::Column::ParentRequestId,
-            Expr::value(row.parent_request_id),
-        )
-        .col_expr(
-            entities::request::Column::ParentRevisionId,
-            Expr::value(row.parent_revision_id),
-        )
-        .col_expr(
-            entities::request::Column::ParentHeadOid,
-            Expr::value(row.parent_head_oid),
-        )
-        .col_expr(
-            entities::request::Column::StackStatus,
-            Expr::value(row.stack_status),
-        )
-        .col_expr(
-            entities::request::Column::StackDepth,
-            Expr::value(row.stack_depth),
-        )
-        .col_expr(
-            entities::request::Column::BaseVersion,
-            Expr::value(row.base_version),
-        )
-        .col_expr(
-            entities::request::Column::HeadOid,
-            Expr::value(row.head_oid),
-        )
-        .col_expr(
-            entities::request::Column::PushedAtUnix,
-            Expr::value(row.pushed_at_unix),
-        )
-        .col_expr(
-            entities::request::Column::ActivityVersion,
-            Expr::value(row.activity_version),
-        )
-        .col_expr(
-            entities::request::Column::SubmittedAtUnix,
-            Expr::value(row.submitted_at_unix),
-        )
-        .col_expr(
-            entities::request::Column::ClosedAtUnix,
-            Expr::value(row.closed_at_unix),
-        )
-        .col_expr(
-            entities::request::Column::ClosedByUserId,
-            Expr::value(row.closed_by_user_id),
-        )
-        .col_expr(
-            entities::request::Column::CloseReason,
-            Expr::value(row.close_reason),
-        )
-        .col_expr(
-            entities::request::Column::CloseNamedRequestId,
-            Expr::value(row.close_named_request_id),
-        )
-        .col_expr(
-            entities::request::Column::MergedAtUnix,
-            Expr::value(row.merged_at_unix),
-        )
-        .col_expr(
-            entities::request::Column::MergedByUserId,
-            Expr::value(row.merged_by_user_id),
-        )
-        .col_expr(
-            entities::request::Column::MergedHeadOid,
-            Expr::value(row.merged_head_oid),
-        )
-        .col_expr(
-            entities::request::Column::MergedMainOid,
-            Expr::value(row.merged_main_oid),
-        )
-        .col_expr(
-            entities::request::Column::MergedOntoMainOid,
-            Expr::value(row.merged_onto_main_oid),
-        )
-        .col_expr(
-            entities::request::Column::UpdatedAtUnix,
-            Expr::value(row.updated_at_unix),
+pub(super) async fn save_request_row<C: ConnectionTrait>(
+    conn: &C,
+    request: &Request,
+) -> Result<(), PostgresError> {
+    use entities::request::{Column, Entity, Model};
+    let row = Model::saved_columns(request)?;
+    let columns: [(Column, sea_orm::Value); 28] = [
+        (Column::Name, row.name.into()),
+        (Column::AuthorUserId, row.author_user_id.into()),
+        (Column::AuthorRole, row.author_role.into()),
+        (Column::Title, row.title.into()),
+        (Column::DescriptionMarkdown, row.description_markdown.into()),
+        (Column::MainAncestorOid, row.main_ancestor_oid.into()),
+        (Column::BaseKind, row.base_kind.into()),
+        (Column::ReviewBaseOid, row.review_base_oid.into()),
+        (Column::ParentRequestId, row.parent_request_id.into()),
+        (Column::ParentRevisionId, row.parent_revision_id.into()),
+        (Column::ParentHeadOid, row.parent_head_oid.into()),
+        (Column::StackStatus, row.stack_status.into()),
+        (Column::StackDepth, row.stack_depth.into()),
+        (Column::BaseVersion, row.base_version.into()),
+        (Column::HeadOid, row.head_oid.into()),
+        (Column::PushedAtUnix, row.pushed_at_unix.into()),
+        (Column::ActivityVersion, row.activity_version.into()),
+        (Column::SubmittedAtUnix, row.submitted_at_unix.into()),
+        (Column::ClosedAtUnix, row.closed_at_unix.into()),
+        (Column::ClosedByUserId, row.closed_by_user_id.into()),
+        (Column::CloseReason, row.close_reason.into()),
+        (
+            Column::CloseNamedRequestId,
+            row.close_named_request_id.into(),
+        ),
+        (Column::MergedAtUnix, row.merged_at_unix.into()),
+        (Column::MergedByUserId, row.merged_by_user_id.into()),
+        (Column::MergedHeadOid, row.merged_head_oid.into()),
+        (Column::MergedMainOid, row.merged_main_oid.into()),
+        (Column::MergedOntoMainOid, row.merged_onto_main_oid.into()),
+        (Column::UpdatedAtUnix, row.updated_at_unix.into()),
+    ];
+    let result = columns
+        .into_iter()
+        .fold(
+            Entity::update_many().filter(Column::Id.eq(row.id)),
+            |update, (column, value)| update.col_expr(column, Expr::value(value)),
         )
         .exec(conn)
         .await
@@ -338,13 +246,10 @@ where
     Ok(())
 }
 
-pub(super) async fn insert_request_event_row<C>(
+pub(super) async fn insert_request_event_row<C: ConnectionTrait>(
     conn: &C,
     event: &RequestEvent,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     entities::request_event::Model::from_domain(event)?
         .into_active_model()
         .insert(conn)

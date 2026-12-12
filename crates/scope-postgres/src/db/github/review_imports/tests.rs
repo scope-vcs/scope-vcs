@@ -1,4 +1,6 @@
 use super::*;
+use crate::db::sql::PgConnExt;
+use crate::db::sql::RowExt;
 use crate::db::{
     MetadataStore, RequestDiscussionsPageQuery, entities,
     requests::tests::{postgres_store, public_start_input, public_upload_input},
@@ -107,14 +109,14 @@ async fn connect_github(store: &MetadataStore) {
 async fn live_link(store: &MetadataStore) -> String {
     store
         .db
-        .query_one_raw(sea_orm::Statement::from_string(
-            sea_orm::DatabaseBackend::Postgres,
+        .pg_one(
             "SELECT link_id FROM scope_github_connections WHERE repo_id = 'owner/repo'",
-        ))
+            [],
+        )
         .await
         .unwrap()
         .unwrap()
-        .try_get("", "link_id")
+        .col("link_id")
         .unwrap()
 }
 

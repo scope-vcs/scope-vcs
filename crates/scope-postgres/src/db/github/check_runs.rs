@@ -1,13 +1,11 @@
 use super::super::{
     RequestStore,
     entities::{decode_enum, encode_enum},
-    integer_columns::{i64_to_u64, optional_i64_to_u64, optional_u64_to_i64, u64_to_i64},
 };
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::error::PostgresError;
 use scope_domain::requests::{GitHubCheckRun, Request, RequestCheckEvaluation};
-use sea_orm::{
-    ConnectionTrait, DatabaseBackend, FromQueryResult, Statement, TransactionTrait, Value,
-};
+use sea_orm::{ConnectionTrait, FromQueryResult, TransactionTrait, Value};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitHubCheckCommit {
@@ -36,7 +34,9 @@ impl GitHubCheckCommit {
     fn key_values(&self) -> Result<Vec<Value>, PostgresError> {
         Ok(vec![
             self.repo_id.clone().into(),
-            u64_to_i64(self.github_repository_id, "GitHub repository id")?.into(),
+            self.github_repository_id
+                .to_i64("GitHub repository id")?
+                .into(),
             self.commit_oid.clone().into(),
         ])
     }
@@ -50,8 +50,7 @@ impl RequestStore {
     ) -> Result<u64, PostgresError> {
         let row = self
             .db
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_one(
                 "INSERT INTO scope_github_check_refreshes (repo_id, github_repository_id,
                     commit_oid, next_read_at_unix, started_reads, applied_read)
                  VALUES ($1, $2, $3, 0, 1, 0)
@@ -59,10 +58,10 @@ impl RequestStore {
                     SET started_reads = scope_github_check_refreshes.started_reads + 1
                  RETURNING started_reads",
                 commit.key_values()?,
-            ))
+            )
             .await?
             .ok_or_else(|| PostgresError::internal_message("GitHub check read was not numbered"))?;
-        i64_to_u64(row.try_get("", "started_reads")?, "GitHub check read")
+        row.u64("started_reads", "GitHub check read")
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "apply_github_check_read"))]
@@ -75,34 +74,34 @@ impl RequestStore {
     ) -> Result<bool, PostgresError> {
         let tx = self.db.begin().await?;
         let applied = tx
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_one(
                 "SELECT applied_read FROM scope_github_check_refreshes
                   WHERE repo_id = $1 AND github_repository_id = $2 AND commit_oid = $3
                   FOR UPDATE",
                 commit.key_values()?,
-            ))
+            )
             .await?
             .ok_or_else(|| PostgresError::internal_message("GitHub check read was not started"))?
-            .try_get::<i64>("", "applied_read")?;
-        if i64_to_u64(applied, "GitHub check read")? >= read {
+            .col::<i64>("applied_read")?;
+        if applied.to_u64("GitHub check read")? >= read {
             return Ok(false);
         }
-        let repository = u64_to_i64(commit.github_repository_id, "GitHub repository id")?;
-        let started_at = u64_to_i64(started_at_unix, "GitHub check read time")?;
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        let repository = commit.github_repository_id.to_i64("GitHub repository id")?;
+        let started_at = started_at_unix.to_i64("GitHub check read time")?;
+        tx.pg_exec(
             "DELETE FROM scope_github_check_runs
               WHERE repo_id = $1 AND github_repository_id = $2 AND commit_oid = $3",
             commit.key_values()?,
-        ))
+        )
         .await?;
         for run in runs
             .iter()
             .filter(|run| run.commit_oid == commit.commit_oid)
         {
             let values: Vec<Value> = vec![
-                u64_to_i64(run.github_check_run_id, "GitHub check run id")?.into(),
+                run.github_check_run_id
+                    .to_i64("GitHub check run id")?
+                    .into(),
                 commit.repo_id.clone().into(),
                 repository.into(),
                 commit.commit_oid.clone().into(),
@@ -111,10 +110,9 @@ impl RequestStore {
                 run.conclusion.map(encode_enum).transpose()?.into(),
                 run.details_url.clone().into(),
                 started_at.into(),
-                optional_u64_to_i64(run.check_suite_id, "GitHub check suite id")?.into(),
+                run.check_suite_id.to_i64("GitHub check suite id")?.into(),
             ];
-            tx.execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            tx.pg_exec(
                 "INSERT INTO scope_github_check_runs (github_check_run_id, repo_id,
                     github_repository_id, commit_oid, name, status, conclusion, details_url,
                     updated_at_unix, check_suite_id)
@@ -128,21 +126,17 @@ impl RequestStore {
                     updated_at_unix = EXCLUDED.updated_at_unix,
                     check_suite_id = EXCLUDED.check_suite_id",
                 values,
-            ))
+            )
             .await?;
         }
         let mut values = commit.key_values()?;
-        values.extend([
-            u64_to_i64(read, "GitHub check read")?.into(),
-            started_at.into(),
-        ]);
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        values.extend([read.to_i64("GitHub check read")?.into(), started_at.into()]);
+        tx.pg_exec(
             "UPDATE scope_github_check_refreshes
                 SET applied_read = $4, applied_read_started_at_unix = $5
               WHERE repo_id = $1 AND github_repository_id = $2 AND commit_oid = $3",
             values,
-        ))
+        )
         .await?;
         tx.commit().await?;
         Ok(true)
@@ -155,21 +149,17 @@ impl RequestStore {
     ) -> Result<Option<u64>, PostgresError> {
         let Some(row) = self
             .db
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_one(
                 "SELECT applied_read_started_at_unix FROM scope_github_check_refreshes
                   WHERE repo_id = $1 AND github_repository_id = $2 AND commit_oid = $3
                     AND started_reads = applied_read",
                 commit.key_values()?,
-            ))
+            )
             .await?
         else {
             return Ok(None);
         };
-        optional_i64_to_u64(
-            row.try_get("", "applied_read_started_at_unix")?,
-            "GitHub check read time",
-        )
+        row.opt_u64("applied_read_started_at_unix", "GitHub check read time")
     }
 
     pub async fn requests_testing_github_commit(
@@ -177,8 +167,7 @@ impl RequestStore {
         repo_id: &str,
         commit_oid: &str,
     ) -> Result<Vec<Request>, PostgresError> {
-        super::super::entities::request::Model::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        self.db.as_ref().pg_model_all::<super::super::entities::request::Model>(
             "SELECT request.* FROM scope_requests request
              JOIN scope_request_check_evaluations evaluation
                ON request.id = evaluation.request_id AND request.current_check_evaluation_id = evaluation.id
@@ -186,8 +175,7 @@ impl RequestStore {
                AND jsonb_array_length(evaluation.checks) > 0
              ORDER BY request.id",
             [repo_id.into(), commit_oid.into()],
-        ))
-        .all(self.db.as_ref())
+        )
         .await?
         .into_iter()
         .map(super::super::entities::request::Model::try_into_domain)
@@ -200,9 +188,9 @@ impl RequestStore {
         repo_id: &str,
         commit_oid: &str,
     ) -> Result<Vec<RequestCheckEvaluation>, PostgresError> {
-        super::super::entities::request_check_evaluation::Model::find_by_statement(
-            Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+        self.db
+            .as_ref()
+            .pg_model_all::<super::super::entities::request_check_evaluation::Model>(
                 r#"
             SELECT evaluation.*
               FROM scope_request_check_evaluations evaluation
@@ -217,14 +205,11 @@ impl RequestStore {
                AND request.closed_at_unix IS NULL
             "#,
                 [repo_id.into(), commit_oid.into()],
-            ),
-        )
-        .all(self.db.as_ref())
-        .await
-        .map_err(PostgresError::internal)?
-        .into_iter()
-        .map(super::super::entities::request_check_evaluation::Model::try_into_domain)
-        .collect()
+            )
+            .await?
+            .into_iter()
+            .map(super::super::entities::request_check_evaluation::Model::try_into_domain)
+            .collect()
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "github_commit_is_watched"))]
@@ -234,8 +219,7 @@ impl RequestStore {
         commit_oid: &str,
     ) -> Result<bool, PostgresError> {
         self.db
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_one(
                 "SELECT EXISTS (
                     SELECT 1
                       FROM scope_request_check_evaluations evaluation
@@ -246,11 +230,10 @@ impl RequestStore {
                        AND jsonb_array_length(evaluation.checks) > 0
                  ) AS tested",
                 [repo_id.into(), commit_oid.into()],
-            ))
+            )
             .await?
             .ok_or_else(|| PostgresError::internal_message("tested commit query returned no row"))?
-            .try_get("", "tested")
-            .map_err(PostgresError::internal)
+            .col("tested")
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "github_check_refresh_candidates"))]
@@ -259,9 +242,10 @@ impl RequestStore {
         now_unix: u64,
         limit: u64,
     ) -> Result<Vec<GitHubCheckRefreshCandidate>, PostgresError> {
-        CandidateRow::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            r#"
+        self.db
+            .as_ref()
+            .pg_model_all::<CandidateRow>(
+                r#"
             SELECT request.repo_id, connection.github_repository_id, evaluation.request_id,
                    evaluation.head_oid, evaluation.tested_oid
               FROM scope_request_check_evaluations evaluation
@@ -284,29 +268,27 @@ impl RequestStore {
              ORDER BY coalesce(refresh.next_read_at_unix, 0), evaluation.request_id
              LIMIT $2
             "#,
-            [
-                u64_to_i64(now_unix, "GitHub check refresh time")?.into(),
-                u64_to_i64(limit, "GitHub check refresh batch size")?.into(),
-            ],
-        ))
-        .all(self.db.as_ref())
-        .await?
-        .into_iter()
-        .map(|row| {
-            Ok(GitHubCheckRefreshCandidate {
-                commit: GitHubCheckCommit {
-                    repo_id: row.repo_id,
-                    github_repository_id: i64_to_u64(
-                        row.github_repository_id,
-                        "GitHub repository id",
-                    )?,
-                    commit_oid: row.tested_oid,
-                },
-                request_id: row.request_id,
-                head_oid: row.head_oid,
+                [
+                    now_unix.to_i64("GitHub check refresh time")?.into(),
+                    limit.to_i64("GitHub check refresh batch size")?.into(),
+                ],
+            )
+            .await?
+            .into_iter()
+            .map(|row| {
+                Ok(GitHubCheckRefreshCandidate {
+                    commit: GitHubCheckCommit {
+                        repo_id: row.repo_id,
+                        github_repository_id: row
+                            .github_repository_id
+                            .to_u64("GitHub repository id")?,
+                        commit_oid: row.tested_oid,
+                    },
+                    request_id: row.request_id,
+                    head_oid: row.head_oid,
+                })
             })
-        })
-        .collect()
+            .collect()
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "claim_github_check_refresh"))]
@@ -318,13 +300,14 @@ impl RequestStore {
     ) -> Result<bool, PostgresError> {
         let mut values = commit.key_values()?;
         values.extend([
-            u64_to_i64(next_read_at_unix, "GitHub check refresh time")?.into(),
-            u64_to_i64(now_unix, "GitHub check refresh time")?.into(),
+            next_read_at_unix
+                .to_i64("GitHub check refresh time")?
+                .into(),
+            now_unix.to_i64("GitHub check refresh time")?.into(),
         ]);
         Ok(self
             .db
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_one(
                 "INSERT INTO scope_github_check_refreshes (repo_id, github_repository_id,
                     commit_oid, next_read_at_unix, started_reads, applied_read)
                  VALUES ($1, $2, $3, $4, 0, 0)
@@ -333,7 +316,7 @@ impl RequestStore {
                   WHERE scope_github_check_refreshes.next_read_at_unix <= $5
                  RETURNING 1 AS claimed",
                 values,
-            ))
+            )
             .await?
             .is_some())
     }
@@ -345,16 +328,18 @@ impl RequestStore {
         next_read_at_unix: u64,
     ) -> Result<(), PostgresError> {
         let mut values = commit.key_values()?;
-        values.push(u64_to_i64(next_read_at_unix, "GitHub check refresh time")?.into());
+        values.push(
+            next_read_at_unix
+                .to_i64("GitHub check refresh time")?
+                .into(),
+        );
         self.db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .pg_run(
                 "UPDATE scope_github_check_refreshes SET next_read_at_unix = $4
                   WHERE repo_id = $1 AND github_repository_id = $2 AND commit_oid = $3",
                 values,
-            ))
-            .await?;
-        Ok(())
+            )
+            .await
     }
 }
 
@@ -367,8 +352,7 @@ pub(in crate::db) async fn latest_github_check_runs<C: ConnectionTrait>(
     if commit_oids.is_empty() {
         return Ok(Vec::new());
     }
-    conn.query_all_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.pg_all(
         r#"
         SELECT DISTINCT ON (commit_oid, name)
                github_check_run_id, commit_oid, name, status, conclusion,
@@ -381,34 +365,25 @@ pub(in crate::db) async fn latest_github_check_runs<C: ConnectionTrait>(
         "#,
         vec![
             repo_id.into(),
-            u64_to_i64(github_repository_id, "GitHub repository id")?.into(),
+            github_repository_id.to_i64("GitHub repository id")?.into(),
             serde_json::json!(commit_oids).into(),
         ],
-    ))
+    )
     .await?
     .into_iter()
     .map(|row| {
-        let get_text = |column| {
-            row.try_get::<String>("", column)
-                .map_err(PostgresError::internal)
-        };
+        let get_text = |column| row.col::<String>(column);
         Ok(GitHubCheckRun {
             commit_oid: get_text("commit_oid")?,
             name: get_text("name")?,
-            github_check_run_id: i64_to_u64(
-                row.try_get("", "github_check_run_id")?,
-                "GitHub check run id",
-            )?,
+            github_check_run_id: row.u64("github_check_run_id", "GitHub check run id")?,
             status: decode_enum(get_text("status")?)?,
             conclusion: row
-                .try_get::<Option<String>>("", "conclusion")?
+                .col::<Option<String>>("conclusion")?
                 .map(decode_enum)
                 .transpose()?,
-            details_url: row.try_get("", "details_url")?,
-            check_suite_id: optional_i64_to_u64(
-                row.try_get("", "check_suite_id")?,
-                "GitHub check suite id",
-            )?,
+            details_url: row.col("details_url")?,
+            check_suite_id: row.opt_u64("check_suite_id", "GitHub check suite id")?,
         })
     })
     .collect()

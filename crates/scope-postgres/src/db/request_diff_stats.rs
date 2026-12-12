@@ -1,14 +1,11 @@
-use super::{
-    RequestStore,
-    integer_columns::{i64_to_u64, optional_i64_to_u64, optional_u64_to_i64, u64_to_i64},
-    request_revision_rows::current_revision_ids,
-};
+use super::{RequestStore, request_revision_rows::current_revision_ids};
+use crate::db::{integer_columns::IntColExt, sql::PgConnExt};
 use crate::error::PostgresError;
 use scope_domain::{
     policy::ScopePath,
     requests::{DiffStat, FileDiffStat, FileLineChanges, RenameSource, RevisionDiffStat},
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement, Value};
+use sea_orm::{ConnectionTrait, FromQueryResult, Value};
 use std::collections::BTreeMap;
 
 const FILE_INSERT_BATCH: usize = 1_000;
@@ -59,18 +56,19 @@ impl RequestStore {
             .collect::<Vec<_>>();
         let mut files = BTreeMap::<String, Vec<FileDiffStat>>::new();
         if !listed.is_empty() {
-            for row in DiffFileRow::find_by_statement(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
-                format!(
-                    "SELECT revision_id, path, additions, deletions,
+            for row in self
+                .db
+                .as_ref()
+                .pg_model_all::<DiffFileRow>(
+                    format!(
+                        "SELECT revision_id, path, additions, deletions,
                             renamed_from, old_file_deletions, new_file_additions
                      FROM scope_request_revision_diff_files WHERE revision_id IN ({})",
-                    placeholders(listed.len())
-                ),
-                listed.into_iter().map(Value::from),
-            ))
-            .all(self.db.as_ref())
-            .await?
+                        placeholders(listed.len())
+                    ),
+                    listed.into_iter().map(Value::from),
+                )
+                .await?
             {
                 files
                     .entry(row.revision_id.clone())
@@ -104,22 +102,21 @@ impl RequestStore {
             .map(|(request_id, revision_id)| (revision_id, request_id))
             .collect::<BTreeMap<_, _>>();
         let revision_ids = requests_by_revision.keys().cloned().collect::<Vec<_>>();
-        Ok(
-            DiffStatRow::find_by_statement(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+        Ok(self
+            .db
+            .as_ref()
+            .pg_model_all::<DiffStatRow>(
                 format!(
                     "SELECT revision_id, additions, deletions, changed_files, files_listed
                  FROM scope_request_revision_diff_stats WHERE revision_id IN ({})",
                     placeholders(revision_ids.len())
                 ),
                 revision_ids.into_iter().map(Value::from),
-            ))
-            .all(self.db.as_ref())
+            )
             .await?
             .into_iter()
             .filter_map(|row| Some((requests_by_revision.remove(&row.revision_id)?, row)))
-            .collect(),
-        )
+            .collect())
     }
 }
 
@@ -132,20 +129,19 @@ pub(super) async fn insert_diff_stat<C: ConnectionTrait>(
 ) -> Result<bool, PostgresError> {
     let totals = stat.totals();
     let inserted = conn
-        .execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .pg_exec(
             "INSERT INTO scope_request_revision_diff_stats
                  (revision_id, additions, deletions, changed_files, files_listed)
              SELECT id, $2, $3, $4, $5 FROM scope_request_revisions WHERE id = $1
              ON CONFLICT (revision_id) DO NOTHING",
             [
                 revision_id.into(),
-                u64_to_i64(totals.additions, "diff additions")?.into(),
-                u64_to_i64(totals.deletions, "diff deletions")?.into(),
-                u64_to_i64(totals.changed_files, "diff changed files")?.into(),
+                totals.additions.to_i64("diff additions")?.into(),
+                totals.deletions.to_i64("diff deletions")?.into(),
+                totals.changed_files.to_i64("diff changed files")?.into(),
                 stat.files().is_some().into(),
             ],
-        ))
+        )
         .await?
         .rows_affected()
         == 1;
@@ -192,15 +188,14 @@ async fn insert_files<C: ConnectionTrait>(
         values.extend([
             Value::from(revision_id),
             Value::from(file.path.as_str()),
-            optional_u64_to_i64(additions, "diff file additions")?.into(),
-            optional_u64_to_i64(deletions, "diff file deletions")?.into(),
+            additions.to_i64("diff file additions")?.into(),
+            deletions.to_i64("diff file deletions")?.into(),
             Value::from(rename.map(|source| source.path.as_str().to_string())),
-            optional_u64_to_i64(old_file_deletions, "renamed file deletions")?.into(),
-            optional_u64_to_i64(new_file_additions, "renamed file additions")?.into(),
+            old_file_deletions.to_i64("renamed file deletions")?.into(),
+            new_file_additions.to_i64("renamed file additions")?.into(),
         ]);
     }
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.pg_run(
         format!(
             "INSERT INTO scope_request_revision_diff_files
                  (revision_id, path, additions, deletions,
@@ -209,23 +204,22 @@ async fn insert_files<C: ConnectionTrait>(
             rows.join(", ")
         ),
         values,
-    ))
-    .await?;
-    Ok(())
+    )
+    .await
 }
 
 fn row_totals(row: &DiffStatRow) -> Result<DiffStat, PostgresError> {
     Ok(DiffStat {
-        additions: i64_to_u64(row.additions, "diff additions")?,
-        deletions: i64_to_u64(row.deletions, "diff deletions")?,
-        changed_files: i64_to_u64(row.changed_files, "diff changed files")?,
+        additions: row.additions.to_u64("diff additions")?,
+        deletions: row.deletions.to_u64("diff deletions")?,
+        changed_files: row.changed_files.to_u64("diff changed files")?,
     })
 }
 
 fn file_from_row(row: DiffFileRow) -> Result<FileDiffStat, PostgresError> {
     let lines = match (
-        optional_i64_to_u64(row.additions, "diff file additions")?,
-        optional_i64_to_u64(row.deletions, "diff file deletions")?,
+        row.additions.to_u64("diff file additions")?,
+        row.deletions.to_u64("diff file deletions")?,
     ) {
         (Some(additions), Some(deletions)) => FileLineChanges::Text {
             additions,
@@ -247,14 +241,14 @@ fn file_from_row(row: DiffFileRow) -> Result<FileDiffStat, PostgresError> {
             Ok::<_, PostgresError>(RenameSource {
                 path: ScopePath::parse(path).map_err(PostgresError::internal)?,
                 old_file: whole_file(
-                    optional_i64_to_u64(row.old_file_deletions, "renamed file deletions")?,
+                    row.old_file_deletions.to_u64("renamed file deletions")?,
                     |deletions| FileLineChanges::Text {
                         additions: 0,
                         deletions,
                     },
                 ),
                 new_file: whole_file(
-                    optional_i64_to_u64(row.new_file_additions, "renamed file additions")?,
+                    row.new_file_additions.to_u64("renamed file additions")?,
                     |additions| FileLineChanges::Text {
                         additions,
                         deletions: 0,
