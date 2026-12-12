@@ -4,7 +4,7 @@ mod projections;
 mod request_diff;
 mod snapshot;
 
-pub(crate) use cache::DependencyGraphCache;
+pub(crate) use cache::DependencyCache;
 pub(crate) use request_diff::{
     RequestDependencyDiff, cached_dependency_graph, request_dependency_diff,
 };
@@ -24,9 +24,14 @@ use scope_postgres::{
     error::{PostgresError, PostgresErrorKind},
 };
 use scope_service_runtime::unix_now;
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tokio::sync::Mutex;
 use tracing::Instrument as _;
 
+const WORKERS: usize = 2;
 const LEASE_SECONDS: u64 = 60;
 const HEARTBEAT: Duration = Duration::from_secs(5);
 const ANALYSIS_TIMEOUT: Duration = Duration::from_secs(300);
@@ -44,81 +49,93 @@ enum PollOutcome {
     Shutdown,
 }
 
+#[derive(Default)]
+struct Queue {
+    active: Mutex<[Option<String>; WORKERS]>,
+    next_backfill: Mutex<Option<Instant>>,
+}
+
 impl BackgroundWork {
     pub(crate) fn start_dependency_analysis(&mut self) {
-        let stop = self.stopping();
-        self.spawn_with_progress(
-            BackgroundLoop {
-                name: "dependency analysis",
-                cadence: Cadence::AfterPass {
-                    delay: POLL_INTERVAL,
-                    wakeup: None,
+        let queue = Arc::new(Queue::default());
+        for worker in 0..WORKERS {
+            let stop = self.stopping();
+            let queue = queue.clone();
+            self.spawn(
+                BackgroundLoop {
+                    name: "dependency analysis",
+                    cadence: Cadence::AfterPass {
+                        delay: POLL_INTERVAL,
+                        wakeup: None,
+                    },
+                    readiness: Readiness::SchemaRequired,
                 },
-                readiness: Readiness::SchemaRequired,
-            },
-            BackfillSchedule::default(),
-            move |state, mut backfill| {
-                let stop = stop.clone();
-                async move {
-                    let result = analyze_until_idle(&state, &mut backfill, &stop).await;
-                    (
-                        backfill,
-                        result.map_err(|error| ApiError::internal_message(format!("{error:#}"))),
-                    )
-                }
-            },
-        );
+                move |state| {
+                    let stop = stop.clone();
+                    let queue = queue.clone();
+                    async move {
+                        analyze_until_idle(&state, &queue, worker, &stop)
+                            .await
+                            .map_err(|error| ApiError::internal_message(format!("{error:#}")))
+                    }
+                },
+            );
+        }
     }
 }
 
 async fn analyze_until_idle(
     state: &AppState,
-    backfill: &mut BackfillSchedule,
+    queue: &Queue,
+    worker: usize,
     stop: &StopSignal,
 ) -> anyhow::Result<()> {
-    while !stop.is_set() && process_next(state, backfill, stop).await? == PollOutcome::Worked {}
+    while !stop.is_set() && process_next(state, queue, worker, stop).await? == PollOutcome::Worked {
+    }
     Ok(())
 }
 
-#[derive(Clone, Default)]
-struct BackfillSchedule {
-    last_started: Option<Instant>,
-    more_candidates: bool,
-}
-
-impl BackfillSchedule {
-    fn is_due(&self, now: Instant) -> bool {
-        self.more_candidates
-            || self
-                .last_started
-                .is_none_or(|started| now.duration_since(started) >= BACKFILL_INTERVAL)
-    }
-
-    fn record(&mut self, started: Instant, enqueued: u64, batch_size: usize) {
-        self.last_started = Some(started);
-        self.more_candidates = enqueued >= batch_size as u64 && batch_size > 0;
+impl Queue {
+    async fn backfill_if_due(&self, state: &AppState) -> anyhow::Result<()> {
+        let Ok(mut next) = self.next_backfill.try_lock() else {
+            return Ok(());
+        };
+        let started = Instant::now();
+        if next.is_some_and(|due| started < due) {
+            return Ok(());
+        }
+        let enqueued = state
+            .metadata
+            .jobs()
+            .enqueue_dependency_analysis_backfill(
+                DEPENDENCY_ANALYZER_VERSION,
+                unix_now()?,
+                BACKFILL_BATCH_SIZE,
+            )
+            .await?;
+        *next = (enqueued < BACKFILL_BATCH_SIZE as u64).then_some(started + BACKFILL_INTERVAL);
+        Ok(())
     }
 }
 
 async fn process_next(
     state: &AppState,
-    backfill: &mut BackfillSchedule,
+    queue: &Queue,
+    worker: usize,
     stop: &StopSignal,
 ) -> anyhow::Result<PollOutcome> {
+    queue.active.lock().await[worker] = None;
+    if stop.is_set() {
+        return Ok(PollOutcome::Shutdown);
+    }
+    queue.backfill_if_due(state).await?;
+    let mut active = queue.active.lock().await;
+    if stop.is_set() {
+        return Ok(PollOutcome::Shutdown);
+    }
     let metadata = &state.metadata;
     let now = unix_now()?;
-    let started = Instant::now();
-    if backfill.is_due(started) {
-        let enqueued = metadata
-            .jobs()
-            .enqueue_dependency_analysis_backfill(
-                DEPENDENCY_ANALYZER_VERSION,
-                now,
-                BACKFILL_BATCH_SIZE,
-            )
-            .await?;
-        backfill.record(started, enqueued, BACKFILL_BATCH_SIZE);
-    }
+    let busy = active.iter().flatten().cloned().collect::<Vec<_>>();
     if let Some(claim) = metadata
         .jobs()
         .claim_dependency_analysis(
@@ -126,9 +143,12 @@ async fn process_next(
             DEPENDENCY_ANALYZER_VERSION,
             now,
             LEASE_SECONDS,
+            &busy,
         )
         .await?
     {
+        active[worker] = Some(claim.incarnation.repository_id().to_owned());
+        drop(active);
         let span = tracing::info_span!(
             parent: None,
             "job.dependency_analysis",
@@ -143,11 +163,13 @@ async fn process_next(
     }
     let Some(claim) = metadata
         .jobs()
-        .claim_terminal_view_projections(DEPENDENCY_ANALYZER_VERSION, now)
+        .claim_terminal_view_projections(DEPENDENCY_ANALYZER_VERSION, now, &busy)
         .await?
     else {
         return Ok(PollOutcome::Idle);
     };
+    active[worker] = Some(claim.incarnation.repository_id().to_owned());
+    drop(active);
     let span = tracing::info_span!(
         parent: None,
         "job.dependency_view_projections",
@@ -326,4 +348,27 @@ fn publish_change(state: &AppState, claim: &DependencyAnalysisClaim) {
         &claim.incarnation,
         claim.change_version,
     )]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_pending_backfill_does_not_block_the_other_worker_from_polling() {
+        let state = AppState::test_state();
+        let (_running, stop) = StopSignal::channel();
+        let queue = Queue::default();
+        let mut first = std::pin::pin!(process_next(&state, &queue, 0, &stop));
+        assert!(futures_util::poll!(first.as_mut()).is_pending());
+
+        let other = tokio::time::timeout(
+            Duration::from_secs(5),
+            process_next(&state, &queue, 1, &stop),
+        )
+        .await
+        .expect("second worker blocked on the pending backfill")
+        .unwrap();
+        assert!(matches!(other, PollOutcome::Idle));
+    }
 }

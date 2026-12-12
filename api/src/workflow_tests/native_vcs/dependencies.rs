@@ -35,7 +35,13 @@ impl Native {
         self.state
             .metadata
             .jobs()
-            .claim_dependency_analysis("native-deps", DEPENDENCY_ANALYZER_VERSION, unix_now(), 60)
+            .claim_dependency_analysis(
+                "native-deps",
+                DEPENDENCY_ANALYZER_VERSION,
+                unix_now(),
+                60,
+                &[],
+            )
             .await
             .unwrap()
     }

@@ -90,11 +90,13 @@ async fn request_dependency_diff_reports_added_edges_and_new_crossings() {
     assert_eq!(before_push["diff"], serde_json::Value::Null);
 
     let head_oid = push_leaking_revision(&native, &request_id).await;
-    let ready = expect_json(
-        read_request_diff(state, &request_id, Some(&owner)).await,
-        StatusCode::OK,
-    )
-    .await;
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mut blocked = state.clone();
+    blocked.data_dir = Arc::new(file.path().to_path_buf());
+    let read = |state| read_request_diff(state, &request_id, Some(&owner));
+    let failed = expect_json(read(&blocked).await, StatusCode::OK).await;
+    assert_eq!(failed["status"], "Failed");
+    let ready = expect_json(read(state).await, StatusCode::OK).await;
     assert_eq!(ready["status"], "Ready", "{ready}");
     assert_eq!(ready["error"], serde_json::Value::Null);
     let diff = &ready["diff"];
@@ -123,6 +125,19 @@ async fn request_dependency_diff_reports_added_edges_and_new_crossings() {
         diff["newly_unreferenced_files"],
         serde_json::json!(["src/b.ts"])
     );
+
+    assert_eq!(
+        expect_json(read(&blocked).await, StatusCode::OK).await,
+        ready
+    );
+    set_test_file_zones(state, &[]).await;
+    let relabeled = expect_json(read(state).await, StatusCode::OK).await;
+    assert_eq!(finding_pairs(&relabeled["diff"]["new_crossings"]), []);
+    let next = native
+        .revise_files(("private", &owner), &request_id, &[("/src/a.ts", A_SECRET)])
+        .await;
+    let updated = expect_json(read(state).await, StatusCode::OK).await;
+    assert_eq!(updated["diff"]["head_commit_oid"], next.head_oid);
 
     let outsider = bearer_header_for("dependency_outsider", "dependency-outsider@example.com");
     let response = read_request_diff(state, &request_id, Some(&outsider)).await;
@@ -210,6 +225,19 @@ async fn public_view_request_diff_sees_hidden_files_from_full_main() {
     assert_eq!(diff["new_crossings"][0]["severity"], "Anyone");
     assert_eq!(finding_pairs(&diff["resolved_crossings"]), []);
 
+    let moved = seed(
+        state,
+        "move main",
+        &[("internal/c.ts", "export const secret = 7;")],
+    )
+    .await;
+    let ready = expect_json(
+        read_request_diff(state, &request_id, Some(&bearer_header())).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(ready["diff"]["base_commit_oid"], moved);
+    assert_eq!(ready["diff"]["head_commit_oid"], head_oid);
     let (status, merged) = native.submit_and_merge(&request_id).await;
     assert_eq!(status, StatusCode::OK, "{merged}");
     assert_eq!(merged["request"]["state"], "Merged", "{merged}");
@@ -220,4 +248,12 @@ async fn public_view_request_diff_sees_hidden_files_from_full_main() {
     )
     .await;
     assert_eq!(after_merge, ready);
+    native.prune_public().await;
+    let pruned = expect_json(
+        read_request_diff(state, &request_id, Some(&bearer_header())).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(pruned["status"], "Failed");
+    assert!(pruned["diff"].is_null());
 }
