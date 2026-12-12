@@ -3,9 +3,9 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 import { performance } from 'node:perf_hooks';
 
-import { NativeVcsClient, frontierOf } from './native-vcs-client.mjs';
+import { NativeVcsClient, frontierOf, sizedBatches } from './native-vcs-client.mjs';
 import { CONTENTION_WORKLOADS } from './repository-mode.mjs';
-import { WRITE_DELTA_FILE_BYTES } from './write-shape.mjs';
+import { WRITE_DELTA_FILE_BYTES, markedContent } from './write-shape.mjs';
 
 export const NATIVE_PROTOCOL = 'native';
 export const NATIVE_WORKLOADS = new Set(['warm-fetch', 'incremental-fetch', 'full-clone', 'push-persistence', ...CONTENTION_WORKLOADS]);
@@ -37,21 +37,8 @@ export async function fixtureFiles(directory) {
   return files.sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
 }
 
-export function seedBatches(files, limit = SEED_BATCH_BYTES, maxOps = SEED_BATCH_MAX_OPS) {
-  const batches = [];
-  let current = [];
-  let bytes = 0;
-  for (const file of files) {
-    if (current.length && (current.length >= maxOps || bytes + file.bytes.length > limit)) {
-      batches.push(current);
-      current = [];
-      bytes = 0;
-    }
-    current.push(file);
-    bytes += file.bytes.length;
-  }
-  if (current.length) batches.push(current);
-  return batches;
+export function seedBatches(files) {
+  return sizedBatches(files, (file) => file.bytes.length, SEED_BATCH_MAX_OPS, SEED_BATCH_BYTES);
 }
 
 export async function seedNativeFixture(config, endpoint, fixture, writeView) {
@@ -92,16 +79,13 @@ export function nativeUpdateChanges(fixture, config, marker) {
     changes.push({ path: `/load-delta/${String(index).padStart(4, '0')}.bin`, bytes: randomBytes(size) });
   }
   if (fixture.changedFileCount > 1) {
-    const content = Buffer.alloc(config.changedFileBytes, 'x');
-    Buffer.from(`scope-load-update:${fixture.update}\n`).copy(content, 0, 0, content.length);
+    const content = markedContent(config.changedFileBytes, `scope-load-update:${fixture.update}\n`);
     for (let index = 0; index < fixture.changedFileCount - 1; index += 1) {
       changes.push({ path: `/load-files/${String(index).padStart(6, '0')}.txt`, bytes: content });
     }
   }
   if (fixture.landingFileBytes > 0) {
-    const content = Buffer.alloc(fixture.landingFileBytes, 'x');
-    Buffer.from(`<p>Scope load-test README update ${fixture.update}</p>\n`).copy(content, 0, 0, content.length);
-    changes.push({ path: '/README.html', bytes: content });
+    changes.push({ path: '/README.html', bytes: markedContent(fixture.landingFileBytes, `<p>Scope load-test README update ${fixture.update}</p>\n`) });
   }
   return changes;
 }
@@ -119,6 +103,11 @@ export function nativeSample(result, extra = {}) {
   return { ...sample, ...extra };
 }
 
+function thrownSample(error, started) {
+  const durationMs = performance.now() - started;
+  return { ok: false, status: null, bytes: 0, durationMs, completionMs: durationMs, ttfbMs: durationMs, error: error.message };
+}
+
 export async function nativePush(config, endpoint, fixture, iteration, scheduledAt = performance.now()) {
   fixture.update += 1;
   const marker = `${fixture.update}:${iteration}:${Date.now()}`;
@@ -127,10 +116,7 @@ export async function nativePush(config, endpoint, fixture, iteration, scheduled
   const client = nativeClient(config, endpoint, fixture, fixture.native.writeView);
   let result;
   try { result = await client.push({ changes, message: `Load update ${fixture.update}` }, scheduledAt); }
-  catch (error) {
-    const durationMs = performance.now() - scheduledAt;
-    result = { ok: false, status: null, bytes: 0, durationMs, completionMs: durationMs, ttfbMs: durationMs, error: error.message };
-  }
+  catch (error) { result = thrownSample(error, scheduledAt); }
   return nativeSample(result, {
     historyDepth: fixture.historyDepth, logicalBytes, writeDeltaBytes: fixture.writeDeltaBytes,
     landingFileBytes: fixture.landingFileBytes, byteSource: 'native-request-and-response',
@@ -161,10 +147,7 @@ export async function nativeClone(config, endpoint, fixture, scheduledAt = perfo
   const client = nativeClient(config, endpoint, fixture, NATIVE_READ_VIEW);
   let result;
   try { result = await client.clone(scheduledAt); }
-  catch (error) {
-    const durationMs = performance.now() - scheduledAt;
-    result = { ok: false, status: null, bytes: 0, durationMs, completionMs: durationMs, ttfbMs: durationMs, error: error.message };
-  }
+  catch (error) { result = thrownSample(error, scheduledAt); }
   return nativeSample(result, {
     cloneMs: result.durationMs, logicalBytes: fixture.logicalBytes, historyDepth: fixture.historyDepth, byteSource: 'native-request-and-response',
   });

@@ -44,7 +44,6 @@ const MANIFEST_HEX = '0101000000000000000a000000000000002f646f63732f612e6d64ed81
 
 function xorshift(seed, length) {
   const out = Buffer.alloc(length);
-  if (seed === 0) return out;
   let state = seed >>> 0;
   for (let index = 0; index < length; index += 1) {
     state ^= state << 13; state >>>= 0;
@@ -98,9 +97,8 @@ test('staged changes serialize with the Rust DeltaOp wire shape', () => {
 });
 
 test('wire objects are verified against their content id', () => {
-  const id = A_BLOB_ID;
-  assert.equal(decodeWireObject({ zone: 'public', id, bytes: 'YQ==' }).bytes.toString(), 'a');
-  assert.throws(() => decodeWireObject({ zone: 'public', id, bytes: 'Yg==' }), /does not match/);
+  assert.equal(decodeWireObject({ zone: 'public', id: A_BLOB_ID, bytes: 'YQ==' }).bytes.toString(), 'a');
+  assert.throws(() => decodeWireObject({ zone: 'public', id: A_BLOB_ID, bytes: 'Yg==' }), /does not match/);
 });
 
 test('object frames round-trip and match the Rust frames layout', () => {

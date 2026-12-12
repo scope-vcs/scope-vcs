@@ -4,16 +4,19 @@ import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
 import { fetchRefspec, fetchedTipError, readerRef } from './agent-fetch.mjs';
 import { agentBranchName, parseMarks, slug, writeAgentHistoryStream, writeSeedStream } from './agent-fixtures.mjs';
-import { configuration, mergeBatchSize, publicConfig } from './agent-load-config.mjs';
-import { prepareNativeAgents, runNativePushStages, seedNativeMain } from './agent-native.mjs';
+import { configuration, mergeBatchSize } from './agent-load-config.mjs';
+import { nativeFetchAndVerify, nativePushNext, prepareNativeAgents, seedNativeMain } from './agent-native.mjs';
 import { latencySummary, persistReport, reportPath, stageRow } from './agent-load-report.mjs';
+import { apiJson, authEnvironment, ready, repoPath } from './api-client.mjs';
 import { FixtureCleanup } from './fixture-cleanup.mjs';
 import { message } from './host.mjs';
-import { execute, killCommandTree } from './subprocess.mjs';
+import { publicConfig } from './load-config.mjs';
+import { execute, trapInterrupts } from './subprocess.mjs';
 import { assertSafeTarget } from './target-safety.mjs';
 
 const COMMAND_TIMEOUT_MS = 300_000;
@@ -27,14 +30,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
 async function main() {
   const config = configuration();
   assertSafeTarget(config.apiUrl, config.targetKind);
-  await ready(config);
+  await ready([config.apiUrl], 30_000, (url) => `${url} is not ready`);
   const context = { config, interrupted: false };
-  const interrupt = () => {
-    context.interrupted = true;
-    for (const child of activeCommands) killCommandTree(child);
-  };
-  process.once('SIGINT', interrupt);
-  process.once('SIGTERM', interrupt);
+  trapInterrupts(activeCommands, () => { context.interrupted = true; });
   const cleanup = new FixtureCleanup((fixture) => api(config, repoPath(fixture), { method: 'DELETE' }));
   const report = {
     version: 1, generatedAt: new Date().toISOString(), config: publicConfig(config),
@@ -129,7 +127,7 @@ async function runNative(context, repository, report) {
   const agents = prepareNativeAgents(config, repository);
   report.preparation = { protocol: 'native', agents: agents.length, commitsPerAgent: config.commits, deltaBytes: config.deltaBytes, ms: Math.round(performance.now() - started) };
   console.log(`seeded native main and prepared ${agents.length} native agents in ${report.preparation.ms} ms`);
-  await runNativePushStages(context, repository, agents, report, { record, sleep, pauseMs: STAGE_PAUSE_MS });
+  await runPushStages(context, repository, agents, report);
 }
 
 async function prepareAgents(context, repository, root, report) {
@@ -237,6 +235,7 @@ async function fetchAndVerify(context, repository, agent, push, readerIndex) {
 
 async function runPushStages(context, repository, agents, report) {
   const { config } = context;
+  const native = config.protocol === 'native';
   for (const [position, concurrency] of config.stages.entries()) {
     if (context.interrupted) break;
     const samples = [];
@@ -247,27 +246,29 @@ async function runPushStages(context, repository, agents, report) {
     const active = [...agents].sort((left, right) => (left.next - right.next) || (left.index - right.index)).slice(0, concurrency);
     await Promise.all(active.map(async (agent) => {
       while (performance.now() < deadline && agent.next < agent.commits.length && !context.interrupted) {
-        const result = await pushNext(repository, agent, config.token);
+        const result = await (native ? nativePushNext(config, repository, agent) : pushNext(repository, agent, config.token));
         samples.push(result);
         if (result.ok) {
           for (let reader = 0; reader < config.fetchesPerPush; reader += 1) {
-            readerRuns.push(fetchAndVerify(context, repository, agent, result, reader));
+            readerRuns.push(native ? nativeFetchAndVerify(config, repository, result) : fetchAndVerify(context, repository, agent, result, reader));
           }
         }
       }
     }));
     const wallSeconds = (performance.now() - started) / 1000;
     const readerSamples = await Promise.all(readerRuns);
-    const row = {
+    record(report, {
       ...stageRow({ mode: 'push', concurrency, samples, wallSeconds, startedAt, completedAt: new Date().toISOString() }),
+      ...(native && { protocol: 'native' }),
       fetchesPerPush: config.fetchesPerPush,
+      ...(native && { conflictRetries: samples.reduce((total, sample) => total + (sample.conflictRetries || 0), 0) }),
       ...(config.fetchesPerPush > 0 && {
         pushToFetch: latencySummary(readerSamples.map((entry) => entry.pushToFetch)),
         fetch: latencySummary(readerSamples.map((entry) => entry.fetch)),
+        ...(native && { fetchBytes: readerSamples.reduce((total, entry) => total + (entry.fetch.bytes || 0), 0) }),
       }),
       exhaustedAgents: active.filter((agent) => agent.next >= agent.commits.length).length,
-    };
-    record(report, row);
+    });
     if (position < config.stages.length - 1) await sleep(STAGE_PAUSE_MS);
   }
 }
@@ -355,8 +356,7 @@ async function attempt(args, options = {}) {
     cwd: options.cwd, env: options.env, stdinPath: options.stdinPath,
     captureStdout: true, timeoutMs: COMMAND_TIMEOUT_MS, activeCommands,
   });
-  const ok = execution.code === 0 && !execution.error && !execution.timedOut;
-  return { ok, stdout: execution.stdout.trim(), error: ok ? null : failureText(execution) };
+  return { ok: execution.ok, stdout: execution.stdout.trim(), error: execution.ok ? null : failureText(execution) };
 }
 
 async function git(args, options) {
@@ -371,37 +371,6 @@ function failureText(execution) {
   return `${prefix}${lines.slice(-2).join(' | ') || execution.error || String(execution.signal ?? execution.code)}`.slice(0, 300);
 }
 
-function authEnvironment(url, token, extraHeaders = []) {
-  const headers = [`Authorization: Bearer ${token}`, ...extraHeaders];
-  return Object.fromEntries([
-    ['GIT_CONFIG_COUNT', String(headers.length)],
-    ...headers.flatMap((header, index) => [
-      [`GIT_CONFIG_KEY_${index}`, `http.${url}.extraHeader`],
-      [`GIT_CONFIG_VALUE_${index}`, header],
-    ]),
-  ]);
+function api(config, path, options = {}) {
+  return apiJson(config.apiUrl, config.token, path, { ...options, timeoutMs: COMMAND_TIMEOUT_MS, detailBytes: 300 });
 }
-
-async function api(config, path, options = {}) {
-  const headers = { accept: 'application/json', authorization: `Bearer ${config.token}`, 'x-scope-cli-protocol': '5' };
-  if (options.body) headers['content-type'] = 'application/json';
-  const method = options.method || 'GET';
-  const response = await fetch(`${config.apiUrl}${path}`, {
-    method, headers, body: options.body ? JSON.stringify(options.body) : undefined,
-    signal: AbortSignal.timeout(COMMAND_TIMEOUT_MS),
-  });
-  const body = await response.text();
-  if (!response.ok) throw new Error(`${method} ${path}: HTTP ${response.status} ${body.slice(0, 300)}`);
-  return body ? JSON.parse(body) : null;
-}
-
-async function ready(config) {
-  const response = await fetch(`${config.apiUrl}/readyz`, { signal: AbortSignal.timeout(30_000) });
-  if (!response.ok) throw new Error(`${config.apiUrl} is not ready: HTTP ${response.status}`);
-}
-
-function repoPath(fixture) {
-  return `/v1/repos/${encodeURIComponent(fixture.owner)}/${encodeURIComponent(fixture.repo)}`;
-}
-
-function sleep(milliseconds) { return new Promise((resolveSleep) => setTimeout(resolveSleep, milliseconds)); }
