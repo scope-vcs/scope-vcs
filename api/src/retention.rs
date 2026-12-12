@@ -1,15 +1,12 @@
-use crate::background_work::{BackgroundLoop, BackgroundWork, Cadence, Readiness};
 use crate::{
     after_commit::AfterCommit, error::ApiError, persistence::unix_now,
     repo_events::RepoChangeReason, state::AppState,
     use_cases::repository_collaboration::publish_committed_mutation,
 };
 use scope_postgres::db::{GitHubWorkflowRetentionCursor, GitHubWorkflowRetentionPage};
-use std::{collections::BTreeSet, time::Duration};
-use tokio::time::MissedTickBehavior;
+use std::collections::BTreeSet;
 
 const RETENTION_BATCH_SIZE: u64 = 100;
-const RETENTION_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 pub(crate) async fn apply_invite_retention(
     state: &AppState,
@@ -99,47 +96,33 @@ async fn apply_github_workflow_retention(
     Ok(pass)
 }
 
-impl BackgroundWork {
-    pub(crate) fn start_retention(&mut self) {
-        self.spawn(
-            BackgroundLoop {
-                name: "retention",
-                cadence: Cadence::Fixed {
-                    period: RETENTION_INTERVAL,
-                    missed_ticks: MissedTickBehavior::Burst,
-                },
-                readiness: Readiness::Ungated,
-            },
-            |state| async move {
-                let now_unix = unix_now()?;
-                match apply_invite_retention(&state, now_unix).await {
-                    Ok(0) => {}
-                    Ok(invites) => {
-                        tracing::info!(invites, "pruned ended repository invites");
-                    }
-                    Err(error) => {
-                        tracing::warn!(%error, "failed to apply invite retention");
-                    }
-                }
-                match apply_github_workflow_retention(&state, now_unix).await {
-                    Ok(pass) if pass == GitHubWorkflowRetentionPass::default() => {}
-                    Ok(pass) => {
-                        tracing::info!(
-                            deleted_runs = pass.deleted_runs,
-                            expired_runs = pass.expired_runs,
-                            deleted_jobs_without_run = pass.deleted_jobs_without_run,
-                            "applied GitHub workflow run retention"
-                        );
-                    }
-                    Err(error) => {
-                        tracing::warn!(
-                            error = %error.operator_diagnostic(),
-                            "failed to apply GitHub workflow run retention"
-                        );
-                    }
-                }
-                Ok(())
-            },
-        );
+pub(crate) async fn apply_retention(state: &AppState) -> Result<(), ApiError> {
+    let now_unix = unix_now()?;
+    match apply_invite_retention(state, now_unix).await {
+        Ok(0) => {}
+        Ok(invites) => {
+            tracing::info!(invites, "pruned ended repository invites");
+        }
+        Err(error) => {
+            tracing::warn!(%error, "failed to apply invite retention");
+        }
     }
+    match apply_github_workflow_retention(state, now_unix).await {
+        Ok(pass) if pass == GitHubWorkflowRetentionPass::default() => {}
+        Ok(pass) => {
+            tracing::info!(
+                deleted_runs = pass.deleted_runs,
+                expired_runs = pass.expired_runs,
+                deleted_jobs_without_run = pass.deleted_jobs_without_run,
+                "applied GitHub workflow run retention"
+            );
+        }
+        Err(error) => {
+            tracing::warn!(
+                error = %error.operator_diagnostic(),
+                "failed to apply GitHub workflow run retention"
+            );
+        }
+    }
+    Ok(())
 }

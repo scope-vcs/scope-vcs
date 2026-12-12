@@ -1,5 +1,4 @@
 use crate::after_commit::{AfterCommit, Wakeup};
-use crate::background_work::{BackgroundLoop, BackgroundWork, Cadence, Readiness};
 use crate::{
     error::ApiError,
     github::webhook::{GitHubWebhookEvent, confirmed_installation_change},
@@ -15,9 +14,8 @@ use scope_domain::github::webhook_delivery::{
     GitHubWebhookDeliveryFailure, GitHubWebhookDeliveryFinish,
 };
 use scope_postgres::db::GitHubWebhookDelivery;
-use std::{collections::BTreeMap, time::Duration};
+use std::collections::BTreeMap;
 
-const POLL_INTERVAL: Duration = Duration::from_secs(30);
 const BATCH_SIZE: u64 = 10;
 pub(crate) const MAX_DELIVERIES_PER_PASS: usize = 100;
 const LEASE_SECS: u64 = 5 * 60;
@@ -269,20 +267,4 @@ async fn apply(state: &AppState, event: GitHubWebhookEvent) -> Result<(), ApiErr
         | GitHubWebhookEvent::Ignored => {}
     }
     Ok(())
-}
-
-impl BackgroundWork {
-    pub(crate) fn start_github_webhook_deliveries(&mut self) {
-        self.spawn(
-            BackgroundLoop {
-                name: "GitHub webhook delivery pass",
-                cadence: Cadence::AfterPass {
-                    delay: POLL_INTERVAL,
-                    wakeup: Some(Wakeup::GitHubWebhookDeliveries),
-                },
-                readiness: Readiness::SchemaRequired,
-            },
-            |state| async move { process_due_github_deliveries(&state, unix_now).await },
-        );
-    }
 }

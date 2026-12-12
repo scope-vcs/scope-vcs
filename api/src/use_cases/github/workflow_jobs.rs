@@ -1,5 +1,4 @@
 use crate::after_commit::{AfterCommit, Wakeup};
-use crate::background_work::{BackgroundLoop, BackgroundWork, Cadence, Readiness};
 use crate::use_cases::github;
 use crate::{error::ApiError, persistence::unix_now, state::AppState};
 use scope_domain::{
@@ -11,11 +10,9 @@ use scope_domain::{
     github::workflow_runs::GitHubWorkflowRun,
 };
 use scope_postgres::db::GitHubWorkflowRunDetailRead;
-use std::time::Duration;
 
 const READ_BATCH_SIZE: u64 = 20;
 const READ_LEASE_SECS: u64 = 5 * 60;
-const READ_POLL_INTERVAL: Duration = Duration::from_secs(30);
 
 pub(crate) struct GitHubRunJobs {
     pub(crate) jobs: Vec<GitHubWorkflowJob>,
@@ -216,22 +213,6 @@ async fn read_queued_jobs(
                 .await?;
             Err(error)
         }
-    }
-}
-
-impl BackgroundWork {
-    pub(crate) fn start_github_job_reads(&mut self) {
-        self.spawn(
-            BackgroundLoop {
-                name: "GitHub job read pass",
-                cadence: Cadence::AfterPass {
-                    delay: READ_POLL_INTERVAL,
-                    wakeup: Some(Wakeup::GitHubJobReads),
-                },
-                readiness: Readiness::SchemaRequired,
-            },
-            |state| async move { retry_github_workflow_job_reads_once(&state, unix_now()?).await },
-        );
     }
 }
 

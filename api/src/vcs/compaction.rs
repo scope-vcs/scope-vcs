@@ -3,21 +3,14 @@ use super::{
     storage::{self, Incarnation},
     write::unix_now,
 };
-use crate::{
-    background_work::{BackgroundLoop, BackgroundWork, Cadence, Readiness},
-    config::NativeHistoryWindow,
-    error::ApiError,
-    state::AppState,
-};
+use crate::{config::NativeHistoryWindow, error::ApiError, state::AppState};
 use scope_domain::views::ZoneId;
 use scope_postgres::db::{NativeHistoryRetention, NativePendingSlab, NativeSlabRecord};
 use scope_vcs::{CommittedZone, slab_storage_key};
 use std::{
     collections::{BTreeMap, HashSet},
     sync::{Mutex, OnceLock, PoisonError},
-    time::Duration,
 };
-use tokio::time::MissedTickBehavior;
 
 pub(super) const COMPACT_EVERY_ZONE_SEQS: u64 = 64;
 const COMPACT_MIN_INLINE_BYTES: u64 = 1024 * 1024;
@@ -25,9 +18,7 @@ const COMPACT_MAX_OBJECTS: u64 = 4096;
 const COMPACT_MAX_BYTES: u64 = 64 * 1024 * 1024;
 const ORPHAN_SLAB_GRACE_SECONDS: i64 = 60 * 60;
 const ORPHAN_SLAB_SWEEP_BATCH: u64 = 256;
-const ORPHAN_SLAB_SWEEP_INTERVAL: Duration = Duration::from_secs(10 * 60);
 const HISTORY_ARCHIVE_BATCH: u64 = 64;
-const HISTORY_ARCHIVE_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CompactionReport {
@@ -431,38 +422,4 @@ pub(super) fn schedule(
         }
         drop(claimed);
     });
-}
-
-impl BackgroundWork {
-    pub(crate) fn start_native_vcs_maintenance(&mut self) {
-        self.spawn(
-            BackgroundLoop {
-                name: "native VCS history archive",
-                cadence: Cadence::Fixed {
-                    period: HISTORY_ARCHIVE_INTERVAL,
-                    missed_ticks: MissedTickBehavior::Delay,
-                },
-                readiness: Readiness::Ungated,
-            },
-            |state| async move {
-                let processed = sweep_history(&state, state.native_vcs_history).await?;
-                tracing::debug!(processed, "native VCS history archive completed");
-                Ok(())
-            },
-        );
-        self.spawn(
-            BackgroundLoop {
-                name: "native VCS orphan slab sweep",
-                cadence: Cadence::Fixed {
-                    period: ORPHAN_SLAB_SWEEP_INTERVAL,
-                    missed_ticks: MissedTickBehavior::Burst,
-                },
-                readiness: Readiness::Ungated,
-            },
-            |state| async move {
-                sweep_orphan_slabs(&state).await?;
-                Ok(())
-            },
-        );
-    }
 }

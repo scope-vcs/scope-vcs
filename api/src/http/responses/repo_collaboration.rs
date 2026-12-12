@@ -8,72 +8,48 @@ use scope_domain::{
     repository::collaboration::{RepositoryInvite, RepositoryMember},
 };
 use scope_postgres::db::RepositoryCollaborationRead;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct RepositoryCollaborationResponse {
-    pub(crate) members: Vec<RepositoryMemberResponse>,
-    pub(crate) invites: Vec<RepositoryInviteResponse>,
+api_structs! {
+    Serialize RepositoryCollaborationResponse {
+        members: Vec<RepositoryMemberResponse>,
+        invites: Vec<RepositoryInviteResponse>,
+    }
+    Serialize RepositoryMemberResponse {
+        user_id: String,
+        handle: String,
+        email: String,
+        permissions: RepositoryMemberPermissions,
+        created_at_unix: u64,
+        updated_at_unix: u64,
+    }
+    Serialize RepositoryInviteResponse {
+        id: String,
+        invited_email: String,
+        permissions: RepositoryMemberPermissions,
+        state: RepositoryInviteState,
+        expires_at_unix: u64,
+        email: Option<RepositoryInviteEmailResponse>,
+    }
+    Serialize RepositoryInviteEmailResponse {
+        state: RepositoryInviteEmailStateResponse,
+        requested_at_unix: u64,
+    }
+    Deserialize CreateRepositoryInviteRequest {
+        email: String,
+        permissions: RepositoryMemberPermissions,
+    }
+    Deserialize UpdateRepositoryMemberRequest { permissions: RepositoryMemberPermissions }
+    Serialize RepositoryInviteLinkResponse { invite_url: String }
+    Serialize AcceptRepositoryInviteResponse {
+        repo: RepoSummaryResponse,
+        member: RepositoryMemberResponse,
+    }
 }
 
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct RepositoryMemberResponse {
-    pub(crate) user_id: String,
-    pub(crate) handle: String,
-    pub(crate) email: String,
-    pub(crate) permissions: RepositoryMemberPermissions,
-    pub(crate) created_at_unix: u64,
-    pub(crate) updated_at_unix: u64,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct RepositoryInviteResponse {
-    pub(crate) id: String,
-    pub(crate) invited_email: String,
-    pub(crate) permissions: RepositoryMemberPermissions,
-    pub(crate) state: RepositoryInviteState,
-    pub(crate) expires_at_unix: u64,
-    pub(crate) email: Option<RepositoryInviteEmailResponse>,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct RepositoryInviteEmailResponse {
-    pub(crate) state: RepositoryInviteEmailStateResponse,
-    pub(crate) requested_at_unix: u64,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-#[cfg_attr(feature = "type-export", ts(rename_all = "snake_case"))]
-pub(crate) enum RepositoryInviteEmailStateResponse {
-    Queued,
-    Sent,
-    Failed,
-}
-
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct CreateRepositoryInviteRequest {
-    pub(crate) email: String,
-    pub(crate) permissions: RepositoryMemberPermissions,
-}
-
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct UpdateRepositoryMemberRequest {
-    pub(crate) permissions: RepositoryMemberPermissions,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct RepositoryInviteLinkResponse {
-    pub(crate) invite_url: String,
-}
+response_enum!(RepositoryInviteEmailStateResponse => RepositoryInviteEmailState {
+    Queued, Sent, Failed,
+});
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -103,23 +79,9 @@ pub(crate) enum RepositoryInviteLandingResponse {
     Invalid,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-#[cfg_attr(feature = "type-export", ts(rename_all = "snake_case"))]
-pub(crate) enum RepositoryInviteViewerResponse {
-    Ready,
-    SignedOut,
-    WrongAccount,
-    EmailUnverified,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct AcceptRepositoryInviteResponse {
-    pub(crate) repo: RepoSummaryResponse,
-    pub(crate) member: RepositoryMemberResponse,
-}
+response_enum!(RepositoryInviteViewerResponse => RepositoryInviteViewer {
+    Ready, SignedOut, WrongAccount, EmailUnverified,
+});
 
 pub(crate) fn repository_collaboration_response(
     read: &RepositoryCollaborationRead,
@@ -184,11 +146,7 @@ pub(crate) fn repository_invite_response(
         state: invite.state(now_unix).into(),
         expires_at_unix: invite.expires_at_unix,
         email: email.map(|email| RepositoryInviteEmailResponse {
-            state: match email.state {
-                RepositoryInviteEmailState::Queued => RepositoryInviteEmailStateResponse::Queued,
-                RepositoryInviteEmailState::Sent => RepositoryInviteEmailStateResponse::Sent,
-                RepositoryInviteEmailState::Failed => RepositoryInviteEmailStateResponse::Failed,
-            },
+            state: email.state.into(),
             requested_at_unix: email.created_at_unix,
         }),
     }
@@ -204,16 +162,7 @@ pub(crate) fn repository_invite_landing_response(
     let repo_name = repo.name.clone();
     match landing {
         RepositoryInviteLanding::Open(viewer_state) => RepositoryInviteLandingResponse::Open {
-            viewer: match viewer_state {
-                RepositoryInviteViewer::Ready => RepositoryInviteViewerResponse::Ready,
-                RepositoryInviteViewer::SignedOut => RepositoryInviteViewerResponse::SignedOut,
-                RepositoryInviteViewer::WrongAccount => {
-                    RepositoryInviteViewerResponse::WrongAccount
-                }
-                RepositoryInviteViewer::EmailUnverified => {
-                    RepositoryInviteViewerResponse::EmailUnverified
-                }
-            },
+            viewer: viewer_state.into(),
             viewer_email: viewer.map(|viewer| viewer.email.clone()),
             owner_handle,
             repo_name,

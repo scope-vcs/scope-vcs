@@ -20,19 +20,6 @@ use scope_product_analytics::McpToolOutcome;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-#[derive(Clone, Copy)]
-pub(super) enum Operation {
-    RepoList,
-    RequestList,
-    RequestBacklog,
-    RequestShow,
-    RequestDiff,
-    RequestCi,
-    DiscussionList,
-    DiscussionReplies,
-    FileRead,
-}
-
 pub(super) enum ToolError {
     Arguments(String),
     Api(ApiError),
@@ -44,83 +31,63 @@ impl From<ApiError> for ToolError {
     }
 }
 
-impl Operation {
-    const ALL: [Self; 9] = [
-        Self::RepoList,
-        Self::RequestList,
-        Self::RequestBacklog,
-        Self::RequestShow,
-        Self::RequestDiff,
-        Self::RequestCi,
-        Self::DiscussionList,
-        Self::DiscussionReplies,
-        Self::FileRead,
-    ];
+macro_rules! operations {
+    ($($operation:ident => $name:literal, $scope:ident, $description:literal;)+) => {
+        #[derive(Clone, Copy)]
+        pub(super) enum Operation {
+            $($operation),+
+        }
 
+        impl Operation {
+            const ALL: [Self; [$($name),+].len()] = [$(Self::$operation),+];
+
+            pub(super) fn name(self) -> &'static str {
+                match self {
+                    $(Self::$operation => $name),+
+                }
+            }
+
+            pub(super) fn scope(self) -> AgentScope {
+                match self {
+                    $(Self::$operation => AgentScope::$scope),+
+                }
+            }
+
+            fn description(self) -> &'static str {
+                match self {
+                    $(Self::$operation => $description),+
+                }
+            }
+        }
+    };
+}
+
+operations! {
+    RepoList => "repo_list", Read,
+        "List the repositories an owner has that you can read. Without an owner, lists your own.";
+    RequestList => "request_list", Read,
+        "List contribution requests in a repository you can read, newest first. Pass next_cursor back as cursor for the next page.";
+    RequestBacklog => "request_backlog", Read,
+        "List requests in the repository backlog, oldest first by default. Pass next_cursor back as cursor for the next page.";
+    RequestShow => "request_show", Read,
+        "Show one request: title, description, state, author, base, head commit, and line counts.";
+    RequestDiff => "request_diff", Read,
+        "Show what a request changes. Without a path, lists the changed files in its latest revision and returns review_revision_id. With a path and that revision ID, shows the file's diff as unified hunks; pass format full for both whole files instead. A revision whose inspection is Unavailable was pushed before its repository moved to native Scope VCS, so its changes weren't kept.";
+    RequestCi => "request_ci", Read,
+        "Show CI for a request's current revision, its review bots, and whether it can merge.";
+    DiscussionList => "discussion_list", Read,
+        "List a request's discussions with each one's latest replies. Pass next_cursor back as cursor for the next page.";
+    DiscussionReplies => "discussion_replies", Read,
+        "Read every reply in one discussion, including those discussion_list leaves out. Pass next_before_position back as before for older replies.";
+    FileRead => "file_read", Read,
+        "Read one file on a repository's main branch, as the view you can read shows it. Pass a request ID to read the request's version instead.";
+}
+
+impl Operation {
     pub(super) fn named(name: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
             .find(|operation| operation.name() == name)
-    }
-
-    pub(super) fn name(self) -> &'static str {
-        match self {
-            Self::RepoList => "repo_list",
-            Self::RequestList => "request_list",
-            Self::RequestBacklog => "request_backlog",
-            Self::RequestShow => "request_show",
-            Self::RequestDiff => "request_diff",
-            Self::RequestCi => "request_ci",
-            Self::DiscussionList => "discussion_list",
-            Self::DiscussionReplies => "discussion_replies",
-            Self::FileRead => "file_read",
-        }
-    }
-
-    pub(super) fn scope(self) -> AgentScope {
-        match self {
-            Self::RepoList
-            | Self::RequestList
-            | Self::RequestBacklog
-            | Self::RequestShow
-            | Self::RequestDiff
-            | Self::RequestCi
-            | Self::DiscussionList
-            | Self::DiscussionReplies
-            | Self::FileRead => AgentScope::Read,
-        }
-    }
-
-    fn description(self) -> &'static str {
-        match self {
-            Self::RepoList => {
-                "List the repositories an owner has that you can read. Without an owner, lists your own."
-            }
-            Self::RequestList => {
-                "List contribution requests in a repository you can read, newest first. Pass next_cursor back as cursor for the next page."
-            }
-            Self::RequestBacklog => {
-                "List requests in the repository backlog, oldest first by default. Pass next_cursor back as cursor for the next page."
-            }
-            Self::RequestShow => {
-                "Show one request: title, description, state, author, base, head commit, and line counts."
-            }
-            Self::RequestDiff => {
-                "Show what a request changes. Without a path, lists the changed files in its latest revision and returns review_revision_id. With a path and that revision ID, shows the file's diff as unified hunks; pass format full for both whole files instead. A revision whose inspection is Unavailable was pushed before its repository moved to native Scope VCS, so its changes weren't kept."
-            }
-            Self::RequestCi => {
-                "Show CI for a request's current revision, its review bots, and whether it can merge."
-            }
-            Self::DiscussionList => {
-                "List a request's discussions with each one's latest replies. Pass next_cursor back as cursor for the next page."
-            }
-            Self::DiscussionReplies => {
-                "Read every reply in one discussion, including those discussion_list leaves out. Pass next_before_position back as before for older replies."
-            }
-            Self::FileRead => {
-                "Read one file on a repository's main branch, as the view you can read shows it. Pass a request ID to read the request's version instead."
-            }
-        }
     }
 
     fn input_schema(self) -> Value {

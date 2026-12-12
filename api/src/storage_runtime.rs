@@ -3,11 +3,11 @@ use crate::{
     media_grants::MediaTokenSigner,
     object_store_config::{encryption_key_from_env, s3_backend_from_env},
     persistence::ensure_private_dir,
-    runtime_budgets::{BudgetedObjectStore, RuntimeBudgets},
+    runtime_budgets::RuntimeBudgets,
 };
 use scope_media_storage::{MediaStorage, MediaStorageSettings};
 use scope_service_runtime::env;
-use scope_storage::{EncryptedObjectStore, EncryptionKey, ObjectBackend, ObjectStore};
+use scope_storage::ObjectBackend;
 use scope_vcs::{MasterKey, MasterKeyRing};
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::Semaphore;
@@ -141,7 +141,6 @@ pub(crate) enum StorageSource {
 
 pub(crate) struct StorageRuntime {
     pub(crate) data_dir: Arc<PathBuf>,
-    pub(crate) object_store: Arc<dyn ObjectStore>,
     pub(crate) runtime_budgets: Arc<RuntimeBudgets>,
     pub(crate) cursor_signing_key: Arc<[u8]>,
     pub(crate) native_vcs: NativeVcsRuntime,
@@ -158,7 +157,6 @@ impl StorageRuntime {
         ensure_private_dir(&data_dir)
             .map_err(|error| anyhow::anyhow!(error.into_operator_diagnostic()))?;
         let raw_key = encryption_key_from_env()?;
-        let key = EncryptionKey::new("primary", raw_key)?;
         let backend: Arc<dyn ObjectBackend> = match source {
             StorageSource::S3 => s3_backend_from_env()?,
             #[cfg(feature = "local-dev")]
@@ -175,7 +173,7 @@ impl StorageRuntime {
             slab_range_reads: env::parse(env::var, "SCOPE_NATIVE_VCS_SLAB_RANGE_READS")?
                 .unwrap_or(false),
             rotate_inline: env::parse(env::var, ROTATE_INLINE)?.unwrap_or(false),
-            object_backend: backend.clone(),
+            object_backend: backend,
             history_window,
         };
         native_vcs.rollout.record(
@@ -186,7 +184,6 @@ impl StorageRuntime {
         let media = MediaRuntime::from_env(&source, &data_dir, &raw_key)?;
         Ok(Self::new(StorageRuntimeParts {
             data_dir,
-            object_store: Arc::new(EncryptedObjectStore::new(backend, key)),
             runtime_budgets: RuntimeBudgets::from_env()?,
             cursor_signing_key: cursor_signing_key(&raw_key)?,
             native_vcs,
@@ -200,13 +197,8 @@ impl StorageRuntime {
         let object_backend = Arc::new(MemoryBackend::default());
         let test_data_dir = crate::persistence::test_data_dir();
         let data_dir = test_data_dir.path().to_path_buf();
-        let object_store = Arc::new(EncryptedObjectStore::new(
-            object_backend.clone(),
-            EncryptionKey::new("test", [7_u8; 32]).unwrap(),
-        ));
         let mut storage = Self::new(StorageRuntimeParts {
             data_dir,
-            object_store,
             runtime_budgets: RuntimeBudgets::from_config(Default::default()),
             cursor_signing_key: Arc::from(b"scope-test-cursor-signing-key".as_slice()),
             native_vcs: NativeVcsRuntime {
@@ -227,21 +219,14 @@ impl StorageRuntime {
     fn new(parts: StorageRuntimeParts) -> Self {
         let StorageRuntimeParts {
             data_dir,
-            object_store,
             runtime_budgets,
             cursor_signing_key,
             native_vcs,
             media,
         } = parts;
-        let runtime_budgets = Arc::new(runtime_budgets);
-        let object_store = Arc::new(BudgetedObjectStore::new(
-            object_store,
-            runtime_budgets.clone(),
-        ));
         Self {
             data_dir: Arc::new(data_dir),
-            object_store,
-            runtime_budgets,
+            runtime_budgets: Arc::new(runtime_budgets),
             cursor_signing_key,
             native_vcs,
             media,
@@ -255,7 +240,6 @@ impl StorageRuntime {
 
 struct StorageRuntimeParts {
     data_dir: PathBuf,
-    object_store: Arc<dyn ObjectStore>,
     runtime_budgets: RuntimeBudgets,
     cursor_signing_key: Arc<[u8]>,
     native_vcs: NativeVcsRuntime,

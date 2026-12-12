@@ -1,5 +1,4 @@
-use crate::after_commit::{AfterCommit, Wakeup};
-use crate::background_work::{BackgroundLoop, BackgroundWork, Cadence, Readiness};
+use crate::after_commit::AfterCommit;
 use crate::{
     auth::tokens::random_token,
     error::ApiError,
@@ -13,9 +12,7 @@ use crate::{
 };
 use scope_domain::{github::run_import::GitHubRunImport, requests::github_retry_at};
 use scope_postgres::{db::GitHubJobOutcome, error::PostgresError};
-use std::time::Duration;
 
-const POLL_INTERVAL: Duration = Duration::from_secs(10);
 const BATCH_SIZE: usize = 2;
 const LEASE_SECS: u64 = 10 * 60;
 
@@ -181,20 +178,4 @@ async fn import_runs(
         page += 1;
     }
     Ok(imported)
-}
-
-impl BackgroundWork {
-    pub(crate) fn start_github_run_imports(&mut self) {
-        self.spawn(
-            BackgroundLoop {
-                name: "GitHub run import pass",
-                cadence: Cadence::AfterPass {
-                    delay: POLL_INTERVAL,
-                    wakeup: Some(Wakeup::GitHubRunImports),
-                },
-                readiness: Readiness::SchemaRequired,
-            },
-            |state| async move { import_due_github_runs(&state, unix_now()?).await },
-        );
-    }
 }

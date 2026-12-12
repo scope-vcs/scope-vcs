@@ -1,5 +1,4 @@
 use crate::after_commit::{AfterCommit, Wakeup};
-use crate::background_work::{BackgroundLoop, BackgroundWork, Cadence, Readiness};
 use crate::{
     auth::tokens::random_token,
     error::ApiError,
@@ -20,11 +19,9 @@ use scope_domain::{
 };
 use scope_postgres::db::{GitHubJobOutcome, GitHubPushStanding};
 use std::path::Path;
-use std::time::Duration;
 
 mod native;
 
-const POLL_INTERVAL: Duration = Duration::from_secs(5);
 const BATCH_SIZE: usize = 4;
 const LEASE_SECS: u64 = 45 * 60;
 
@@ -483,21 +480,5 @@ async fn publish_push_change(state: &AppState, push: &GitHubPush) {
             error = %error.operator_diagnostic(),
             "could not announce a GitHub push"
         ),
-    }
-}
-
-impl BackgroundWork {
-    pub(crate) fn start_github_pushes(&mut self) {
-        self.spawn(
-            BackgroundLoop {
-                name: "GitHub push pass",
-                cadence: Cadence::AfterPass {
-                    delay: POLL_INTERVAL,
-                    wakeup: Some(Wakeup::GitHubPushes),
-                },
-                readiness: Readiness::SchemaRequired,
-            },
-            |state| async move { push_due_github_branches(&state, unix_now()?).await },
-        );
     }
 }

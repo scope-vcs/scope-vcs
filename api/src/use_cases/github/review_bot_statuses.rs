@@ -1,5 +1,4 @@
 use crate::after_commit::{AfterCommit, Wakeup};
-use crate::background_work::{BackgroundLoop, BackgroundWork, Cadence, Readiness};
 use crate::use_cases::request_checks::GatedHead;
 use crate::{
     error::ApiError, github::pull_requests::PullRequestCallError, persistence::unix_now,
@@ -14,9 +13,8 @@ use scope_domain::{
     views::Views,
 };
 use scope_postgres::db::{GitHubReviewBotReconcile, QueueGitHubReviewImport};
-use std::{collections::HashMap, time::Duration};
+use std::collections::HashMap;
 
-const POLL_INTERVAL: Duration = Duration::from_secs(30);
 const RECONCILE_EVERY_SECS: u64 = 3 * 60;
 const LEASE_SECS: u64 = 5 * 60;
 const BATCH_SIZE: u64 = 10;
@@ -253,20 +251,4 @@ pub(crate) async fn note_review_bot_activity(
         state.after_commit([AfterCommit::Wake(Wakeup::GitHubReviewBotStatuses)]);
     }
     Ok(())
-}
-
-impl BackgroundWork {
-    pub(crate) fn start_github_review_bot_statuses(&mut self) {
-        self.spawn(
-            BackgroundLoop {
-                name: "GitHub review bot status pass",
-                cadence: Cadence::AfterPass {
-                    delay: POLL_INTERVAL,
-                    wakeup: Some(Wakeup::GitHubReviewBotStatuses),
-                },
-                readiness: Readiness::SchemaRequired,
-            },
-            |state| async move { reconcile_due_review_bot_statuses(&state, unix_now()?).await },
-        );
-    }
 }

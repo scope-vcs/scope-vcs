@@ -1,6 +1,5 @@
 use super::pushes::{JobFailure, job_outcome, refresh_github_visibility};
 use crate::after_commit::{AfterCommit, Wakeup};
-use crate::background_work::{BackgroundLoop, BackgroundWork, Cadence, Readiness};
 use crate::{
     auth::tokens::random_token,
     error::ApiError,
@@ -26,11 +25,9 @@ use scope_domain::{
     },
 };
 use scope_postgres::db::{GitHubJobOutcome, GitHubPullRequestFinish};
-use std::time::Duration;
 
 mod github_merge;
 
-const POLL_INTERVAL: Duration = Duration::from_secs(5);
 const BATCH_SIZE: usize = 4;
 const LEASE_SECS: u64 = 5 * 60;
 const MAX_STEPS: usize = 4;
@@ -541,20 +538,4 @@ pub(crate) async fn note_github_pull_request_delivery(
         state.after_commit([AfterCommit::Wake(Wakeup::GitHubPullRequests)]);
     }
     Ok(())
-}
-
-impl BackgroundWork {
-    pub(crate) fn start_github_pull_requests(&mut self) {
-        self.spawn(
-            BackgroundLoop {
-                name: "GitHub pull request pass",
-                cadence: Cadence::AfterPass {
-                    delay: POLL_INTERVAL,
-                    wakeup: Some(Wakeup::GitHubPullRequests),
-                },
-                readiness: Readiness::SchemaRequired,
-            },
-            |state| async move { run_due_github_pull_requests(&state, unix_now()?).await },
-        );
-    }
 }

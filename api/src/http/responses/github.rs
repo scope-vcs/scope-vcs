@@ -18,26 +18,6 @@ use scope_domain::{
 use scope_postgres::db::{GitHubConnectionRead, GitHubUnlistedReviewBot, GitHubWorkflowRunRead};
 use serde::{Deserialize, Serialize};
 
-macro_rules! response_enum {
-    ($response:ident => $domain:ident { $($variant:ident),+ $(,)? }) => {
-        #[derive(Debug, Serialize)]
-        #[serde(rename_all = "snake_case")]
-        #[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-        #[cfg_attr(feature = "type-export", ts(rename_all = "snake_case"))]
-        pub(crate) enum $response {
-            $($variant),+
-        }
-
-        impl From<$domain> for $response {
-            fn from(value: $domain) -> Self {
-                match value {
-                    $($domain::$variant => Self::$variant),+
-                }
-            }
-        }
-    };
-}
-
 response_enum!(GitHubImportStateResponse => GitHubImportState {
     Queued, Running, Succeeded, Failed,
 });
@@ -51,180 +31,173 @@ response_enum!(GitHubDisconnectReasonResponse => GitHubDisconnectReason {
     AppUninstalled, InstallationSuspended, RepositoryRemoved,
 });
 
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct GitHubConnectionResponse {
-    pub(crate) configured: bool,
-    pub(crate) connection: Option<GitHubConnectionDetailsResponse>,
-    pub(crate) required_checks: Vec<String>,
-    pub(crate) review_bots: Vec<GitHubReviewBotResponse>,
-    pub(crate) unlisted_review_bots: Vec<GitHubUnlistedReviewBotResponse>,
-    pub(crate) can_confirm_public: bool,
-    pub(crate) can_publish_main: bool,
-    pub(crate) run_import_count: u32,
-    pub(crate) run_import: Option<GitHubRunImportResponse>,
-    pub(crate) issue_import_default_view: Option<String>,
-    pub(crate) issue_import: Option<GitHubIssueImportResponse>,
+api_structs! {
+    Serialize GitHubConnectionResponse {
+        configured: bool,
+        connection: Option<GitHubConnectionDetailsResponse>,
+        required_checks: Vec<String>,
+        review_bots: Vec<GitHubReviewBotResponse>,
+        unlisted_review_bots: Vec<GitHubUnlistedReviewBotResponse>,
+        can_confirm_public: bool,
+        can_publish_main: bool,
+        run_import_count: u32,
+        run_import: Option<GitHubRunImportResponse>,
+        issue_import_default_view: Option<String>,
+        issue_import: Option<GitHubIssueImportResponse>,
+    }
+    Serialize GitHubIssueImportResponse {
+        state: GitHubImportStateResponse,
+        view: String,
+        imported_count: u32,
+        already_imported_count: u32,
+        skipped_count: u32,
+        error: Option<String>,
+        queued_at_unix: u64,
+        finished_at_unix: Option<u64>,
+    }
+    Deserialize StartGitHubIssueImportRequest { view: String }
+    Serialize GitHubRunImportResponse {
+        state: GitHubImportStateResponse,
+        run_count: u32,
+        imported_count: u32,
+        error: Option<String>,
+        queued_at_unix: u64,
+        finished_at_unix: Option<u64>,
+    }
+    Serialize GitHubConnectionTestResponse { results: Vec<GitHubConnectionTestResultResponse> }
+    Serialize GitHubConnectionTestResultResponse {
+        step: GitHubConnectionTestStepResponse,
+        passed: bool,
+        message: String,
+    }
+    Serialize GitHubCheckRunsResponse {
+        verdict: GitHubCheckRunsVerdictResponse,
+        reason: Option<String>,
+    }
+    Serialize GitHubChecksResponse {
+        workflows: Vec<GitHubWorkflowSummaryResponse>,
+        checks: Vec<GitHubCatalogCheckResponse>,
+    }
+    Serialize GitHubWorkflowSummaryResponse {
+        path: String,
+        name: String,
+        runs: GitHubCheckRunsResponse,
+        triggers: Vec<String>,
+        runtime_named_jobs: Vec<String>,
+    }
+    Serialize GitHubCatalogCheckResponse {
+        name: String,
+        workflow_path: Option<String>,
+        runs: Option<GitHubCheckRunsResponse>,
+        required_on_github: bool,
+        reported_on_main: bool,
+    }
+    Serialize GitHubWorkflowRunsResponse {
+        configured: bool,
+        github: Option<GitHubWorkflowRunListResponse>,
+    }
+    Serialize GitHubWorkflowRunListResponse {
+        actions_url: String,
+        workflow_runs: Vec<GitHubWorkflowRunResponse>,
+        next_cursor: Option<String>,
+    }
+    Serialize GitHubWorkflowNamesResponse { workflows: Vec<String> }
+    Serialize GitHubWorkflowRunResponse {
+        id: u64,
+        workflow_name: String,
+        branch: Option<String>,
+        head_oid: String,
+        event: String,
+        status: GitHubCheckStatus,
+        conclusion: Option<GitHubCheckConclusion>,
+        html_url: String,
+        run_started_at_unix: Option<u64>,
+        updated_at_unix: u64,
+        request_id: Option<String>,
+    }
+    Serialize GitHubWorkflowRunDetailResponse {
+        run: GitHubWorkflowRunResponse,
+        jobs: Vec<GitHubWorkflowJobResponse>,
+        jobs_not_read_yet: bool,
+        opening_job_id: Option<u64>,
+        opening_job_log: Option<GitHubWorkflowJobLogResponse>,
+    }
+    Serialize GitHubWorkflowJobResponse {
+        id: u64,
+        name: String,
+        status: GitHubCheckStatus,
+        conclusion: Option<GitHubCheckConclusion>,
+        started_at_unix: Option<u64>,
+        completed_at_unix: Option<u64>,
+        html_url: String,
+        steps: Vec<GitHubWorkflowStepResponse>,
+    }
+    Serialize GitHubWorkflowStepResponse {
+        number: u32,
+        name: String,
+        status: GitHubCheckStatus,
+        conclusion: Option<GitHubCheckConclusion>,
+        started_at_unix: Option<u64>,
+        completed_at_unix: Option<u64>,
+    }
+    Deserialize SetGitHubRunImportCountRequest { count: u32 }
+    Serialize GitHubReviewBotResponse { login: String, required: bool }
+    Serialize GitHubUnlistedReviewBotResponse {
+        login: String,
+        avatar_url: Option<String>,
+        review_count: u64,
+        pull_request_count: u64,
+        last_skipped_at_unix: u64,
+    }
+    Deserialize SetGitHubReviewBotsRequest { bots: Vec<GitHubReviewBotRequest> }
+    Deserialize GitHubReviewBotRequest { login: String, required: bool }
+    Deserialize SetGitHubReviewBotPullRequestsRequest { enabled: bool }
+    Deserialize SetGitHubReviewRequestCommentRequest { comment: String }
+    Deserialize SetGitHubRequiredChecksRequest { names: Vec<String> }
+    Serialize GitHubConnectionDetailsResponse {
+        github_full_name: String,
+        github_url: String,
+        connected_by: Option<RequestActorSummaryResponse>,
+        connected_at_unix: u64,
+        disconnected: Option<GitHubDisconnectionResponse>,
+        public_on_github: bool,
+        public_confirmed: bool,
+        open_review_bot_pull_requests: bool,
+        review_request_comment: Option<String>,
+        main_publication: GitHubMainPublicationResponse,
+    }
+    Serialize GitHubMainPublicationResponse {
+        enabled: bool,
+        latest: Option<GitHubMainPushResponse>,
+    }
+    Serialize GitHubMainPushResponse {
+        state: GitHubMainPushStateResponse,
+        commit_oid: String,
+        error: Option<String>,
+        updated_at_unix: u64,
+    }
+    Deserialize SetGitHubMainPublicationRequest { enabled: bool }
+    Serialize GitHubDisconnectionResponse { reason: GitHubDisconnectReasonResponse, at_unix: u64 }
+    Serialize GitHubAuthorizeResponse { authorize_url: String }
+    Deserialize GitHubSetupRequest { state: String, code: String }
+    Serialize GitHubSetupResponse {
+        owner_handle: String,
+        repo_name: String,
+        repositories: Vec<GitHubRepositoryResponse>,
+        install_url: String,
+        grant: String,
+        run_import_count: u32,
+    }
+    Serialize GitHubRepositoryResponse { id: u64, full_name: String, private: bool }
+    Deserialize ConnectGitHubRepositoryRequest {
+        grant: String,
+        github_repository_id: u64,
+        #[serde(default)] acknowledge_public: bool,
+        run_import_count: u32,
+    }
 }
 
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct GitHubIssueImportResponse {
-    pub(crate) state: GitHubImportStateResponse,
-    pub(crate) view: String,
-    pub(crate) imported_count: u32,
-    pub(crate) already_imported_count: u32,
-    pub(crate) skipped_count: u32,
-    pub(crate) error: Option<String>,
-    pub(crate) queued_at_unix: u64,
-    pub(crate) finished_at_unix: Option<u64>,
-}
-
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct StartGitHubIssueImportRequest {
-    pub(crate) view: String,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct GitHubRunImportResponse {
-    pub(crate) state: GitHubImportStateResponse,
-    pub(crate) run_count: u32,
-    pub(crate) imported_count: u32,
-    pub(crate) error: Option<String>,
-    pub(crate) queued_at_unix: u64,
-    pub(crate) finished_at_unix: Option<u64>,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct GitHubConnectionTestResponse {
-    pub(crate) results: Vec<GitHubConnectionTestResultResponse>,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct GitHubConnectionTestResultResponse {
-    pub(crate) step: GitHubConnectionTestStepResponse,
-    pub(crate) passed: bool,
-    pub(crate) message: String,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-#[cfg_attr(feature = "type-export", ts(rename_all = "snake_case"))]
-pub(crate) enum GitHubCheckRunsVerdictResponse {
-    Yes,
-    Maybe,
-    No,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct GitHubCheckRunsResponse {
-    pub(crate) verdict: GitHubCheckRunsVerdictResponse,
-    pub(crate) reason: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct GitHubChecksResponse {
-    pub(crate) workflows: Vec<GitHubWorkflowSummaryResponse>,
-    pub(crate) checks: Vec<GitHubCatalogCheckResponse>,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct GitHubWorkflowSummaryResponse {
-    pub(crate) path: String,
-    pub(crate) name: String,
-    pub(crate) runs: GitHubCheckRunsResponse,
-    pub(crate) triggers: Vec<String>,
-    pub(crate) runtime_named_jobs: Vec<String>,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct GitHubCatalogCheckResponse {
-    pub(crate) name: String,
-    pub(crate) workflow_path: Option<String>,
-    pub(crate) runs: Option<GitHubCheckRunsResponse>,
-    pub(crate) required_on_github: bool,
-    pub(crate) reported_on_main: bool,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct GitHubWorkflowRunsResponse {
-    pub(crate) configured: bool,
-    pub(crate) github: Option<GitHubWorkflowRunListResponse>,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct GitHubWorkflowRunListResponse {
-    pub(crate) actions_url: String,
-    pub(crate) workflow_runs: Vec<GitHubWorkflowRunResponse>,
-    pub(crate) next_cursor: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct GitHubWorkflowNamesResponse {
-    pub(crate) workflows: Vec<String>,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct GitHubWorkflowRunResponse {
-    pub(crate) id: u64,
-    pub(crate) workflow_name: String,
-    pub(crate) branch: Option<String>,
-    pub(crate) head_oid: String,
-    pub(crate) event: String,
-    pub(crate) status: GitHubCheckStatus,
-    pub(crate) conclusion: Option<GitHubCheckConclusion>,
-    pub(crate) html_url: String,
-    pub(crate) run_started_at_unix: Option<u64>,
-    pub(crate) updated_at_unix: u64,
-    pub(crate) request_id: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct GitHubWorkflowRunDetailResponse {
-    pub(crate) run: GitHubWorkflowRunResponse,
-    pub(crate) jobs: Vec<GitHubWorkflowJobResponse>,
-    pub(crate) jobs_not_read_yet: bool,
-    pub(crate) opening_job_id: Option<u64>,
-    pub(crate) opening_job_log: Option<GitHubWorkflowJobLogResponse>,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct GitHubWorkflowJobResponse {
-    pub(crate) id: u64,
-    pub(crate) name: String,
-    pub(crate) status: GitHubCheckStatus,
-    pub(crate) conclusion: Option<GitHubCheckConclusion>,
-    pub(crate) started_at_unix: Option<u64>,
-    pub(crate) completed_at_unix: Option<u64>,
-    pub(crate) html_url: String,
-    pub(crate) steps: Vec<GitHubWorkflowStepResponse>,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct GitHubWorkflowStepResponse {
-    pub(crate) number: u32,
-    pub(crate) name: String,
-    pub(crate) status: GitHubCheckStatus,
-    pub(crate) conclusion: Option<GitHubCheckConclusion>,
-    pub(crate) started_at_unix: Option<u64>,
-    pub(crate) completed_at_unix: Option<u64>,
-}
+response_enum!(GitHubCheckRunsVerdictResponse { Yes, Maybe, No });
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -241,151 +214,11 @@ pub(crate) enum GitHubWorkflowJobLogResponse {
     Pending,
 }
 
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct SetGitHubRunImportCountRequest {
-    pub(crate) count: u32,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct GitHubReviewBotResponse {
-    pub(crate) login: String,
-    pub(crate) required: bool,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct GitHubUnlistedReviewBotResponse {
-    pub(crate) login: String,
-    pub(crate) avatar_url: Option<String>,
-    pub(crate) review_count: u64,
-    pub(crate) pull_request_count: u64,
-    pub(crate) last_skipped_at_unix: u64,
-}
-
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct SetGitHubReviewBotsRequest {
-    pub(crate) bots: Vec<GitHubReviewBotRequest>,
-}
-
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct GitHubReviewBotRequest {
-    pub(crate) login: String,
-    pub(crate) required: bool,
-}
-
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct SetGitHubReviewBotPullRequestsRequest {
-    pub(crate) enabled: bool,
-}
-
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct SetGitHubReviewRequestCommentRequest {
-    pub(crate) comment: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct SetGitHubRequiredChecksRequest {
-    pub(crate) names: Vec<String>,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct GitHubConnectionDetailsResponse {
-    pub(crate) github_full_name: String,
-    pub(crate) github_url: String,
-    pub(crate) connected_by: Option<RequestActorSummaryResponse>,
-    pub(crate) connected_at_unix: u64,
-    pub(crate) disconnected: Option<GitHubDisconnectionResponse>,
-    pub(crate) public_on_github: bool,
-    pub(crate) public_confirmed: bool,
-    pub(crate) open_review_bot_pull_requests: bool,
-    pub(crate) review_request_comment: Option<String>,
-    pub(crate) main_publication: GitHubMainPublicationResponse,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct GitHubMainPublicationResponse {
-    pub(crate) enabled: bool,
-    pub(crate) latest: Option<GitHubMainPushResponse>,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct GitHubMainPushResponse {
-    pub(crate) state: GitHubMainPushStateResponse,
-    pub(crate) commit_oid: String,
-    pub(crate) error: Option<String>,
-    pub(crate) updated_at_unix: u64,
-}
-
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct SetGitHubMainPublicationRequest {
-    pub(crate) enabled: bool,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct GitHubDisconnectionResponse {
-    pub(crate) reason: GitHubDisconnectReasonResponse,
-    pub(crate) at_unix: u64,
-}
-
 #[derive(Debug, Default, Deserialize)]
 #[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
 pub(crate) struct GitHubAuthorizeRequest {
     #[serde(default)]
     pub(crate) web_origin: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct GitHubAuthorizeResponse {
-    pub(crate) authorize_url: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct GitHubSetupRequest {
-    pub(crate) state: String,
-    pub(crate) code: String,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct GitHubSetupResponse {
-    pub(crate) owner_handle: String,
-    pub(crate) repo_name: String,
-    pub(crate) repositories: Vec<GitHubRepositoryResponse>,
-    pub(crate) install_url: String,
-    pub(crate) grant: String,
-    pub(crate) run_import_count: u32,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct GitHubRepositoryResponse {
-    pub(crate) id: u64,
-    pub(crate) full_name: String,
-    pub(crate) private: bool,
-}
-
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct ConnectGitHubRepositoryRequest {
-    pub(crate) grant: String,
-    pub(crate) github_repository_id: u64,
-    #[serde(default)]
-    pub(crate) acknowledge_public: bool,
-    pub(crate) run_import_count: u32,
 }
 
 pub(crate) fn github_connection_test_response(

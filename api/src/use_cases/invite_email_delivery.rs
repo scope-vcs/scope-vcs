@@ -1,11 +1,8 @@
-use crate::after_commit::Wakeup;
-use crate::background_work::{BackgroundLoop, BackgroundWork, Cadence, Readiness};
 use crate::{
     auth::tokens::{generate_repository_invite_token, random_token},
     error::ApiError,
     http::origins::public_app_origin,
     invite_mailer::{InviteEmailMessage, InviteEmailOutcome},
-    persistence::unix_now,
     repo_events::RepoChangeReason,
     state::AppState,
     use_cases::repository_collaboration::publish_committed_mutation,
@@ -15,9 +12,7 @@ use scope_domain::{
     repository::{RepoRecord, collaboration::RepositoryInvite},
 };
 use scope_postgres::error::PostgresErrorKind;
-use std::time::Duration;
 
-const POLL_INTERVAL: Duration = Duration::from_secs(15);
 const BATCH_SIZE: u64 = 20;
 
 const CLAIM_LEASE_SECS: u64 = 120;
@@ -181,20 +176,4 @@ fn escape_html(value: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
-}
-
-impl BackgroundWork {
-    pub(crate) fn start_invite_email_delivery(&mut self) {
-        self.spawn(
-            BackgroundLoop {
-                name: "invite email delivery pass",
-                cadence: Cadence::AfterPass {
-                    delay: POLL_INTERVAL,
-                    wakeup: Some(Wakeup::InviteEmails),
-                },
-                readiness: Readiness::SchemaRequired,
-            },
-            |state| async move { deliver_due_invite_emails(&state, &unix_now).await },
-        );
-    }
 }

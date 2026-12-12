@@ -1,8 +1,6 @@
 use crate::after_commit::{AfterCommit, Wakeup};
-use crate::background_work::{BackgroundLoop, BackgroundWork, Cadence, Readiness};
 use crate::{
     error::ApiError, persistence::unix_now, repo_events::RepoChangeReason, state::AppState,
-    use_cases::github,
 };
 use scope_domain::{
     github::connection::GitHubConnection,
@@ -11,10 +9,8 @@ use scope_domain::{
     },
 };
 use scope_postgres::db::GitHubCheckCommit;
-use std::{collections::BTreeSet, time::Duration};
-use tokio::time::MissedTickBehavior;
+use std::collections::BTreeSet;
 
-const RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
 const PENDING_REFRESH_SECS: u64 = 2 * 60;
 const SETTLED_REFRESH_SECS: u64 = 10 * 60;
 const RECONCILE_BATCH_SIZE: u64 = 20;
@@ -229,26 +225,4 @@ async fn any_checks_pending(
             &results,
         ) == RequestChecksOutcome::Pending
     }))
-}
-
-impl BackgroundWork {
-    pub(crate) fn start_github_check_reconciliation(&mut self) {
-        self.spawn(
-            BackgroundLoop {
-                name: "GitHub check reconciliation",
-                cadence: Cadence::Fixed {
-                    period: RECONCILE_INTERVAL,
-                    missed_ticks: MissedTickBehavior::Skip,
-                },
-                readiness: Readiness::SchemaRequired,
-            },
-            |state| async move {
-                let now = unix_now()?;
-                let checks = reconcile_github_checks_once(&state, now).await;
-                let workflow_runs =
-                    github::workflow_runs::retry_github_workflow_run_reads_once(&state, now).await;
-                checks.and(workflow_runs)
-            },
-        );
-    }
 }
