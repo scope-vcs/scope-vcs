@@ -93,8 +93,12 @@
   color: var(--muted-foreground);
 }
 
-.request-workspace-viewing-as {
+.request-workspace-footer {
+  display: flex;
   flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
   padding: 10px 12px 12px var(--app-inset);
 }
 
@@ -502,7 +506,7 @@ html[data-focus] .application-topbar {
     display: none;
   }
 
-  .request-workspace-viewing-as {
+  .request-workspace-footer {
     padding: 10px var(--app-inset) 12px;
   }
 

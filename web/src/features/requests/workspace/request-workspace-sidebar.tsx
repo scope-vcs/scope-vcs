@@ -86,7 +86,7 @@ export function RequestWorkspaceSidebar({
   focus,
   onFocusToggle,
   onRailOpen,
-  viewingAs,
+  footer,
 }: Pick<
   RequestWorkspaceListProps,
   'loading' | 'skeleton' | 'error' | 'onRetry' | 'onAction' | 'onCustomSnooze' | 'pendingId' | 'selectedId'
@@ -103,7 +103,7 @@ export function RequestWorkspaceSidebar({
   maintainer: boolean | null
   onLoadMore: (section: RequestQueueSection) => void
   params: RepoParams
-  viewingAs?: ReactNode
+  footer?: ReactNode
 }) {
   const aside = useRef<HTMLElement>(null)
   const [open, setOpen] = useState(false)
@@ -455,7 +455,7 @@ export function RequestWorkspaceSidebar({
             )}
           </div>
         </TooltipProvider>
-        {viewingAs && <div className="request-workspace-viewing-as">{viewingAs}</div>}
+        {footer && <div className="request-workspace-footer">{footer}</div>}
       </div>
     </aside>
   )

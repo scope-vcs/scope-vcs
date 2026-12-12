@@ -38,7 +38,7 @@
     cursor: pointer;
   }
 
-  .request-workspace-sidebar:not([data-state="pinned"]) .request-workspace-viewing-as {
+  .request-workspace-sidebar:not([data-state="pinned"]) .request-workspace-footer {
     display: none;
   }
 
