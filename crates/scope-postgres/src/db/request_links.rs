@@ -6,6 +6,7 @@ use super::{
     request_lifecycle_effects::persist_lifecycle_mutation,
     request_rows::request_by_id,
 };
+use crate::db::statement;
 use crate::error::PostgresError;
 use scope_domain::{
     repository::access::RepositoryAccessContext,
@@ -18,8 +19,8 @@ use scope_domain::{
     views::{ViewId, Views},
 };
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseBackend, DbErr, EntityTrait,
-    IntoActiveModel, QueryFilter, QuerySelect, SqlErr, Statement,
+    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DbErr, EntityTrait, IntoActiveModel,
+    QueryFilter, QuerySelect, SqlErr,
 };
 use std::collections::BTreeSet;
 
@@ -162,8 +163,7 @@ async fn resolving_request_summaries<C: ConnectionTrait>(
     resolved_request_id: &str,
 ) -> Result<Vec<ResolvingRequestSummary>, PostgresError> {
     let rows = conn
-        .query_all_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_all_raw(statement(
             "SELECT r.id, r.repo_id, r.audience, r.ask_number, r.submitted_at_unix,
                     r.closed_at_unix, r.merged_at_unix, r.merged_by_user_id
              FROM scope_request_links l

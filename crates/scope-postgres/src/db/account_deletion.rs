@@ -12,6 +12,7 @@ use super::{
     request_rows::{request_by_id, request_event_by_id, request_events_by_request_id},
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::statement;
 use crate::error::PostgresError;
 use scope_domain::{
     account::deletion::{SharedRepositories, delete_account, forget_deleted_account},
@@ -25,9 +26,8 @@ use scope_domain::{
     },
 };
 use sea_orm::{
-    ActiveValue::Set, ColumnTrait, Condition, ConnectionTrait, DatabaseBackend,
-    DatabaseTransaction, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Statement,
-    TransactionTrait, sea_query::OnConflict,
+    ActiveValue::Set, ColumnTrait, Condition, ConnectionTrait, DatabaseTransaction, EntityTrait,
+    QueryFilter, QueryOrder, QuerySelect, TransactionTrait, sea_query::OnConflict,
 };
 use std::collections::BTreeSet;
 
@@ -202,11 +202,7 @@ impl AuthStore {
             });
         }
         let contributed_repository_ids: BTreeSet<String> = tx
-            .query_all_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
-                CONTRIBUTED_REPOSITORIES_SQL,
-                [user_id.into()],
-            ))
+            .query_all_raw(statement(CONTRIBUTED_REPOSITORIES_SQL, [user_id.into()]))
             .await
             .map_err(PostgresError::internal)?
             .into_iter()

@@ -1,7 +1,6 @@
 import { createApiClient } from '@/api/client'
-import { requestRoute } from '@/api/paths'
+import { apiPath } from '@/api/paths'
 import type { RequestParams } from '@/api/types'
-import { ApiRouteTemplates } from '@/api/types.generated'
 import {
   LeaveRequestResponseValidator,
   RequestCloseResponseValidator,
@@ -32,77 +31,44 @@ export async function performRequestActionForRequest(
   input: RequestActionInput,
 ): Promise<RequestActionResult> {
   const api = createApiClient()
-  const mutationOptions = { auth: 'required' as const }
+  const auth = 'required'
+  const mutate = (method: 'post' | 'delete', path: string, body?: unknown) =>
+    api[method](path, RequestMutationResponseValidator, { auth, body })
 
   switch (input.action) {
     case 'submit':
-      await api.post(
-        requestRoute(ApiRouteTemplates.repoRequestSubmit, input),
-        RequestMutationResponseValidator,
-        { ...mutationOptions, body: {} },
-      )
-      return { deleted: false }
+      await mutate('post', apiPath('repoRequestSubmit', input), {})
+      break
     case 'reopen':
-      await api.post(
-        requestRoute(ApiRouteTemplates.repoRequestReopen, input),
-        RequestMutationResponseValidator,
-        mutationOptions,
-      )
-      return { deleted: false }
+      await mutate('post', apiPath('repoRequestReopen', input))
+      break
     case 'merge':
-      await api.post(
-        requestRoute(ApiRouteTemplates.repoRequestMerge, input),
-        RequestMutationResponseValidator,
-        { ...mutationOptions, body: { expected_head_oid: input.expected_head_oid } },
-      )
-      return { deleted: false }
+      await mutate('post', apiPath('repoRequestMerge', input), { expected_head_oid: input.expected_head_oid })
+      break
     case 'close': {
-      const path = requestRoute(ApiRouteTemplates.repoRequest, input)
-      const query = new URLSearchParams({
-        ...(input.reason ? { reason: input.reason } : {}),
-        ...(input.named_request ? { named_request: input.named_request } : {}),
-      })
+      const { reason, named_request } = input
       const result = await api.delete(
-        query.size > 0 ? `${path}?${query}` : path,
+        apiPath('repoRequest', input, { reason, named_request }),
         RequestCloseResponseValidator,
-        mutationOptions,
+        { auth },
       )
       return { deleted: result.deleted }
     }
     case 'start_work':
-      await api.post(
-        requestRoute(ApiRouteTemplates.repoRequestWork, input),
-        RequestMutationResponseValidator,
-        mutationOptions,
-      )
-      return { deleted: false }
     case 'release_work':
-      await api.delete(
-        requestRoute(ApiRouteTemplates.repoRequestWork, input),
-        RequestMutationResponseValidator,
-        mutationOptions,
-      )
-      return { deleted: false }
+      await mutate(input.action === 'start_work' ? 'post' : 'delete', apiPath('repoRequestWork', input))
+      break
     case 'add_invitee':
-      await api.put(
-        requestRoute(ApiRouteTemplates.repoRequestInvitees, input),
-        RequestInviteeMutationResponseValidator,
-        { ...mutationOptions, body: { handle: input.handle } },
-      )
-      return { deleted: false }
     case 'remove_invitee':
-      await api.delete(
-        requestRoute(ApiRouteTemplates.repoRequestInvitees, input),
+      await api[input.action === 'add_invitee' ? 'put' : 'delete'](
+        apiPath('repoRequestInvitees', input),
         RequestInviteeMutationResponseValidator,
-        { ...mutationOptions, body: { handle: input.handle } },
+        { auth, body: { handle: input.handle } },
       )
-      return { deleted: false }
+      break
     case 'leave':
-      await api.delete(
-        requestRoute(ApiRouteTemplates.repoRequestInviteesMe, input),
-        LeaveRequestResponseValidator,
-        mutationOptions,
-      )
-      return { deleted: false }
+      await api.delete(apiPath('repoRequestInviteesMe', input), LeaveRequestResponseValidator, { auth })
+      break
   }
+  return { deleted: false }
 }

@@ -382,7 +382,7 @@ pub fn router(state: AppState) -> Router {
         .route(
             routes::REPO_REQUEST_DISCUSSION_REPLIES,
             get(http::request_discussions::list_replies)
-                .post(http::request_discussions::create_reply),
+                .post(http::request_discussions::create_reply::<false>),
         )
         .route(
             routes::REPO_REQUEST_DISCUSSION_RESOLVE,
@@ -394,7 +394,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             routes::REPO_REQUEST_DISCUSSION_REOPEN_AND_REPLY,
-            post(http::request_discussions::reopen_and_reply),
+            post(http::request_discussions::create_reply::<true>),
         )
         .route(
             routes::REPO_REQUEST_DISCUSSION_READ,

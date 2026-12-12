@@ -42,7 +42,7 @@ async fn discussion_transactions_are_idempotent_atomic_and_self_read() {
         .unwrap();
     persist_reply(
         &store.requests(),
-        CreateRequestDiscussionReplyCommand {
+        CreateRequestDiscussionReplyInput {
             request_id: "req_1".to_string(),
             discussion_id: first.discussion.id.clone(),
             id: "reply_before_retry".to_string(),
@@ -50,9 +50,10 @@ async fn discussion_transactions_are_idempotent_atomic_and_self_read() {
             client_reply_id: "client_before_retry".to_string(),
             body_markdown: "Maintainer reply".to_string(),
             reply_to_reply_id: None,
-            wait_after_reply: false,
             now_unix: 11,
         },
+        false,
+        None,
     )
     .await
     .unwrap();
@@ -100,7 +101,7 @@ async fn discussion_transactions_are_idempotent_atomic_and_self_read() {
     assert_eq!(resolved.status, RequestDiscussionStatus::Resolved);
     let reply_error = persist_reply(
         &store.requests(),
-        CreateRequestDiscussionReplyCommand {
+        CreateRequestDiscussionReplyInput {
             request_id: "req_1".to_string(),
             discussion_id: first.discussion.id.clone(),
             id: "reply_rejected".to_string(),
@@ -108,28 +109,29 @@ async fn discussion_transactions_are_idempotent_atomic_and_self_read() {
             client_reply_id: "client_rejected".to_string(),
             body_markdown: "One more point".to_string(),
             reply_to_reply_id: None,
-            wait_after_reply: false,
             now_unix: 14,
         },
+        false,
+        None,
     )
     .await
     .unwrap_err();
     assert_eq!(reply_error.kind, PostgresErrorKind::Conflict);
 
-    let reopened = persist_reopen_and_reply(
+    let reopened = persist_reply(
         &store.requests(),
-        ReopenAndReplyToRequestDiscussionCommand {
+        CreateRequestDiscussionReplyInput {
             request_id: "req_1".to_string(),
             discussion_id: first.discussion.id,
-            reply_id: "reply_1".to_string(),
+            id: "reply_1".to_string(),
             actor_user_id: "user_public".to_string(),
-            event_id: "event_discussion_reopened".to_string(),
             client_reply_id: "client_reply".to_string(),
             body_markdown: "One more point".to_string(),
             reply_to_reply_id: None,
-            wait_after_reply: false,
             now_unix: 15,
         },
+        false,
+        Some("event_discussion_reopened".to_string()),
     )
     .await
     .unwrap();
@@ -190,7 +192,7 @@ async fn discussion_commands_derive_actor_permissions_from_persisted_private_req
     .await
     .unwrap();
     assert_eq!(created.discussion.author.user_id(), Some("user_owner"));
-    let reply = CreateRequestDiscussionReplyCommand {
+    let reply = CreateRequestDiscussionReplyInput {
         request_id: "req_1".into(),
         discussion_id: created.discussion.id.clone(),
         id: "reply_policy".into(),
@@ -198,11 +200,10 @@ async fn discussion_commands_derive_actor_permissions_from_persisted_private_req
         client_reply_id: "client_reply_policy".into(),
         body_markdown: "Reply".into(),
         reply_to_reply_id: None,
-        wait_after_reply: false,
         now_unix: 5,
     };
     assert_eq!(
-        persist_reply(&store.requests(), reply.clone())
+        persist_reply(&store.requests(), reply.clone(), false, None)
             .await
             .unwrap_err()
             .kind,
@@ -210,10 +211,12 @@ async fn discussion_commands_derive_actor_permissions_from_persisted_private_req
     );
     persist_reply(
         &store.requests(),
-        CreateRequestDiscussionReplyCommand {
+        CreateRequestDiscussionReplyInput {
             actor_user_id: "user_owner".into(),
             ..reply
         },
+        false,
+        None,
     )
     .await
     .unwrap();
@@ -276,7 +279,7 @@ async fn create_discussion_and_reply(
     now: u64,
 ) -> (
     CreateRequestDiscussionInput,
-    CreateRequestDiscussionReplyCommand,
+    CreateRequestDiscussionReplyInput,
     RequestDiscussionReadState,
 ) {
     let discussion = CreateRequestDiscussionInput {
@@ -291,7 +294,7 @@ async fn create_discussion_and_reply(
     persist_discussion(&store.requests(), discussion.clone())
         .await
         .unwrap();
-    let reply = CreateRequestDiscussionReplyCommand {
+    let reply = CreateRequestDiscussionReplyInput {
         request_id: "req_1".into(),
         discussion_id: discussion.id.clone(),
         id: "reply".into(),
@@ -299,10 +302,9 @@ async fn create_discussion_and_reply(
         client_reply_id: "client_reply".into(),
         body_markdown: "Reply".into(),
         reply_to_reply_id: None,
-        wait_after_reply: false,
         now_unix: now + 1,
     };
-    let saved = persist_reply(&store.requests(), reply.clone())
+    let saved = persist_reply(&store.requests(), reply.clone(), false, None)
         .await
         .unwrap();
     (discussion, reply, saved.read_state)

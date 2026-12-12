@@ -17,8 +17,7 @@ import type {
   RepositoryMemberResponse,
   RepoSummaryResponse,
 } from './types.generated'
-import { repoRoute } from './paths'
-import { ApiRouteTemplates, buildApiPath } from './types.generated'
+import { apiPath } from './paths'
 import {
   AcceptRepositoryInviteResponseValidator,
   DeleteRepoResponseValidator,
@@ -34,7 +33,7 @@ export async function updateRepoMetadataForRequest(
   data: UpdateRepoMetadataInput,
 ): Promise<RepoSummaryResponse> {
   return createApiClient().patch(
-    repoRoute(ApiRouteTemplates.repoMetadata, data),
+    apiPath('repoMetadata', data),
     RepoSummaryResponseValidator,
     {
       auth: 'required',
@@ -45,7 +44,7 @@ export async function updateRepoMetadataForRequest(
 
 export async function deleteRepoForRequest(data: RepoParams) {
   return createApiClient().delete(
-    repoRoute(ApiRouteTemplates.repo, data),
+    apiPath('repo', data),
     DeleteRepoResponseValidator,
     { auth: 'required' },
   )
@@ -56,7 +55,7 @@ export async function loadRepoCollaborationForRequest(
   signal?: AbortSignal,
 ): Promise<RepositoryCollaborationResponse> {
   return createApiClient().get(
-    repoRoute(ApiRouteTemplates.repoMembers, data),
+    apiPath('repoMembers', data),
     RepositoryCollaborationResponseValidator,
     { auth: 'required', signal },
   )
@@ -66,7 +65,7 @@ export async function createRepoInviteForRequest(
   data: CreateRepoInviteInput,
 ): Promise<RepositoryInviteResponse> {
   return createApiClient().post(
-    repoRoute(ApiRouteTemplates.repoInvites, data),
+    apiPath('repoInvites', data),
     RepositoryInviteResponseValidator,
     {
       auth: 'required',
@@ -82,11 +81,7 @@ export async function updateRepoMemberForRequest(
   data: UpdateRepoMemberInput,
 ): Promise<RepositoryMemberResponse> {
   return createApiClient().patch(
-    buildApiPath(ApiRouteTemplates.repoMember, {
-      owner: data.owner,
-      repo: data.repo,
-      member_user_id: data.member_user_id,
-    }),
+    apiPath('repoMember', data),
     RepositoryMemberResponseValidator,
     {
       auth: 'required',
@@ -101,11 +96,7 @@ export async function deleteRepoMemberForRequest(
   data: DeleteRepoMemberInput,
 ): Promise<RepositoryMemberResponse> {
   return createApiClient().delete(
-    buildApiPath(ApiRouteTemplates.repoMember, {
-      owner: data.owner,
-      repo: data.repo,
-      member_user_id: data.member_user_id,
-    }),
+    apiPath('repoMember', data),
     RepositoryMemberResponseValidator,
     { auth: 'required' },
   )
@@ -115,11 +106,7 @@ export async function deleteRepoInviteForRequest(
   data: RepoInviteInput,
 ): Promise<RepositoryInviteResponse> {
   return createApiClient().delete(
-    buildApiPath(ApiRouteTemplates.repoInvite, {
-      owner: data.owner,
-      repo: data.repo,
-      invite_id: data.invite_id,
-    }),
+    apiPath('repoInvite', data),
     RepositoryInviteResponseValidator,
     { auth: 'required' },
   )
@@ -129,11 +116,7 @@ export async function createRepoInviteLinkForRequest(
   data: RepoInviteInput,
 ): Promise<RepositoryInviteLinkResponse> {
   return createApiClient().post(
-    buildApiPath(ApiRouteTemplates.repoInviteLinks, {
-      owner: data.owner,
-      repo: data.repo,
-      invite_id: data.invite_id,
-    }),
+    apiPath('repoInviteLinks', data),
     RepositoryInviteLinkResponseValidator,
     { auth: 'required' },
   )
@@ -143,11 +126,7 @@ export async function sendRepoInviteEmailForRequest(
   data: RepoInviteInput,
 ): Promise<RepositoryInviteResponse> {
   return createApiClient().post(
-    buildApiPath(ApiRouteTemplates.repoInviteEmails, {
-      owner: data.owner,
-      repo: data.repo,
-      invite_id: data.invite_id,
-    }),
+    apiPath('repoInviteEmails', data),
     RepositoryInviteResponseValidator,
     { auth: 'required' },
   )
@@ -157,7 +136,7 @@ export async function loadRepoInviteForRequest(
   data: RepoInviteTokenInput,
 ): Promise<RepositoryInviteLandingResponse> {
   return createApiClient().get(
-    buildApiPath(ApiRouteTemplates.repositoryInvite, { token: data.token }),
+    apiPath('repositoryInvite', data),
     RepositoryInviteLandingResponseValidator,
     { auth: 'optional' },
   )
@@ -167,9 +146,7 @@ export async function acceptRepoInviteForRequest(
   data: RepoInviteTokenInput,
 ): Promise<AcceptRepositoryInviteResponse> {
   return createApiClient().post(
-    buildApiPath(ApiRouteTemplates.repositoryInviteAccept, {
-      token: data.token,
-    }),
+    apiPath('repositoryInviteAccept', data),
     AcceptRepositoryInviteResponseValidator,
     { auth: 'required' },
   )

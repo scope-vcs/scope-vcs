@@ -6,7 +6,7 @@ pub(crate) type Table = BTreeMap<String, Value>;
 pub(crate) enum Value {
     String(String),
     Boolean(bool),
-    Other(String),
+    Other,
     Array(Vec<Value>),
     Table(Table),
 }
@@ -139,12 +139,7 @@ impl Parser {
             if character == '[' {
                 current = self.header(&mut root)?;
             } else {
-                let key = self.dotted_key()?;
-                self.skip_spaces();
-                self.expect('=')?;
-                self.skip_spaces();
-                let value = self.value()?;
-                insert(table_at(&mut root, &current)?, &key, value)?;
+                self.assignment(&mut root, &current)?;
             }
             self.end_of_line()?;
         }
@@ -194,8 +189,7 @@ impl Parser {
 
     fn key(&mut self) -> Result<String, String> {
         match self.peek() {
-            Some('"') => self.basic_string(),
-            Some('\'') => self.literal_string(),
+            Some(quote @ ('"' | '\'')) => self.string(quote),
             Some(_) | None => {
                 let start = self.position;
                 while self.peek().is_some_and(|character| {
@@ -213,10 +207,22 @@ impl Parser {
 
     fn value(&mut self) -> Result<Value, String> {
         match self.peek() {
-            Some('"') => self.basic_string().map(Value::String),
-            Some('\'') => self.literal_string().map(Value::String),
-            Some('[') => self.array(),
-            Some('{') => self.inline_table(),
+            Some(quote @ ('"' | '\'')) => self.string(quote).map(Value::String),
+            Some('[') => {
+                let mut items = Vec::new();
+                self.collection(']', "array", |parser| {
+                    items.push(parser.value()?);
+                    Ok(())
+                })?;
+                Ok(Value::Array(items))
+            }
+            Some('{') => {
+                let mut table = Table::new();
+                self.collection('}', "inline table", |parser| {
+                    parser.assignment(&mut table, &[])
+                })?;
+                Ok(Value::Table(table))
+            }
             Some(_) if self.starts_with("true") => {
                 self.position += 4;
                 Ok(Value::Boolean(true))
@@ -233,137 +239,97 @@ impl Parser {
                 ) {
                     self.position += 1;
                 }
-                let raw: String = self.chars[start..self.position].iter().collect();
-                let raw = raw.trim_end();
-                if raw.is_empty() {
+                if self.chars[start..self.position]
+                    .iter()
+                    .all(|ch| ch.is_whitespace())
+                {
                     return Err("expected a value".into());
                 }
-                Ok(Value::Other(raw.to_owned()))
+                Ok(Value::Other)
             }
         }
     }
 
-    fn array(&mut self) -> Result<Value, String> {
-        self.expect('[')?;
-        let mut items = Vec::new();
-        loop {
-            self.skip_blank();
-            if self.peek() == Some(']') {
-                self.position += 1;
-                return Ok(Value::Array(items));
-            }
-            items.push(self.value()?);
-            self.skip_blank();
-            match self.peek() {
-                Some(',') => self.position += 1,
-                Some(']') => {}
-                Some(_) | None => return Err("expected ',' or ']' in array".into()),
-            }
+    fn assignment(&mut self, root: &mut Table, current: &[String]) -> Result<(), String> {
+        let key = self.dotted_key()?;
+        self.expect('=')?;
+        self.skip_spaces();
+        let value = self.value()?;
+        let Some((last, parents)) = key.split_last() else {
+            return Err("empty key".into());
+        };
+        let table = table_at(table_at(root, current)?, parents)?;
+        if table.insert(last.clone(), value).is_some() {
+            return Err(format!("duplicate key {last}"));
         }
+        Ok(())
     }
 
-    fn inline_table(&mut self) -> Result<Value, String> {
-        self.expect('{')?;
-        let mut table = Table::new();
-        loop {
-            self.skip_blank();
-            if self.peek() == Some('}') {
-                self.position += 1;
-                return Ok(Value::Table(table));
-            }
-            let key = self.dotted_key()?;
-            self.skip_spaces();
-            self.expect('=')?;
-            self.skip_spaces();
-            let value = self.value()?;
-            insert(&mut table, &key, value)?;
-            self.skip_blank();
-            match self.peek() {
-                Some(',') => self.position += 1,
-                Some('}') => {}
-                Some(_) | None => return Err("expected ',' or '}' in inline table".into()),
-            }
-        }
-    }
-
-    fn literal_string(&mut self) -> Result<String, String> {
-        if self.starts_with("'''") {
-            self.position += 3;
-            self.skip_leading_newline();
-            return self.multiline_end('\'', |parser, text| {
-                text.push(parser.next_char()?);
-                Ok(())
-            });
-        }
-        self.expect('\'')?;
-        let mut text = String::new();
-        loop {
-            match self.next_char()? {
-                '\'' => return Ok(text),
-                '\n' => return Err("unterminated string".into()),
-                character => text.push(character),
-            }
-        }
-    }
-
-    fn basic_string(&mut self) -> Result<String, String> {
-        if self.starts_with("\"\"\"") {
-            self.position += 3;
-            self.skip_leading_newline();
-            return self.multiline_end('"', |parser, text| {
-                let character = parser.next_char()?;
-                if character != '\\' {
-                    text.push(character);
-                    return Ok(());
-                }
-                if matches!(parser.peek(), Some(' ' | '\t' | '\r' | '\n')) {
-                    while matches!(parser.peek(), Some(' ' | '\t' | '\r' | '\n')) {
-                        parser.position += 1;
-                    }
-                    return Ok(());
-                }
-                text.push(parser.escape()?);
-                Ok(())
-            });
-        }
-        self.expect('"')?;
-        let mut text = String::new();
-        loop {
-            match self.next_char()? {
-                '"' => return Ok(text),
-                '\\' => text.push(self.escape()?),
-                '\n' => return Err("unterminated string".into()),
-                character => text.push(character),
-            }
-        }
-    }
-
-    fn skip_leading_newline(&mut self) {
-        if self.starts_with("\r\n") {
-            self.position += 2;
-        } else if self.peek() == Some('\n') {
-            self.position += 1;
-        }
-    }
-
-    fn multiline_end(
+    fn collection(
         &mut self,
-        quote: char,
-        mut push: impl FnMut(&mut Self, &mut String) -> Result<(), String>,
-    ) -> Result<String, String> {
+        end: char,
+        label: &str,
+        mut read_item: impl FnMut(&mut Self) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.position += 1;
+        self.skip_blank();
+        while self.peek() != Some(end) {
+            read_item(self)?;
+            self.skip_blank();
+            if self.peek() == Some(end) {
+                break;
+            }
+            if self.peek() != Some(',') {
+                return Err(format!("expected ',' or '{end}' in {label}"));
+            }
+            self.position += 1;
+            self.skip_blank();
+        }
+        self.position += 1;
+        Ok(())
+    }
+
+    fn string(&mut self, quote: char) -> Result<String, String> {
+        let multiline = self.chars[self.position..].starts_with(&[quote; 3]);
+        self.position += if multiline { 3 } else { 1 };
+        if multiline {
+            if self.starts_with("\r\n") {
+                self.position += 2;
+            } else if self.peek() == Some('\n') {
+                self.position += 1;
+            }
+        }
         let mut text = String::new();
         loop {
-            let quotes = self.chars[self.position..]
-                .iter()
-                .take_while(|character| **character == quote)
-                .count();
-            if quotes >= 3 {
-                let extra = (quotes - 3).min(2);
-                text.extend(std::iter::repeat_n(quote, extra));
-                self.position += 3 + extra;
-                return Ok(text);
+            let character = self.next_char()?;
+            if character == quote {
+                if !multiline {
+                    return Ok(text);
+                }
+                if self.chars[self.position..].starts_with(&[quote; 2]) {
+                    self.position += 2;
+                    for _ in 0..2 {
+                        if self.peek() == Some(quote) {
+                            text.push(quote);
+                            self.position += 1;
+                        }
+                    }
+                    return Ok(text);
+                }
             }
-            push(self, &mut text)?;
+            match character {
+                '\n' if !multiline => return Err("unterminated string".into()),
+                '\\' if quote == '"' => {
+                    let start = self.position;
+                    while multiline && matches!(self.peek(), Some(' ' | '\t' | '\r' | '\n')) {
+                        self.position += 1;
+                    }
+                    if self.position == start {
+                        text.push(self.escape()?);
+                    }
+                }
+                _ => text.push(character),
+            }
         }
     }
 
@@ -414,21 +380,10 @@ fn table_at<'a>(root: &'a mut Table, path: &[String]) -> Result<&'a mut Table, S
                 };
                 next
             }
-            Value::String(_) | Value::Boolean(_) | Value::Other(_) => {
+            Value::String(_) | Value::Boolean(_) | Value::Other => {
                 return Err(format!("{key} is not a table"));
             }
         };
     }
     Ok(table)
-}
-
-fn insert(table: &mut Table, key: &[String], value: Value) -> Result<(), String> {
-    let Some((last, parents)) = key.split_last() else {
-        return Err("empty key".into());
-    };
-    let table = table_at(table, parents)?;
-    if table.insert(last.clone(), value).is_some() {
-        return Err(format!("duplicate key {last}"));
-    }
-    Ok(())
 }

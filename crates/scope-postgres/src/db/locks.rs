@@ -1,5 +1,6 @@
+use crate::db::statement;
 use crate::error::PostgresError;
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement};
+use sea_orm::{ConnectionTrait, DatabaseTransaction};
 
 const REPOSITORY: &str = "repository";
 const REPOSITORY_MAIN: &str = "repository-main";
@@ -68,12 +69,8 @@ async fn advisory_lock(
     namespace: &str,
     id: &str,
 ) -> Result<(), PostgresError> {
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
-        mode.sql(),
-        [format!("{namespace}:{id}").into()],
-    ))
-    .await?;
+    conn.execute_raw(statement(mode.sql(), [format!("{namespace}:{id}").into()]))
+        .await?;
     Ok(())
 }
 
@@ -91,15 +88,12 @@ pub(super) async fn in_transaction<T>(
 
 #[cfg(test)]
 pub(super) async fn backend_pid(conn: &impl ConnectionTrait) -> i32 {
-    conn.query_one_raw(Statement::from_string(
-        DatabaseBackend::Postgres,
-        "SELECT pg_backend_pid() AS pid",
-    ))
-    .await
-    .unwrap()
-    .unwrap()
-    .try_get("", "pid")
-    .unwrap()
+    conn.query_one_raw(statement("SELECT pg_backend_pid() AS pid", []))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get("", "pid")
+        .unwrap()
 }
 
 #[cfg(test)]
@@ -109,8 +103,7 @@ pub(super) async fn wait_for_transaction_waiter(
 ) -> i32 {
     tokio::time::timeout(std::time::Duration::from_secs(60), async {
         loop {
-            let waiting = store.db.query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            let waiting = store.db.query_one_raw(statement(
                 "SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) LIMIT 1",
                 [blocker_pid.into()],
             )).await.unwrap();
@@ -130,8 +123,7 @@ pub(super) async fn aggregate_lock_waiting<C: ConnectionTrait>(
     namespace: &str,
     id: &str,
 ) -> Result<bool, PostgresError> {
-    conn.query_one_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.query_one_raw(statement(
         "WITH lock AS (
             SELECT hashtextextended(current_schema() || ':' || $1, 0) AS key
          )

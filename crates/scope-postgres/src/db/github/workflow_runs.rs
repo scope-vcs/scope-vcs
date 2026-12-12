@@ -6,12 +6,13 @@ use super::super::{
         i32_to_u32, i64_to_u64, optional_i64_to_u64, optional_u64_to_i64, u32_to_i32, u64_to_i64,
     },
 };
+use crate::db::statement;
 use crate::error::PostgresError;
 use scope_domain::github::{
     workflow_jobs::GitHubJobsRead,
     workflow_runs::{GitHubWorkflowRun, GitHubWorkflowRunProgress},
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement, Value};
+use sea_orm::{ConnectionTrait, FromQueryResult, Value};
 use std::collections::HashMap;
 
 pub(super) const SELECT_RUN: &str =
@@ -142,8 +143,7 @@ impl RepositoryStore {
         now_unix: u64,
     ) -> Result<(), PostgresError> {
         self.db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .execute_raw(statement(
                 "INSERT INTO scope_github_workflow_run_reads (repo_id, github_repository_id,
                     github_run_id, attempts, next_attempt_at_unix)
                  VALUES ($1, $2, $3, 0, $4)
@@ -229,8 +229,7 @@ impl RepositoryStore {
                 values.len()
             ));
         }
-        ListedRow::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        ListedRow::find_by_statement(statement(
             format!(
                 "SELECT {SELECT_RUN}, request.id AS request_id
                    FROM scope_github_workflow_runs run
@@ -256,8 +255,7 @@ impl RepositoryStore {
         github_repository_id: u64,
         github_run_id: u64,
     ) -> Result<Option<GitHubWorkflowRunDetailRead>, PostgresError> {
-        DetailRow::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        DetailRow::find_by_statement(statement(
             format!(
                 "SELECT {SELECT_RUN}, request.id AS request_id,
                         run.jobs_read_attempt, run.jobs_read_at_unix,
@@ -313,8 +311,7 @@ impl RepositoryStore {
         };
         let result = self
             .db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .execute_raw(statement(
                 "UPDATE scope_github_workflow_runs
                     SET jobs_read_attempt = $3, jobs_read_at_unix = $4
                   WHERE repo_id = $1 AND github_run_id = $2
@@ -340,8 +337,7 @@ impl RepositoryStore {
         github_repository_id: u64,
     ) -> Result<Vec<String>, PostgresError> {
         self.db
-            .query_all_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .query_all_raw(statement(
                 "SELECT DISTINCT workflow_name FROM scope_github_workflow_runs
                   WHERE repo_id = $1 AND github_repository_id = $2
                   ORDER BY workflow_name",
@@ -389,8 +385,7 @@ pub(in crate::db) async fn save_workflow_run<C: ConnectionTrait>(
         u32_to_i32(progress.run_attempt, "GitHub run attempt")?.into(),
         i16::from(progress.stage).into(),
     ];
-    let Some(saved) = SavedRunRow::find_by_statement(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    let Some(saved) = SavedRunRow::find_by_statement(statement(
         "INSERT INTO scope_github_workflow_runs (github_run_id, repo_id,
                 github_repository_id, workflow_name, head_branch, request_id, head_oid, event, status,
                 conclusion, html_url, check_suite_id, run_started_at_unix,
@@ -464,8 +459,7 @@ pub(super) async fn workflow_runs_by_id<C: ConnectionTrait>(
         .iter()
         .map(|id| u64_to_i64(*id, "GitHub workflow run id"))
         .collect::<Result<Vec<_>, _>>()?;
-    WorkflowRunRow::find_by_statement(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    WorkflowRunRow::find_by_statement(statement(
         format!(
             "SELECT {SELECT_RUN} FROM scope_github_workflow_runs run
               WHERE run.github_run_id = ANY($1)"
@@ -525,8 +519,7 @@ pub(in crate::db) async fn github_workflow_runs_for_check_suites<C: ConnectionTr
         .iter()
         .map(|id| u64_to_i64(*id, "GitHub check suite id"))
         .collect::<Result<Vec<_>, _>>()?;
-    conn.query_all_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.query_all_raw(statement(
         "SELECT check_suite_id, github_run_id, workflow_name FROM scope_github_workflow_runs
                   WHERE repo_id = $1 AND github_repository_id = $2
                     AND check_suite_id = ANY($3)",

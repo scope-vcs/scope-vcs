@@ -6,15 +6,13 @@ use super::super::{
     },
     integer_columns::{i64_to_u64, u64_to_i64},
 };
+use crate::db::statement;
 use crate::error::PostgresError;
 use scope_domain::github::{
     workflow_jobs::{GitHubJobLogState, GitHubWorkflowJob},
     workflow_retention::{GitHubWorkflowRunRetention, github_workflow_retention_cutoff},
 };
-use sea_orm::{
-    ConnectionTrait, DatabaseBackend, DatabaseTransaction, FromQueryResult, Statement,
-    TransactionTrait, Value,
-};
+use sea_orm::{ConnectionTrait, DatabaseTransaction, FromQueryResult, TransactionTrait, Value};
 
 const JOB_OF_RUN_KEYS: &str = "(job.repo_id, job.github_repository_id, job.github_run_id) IN
     (SELECT * FROM unnest($1::text[], $2::bigint[], $3::bigint[]))";
@@ -67,8 +65,7 @@ impl RepositoryStore {
             github_run_id: 0,
         });
         let tx = self.db.begin().await?;
-        let rows = CandidateRow::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        let rows = CandidateRow::find_by_statement(statement(
             format!(
                 "SELECT run.repo_id, run.github_repository_id, {SELECT_RUN},
                         EXISTS (
@@ -173,14 +170,12 @@ async fn delete_runs(
     }
     let keys = run_key_columns(runs)?;
     let github_run_ids = keys[2].clone();
-    tx.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    tx.execute_raw(statement(
         format!("DELETE FROM scope_github_workflow_jobs job WHERE {JOB_OF_RUN_KEYS}"),
         keys,
     ))
     .await?;
-    tx.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    tx.execute_raw(statement(
         "DELETE FROM scope_github_workflow_runs WHERE github_run_id = ANY($1)",
         [github_run_ids],
     ))
@@ -196,8 +191,7 @@ async fn expire_run_content(
     if runs.is_empty() {
         return Ok(runs);
     }
-    let jobs = JobRow::find_by_statement(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    let jobs = JobRow::find_by_statement(statement(
         format!(
             "SELECT {SELECT_JOB} FROM scope_github_workflow_jobs job
               WHERE {JOB_OF_RUN_KEYS}
@@ -236,8 +230,7 @@ async fn save_expired_job(
     now_unix: u64,
 ) -> Result<(), PostgresError> {
     let job_id = u64_to_i64(job.github_job_id, "GitHub job id")?;
-    tx.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    tx.execute_raw(statement(
         "UPDATE scope_github_workflow_jobs SET steps = $2 WHERE github_job_id = $1",
         [
             job_id.into(),
@@ -248,8 +241,7 @@ async fn save_expired_job(
     ))
     .await?;
     let Some(log) = log else {
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        tx.execute_raw(statement(
             "DELETE FROM scope_github_workflow_job_logs WHERE github_job_id = $1",
             [job_id.into()],
         ))
@@ -260,8 +252,7 @@ async fn save_expired_job(
         GitHubJobLogState::Kept(log) => (Some(log.text.clone()), log.truncated),
         GitHubJobLogState::Expired => (None, false),
     };
-    tx.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    tx.execute_raw(statement(
         "INSERT INTO scope_github_workflow_job_logs
             (github_job_id, log_text, truncated, stored_at_unix)
          VALUES ($1, $2, $3, $4)
@@ -287,8 +278,7 @@ async fn delete_jobs_without_run<C: ConnectionTrait>(
     let mut deleted = 0;
     let mut after = 0_i64;
     loop {
-        let jobs = JobRow::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        let jobs = JobRow::find_by_statement(statement(
             format!(
                 "SELECT {SELECT_JOB} FROM scope_github_workflow_jobs job
                   WHERE coalesce(job.completed_at_unix, job.started_at_unix) <= $1
@@ -317,8 +307,7 @@ async fn delete_jobs_without_run<C: ConnectionTrait>(
             .collect::<Result<Vec<_>, _>>()?;
         if !over.is_empty() {
             let result = conn
-                .execute_raw(Statement::from_sql_and_values(
-                    DatabaseBackend::Postgres,
+                .execute_raw(statement(
                     "DELETE FROM scope_github_workflow_jobs job
                       WHERE job.github_job_id = ANY($1)
                         AND NOT EXISTS (SELECT 1 FROM scope_github_workflow_runs run

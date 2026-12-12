@@ -1,7 +1,6 @@
-use super::{RequestTarget, decode_json_response, execute, routes};
-use crate::api::ApiSession;
+use super::{RequestTarget, decode_json_response, routes};
 use anyhow::{Context, bail};
-use reqwest::{Url, blocking::Client};
+use reqwest::{Method, Url, blocking::Client};
 use scope_api_contract::attachments::{
     FinishRequestAttachmentRequest, PrepareRequestAttachmentRequest,
     PrepareRequestAttachmentResponse, RequestAttachmentLimitsResponse,
@@ -9,84 +8,53 @@ use scope_api_contract::attachments::{
 };
 use std::time::Duration;
 
-pub(crate) fn get_request_attachment_limits(
-    api: ApiSession<'_>,
-    target: RequestTarget<'_>,
-) -> anyhow::Result<RequestAttachmentLimitsResponse> {
-    execute(
-        api.request(
-            reqwest::Method::GET,
-            routes::repo_request_attachment_limits(target.owner, target.repo, target.request_id),
-        ),
-        format!(
-            "load request attachment limits {} for {}/{}",
-            target.request_id, target.owner, target.repo
-        ),
-    )
-}
-
-pub(crate) fn prepare_request_attachment(
-    api: ApiSession<'_>,
-    target: RequestTarget<'_>,
-    request: &PrepareRequestAttachmentRequest,
-) -> anyhow::Result<PrepareRequestAttachmentResponse> {
-    execute(
-        api.request(
-            reqwest::Method::POST,
-            routes::repo_request_attachment_prepare(target.owner, target.repo, target.request_id),
+impl RequestTarget<'_> {
+    pub(crate) fn attachment_limits(self) -> anyhow::Result<RequestAttachmentLimitsResponse> {
+        self.execute(
+            self.route(Method::GET, routes::repo_request_attachment_limits),
+            "load request attachment limits",
         )
-        .json(request),
-        format!(
-            "prepare request attachment {} for {}/{}",
-            target.request_id, target.owner, target.repo
-        ),
-    )
-}
+    }
 
-pub(crate) fn finish_request_attachment(
-    api: ApiSession<'_>,
-    target: RequestTarget<'_>,
-    attachment_id: &str,
-    request: &FinishRequestAttachmentRequest,
-) -> anyhow::Result<RequestAttachmentResponse> {
-    execute(
-        api.request(
-            reqwest::Method::POST,
-            routes::repo_request_attachment_finish(
-                target.owner,
-                target.repo,
-                target.request_id,
-                attachment_id,
-            ),
+    pub(crate) fn prepare_attachment(
+        self,
+        request: &PrepareRequestAttachmentRequest,
+    ) -> anyhow::Result<PrepareRequestAttachmentResponse> {
+        self.execute(
+            self.route(Method::POST, routes::repo_request_attachment_prepare)
+                .json(request),
+            "prepare request attachment",
         )
-        .json(request),
-        format!(
-            "finish request attachment {} for {}/{}",
-            target.request_id, target.owner, target.repo
-        ),
-    )
-}
+    }
 
-pub(crate) fn get_request_attachment(
-    api: ApiSession<'_>,
-    target: RequestTarget<'_>,
-    attachment_id: &str,
-) -> anyhow::Result<RequestAttachmentResponse> {
-    execute(
-        api.request(
-            reqwest::Method::GET,
-            routes::repo_request_attachment(
-                target.owner,
-                target.repo,
-                target.request_id,
-                attachment_id,
-            ),
-        ),
-        format!(
-            "load request attachment {} for {}/{}",
-            target.request_id, target.owner, target.repo
-        ),
-    )
+    pub(crate) fn finish_attachment(
+        self,
+        attachment_id: &str,
+        request: &FinishRequestAttachmentRequest,
+    ) -> anyhow::Result<RequestAttachmentResponse> {
+        let path = routes::repo_request_attachment_finish(
+            self.owner,
+            self.repo,
+            self.request_id,
+            attachment_id,
+        );
+        self.execute(
+            self.api.request(Method::POST, path).json(request),
+            "finish request attachment",
+        )
+    }
+
+    pub(crate) fn attachment(
+        self,
+        attachment_id: &str,
+    ) -> anyhow::Result<RequestAttachmentResponse> {
+        let path =
+            routes::repo_request_attachment(self.owner, self.repo, self.request_id, attachment_id);
+        self.execute(
+            self.api.request(Method::GET, path),
+            "load request attachment",
+        )
+    }
 }
 
 pub(crate) fn upload_request_attachment_part(

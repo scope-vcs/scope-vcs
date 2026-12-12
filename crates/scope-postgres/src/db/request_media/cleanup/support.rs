@@ -1,23 +1,20 @@
+use crate::db::statement;
 use crate::error::PostgresError;
 use scope_domain::requests::attachments::REQUEST_MEDIA_LATE_WRITE_GRACE_SECONDS;
 use scope_domain::requests::attachments::RequestAttachmentState;
-use sea_orm::{ConnectionTrait, DatabaseBackend, QueryResult, Statement};
+use sea_orm::{ConnectionTrait, QueryResult};
 
 use super::TOMBSTONE_RECONCILIATION_SECONDS;
 use crate::db::request_media::persistence::as_i64;
 
 const RECONCILIATION_BATCH_SIZE: i64 = 256;
 
-pub(super) async fn all_attachment_object_keys<C>(
-    conn: &C,
+pub(super) async fn all_attachment_object_keys(
+    conn: &impl ConnectionTrait,
     attachment_id: &str,
-) -> Result<Vec<String>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Vec<String>, PostgresError> {
     let rows = conn
-        .query_all_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_all_raw(statement(
             "SELECT object_key FROM scope_request_media_upload_parts WHERE attachment_id = $1
              UNION SELECT object_key FROM scope_request_media_abandoned_objects
                    WHERE attachment_id = $1
@@ -38,16 +35,12 @@ where
         .collect()
 }
 
-pub(super) async fn orphan_object_keys<C>(
-    conn: &C,
+pub(super) async fn orphan_object_keys(
+    conn: &impl ConnectionTrait,
     attachment_id: &str,
-) -> Result<Vec<String>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Vec<String>, PostgresError> {
     let rows = conn
-        .query_all_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_all_raw(statement(
             "SELECT object_key FROM scope_request_media_abandoned_objects
              WHERE attachment_id = $1 AND deleted_at_unix IS NULL
              UNION SELECT object_key FROM scope_request_media_processing_objects
@@ -64,24 +57,19 @@ where
         .collect()
 }
 
-pub(super) async fn mark_all_inventory_deleted<C>(
-    conn: &C,
+pub(super) async fn mark_all_inventory_deleted(
+    conn: &impl ConnectionTrait,
     attachment_id: &str,
     now_unix: u64,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     let now = as_i64(now_unix, "inventory deletion time")?;
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.execute_raw(statement(
         "UPDATE scope_request_media_abandoned_objects SET deleted_at_unix = $2
          WHERE attachment_id = $1",
         [attachment_id.into(), now.into()],
     ))
     .await?;
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.execute_raw(statement(
         "UPDATE scope_request_media_processing_objects
          SET state = 'Deleted', updated_at_unix = $2 WHERE attachment_id = $1",
         [attachment_id.into(), now.into()],
@@ -90,19 +78,15 @@ where
     Ok(())
 }
 
-pub(super) async fn mark_orphan_inventory_deleted<C>(
-    conn: &C,
+pub(super) async fn mark_orphan_inventory_deleted(
+    conn: &impl ConnectionTrait,
     attachment_id: &str,
     deleted_keys: &[String],
     now_unix: u64,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     let now = as_i64(now_unix, "orphan deletion time")?;
     let deleted_keys = serde_json::to_value(deleted_keys).map_err(PostgresError::internal)?;
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.execute_raw(statement(
         "UPDATE scope_request_media_abandoned_objects SET deleted_at_unix = $2
          WHERE attachment_id = $1 AND deleted_at_unix IS NULL
            AND object_key IN (SELECT jsonb_array_elements_text($3::jsonb))",
@@ -113,8 +97,7 @@ where
         ],
     ))
     .await?;
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.execute_raw(statement(
         "UPDATE scope_request_media_processing_objects
          SET state = 'Deleted', updated_at_unix = $2
          WHERE attachment_id = $1 AND state = 'Orphaned'
@@ -125,18 +108,14 @@ where
     Ok(())
 }
 
-pub(super) async fn reconcile_completed_inventories<C>(
-    conn: &C,
+pub(super) async fn reconcile_completed_inventories(
+    conn: &impl ConnectionTrait,
     now_unix: u64,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     let cutoff = now_unix.saturating_sub(TOMBSTONE_RECONCILIATION_SECONDS);
     let now = as_i64(now_unix, "inventory reconciliation time")?;
     let cutoff = as_i64(cutoff, "inventory reconciliation cutoff")?;
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.execute_raw(statement(
         "WITH due AS (
             SELECT attachment_id FROM scope_request_media_cleanup_jobs
             WHERE state = 'Completed' AND completed_at_unix <= $2
@@ -151,8 +130,7 @@ where
         [now.into(), cutoff.into(), RECONCILIATION_BATCH_SIZE.into()],
     ))
     .await?;
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.execute_raw(statement(
         "WITH due AS (
             SELECT abandoned.object_key
             FROM scope_request_media_abandoned_objects abandoned
@@ -172,8 +150,7 @@ where
         [now.into(), cutoff.into(), RECONCILIATION_BATCH_SIZE.into()],
     ))
     .await?;
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.execute_raw(statement(
         "WITH due AS (
             SELECT object.object_key
             FROM scope_request_media_processing_objects object
@@ -196,17 +173,13 @@ where
     Ok(())
 }
 
-pub(super) async fn cleanup_available_at<C>(
-    conn: &C,
+pub(super) async fn cleanup_available_at(
+    conn: &impl ConnectionTrait,
     attachment_id: &str,
     now_unix: u64,
-) -> Result<u64, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<u64, PostgresError> {
     let max_expiry = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_one_raw(statement(
             "SELECT MAX(active.expires_at_unix) AS expires
              FROM (
                 SELECT write_expires_at_unix AS expires_at_unix
@@ -230,14 +203,11 @@ where
         .map_or(now_unix, |expiry| expiry.max(now_unix)))
 }
 
-pub(super) async fn attachment_cleanup_is_due<C>(
-    conn: &C,
+pub(super) async fn attachment_cleanup_is_due(
+    conn: &impl ConnectionTrait,
     row: &QueryResult,
     now_unix: u64,
-) -> Result<bool, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<bool, PostgresError> {
     let attachment_id = row.try_get::<String>("", "id")?;
     let state =
         crate::db::request_media::stored_states::stored_state::<RequestAttachmentState>(row)?;
@@ -255,8 +225,7 @@ where
         return Ok(false);
     }
     Ok(conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_one_raw(statement(
             "SELECT 1 AS present FROM scope_request_media_bindings
              WHERE attachment_id = $1 LIMIT 1",
             [attachment_id.into()],
@@ -265,25 +234,20 @@ where
         .is_none())
 }
 
-pub(super) async fn cancel_processing_and_orphan_outputs<C>(
-    conn: &C,
+pub(super) async fn cancel_processing_and_orphan_outputs(
+    conn: &impl ConnectionTrait,
     attachment_id: &str,
     now_unix: u64,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     let now = as_i64(now_unix, "attachment tombstone time")?;
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.execute_raw(statement(
         "UPDATE scope_request_media_processing_jobs
          SET state = 'Canceled', lease_token = NULL, lease_expires_at_unix = NULL,
              updated_at_unix = $2 WHERE attachment_id = $1 AND state <> 'Completed'",
         [attachment_id.into(), now.into()],
     ))
     .await?;
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.execute_raw(statement(
         "UPDATE scope_request_media_processing_objects
          SET state = 'Orphaned', updated_at_unix = $2
          WHERE attachment_id = $1 AND state = 'Pending'",

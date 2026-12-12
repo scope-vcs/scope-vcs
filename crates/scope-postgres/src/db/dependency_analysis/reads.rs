@@ -3,6 +3,7 @@ use super::{
     files::HEAD_LATERAL,
     graph_store::{GRAPH_CODEC_VERSION, decode_graph_bytes},
 };
+use crate::db::statement;
 use crate::{
     db::{
         RepositoryStore, begin_metadata_read_snapshot, decode_json,
@@ -16,7 +17,7 @@ use scope_domain::{
     repo_config::RepoConfig,
     repository::repo_id,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, QueryResult, Statement};
+use sea_orm::{ConnectionTrait, QueryResult};
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct DependencyGraphCacheKey {
@@ -118,8 +119,7 @@ impl RepositoryStore {
     ) -> Result<Option<DependencyGraph>, PostgresError> {
         let Some(row) = self
             .db
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .query_one_raw(statement(
                 "SELECT codec_version, graph_bytes FROM scope_dependency_graphs
                  WHERE repo_id = $1 AND view_id = $2 AND view_manifest_hash = $3
                    AND extractor_versions_key = $4 AND incarnation_id = $5 AND head_oid = $6",
@@ -153,8 +153,7 @@ pub(super) async fn full_view_graph_state<C: ConnectionTrait>(
     let repo_config = current.repo_config()?;
     let view_id = repo_config.views().full().as_str().to_string();
     let graph_row = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_one_raw(statement(
             "SELECT view_manifest_hash, extractor_versions_key, repo_version, head_oid,
                     analyzer_version, unsupported
                  FROM scope_dependency_graphs
@@ -220,8 +219,7 @@ pub(super) async fn current_repository<C: ConnectionTrait>(
     repo_id: &str,
 ) -> Result<Option<CurrentRepository>, PostgresError> {
     let Some(row) = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_one_raw(statement(
             format!(
                 "SELECT repository.incarnation_id, repository.content_version,
                         repository.change_version, repository.repo_config, head.head_oid
@@ -249,8 +247,7 @@ async fn dependency_job<C: ConnectionTrait>(
     repo_id: &str,
 ) -> Result<DependencyJob, PostgresError> {
     let job = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_one_raw(statement(
             "SELECT last_error FROM scope_dependency_analysis_jobs WHERE repo_id = $1",
             [repo_id.into()],
         ))

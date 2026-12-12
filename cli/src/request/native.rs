@@ -1,13 +1,9 @@
 use super::{
-    RequestCommandOutcome,
     args::{RequestPushArgs, RequestStartArgs},
-    outcome::{NativeRevisionResult, RequestCommandResult},
+    outcome::NativeRevisionResult,
 };
 use crate::{
-    api::{
-        ApiSession, RequestTarget, StartRequestParams, attach_request_change, get_request,
-        start_request,
-    },
+    api::{ApiSession, RequestTarget, StartRequestRequest, start_request},
     display::short_oid,
     error::CliError,
     native_vcs::{NativeRemote, Workspace, push_request_revision, store_base},
@@ -38,7 +34,7 @@ fn outcome(
     workspace: &Workspace,
     result: NativeRevisionResult,
     mut lines: Vec<String>,
-) -> RequestCommandOutcome {
+) -> anyhow::Result<()> {
     lines.extend(result.revision.as_ref().map(revision_line));
     if result.revision.is_none() {
         lines.push(format!(
@@ -46,7 +42,7 @@ fn outcome(
             workspace.root.display()
         ));
     }
-    RequestCommandOutcome::new(command, RequestCommandResult::NativeRevision(result), lines)
+    crate::execution::emit(command, &result, lines)
 }
 
 fn require_workspace_view(workspace: &Workspace, view: &ViewId) -> anyhow::Result<()> {
@@ -60,8 +56,13 @@ fn require_workspace_view(workspace: &Workspace, view: &ViewId) -> anyhow::Resul
     Ok(())
 }
 
-fn target<'a>(workspace: &'a Workspace, request_id: &'a str) -> RequestTarget<'a> {
+fn target<'a>(
+    api: ApiSession<'a>,
+    workspace: &'a Workspace,
+    request_id: &'a str,
+) -> RequestTarget<'a> {
     RequestTarget {
+        api,
         owner: &workspace.marker.owner,
         repo: &workspace.marker.repo,
         request_id,
@@ -73,7 +74,7 @@ fn workspace_request_id(
     workspace: &Workspace,
     reference: &str,
 ) -> anyhow::Result<String> {
-    let request = get_request(api, target(workspace, reference))?.request;
+    let request = target(api, workspace, reference).detail()?.request;
     require_workspace_view(workspace, &request.view)?;
     Ok(request.id)
 }
@@ -82,7 +83,7 @@ pub(super) fn start(
     root: &Path,
     api: ApiSession<'_>,
     args: RequestStartArgs,
-) -> anyhow::Result<RequestCommandOutcome> {
+) -> anyhow::Result<()> {
     if args.base.is_some() {
         return Err(unsupported("--base"));
     }
@@ -93,17 +94,17 @@ pub(super) fn start(
         .map_err(|error| CliError::usage(error.message))?;
     let started = if let Some(reference) = args.for_request {
         let id = workspace_request_id(api, &workspace, &reference)?;
-        attach_request_change(api, target(&workspace, &id), name.clone())?
+        target(api, &workspace, &id).attach_change(name.clone())?
     } else {
         if let Some(view) = &args.view {
             require_workspace_view(&workspace, view)?;
         }
         start_request(
             api,
-            StartRequestParams {
+            &workspace.marker.owner,
+            &workspace.marker.repo,
+            StartRequestRequest {
                 base: None,
-                owner: &workspace.marker.owner,
-                repo: &workspace.marker.repo,
                 name: name.clone(),
                 title: args.title.clone(),
                 view: workspace.marker.view.clone().into(),
@@ -137,14 +138,10 @@ pub(super) fn start(
         request: Some(started.request),
         revision,
     };
-    Ok(outcome("request.start", &workspace, result, lines))
+    outcome("request.start", &workspace, result, lines)
 }
 
-pub(super) fn push(
-    root: &Path,
-    api: ApiSession<'_>,
-    args: RequestPushArgs,
-) -> anyhow::Result<RequestCommandOutcome> {
+pub(super) fn push(root: &Path, api: ApiSession<'_>, args: RequestPushArgs) -> anyhow::Result<()> {
     if args.base.is_some() {
         return Err(unsupported("--base"));
     }
@@ -172,5 +169,5 @@ pub(super) fn push(
         request: None,
         revision,
     };
-    Ok(outcome("request.push", &workspace, result, Vec::new()))
+    outcome("request.push", &workspace, result, Vec::new())
 }

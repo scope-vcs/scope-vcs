@@ -3,8 +3,9 @@ use super::super::{
     github::read_queue::GitHubReadQueue,
     integer_columns::{i32_to_u32, i64_to_u64, u32_to_i32, u64_to_i64},
 };
+use crate::db::statement;
 use crate::error::PostgresError;
-use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement};
+use sea_orm::{ConnectionTrait, FromQueryResult};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitHubJobLogReadJob {
@@ -45,8 +46,7 @@ impl RepositoryStore {
             .map(|job_id| u64_to_i64(*job_id, "GitHub job id"))
             .collect::<Result<Vec<_>, _>>()?;
         self.db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .execute_raw(statement(
                 "INSERT INTO scope_github_workflow_job_log_reads
                     (github_job_id, attempts, next_attempt_at_unix)
                  SELECT queued.github_job_id, 0, $2

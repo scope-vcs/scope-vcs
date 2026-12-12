@@ -5,6 +5,7 @@ use super::super::{
     github::review_bots::review_bots,
     integer_columns::{i64_to_u64, u64_to_i64},
 };
+use crate::db::statement;
 use crate::error::PostgresError;
 use scope_domain::{
     requests::{
@@ -14,7 +15,7 @@ use scope_domain::{
     },
     views::Views,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
+use sea_orm::{ConnectionTrait, TransactionTrait};
 use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,8 +38,7 @@ impl RequestStore {
         limit: u64,
     ) -> Result<Vec<GitHubReviewBotReconcile>, PostgresError> {
         self.db
-            .query_all_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .query_all_raw(statement(
                 format!(
                     "UPDATE scope_github_pull_requests pull_request
                         SET review_bots_due_at_unix = $2
@@ -112,8 +112,7 @@ impl RequestStore {
     ) -> Result<bool, PostgresError> {
         let request_id = reconcile.request_id.as_str();
         let tx = self.db.begin().await?;
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        tx.execute_raw(statement(
             "UPDATE scope_github_pull_requests SET review_bots_due_at_unix = $2
               WHERE request_id = $1",
             [
@@ -136,15 +135,13 @@ impl RequestStore {
             tx.commit().await?;
             return Ok(false);
         }
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        tx.execute_raw(statement(
             "DELETE FROM scope_github_review_bot_statuses WHERE request_id = $1",
             [request_id.into()],
         ))
         .await?;
         for status in &statuses {
-            tx.execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            tx.execute_raw(statement(
                 "INSERT INTO scope_github_review_bot_statuses
                     (request_id, login, head_oid, state, updated_at_unix,
                      github_repository_id, pull_number)
@@ -174,8 +171,7 @@ impl RequestStore {
     ) -> Result<bool, PostgresError> {
         let requeued = self
             .db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .execute_raw(statement(
                 format!(
                     "UPDATE scope_github_pull_requests SET review_bots_due_at_unix = 0
                       WHERE github_repository_id = $1 AND number = $2
@@ -257,8 +253,7 @@ pub(in crate::db) async fn request_bot_reviews<C: ConnectionTrait>(
     let mut statuses = request_statuses(conn, request_ids).await?;
     let mut open_findings = HashMap::<String, Vec<String>>::new();
     for row in conn
-        .query_all_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_all_raw(statement(
             "SELECT discussion.request_id, account.login
                FROM scope_request_discussions discussion
                JOIN scope_github_accounts account
@@ -318,8 +313,7 @@ async fn request_statuses<C: ConnectionTrait>(
 ) -> Result<HashMap<String, Vec<GitHubReviewBotStatus>>, PostgresError> {
     let mut statuses = HashMap::<String, Vec<GitHubReviewBotStatus>>::new();
     for row in conn
-        .query_all_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_all_raw(statement(
             "SELECT status.request_id, status.login, status.head_oid, status.state
                FROM scope_github_review_bot_statuses status
                JOIN scope_github_pull_requests pull_request

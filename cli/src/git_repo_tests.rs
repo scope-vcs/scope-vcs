@@ -5,20 +5,20 @@ use std::{fs, path::Path};
 const REMOTE: &str = "https://scope.example/git/private/adam/random";
 
 #[test]
-fn authenticated_git_plans_keep_secrets_in_numbered_environment_config() {
-    assert_auth_plan(
-        git_clone_auth_plan(
-            REMOTE,
-            "scope_cli_secret",
-            Some(Path::new("local-dir")),
-            Some(2),
-        ),
+fn authenticated_git_commands_keep_secrets_in_numbered_environment_config() {
+    let auth = |inherited| GitAuth {
+        url: REMOTE,
+        bearer: crate::api::Bearer::Issued("scope_cli_secret"),
+        inherited,
+    };
+    assert_auth_command(
+        auth(2).clone_repo(Some(Path::new("local-dir"))).unwrap(),
         &["clone", REMOTE, "local-dir"],
         2,
         &["Authorization: Bearer scope_cli_secret"],
     );
-    assert_auth_plan(
-        git_fetch_auth_plan(REMOTE, "scope", "main", "scope_cli_secret", Some(1)),
+    assert_auth_command(
+        auth(1).fetch_branch("scope", "main").unwrap(),
         &[
             "-c",
             "protocol.version=2",
@@ -30,16 +30,15 @@ fn authenticated_git_plans_keep_secrets_in_numbered_environment_config() {
         1,
         &["Authorization: Bearer scope_cli_secret"],
     );
-    assert_auth_plan(
-        git_push_ref_auth_plan(
-            REMOTE,
-            "1234567890123456789012345678901234567890",
-            "refs/heads/requests/fix",
-            "0987654321098765432109876543210987654321",
-            "scope_cli_secret",
-            &[],
-            Some(2),
-        ),
+    assert_auth_command(
+        auth(2)
+            .push(
+                "1234567890123456789012345678901234567890",
+                "refs/heads/requests/fix",
+                "0987654321098765432109876543210987654321",
+                &["Scope-Request-Base-Version: 7".into()],
+            )
+            .unwrap(),
         &[
             "-c",
             "push.recurseSubmodules=no",
@@ -49,39 +48,40 @@ fn authenticated_git_plans_keep_secrets_in_numbered_environment_config() {
             "1234567890123456789012345678901234567890:refs/heads/requests/fix",
         ],
         2,
-        &["Authorization: Bearer scope_cli_secret"],
+        &[
+            "Authorization: Bearer scope_cli_secret",
+            "Scope-Request-Base-Version: 7",
+        ],
     );
-    assert_auth_plan(
-        git_fetch_refs_auth_plan(REMOTE, "scope", "scope_cli_secret", Some(1)),
+    assert_auth_command(
+        auth(1).fetch_remote("scope").unwrap(),
         &["-c", "protocol.version=2", "fetch", "--prune", "scope"],
         1,
         &["Authorization: Bearer scope_cli_secret"],
     );
 }
 
-fn assert_auth_plan(plan: GitCommandPlan, args: &[&str], inherited_count: usize, headers: &[&str]) {
-    assert_eq!(plan.args, args);
-    assert!(!plan.args.iter().any(|arg| arg.contains("secret")));
-    assert_eq!(
-        plan.env[0],
-        (
-            "GIT_CONFIG_COUNT".into(),
-            (inherited_count + headers.len()).to_string()
-        )
+fn assert_auth_command(command: Command, args: &[&str], inherited_count: usize, headers: &[&str]) {
+    assert!(command.get_args().eq(args.iter().copied()));
+    assert!(
+        !command
+            .get_args()
+            .any(|arg| arg.to_string_lossy().contains("secret"))
     );
-    for (offset, header) in headers.iter().enumerate() {
-        let index = inherited_count + offset;
+    let env = command
+        .get_envs()
+        .map(|(key, value)| (key.to_str().unwrap(), value.unwrap().to_str().unwrap()))
+        .collect::<std::collections::HashMap<_, _>>();
+    assert_eq!(
+        env["GIT_CONFIG_COUNT"],
+        (inherited_count + headers.len()).to_string()
+    );
+    for (index, header) in (inherited_count..).zip(headers) {
         assert_eq!(
-            plan.env[offset * 2 + 1],
-            (
-                format!("GIT_CONFIG_KEY_{index}"),
-                format!("http.{REMOTE}.extraHeader"),
-            )
+            env[format!("GIT_CONFIG_KEY_{index}").as_str()],
+            format!("http.{REMOTE}.extraHeader")
         );
-        assert_eq!(
-            plan.env[offset * 2 + 2],
-            (format!("GIT_CONFIG_VALUE_{index}"), (*header).to_string(),)
-        );
+        assert_eq!(env[format!("GIT_CONFIG_VALUE_{index}").as_str()], *header);
     }
 }
 

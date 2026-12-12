@@ -1,9 +1,7 @@
 import { createApiClient } from '@/api/client'
-import { requestRoute } from '@/api/paths'
+import { apiPath } from '@/api/paths'
 import type { RequestParams } from '@/api/types'
 import {
-  ApiRouteTemplates,
-  buildApiPath,
   type FinishRequestAttachmentRequest,
   type PrepareRequestAttachmentRequest,
   type RetryRequestAttachmentRequest,
@@ -28,7 +26,7 @@ export function loadRequestAttachments(
   signal?: AbortSignal,
 ) {
   return createApiClient().get(
-    requestRoute(ApiRouteTemplates.repoRequestAttachments, input),
+    apiPath('repoRequestAttachments', input),
     RequestAttachmentListResponseValidator,
     { auth: 'optional', signal },
   )
@@ -39,7 +37,7 @@ export function loadRequestAttachmentLimits(
   signal?: AbortSignal,
 ) {
   return createApiClient().get(
-    requestRoute(ApiRouteTemplates.repoRequestAttachmentLimits, input),
+    apiPath('repoRequestAttachmentLimits', input),
     RequestAttachmentLimitsResponseValidator,
     { auth: 'optional', signal },
   )
@@ -47,7 +45,7 @@ export function loadRequestAttachmentLimits(
 
 export function prepareRequestAttachment(input: PrepareAttachmentInput) {
   return createApiClient().post(
-    requestRoute(ApiRouteTemplates.repoRequestAttachmentPrepare, input),
+    apiPath('repoRequestAttachmentPrepare', input),
     PrepareRequestAttachmentResponseValidator,
     {
       auth: 'required',
@@ -65,7 +63,7 @@ export function prepareRequestAttachment(input: PrepareAttachmentInput) {
 
 export function finishRequestAttachment(input: FinishAttachmentInput) {
   return createApiClient().post(
-    attachmentRoute(ApiRouteTemplates.repoRequestAttachmentFinish, input),
+    apiPath('repoRequestAttachmentFinish', input),
     RequestAttachmentResponseValidator,
     {
       auth: 'required',
@@ -76,17 +74,8 @@ export function finishRequestAttachment(input: FinishAttachmentInput) {
 
 export function retryRequestAttachment(input: RetryAttachmentInput) {
   return createApiClient().post(
-    attachmentRoute(ApiRouteTemplates.repoRequestAttachmentRetry, input),
+    apiPath('repoRequestAttachmentRetry', input),
     RequestAttachmentResponseValidator,
     { auth: 'required', body: { operation_id: input.operation_id } },
   )
-}
-
-function attachmentRoute(template: string, input: RequestAttachmentActionInput) {
-  return buildApiPath(template, {
-    attachment_id: input.attachment_id,
-    owner: input.owner,
-    repo: input.repo,
-    request_id: input.request_id,
-  })
 }

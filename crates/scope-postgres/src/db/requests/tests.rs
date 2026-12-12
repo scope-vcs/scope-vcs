@@ -3,6 +3,7 @@ mod state_reads;
 
 use super::super::MetadataStore;
 use super::*;
+use crate::db::statement;
 use scope_domain::{
     account::UserAccount,
     repository::{RepoLifecycleState, Repository},
@@ -44,6 +45,31 @@ async fn revision_window_bounds_recent_rows_and_keeps_an_explicit_older_revision
             .unwrap();
         old_head = new_head;
         revision_ids.push(mutation.revision.id);
+    }
+
+    let ids = ["req_1".to_owned()];
+    let stat = scope_domain::requests::RevisionDiffStat::recorded(
+        scope_domain::requests::DiffStat {
+            additions: 1,
+            deletions: 0,
+            changed_files: 1,
+        },
+        None,
+    );
+    for (index, current) in [(0, None), (2, Some(&stat))] {
+        crate::db::request_diff_stats::insert_diff_stat(
+            store.db.as_ref(),
+            &revision_ids[index],
+            &stat,
+        )
+        .await
+        .unwrap();
+        let stats = store
+            .requests()
+            .current_request_diff_stats(&ids)
+            .await
+            .unwrap();
+        assert_eq!(stats.get("req_1"), current);
     }
 
     let window = store
@@ -292,8 +318,7 @@ pub(crate) fn native_main(head_seq: u64) -> String {
 }
 
 pub(crate) async fn set_native_main(conn: &impl sea_orm::ConnectionTrait, head_seq: u64) -> String {
-    conn.execute_raw(sea_orm::Statement::from_sql_and_values(
-        sea_orm::DatabaseBackend::Postgres,
+    conn.execute_raw(statement(
         "INSERT INTO scope_vcs_zone_frontiers
             (repo_id, zone_id, head_seq, last_repo_seq, updated_at_unix)
          VALUES ('owner/repo', 'public', $1, $1, 1)

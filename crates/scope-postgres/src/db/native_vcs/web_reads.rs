@@ -1,4 +1,5 @@
-use super::rows::{path_entry, seq, seq_column, statement, zone, zone_ids};
+use super::rows::{path_entry, seq, seq_column, zone, zone_ids};
+use crate::db::statement;
 use crate::{db::NativeVcsStore, error::PostgresError};
 use scope_domain::{
     policy::ScopePath,

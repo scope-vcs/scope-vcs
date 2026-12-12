@@ -4,9 +4,10 @@ use super::{
     validate_analyzer_version,
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::statement;
 use crate::{db::JobStore, error::PostgresError};
 use scope_domain::repository::RepositoryIncarnation;
-use sea_orm::{ConnectionTrait, DatabaseBackend, IsolationLevel, Statement, TransactionTrait};
+use sea_orm::{ConnectionTrait, IsolationLevel, TransactionTrait};
 
 pub(super) const VIEW_PROJECTION_RETRY_SECONDS: u64 = 60;
 
@@ -92,8 +93,7 @@ impl JobStore {
             dependency_time(now_unix.saturating_sub(VIEW_PROJECTION_RETRY_SECONDS))?;
         let candidates = self
             .db
-            .query_all_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .query_all_raw(statement(
                 format!(
                     r#"
                     SELECT repository.id
@@ -136,8 +136,7 @@ impl JobStore {
             let tx = self.db.begin().await?;
             lock_repository(&tx, &repo_id, RepositoryLock::MainWrite).await?;
             let current = tx
-                .query_one_raw(Statement::from_sql_and_values(
-                    DatabaseBackend::Postgres,
+                .query_one_raw(statement(
                     format!(
                         r#"
                         SELECT repository.incarnation_id, repository.content_version,
@@ -224,8 +223,7 @@ impl JobStore {
             .begin_with_config(Some(IsolationLevel::RepeatableRead), None)
             .await?;
         let Some(job) = tx
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .query_one_raw(statement(
                 format!(
                     r#"
                     UPDATE scope_dependency_analysis_jobs job

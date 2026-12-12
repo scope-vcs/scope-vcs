@@ -1,7 +1,7 @@
 import {
   parseCreateRepoInviteInput,
   parseRepoInviteInput,
-  parseDeleteRepoMemberInput,
+  parseRepoMemberInput,
   parseUpdateRepoMemberInput,
   parseUpdateRepoMetadataInput,
 } from '@/api/repo-inputs'
@@ -38,6 +38,8 @@ import {
   parseSetRepoGitHubRunImportCountInput,
   parseStartRepoGitHubIssueImportInput,
 } from '@/api/github-inputs'
+import type { GitHubConnectionResponse, RepositoryInviteResponse } from '@/api/types.generated'
+import { RepoCiSection } from '@/features/repo-detail/repo-ci-section'
 import { RepoSettingsPage } from '@/features/repo-detail/repo-settings-page'
 import { VisibilityLogSection } from '@/features/repo-detail/visibility-log-section'
 import { RepositoryDependencySection } from '@/features/repo-detail/repository-dependency-check'
@@ -125,7 +127,7 @@ const updateRepoMetadata = createServerFn({ method: 'POST' })
   .handler(({ data }) => updateRepoMetadataForRequest(data))
 
 const deleteRepoMember = createServerFn({ method: 'POST' })
-  .validator(parseDeleteRepoMemberInput)
+  .validator(parseRepoMemberInput)
   .handler(({ data }) => deleteRepoMemberForRequest(data))
 
 const createRepoInviteLink = createServerFn({ method: 'POST' })
@@ -193,6 +195,16 @@ function RepoSettingsRoute() {
     return result
   }
 
+  function retainInvite(mutation: Promise<RepositoryInviteResponse>) {
+    return retainResult(mutation, (invite) => ({ type: 'inviteUpdated', invite }))
+  }
+
+  async function retainGitHub(mutation: Promise<GitHubConnectionResponse>) {
+    const connection = await mutation
+    if (scope) retainGitHubConnection(scope, connection)
+    return connection
+  }
+
   return (
     <WorkbenchPane>
       <WorkbenchBar title="Settings" />
@@ -208,74 +220,29 @@ function RepoSettingsRoute() {
             key={scope}
             dependencyCheck={<RepositoryDependencySection params={params} repo={repo} />}
             visibilityLog={views.full && <VisibilityLogSection params={params} view={views.full} />}
-            createInvite={(data) => retainResult(
-              createRepoInvite({ data }),
-              (invite) => ({ type: 'inviteUpdated', invite }),
-            )}
+            createInvite={(data) => retainInvite(createRepoInvite({ data }))}
             createInviteLink={(data) => createRepoInviteLink({ data })}
-            sendInviteEmail={(data) => retainResult(
-              sendRepoInviteEmail({ data }),
-              (invite) => ({ type: 'inviteUpdated', invite }),
-            )}
-            deleteInvite={(data) => retainResult(
-              deleteRepoInvite({ data }),
-              (invite) => ({ type: 'inviteUpdated', invite }),
-            )}
+            sendInviteEmail={(data) => retainInvite(sendRepoInviteEmail({ data }))}
+            deleteInvite={(data) => retainInvite(deleteRepoInvite({ data }))}
             deleteRepo={(data) => deleteRepo({ data })}
-            confirmPublicGitHub={async (data) => {
-              const github = await confirmRepoGitHubPublic({ data })
-              if (scope) retainGitHubConnection(scope, github)
-              return github
-            }}
-            disconnectGitHub={async (data) => {
-              const github = await disconnectRepoGitHub({ data })
-              if (scope) retainGitHubConnection(scope, github)
-              return github
-            }}
-            github={github}
-            githubChecks={githubChecks}
-            setGitHubMainPublication={async (data) => {
-              const github = await setRepoGitHubMainPublication({ data })
-              if (scope) retainGitHubConnection(scope, github)
-              return github
-            }}
-            setGitHubRequiredChecks={async (data) => {
-              const github = await setRepoGitHubRequiredChecks({ data })
-              if (scope) retainGitHubConnection(scope, github)
-              return github
-            }}
-            setGitHubReviewBots={async (data) => {
-              const github = await setRepoGitHubReviewBots({ data })
-              if (scope) retainGitHubConnection(scope, github)
-              return github
-            }}
-            setGitHubRunImportCount={async (data) => {
-              const github = await setRepoGitHubRunImportCount({ data })
-              if (scope) retainGitHubConnection(scope, github)
-              return github
-            }}
-            setGitHubReviewBotPullRequests={async (data) => {
-              const github = await setRepoGitHubReviewBotPullRequests({ data })
-              if (scope) retainGitHubConnection(scope, github)
-              return github
-            }}
-            setGitHubReviewRequestComment={async (data) => {
-              const github = await setRepoGitHubReviewRequestComment({ data })
-              if (scope) retainGitHubConnection(scope, github)
-              return github
-            }}
-            startGitHubAuthorization={startRepoGitHubAuthorization}
-            startGitHubIssueImport={async (data) => {
-              const github = await startRepoGitHubIssueImport({ data })
-              if (scope) retainGitHubConnection(scope, github)
-              return github
-            }}
-            startGitHubRunImport={async (data) => {
-              const github = await startRepoGitHubRunImport({ data })
-              if (scope) retainGitHubConnection(scope, github)
-              return github
-            }}
-            testGitHubConnection={(data) => testRepoGitHubConnection({ data })}
+            ci={(
+              <RepoCiSection
+                checks={githubChecks}
+                confirmPublic={() => retainGitHub(confirmRepoGitHubPublic({ data: params }))}
+                disconnect={() => retainGitHub(disconnectRepoGitHub({ data: params }))}
+                github={github}
+                setMainPublication={(enabled) => retainGitHub(setRepoGitHubMainPublication({ data: { ...params, enabled } }))}
+                setRequiredChecks={(names) => retainGitHub(setRepoGitHubRequiredChecks({ data: { ...params, names } }))}
+                setReviewBots={(bots) => retainGitHub(setRepoGitHubReviewBots({ data: { ...params, bots } }))}
+                setReviewBotPullRequests={(enabled) => retainGitHub(setRepoGitHubReviewBotPullRequests({ data: { ...params, enabled } }))}
+                setReviewRequestComment={(comment) => retainGitHub(setRepoGitHubReviewRequestComment({ data: { ...params, comment } }))}
+                setRunImportCount={(count) => retainGitHub(setRepoGitHubRunImportCount({ data: { ...params, count } }))}
+                startAuthorization={() => startRepoGitHubAuthorization(params)}
+                startIssueImport={(view) => retainGitHub(startRepoGitHubIssueImport({ data: { ...params, view } }))}
+                startRunImport={() => retainGitHub(startRepoGitHubRunImport({ data: params }))}
+                testConnection={() => testRepoGitHubConnection({ data: params })}
+              />
+            )}
             deleteMember={(data) => retainResult(
               deleteRepoMember({ data }),
               (member) => ({ type: 'memberRemoved', member }),

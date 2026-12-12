@@ -15,6 +15,7 @@ use super::super::{
     },
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::statement;
 use crate::error::PostgresError;
 use scope_domain::{
     github::issue_import::{
@@ -27,7 +28,7 @@ use scope_domain::{
     },
     views::ViewId,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement, TransactionTrait};
+use sea_orm::{ConnectionTrait, FromQueryResult, TransactionTrait};
 
 const ISSUE_IMPORTS: GitHubImportQueue = GitHubImportQueue {
     table: "scope_github_issue_imports",
@@ -92,8 +93,7 @@ impl RepositoryStore {
             next_ask_number(&tx, repo_id).await?,
             now_unix,
         )?;
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        tx.execute_raw(statement(
             "INSERT INTO scope_github_issue_imports (repo_id, github_repository_id, view_id,
                 state, attempts, imported_count, already_imported_count, skipped_count,
                 first_ask_number, last_error, next_attempt_at_unix, lease_until_unix,
@@ -276,8 +276,7 @@ async fn save_progress<C: ConnectionTrait>(
     lease_until_unix: u64,
 ) -> Result<(), PostgresError> {
     let lease = u64_to_i64(lease_until_unix, "GitHub issue import lease")?;
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.execute_raw(statement(
         "UPDATE scope_github_issue_imports
             SET imported_count = $2, already_imported_count = $3, skipped_count = $4,
                 lease_until_unix = greatest(lease_until_unix, $5),

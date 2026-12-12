@@ -14,6 +14,7 @@ use super::super::{
     request_rows::{request_by_id, save_request_row},
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::statement;
 use crate::error::PostgresError;
 use scope_domain::{
     github::account::GitHubAccount,
@@ -26,10 +27,7 @@ use scope_domain::{
     },
     views::Views,
 };
-use sea_orm::{
-    ConnectionTrait, DatabaseBackend, DatabaseTransaction, FromQueryResult, Statement,
-    TransactionTrait,
-};
+use sea_orm::{ConnectionTrait, DatabaseTransaction, FromQueryResult, TransactionTrait};
 
 #[cfg(test)]
 mod tests;
@@ -157,8 +155,7 @@ impl RequestStore {
             return Ok(false);
         }
         save_github_accounts(&tx, accounts, now_unix).await?;
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        tx.execute_raw(statement(
             "INSERT INTO scope_github_review_imports (request_id, subject, github_subject_id,
                 repo_id, github_repository_id, pull_number, github_link_id,
                 github_thread_node_id, thread_resolved, github_actor_id, attempts,
@@ -208,8 +205,7 @@ impl RequestStore {
         retry_at_unix: u64,
         limit: u64,
     ) -> Result<Vec<GitHubReviewImportJob>, PostgresError> {
-        ImportJobRow::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        ImportJobRow::find_by_statement(statement(
             "UPDATE scope_github_review_imports job
                 SET attempts = job.attempts + 1,
                     next_attempt_at_unix = $2,
@@ -274,13 +270,7 @@ impl RequestStore {
                 )
             }
         };
-        self.db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
-                sql,
-                values,
-            ))
-            .await?;
+        self.db.execute_raw(statement(sql, values)).await?;
         Ok(())
     }
 
@@ -291,8 +281,7 @@ impl RequestStore {
         review_id: u64,
     ) -> Result<(), PostgresError> {
         self.db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .execute_raw(statement(
                 "INSERT INTO scope_github_imported_comments (request_id, client_id)
                  SELECT id, $2 FROM scope_requests WHERE id = $1
                  ON CONFLICT DO NOTHING",
@@ -308,8 +297,7 @@ impl RequestStore {
         request_id: &str,
     ) -> Result<Vec<u64>, PostgresError> {
         self.db
-            .query_all_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .query_all_raw(statement(
                 "SELECT client_id FROM scope_github_imported_comments WHERE request_id = $1",
                 [request_id.into()],
             ))
@@ -427,8 +415,7 @@ impl RequestStore {
             return Ok(GitHubThreadTransition::Ignored);
         };
         let claimed = tx
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .query_one_raw(statement(
                 "SELECT 1 AS claimed FROM scope_github_review_imports
                   WHERE request_id = $1 AND subject = $2 AND github_subject_id = $3
                     AND claim_token = $4
@@ -539,8 +526,7 @@ async fn claim_github_comment<C: ConnectionTrait>(
     client_id: &str,
 ) -> Result<bool, PostgresError> {
     let claimed = conn
-        .execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .execute_raw(statement(
             "INSERT INTO scope_github_imported_comments (request_id, client_id)
              VALUES ($1, $2)
              ON CONFLICT DO NOTHING",
@@ -554,8 +540,7 @@ pub(in crate::db) async fn delete_review_imports<C: ConnectionTrait>(
     conn: &C,
     repo_id: &str,
 ) -> Result<(), PostgresError> {
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.execute_raw(statement(
         "DELETE FROM scope_github_review_imports WHERE repo_id = $1",
         [repo_id.into()],
     ))
@@ -581,8 +566,7 @@ async fn lock_importing_request(
     };
     acquire_aggregate_lock(conn, "github-connection", &request.repo_id).await?;
     let live_link = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_one_raw(statement(
             "SELECT 1 AS live FROM scope_github_connections
               WHERE repo_id = $1 AND status = 'Connected' AND link_id = $2
               FOR SHARE",

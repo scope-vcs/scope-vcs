@@ -1,12 +1,10 @@
 use crate::{
     python_exports::top_level_position,
     python_expression_locals::{ExpressionLocals, walrus_targets},
-    python_imports::{ImportRequest, loader_requests, shown},
-    python_lexer::Token,
+    python_imports::{ImportRequest, imported_names, loader_requests, shown},
+    python_lexer::{Token, unprefixed},
     python_loader_calls::callee_before,
-    python_loader_flow::{
-        Bindings, Declarations, Line, LoopWork, logical_lines, scope_declarations,
-    },
+    python_loader_flow::{Bindings, Line, LoopWork, logical_lines},
     python_loader_locals::{ScopeLocals, scope_locals},
     python_loader_scopes::{Frame, Kind, Link},
     python_loader_sources::{ALIAS_DEPTH, DeferredCall, Source, join},
@@ -16,7 +14,7 @@ use crate::{
         assigned_value, dotted_path, elements, parameters, starred, unparenthesized, with_items,
     },
 };
-use std::ops::Range;
+use std::{collections::BTreeMap, ops::Range};
 
 enum Target<'a> {
     Name(&'a str),
@@ -31,8 +29,7 @@ pub(crate) struct Tracker<'t, 'a> {
     pub(crate) links: Vec<Link<'a>>,
     pub(crate) requests: Vec<Result<ImportRequest, String>>,
     pub(crate) lines: Vec<Line<'t, 'a>>,
-    pub(crate) declarations: Declarations<'a>,
-    pub(crate) scope_locals: ScopeLocals<'a>,
+    pub(crate) scope_locals: BTreeMap<usize, ScopeLocals<'a>>,
     pub(crate) loop_entry: Option<Bindings<'a>>,
     pub(crate) work: LoopWork<'a>,
 }
@@ -51,7 +48,6 @@ pub(crate) fn dynamic_imports(tokens: &[Token<'_>]) -> Vec<Result<ImportRequest,
         deferred: Vec::new(),
         links: Vec::new(),
         requests: Vec::new(),
-        declarations: scope_declarations(&lines),
         scope_locals: scope_locals(&lines),
         lines,
         loop_entry: None,
@@ -157,10 +153,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
     }
 
     pub(crate) fn header(&mut self, width: usize, header: &'t [Token<'a>]) {
-        let header = match header {
-            [Token::Name("async"), rest @ ..] => rest,
-            header => header,
-        };
+        let header = unprefixed(header);
         if let [Token::Name("for"), targets @ ..] = header {
             return self.for_loop(width, targets);
         }
@@ -508,15 +501,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
             }
             return;
         }
-        for part in names.split(|token| *token == Token::Comma) {
-            let mut words = part.iter().filter_map(|token| token.name());
-            let Some(original) = words.next() else {
-                continue;
-            };
-            let bound = match (words.next(), words.next()) {
-                (Some("as"), Some(alias)) => alias,
-                _ => original,
-            };
+        for (original, bound) in imported_names(names) {
             let loader = module.and_then(|module| Loader::of(module, original));
             let value = loader.map_or(Value::Unrelated, |loader| self.state(loader));
             self.bind(bound, value);

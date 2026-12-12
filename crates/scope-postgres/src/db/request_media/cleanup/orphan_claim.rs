@@ -1,10 +1,11 @@
 use super::support::orphan_object_keys;
+use crate::db::statement;
 use crate::{
     db::request_media::persistence::{as_i32, as_i64},
     error::PostgresError,
 };
 use scope_domain::requests::attachments::RequestAttachmentCleanupLease;
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
+use sea_orm::{ConnectionTrait, TransactionTrait};
 
 pub(super) async fn claim_orphan_objects(
     db: &sea_orm::DatabaseConnection,
@@ -35,8 +36,7 @@ async fn try_claim_orphan_objects(
 ) -> Result<OrphanClaim, PostgresError> {
     let tx = db.begin().await?;
     let candidate = tx
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_one_raw(statement(
             "SELECT attachment.id
              FROM scope_request_media_attachments attachment
              WHERE NOT EXISTS (
@@ -62,8 +62,7 @@ async fn try_claim_orphan_objects(
     };
     let attachment_id = candidate.try_get::<String>("", "id")?;
     let existing = tx
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_one_raw(statement(
             "SELECT * FROM scope_request_media_orphan_cleanup_leases
              WHERE attachment_id = $1 FOR UPDATE",
             [attachment_id.clone().into()],
@@ -89,8 +88,7 @@ async fn try_claim_orphan_objects(
     } else {
         (1, 1)
     };
-    tx.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    tx.execute_raw(statement(
         "INSERT INTO scope_request_media_orphan_cleanup_leases (
             attachment_id, lease_token, lease_generation, lease_expires_at_unix,
             attempt, updated_at_unix

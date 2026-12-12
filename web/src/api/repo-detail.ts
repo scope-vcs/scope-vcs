@@ -5,7 +5,7 @@ import {
 } from '@/api/client'
 import { highlightRepoFile } from '@/features/code-render/code-render-server'
 import { arrayOf, stripTrailingSlash } from './http'
-import { repoRoute, requestRoute } from './paths'
+import { apiPath } from './paths'
 import type { RepositoryVersionSearch } from '../features/repo-detail/repository-version'
 import type { ReadableRepoSummary, RepoContent, RepoLiveState, RepoParams, RequestParams } from './types'
 import type {
@@ -22,7 +22,6 @@ import type {
   RepositoryVisibilityWhatIfResponse,
   ViewId,
 } from './types.generated'
-import { ApiRouteTemplates, buildApiPath } from './types.generated'
 import {
   RepoFileContentResponseValidator,
   RepoFileResponseValidator,
@@ -45,13 +44,13 @@ export async function loadRepoContentForRequest(
 ) {
   const api = createApiClient()
   const files = await api.get(
-    `${repoRoute(ApiRouteTemplates.repoFiles, data)}?${repoVersionQuery(data)}`,
+    apiPath('repoFiles', data, repoVersionQuery(data)),
     arrayOf(RepoFileResponseValidator),
     { auth: 'optional', signal },
   )
 
   const publicApi = stripTrailingSlash(getPublicApiConnection('building clone command'))
-  const gitPath = buildApiPath(ApiRouteTemplates.gitRepo, {
+  const gitPath = apiPath('gitRepo', {
     view: data.view,
     org: data.owner,
     repo: data.repo,
@@ -67,7 +66,7 @@ export async function loadRepoLanguagesForRequest(
   signal?: AbortSignal,
 ): Promise<RepoLanguageResponse[]> {
   return createApiClient().get(
-    `${repoRoute(ApiRouteTemplates.repoLanguages, data)}?${new URLSearchParams({ view: data.view })}`,
+    apiPath('repoLanguages', data, { view: data.view }),
     arrayOf(RepoLanguageResponseValidator),
     { auth: 'optional', signal },
   )
@@ -76,7 +75,7 @@ export async function loadRepoLanguagesForRequest(
 export async function loadRepoLiveStateForRequest(data: RepoParams) {
   const loadedAtUnixMs = Date.now()
   const repo = await createApiClient().get(
-    repoRoute(ApiRouteTemplates.repo, data),
+    apiPath('repo', data),
     RepoSummaryResponseValidator,
     { auth: 'optional' },
   )
@@ -88,10 +87,8 @@ export async function loadRepoFileForRequest(
   signal?: AbortSignal,
 ) {
   const api = createApiClient()
-  const query = repoVersionQuery(data)
-  query.set('path', data.path)
   const file = await api.get(
-    `${repoRoute(ApiRouteTemplates.repoFileContent, data)}?${query}`,
+    apiPath('repoFileContent', data, { ...repoVersionQuery(data), path: data.path }),
     RepoFileContentResponseValidator,
     { auth: 'optional', signal },
   )
@@ -103,7 +100,7 @@ export async function loadRepoDependencyFileForRequest(
   signal?: AbortSignal,
 ): Promise<RepositoryFileDependencyMapResponse> {
   return createApiClient().get(
-    `${repoRoute(ApiRouteTemplates.repoDependencyFile, data)}?${dependencyFileQuery(data)}`,
+    apiPath('repoDependencyFile', data, dependencyFileQuery(data)),
     RepositoryFileDependencyMapResponseValidator,
     { auth: 'required', signal },
   )
@@ -113,23 +110,15 @@ export async function loadRepoViewDependencyFileForRequest(
   data: RepoDependencyFileInput & { view: ViewId },
   signal?: AbortSignal,
 ): Promise<RepositoryViewFileDependencyMapResponse> {
-  const route = buildApiPath(ApiRouteTemplates.repoViewDependencyFile, {
-    owner: data.owner,
-    repo: data.repo,
-    view: data.view,
-  })
   return createApiClient().get(
-    `${route}?${dependencyFileQuery(data)}`,
+    apiPath('repoViewDependencyFile', data, dependencyFileQuery(data)),
     RepositoryViewFileDependencyMapResponseValidator,
     { auth: 'optional', signal },
   )
 }
 
-function dependencyFileQuery(data: RepoDependencyFileInput) {
-  const query = new URLSearchParams({ path: data.path })
-  if (data.depth !== undefined) query.set('depth', String(data.depth))
-  if (data.limit !== undefined) query.set('limit', String(data.limit))
-  return query
+function dependencyFileQuery({ path, depth, limit }: RepoDependencyFileInput) {
+  return { path, depth, limit }
 }
 
 export async function loadRepoDependencyClosureForRequest(
@@ -137,7 +126,7 @@ export async function loadRepoDependencyClosureForRequest(
   signal?: AbortSignal,
 ): Promise<RepositoryViewClosureMatrixResponse> {
   return createApiClient().get(
-    repoRoute(ApiRouteTemplates.repoDependencyClosure, data),
+    apiPath('repoDependencyClosure', data),
     RepositoryViewClosureMatrixResponseValidator,
     { auth: 'required', maxResponseBytes: 8 * 1024 * 1024, signal },
   )
@@ -148,7 +137,7 @@ export async function loadRepoDependencyProjectionsForRequest(
   signal?: AbortSignal,
 ): Promise<RepositoryDependencyProjectionsResponse> {
   return createApiClient().get(
-    repoRoute(ApiRouteTemplates.repoDependencyProjections, data),
+    apiPath('repoDependencyProjections', data),
     RepositoryDependencyProjectionsResponseValidator,
     { auth: 'required', maxResponseBytes: 8 * 1024 * 1024, signal },
   )
@@ -159,7 +148,7 @@ export async function loadRepoDependencyReachabilityForRequest(
   signal?: AbortSignal,
 ): Promise<RepositoryDependencyReachabilityResponse> {
   return createApiClient().get(
-    `${repoRoute(ApiRouteTemplates.repoDependencyReachability, data)}?${new URLSearchParams({ profile: data.profile })}`,
+    apiPath('repoDependencyReachability', data, { profile: data.profile }),
     RepositoryDependencyReachabilityResponseValidator,
     { auth: 'required', maxResponseBytes: 8 * 1024 * 1024, signal },
   )
@@ -170,7 +159,7 @@ export async function loadRepoDependencyWhatIfForRequest(
   signal?: AbortSignal,
 ): Promise<RepositoryVisibilityWhatIfResponse> {
   return createApiClient().post(
-    repoRoute(ApiRouteTemplates.repoDependencyWhatIf, data),
+    apiPath('repoDependencyWhatIf', data),
     RepositoryVisibilityWhatIfResponseValidator,
     {
       auth: 'required',
@@ -186,17 +175,14 @@ export async function loadRepoRequestDependenciesForRequest(
   signal?: AbortSignal,
 ): Promise<RepositoryRequestDependencyDiffResponse> {
   return createApiClient().get(
-    requestRoute(ApiRouteTemplates.repoRequestDependencies, data),
+    apiPath('repoRequestDependencies', data),
     RepositoryRequestDependencyDiffResponseValidator,
     { auth: 'required', maxResponseBytes: 8 * 1024 * 1024, signal },
   )
 }
 
 function repoVersionQuery({ request, update, view }: { view: ViewId } & RepositoryVersionSearch) {
-  const query = new URLSearchParams({ view })
-  if (request) query.set('request', request)
-  if (update) query.set('update', update)
-  return query
+  return { view, request, update }
 }
 
 function repoLiveState(data: RepoParams, repo: RepoSummaryResponse, loadedAtUnixMs: number): RepoLiveState {
@@ -204,7 +190,7 @@ function repoLiveState(data: RepoParams, repo: RepoSummaryResponse, loadedAtUnix
   return {
     api_url: publicApi,
     clerk_token_template: clerkApiTokenTemplate(),
-    event_stream_url: `${publicApi}${repoRoute(ApiRouteTemplates.repoEvents, data)}`,
+    event_stream_url: `${publicApi}${apiPath('repoEvents', data)}`,
     loaded_at_unix_ms: loadedAtUnixMs,
     repo: readableRepoSummary(repo),
   }

@@ -1,8 +1,10 @@
+import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parse } from '@babel/parser'
 import Ajv2020 from 'ajv/dist/2020.js'
 import standaloneCode from 'ajv/dist/standalone/index.js'
 
@@ -43,22 +45,18 @@ async function generateApiContract() {
 
     if (result.status !== 0) return result.status ?? 1
 
-    const document = JSON.parse(await readFile(schemasPath, 'utf8'))
-    const entries = Object.entries(document.schemas)
+    const { $defs, schemas } = JSON.parse(await readFile(schemasPath, 'utf8'))
+    constrainIntegerFormats($defs)
     const ajv = new Ajv2020({
       code: { esm: true, source: true },
+      inlineRefs: false,
       strict: true,
     })
-    for (const [, schema] of entries) {
-      constrainIntegerFormats(schema)
-      ajv.addSchema(schema)
-    }
-    const generatedCode = entries.map(([name, schema]) => {
-      const validate = ajv.getSchema(schema.$id)
-      const code = standaloneCode(ajv, validate)
-        .replace(/export const validate = ([^;]+);export default [^;]+;/, 'const validate = $1;')
-      return `export const ${name}Validator = /*#__PURE__*/ (() => {${code}return validate;})() as ApiValidator<ApiTypes.${name}>`
-    }).join('\n\n')
+    const id = 'scope://api/types'
+    ajv.addSchema({ $id: id, $defs })
+    const validators = Object.fromEntries(Object.entries(schemas).map(([name, { $ref }]) =>
+      [`${name}Validator`, id + $ref]))
+    const generatedCode = treeShakeableValidators(standaloneCode(ajv, validators), validators)
 
     const generatedHeader = [
       '// This file is generated from the Rust API response schemas by Ajv.',
@@ -89,6 +87,35 @@ ${generatedCode}
   } finally {
     await rm(schemaTempDir, { force: true, recursive: true })
   }
+}
+
+function treeShakeableValidators(source, validators) {
+  const { body } = parse(source, { sourceType: 'module' }).program
+  const usedSchemas = new Set(source.match(/(?<!const )\bschema\d+\b/g))
+  const definitions = []
+  const exports = []
+  for (let index = 0; index < body.length; index++) {
+    const node = body[index]
+    const code = source.slice(node.start, node.end)
+    if (node.type === 'ExportNamedDeclaration') {
+      const match = /^export const (\w+)Validator = (validate\d+);$/.exec(code)
+      assert.ok(match && Object.hasOwn(validators, `${match[1]}Validator`), 'Unexpected Ajv export')
+      const [, type, name] = match
+      exports.push(`export const ${type}Validator: ApiValidator<ApiTypes.${type}> = ${name}`)
+    } else if (node.type === 'FunctionDeclaration') {
+      const name = node.id.name
+      const init = body[++index]
+      assert.ok(init?.type === 'ExpressionStatement'
+        && source.startsWith(`${name}.evaluated = `, init.start), `Unexpected Ajv initializer for ${name}`)
+      const validator = source.slice(node.start, init.end)
+      definitions.push(`const ${name} = /*#__PURE__*/ (() => {${validator}return ${name};})()`)
+    } else {
+      assert.match(code, /^const (schema|pattern)\d+ = /, 'Unexpected Ajv dependency')
+      if (!code.startsWith('const schema') || usedSchemas.has(node.declarations[0].id.name)) definitions.push(code)
+    }
+  }
+  assert.equal(exports.length, Object.keys(validators).length)
+  return [...definitions, '', ...exports].join('\n')
 }
 
 function constrainIntegerFormats(value) {

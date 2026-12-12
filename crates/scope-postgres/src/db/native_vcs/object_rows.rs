@@ -1,7 +1,5 @@
-use super::{
-    commit::{NativeCommit, NativeObjectPayload, NativeObjectWrite},
-    rows::statement,
-};
+use super::commit::{NativeCommit, NativeObjectPayload, NativeObjectWrite};
+use crate::db::statement;
 use crate::{db::integer_columns::u64_to_i64, error::PostgresError};
 use scope_domain::views::ZoneId;
 use scope_vcs::DeltaOp;

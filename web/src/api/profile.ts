@@ -1,7 +1,8 @@
 import { createApiClient } from '@/api/client'
 import { loadCliInstallStateForRequest } from '@/api/cli-install'
 import type { ProfileState } from './types'
-import { ApiRouteTemplates, buildApiPath } from './types.generated'
+import { apiPath } from './paths'
+import { ApiRouteTemplates } from './types.generated'
 import {
   AccountSessionResponseValidator,
   OwnerProfileResponseValidator,
@@ -12,9 +13,9 @@ export async function loadOwnerProfileForRequest(
 ): Promise<ProfileState> {
   const api = createApiClient()
   const [account, profile, cliInstall] = await Promise.all([
-    loadAccountSessionForRequest(),
+    api.get(ApiRouteTemplates.accountSession, AccountSessionResponseValidator, { auth: 'optional' }),
     api.get(
-      buildApiPath(ApiRouteTemplates.ownerRepositories, { handle }),
+      apiPath('ownerRepositories', { handle }),
       OwnerProfileResponseValidator,
       { auth: 'optional' },
     ),
@@ -24,19 +25,10 @@ export async function loadOwnerProfileForRequest(
   return { ...cliInstall, account, profile }
 }
 
-async function loadAccountSessionForRequest() {
-  const api = createApiClient()
-  return api.get(
-    buildApiPath(ApiRouteTemplates.accountSession),
-    AccountSessionResponseValidator,
-    { auth: 'optional' },
-  )
-}
-
 export async function loadAuthenticatedAccountForRequest() {
   const api = createApiClient()
   return api.get(
-    buildApiPath(ApiRouteTemplates.accountSession),
+    ApiRouteTemplates.accountSession,
     AccountSessionResponseValidator,
     { auth: 'required' },
   )

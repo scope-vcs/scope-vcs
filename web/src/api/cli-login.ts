@@ -5,7 +5,8 @@ import type {
   CompleteCliLoginInput,
   RevokeCliSessionInput,
 } from './cli-login-input'
-import { ApiRouteTemplates, buildApiPath } from './types.generated'
+import { apiPath } from './paths'
+import { ApiRouteTemplates } from './types.generated'
 import {
   BrowserLoginCompleteResponseValidator,
   CliExchangeGrantResponseValidator,
@@ -17,7 +18,7 @@ export async function completeCliLoginForRequest(
   data: CompleteCliLoginInput,
 ) {
   return createApiClient().post(
-    buildApiPath(ApiRouteTemplates.cliDeviceLoginComplete, {
+    apiPath('cliDeviceLoginComplete', {
       user_code: data.code,
     }),
     DeviceLoginCompleteResponseValidator,
@@ -29,7 +30,7 @@ export async function completeBrowserCliLoginForRequest(
   data: CompleteBrowserCliLoginInput,
 ) {
   return createApiClient().post(
-    buildApiPath(ApiRouteTemplates.cliBrowserLoginComplete, {
+    apiPath('cliBrowserLoginComplete', {
       request_id: data.requestId,
     }),
     BrowserLoginCompleteResponseValidator,
@@ -55,7 +56,7 @@ export async function listCliSessionsForRequest() {
 
 export async function revokeCliSessionForRequest(data: RevokeCliSessionInput) {
   return createApiClient().delete(
-    buildApiPath(ApiRouteTemplates.cliSessionById, {
+    apiPath('cliSessionById', {
       session_id: data.sessionId,
     }),
     noContent,

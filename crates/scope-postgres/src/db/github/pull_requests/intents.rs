@@ -1,5 +1,6 @@
 use super::{REQUEUE, github_pull_request};
 use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::statement;
 use crate::{
     db::{
         RequestStore,
@@ -16,7 +17,7 @@ use scope_domain::{
     requests::{GitHubBranch, GitHubPushDestination, Request, carrier_pull_request_base},
     views::Views,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement, TransactionTrait};
+use sea_orm::{ConnectionTrait, DatabaseTransaction, TransactionTrait};
 use std::collections::BTreeSet;
 
 impl RequestStore {
@@ -105,8 +106,7 @@ pub(in crate::db) async fn queue_carrier_for_pushed_head<C: ConnectionTrait>(
     } = &context;
     let destination = GitHubPushDestination::of(connection);
     let now = u64_to_i64(now_unix, "GitHub pull request time")?;
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.execute_raw(statement(
         format!(
             "INSERT INTO scope_github_pull_requests AS pull_request (request_id, repo_id,
                 installation_id, github_repository_id, github_full_name, intent, intent_base,
@@ -174,8 +174,7 @@ pub(in crate::db) async fn queue_carriers_for_repository<C: ConnectionTrait>(
     now_unix: u64,
 ) -> Result<(), PostgresError> {
     let pushed = conn
-        .query_all_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_all_raw(statement(
             "SELECT latest.request_id, latest.target_oid FROM (
                 SELECT DISTINCT ON (push.request_id) push.request_id, push.target_oid,
                        push.kind, push.state
@@ -261,8 +260,7 @@ async fn lock_carriers<C: ConnectionTrait>(
 ) -> Result<LockedCarriers, PostgresError> {
     let mut open = Vec::new();
     for locked in conn
-        .query_all_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_all_raw(statement(
             "SELECT request_id, intent FROM scope_github_pull_requests
               WHERE repo_id = $1 AND request_id = ANY($2)
               ORDER BY request_id COLLATE \"C\" FOR NO KEY UPDATE",
@@ -286,8 +284,7 @@ async fn move_carrier_base<C: ConnectionTrait>(
     base: &str,
     now_unix: u64,
 ) -> Result<(), PostgresError> {
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.execute_raw(statement(
         format!(
             "UPDATE scope_github_pull_requests pull_request SET intent_base = $2,
                 next_attempt_at_unix = CASE WHEN pull_request.job_state = 'running'

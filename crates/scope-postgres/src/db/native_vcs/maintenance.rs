@@ -1,8 +1,9 @@
 use super::{
     commit::{NativeSlabWrite, clear_pending_slabs, fence_repository},
     reads::PUBLISHED,
-    rows::{NativeSlabRecord, SLAB_COLUMNS, object_id, statement, zone},
+    rows::{NativeSlabRecord, SLAB_COLUMNS, object_id, zone},
 };
+use crate::db::statement;
 use crate::{
     db::{NativeVcsStore, integer_columns::u64_to_i64},
     error::PostgresError,
@@ -58,7 +59,7 @@ impl NativeVcsStore {
     ) -> Result<Vec<(ObjectId, Vec<u8>)>, PostgresError> {
         self.db
             .query_all_raw(statement(
-                &format!(
+                format!(
                     "SELECT object_id, inline_bytes FROM (
                    SELECT object_id, inline_bytes,
                           sum(octet_length(inline_bytes)) OVER (ORDER BY object_id) AS running,
@@ -189,7 +190,7 @@ impl NativeVcsStore {
         };
         self.db
             .query_all_raw(statement(
-                &format!(
+                format!(
                     "SELECT {SLAB_COLUMNS} FROM scope_vcs_slabs slab
                      WHERE {scope} AND slab.created_at_unix < $1
                        AND slab.object_key ~ '{SLAB_KEY_PATTERN}'
@@ -221,7 +222,7 @@ impl NativeVcsStore {
     ) -> Result<Vec<NativeSlabRecord>, PostgresError> {
         self.db
             .query_all_raw(statement(
-                &format!(
+                format!(
                     "SELECT {SLAB_COLUMNS} FROM scope_vcs_retired_slabs slab
                 WHERE retired_at < now() - interval '24 hours'
                   AND EXISTS (
@@ -262,7 +263,7 @@ impl NativeVcsStore {
         };
         let claimed = tx
             .query_one_raw(statement(
-                &format!(
+                format!(
                     "SELECT 1 FROM scope_vcs_slab_maintenance q JOIN {table} slab
                  ON slab.repo_id=q.repo_id AND slab.incarnation_id=q.incarnation_id
                  WHERE q.repo_id=$1 AND q.incarnation_id=$2 AND NOT q.backup_hold
@@ -280,7 +281,7 @@ impl NativeVcsStore {
             return Ok(false);
         }
         let result = tx.execute_raw(statement(
-            &format!(
+            format!(
                 "WITH removed AS (
                    DELETE FROM {table} WHERE repo_id=$1 AND incarnation_id=$2
                      AND zone_id=$3 AND slab_id=$4 AND object_key=$5
@@ -396,7 +397,7 @@ impl NativeVcsStore {
         };
         self.db
             .query_all_raw(statement(
-                &format!(
+                format!(
                     "SELECT pending.repo_id, pending.incarnation_id, pending.zone_id,
                             pending.slab_id, pending.object_key
                      FROM scope_vcs_pending_slabs pending

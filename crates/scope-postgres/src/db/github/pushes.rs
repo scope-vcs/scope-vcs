@@ -5,12 +5,13 @@ use super::super::{
     integer_columns::{i32_to_u32, i64_to_u64, optional_u64_to_i64, u64_to_i64},
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::statement;
 use crate::error::PostgresError;
 use scope_domain::requests::{
     GitHubBranch, GitHubPush, GitHubPushDestination, GitHubPushNextAttempt, GitHubPushResult,
     GitHubPushState,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement, TransactionTrait};
+use sea_orm::{ConnectionTrait, FromQueryResult, TransactionTrait};
 
 const SELECT_PUSH: &str = "id, repo_id, ref AS git_ref, target_oid, installation_id, \
     github_repository_id, github_full_name, state, attempts, last_error, updated_at_unix";
@@ -47,11 +48,10 @@ impl RequestStore {
         id: &str,
         claim_token: &str,
     ) -> Result<GitHubPushStanding, PostgresError> {
-        let tx = self.db.begin().await.map_err(PostgresError::internal)?;
+        let tx = self.db.begin().await?;
         let blocked = blocked_request_push(&tx, id).await?;
         let Some(row) = tx
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .query_one_raw(statement(
                 format!(
                     "SELECT EXISTS (SELECT 1 FROM scope_github_pushes later WHERE {LATER_JOB})
                             AS superseded
@@ -75,7 +75,7 @@ impl RequestStore {
         } else {
             GitHubPushStanding::Current
         };
-        tx.commit().await.map_err(PostgresError::internal)?;
+        tx.commit().await?;
         Ok(standing)
     }
 
@@ -86,8 +86,7 @@ impl RequestStore {
         claim_token: &str,
     ) -> Result<(), PostgresError> {
         self.db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .execute_raw(statement(
                 format!(
                     "DELETE FROM scope_github_pushes push
                       WHERE push.id = $1 AND push.claim_token = $2 AND push.state = 'running'
@@ -106,8 +105,7 @@ impl RequestStore {
         claim_token: &str,
     ) -> Result<(), PostgresError> {
         self.db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .execute_raw(statement(
                 "DELETE FROM scope_github_pushes
                   WHERE id = $1 AND claim_token = $2 AND state = 'running'",
                 [id.into(), claim_token.into()],
@@ -125,15 +123,14 @@ impl RequestStore {
         limit: u64,
     ) -> Result<Vec<GitHubPush>, PostgresError> {
         let now = u64_to_i64(now_unix, "GitHub push claim time")?;
-        let tx = self.db.begin().await.map_err(PostgresError::internal)?;
+        let tx = self.db.begin().await?;
         let observed_values = [
             now.into(),
             u64_to_i64(limit, "GitHub push batch size")?.into(),
             blocked_stack_statuses()?.into(),
         ];
         let selection = due_push_selection(1, 2, 3, None, false);
-        let observed = PushRow::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        let observed = PushRow::find_by_statement(statement(
             format!(
                 "SELECT {} FROM scope_github_pushes push WHERE push.id IN ({selection})",
                 prefixed_columns(SELECT_PUSH, "push.")
@@ -141,8 +138,7 @@ impl RequestStore {
             observed_values,
         ))
         .all(&tx)
-        .await
-        .map_err(PostgresError::internal)?;
+        .await?;
         let repos = observed
             .iter()
             .map(|push| push.repo_id.clone())
@@ -179,18 +175,13 @@ impl RequestStore {
                 .map_err(PostgresError::internal)?
                 .into(),
         ];
-        let claimed = PushRow::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            sql,
-            values,
-        ))
-        .all(&tx)
-        .await
-        .map_err(PostgresError::internal)?
-        .into_iter()
-        .map(PushRow::into_domain)
-        .collect::<Result<Vec<_>, _>>()?;
-        tx.commit().await.map_err(PostgresError::internal)?;
+        let claimed = PushRow::find_by_statement(statement(sql, values))
+            .all(&tx)
+            .await?
+            .into_iter()
+            .map(PushRow::into_domain)
+            .collect::<Result<Vec<_>, _>>()?;
+        tx.commit().await?;
         Ok(claimed)
     }
 
@@ -245,12 +236,11 @@ impl RequestStore {
             } => ("failed", None, 0, Some(error)),
         };
         let next_attempt = optional_u64_to_i64(next_attempt, "GitHub push retry time")?;
-        let tx = self.db.begin().await.map_err(PostgresError::internal)?;
+        let tx = self.db.begin().await?;
         if blocked_request_push(&tx, id).await? {
             return Ok(None);
         }
-        let Some(push) = PushRow::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        let Some(push) = PushRow::find_by_statement(statement(
             format!(
                 "UPDATE scope_github_pushes
                     SET state = $3, lease_until_unix = NULL, claim_token = NULL,
@@ -313,8 +303,7 @@ pub(in crate::db) async fn queue_github_push(
     acquire_github_push_lock(conn, repo_id, branch).await?;
     let now = u64_to_i64(now_unix, "GitHub push time")?;
     let sequence = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_one_raw(statement(
             "SELECT coalesce(max(sequence), 0) + 1 AS sequence
                FROM scope_github_pushes WHERE repo_id = $1 AND ref = $2",
             [repo_id.into(), git_ref.clone().into()],
@@ -324,8 +313,7 @@ pub(in crate::db) async fn queue_github_push(
             PostgresError::internal_message("GitHub push sequence query returned no row")
         })?
         .try_get::<i64>("", "sequence")?;
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.execute_raw(statement(
         "DELETE FROM scope_github_pushes
           WHERE repo_id = $1 AND ref = $2
             AND (state <> 'running' OR lease_until_unix <= $3)",
@@ -335,8 +323,7 @@ pub(in crate::db) async fn queue_github_push(
     if let (Some(request_id), Some(_)) = (&request_id, target_oid) {
         super::pull_requests::fence_carrier_job(conn, request_id).await?;
     }
-    conn.query_one_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.query_one_raw(statement(
         "INSERT INTO scope_github_pushes (id, repo_id, request_id, ref, sequence,
             installation_id, github_repository_id, github_full_name, target_oid, kind,
             state, attempts, next_attempt_at_unix, created_at_unix, updated_at_unix)
@@ -416,8 +403,7 @@ pub(in crate::db) async fn queue_pushed_branch_deletion(
     branch: &GitHubBranch,
     now_unix: u64,
 ) -> Result<(), PostgresError> {
-    let Some(latest) = PushRow::find_by_statement(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    let Some(latest) = PushRow::find_by_statement(statement(
         format!(
             "SELECT {SELECT_PUSH} FROM scope_github_pushes
               WHERE repo_id = $1 AND ref = $2
@@ -446,8 +432,7 @@ pub(in crate::db) async fn queue_github_branch_deletions_for_repository(
     repo_id: &str,
     now_unix: u64,
 ) -> Result<(), PostgresError> {
-    let pushed = PushRow::find_by_statement(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    let pushed = PushRow::find_by_statement(statement(
         format!(
             "SELECT {SELECT_PUSH} FROM (
                 SELECT DISTINCT ON (ref) *
@@ -518,8 +503,7 @@ impl RepositoryStore {
         &self,
         repo_id: &str,
     ) -> Result<Option<GitHubPush>, PostgresError> {
-        PushRow::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        PushRow::find_by_statement(statement(
             format!(
                 "SELECT {SELECT_PUSH} FROM scope_github_pushes
                   WHERE repo_id = $1 AND ref = $2
@@ -580,8 +564,7 @@ pub(in crate::db) async fn latest_github_push<C: ConnectionTrait>(
     conn: &C,
     request_id: &str,
 ) -> Result<Option<GitHubPush>, PostgresError> {
-    PushRow::find_by_statement(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    PushRow::find_by_statement(statement(
         format!(
             "SELECT {SELECT_PUSH} FROM scope_github_pushes
                   WHERE request_id = $1
@@ -612,13 +595,11 @@ async fn blocked_request_push(
     id: &str,
 ) -> Result<bool, PostgresError> {
     let Some(row) = tx
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_one_raw(statement(
             "SELECT repo_id, request_id, target_oid FROM scope_github_pushes WHERE id = $1",
             [id.into()],
         ))
-        .await
-        .map_err(PostgresError::internal)?
+        .await?
     else {
         return Ok(false);
     };

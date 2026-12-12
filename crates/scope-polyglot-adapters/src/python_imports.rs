@@ -1,8 +1,12 @@
 use std::borrow::Cow;
 
 use crate::{
-    python_exports::top_level_position, python_lexer::Token, python_loader_values::Loader,
-    python_loaders::dynamic_imports, python_strings::string_value,
+    python_exports::top_level_position,
+    python_lexer::Token,
+    python_loader_values::Loader,
+    python_loaders::dynamic_imports,
+    python_sequences::{comma_separated, grouped},
+    python_strings::string_value,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,22 +117,38 @@ fn parse_import(rest: &[Token<'_>]) -> Vec<ImportRequest> {
     rest.split(|token| *token == Token::Comma)
         .map(|part| dotted_name(part).0)
         .filter(|module| !module.is_empty())
-        .map(|module| ImportRequest {
-            level: 0,
-            module,
-            member: None,
-            wildcard: false,
-        })
+        .map(absolute)
         .collect()
 }
 
-fn parse_from(rest: &[Token<'_>]) -> Vec<ImportRequest> {
+pub(crate) fn from_parts<'t, 'a>(
+    rest: &'t [Token<'a>],
+) -> Option<(usize, String, &'t [Token<'a>])> {
     let level = rest
         .iter()
         .take_while(|token| **token == Token::Dot)
         .count();
     let (module, used) = dotted_name(&rest[level..]);
-    let Some((Token::Name("import"), names)) = rest[level + used..].split_first() else {
+    let names = rest[level + used..].strip_prefix(&[Token::Name("import")])?;
+    Some((level, module, names))
+}
+
+pub(crate) fn imported_names<'a>(names: &[Token<'a>]) -> impl Iterator<Item = (&'a str, &'a str)> {
+    names
+        .split(|token| *token == Token::Comma)
+        .filter_map(|part| {
+            let mut words = part.iter().filter_map(|token| token.name());
+            let original = words.next()?;
+            let bound = match (words.next(), words.next()) {
+                (Some("as"), Some(alias)) => alias,
+                _ => original,
+            };
+            Some((original, bound))
+        })
+}
+
+fn parse_from(rest: &[Token<'_>]) -> Vec<ImportRequest> {
+    let Some((level, module, names)) = from_parts(rest) else {
         return Vec::new();
     };
     if level == 0 && module.is_empty() {
@@ -142,10 +162,8 @@ fn parse_from(rest: &[Token<'_>]) -> Vec<ImportRequest> {
             wildcard: true,
         }];
     }
-    names
-        .split(|token| *token == Token::Comma)
-        .filter_map(|part| part.iter().find_map(|token| token.name()))
-        .map(|member| ImportRequest {
+    imported_names(names)
+        .map(|(member, _)| ImportRequest {
             level,
             module: module.clone(),
             member: Some(member.to_owned()),
@@ -220,7 +238,7 @@ fn dynamic_import(callee: &str, arguments: &[&[Token<'_>]]) -> Result<ImportRequ
         ));
     };
     if is_absolute_module(&module) {
-        return Ok(absolute(&module));
+        return Ok(absolute(module));
     }
     let relative = module.trim_start_matches('.');
     let level = module.len() - relative.len();
@@ -233,7 +251,7 @@ fn dynamic_import(callee: &str, arguments: &[&[Token<'_>]]) -> Result<ImportRequ
             ));
         };
         if let Some(resolved) = relative_to(&package, level, relative) {
-            return Ok(absolute(&resolved));
+            return Ok(absolute(resolved));
         }
     }
     Err(format!(
@@ -376,7 +394,7 @@ fn globals_package(argument: Option<&[Token<'_>]>) -> Option<GlobalsPackage> {
         Some([Token::Name("globals"), Token::Open(b'('), Token::Close]) => {
             return Some(GlobalsPackage::Importer);
         }
-        Some([Token::Open(b'{'), rest @ ..]) => dict_entries(rest)?,
+        Some(tokens @ [Token::Open(b'{'), ..]) => dict_entries(tokens)?,
         Some(_) => return None,
     };
     let value = |key: &str| {
@@ -406,24 +424,9 @@ fn globals_package(argument: Option<&[Token<'_>]>) -> Option<GlobalsPackage> {
 }
 
 fn dict_entries(tokens: &[Token<'_>]) -> Option<Vec<(String, Option<DictValue>)>> {
-    let closed = call_arguments(tokens);
-    let mut depth = 0_usize;
-    let balanced = tokens.iter().position(|token| {
-        if matches!(token, Token::Open(_)) {
-            depth += 1;
-        } else if *token == Token::Close {
-            if depth == 0 {
-                return true;
-            }
-            depth -= 1;
-        }
-        false
-    })?;
-    if balanced + 1 != tokens.len() {
-        return None;
-    }
-    closed
-        .into_iter()
+    let (_, inner) = grouped(tokens)?;
+    comma_separated(inner)
+        .filter(|entry| !entry.is_empty())
         .map(|entry| {
             let colon = top_level_position(entry, Token::Colon)?;
             let key = string_value(&entry[..colon])?;
@@ -446,10 +449,10 @@ fn relative_to(package: &str, level: usize, relative: &str) -> Option<String> {
     Some(base.join("."))
 }
 
-fn absolute(module: &str) -> ImportRequest {
+fn absolute(module: String) -> ImportRequest {
     ImportRequest {
         level: 0,
-        module: module.to_owned(),
+        module,
         member: None,
         wildcard: false,
     }

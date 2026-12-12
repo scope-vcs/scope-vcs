@@ -1,56 +1,46 @@
 use crate::api::{
-    LeaveRequestResponse, RepoSummaryResponse, RequestActivityPageResponse,
-    RequestAttentionMutationResponse, RequestCloseResponse, RequestDiscussionReplyResponse,
-    RequestDiscussionSummaryResponse, RequestInviteeMutationResponse, RequestMutationResponse,
-    RequestRatingResponse, RequestSummaryResponse,
+    RepoSummaryResponse, RequestActivityPageResponse, RequestDiscussionReplyResponse,
+    RequestDiscussionSummaryResponse, RequestMutationResponse, RequestSummaryResponse,
 };
+use crate::execution::emit;
 use serde::Serialize;
 
-pub struct RequestCommandOutcome {
+pub(super) fn emit_response(
     command: &'static str,
-    result: RequestCommandResult,
-    human_lines: Vec<String>,
+    repo: RepoSummaryResponse,
+    response: impl Serialize,
+    lines: Vec<String>,
+) -> anyhow::Result<()> {
+    #[derive(Serialize)]
+    struct RepoResponse<T> {
+        repo: RepoSummaryResponse,
+        response: T,
+    }
+    emit(command, &RepoResponse { repo, response }, lines)
 }
 
-impl RequestCommandOutcome {
-    pub(super) fn new(
-        command: &'static str,
-        result: RequestCommandResult,
-        human_lines: Vec<String>,
-    ) -> Self {
-        Self {
-            command,
-            result,
-            human_lines,
-        }
+pub(super) fn emit_target(
+    command: &'static str,
+    repo: RepoSummaryResponse,
+    request_id: String,
+    response: impl Serialize,
+    receipt: String,
+) -> anyhow::Result<()> {
+    #[derive(Serialize)]
+    struct TargetResponse<T> {
+        repo: RepoSummaryResponse,
+        request_id: String,
+        response: T,
     }
-
-    pub fn render(self) -> anyhow::Result<()> {
-        crate::execution::emit(self.command, &self.result, self.human_lines)
-    }
-}
-
-#[derive(Serialize)]
-#[serde(untagged)]
-pub(super) enum RequestCommandResult {
-    Started(StartResult),
-    Checkout(CheckoutResult),
-    Restack(RestackResult),
-    Diff(DiffResult),
-    Checks(ChecksResult),
-    Detail(Box<DetailResult>),
-    List(ListResult),
-    Mutation(MutationResult),
-    AutoMerge(RepoResponse<crate::api::RequestAutoMergeResponse>),
-    Invitee(RepoResponse<RequestInviteeMutationResponse>),
-    Leave(TargetResponse<LeaveRequestResponse>),
-    Close(TargetResponse<RequestCloseResponse>),
-    Discussion(DiscussionResult),
-    DiscussionReply(DiscussionReplyResult),
-    DiscussionList(DiscussionListResult),
-    Rating(TargetResponse<RequestRatingResponse>),
-    Attention(TargetResponse<RequestAttentionMutationResponse>),
-    NativeRevision(NativeRevisionResult),
+    emit(
+        command,
+        &TargetResponse {
+            repo,
+            request_id,
+            response,
+        },
+        vec![receipt],
+    )
 }
 
 #[derive(Serialize)]
@@ -92,23 +82,12 @@ pub(super) struct ListResult {
 }
 
 #[derive(Serialize)]
-pub(super) struct RepoResponse<T> {
-    pub(super) repo: RepoSummaryResponse,
-    pub(super) response: T,
-}
-
-#[derive(Serialize)]
-pub(super) struct TargetResponse<T> {
-    pub(super) repo: RepoSummaryResponse,
-    pub(super) request_id: String,
-    pub(super) response: T,
-}
-
-#[derive(Serialize)]
 pub(super) struct DiscussionResult {
     pub(super) repo: RepoSummaryResponse,
     pub(super) request_id: String,
     pub(super) discussion: RequestDiscussionSummaryResponse,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) reply: Option<RequestDiscussionReplyResponse>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) attachments: Vec<scope_api_contract::attachments::RequestAttachmentResponse>,
 }
@@ -118,16 +97,6 @@ pub(super) struct DiscussionListResult {
     pub(super) repo: RepoSummaryResponse,
     pub(super) request_id: String,
     pub(super) discussions: Vec<RequestDiscussionSummaryResponse>,
-}
-
-#[derive(Serialize)]
-pub(super) struct DiscussionReplyResult {
-    pub(super) repo: RepoSummaryResponse,
-    pub(super) request_id: String,
-    pub(super) discussion: RequestDiscussionSummaryResponse,
-    pub(super) reply: RequestDiscussionReplyResponse,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(super) attachments: Vec<scope_api_contract::attachments::RequestAttachmentResponse>,
 }
 
 #[derive(Serialize)]

@@ -4,7 +4,7 @@ use crate::{
 };
 use scope_domain::{policy::ScopePath, views::ZoneId};
 use scope_vcs::{ChangeId, FileMode, ObjectId, ZoneEntry};
-use sea_orm::{DatabaseBackend, QueryResult, Statement, Value};
+use sea_orm::QueryResult;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeSlabRecord {
@@ -16,10 +16,6 @@ pub struct NativeSlabRecord {
     pub min_seq: u64,
     pub max_seq: u64,
     pub compressed_bytes: u64,
-}
-
-pub(super) fn statement(sql: &str, values: Vec<Value>) -> Statement {
-    Statement::from_sql_and_values(DatabaseBackend::Postgres, sql, values)
 }
 
 pub(super) const SLAB_COLUMNS: &str = "repo_id, incarnation_id, zone_id, slab_id, object_key, \

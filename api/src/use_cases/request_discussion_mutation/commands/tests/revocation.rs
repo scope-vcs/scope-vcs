@@ -32,7 +32,7 @@ async fn a_new_reply_waiting_for_an_invitation_removal_is_denied() {
     let reply = tokio::spawn(async move {
         persist_reply(
             &requests,
-            CreateRequestDiscussionReplyCommand {
+            CreateRequestDiscussionReplyInput {
                 request_id: "req_1".into(),
                 discussion_id: create.id,
                 id: "reply_after_removal".into(),
@@ -40,9 +40,10 @@ async fn a_new_reply_waiting_for_an_invitation_removal_is_denied() {
                 client_reply_id: "client_reply_after_removal".into(),
                 body_markdown: "Reply".into(),
                 reply_to_reply_id: None,
-                wait_after_reply: false,
                 now_unix: 7,
             },
+            false,
+            None,
         )
         .await
     });

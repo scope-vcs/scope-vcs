@@ -6,25 +6,22 @@ use super::{
     persistence::{as_i32, as_i64, attachment_by_id, enum_string, insert_manifest},
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::statement;
 use crate::error::PostgresError;
 use scope_domain::requests::attachments::{
     RequestAttachment, RequestMediaChunk, RequestMediaObject,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+use sea_orm::ConnectionTrait;
 
-async fn lock_live_job<C>(
-    conn: &C,
+async fn lock_live_job(
+    conn: &impl ConnectionTrait,
     attachment_id: &str,
     lease_token: &str,
     lease_generation: u64,
     now_unix: u64,
-) -> Result<bool, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<bool, PostgresError> {
     Ok(conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_one_raw(statement(
             "SELECT * FROM scope_request_media_processing_jobs
          WHERE attachment_id = $1 AND state = 'Leased' AND lease_token = $2
            AND lease_generation = $3 AND lease_expires_at_unix > $4
@@ -36,8 +33,7 @@ where
                 as_i64(now_unix, "processing lease operation time")?.into(),
             ],
         ))
-        .await
-        .map_err(PostgresError::internal)?
+        .await?
         .is_some())
 }
 
@@ -72,8 +68,7 @@ pub(super) async fn lock_lease_attachment(
         return Ok(None);
     }
     let repository_exists = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_one_raw(statement(
             "SELECT 1 AS present FROM scope_repositories WHERE id = $1",
             [attachment.repository_id.clone().into()],
         ))
@@ -82,18 +77,14 @@ pub(super) async fn lock_lease_attachment(
     Ok(repository_exists.then_some(attachment))
 }
 
-pub(super) async fn save_attachment<C>(
-    conn: &C,
+pub(super) async fn save_attachment(
+    conn: &impl ConnectionTrait,
     attachment: &RequestAttachment,
     actual_derivative_bytes: Option<u64>,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     let image = attachment.image.as_ref();
     let video = attachment.video.as_ref();
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.execute_raw(statement(
         "UPDATE scope_request_media_attachments
          SET state = $2, failure_json = $3, detected_media_type = $4,
              original_validated_at_unix = $5, image_width = $6, image_height = $7,
@@ -159,19 +150,15 @@ pub(super) fn derivative_object(
     }
 }
 
-pub(super) async fn ensure_manifest_keys_reserved<C>(
-    conn: &C,
+pub(super) async fn ensure_manifest_keys_reserved(
+    conn: &impl ConnectionTrait,
     attachment_id: &str,
     lease_generation: u64,
     chunks: &[RequestMediaChunk],
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     for chunk in chunks {
         let reserved = conn
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .query_one_raw(statement(
                 "SELECT 1 AS present FROM scope_request_media_processing_objects
                  WHERE object_key = $1 AND attachment_id = $2
                    AND lease_generation = $3 AND state = 'Pending'
@@ -193,15 +180,12 @@ where
     Ok(())
 }
 
-pub(super) async fn insert_derivative<C>(
-    conn: &C,
+pub(super) async fn insert_derivative(
+    conn: &impl ConnectionTrait,
     attachment_id: &str,
     value: &CompletedRequestAttachmentDerivative,
     now_unix: u64,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     let derivative = &value.derivative;
     insert_manifest(
         conn,
@@ -212,8 +196,7 @@ where
         now_unix,
     )
     .await?;
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.execute_raw(statement(
         "INSERT INTO scope_request_media_derivatives (
             id, attachment_id, manifest_id, kind, media_type, size_bytes,
             sha256, width, height, duration_millis, created_at_unix
@@ -248,21 +231,17 @@ where
     Ok(())
 }
 
-pub(super) async fn adopt_manifest_keys<C>(
-    conn: &C,
+pub(super) async fn adopt_manifest_keys(
+    conn: &impl ConnectionTrait,
     attachment_id: &str,
     lease_generation: u64,
     manifest_id: &str,
     chunks: &[RequestMediaChunk],
     now_unix: u64,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     for chunk in chunks {
         let result = conn
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .execute_raw(statement(
                 "UPDATE scope_request_media_processing_objects
                  SET state = 'Adopted', manifest_id = $4, updated_at_unix = $5
                  WHERE object_key = $1 AND attachment_id = $2
@@ -285,14 +264,11 @@ where
     Ok(())
 }
 
-pub(super) async fn ensure_derivative_budget<C>(
-    conn: &C,
+pub(super) async fn ensure_derivative_budget(
+    conn: &impl ConnectionTrait,
     attachment: &RequestAttachment,
     actual_derivative_bytes: u64,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     let other_bytes = media_usage(conn, &attachment.repository_id, None, Some(&attachment.id))
         .await?
         .repository_bytes;
@@ -308,16 +284,12 @@ where
     Ok(())
 }
 
-pub(super) async fn complete_job<C>(
-    conn: &C,
+pub(super) async fn complete_job(
+    conn: &impl ConnectionTrait,
     attachment_id: &str,
     now_unix: u64,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+) -> Result<(), PostgresError> {
+    conn.execute_raw(statement(
         "UPDATE scope_request_media_processing_jobs
          SET state = 'Completed', lease_token = NULL, lease_expires_at_unix = NULL,
              updated_at_unix = $2 WHERE attachment_id = $1",

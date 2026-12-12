@@ -1,9 +1,5 @@
-use crate::api::ApiSession;
 mod journal;
-use crate::api::{
-    RequestTarget, finish_request_attachment, get_request_attachment,
-    get_request_attachment_limits, prepare_request_attachment, upload_request_attachment_part,
-};
+use crate::api::{RequestTarget, upload_request_attachment_part};
 use crate::display::terminal_text;
 use crate::error::CliError;
 use crate::unix_now;
@@ -38,7 +34,6 @@ pub(super) struct UploadedAttachments {
 impl UploadedAttachments {
     pub(super) fn complete_saved(
         self,
-        api: ApiSession<'_>,
         target: RequestTarget<'_>,
         wait: bool,
         mutation: Option<&journal::PendingMutation>,
@@ -46,7 +41,6 @@ impl UploadedAttachments {
     ) -> anyhow::Result<Vec<RequestAttachmentResponse>> {
         let attachments = if wait {
             wait_for_processing(
-                api,
                 target,
                 self.attachments,
                 recovery.clone(),
@@ -82,7 +76,6 @@ struct AttachmentFile {
 }
 
 pub(super) fn upload(
-    api: ApiSession<'_>,
     target: RequestTarget<'_>,
     attachment_target: RequestAttachmentTargetInput,
     paths: Vec<PathBuf>,
@@ -94,7 +87,7 @@ pub(super) fn upload(
         });
     }
 
-    let limits = get_request_attachment_limits(api, target)?;
+    let limits = target.attachment_limits()?;
     if paths.len() > limits.max_attachments_per_content {
         return Err(CliError::usage(format!(
             "at most {} attachments may be added to one request description or message",
@@ -107,7 +100,7 @@ pub(super) fn upload(
     let mut files = Vec::with_capacity(paths.len());
     let mut seen = BTreeSet::new();
     for path in paths {
-        let file = inspect_file(path, api.base_url, target, &target_json)?;
+        let file = inspect_file(path, target, &target_json)?;
         let max_bytes = match file.kind {
             RequestAttachmentKind::Photo => limits.max_photo_bytes,
             RequestAttachmentKind::Video => limits.max_video_bytes,
@@ -155,7 +148,7 @@ pub(super) fn upload(
             size_bytes: file.size_bytes,
             sha256: file.sha256.clone(),
         };
-        let prepared = match prepare_request_attachment(api, target, &prepare_request) {
+        let prepared = match target.prepare_attachment(&prepare_request) {
             Ok(prepared) => prepared,
             Err(error)
                 if crate::error::response(&error).code
@@ -163,12 +156,12 @@ pub(super) fn upload(
             {
                 prepare_request.operation_id =
                     rotate_upload_operation(&file.receipt_key, &prepare_request.operation_id)?;
-                prepare_request_attachment(api, target, &prepare_request)?
+                target.prepare_attachment(&prepare_request)?
             }
             Err(error) => return Err(error),
         };
         let attachment = if prepared.attachment.state == RequestAttachmentState::Prepared {
-            transfer_and_finish(api, target, file, &prepare_request, prepared)?
+            transfer_and_finish(target, file, &prepare_request, prepared)?
         } else {
             eprintln!(
                 "Reusing {} · {}",
@@ -186,7 +179,6 @@ pub(super) fn upload(
 }
 
 fn transfer_and_finish(
-    api: ApiSession<'_>,
     target: RequestTarget<'_>,
     file: &AttachmentFile,
     prepare_request: &PrepareRequestAttachmentRequest,
@@ -237,7 +229,6 @@ fn transfer_and_finish(
             } else {
                 if unix_now().saturating_add(15) >= transfer.expires_at_unix {
                     prepared = refresh_preparation(
-                        api,
                         target,
                         prepare_request,
                         &attachment_id,
@@ -246,7 +237,7 @@ fn transfer_and_finish(
                     continue 'transfer;
                 }
                 match upload_request_attachment_part(
-                    api.client,
+                    target.api.client,
                     &transfer.media_base_url,
                     &transfer.grant,
                     &transfer.upload_id,
@@ -264,7 +255,6 @@ fn transfer_and_finish(
                     }
                     Err(error) if is_expired_transfer_grant(&error) => {
                         prepared = refresh_preparation(
-                            api,
                             target,
                             prepare_request,
                             &attachment_id,
@@ -292,9 +282,7 @@ fn transfer_and_finish(
                 file.path.display()
             );
         }
-        return finish_request_attachment(
-            api,
-            target,
+        return target.finish_attachment(
             &attachment_id,
             &FinishRequestAttachmentRequest {
                 upload_id: transfer.upload_id,
@@ -305,7 +293,6 @@ fn transfer_and_finish(
 }
 
 fn refresh_preparation(
-    api: ApiSession<'_>,
     target: RequestTarget<'_>,
     request: &PrepareRequestAttachmentRequest,
     attachment_id: &str,
@@ -315,7 +302,7 @@ fn refresh_preparation(
     if *refreshes > 32 {
         bail!("attachment transfer grant expired too many times; retry the command");
     }
-    let refreshed = prepare_request_attachment(api, target, request)?;
+    let refreshed = target.prepare_attachment(request)?;
     if refreshed.attachment.id != attachment_id {
         bail!("attachment API changed the attachment for an existing operation ID");
     }
@@ -366,7 +353,6 @@ fn read_part(input: &mut File, part_bytes: usize) -> io::Result<Vec<u8>> {
 
 fn inspect_file(
     path: PathBuf,
-    api_url: &str,
     target: RequestTarget<'_>,
     target_json: &str,
 ) -> anyhow::Result<AttachmentFile> {
@@ -399,7 +385,7 @@ fn inspect_file(
         );
     }
     let receipt_key = fingerprint(&[
-        api_url,
+        target.api.base_url,
         target.owner,
         target.repo,
         target.request_id,
@@ -478,7 +464,6 @@ pub(super) fn markdown_reference(attachment: &RequestAttachmentResponse) -> Stri
 }
 
 fn wait_for_processing(
-    api: ApiSession<'_>,
     target: RequestTarget<'_>,
     mut attachments: Vec<RequestAttachmentResponse>,
     mut recovery: serde_json::Value,
@@ -486,16 +471,11 @@ fn wait_for_processing(
     poll_interval: Duration,
 ) -> anyhow::Result<Vec<RequestAttachmentResponse>> {
     let deadline = Instant::now() + timeout;
-    let mut last_states = attachments
-        .iter()
-        .map(|attachment| attachment.state)
-        .collect::<Vec<_>>();
     while attachments.iter().any(is_processing) && Instant::now() < deadline {
         thread::sleep(poll_interval);
         for index in 0..attachments.len() {
             if is_processing(&attachments[index]) {
-                let attachment_id = attachments[index].id.clone();
-                let loaded = match get_request_attachment(api, target, &attachment_id) {
+                let loaded = match target.attachment(&attachments[index].id) {
                     Ok(loaded) => loaded,
                     Err(error) => {
                         let mut response = crate::error::response(&error);
@@ -510,15 +490,14 @@ fn wait_for_processing(
                         )?);
                     }
                 };
-                attachments[index] = loaded;
-                if attachments[index].state != last_states[index] {
+                if loaded.state != attachments[index].state {
                     eprintln!(
                         "Processing {} · {:?}",
-                        terminal_text(&attachments[index].filename),
-                        attachments[index].state
+                        terminal_text(&loaded.filename),
+                        loaded.state
                     );
-                    last_states[index] = attachments[index].state;
                 }
+                attachments[index] = loaded;
             }
         }
     }

@@ -2,6 +2,7 @@ use crate::db::entities::decode_enum;
 pub(super) use crate::db::entities::encode_enum as enum_string;
 use crate::db::integer_columns::{i32_to_u32 as to_u32, i64_to_u64 as to_u64};
 pub(super) use crate::db::integer_columns::{u32_to_i32 as as_i32, u64_to_i64 as as_i64};
+use crate::db::statement;
 use crate::error::PostgresError;
 use scope_domain::requests::attachments::{
     RequestAttachment, RequestAttachmentBinding, RequestAttachmentBindingTarget,
@@ -10,7 +11,7 @@ use scope_domain::requests::attachments::{
     RequestAttachmentStoredObject, RequestAttachmentTarget, RequestAttachmentVideoMetadata,
     RequestMediaChunk, RequestMediaObject,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, QueryResult, Statement};
+use sea_orm::{ConnectionTrait, FromQueryResult, QueryResult};
 use std::collections::BTreeMap;
 
 #[derive(FromQueryResult)]
@@ -79,16 +80,12 @@ struct BindingRow {
     reply_id: Option<String>,
 }
 
-pub(super) async fn attachment_by_id<C>(
-    conn: &C,
+pub(super) async fn attachment_by_id(
+    conn: &impl ConnectionTrait,
     attachment_id: &str,
-) -> Result<Option<RequestAttachment>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Option<RequestAttachment>, PostgresError> {
     let Some(row) = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_one_raw(statement(
             "SELECT attachment.*, original.size_bytes AS original_size_bytes, original.sha256 AS original_sha256
              FROM scope_request_media_attachments attachment
              LEFT JOIN scope_request_media_manifests original ON original.id = attachment.original_manifest_id
@@ -104,16 +101,12 @@ where
     Ok(Some(attachment_from_row(row, derivatives)?))
 }
 
-pub(super) async fn live_attachment_with_bindings<C>(
-    conn: &C,
+pub(super) async fn live_attachment_with_bindings(
+    conn: &impl ConnectionTrait,
     attachment_id: &str,
-) -> Result<Option<(RequestAttachment, Vec<RequestAttachmentBinding>)>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Option<(RequestAttachment, Vec<RequestAttachmentBinding>)>, PostgresError> {
     let Some(row) = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_one_raw(statement(
             "SELECT attachment.*, original.size_bytes AS original_size_bytes, original.sha256 AS original_sha256,
                  COALESCE((
                      SELECT json_agg(derivative ORDER BY derivative.id)
@@ -160,8 +153,7 @@ pub(super) async fn attachments_for_request<C: ConnectionTrait>(
     conn: &C,
     request_id: &str,
 ) -> Result<Vec<RequestAttachment>, PostgresError> {
-    let rows = conn.query_all_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    let rows = conn.query_all_raw(statement(
         "SELECT attachment.*, original.size_bytes AS original_size_bytes, original.sha256 AS original_sha256
          FROM scope_request_media_attachments attachment
          LEFT JOIN scope_request_media_manifests original ON original.id = attachment.original_manifest_id
@@ -174,8 +166,7 @@ pub(super) async fn attachments_for_request<C: ConnectionTrait>(
         return Ok(Vec::new());
     }
     let mut derivatives: BTreeMap<String, Vec<RequestAttachmentDerivative>> = BTreeMap::new();
-    for row in conn.query_all_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    for row in conn.query_all_raw(statement(
         "SELECT derivative.* FROM scope_request_media_derivatives derivative
          JOIN scope_request_media_attachments attachment ON attachment.id = derivative.attachment_id
          WHERE attachment.request_id = $1 AND NOT EXISTS (
@@ -278,15 +269,11 @@ fn attachment_from_row(
     })
 }
 
-async fn derivatives_for_attachment<C>(
-    conn: &C,
+async fn derivatives_for_attachment(
+    conn: &impl ConnectionTrait,
     attachment_id: &str,
-) -> Result<Vec<RequestAttachmentDerivative>, PostgresError>
-where
-    C: ConnectionTrait,
-{
-    conn.query_all_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+) -> Result<Vec<RequestAttachmentDerivative>, PostgresError> {
+    conn.query_all_raw(statement(
         "SELECT * FROM scope_request_media_derivatives WHERE attachment_id = $1 ORDER BY id",
         [attachment_id.into()],
     ))
@@ -327,16 +314,12 @@ fn derivative_from_row(row: DerivativeRow) -> Result<RequestAttachmentDerivative
     })
 }
 
-pub(super) async fn manifest_by_id<C>(
-    conn: &C,
+pub(super) async fn manifest_by_id(
+    conn: &impl ConnectionTrait,
     manifest_id: &str,
-) -> Result<Option<RequestMediaObject>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Option<RequestMediaObject>, PostgresError> {
     let rows = conn
-        .query_all_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_all_raw(statement(
             "SELECT manifest.media_type, manifest.size_bytes, manifest.sha256,
                  chunk.chunk_index, chunk.object_key, chunk.plaintext_offset,
                  chunk.plaintext_size_bytes, chunk.sha256 AS chunk_sha256
@@ -387,19 +370,15 @@ where
     Ok(Some(object))
 }
 
-pub(super) async fn insert_manifest<C>(
-    conn: &C,
+pub(super) async fn insert_manifest(
+    conn: &impl ConnectionTrait,
     manifest_id: &str,
     attachment_id: &str,
     derivative_id: Option<&str>,
     object: &RequestMediaObject,
     now_unix: u64,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+) -> Result<(), PostgresError> {
+    conn.execute_raw(statement(
         "INSERT INTO scope_request_media_manifests (
             id, attachment_id, derivative_id, media_type, size_bytes, sha256, completed_at_unix
          ) VALUES ($1, $2, $3, $4, $5, $6, $7)",
@@ -415,8 +394,7 @@ where
     ))
     .await?;
     for chunk in &object.chunks {
-        conn.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        conn.execute_raw(statement(
             "INSERT INTO scope_request_media_manifest_chunks (
                 manifest_id, chunk_index, object_key, plaintext_offset,
                 plaintext_size_bytes, sha256
@@ -435,15 +413,11 @@ where
     Ok(())
 }
 
-pub(super) async fn bindings_for_attachment<C>(
-    conn: &C,
+pub(super) async fn bindings_for_attachment(
+    conn: &impl ConnectionTrait,
     attachment_id: &str,
-) -> Result<Vec<RequestAttachmentBinding>, PostgresError>
-where
-    C: ConnectionTrait,
-{
-    conn.query_all_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+) -> Result<Vec<RequestAttachmentBinding>, PostgresError> {
+    conn.query_all_raw(statement(
         "SELECT * FROM scope_request_media_bindings WHERE attachment_id = $1 ORDER BY target_key",
         [attachment_id.into()],
     ))
@@ -458,8 +432,7 @@ pub(super) async fn bindings_for_request<C: ConnectionTrait>(
     request_id: &str,
 ) -> Result<BTreeMap<String, Vec<RequestAttachmentBinding>>, PostgresError> {
     let mut bindings: BTreeMap<String, Vec<RequestAttachmentBinding>> = BTreeMap::new();
-    for row in conn.query_all_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    for row in conn.query_all_raw(statement(
         "SELECT binding.* FROM scope_request_media_bindings binding
          WHERE binding.request_id = $1 AND NOT EXISTS (
              SELECT 1 FROM scope_request_media_cleanup_jobs cleanup WHERE cleanup.attachment_id = binding.attachment_id

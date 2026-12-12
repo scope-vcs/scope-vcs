@@ -20,12 +20,6 @@ impl std::ops::Deref for GitRepo {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct GitCommandPlan {
-    pub args: Vec<String>,
-    pub env: Vec<(String, String)>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct GitChangedPath {
     pub status: String,
     pub path: String,

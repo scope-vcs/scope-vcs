@@ -1,43 +1,15 @@
 use scope_domain::requests::{
     CreateRequestDiscussionInput, CreateRequestDiscussionMutation,
     CreateRequestDiscussionReplyInput, CreateRequestDiscussionReplyMutation,
-    MarkRequestDiscussionReadInput, ReopenAndReplyToRequestDiscussionInput, RequestDiscussion,
-    RequestDiscussionReadState, RequestDiscussionTransitionInput, create_request_discussion,
-    create_request_discussion_reply, ensure_request_discussion_transition_allowed,
-    mark_request_discussion_read, reopen_and_reply_to_request_discussion,
-    reopen_request_discussion, resolve_request_discussion,
+    MarkRequestDiscussionReadInput, RequestDiscussion, RequestDiscussionReadState,
+    RequestDiscussionTransitionInput, create_request_discussion, create_request_discussion_reply,
+    ensure_request_discussion_transition_allowed, mark_request_discussion_read,
+    reopen_and_reply_to_request_discussion, reopen_request_discussion, resolve_request_discussion,
 };
 use scope_postgres::{
     db::{RequestStore, RequestTransaction},
     error::PostgresError,
 };
-
-#[derive(Clone, Debug)]
-pub(crate) struct CreateRequestDiscussionReplyCommand {
-    pub(crate) request_id: String,
-    pub(crate) discussion_id: String,
-    pub(crate) id: String,
-    pub(crate) actor_user_id: String,
-    pub(crate) client_reply_id: String,
-    pub(crate) body_markdown: String,
-    pub(crate) reply_to_reply_id: Option<String>,
-    pub(crate) wait_after_reply: bool,
-    pub(crate) now_unix: u64,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct ReopenAndReplyToRequestDiscussionCommand {
-    pub(crate) request_id: String,
-    pub(crate) discussion_id: String,
-    pub(crate) reply_id: String,
-    pub(crate) actor_user_id: String,
-    pub(crate) event_id: String,
-    pub(crate) client_reply_id: String,
-    pub(crate) body_markdown: String,
-    pub(crate) reply_to_reply_id: Option<String>,
-    pub(crate) wait_after_reply: bool,
-    pub(crate) now_unix: u64,
-}
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum DiscussionTransition {
@@ -158,36 +130,8 @@ pub(crate) async fn persist_discussion_transition(
 
 pub(crate) async fn persist_reply(
     store: &RequestStore,
-    command: CreateRequestDiscussionReplyCommand,
-) -> Result<CreateRequestDiscussionReplyMutation, PostgresError> {
-    persist_reply_reopening(store, command, None).await
-}
-
-pub(crate) async fn persist_reopen_and_reply(
-    store: &RequestStore,
-    command: ReopenAndReplyToRequestDiscussionCommand,
-) -> Result<CreateRequestDiscussionReplyMutation, PostgresError> {
-    persist_reply_reopening(
-        store,
-        CreateRequestDiscussionReplyCommand {
-            request_id: command.request_id,
-            discussion_id: command.discussion_id,
-            id: command.reply_id,
-            actor_user_id: command.actor_user_id,
-            client_reply_id: command.client_reply_id,
-            body_markdown: command.body_markdown,
-            reply_to_reply_id: command.reply_to_reply_id,
-            wait_after_reply: command.wait_after_reply,
-            now_unix: command.now_unix,
-        },
-        Some(command.event_id),
-    )
-    .await
-}
-
-async fn persist_reply_reopening(
-    store: &RequestStore,
-    command: CreateRequestDiscussionReplyCommand,
+    command: CreateRequestDiscussionReplyInput,
+    wait_after_reply: bool,
     reopen_event_id: Option<String>,
 ) -> Result<CreateRequestDiscussionReplyMutation, PostgresError> {
     let tx = store
@@ -239,24 +183,14 @@ async fn persist_reply_reopening(
         Some(quoted_id) => tx.reply(quoted_id).await?,
         None => None,
     };
-    let wait_after_reply = command.wait_after_reply;
     let mutation = match reopen_event_id {
         Some(event_id) => reopen_and_reply_to_request_discussion(
             tx.request().clone(),
             tx.actor(),
             discussion,
             quoted_reply.as_ref(),
-            ReopenAndReplyToRequestDiscussionInput {
-                request_id: command.request_id,
-                discussion_id: command.discussion_id,
-                reply_id: command.id,
-                actor_user_id: command.actor_user_id,
-                event_id,
-                client_reply_id: command.client_reply_id,
-                body_markdown: command.body_markdown,
-                reply_to_reply_id: command.reply_to_reply_id,
-                now_unix,
-            },
+            command,
+            event_id,
         )?,
         None => {
             let reply_id_exists = tx.reply(&command.id).await?.is_some();
@@ -266,16 +200,7 @@ async fn persist_reply_reopening(
                 discussion,
                 quoted_reply.as_ref(),
                 reply_id_exists,
-                CreateRequestDiscussionReplyInput {
-                    request_id: command.request_id,
-                    discussion_id: command.discussion_id,
-                    id: command.id,
-                    actor_user_id: command.actor_user_id,
-                    client_reply_id: command.client_reply_id,
-                    body_markdown: command.body_markdown,
-                    reply_to_reply_id: command.reply_to_reply_id,
-                    now_unix,
-                },
+                command,
             )?
         }
     };

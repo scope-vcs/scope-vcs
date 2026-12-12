@@ -13,6 +13,7 @@ use super::{
     },
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::statement;
 use crate::{
     db::{
         repo_change_notifications::POSTGRES_REPO_CHANGE_CHANNEL,
@@ -29,7 +30,7 @@ use scope_domain::requests::attachments::{
     validate_processing_completion, validate_processing_failure,
 };
 use scope_domain::views::ViewId;
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
+use sea_orm::{ConnectionTrait, TransactionTrait};
 
 const CLAIMABLE_JOBS: &str = "FROM scope_request_media_processing_jobs job
      JOIN scope_request_media_attachments attachment ON attachment.id = job.attachment_id
@@ -83,8 +84,7 @@ impl MediaStore {
         let admitted_kind = lane.admitted_kind().map(enum_string).transpose()?;
         let Some(candidate) = self
             .db
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .query_one_raw(statement(
                 format!(
                     "SELECT job.attachment_id, attachment.repository_id {CLAIMABLE_JOBS}
                      ORDER BY attachment.kind = 'Photo' DESC, job.available_at_unix,
@@ -102,8 +102,7 @@ impl MediaStore {
         let tx = self.db.begin().await?;
         lock_repository(&tx, &repository_id, RepositoryLock::Work).await?;
         let Some(job) = tx
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .query_one_raw(statement(
                 format!("SELECT job.* {CLAIMABLE_JOBS} FOR UPDATE OF job SKIP LOCKED"),
                 [
                     now.into(),
@@ -123,8 +122,7 @@ impl MediaStore {
             u32::try_from(job.try_get::<i32>("", "attempt")?).map_err(PostgresError::internal)?;
         let mut attachment = lock_attachment(&tx, &attachment_id).await?;
         if old_state == ProcessingJobState::Leased {
-            tx.execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            tx.execute_raw(statement(
                 "UPDATE scope_request_media_processing_objects
                  SET state = 'Orphaned', updated_at_unix = $3
                  WHERE attachment_id = $1 AND lease_generation = $2 AND state = 'Pending'",
@@ -167,8 +165,7 @@ impl MediaStore {
         let attempt = previous_attempt
             .checked_add(1)
             .ok_or_else(|| PostgresError::internal_message("processing attempt overflow"))?;
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        tx.execute_raw(statement(
             "UPDATE scope_request_media_processing_jobs
              SET state = 'Leased', lease_token = $2, lease_generation = $3,
                  lease_expires_at_unix = $4, attempt = $5, updated_at_unix = $6
@@ -209,8 +206,7 @@ impl MediaStore {
         validate_lease_grant(lease_token, now_unix, lease_expires_at_unix)?;
         let result = self
             .db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .execute_raw(statement(
                 "UPDATE scope_request_media_processing_jobs job
                  SET lease_expires_at_unix = $5, updated_at_unix = $4
                  WHERE job.attachment_id = $1 AND job.state = 'Leased'
@@ -240,8 +236,7 @@ impl MediaStore {
     ) -> Result<Option<RequestMediaObject>, PostgresError> {
         let valid = self
             .db
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .query_one_raw(statement(
                 "SELECT attachment.original_manifest_id
                  FROM scope_request_media_processing_jobs job
                  JOIN scope_request_media_attachments attachment ON attachment.id = job.attachment_id
@@ -297,8 +292,7 @@ impl MediaStore {
             return Ok(MediaLeaseMutation::LeaseLost);
         }
         if let Some(row) = tx
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .query_one_raw(statement(
                 "SELECT attachment_id, lease_generation, state
                  FROM scope_request_media_processing_objects WHERE object_key = $1 FOR UPDATE",
                 [object_key.into()],
@@ -318,8 +312,7 @@ impl MediaStore {
             tx.commit().await?;
             return Ok(MediaLeaseMutation::Applied(()));
         }
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        tx.execute_raw(statement(
             "INSERT INTO scope_request_media_processing_objects (
                 object_key, attachment_id, lease_generation, state,
                 created_at_unix, updated_at_unix
@@ -463,8 +456,7 @@ impl MediaStore {
         } else {
             ("Completed", command.now_unix)
         };
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        tx.execute_raw(statement(
             "UPDATE scope_request_media_processing_jobs
              SET state = $2, available_at_unix = $3, lease_token = NULL,
                  lease_expires_at_unix = NULL, updated_at_unix = $4
@@ -477,8 +469,7 @@ impl MediaStore {
             ],
         ))
         .await?;
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        tx.execute_raw(statement(
             "UPDATE scope_request_media_processing_objects
              SET state = 'Orphaned', updated_at_unix = $3
              WHERE attachment_id = $1 AND lease_generation = $2 AND state = 'Pending'",
@@ -530,8 +521,7 @@ impl MediaStore {
         let actor = request_actor(&tx, &repo, &request, actor_user_id).await?;
         let policy = actor.policy(&request, actor_user_id);
         let existing_operation = tx
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .query_one_raw(statement(
                 "SELECT 1 AS present FROM scope_request_media_retry_operations
                  WHERE attachment_id = $1 AND operation_id = $2",
                 [attachment_id.into(), operation_id.into()],
@@ -557,8 +547,7 @@ impl MediaStore {
         let next =
             retry_attachment_processing(&attachment, &request, actor, actor_user_id, now_unix)?;
         save_attachment(&tx, &next, None).await?;
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        tx.execute_raw(statement(
             "INSERT INTO scope_request_media_retry_operations (
                 attachment_id, operation_id, created_at_unix
              ) VALUES ($1, $2, $3)",
@@ -569,8 +558,7 @@ impl MediaStore {
             ],
         ))
         .await?;
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        tx.execute_raw(statement(
             "UPDATE scope_request_media_processing_jobs
              SET state = 'Queued', available_at_unix = $2, lease_token = NULL,
                  lease_expires_at_unix = NULL, attempt = 0, updated_at_unix = $2,
@@ -589,16 +577,12 @@ impl MediaStore {
     }
 }
 
-pub(super) async fn notify_attachment_change<C>(
-    conn: &C,
+pub(super) async fn notify_attachment_change(
+    conn: &impl ConnectionTrait,
     attachment: &RequestAttachment,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     let Some(row) = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_one_raw(statement(
             "SELECT repository.incarnation_id, request.audience
              FROM scope_repositories repository
              JOIN scope_requests request ON request.repo_id = repository.id
@@ -631,8 +615,7 @@ where
         "origin_id": "scope-postgres-request-media"
     })
     .to_string();
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.execute_raw(statement(
         format!("SELECT pg_notify('{POSTGRES_REPO_CHANGE_CHANNEL}', $1)"),
         [payload.into()],
     ))

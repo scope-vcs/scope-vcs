@@ -56,7 +56,7 @@ pub(crate) enum Relation {}
 
 impl ActiveModelBehavior for ActiveModel {}
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, sea_orm::FromQueryResult)]
 pub(crate) struct ChangeColumns {
     pub name: Option<String>,
     pub base_kind: Option<String>,

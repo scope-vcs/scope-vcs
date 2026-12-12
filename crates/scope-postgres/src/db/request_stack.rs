@@ -5,6 +5,7 @@ use super::{
     },
     request_rows::{request_by_id, save_request_row},
 };
+use crate::db::statement;
 use crate::error::PostgresError;
 use scope_domain::requests::{
     REQUEST_STACK_MAX_ANCESTORS, Request, RequestBase, RequestParentGitFacts,
@@ -70,8 +71,7 @@ impl RequestStore {
     ) -> Result<scope_domain::requests::RequestViewMains, PostgresError> {
         let Some(repository) = entities::repository::Entity::find_by_id(repo_id.to_string())
             .one(self.db.as_ref())
-            .await
-            .map_err(PostgresError::internal)?
+            .await?
         else {
             return Ok(Default::default());
         };
@@ -98,8 +98,7 @@ pub(super) async fn children<C: ConnectionTrait>(
         .filter(entities::request::Column::MergedAtUnix.is_null())
         .order_by_asc(entities::request::Column::Id)
         .all(conn)
-        .await
-        .map_err(PostgresError::internal)?
+        .await?
         .into_iter()
         .map(entities::request::Model::try_into_domain)
         .collect()
@@ -503,13 +502,13 @@ pub(super) async fn retarget_child(
     };
     super::request_rows::insert_request_event_row(tx, &mutation.event).await?;
     if mutation.effects.rebind_check_context {
-        tx.execute_raw(sea_orm::Statement::from_sql_and_values(sea_orm::DatabaseBackend::Postgres,
+        tx.execute_raw(statement(
             "UPDATE scope_request_check_evaluations SET base_version = $2 WHERE id = (SELECT current_check_evaluation_id FROM scope_requests WHERE id = $1)",
-            [request.id.clone().into(), super::integer_columns::u64_to_i64(request.change()?.base_version, "request base version")?.into()])).await.map_err(PostgresError::internal)?;
+            [request.id.clone().into(), super::integer_columns::u64_to_i64(request.change()?.base_version, "request base version")?.into()])).await?;
     }
-    tx.execute_raw(sea_orm::Statement::from_sql_and_values(sea_orm::DatabaseBackend::Postgres,
+    tx.execute_raw(statement(
         "UPDATE scope_request_auto_merge_intents SET next_attempt_at_unix = $2 WHERE request_id = $1 AND status = 'Active'",
-        [request.id.clone().into(), super::integer_columns::u64_to_i64(now_unix, "auto-merge wake time")?.into()])).await.map_err(PostgresError::internal)?;
+        [request.id.clone().into(), super::integer_columns::u64_to_i64(now_unix, "auto-merge wake time")?.into()])).await?;
     refresh_descendants(tx, &request, now_unix, stopped).await?;
     Ok(request)
 }

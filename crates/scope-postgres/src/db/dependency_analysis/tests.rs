@@ -1,4 +1,5 @@
 use super::*;
+use crate::db::statement;
 use crate::db::{MetadataStore, TestDatabaseTarget};
 use scope_domain::dependency_analysis::DEPENDENCY_ANALYZER_VERSION;
 use scope_domain::{
@@ -73,8 +74,7 @@ async fn seed_repository(store: &MetadataStore, repository: Repository, main: ch
 async fn advance_main(store: &MetadataStore, repo_id: &str, main: char, repo_seq: i64) {
     store
         .db
-        .execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .execute_raw(statement(
             "INSERT INTO scope_vcs_main_states (repo_id, main_oid, repo_seq) VALUES ($1, $2, $3)",
             [
                 repo_id.into(),

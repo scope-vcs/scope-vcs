@@ -1,6 +1,7 @@
 use super::super::integer_columns::u64_to_i64;
+use crate::db::statement;
 use crate::error::PostgresError;
-use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement, Value};
+use sea_orm::{ConnectionTrait, FromQueryResult, Value};
 
 pub(in crate::db) struct GitHubReadQueue {
     pub table: &'static str,
@@ -59,8 +60,7 @@ impl GitHubReadQueue {
             .collect::<Vec<_>>()
             .join(" AND ");
         let time = format!("{label} time");
-        Ok(R::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        Ok(R::find_by_statement(statement(
             format!(
                 "UPDATE {table} read
                     SET attempts = read.attempts + 1, next_attempt_at_unix = $2
@@ -109,12 +109,7 @@ impl GitHubReadQueue {
                 )
             }
         };
-        conn.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            sql,
-            values,
-        ))
-        .await?;
+        conn.execute_raw(statement(sql, values)).await?;
         Ok(())
     }
 }

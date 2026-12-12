@@ -3,22 +3,11 @@ import type {
   RepoInviteInput,
   DeleteRepoMemberInput,
   RepoParams,
-  SetRepoGitHubMainPublicationInput,
-  SetRepoGitHubRequiredChecksInput,
-  SetRepoGitHubReviewBotsInput,
-  SetRepoGitHubReviewBotPullRequestsInput,
-  SetRepoGitHubReviewRequestCommentInput,
-  SetRepoGitHubRunImportCountInput,
-  StartRepoGitHubIssueImportInput,
   UpdateRepoMemberInput,
   UpdateRepoMetadataInput,
 } from '@/api/types'
 import type {
   DeleteRepoResponse,
-  GitHubChecksResponse,
-  GitHubConnectionResponse,
-  GitHubConnectionTestResponse,
-  GitHubAuthorizeResponse,
   RepositoryCollaborationResponse,
   RepositoryInviteLinkResponse,
   RepositoryInviteResponse,
@@ -29,24 +18,16 @@ import { PageErrorAlert } from '@/components/page-error-alert'
 import { SectionRow, SectionRows } from '@/components/section-rows'
 import { TypedConfirmationDialog } from '@/components/typed-confirmation-dialog'
 import { storeHomeFlash } from '@/lib/home-flash'
-import { resourceErrorMessage, type CachedResource } from '@/lib/use-cached-resource'
+import { resourceErrorMessage } from '@/lib/use-cached-resource'
 import { ShieldCheck } from 'lucide-react'
 import { useNavigate, useRouter } from '@tanstack/react-router'
-import { useReducer, useState, type ReactNode } from 'react'
-import {
-  RepositoryMembersSection,
-} from './repo-members-section'
+import { useState, type ReactNode } from 'react'
+import { RepositoryMembersSection } from './repo-members-section'
 import { MemberAccessSummary } from './repo-member-permissions'
-import { RepoCiSection } from './repo-ci-section'
 import { RepositoryMetadataForm } from './repository-metadata-form'
 import { AccessSection, DangerZoneSection } from './repo-settings-sections'
 import { useRepoLayout, useRepoSummaryRetention, useRepoViews } from './repo-layout-context'
 import { RepositoryViewsSection } from './repo-views-section'
-import {
-  initialRepoSettingsPageState,
-  repoSettingsPageReducer,
-} from './repo-settings-state'
-import { mutateSettings } from './settings-mutation'
 
 export function RepoSettingsPage({
   createInvite,
@@ -58,21 +39,8 @@ export function RepoSettingsPage({
   dependencyCheck,
   collaborationLoading,
   deleteRepo,
-  confirmPublicGitHub,
-  disconnectGitHub,
-  github,
-  githubChecks,
+  ci,
   params,
-  setGitHubMainPublication,
-  setGitHubRequiredChecks,
-  setGitHubReviewBots,
-  setGitHubReviewBotPullRequests,
-  setGitHubReviewRequestComment,
-  setGitHubRunImportCount,
-  startGitHubAuthorization,
-  startGitHubIssueImport,
-  startGitHubRunImport,
-  testGitHubConnection,
   updateMember,
   updateMetadata,
   visibilityLog,
@@ -88,35 +56,8 @@ export function RepoSettingsPage({
   dependencyCheck?: ReactNode
   collaborationLoading: boolean
   deleteRepo: (params: RepoParams) => Promise<DeleteRepoResponse>
-  confirmPublicGitHub: (params: RepoParams) => Promise<GitHubConnectionResponse>
-  disconnectGitHub: (params: RepoParams) => Promise<GitHubConnectionResponse>
-  github: GitHubConnectionResponse | null
-  githubChecks: CachedResource<GitHubChecksResponse>
+  ci: ReactNode
   params: RepoParams
-  setGitHubMainPublication: (
-    input: SetRepoGitHubMainPublicationInput,
-  ) => Promise<GitHubConnectionResponse>
-  setGitHubRequiredChecks: (
-    input: SetRepoGitHubRequiredChecksInput,
-  ) => Promise<GitHubConnectionResponse>
-  setGitHubReviewBots: (
-    input: SetRepoGitHubReviewBotsInput,
-  ) => Promise<GitHubConnectionResponse>
-  setGitHubReviewBotPullRequests: (
-    input: SetRepoGitHubReviewBotPullRequestsInput,
-  ) => Promise<GitHubConnectionResponse>
-  setGitHubReviewRequestComment: (
-    input: SetRepoGitHubReviewRequestCommentInput,
-  ) => Promise<GitHubConnectionResponse>
-  setGitHubRunImportCount: (
-    input: SetRepoGitHubRunImportCountInput,
-  ) => Promise<GitHubConnectionResponse>
-  startGitHubAuthorization: (params: RepoParams) => Promise<GitHubAuthorizeResponse>
-  startGitHubIssueImport: (
-    input: StartRepoGitHubIssueImportInput,
-  ) => Promise<GitHubConnectionResponse>
-  startGitHubRunImport: (params: RepoParams) => Promise<GitHubConnectionResponse>
-  testGitHubConnection: (params: RepoParams) => Promise<GitHubConnectionTestResponse>
   updateMember: (input: UpdateRepoMemberInput) => Promise<RepositoryMemberResponse>
   updateMetadata: (input: UpdateRepoMetadataInput) => Promise<RepoSummaryResponse>
   visibilityLog?: ReactNode
@@ -127,25 +68,24 @@ export function RepoSettingsPage({
   const summary = useRepoSummaryRetention()
   const views = useRepoViews()
   const readsFullView = views.full !== null && views.mayRead(repo.access.view, views.full)
-  const [state, dispatch] = useReducer(
-    repoSettingsPageReducer,
-    initialRepoSettingsPageState,
-  )
-  const { deleteError, deleteTarget } = state
+  const [deleteTarget, setDeleteTarget] = useState<RepoSummaryResponse | null>(null)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
   const [refreshError, setRefreshError] = useState<string | null>(null)
 
   async function mutateAndRefresh<T>(mutation: Promise<T>) {
     setRefreshError(null)
-    return mutateSettings(mutation, () => {
+    const result = await mutation
+    void Promise.resolve().then(() => {
       summary.refresh()
       return router.invalidate()
-    }, () => {
+    }).catch(() => {
       setRefreshError('Your change was saved, but the updated settings could not be loaded. Refresh to try again.')
     })
+    return result
   }
 
   async function deleteRepository(target: RepoSummaryResponse) {
-    dispatch({ repo: target, type: 'deleteStarted' })
+    setDeleteError(null)
     try {
       await deleteRepo({
         owner: target.owner_handle,
@@ -156,30 +96,9 @@ export function RepoSettingsPage({
       summary.forget()
       void router.invalidate().catch(() => undefined)
     } catch (error) {
-      dispatch({
-        message: resourceErrorMessage(error, 'Repository deletion failed.'),
-        type: 'deleteFailed',
-      })
+      setDeleteError(resourceErrorMessage(error, 'Repository deletion failed.'))
       throw error
     }
-  }
-
-  async function createMemberInvite(input: CreateRepoInviteInput) {
-    return mutateAndRefresh(createInvite(input))
-  }
-
-  async function updateRepositoryMember(input: UpdateRepoMemberInput) {
-    return mutateAndRefresh(updateMember(input))
-  }
-
-  async function removeRepositoryMember(memberUserId: string) {
-    return mutateAndRefresh(
-      deleteMember({ ...params, member_user_id: memberUserId }),
-    )
-  }
-
-  async function removeRepositoryInvite(inviteId: string) {
-    return mutateAndRefresh(deleteInvite({ ...params, invite_id: inviteId }))
   }
 
   return (
@@ -216,27 +135,10 @@ export function RepoSettingsPage({
 
       {readsFullView && visibilityLog}
 
-      {readsFullView && (
-        <RepoCiSection
-          checks={githubChecks}
-          confirmPublic={() => confirmPublicGitHub(params)}
-          disconnect={() => disconnectGitHub(params)}
-          github={github}
-          setMainPublication={(enabled) => setGitHubMainPublication({ ...params, enabled })}
-          setRequiredChecks={(names) => setGitHubRequiredChecks({ ...params, names })}
-          setReviewBots={(bots) => setGitHubReviewBots({ ...params, bots })}
-          setReviewBotPullRequests={(enabled) => setGitHubReviewBotPullRequests({ ...params, enabled })}
-          setReviewRequestComment={(comment) => setGitHubReviewRequestComment({ ...params, comment })}
-          setRunImportCount={(count) => setGitHubRunImportCount({ ...params, count })}
-          startAuthorization={() => startGitHubAuthorization(params)}
-          startIssueImport={(view) => startGitHubIssueImport({ ...params, view })}
-          startRunImport={() => startGitHubRunImport(params)}
-          testConnection={() => testGitHubConnection(params)}
-        />
-      )}
+      {readsFullView && ci}
 
       {repo.access.actor === 'Owner' && (
-        <DangerZoneSection onDelete={() => dispatch({ repo, type: 'deleteTargetChanged' })} />
+        <DangerZoneSection onDelete={() => setDeleteTarget(repo)} />
       )}
 
       {repo.access.actor === 'Member' && (
@@ -258,16 +160,14 @@ export function RepoSettingsPage({
       {collaboration && (
         <RepositoryMembersSection
           collaboration={collaboration}
-          createInvite={createMemberInvite}
-          createInviteLink={(inviteId) =>
-            createInviteLink({ ...params, invite_id: inviteId })}
-          deleteInvite={removeRepositoryInvite}
-          sendInviteEmail={(inviteId) =>
-            mutateAndRefresh(sendInviteEmail({ ...params, invite_id: inviteId }))}
-          deleteMember={removeRepositoryMember}
+          createInvite={(input) => mutateAndRefresh(createInvite(input))}
+          createInviteLink={(invite_id) => createInviteLink({ ...params, invite_id })}
+          deleteInvite={(invite_id) => mutateAndRefresh(deleteInvite({ ...params, invite_id }))}
+          sendInviteEmail={(invite_id) => mutateAndRefresh(sendInviteEmail({ ...params, invite_id }))}
+          deleteMember={(member_user_id) => mutateAndRefresh(deleteMember({ ...params, member_user_id }))}
           params={params}
           repo={repo}
-          updateMember={updateRepositoryMember}
+          updateMember={(input) => mutateAndRefresh(updateMember(input))}
         />
       )}
 
@@ -276,9 +176,7 @@ export function RepoSettingsPage({
           confirmLabel="Delete"
           confirmation={deleteTarget.name}
           error={deleteError}
-          onCancel={() =>
-            dispatch({ repo: null, type: 'deleteTargetChanged' })
-          }
+          onCancel={() => setDeleteTarget(null)}
           onConfirm={() => deleteRepository(deleteTarget)}
           purpose="permanently delete this repository"
           subject={deleteTarget.id}

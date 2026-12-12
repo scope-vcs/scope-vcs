@@ -1,6 +1,5 @@
 use super::*;
 use crate::api::ApiSession;
-use crate::api::{RequestFileDiffParams, request_file_diff, request_revisions};
 use crate::display::terminal_text;
 use args::{RequestCheckoutArgs, RequestCiArgs, RequestDiffArgs};
 use scope_api_contract::{CommitFileResponse, RequestRevisionInspectionState};
@@ -9,7 +8,7 @@ pub(super) fn checkout_request(
     git_repo: &GitRepo,
     api: ApiSession<'_>,
     args: RequestCheckoutArgs,
-) -> anyhow::Result<RequestCommandOutcome> {
+) -> anyhow::Result<()> {
     let (context, _, detail) = load_exact_request(Some(git_repo), api, args.target)?;
     change::request_change(&detail.request)?;
     if context.target.remote.is_empty() {
@@ -32,7 +31,7 @@ pub(super) fn diff_request(
     git_repo: Option<&GitRepo>,
     api: ApiSession<'_>,
     args: RequestDiffArgs,
-) -> anyhow::Result<RequestCommandOutcome> {
+) -> anyhow::Result<()> {
     if args.comparison == Some(args::ComparisonArg::Commit) && args.commit.is_none() {
         return Err(crate::error::CliError::usage(
             "--comparison commit requires --commit and --revision",
@@ -48,15 +47,13 @@ pub(super) fn diff_request(
     }
     let (context, request_id, detail) = load_exact_request(git_repo, api, args.target)?;
     change::request_change(&detail.request)?;
-    let target = api_target(&context, &request_id);
+    let target = context.request(api, &request_id);
     let comparison_mode = args.comparison.unwrap_or(if args.commit.is_some() {
         args::ComparisonArg::Commit
     } else {
         args::ComparisonArg::Request
     });
-    let revisions = request_revisions(
-        api,
-        target,
+    let revisions = target.revisions(
         args.revision.as_deref(),
         args.commit.as_deref(),
         Some(comparison_mode.wire()),
@@ -142,16 +139,8 @@ pub(super) fn diff_request(
                     path,
                 } => (source, commit_oid, path),
             };
-            let diff = request_file_diff(
-                api,
-                RequestFileDiffParams {
-                    target,
-                    revision: source.revision,
-                    commit: source.commit,
-                    comparison: comparison_mode.wire(),
-                    path,
-                },
-            )?;
+            let diff =
+                target.file_diff(source.revision, source.commit, comparison_mode.wire(), path)?;
             lines.extend(super::diff::file_diff_lines(&diff));
             files.push(InspectedFile { commit_oid, diff });
         }
@@ -159,16 +148,16 @@ pub(super) fn diff_request(
     } else {
         lines.push("No visible request revisions.".to_string());
     }
-    Ok(RequestCommandOutcome::new(
+    emit(
         "request.diff",
-        RequestCommandResult::Diff(DiffResult {
+        &DiffResult {
             repo: context.repo,
             request_id,
             revisions,
             files,
-        }),
+        },
         lines,
-    ))
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -293,31 +282,32 @@ pub(super) fn request_ci(
     git_repo: Option<&GitRepo>,
     api: ApiSession<'_>,
     args: RequestCiArgs,
-) -> anyhow::Result<RequestCommandOutcome> {
+) -> anyhow::Result<()> {
     let (context, request_id, detail) = load_exact_request(git_repo, api, args.target)?;
     change::request_change(&detail.request)?;
-    let target = api_target(&context, &request_id);
+    let target = context.request(api, &request_id);
     let checks = if args.approve {
         let head = match args.head {
             Some(head) => head,
-            None => crate::api::request_checks(api, target)?
+            None => target
+                .checks()?
                 .head_oid
                 .map(|oid| oid.as_str().to_string())
                 .context("Scope did not report a head to approve; pass --head")?,
         };
         let expected_head_oid = crate::api::GitOid::try_from(head.as_str())
             .map_err(|error| anyhow::anyhow!("--head: {error}"))?;
-        crate::api::approve_request_checks(api, target, expected_head_oid)?
+        target.approve_checks(expected_head_oid)?
     } else {
-        crate::api::request_checks(api, target)?
+        target.checks()?
     };
     let lines = super::render::request_checks_lines(&checks);
-    Ok(RequestCommandOutcome::new(
+    emit(
         "request.ci",
-        RequestCommandResult::Checks(ChecksResult {
+        &ChecksResult {
             repo: context.repo,
             checks,
-        }),
+        },
         lines,
-    ))
+    )
 }

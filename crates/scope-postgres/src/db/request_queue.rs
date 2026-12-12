@@ -6,8 +6,9 @@ use super::{
     request_ratings::author_standings,
     request_rows::{RequestListModel, RequestListReader},
 };
+use crate::db::statement;
 use crate::{
-    db::integer_columns::{i64_to_u64, u64_to_i64},
+    db::integer_columns::{i64_to_u64, optional_i64_to_u64, u64_to_i64},
     error::PostgresError,
 };
 use scope_domain::{
@@ -22,7 +23,7 @@ use scope_domain::{
     },
     views::Views,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement};
+use sea_orm::{ConnectionTrait, FromQueryResult};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
@@ -224,8 +225,7 @@ async fn read_queue_section_rows<C: ConnectionTrait>(
         .transpose()?;
     let after_id = input.after.map(|cursor| cursor.request_id.clone());
     let limit = input.limit.min((REQUEST_LIST_MAX_PAGE_SIZE + 1) as u64);
-    let rows = QueueModel::find_by_statement(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    let rows = QueueModel::find_by_statement(statement(
         sql.to_string(),
         [
             input.repo_id.into(),
@@ -383,7 +383,10 @@ impl QueueModel {
                 })?,
                 "request attention position",
             )?,
-            snoozed_until_unix: optional_u64(self.snoozed_until_unix, "request snooze time")?,
+            snoozed_until_unix: optional_i64_to_u64(
+                self.snoozed_until_unix,
+                "request snooze time",
+            )?,
             updated_at_unix: i64_to_u64(
                 self.attention_updated_at_unix.ok_or_else(|| {
                     PostgresError::internal_message("attention row is missing its update time")
@@ -420,10 +423,6 @@ impl QueueModel {
             )?,
         }))
     }
-}
-
-fn optional_u64(value: Option<i64>, field: &str) -> Result<Option<u64>, PostgresError> {
-    value.map(|value| i64_to_u64(value, field)).transpose()
 }
 
 pub(super) fn escaped_search_pattern(value: &str) -> String {
@@ -621,8 +620,7 @@ async fn next_snooze_expiry<C: ConnectionTrait>(
     let Some(viewer_user_id) = viewer_user_id else {
         return Ok(None);
     };
-    let result = NextAttention::find_by_statement(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    let result = NextAttention::find_by_statement(statement(
         "SELECT MIN(a.snoozed_until_unix) AS next_attention_at_unix
          FROM scope_request_attention_states a
          JOIN scope_requests r ON r.id = a.request_id
@@ -638,15 +636,14 @@ async fn next_snooze_expiry<C: ConnectionTrait>(
     .one(conn)
     .await?
     .ok_or_else(|| PostgresError::internal_message("snooze expiry query returned no row"))?;
-    optional_u64(result.next_attention_at_unix, "request snooze time")
+    optional_i64_to_u64(result.next_attention_at_unix, "request snooze time")
 }
 
 const QUEUE_SQL: &str = r#"
 WITH facts AS (
     SELECT r.id, r.name, r.ask_number, r.title, r.author_user_id, r.author_role, r.audience,
         r.head_oid, r.base_kind, r.review_base_oid, r.parent_request_id, r.parent_revision_id, r.parent_head_oid, r.base_version, r.main_ancestor_oid, r.stack_status, r.stack_depth, r.pushed_at_unix, r.submitted_at_unix, r.closed_at_unix, r.merged_at_unix,
-        r.created_at_unix, r.updated_at_unix, r.activity_version, r.pushed_at_unix IS NOT NULL AS has_pushed_head,
-        r.ask_number IS NOT NULL AND r.pushed_at_unix IS NULL AS awaits_change,
+        r.created_at_unix, r.updated_at_unix, r.activity_version,
         GREATEST(r.updated_at_unix,
             CASE WHEN $3 THEN COALESCE(a.updated_at_unix, 0) ELSE 0 END,
             CASE WHEN $3 AND a.state = 'snoozed' AND a.snoozed_until_unix <= $6
@@ -676,19 +673,10 @@ WITH facts AS (
         OR r.description_markdown ILIKE $4::text ESCAPE '\'
         OR r.ask_text_markdown ILIKE $4::text ESCAPE '\'
       )
-), classified AS (
-    SELECT facts.*, {queue_placement} AS queue_section
-    FROM facts
 )
-SELECT id, name, ask_number, title, author_user_id, author_role, audience, head_oid, base_kind, review_base_oid, parent_request_id, parent_revision_id, parent_head_oid, base_version, main_ancestor_oid, stack_status, stack_depth,
-    pushed_at_unix, submitted_at_unix, closed_at_unix, merged_at_unix, created_at_unix, updated_at_unix,
-    activity_version, attention_at_unix, has_pushed_head, awaits_change, viewer_is_invitee,
-    attention_state,
-    attention_reason, through_activity_version, snoozed_until_unix,
-    attention_updated_at_unix, attention_revision, claimer_user_id, claimed_at_unix,
-    claim_updated_at_unix
-FROM classified
-WHERE queue_section = $5
+SELECT *
+FROM facts
+WHERE {queue_placement} = $5
   AND ($7::bigint IS NULL OR attention_at_unix < $7 OR (attention_at_unix = $7 AND id > $8))
 ORDER BY attention_at_unix DESC, id ASC
 LIMIT $9

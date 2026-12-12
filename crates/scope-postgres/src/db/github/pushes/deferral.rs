@@ -1,3 +1,4 @@
+use crate::db::statement;
 use crate::{
     db::{
         RequestStore,
@@ -6,7 +7,7 @@ use crate::{
     error::PostgresError,
 };
 use scope_domain::requests::github_recheck_at;
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
+use sea_orm::{ConnectionTrait, TransactionTrait};
 
 impl RequestStore {
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "defer_github_branch_deletion"))]
@@ -19,8 +20,7 @@ impl RequestStore {
     ) -> Result<(), PostgresError> {
         let tx = self.db.begin().await?;
         let Some(claimed) = tx
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .query_one_raw(statement(
                 "SELECT created_at_unix FROM scope_github_pushes
                   WHERE id = $1 AND claim_token = $2 AND state = 'running' AND kind = 'delete'
                     FOR UPDATE",
@@ -35,8 +35,7 @@ impl RequestStore {
             "GitHub push queue time",
         )?;
         let recheck_at_unix = github_recheck_at(queued_at_unix, now_unix);
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        tx.execute_raw(statement(
             "UPDATE scope_github_pushes
                 SET state = 'queued', lease_until_unix = NULL, claim_token = NULL,
                     attempts = attempts - 1, next_attempt_at_unix = $2, last_error = $3,

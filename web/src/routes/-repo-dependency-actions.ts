@@ -13,7 +13,7 @@ import {
   parseRepoDependencyFileInput,
   parseRepoDependencyReachabilityInput,
   parseRepoDependencyWhatIfInput,
-  parseRepoRequestDependencyDiffInput,
+  parseRequestParams,
   parseRepoViewDependencyFileInput,
 } from '@/api/request-inputs'
 import type { ViewFileDependencyResult } from '@/features/repo-detail/repository-file-dependencies-model'
@@ -41,7 +41,7 @@ export const loadRepositoryDependencyWhatIf = createServerFn({ method: 'POST' })
   .handler(({ data }) => loadRepoDependencyWhatIfForRequest(data, getRequest().signal))
 
 export const loadRepositoryRequestDependencies = createServerFn({ method: 'GET' })
-  .validator(parseRepoRequestDependencyDiffInput)
+  .validator(parseRequestParams)
   .handler(({ data }) => loadRepoRequestDependenciesForRequest(data, getRequest().signal))
 
 export const loadRepositoryViewDependencyFile = createServerFn({ method: 'GET' })

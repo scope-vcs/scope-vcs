@@ -3,6 +3,7 @@ use super::{
     integer_columns,
     joined_rows::{joined, prefixed_columns},
 };
+use crate::db::statement;
 use crate::error::PostgresError;
 use scope_domain::{
     repository::{
@@ -13,8 +14,8 @@ use scope_domain::{
     views::ViewId,
 };
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseTransaction, EntityTrait,
-    FromQueryResult, IdenStatic, QueryFilter, QueryResult, QuerySelect, Statement,
+    ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait, FromQueryResult, IdenStatic,
+    QueryFilter, QueryResult, QuerySelect,
 };
 
 #[derive(FromQueryResult)]
@@ -281,8 +282,7 @@ async fn query_access<C: ConnectionTrait>(
     viewer_user_id: Option<&str>,
 ) -> Result<Vec<QueryResult>, PostgresError> {
     Ok(conn
-        .query_all_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_all_raw(statement(
             access_sql(),
             [repo_id.into(), viewer_user_id.into()],
         ))

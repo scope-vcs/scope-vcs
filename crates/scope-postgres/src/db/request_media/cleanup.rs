@@ -6,9 +6,10 @@ use super::{
     persistence::{as_i32, as_i64},
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::statement;
 use crate::{error::PostgresError, job_trace::QueuedTrace};
 use scope_domain::requests::attachments::{RequestAttachmentCleanupLease, validate_lease_grant};
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
+use sea_orm::{ConnectionTrait, TransactionTrait};
 
 use super::locks::{lock_attachment_row, lock_processing_job};
 use orphan_claim::claim_orphan_objects;
@@ -29,8 +30,7 @@ impl MediaStore {
         reconcile_completed_inventories(self.db.as_ref(), now_unix).await?;
         let candidates = self
             .db
-            .query_all_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .query_all_raw(statement(
                 "SELECT attachment.id, attachment.repository_id,
                         CASE WHEN attachment.state = 'Prepared'
                              THEN 'IncompleteUploadExpired'
@@ -72,8 +72,7 @@ impl MediaStore {
             }
             let available_at = cleanup_available_at(&tx, &attachment_id, now_unix).await?;
             let result = tx
-                .execute_raw(Statement::from_sql_and_values(
-                    DatabaseBackend::Postgres,
+                .execute_raw(statement(
                     "INSERT INTO scope_request_media_cleanup_jobs (
                         attachment_id, repository_id, reason, state, available_at_unix,
                         created_at_unix, updated_at_unix
@@ -137,8 +136,7 @@ impl MediaStore {
         validate_lease_grant(lease_token, now_unix, lease_expires_at_unix)?;
         let updated = self
             .db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .execute_raw(statement(
                 "UPDATE scope_request_media_cleanup_jobs
                  SET lease_expires_at_unix = $5, updated_at_unix = $4
                  WHERE attachment_id = $1 AND state = 'Leased' AND lease_token = $2
@@ -157,8 +155,7 @@ impl MediaStore {
         }
         let orphan_updated = self
             .db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .execute_raw(statement(
                 "UPDATE scope_request_media_orphan_cleanup_leases
                  SET lease_expires_at_unix = $5, updated_at_unix = $4
                  WHERE attachment_id = $1 AND lease_token = $2 AND lease_generation = $3
@@ -200,8 +197,7 @@ impl MediaStore {
                 tx.commit().await?;
                 return Ok(MediaLeaseMutation::LeaseLost);
             }
-            tx.execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            tx.execute_raw(statement(
                 "UPDATE scope_request_media_cleanup_jobs
                  SET state = 'Completed', lease_token = NULL, lease_expires_at_unix = NULL,
                      completed_at_unix = $2, updated_at_unix = $2
@@ -212,8 +208,7 @@ impl MediaStore {
                 ],
             ))
             .await?;
-            tx.execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            tx.execute_raw(statement(
                 "UPDATE scope_request_media_attachments
                  SET budget_released_at_unix = COALESCE(budget_released_at_unix, $2)
                  WHERE id = $1",
@@ -241,8 +236,7 @@ impl MediaStore {
                 return Ok(MediaLeaseMutation::LeaseLost);
             }
             mark_orphan_inventory_deleted(&tx, attachment_id, &lease.object_keys, now_unix).await?;
-            tx.execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            tx.execute_raw(statement(
                 "DELETE FROM scope_request_media_orphan_cleanup_leases WHERE attachment_id = $1",
                 [attachment_id.into()],
             ))
@@ -281,8 +275,7 @@ impl MediaStore {
         .is_some()
         {
             let result = tx
-                .execute_raw(Statement::from_sql_and_values(
-                    DatabaseBackend::Postgres,
+                .execute_raw(statement(
                     "UPDATE scope_request_media_cleanup_jobs
                      SET state = 'Queued', available_at_unix = $5, lease_token = NULL,
                          lease_expires_at_unix = NULL, last_error = $6, updated_at_unix = $4
@@ -316,8 +309,7 @@ impl MediaStore {
         .is_some()
         {
             let result = tx
-                .execute_raw(Statement::from_sql_and_values(
-                    DatabaseBackend::Postgres,
+                .execute_raw(statement(
                     "UPDATE scope_request_media_orphan_cleanup_leases
                  SET lease_token = '', lease_expires_at_unix = $5, updated_at_unix = $4
                  WHERE attachment_id = $1 AND lease_token = $2 AND lease_generation = $3
@@ -343,14 +335,11 @@ impl MediaStore {
     }
 }
 
-pub(crate) async fn tombstone_repository_attachments<C>(
-    conn: &C,
+pub(crate) async fn tombstone_repository_attachments(
+    conn: &impl ConnectionTrait,
     repository_id: &str,
     now_unix: u64,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     tombstone_matching_attachments(
         conn,
         "repository_id",
@@ -361,30 +350,23 @@ where
     .await
 }
 
-pub(crate) async fn tombstone_request_attachments<C>(
-    conn: &C,
+pub(crate) async fn tombstone_request_attachments(
+    conn: &impl ConnectionTrait,
     request_id: &str,
     now_unix: u64,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     tombstone_matching_attachments(conn, "request_id", request_id, "RequestDeleted", now_unix).await
 }
 
-async fn tombstone_matching_attachments<C>(
-    conn: &C,
+async fn tombstone_matching_attachments(
+    conn: &impl ConnectionTrait,
     column: &str,
     id: &str,
     reason: &'static str,
     now_unix: u64,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     let observed = conn
-        .query_all_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_all_raw(statement(
             format!(
                 "SELECT id, repository_id FROM scope_request_media_attachments
                  WHERE {column} = $1 ORDER BY id"
@@ -419,8 +401,7 @@ where
 
     for (attachment_id, repository_id) in locked_attachments {
         let available_at = cleanup_available_at(conn, &attachment_id, now_unix).await?;
-        conn.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        conn.execute_raw(statement(
             "INSERT INTO scope_request_media_cleanup_jobs (
                 attachment_id, repository_id, reason, state, available_at_unix,
                 created_at_unix, updated_at_unix, traceparent
@@ -470,8 +451,7 @@ async fn claim_attachment_tombstone(
 ) -> Result<Option<(RequestAttachmentCleanupLease, QueuedTrace)>, PostgresError> {
     let tx = db.begin().await?;
     let candidate = tx
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_one_raw(statement(
             "SELECT cleanup.attachment_id, cleanup.repository_id
              FROM scope_request_media_cleanup_jobs cleanup
              WHERE ((cleanup.state = 'Queued' AND cleanup.available_at_unix <= $1)
@@ -498,8 +478,7 @@ async fn claim_attachment_tombstone(
         return Ok(None);
     }
     let row = tx
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_one_raw(statement(
             "SELECT * FROM scope_request_media_cleanup_jobs
              WHERE attachment_id = $1
                AND ((state = 'Queued' AND available_at_unix <= $2)
@@ -517,8 +496,7 @@ async fn claim_attachment_tombstone(
     };
     let available_at = cleanup_available_at(&tx, &attachment_id, now_unix).await?;
     if available_at > now_unix {
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        tx.execute_raw(statement(
             "UPDATE scope_request_media_cleanup_jobs
              SET state = 'Queued', available_at_unix = $2, lease_token = NULL,
                  lease_expires_at_unix = NULL, updated_at_unix = $3
@@ -541,8 +519,7 @@ async fn claim_attachment_tombstone(
         .map_err(PostgresError::internal)?
         .checked_add(1)
         .ok_or_else(|| PostgresError::internal_message("cleanup attempt overflow"))?;
-    tx.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    tx.execute_raw(statement(
         "UPDATE scope_request_media_cleanup_jobs
          SET state = 'Leased', lease_token = $2, lease_generation = $3,
              lease_expires_at_unix = $4, attempt = $5, updated_at_unix = $6
@@ -581,18 +558,14 @@ const ORPHAN_LEASE: &str = "SELECT lease.lease_expires_at_unix
      WHERE lease.attachment_id = $1 AND lease.lease_token = $2
        AND lease.lease_generation = $3 FOR UPDATE OF lease";
 
-async fn locked_cleanup_lease_expiry<C>(
-    conn: &C,
+async fn locked_cleanup_lease_expiry(
+    conn: &impl ConnectionTrait,
     query: &'static str,
     attachment_id: &str,
     lease_token: &str,
     lease_generation: u64,
-) -> Result<Option<u64>, PostgresError>
-where
-    C: ConnectionTrait,
-{
-    conn.query_one_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+) -> Result<Option<u64>, PostgresError> {
+    conn.query_one_raw(statement(
         query,
         [
             attachment_id.into(),

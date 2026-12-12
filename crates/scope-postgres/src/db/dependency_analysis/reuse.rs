@@ -2,9 +2,10 @@ use super::{
     database_value,
     graph_store::{GRAPH_CODEC_VERSION, decode_graph_bytes},
 };
+use crate::db::statement;
 use crate::{db::JobStore, error::PostgresError};
 use scope_domain::{dependency_graph::DependencyGraph, views::ViewId};
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+use sea_orm::ConnectionTrait;
 
 #[derive(Clone, Copy, Debug)]
 pub struct ViewProjectionIdentity<'a> {
@@ -23,8 +24,7 @@ impl JobStore {
     ) -> Result<Option<DependencyGraph>, PostgresError> {
         let Some(row) = self
             .db
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .query_one_raw(statement(
                 "SELECT graph.graph_bytes FROM scope_dependency_view_jobs job
                  JOIN scope_dependency_graphs graph
                    ON graph.repo_id = job.repo_id AND graph.view_id = job.view_id

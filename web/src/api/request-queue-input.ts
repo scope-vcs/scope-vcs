@@ -12,11 +12,9 @@ const REQUEST_QUEUE_SECTIONS = [
   'done',
 ] as const satisfies readonly RequestQueueSection[]
 
-export type LoadRequestQueueInput = RepoParams & {
+export type LoadRequestQueueInput = LoadRequestQueueBootstrapInput & {
   cursor?: string | null
-  search?: string | null
   section: RequestQueueSection
-  view?: ViewId | null
 }
 
 export function parseLoadRequestQueueInput(

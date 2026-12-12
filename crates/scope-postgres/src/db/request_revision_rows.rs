@@ -2,6 +2,7 @@ use super::{
     entities,
     integer_columns::{i64_to_u64, u64_to_i64},
 };
+use crate::db::statement;
 use crate::error::PostgresError;
 use scope_domain::requests::RequestRevision;
 use sea_orm::{
@@ -16,13 +17,10 @@ pub struct RequestRevisionWindow {
     pub has_earlier_revisions: bool,
 }
 
-pub(super) async fn revision_by_id<C>(
-    conn: &C,
+pub(super) async fn revision_by_id(
+    conn: &impl ConnectionTrait,
     id: &str,
-) -> Result<Option<RequestRevision>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Option<RequestRevision>, PostgresError> {
     entities::request_revision::Entity::find_by_id(id.to_string())
         .one(conn)
         .await?
@@ -30,63 +28,57 @@ where
         .transpose()
 }
 
-pub(super) async fn latest_revision_for_request<C>(
-    conn: &C,
+fn newest_first(request_id: &str) -> sea_orm::Select<entities::request_revision::Entity> {
+    use entities::request_revision::{Column, Entity};
+    Entity::find()
+        .filter(Column::RequestId.eq(request_id))
+        .order_by_desc(Column::Position)
+        .order_by_desc(Column::Id)
+}
+
+pub(super) async fn latest_revision_for_request(
+    conn: &impl ConnectionTrait,
     request_id: &str,
-) -> Result<Option<RequestRevision>, PostgresError>
-where
-    C: ConnectionTrait,
-{
-    entities::request_revision::Entity::find()
-        .filter(entities::request_revision::Column::RequestId.eq(request_id))
-        .order_by_desc(entities::request_revision::Column::Position)
-        .order_by_desc(entities::request_revision::Column::Id)
+) -> Result<Option<RequestRevision>, PostgresError> {
+    newest_first(request_id)
         .one(conn)
         .await?
         .map(entities::request_revision::Model::try_into_domain)
         .transpose()
 }
 
-pub(super) async fn latest_revision_through<C>(
-    conn: &C,
+pub(super) async fn latest_revision_through(
+    conn: &impl ConnectionTrait,
     request_id: &str,
     through_position: u64,
-) -> Result<Option<RequestRevision>, PostgresError>
-where
-    C: ConnectionTrait,
-{
-    entities::request_revision::Entity::find()
-        .filter(entities::request_revision::Column::RequestId.eq(request_id))
+) -> Result<Option<RequestRevision>, PostgresError> {
+    newest_first(request_id)
         .filter(
             entities::request_revision::Column::Position
                 .lte(u64_to_i64(through_position, "request revision position")?),
         )
-        .order_by_desc(entities::request_revision::Column::Position)
-        .order_by_desc(entities::request_revision::Column::Id)
         .one(conn)
         .await?
         .map(entities::request_revision::Model::try_into_domain)
         .transpose()
 }
 
-pub(super) async fn latest_revision_with_head<C>(
-    conn: &C,
+pub(super) async fn latest_revision_with_head(
+    conn: &impl ConnectionTrait,
     request_id: &str,
     head_oid: &str,
-) -> Result<Option<RequestRevision>, PostgresError>
-where
-    C: ConnectionTrait,
-{
-    entities::request_revision::Entity::find()
-        .filter(entities::request_revision::Column::RequestId.eq(request_id))
+) -> Result<Option<RequestRevision>, PostgresError> {
+    newest_first(request_id)
         .filter(entities::request_revision::Column::NewHeadOid.eq(head_oid))
-        .order_by_desc(entities::request_revision::Column::Position)
-        .order_by_desc(entities::request_revision::Column::Id)
         .one(conn)
         .await?
         .map(entities::request_revision::Model::try_into_domain)
         .transpose()
 }
+
+pub(super) const CURRENT_REVISIONS: &str = "SELECT DISTINCT ON (request_id) request_id, id
+     FROM scope_request_revisions WHERE request_id = ANY($1::text[])
+     ORDER BY request_id, position DESC, id DESC";
 
 #[derive(sea_orm::FromQueryResult)]
 struct CurrentRevisionRow {
@@ -94,24 +86,16 @@ struct CurrentRevisionRow {
     id: String,
 }
 
-pub(super) async fn current_revision_ids<C>(
-    conn: &C,
+pub(super) async fn current_revision_ids(
+    conn: &impl ConnectionTrait,
     request_ids: &[String],
-) -> Result<BTreeMap<String, String>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<BTreeMap<String, String>, PostgresError> {
     if request_ids.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let placeholders = (1..=request_ids.len())
-        .map(|index| format!("${index}"))
-        .collect::<Vec<_>>()
-        .join(",");
-    Ok(CurrentRevisionRow::find_by_statement(sea_orm::Statement::from_sql_and_values(
-        sea_orm::DatabaseBackend::Postgres,
-        format!("SELECT DISTINCT ON (request_id) request_id, id FROM scope_request_revisions WHERE request_id IN ({placeholders}) ORDER BY request_id, position DESC, id DESC"),
-        request_ids.iter().map(|id| id.clone().into()).collect::<Vec<sea_orm::Value>>(),
+    Ok(CurrentRevisionRow::find_by_statement(statement(
+        CURRENT_REVISIONS,
+        [request_ids.to_vec().into()],
     ))
     .all(conn)
     .await?
@@ -120,13 +104,10 @@ where
     .collect())
 }
 
-pub(super) async fn revisions_for_request_ids<C>(
-    conn: &C,
+pub(super) async fn revisions_for_request_ids(
+    conn: &impl ConnectionTrait,
     request_ids: &[String],
-) -> Result<Vec<RequestRevision>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Vec<RequestRevision>, PostgresError> {
     if request_ids.is_empty() {
         return Ok(Vec::new());
     }
@@ -139,13 +120,10 @@ where
         .collect()
 }
 
-pub(super) async fn revision_positions_for_request<C>(
-    conn: &C,
+pub(super) async fn revision_positions_for_request(
+    conn: &impl ConnectionTrait,
     request_id: &str,
-) -> Result<BTreeMap<String, u64>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<BTreeMap<String, u64>, PostgresError> {
     entities::request_revision::Entity::find()
         .select_only()
         .column(entities::request_revision::Column::Id)
@@ -159,20 +137,14 @@ where
         .collect()
 }
 
-pub(super) async fn revision_window_for_request<C>(
-    conn: &C,
+pub(super) async fn revision_window_for_request(
+    conn: &impl ConnectionTrait,
     request_id: &str,
     selected_revision_id: Option<&str>,
     limit: u64,
-) -> Result<RequestRevisionWindow, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<RequestRevisionWindow, PostgresError> {
     let fetch_limit = limit.saturating_add(1);
-    let mut models = entities::request_revision::Entity::find()
-        .filter(entities::request_revision::Column::RequestId.eq(request_id))
-        .order_by_desc(entities::request_revision::Column::Position)
-        .order_by_desc(entities::request_revision::Column::Id)
+    let mut models = newest_first(request_id)
         .limit(fetch_limit)
         .all(conn)
         .await?;
@@ -204,13 +176,10 @@ where
     })
 }
 
-pub(super) async fn insert_revision<C>(
-    conn: &C,
+pub(super) async fn insert_revision(
+    conn: &impl ConnectionTrait,
     value: &RequestRevision,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     entities::request_revision::Model::from_domain(value)?
         .into_active_model()
         .insert(conn)

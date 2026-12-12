@@ -71,7 +71,7 @@ pub(super) fn parent_base(
     view: Option<&ViewId>,
 ) -> anyhow::Result<(RequestSummaryResponse, RequestBase, String)> {
     let id = request_id_for_context(api, context, Some(selector))?;
-    let parent = get_request(api, api_target(context, &id))?.request;
+    let parent = context.request(api, &id).detail()?.request;
     if parent.state != RequestState::Open {
         return Err(CliError::usage("the parent request must be Open").into());
     }
@@ -169,7 +169,7 @@ fn current_base(
 ) -> anyhow::Result<(String, Option<String>)> {
     match &change::request_change(request)?.base {
         RequestBase::Request { request_id, .. } => {
-            let parent = get_request(api, api_target(context, request_id))?.request;
+            let parent = context.request(api, request_id).detail()?.request;
             let name = change::request_change(&parent)?.branch_name.clone();
             let oid = require_request(repo, context, &parent.view, &name, api.bearer)?;
             Ok((oid, Some(name)))
@@ -190,7 +190,7 @@ fn push_ref(
 ) -> anyhow::Result<()> {
     let name = &change::request_change(request)?.branch_name;
     let lease = fetch_request(repo, context, &request.view, name, api.bearer)?.unwrap_or_default();
-    let fresh = get_request(api, api_target(context, &request.id))?.request;
+    let fresh = context.request(api, &request.id).detail()?.request;
     let fresh_change = change::request_change(&fresh)?;
     let seen = branch_config_value(repo, branch, REVISION_KEY)?;
     if seen.is_some_and(|seen| seen != fresh_change.head_oid.as_str()) {
@@ -207,7 +207,7 @@ fn push_ref(
     .map_err(|error| local::request_push_error(error, &request.id))?;
     set_branch_config_value(repo, branch, PUSHED_KEY, head)?;
     set_branch_config_value(repo, branch, BASE_KEY, fork)?;
-    let pushed = get_request(api, api_target(context, &request.id))?.request;
+    let pushed = context.request(api, &request.id).detail()?.request;
     let revision = &change::request_change(&pushed)?.head_oid;
     set_branch_config_value(repo, branch, REVISION_KEY, revision.as_str())
 }
@@ -351,7 +351,7 @@ pub(super) fn checkout(
     context: local::RequestContext,
     request: RequestSummaryResponse,
     branch: Option<String>,
-) -> anyhow::Result<RequestCommandOutcome> {
+) -> anyhow::Result<()> {
     let change = change::request_change(&request)?.clone();
     let name = change.branch_name.clone();
     let branch = branch.unwrap_or_else(|| name.clone());
@@ -408,20 +408,20 @@ pub(super) fn checkout(
         Err(_) if !keep_existing_base => unset_branch_config_value(repo, &branch, BASE_KEY)?,
         Ok(_) | Err(_) => {}
     }
-    Ok(RequestCommandOutcome::new(
+    emit(
         "request.checkout",
-        RequestCommandResult::Checkout(CheckoutResult {
+        &CheckoutResult {
             repo: context.repo,
             request,
             branch: branch.clone(),
             head_oid: head.clone(),
-        }),
+        },
         vec![format!(
             "Checked out request {} on {branch} ({})",
             terminal_text(&name),
             short_oid(&head)
         )],
-    ))
+    )
 }
 
 fn selects_base(
@@ -436,7 +436,7 @@ fn selects_base(
     if onto == request_id {
         return Ok(true);
     }
-    let parent = get_request(api, api_target(context, request_id))?.request;
+    let parent = context.request(api, request_id).detail()?.request;
     Ok(parent.handle == onto
         || parent
             .change
@@ -449,7 +449,7 @@ fn restack_outcome(
     (branch, original_head, backup_ref): (String, String, String),
     status: &'static str,
     head: String,
-) -> anyhow::Result<RequestCommandOutcome> {
+) -> anyhow::Result<()> {
     let base = change::request_change(request)?.base.clone();
     let lines = vec![
         format!("Request {} restack: {status}", request.id),
@@ -466,11 +466,7 @@ fn restack_outcome(
         backup_ref,
         remote: context.target.remote.clone(),
     };
-    Ok(RequestCommandOutcome::new(
-        "request.restack",
-        RequestCommandResult::Restack(result),
-        lines,
-    ))
+    emit("request.restack", &result, lines)
 }
 
 fn attached_request(
@@ -479,7 +475,7 @@ fn attached_request(
     branch: &str,
 ) -> anyhow::Result<RequestSummaryResponse> {
     let id = local::attached_request_id(branch, context)?;
-    let request = get_request(api, api_target(context, &id))?.request;
+    let request = context.request(api, &id).detail()?.request;
     if !request.permissions.can_push_branch {
         return Err(CliError::new(ErrorResponse::new(
             ErrorCode::Forbidden,
@@ -496,7 +492,7 @@ pub(super) fn restack(
     context: local::RequestContext,
     branch: String,
     onto: Option<String>,
-) -> anyhow::Result<RequestCommandOutcome> {
+) -> anyhow::Result<()> {
     let request = attached_request(api, &context, &branch)?;
     let base = &change::request_change(&request)?.base;
     let target = match onto {
@@ -566,7 +562,7 @@ fn finish(
     api: ApiSession<'_>,
     (context, request): (&local::RequestContext, &RequestSummaryResponse),
     (branch, original_head, backup_ref): (String, String, String),
-) -> anyhow::Result<RequestCommandOutcome> {
+) -> anyhow::Result<()> {
     let head = head_oid(repo)?;
     let pushed = push_revision(repo, api, context, request, (&branch, &head));
     pushed.map_err(|error| {
@@ -587,7 +583,7 @@ fn finish(
             }),
         )
     })?;
-    let published = get_request(api, api_target(context, &request.id))?.request;
+    let published = context.request(api, &request.id).detail()?.request;
     let selected = change::request_change(&published)?.base.clone();
     restack_outcome(
         context,
@@ -611,7 +607,7 @@ pub(super) fn resume(
     remote: Option<&str>,
     branch: String,
     abort: bool,
-) -> anyhow::Result<RequestCommandOutcome> {
+) -> anyhow::Result<()> {
     let original_head = rebase_original_head(repo)?.unwrap_or_default();
     let output = resume_rebase(repo, abort)?;
     if !output.status.success() {

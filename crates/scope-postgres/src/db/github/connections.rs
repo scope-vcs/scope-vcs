@@ -11,6 +11,7 @@ use super::super::{
 };
 use super::review_bots::delete_review_bots;
 use super::review_imports::delete_review_imports;
+use crate::db::statement;
 use crate::db::{
     locks::{RepositoryLock, lock_repository},
     native_vcs::clear_github_commits,
@@ -30,8 +31,7 @@ use scope_domain::{
     repository::{RepositoryIncarnation, access::RepositoryAccessContext},
 };
 use sea_orm::{
-    ConnectionTrait, DatabaseBackend, DatabaseTransaction, DbErr, FromQueryResult, Statement,
-    TransactionTrait, Value,
+    ConnectionTrait, DatabaseTransaction, DbErr, FromQueryResult, TransactionTrait, Value,
 };
 
 const BY_REPO: &str = "WHERE connection.repo_id = $1";
@@ -133,8 +133,7 @@ impl RepositoryStore {
             )
             .into());
         }
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        tx.execute_raw(statement(
             "INSERT INTO scope_github_connections (repo_id, installation_id,
                 github_repository_id, github_full_name, connected_by_user_id,
                 connected_at_unix, status, disconnect_reason, disconnected_at_unix,
@@ -252,8 +251,7 @@ impl RepositoryStore {
             current.as_ref(),
             enabled,
         )?;
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        tx.execute_raw(statement(
             "UPDATE scope_github_connections SET publishes_main = $2 WHERE repo_id = $1",
             [repo_id.into(), connection.publishes_main.into()],
         ))
@@ -274,8 +272,7 @@ impl RepositoryStore {
             .await?;
         let current = repository_github_connection(&tx, repo_id).await?;
         disconnect_github_repository(context.access.clone(), current.as_ref())?;
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        tx.execute_raw(statement(
             "DELETE FROM scope_github_connections WHERE repo_id = $1",
             [repo_id.into()],
         ))
@@ -294,8 +291,7 @@ impl RepositoryStore {
     ) -> Result<Vec<RepositoryIncarnation>, E> {
         let tx = self.db.begin().await.map_err(PostgresError::internal)?;
         acquire_installation_lock(&tx, installation_id).await?;
-        let rows = ConnectionRow::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        let rows = ConnectionRow::find_by_statement(statement(
             format!(
                 "{SELECT_CONNECTION}
                  WHERE connection.installation_id = $1 AND connection.status = 'Connected'
@@ -325,8 +321,7 @@ impl RepositoryStore {
                 )
                 .into());
             };
-            tx.execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            tx.execute_raw(statement(
                 "UPDATE scope_github_connections
                  SET status = 'Disconnected', disconnect_reason = $2, disconnected_at_unix = $3,
                      open_review_bot_pull_requests = $4, review_request_comment = $5,
@@ -427,8 +422,7 @@ async fn save_visibility<C: ConnectionTrait>(
     conn: &C,
     connection: &GitHubConnection,
 ) -> Result<(), PostgresError> {
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.execute_raw(statement(
         "UPDATE scope_github_connections SET github_visibility = $2, publishes_main = $3
          WHERE repo_id = $1",
         [
@@ -445,8 +439,7 @@ async fn save_review_bots<C: ConnectionTrait>(
     conn: &C,
     connection: &GitHubConnection,
 ) -> Result<(), PostgresError> {
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.execute_raw(statement(
         "UPDATE scope_github_connections
             SET open_review_bot_pull_requests = $2, review_request_comment = $3
           WHERE repo_id = $1",
@@ -508,15 +501,11 @@ async fn load_connection<C: ConnectionTrait>(
     filter: &str,
     values: impl IntoIterator<Item = Value>,
 ) -> Result<Option<GitHubConnectionRead>, PostgresError> {
-    ConnectionRow::find_by_statement(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
-        format!("{SELECT_CONNECTION} {filter}"),
-        values,
-    ))
-    .one(conn)
-    .await?
-    .map(ConnectionRow::into_domain)
-    .transpose()
+    ConnectionRow::find_by_statement(statement(format!("{SELECT_CONNECTION} {filter}"), values))
+        .one(conn)
+        .await?
+        .map(ConnectionRow::into_domain)
+        .transpose()
 }
 
 fn connection_values(connection: &GitHubConnection) -> Result<Vec<Value>, PostgresError> {

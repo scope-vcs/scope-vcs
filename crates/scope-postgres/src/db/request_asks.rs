@@ -8,6 +8,7 @@ use super::{
     },
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::statement;
 use crate::error::PostgresError;
 use scope_domain::{
     github::account::GitHubAccount,
@@ -19,8 +20,7 @@ use scope_domain::{
     views::ViewId,
 };
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DatabaseBackend, EntityTrait, PaginatorTrait, QueryFilter,
-    Statement, TransactionTrait,
+    ColumnTrait, ConnectionTrait, EntityTrait, PaginatorTrait, QueryFilter, TransactionTrait,
 };
 
 #[derive(Clone, Debug)]
@@ -172,8 +172,7 @@ pub(super) async fn next_ask_number<C: ConnectionTrait>(
     repo_id: &str,
 ) -> Result<u64, PostgresError> {
     let highest = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_one_raw(statement(
             "SELECT GREATEST(
                 COALESCE(MAX(ask_number), 0),
                 COALESCE(

@@ -5,7 +5,7 @@ pub(super) fn start_request_branch(
     git_repo: &GitRepo,
     api: ApiSession<'_>,
     args: RequestStartArgs,
-) -> anyhow::Result<RequestCommandOutcome> {
+) -> anyhow::Result<()> {
     let context = load_context(Some(git_repo), api, args.remote.as_deref())?;
     local::require_git_remote(&context)?;
     let name = args.name.trim().to_string();
@@ -20,7 +20,7 @@ pub(super) fn start_request_branch(
     let for_request = args
         .for_request
         .as_deref()
-        .map(|reference| get_request(api, api_target(&context, reference)))
+        .map(|reference| context.request(api, reference).detail())
         .transpose()?
         .map(|detail| detail.request);
     let mut native_parent = None;
@@ -52,13 +52,13 @@ pub(super) fn start_request_branch(
     };
     let keeps_request_on_failure = for_request.is_some();
     let response = match for_request {
-        Some(request) => attach_request_change(api, api_target(&context, &request.id), name)?,
-        None => api_start_request(
+        Some(request) => context.request(api, &request.id).attach_change(name)?,
+        None => start_request(
             api,
-            StartRequestParams {
+            &context.target.owner,
+            &context.target.repo,
+            StartRequestRequest {
                 base,
-                owner: &context.target.owner,
-                repo: &context.target.repo,
                 name,
                 title: args.title,
                 view: view.clone(),
@@ -78,11 +78,9 @@ pub(super) fn start_request_branch(
                 response.request.id
             ));
         }
-        let cleanup = api_close_request(
-            api,
-            api_target(&context, &response.request.id),
-            crate::api::CloseRequestQuery::default(),
-        );
+        let cleanup = context
+            .request(api, &response.request.id)
+            .close(crate::api::CloseRequestQuery::default());
         return match cleanup {
             Ok(_) => Err(switch_error).context(
                 "create local request branch failed; the empty request was closed and removed, so it is safe to retry",
@@ -114,16 +112,19 @@ pub(super) fn start_request_branch(
         (&branch, &base_oid, &request_head_oid),
     )
     .map_err(|error| recover("push_request_head", error))?;
-    let detail = get_request(api, api_target(&context, &response.request.id)).map_err(|error| {
-        recovery::request_partial(
-            &context,
-            &response.request,
-            &branch,
-            "refresh_request",
-            true,
-            error,
-        )
-    })?;
+    let detail = context
+        .request(api, &response.request.id)
+        .detail()
+        .map_err(|error| {
+            recovery::request_partial(
+                &context,
+                &response.request,
+                &branch,
+                "refresh_request",
+                true,
+                error,
+            )
+        })?;
 
     let mut human_lines = repo_access_lines(&context.repo);
     human_lines.extend([
@@ -145,28 +146,22 @@ pub(super) fn start_request_branch(
         base_oid,
         remote: context.target.remote,
     };
-    Ok(RequestCommandOutcome::new(
-        "request.start",
-        RequestCommandResult::Started(result),
-        human_lines,
-    ))
+    emit("request.start", &result, human_lines)
 }
 
 pub(super) fn push_request_branch(
     git_repo: &GitRepo,
     api: ApiSession<'_>,
-    remote: Option<String>,
-    request_id: Option<String>,
-    base: Option<String>,
-    base_revision: Option<String>,
-) -> anyhow::Result<RequestCommandOutcome> {
+    args: args::RequestPushArgs,
+) -> anyhow::Result<()> {
     if !crate::execution::json() {
         warn_if_dirty_working_tree(git_repo)?;
     }
-    let context = load_context(Some(git_repo), api, remote.as_deref())?;
+    let context = load_context(Some(git_repo), api, args.target.remote.as_deref())?;
     local::require_git_remote(&context)?;
-    let request_id = request_id_for_context(api, &context, request_id)?;
-    let detail = get_request(api, api_target(&context, &request_id))?;
+    let request_id = request_id_for_context(api, &context, args.target.request)?;
+    let target = context.request(api, &request_id);
+    let detail = target.detail()?;
     change::request_change(&detail.request)?;
     if !detail.request.permissions.can_push_branch {
         return Err(crate::error::CliError::new(ErrorResponse::new(
@@ -180,7 +175,7 @@ pub(super) fn push_request_branch(
     }
     let branch = current_branch(git_repo)?;
     let request_head_oid = head_oid(git_repo)?;
-    if base.is_some() || base_revision.is_some() {
+    if args.base.is_some() || args.base_revision.is_some() {
         return Err(crate::error::CliError::usage(
             "--base and --base-revision do not apply to native Scope VCS requests; run scope request restack to rebuild on the parent",
         )
@@ -196,9 +191,11 @@ pub(super) fn push_request_branch(
     let recover = |stage, error| {
         recovery::request_partial(&context, &detail.request, &branch, stage, true, error)
     };
-    let detail = get_request(api, api_target(&context, &request_id))
+    let detail = target
+        .detail()
         .map_err(|error| recover("refresh_request", error))?;
-    let checks = crate::api::request_checks(api, api_target(&context, &request_id))
+    let checks = target
+        .checks()
         .map_err(|error| recover("refresh_request", error))?;
     let mut human_lines = repo_access_lines(&context.repo);
     human_lines.extend(request_detail_lines(&detail, &context.views));
@@ -210,9 +207,5 @@ pub(super) fn push_request_branch(
         auto_merge: None,
         review_bots: None,
     };
-    Ok(RequestCommandOutcome::new(
-        "request.push",
-        RequestCommandResult::Detail(Box::new(result)),
-        human_lines,
-    ))
+    emit("request.push", &result, human_lines)
 }

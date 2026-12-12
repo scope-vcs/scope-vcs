@@ -7,13 +7,11 @@ pub(crate) use github::*;
 pub(crate) use projections::*;
 pub(crate) use repo_collaboration::*;
 pub(crate) use requests::*;
-#[cfg(feature = "type-export")]
-pub(crate) use scope_api_contract::CommitFileResponse;
 use scope_api_contract::{
     DeviceLoginStatus, FileChangeKind, GitOid, RepoInitResponse, RepoSummaryResponse,
     RepositoryAccessResponse, RequestActorSummaryResponse, UserResponse, ViewId, ZoneId,
 };
-pub(crate) use scope_api_contract::{HistoryEntryKind, ViewsTransition};
+use scope_api_contract::{HistoryEntryKind, ViewsTransition};
 
 use crate::error::ApiError;
 use scope_domain::{

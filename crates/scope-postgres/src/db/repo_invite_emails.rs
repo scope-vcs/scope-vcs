@@ -294,10 +294,10 @@ pub(super) async fn queue_invite_email(
     Ok(email)
 }
 
-async fn email_repository_id<C>(conn: &C, email_id: &str) -> Result<Option<String>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+async fn email_repository_id(
+    conn: &impl ConnectionTrait,
+    email_id: &str,
+) -> Result<Option<String>, PostgresError> {
     let Some(invite_id) = Entity::find_by_id(email_id.to_string())
         .one(conn)
         .await?
@@ -328,13 +328,10 @@ async fn claimed_email(
     Ok(Some((row, email)))
 }
 
-pub(super) async fn latest_invite_emails<C>(
-    conn: &C,
+pub(super) async fn latest_invite_emails(
+    conn: &impl ConnectionTrait,
     invites: &[RepositoryInvite],
-) -> Result<BTreeMap<String, RepositoryInviteEmail>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<BTreeMap<String, RepositoryInviteEmail>, PostgresError> {
     if invites.is_empty() {
         return Ok(BTreeMap::new());
     }

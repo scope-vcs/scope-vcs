@@ -5,6 +5,7 @@ use crate::db::github::{
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::db::request_rows::request_by_id;
+use crate::db::statement;
 use crate::{
     db::{RequestStore, integer_columns::u64_to_i64},
     error::PostgresError,
@@ -12,7 +13,7 @@ use crate::{
 use scope_domain::requests::{
     PublishedMergeEffect, Request, RequestCarrierFacts, published_merge_effect,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
+use sea_orm::{ConnectionTrait, TransactionTrait};
 
 impl RequestStore {
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "terminal_requests_with_pushed_branches"))]
@@ -23,8 +24,7 @@ impl RequestStore {
     ) -> Result<Vec<Request>, PostgresError> {
         let rows = self
             .db
-            .query_all_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .query_all_raw(statement(
                 "SELECT request.id FROM scope_requests request
                   WHERE request.repo_id = $1
                     AND (request.merged_at_unix IS NOT NULL OR request.closed_at_unix IS NOT NULL)

@@ -34,8 +34,7 @@ impl RepositoryStore {
         } = command;
         let owner = entities::user::Entity::find_by_id(owner_user_id)
             .one(self.db.as_ref())
-            .await
-            .map_err(PostgresError::internal)?
+            .await?
             .ok_or_else(|| PostgresError::internal_message("signed-in user was not persisted"))?
             .into_domain();
         let incarnation_id = generate_id(GeneratedIdKind::RepositoryIncarnation)?;

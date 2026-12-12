@@ -108,19 +108,6 @@ pub struct RequestDiscussionMutation {
 }
 
 #[derive(Clone, Debug)]
-pub struct ReopenAndReplyToRequestDiscussionInput {
-    pub request_id: String,
-    pub discussion_id: String,
-    pub reply_id: String,
-    pub actor_user_id: String,
-    pub event_id: String,
-    pub client_reply_id: String,
-    pub body_markdown: String,
-    pub reply_to_reply_id: Option<String>,
-    pub now_unix: u64,
-}
-
-#[derive(Clone, Debug)]
 pub struct MarkRequestDiscussionReadInput {
     pub discussion_id: String,
     pub user_id: String,
@@ -186,33 +173,66 @@ pub fn create_request_discussion(
 }
 
 pub fn create_request_discussion_reply(
-    mut request: Request,
+    request: Request,
     actor: RequestActor<'_>,
-    mut discussion: RequestDiscussion,
+    discussion: RequestDiscussion,
     quoted_reply: Option<&RequestDiscussionReply>,
     reply_id_exists: bool,
     input: CreateRequestDiscussionReplyInput,
 ) -> Result<CreateRequestDiscussionReplyMutation, DomainError> {
-    validate_reply_input(
-        &input.request_id,
-        &input.discussion_id,
-        &input.id,
-        &input.actor_user_id,
-        &input.client_reply_id,
-        &input.body_markdown,
-    )?;
-    if !actor
-        .permissions(&request, &input.actor_user_id)
-        .can_reply_to_discussion
-    {
-        return Err(DomainError::forbidden("request discussion access required"));
-    }
+    validate_reply_input(&input)?;
+    ensure_can_reply(&request, actor, &input.actor_user_id)?;
     if reply_id_exists {
         return Err(DomainError::conflict(
             "request discussion reply already exists",
         ));
     }
     ensure_request_matches(&request, &input.request_id)?;
+    append_reply(request, actor, discussion, quoted_reply, input, None)
+}
+
+pub fn reopen_and_reply_to_request_discussion(
+    request: Request,
+    actor: RequestActor<'_>,
+    discussion: RequestDiscussion,
+    quoted_reply: Option<&RequestDiscussionReply>,
+    input: CreateRequestDiscussionReplyInput,
+    event_id: String,
+) -> Result<CreateRequestDiscussionReplyMutation, DomainError> {
+    ensure_can_reply(&request, actor, &input.actor_user_id)?;
+    validate_reply_input(&input)?;
+    validate_required("event id", &event_id)?;
+    ensure_request_matches(&request, &input.request_id)?;
+    ensure_request_discussion_transition_allowed(&request, actor, &input.actor_user_id)?;
+    append_reply(
+        request,
+        actor,
+        discussion,
+        quoted_reply,
+        input,
+        Some(event_id),
+    )
+}
+
+fn ensure_can_reply(
+    request: &Request,
+    actor: RequestActor<'_>,
+    user_id: &str,
+) -> Result<(), DomainError> {
+    if !actor.permissions(request, user_id).can_reply_to_discussion {
+        return Err(DomainError::forbidden("request discussion access required"));
+    }
+    Ok(())
+}
+
+fn append_reply(
+    mut request: Request,
+    actor: RequestActor<'_>,
+    mut discussion: RequestDiscussion,
+    quoted_reply: Option<&RequestDiscussionReply>,
+    input: CreateRequestDiscussionReplyInput,
+    reopen_event_id: Option<String>,
+) -> Result<CreateRequestDiscussionReplyMutation, DomainError> {
     let position = next_request_activity_position(&request)?;
     validate_reply_target(
         &discussion,
@@ -222,7 +242,20 @@ pub fn create_request_discussion_reply(
         position,
     )?;
     ensure_discussion_matches(&discussion, &input.request_id, &input.discussion_id)?;
-    if discussion.status == RequestDiscussionStatus::Resolved {
+    if reopen_event_id.is_some() {
+        ensure_can_transition(
+            &discussion,
+            &request,
+            &input.actor_user_id,
+            actor.access.is_maintainer(),
+        )?;
+        if discussion.status != RequestDiscussionStatus::Resolved {
+            return Err(DomainError::conflict("request discussion is already open"));
+        }
+        discussion.status = RequestDiscussionStatus::Open;
+        discussion.resolved_at_unix = None;
+        discussion.resolved_by = None;
+    } else if discussion.status == RequestDiscussionStatus::Resolved {
         return Err(DomainError::conflict("request discussion is resolved"));
     }
     request.activity_version = position;
@@ -239,13 +272,24 @@ pub fn create_request_discussion_reply(
         created_at_unix: input.now_unix,
     };
     let read_state = read_state(&discussion, &input.actor_user_id, position, input.now_unix);
+    let activity_event = reopen_event_id.map(|id| RequestEvent {
+        id,
+        request_id: request.id.clone(),
+        actor_user_id: Some(input.actor_user_id),
+        kind: RequestEventKind::DiscussionReopened,
+        position,
+        payload: RequestEventPayload::DiscussionReopened {
+            discussion_id: discussion.id.clone(),
+        },
+        created_at_unix: input.now_unix,
+    });
     Ok(CreateRequestDiscussionReplyMutation {
         created: true,
         request,
         discussion,
         reply,
         read_state,
-        activity_event: None,
+        activity_event,
     })
 }
 
@@ -277,86 +321,6 @@ pub fn reopen_request_discussion(
         input,
         RequestDiscussionStatus::Open,
     )
-}
-
-pub fn reopen_and_reply_to_request_discussion(
-    mut request: Request,
-    actor: RequestActor<'_>,
-    mut discussion: RequestDiscussion,
-    quoted_reply: Option<&RequestDiscussionReply>,
-    input: ReopenAndReplyToRequestDiscussionInput,
-) -> Result<CreateRequestDiscussionReplyMutation, DomainError> {
-    if !actor
-        .permissions(&request, &input.actor_user_id)
-        .can_reply_to_discussion
-    {
-        return Err(DomainError::forbidden("request discussion access required"));
-    }
-    validate_reply_input(
-        &input.request_id,
-        &input.discussion_id,
-        &input.reply_id,
-        &input.actor_user_id,
-        &input.client_reply_id,
-        &input.body_markdown,
-    )?;
-    validate_required("event id", &input.event_id)?;
-    ensure_request_matches(&request, &input.request_id)?;
-    ensure_request_discussion_transition_allowed(&request, actor, &input.actor_user_id)?;
-    let position = next_request_activity_position(&request)?;
-    validate_reply_target(
-        &discussion,
-        quoted_reply,
-        &input.discussion_id,
-        input.reply_to_reply_id.as_deref(),
-        position,
-    )?;
-    ensure_discussion_matches(&discussion, &input.request_id, &input.discussion_id)?;
-    ensure_can_transition(
-        &discussion,
-        &request,
-        &input.actor_user_id,
-        actor.access.is_maintainer(),
-    )?;
-    if discussion.status != RequestDiscussionStatus::Resolved {
-        return Err(DomainError::conflict("request discussion is already open"));
-    }
-    request.activity_version = position;
-    request.updated_at_unix = input.now_unix;
-    discussion.status = RequestDiscussionStatus::Open;
-    discussion.resolved_at_unix = None;
-    discussion.resolved_by = None;
-    discussion.last_activity_position = position;
-    let reply = RequestDiscussionReply {
-        id: input.reply_id,
-        discussion_id: discussion.id.clone(),
-        position,
-        author: RequestDiscussionAuthor::User(input.actor_user_id.clone()),
-        body_markdown: input.body_markdown,
-        reply_to_reply_id: input.reply_to_reply_id,
-        client_reply_id: input.client_reply_id,
-        created_at_unix: input.now_unix,
-    };
-    let read_state = read_state(&discussion, &input.actor_user_id, position, input.now_unix);
-    let activity_event = RequestEvent {
-        id: input.event_id,
-        request_id: request.id.clone(),
-        actor_user_id: Some(input.actor_user_id),
-        kind: RequestEventKind::DiscussionReopened,
-        position,
-        payload: RequestEventPayload::DiscussionReopened {
-            discussion_id: discussion.id.clone(),
-        },
-        created_at_unix: input.now_unix,
-    };
-    Ok(CreateRequestDiscussionReplyMutation {
-        created: true,
-        request,
-        discussion,
-        reply,
-        read_state,
-        activity_event: Some(activity_event),
-    })
 }
 
 pub fn mark_request_discussion_read(
@@ -509,26 +473,23 @@ fn validate_common(
     validate_body_size("discussion body", body, REQUEST_DISCUSSION_BODY_MAX_BYTES)
 }
 
-fn validate_reply_input(
-    request_id: &str,
-    discussion_id: &str,
-    id: &str,
-    actor: &str,
-    client_id: &str,
-    body: &str,
-) -> Result<(), DomainError> {
-    validate_required("request id", request_id)?;
-    validate_required("discussion id", discussion_id)?;
-    validate_required("reply id", id)?;
-    validate_required("actor user id", actor)?;
-    validate_required("client reply id", client_id)?;
+fn validate_reply_input(input: &CreateRequestDiscussionReplyInput) -> Result<(), DomainError> {
+    validate_required("request id", &input.request_id)?;
+    validate_required("discussion id", &input.discussion_id)?;
+    validate_required("reply id", &input.id)?;
+    validate_required("actor user id", &input.actor_user_id)?;
+    validate_required("client reply id", &input.client_reply_id)?;
     validate_body_size(
         "client reply id",
-        client_id,
+        &input.client_reply_id,
         REQUEST_DISCUSSION_CLIENT_ID_MAX_BYTES,
     )?;
-    validate_required("reply body", body)?;
-    validate_body_size("reply body", body, REQUEST_DISCUSSION_BODY_MAX_BYTES)
+    validate_required("reply body", &input.body_markdown)?;
+    validate_body_size(
+        "reply body",
+        &input.body_markdown,
+        REQUEST_DISCUSSION_BODY_MAX_BYTES,
+    )
 }
 
 fn validate_reply_target(

@@ -1,7 +1,8 @@
 use super::{
     commit::{NativeCommit, fence_repository, overlap_query, publish_commit},
-    rows::{seq, statement, zone, zone_ids},
+    rows::{seq, zone, zone_ids},
 };
+use crate::db::statement;
 use crate::{
     db::{
         NativeVcsStore,
@@ -11,7 +12,7 @@ use crate::{
 };
 use scope_domain::views::{ViewId, ZoneId};
 use scope_vcs::ApplyResponse;
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement};
+use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use std::collections::BTreeMap;
 
 const RECEIPT_TTL_SECONDS: i64 = 24 * 60 * 60;
@@ -47,8 +48,7 @@ impl NativeVcsStore {
         now_unix: i64,
     ) -> Result<(), PostgresError> {
         self.db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .execute_raw(statement(
                 "WITH expired AS (
                      DELETE FROM scope_vcs_push_receipts
                      WHERE ticket_id IN (
@@ -66,8 +66,7 @@ impl NativeVcsStore {
             ))
             .await?;
         self.db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .execute_raw(statement(
                 "INSERT INTO scope_vcs_upload_tickets (
                     ticket_id, repo_id, view_id, author_id, incarnation_id, policy_digest,
                     expected_zone_seqs_json, expires_at_unix
@@ -94,8 +93,7 @@ impl NativeVcsStore {
     ) -> Result<Option<NativeUploadTicket>, PostgresError> {
         let Some(row) = self
             .db
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .query_one_raw(statement(
                 "SELECT ticket_id, repo_id, view_id, author_id, incarnation_id, policy_digest,
                         expected_zone_seqs_json, expires_at_unix
                  FROM scope_vcs_upload_tickets WHERE ticket_id = $1",

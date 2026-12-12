@@ -1,20 +1,22 @@
 use super::{
     RequestStore,
     integer_columns::{i64_to_u64, optional_i64_to_u64, optional_u64_to_i64, u64_to_i64},
-    request_revision_rows::current_revision_ids,
+    request_revision_rows::CURRENT_REVISIONS,
 };
+use crate::db::statement;
 use crate::error::PostgresError;
 use scope_domain::{
     policy::ScopePath,
     requests::{DiffStat, FileDiffStat, FileLineChanges, RenameSource, RevisionDiffStat},
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement, Value};
+use sea_orm::{ConnectionTrait, FromQueryResult, Value};
 use std::collections::BTreeMap;
 
 const FILE_INSERT_BATCH: usize = 1_000;
 
 #[derive(FromQueryResult)]
 struct DiffStatRow {
+    request_id: String,
     revision_id: String,
     additions: i64,
     deletions: i64,
@@ -42,7 +44,10 @@ impl RequestStore {
         self.current_diff_stat_rows(request_ids)
             .await?
             .into_iter()
-            .map(|(request_id, row)| Ok((request_id, row_totals(&row)?)))
+            .map(|row| {
+                let totals = row_totals(&row)?;
+                Ok((row.request_id, totals))
+            })
             .collect()
     }
 
@@ -53,21 +58,17 @@ impl RequestStore {
     ) -> Result<BTreeMap<String, RevisionDiffStat>, PostgresError> {
         let rows = self.current_diff_stat_rows(request_ids).await?;
         let listed = rows
-            .values()
+            .iter()
             .filter(|row| row.files_listed)
             .map(|row| row.revision_id.clone())
             .collect::<Vec<_>>();
         let mut files = BTreeMap::<String, Vec<FileDiffStat>>::new();
         if !listed.is_empty() {
-            for row in DiffFileRow::find_by_statement(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
-                format!(
-                    "SELECT revision_id, path, additions, deletions,
-                            renamed_from, old_file_deletions, new_file_additions
-                     FROM scope_request_revision_diff_files WHERE revision_id IN ({})",
-                    placeholders(listed.len())
-                ),
-                listed.into_iter().map(Value::from),
+            for row in DiffFileRow::find_by_statement(statement(
+                "SELECT revision_id, path, additions, deletions,
+                        renamed_from, old_file_deletions, new_file_additions
+                 FROM scope_request_revision_diff_files WHERE revision_id = ANY($1::text[])",
+                [listed.into()],
             ))
             .all(self.db.as_ref())
             .await?
@@ -79,13 +80,14 @@ impl RequestStore {
             }
         }
         rows.into_iter()
-            .map(|(request_id, row)| {
+            .map(|row| {
                 let listed_files = row
                     .files_listed
                     .then(|| files.remove(&row.revision_id).unwrap_or_default());
+                let totals = row_totals(&row)?;
                 Ok((
-                    request_id,
-                    RevisionDiffStat::recorded(row_totals(&row)?, listed_files),
+                    row.request_id,
+                    RevisionDiffStat::recorded(totals, listed_files),
                 ))
             })
             .collect()
@@ -94,32 +96,20 @@ impl RequestStore {
     async fn current_diff_stat_rows(
         &self,
         request_ids: &[String],
-    ) -> Result<BTreeMap<String, DiffStatRow>, PostgresError> {
-        let current = current_revision_ids(self.db.as_ref(), request_ids).await?;
-        if current.is_empty() {
-            return Ok(BTreeMap::new());
+    ) -> Result<Vec<DiffStatRow>, PostgresError> {
+        if request_ids.is_empty() {
+            return Ok(Vec::new());
         }
-        let mut requests_by_revision = current
-            .into_iter()
-            .map(|(request_id, revision_id)| (revision_id, request_id))
-            .collect::<BTreeMap<_, _>>();
-        let revision_ids = requests_by_revision.keys().cloned().collect::<Vec<_>>();
-        Ok(
-            DiffStatRow::find_by_statement(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
-                format!(
-                    "SELECT revision_id, additions, deletions, changed_files, files_listed
-                 FROM scope_request_revision_diff_stats WHERE revision_id IN ({})",
-                    placeholders(revision_ids.len())
-                ),
-                revision_ids.into_iter().map(Value::from),
-            ))
-            .all(self.db.as_ref())
-            .await?
-            .into_iter()
-            .filter_map(|row| Some((requests_by_revision.remove(&row.revision_id)?, row)))
-            .collect(),
-        )
+        Ok(DiffStatRow::find_by_statement(statement(
+            format!(
+                "SELECT latest.request_id, stats.*
+                FROM ({CURRENT_REVISIONS}) latest
+                JOIN scope_request_revision_diff_stats stats ON stats.revision_id = latest.id"
+            ),
+            [request_ids.to_vec().into()],
+        ))
+        .all(self.db.as_ref())
+        .await?)
     }
 }
 
@@ -132,8 +122,7 @@ pub(super) async fn insert_diff_stat<C: ConnectionTrait>(
 ) -> Result<bool, PostgresError> {
     let totals = stat.totals();
     let inserted = conn
-        .execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .execute_raw(statement(
             "INSERT INTO scope_request_revision_diff_stats
                  (revision_id, additions, deletions, changed_files, files_listed)
              SELECT id, $2, $3, $4, $5 FROM scope_request_revisions WHERE id = $1
@@ -199,8 +188,7 @@ async fn insert_files<C: ConnectionTrait>(
             optional_u64_to_i64(new_file_additions, "renamed file additions")?.into(),
         ]);
     }
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.execute_raw(statement(
         format!(
             "INSERT INTO scope_request_revision_diff_files
                  (revision_id, path, additions, deletions,
@@ -268,11 +256,4 @@ fn file_from_row(row: DiffFileRow) -> Result<FileDiffStat, PostgresError> {
         lines,
         renamed_from,
     })
-}
-
-fn placeholders(count: usize) -> String {
-    (1..=count)
-        .map(|index| format!("${index}"))
-        .collect::<Vec<_>>()
-        .join(",")
 }

@@ -1,8 +1,8 @@
 use super::entities;
+use crate::db::statement;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseBackend, EntityTrait,
-    FromQueryResult, IntoActiveModel, QueryFilter, QueryOrder, QueryResult, QuerySelect, Statement,
-    sea_query::Expr,
+    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, EntityTrait, FromQueryResult,
+    IntoActiveModel, QueryFilter, QueryOrder, QueryResult, QuerySelect, sea_query::Expr,
 };
 use std::collections::BTreeMap;
 use {
@@ -35,13 +35,10 @@ pub(super) struct DiscussionPageFilter<'a> {
     pub include_carried_line_anchors: bool,
 }
 
-pub(super) async fn discussion_by_id<C>(
-    conn: &C,
+pub(super) async fn discussion_by_id(
+    conn: &impl ConnectionTrait,
     id: &str,
-) -> Result<Option<RequestDiscussion>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Option<RequestDiscussion>, PostgresError> {
     entities::request_discussion::Entity::find_by_id(id.to_string())
         .one(conn)
         .await?
@@ -49,15 +46,12 @@ where
         .transpose()
 }
 
-pub(super) async fn discussion_by_client_id<C>(
-    conn: &C,
+pub(super) async fn discussion_by_client_id(
+    conn: &impl ConnectionTrait,
     request_id: &str,
     author_user_id: &str,
     client_discussion_id: &str,
-) -> Result<Option<RequestDiscussion>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Option<RequestDiscussion>, PostgresError> {
     entities::request_discussion::Entity::find()
         .filter(entities::request_discussion::Column::RequestId.eq(request_id))
         .filter(entities::request_discussion::Column::AuthorUserId.eq(author_user_id))
@@ -68,14 +62,11 @@ where
         .transpose()
 }
 
-pub(super) async fn github_discussion_by_client_id<C>(
-    conn: &C,
+pub(super) async fn github_discussion_by_client_id(
+    conn: &impl ConnectionTrait,
     request_id: &str,
     client_discussion_id: &str,
-) -> Result<Option<RequestDiscussion>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Option<RequestDiscussion>, PostgresError> {
     entities::request_discussion::Entity::find()
         .filter(entities::request_discussion::Column::RequestId.eq(request_id))
         .filter(entities::request_discussion::Column::AuthorGithubUserId.is_not_null())
@@ -86,17 +77,14 @@ where
         .transpose()
 }
 
-pub(super) async fn discussions_page_for_request<C>(
-    conn: &C,
+pub(super) async fn discussions_page_for_request(
+    conn: &impl ConnectionTrait,
     request_id: &str,
     snapshot_version: u64,
     cursor: Option<(u64, String)>,
     filter: DiscussionPageFilter<'_>,
     limit: u64,
-) -> Result<Vec<RequestDiscussion>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Vec<RequestDiscussion>, PostgresError> {
     let snapshot = i64::try_from(snapshot_version).map_err(PostgresError::internal)?;
     let cursor = cursor
         .map(|(position, id)| {
@@ -156,15 +144,12 @@ where
         .collect()
 }
 
-pub(super) async fn changed_discussions_for_request<C>(
-    conn: &C,
+pub(super) async fn changed_discussions_for_request(
+    conn: &impl ConnectionTrait,
     request_id: &str,
     after_position: u64,
     limit: u64,
-) -> Result<Vec<RequestDiscussion>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Vec<RequestDiscussion>, PostgresError> {
     let after_position = i64::try_from(after_position).map_err(PostgresError::internal)?;
     entities::request_discussion::Entity::find()
         .filter(entities::request_discussion::Column::RequestId.eq(request_id))
@@ -179,42 +164,35 @@ where
         .collect()
 }
 
-pub(super) async fn replies_for_discussion<C>(
-    conn: &C,
+const REPLY_TARGET: &str = "target.id AS target_id, target.position AS target_position,
+    target.author_user_id AS target_author_user_id,
+    target.author_github_user_id AS target_author_github_user_id,
+    target.source_url AS target_source_url, target.body_markdown AS target_body_markdown";
+
+const JOIN_REPLY_TARGET: &str = "LEFT JOIN scope_request_discussion_replies target
+    ON target.id = replies.reply_to_reply_id
+    AND target.discussion_id = replies.discussion_id
+    AND target.position < replies.position";
+
+pub(super) async fn replies_for_discussion(
+    conn: &impl ConnectionTrait,
     discussion_id: &str,
     before_position: Option<u64>,
     limit: u64,
-) -> Result<Vec<RequestDiscussionReplyReadModel>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Vec<RequestDiscussionReplyReadModel>, PostgresError> {
     let mut replies = conn
-        .query_all_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            r#"
-            SELECT replies.id, replies.discussion_id, replies.position,
-                   replies.author_user_id, replies.body_markdown,
-                   replies.reply_to_reply_id, replies.client_reply_id,
-                   replies.created_at_unix, replies.author_github_user_id,
-                   replies.source_url,
-                   target.id AS target_id,
-                   target.position AS target_position,
-                   target.author_user_id AS target_author_user_id,
-                   target.author_github_user_id AS target_author_github_user_id,
-                   target.source_url AS target_source_url,
-                   target.body_markdown AS target_body_markdown
-            FROM scope_request_discussion_replies replies
-            LEFT JOIN scope_request_discussion_replies target
-              ON target.id = replies.reply_to_reply_id
-             AND target.discussion_id = replies.discussion_id
-             AND target.position < replies.position
-            WHERE replies.discussion_id = $1
-              AND ($2::bigint IS NULL OR replies.position < $2)
-            ORDER BY replies.position DESC, replies.id DESC
-            LIMIT $3
-            "#,
-            vec![
-                discussion_id.to_string().into(),
+        .query_all_raw(statement(
+            format!(
+                "SELECT replies.*, {REPLY_TARGET}
+                FROM scope_request_discussion_replies replies
+                {JOIN_REPLY_TARGET}
+                WHERE replies.discussion_id = $1
+                  AND ($2::bigint IS NULL OR replies.position < $2)
+                ORDER BY replies.position DESC, replies.id DESC
+                LIMIT $3"
+            ),
+            [
+                discussion_id.into(),
                 before_position
                     .map(i64::try_from)
                     .transpose()
@@ -233,52 +211,28 @@ where
     Ok(replies)
 }
 
-pub(super) async fn reply_previews_for_discussions<C>(
-    conn: &C,
+pub(super) async fn reply_previews_for_discussions(
+    conn: &impl ConnectionTrait,
     discussion_ids: &[String],
-) -> Result<BTreeMap<String, (u64, Vec<RequestDiscussionReplyReadModel>)>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<BTreeMap<String, (u64, Vec<RequestDiscussionReplyReadModel>)>, PostgresError> {
     if discussion_ids.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let placeholders = (1..=discussion_ids.len())
-        .map(|index| format!("${index}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let sql = format!(
-        "WITH ranked AS ( \
-           SELECT replies.*, \
-             COUNT(*) OVER (PARTITION BY discussion_id) AS reply_count, \
-             ROW_NUMBER() OVER (PARTITION BY discussion_id ORDER BY position DESC, id DESC) AS row_number \
-           FROM scope_request_discussion_replies replies \
-           WHERE discussion_id IN ({placeholders}) \
-         ) \
-         SELECT replies.id, replies.discussion_id, replies.position, \
-           replies.author_user_id, replies.body_markdown, replies.reply_to_reply_id, \
-           replies.client_reply_id, replies.created_at_unix, replies.reply_count, \
-           replies.author_github_user_id, replies.source_url, \
-           target.id AS target_id, target.position AS target_position, \
-           target.author_user_id AS target_author_user_id, \
-           target.author_github_user_id AS target_author_github_user_id, \
-           target.source_url AS target_source_url, \
-           target.body_markdown AS target_body_markdown \
-         FROM ranked replies \
-         LEFT JOIN scope_request_discussion_replies target \
-           ON target.id = replies.reply_to_reply_id \
-          AND target.discussion_id = replies.discussion_id \
-          AND target.position < replies.position \
-         WHERE replies.row_number <= 3 \
-         ORDER BY replies.discussion_id ASC, replies.position ASC, replies.id ASC"
-    );
-    let rows = conn
-        .query_all_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            sql,
-            discussion_ids.iter().cloned().map(Into::into),
-        ))
-        .await?;
+    let rows = conn.query_all_raw(statement(
+        format!("WITH ranked AS (
+            SELECT replies.*,
+                COUNT(*) OVER (PARTITION BY discussion_id) AS reply_count,
+                ROW_NUMBER() OVER (PARTITION BY discussion_id ORDER BY position DESC, id DESC) AS row_number
+            FROM scope_request_discussion_replies replies
+            WHERE discussion_id = ANY($1::text[])
+        )
+        SELECT replies.*, {REPLY_TARGET}
+        FROM ranked replies
+        {JOIN_REPLY_TARGET}
+        WHERE replies.row_number <= 3
+        ORDER BY replies.discussion_id ASC, replies.position ASC, replies.id ASC"),
+        [discussion_ids.to_vec().into()],
+    )).await?;
     let mut result = BTreeMap::<String, (u64, Vec<RequestDiscussionReplyReadModel>)>::new();
     for row in rows {
         let discussion_id = row.try_get::<String>("", "discussion_id")?;
@@ -324,52 +278,32 @@ fn reply_read_model(row: &QueryResult) -> Result<RequestDiscussionReplyReadModel
     Ok(RequestDiscussionReplyReadModel { reply, reply_to })
 }
 
-pub(super) async fn unread_content_counts<C>(
-    conn: &C,
+pub(super) async fn unread_content_counts(
+    conn: &impl ConnectionTrait,
     discussions: &[RequestDiscussion],
     read_states: &BTreeMap<String, RequestDiscussionReadState>,
-) -> Result<BTreeMap<String, u64>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<BTreeMap<String, u64>, PostgresError> {
     if discussions.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let mut values = Vec::with_capacity(discussions.len() * 2);
-    let rows = discussions
-        .iter()
-        .enumerate()
-        .map(|(index, discussion)| {
-            let base = index * 2 + 1;
-            values.push(discussion.id.clone().into());
-            values.push(
-                i64::try_from(
-                    read_states
-                        .get(&discussion.id)
-                        .map(|state| state.read_through_position)
-                        .unwrap_or(0),
-                )
-                .map_err(PostgresError::internal)?
-                .into(),
-            );
-            Ok(format!("(${base}, ${})", base + 1))
-        })
-        .collect::<Result<Vec<_>, PostgresError>>()?
-        .join(", ");
-    let sql = format!(
-        "WITH reads(discussion_id, read_position) AS (VALUES {rows}) \
-         SELECT reads.discussion_id, COUNT(replies.id) AS unread_replies \
-         FROM reads \
-         LEFT JOIN scope_request_discussion_replies replies \
-           ON replies.discussion_id = reads.discussion_id \
-          AND replies.position > reads.read_position \
-         GROUP BY reads.discussion_id"
-    );
+    let mut ids = Vec::with_capacity(discussions.len());
+    let mut positions = Vec::with_capacity(discussions.len());
+    for discussion in discussions {
+        let position = read_states
+            .get(&discussion.id)
+            .map_or(0, |state| state.read_through_position);
+        ids.push(discussion.id.clone());
+        positions.push(i64::try_from(position).map_err(PostgresError::internal)?);
+    }
     let rows = conn
-        .query_all_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            sql,
-            values,
+        .query_all_raw(statement(
+            "SELECT reads.discussion_id, COUNT(replies.id) AS unread_replies
+         FROM unnest($1::text[], $2::bigint[]) AS reads(discussion_id, read_position)
+         LEFT JOIN scope_request_discussion_replies replies
+           ON replies.discussion_id = reads.discussion_id
+          AND replies.position > reads.read_position
+         GROUP BY reads.discussion_id",
+            [ids.into(), positions.into()],
         ))
         .await?;
     let mut result = rows
@@ -395,13 +329,10 @@ where
     Ok(result)
 }
 
-pub(super) async fn reply_by_id<C>(
-    conn: &C,
+pub(super) async fn reply_by_id(
+    conn: &impl ConnectionTrait,
     id: &str,
-) -> Result<Option<RequestDiscussionReply>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Option<RequestDiscussionReply>, PostgresError> {
     entities::request_discussion_reply::Entity::find_by_id(id.to_string())
         .one(conn)
         .await?
@@ -409,15 +340,12 @@ where
         .transpose()
 }
 
-pub(super) async fn reply_by_client_id<C>(
-    conn: &C,
+pub(super) async fn reply_by_client_id(
+    conn: &impl ConnectionTrait,
     discussion_id: &str,
     author_user_id: &str,
     client_reply_id: &str,
-) -> Result<Option<RequestDiscussionReply>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Option<RequestDiscussionReply>, PostgresError> {
     entities::request_discussion_reply::Entity::find()
         .filter(entities::request_discussion_reply::Column::DiscussionId.eq(discussion_id))
         .filter(entities::request_discussion_reply::Column::AuthorUserId.eq(author_user_id))
@@ -428,14 +356,11 @@ where
         .transpose()
 }
 
-pub(super) async fn read_states_for_user<C>(
-    conn: &C,
+pub(super) async fn read_states_for_user(
+    conn: &impl ConnectionTrait,
     discussion_ids: &[String],
     user_id: &str,
-) -> Result<BTreeMap<String, RequestDiscussionReadState>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<BTreeMap<String, RequestDiscussionReadState>, PostgresError> {
     if discussion_ids.is_empty() {
         return Ok(BTreeMap::new());
     }
@@ -455,14 +380,11 @@ where
         .collect()
 }
 
-pub(super) async fn read_state<C>(
-    conn: &C,
+pub(super) async fn read_state(
+    conn: &impl ConnectionTrait,
     discussion_id: &str,
     user_id: &str,
-) -> Result<Option<RequestDiscussionReadState>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Option<RequestDiscussionReadState>, PostgresError> {
     entities::request_discussion_read_state::Entity::find_by_id((
         discussion_id.to_string(),
         user_id.to_string(),
@@ -473,13 +395,10 @@ where
     .transpose()
 }
 
-pub(super) async fn insert_discussion<C>(
-    conn: &C,
+pub(super) async fn insert_discussion(
+    conn: &impl ConnectionTrait,
     value: &RequestDiscussion,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     entities::request_discussion::Model::from_domain(value)?
         .into_active_model()
         .insert(conn)
@@ -487,13 +406,10 @@ where
     Ok(())
 }
 
-pub(super) async fn save_discussion<C>(
-    conn: &C,
+pub(super) async fn save_discussion(
+    conn: &impl ConnectionTrait,
     value: &RequestDiscussion,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     let row = entities::request_discussion::Model::from_domain(value)?;
     let result = entities::request_discussion::Entity::update_many()
         .filter(entities::request_discussion::Column::Id.eq(row.id))
@@ -527,13 +443,10 @@ where
     Ok(())
 }
 
-pub(super) async fn insert_reply<C>(
-    conn: &C,
+pub(super) async fn insert_reply(
+    conn: &impl ConnectionTrait,
     value: &RequestDiscussionReply,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     entities::request_discussion_reply::Model::from_domain(value)?
         .into_active_model()
         .insert(conn)
@@ -541,13 +454,10 @@ where
     Ok(())
 }
 
-pub(super) async fn save_read_state<C>(
-    conn: &C,
+pub(super) async fn save_read_state(
+    conn: &impl ConnectionTrait,
     value: &RequestDiscussionReadState,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     let row = entities::request_discussion_read_state::Model::from_domain(value)?;
     entities::request_discussion_read_state::Entity::insert(row.into_active_model())
         .on_conflict(

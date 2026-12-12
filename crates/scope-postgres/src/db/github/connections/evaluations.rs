@@ -1,16 +1,16 @@
+use crate::db::statement;
 use crate::{db::integer_columns::u64_to_i64, error::PostgresError};
 use scope_domain::{
     github::connection::GitHubConnection,
     requests::{GitHubBranch, GitHubPushDestination},
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement};
+use sea_orm::{ConnectionTrait, DatabaseTransaction};
 
 pub(super) async fn invalidate_request_check_destinations<C: ConnectionTrait>(
     conn: &C,
     connection: &GitHubConnection,
 ) -> Result<(), PostgresError> {
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.execute_raw(statement(
         "UPDATE scope_requests request SET current_check_evaluation_id = NULL
          FROM scope_request_check_evaluations evaluation
          WHERE request.repo_id = $1
@@ -22,8 +22,7 @@ pub(super) async fn invalidate_request_check_destinations<C: ConnectionTrait>(
             u64_to_i64(connection.github_repository_id, "GitHub repository id")?.into(),
         ],
     ))
-    .await
-    .map_err(PostgresError::internal)?;
+    .await?;
     Ok(())
 }
 
@@ -32,8 +31,7 @@ pub(super) async fn requeue_started_github_evaluations(
     connection: &GitHubConnection,
 ) -> Result<(), PostgresError> {
     let rows = conn
-        .query_all_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_all_raw(statement(
             r#"
             SELECT evaluation.request_id, evaluation.tested_oid
               FROM scope_request_check_evaluations evaluation

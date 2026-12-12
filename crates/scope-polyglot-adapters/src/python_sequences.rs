@@ -1,30 +1,24 @@
 use crate::{python_exports::top_level_position, python_lexer::Token};
 
-fn grouped<'t, 'a>(tokens: &'t [Token<'a>]) -> Option<(u8, &'t [Token<'a>])> {
+pub(crate) fn grouped<'t, 'a>(tokens: &'t [Token<'a>]) -> Option<(u8, &'t [Token<'a>])> {
     let [Token::Open(open), inner @ .., Token::Close] = tokens else {
         return None;
     };
-    let mut depth = 0_usize;
-    for token in inner {
-        match token {
-            Token::Open(_) => depth += 1,
-            Token::Close => depth = depth.checked_sub(1)?,
-            Token::Name(_)
-            | Token::Str(_)
-            | Token::Dot
-            | Token::Comma
-            | Token::Colon
-            | Token::Semicolon
-            | Token::Star
-            | Token::Equals
-            | Token::PlusEquals
-            | Token::Walrus
-            | Token::Newline
-            | Token::Indent(_)
-            | Token::Other => {}
+    (group_end(tokens) == tokens.len() - 1).then_some((*open, inner))
+}
+
+pub(crate) fn comma_separated<'t, 'a>(
+    mut rest: &'t [Token<'a>],
+) -> impl Iterator<Item = &'t [Token<'a>]> {
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
         }
-    }
-    (depth == 0).then_some((*open, inner))
+        let comma = top_level_position(rest, Token::Comma).unwrap_or(rest.len());
+        let item = &rest[..comma];
+        rest = rest.get(comma + 1..).unwrap_or_default();
+        Some(item)
+    })
 }
 
 pub(crate) fn unparenthesized<'t, 'a>(mut tokens: &'t [Token<'a>]) -> &'t [Token<'a>] {
@@ -44,16 +38,7 @@ pub(crate) fn elements<'t, 'a>(tokens: &'t [Token<'a>]) -> Option<Vec<&'t [Token
         Some((b'(' | b'[', inner)) => inner,
         _ => return None,
     };
-    let mut parts = Vec::new();
-    let mut rest = sequence;
-    while let Some(comma) = top_level_position(rest, Token::Comma) {
-        parts.push(&rest[..comma]);
-        rest = &rest[comma + 1..];
-    }
-    if !rest.is_empty() {
-        parts.push(rest);
-    }
-    Some(parts)
+    Some(comma_separated(sequence).collect())
 }
 
 pub(crate) fn starred(element: &[Token<'_>]) -> bool {
@@ -62,40 +47,23 @@ pub(crate) fn starred(element: &[Token<'_>]) -> bool {
 
 pub(crate) type WithItem<'t, 'a> = (&'t [Token<'a>], Option<&'t [Token<'a>]>);
 
-pub(crate) fn with_items<'t, 'a>(header: &'t [Token<'a>]) -> Vec<WithItem<'t, 'a>> {
-    let mut rest = match grouped(header) {
+pub(crate) fn with_items<'t, 'a>(
+    header: &'t [Token<'a>],
+) -> impl Iterator<Item = WithItem<'t, 'a>> {
+    let items = match grouped(header) {
         Some((b'(', inner)) => inner,
         _ => header,
     };
-    let mut items = Vec::new();
-    loop {
-        let comma = top_level_position(rest, Token::Comma).unwrap_or(rest.len());
-        let item = &rest[..comma];
-        match top_level_position(item, Token::Name("as")) {
-            Some(alias) => items.push((&item[..alias], Some(&item[alias + 1..]))),
-            None if !item.is_empty() => items.push((item, None)),
-            None => {}
-        }
-        let Some(next) = rest.get(comma + 1..) else {
-            return items;
-        };
-        rest = next;
-    }
+    comma_separated(items)
+        .filter(|item| !item.is_empty())
+        .map(|item| match top_level_position(item, Token::Name("as")) {
+            Some(alias) => (&item[..alias], Some(&item[alias + 1..])),
+            None => (item, None),
+        })
 }
 
 fn group_end(tokens: &[Token<'_>]) -> usize {
-    let mut depth = 0_usize;
-    tokens
-        .iter()
-        .position(|token| {
-            if matches!(token, Token::Open(_)) {
-                depth += 1;
-            } else if *token == Token::Close {
-                depth = depth.saturating_sub(1);
-            }
-            depth == 0
-        })
-        .unwrap_or(tokens.len())
+    top_level_position(tokens, Token::Close).unwrap_or(tokens.len())
 }
 
 fn without_type_parameters<'t, 'a>(signature: &'t [Token<'a>]) -> &'t [Token<'a>] {
@@ -120,24 +88,20 @@ pub(crate) fn parameters<'t, 'a>(signature: &'t [Token<'a>]) -> Vec<(&'a str, &'
         return Vec::new();
     };
     let end = group_end(signature);
-    let mut found = Vec::new();
-    let mut rest = &signature[1..end];
-    loop {
-        let comma = top_level_position(rest, Token::Comma).unwrap_or(rest.len());
-        let stars = rest[..comma]
-            .iter()
-            .take_while(|token| **token == Token::Star)
-            .count();
-        if let [Token::Name(name), tail @ ..] = &rest[stars..comma] {
+    comma_separated(&signature[1..end])
+        .filter_map(|parameter| {
+            let stars = parameter
+                .iter()
+                .take_while(|token| **token == Token::Star)
+                .count();
+            let [Token::Name(name), tail @ ..] = &parameter[stars..] else {
+                return None;
+            };
             let default = top_level_position(tail, Token::Equals)
                 .map_or(&[][..], |equals| &tail[equals + 1..]);
-            found.push((*name, default));
-        }
-        let Some(next) = rest.get(comma + 1..) else {
-            return found;
-        };
-        rest = next;
-    }
+            Some((*name, default))
+        })
+        .collect()
 }
 
 pub(crate) fn dotted_path<'a>(tokens: &[Token<'a>]) -> Option<Vec<&'a str>> {

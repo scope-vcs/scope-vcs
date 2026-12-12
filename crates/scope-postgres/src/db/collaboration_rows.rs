@@ -18,13 +18,10 @@ pub(super) async fn lock_collaboration_state(
     load_collaboration_state(tx, repo_id).await
 }
 
-pub(super) async fn load_collaboration_state<C>(
-    conn: &C,
+pub(super) async fn load_collaboration_state(
+    conn: &impl ConnectionTrait,
     repo_id: &str,
-) -> Result<Option<CollaborationState>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Option<CollaborationState>, PostgresError> {
     let Some(record) = load_repo_record(conn, repo_id).await? else {
         return Ok(None);
     };
@@ -37,14 +34,11 @@ where
     }))
 }
 
-pub(super) async fn save_collaboration_state<C>(
-    conn: &C,
+pub(super) async fn save_collaboration_state(
+    conn: &impl ConnectionTrait,
     before: &CollaborationState,
     after: &CollaborationState,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     let mut unchanged_record = after.record.clone();
     unchanged_record.change_version = before.record.change_version;
     if unchanged_record != before.record {
@@ -87,13 +81,10 @@ where
     Ok(())
 }
 
-pub(super) async fn load_repository_collaboration<C>(
-    conn: &C,
+pub(super) async fn load_repository_collaboration(
+    conn: &impl ConnectionTrait,
     repo_id: &str,
-) -> Result<RepositoryCollaboration, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<RepositoryCollaboration, PostgresError> {
     let members = entities::repository_member::Entity::find()
         .filter(entities::repository_member::Column::RepoId.eq(repo_id))
         .order_by_asc(entities::repository_member::Column::UserId)
@@ -138,13 +129,10 @@ where
     })
 }
 
-pub(super) async fn insert_repository_collaboration<C>(
-    conn: &C,
+pub(super) async fn insert_repository_collaboration(
+    conn: &impl ConnectionTrait,
     collaboration: &RepositoryCollaboration,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     for member in &collaboration.members {
         entities::repository_member::Model::from_domain(member)?
             .into_active_model()
@@ -159,15 +147,12 @@ where
     Ok(())
 }
 
-pub(super) async fn save_repository_collaboration_delta<C>(
-    conn: &C,
+pub(super) async fn save_repository_collaboration_delta(
+    conn: &impl ConnectionTrait,
     repo_id: &str,
     before: &RepositoryCollaboration,
     after: &RepositoryCollaboration,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     let before_members = before
         .members
         .iter()
@@ -248,13 +233,10 @@ where
     Ok(())
 }
 
-async fn insert_repository_invite<C>(
-    conn: &C,
+async fn insert_repository_invite(
+    conn: &impl ConnectionTrait,
     invite: &RepositoryInvite,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     entities::repository_invite::Model::from_domain(invite)?
         .into_active_model()
         .insert(conn)
@@ -262,14 +244,11 @@ where
     insert_repository_invite_links(conn, &invite.id, &invite.link_hashes).await
 }
 
-async fn insert_repository_invite_links<C>(
-    conn: &C,
+async fn insert_repository_invite_links(
+    conn: &impl ConnectionTrait,
     invite_id: &str,
     link_hashes: &[String],
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     if link_hashes.is_empty() {
         return Ok(());
     }

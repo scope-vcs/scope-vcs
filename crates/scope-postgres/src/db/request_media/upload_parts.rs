@@ -4,11 +4,12 @@ use super::{
     persistence::{as_i32, as_i64},
     upload::{authorize_active_upload, lock_authorized_upload},
 };
+use crate::db::statement;
 use crate::error::PostgresError;
 use scope_domain::requests::attachments::{
     RequestAttachmentPartReceipt, RequestAttachmentStagedPart, validate_lease_grant,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, QueryResult, Statement, TransactionTrait};
+use sea_orm::{ConnectionTrait, QueryResult, TransactionTrait};
 
 impl MediaStore {
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "reserve_upload_part"))]
@@ -58,8 +59,7 @@ impl MediaStore {
                     "expired upload part retries require a fresh object key",
                 ));
             }
-            tx.execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            tx.execute_raw(statement(
                 "INSERT INTO scope_request_media_abandoned_objects (
                     object_key, attachment_id, created_at_unix
                  ) VALUES ($1, $2, $3) ON CONFLICT (object_key) DO NOTHING",
@@ -70,8 +70,7 @@ impl MediaStore {
                 ],
             ))
             .await?;
-            tx.execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            tx.execute_raw(statement(
                 "UPDATE scope_request_media_upload_parts
                  SET object_key = $3, write_token = $4, write_expires_at_unix = $5,
                      created_at_unix = $6, stored_at_unix = NULL
@@ -89,8 +88,7 @@ impl MediaStore {
             tx.commit().await?;
             return Ok(ReserveUploadPartResult::Write(part));
         }
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        tx.execute_raw(statement(
             "INSERT INTO scope_request_media_upload_parts (
                 attachment_id, upload_id, part_number, plaintext_size_bytes,
                 sha256, object_key, state, write_token, write_expires_at_unix,
@@ -157,8 +155,7 @@ impl MediaStore {
             return Ok(StorePartResult::WriteLeaseLost);
         }
         let updated = tx
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .execute_raw(statement(
                 "UPDATE scope_request_media_upload_parts
              SET state = 'Stored', stored_at_unix = $3,
                  write_token = NULL, write_expires_at_unix = NULL
@@ -189,8 +186,7 @@ impl MediaStore {
         now_unix: u64,
     ) -> Result<(), PostgresError> {
         self.db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .execute_raw(statement(
                 "UPDATE scope_request_media_upload_parts SET write_expires_at_unix = $4
                  WHERE attachment_id = $1 AND part_number = $2 AND state = 'Pending'
                    AND write_token = $3 AND write_expires_at_unix > $4",
@@ -213,17 +209,13 @@ struct UploadPartRow {
     write_expires_at_unix: Option<u64>,
 }
 
-async fn part_by_number<C>(
-    conn: &C,
+async fn part_by_number(
+    conn: &impl ConnectionTrait,
     attachment_id: &str,
     part_number: u32,
-) -> Result<Option<UploadPartRow>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Option<UploadPartRow>, PostgresError> {
     let row = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_one_raw(statement(
             "SELECT * FROM scope_request_media_upload_parts
              WHERE attachment_id = $1 AND part_number = $2 FOR UPDATE",
             [
@@ -258,15 +250,11 @@ fn part_from_row(row: QueryResult) -> Result<UploadPartRow, PostgresError> {
     })
 }
 
-pub(super) async fn stored_parts<C>(
-    conn: &C,
+pub(super) async fn stored_parts(
+    conn: &impl ConnectionTrait,
     attachment_id: &str,
-) -> Result<Vec<RequestAttachmentStagedPart>, PostgresError>
-where
-    C: ConnectionTrait,
-{
-    conn.query_all_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+) -> Result<Vec<RequestAttachmentStagedPart>, PostgresError> {
+    conn.query_all_raw(statement(
         "SELECT * FROM scope_request_media_upload_parts
          WHERE attachment_id = $1 AND state = 'Stored' ORDER BY part_number",
         [attachment_id.into()],

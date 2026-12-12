@@ -1,8 +1,9 @@
 use super::{RequestStore, entities, integer_columns::u64_to_i64};
 use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::statement;
 use crate::error::PostgresError;
 use scope_domain::{repository::RepositoryIncarnation, requests::Request};
-use sea_orm::{DatabaseBackend, FromQueryResult, Statement, TransactionTrait};
+use sea_orm::{FromQueryResult, TransactionTrait};
 
 impl RequestStore {
     pub async fn requests_needing_check_recovery(
@@ -10,7 +11,7 @@ impl RequestStore {
         after_id: Option<&str>,
         limit: u64,
     ) -> Result<Vec<Request>, PostgresError> {
-        entities::request::Model::find_by_statement(Statement::from_sql_and_values(DatabaseBackend::Postgres,
+        entities::request::Model::find_by_statement(statement(
             r#"SELECT request.* FROM scope_requests request
              LEFT JOIN scope_request_check_evaluations evaluation ON evaluation.id = request.current_check_evaluation_id
              LEFT JOIN LATERAL (

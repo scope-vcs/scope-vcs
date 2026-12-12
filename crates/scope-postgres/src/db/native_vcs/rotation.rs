@@ -1,7 +1,8 @@
 use super::{
     commit::fence_repository,
-    rows::{object_id, statement, zone},
+    rows::{object_id, zone},
 };
+use crate::db::statement;
 use crate::{
     db::{
         NativeVcsStore,

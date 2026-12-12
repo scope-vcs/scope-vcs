@@ -5,6 +5,7 @@ use super::{
     request_access::{ensure_user_exists, lock_request_repository},
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::statement;
 use crate::error::PostgresError;
 use scope_domain::{
     requests::{
@@ -16,8 +17,8 @@ use scope_domain::{
     views::ViewId,
 };
 use sea_orm::{
-    ColumnTrait, Condition, ConnectionTrait, DatabaseBackend, DatabaseTransaction, EntityTrait,
-    IntoActiveModel, QueryFilter, Statement, TransactionTrait,
+    ColumnTrait, Condition, ConnectionTrait, DatabaseTransaction, EntityTrait, IntoActiveModel,
+    QueryFilter, TransactionTrait,
     sea_query::{OnConflict, Query},
 };
 
@@ -442,8 +443,7 @@ pub(super) async fn evaluation_for_head<C: ConnectionTrait>(
         .filter(entities::request_check_evaluation::Column::RequestId.eq(request_id))
         .filter(entities::request_check_evaluation::Column::HeadOid.eq(head_oid))
         .one(conn)
-        .await
-        .map_err(PostgresError::internal)?
+        .await?
         .map(entities::request_check_evaluation::Model::try_into_domain)
         .transpose()
 }
@@ -476,16 +476,14 @@ pub(super) async fn select_current_evaluation(
     tx: &DatabaseTransaction,
     evaluation: &RequestCheckEvaluation,
 ) -> Result<(), PostgresError> {
-    tx.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    tx.execute_raw(statement(
         "UPDATE scope_requests SET current_check_evaluation_id = $2 WHERE id = $1",
         [
             evaluation.request_id.clone().into(),
             evaluation.id.clone().into(),
         ],
     ))
-    .await
-    .map_err(PostgresError::internal)?;
+    .await?;
     Ok(())
 }
 
@@ -493,12 +491,10 @@ pub(super) async fn clear_current_evaluation(
     tx: &DatabaseTransaction,
     request_id: &str,
 ) -> Result<(), PostgresError> {
-    tx.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    tx.execute_raw(statement(
         "UPDATE scope_requests SET current_check_evaluation_id = NULL WHERE id = $1",
         [request_id.into()],
     ))
-    .await
-    .map_err(PostgresError::internal)?;
+    .await?;
     Ok(())
 }

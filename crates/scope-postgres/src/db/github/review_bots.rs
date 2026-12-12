@@ -2,6 +2,7 @@ use super::super::{
     RepositoryStore, github::connections::repository_github_connection,
     github::skipped_reviews::queue_reviews_of_listed_bots,
 };
+use crate::db::statement;
 use crate::error::PostgresError;
 use scope_domain::{
     github::review_bots::{
@@ -9,7 +10,7 @@ use scope_domain::{
     },
     repository::RepositoryIncarnation,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+use sea_orm::ConnectionTrait;
 
 impl RepositoryStore {
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "github_review_bots"))]
@@ -34,8 +35,7 @@ impl RepositoryStore {
         let bots = set_github_review_bots(context.access.clone(), current.as_ref(), inputs)?;
         delete_review_bots(&tx, repo_id).await?;
         for (position, bot) in bots.iter().enumerate() {
-            tx.execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            tx.execute_raw(statement(
                 "INSERT INTO scope_github_review_bots (repo_id, position, login, required)
                  VALUES ($1, $2, $3, $4)",
                 [
@@ -59,8 +59,7 @@ pub(in crate::db) async fn delete_review_bots<C: ConnectionTrait>(
     conn: &C,
     repo_id: &str,
 ) -> Result<(), PostgresError> {
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.execute_raw(statement(
         "DELETE FROM scope_github_review_bots WHERE repo_id = $1",
         [repo_id.into()],
     ))
@@ -72,8 +71,7 @@ pub(in crate::db) async fn review_bots<C: ConnectionTrait>(
     conn: &C,
     repo_id: &str,
 ) -> Result<Vec<GitHubReviewBot>, PostgresError> {
-    conn.query_all_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.query_all_raw(statement(
         "SELECT login, required FROM scope_github_review_bots WHERE repo_id = $1 ORDER BY position",
         [repo_id.into()],
     ))

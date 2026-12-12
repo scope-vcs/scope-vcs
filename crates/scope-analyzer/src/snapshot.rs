@@ -1,18 +1,17 @@
 use crate::{model::AnalysisGap, paths};
 use scope_dependency_analyzer::{
-    SnapshotManifest, SnapshotManifestEntry, is_snapshot_manifest_path,
+    IGNORED_DIRECTORY_NAMES, SnapshotManifest, canonical_snapshot_root,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::{BufReader, Read},
+    io::Read,
     path::{Path, PathBuf},
 };
 
 pub(crate) const MAX_FILES: usize = 100_000;
 pub(crate) const MAX_SOURCE_BYTES: u64 = scope_domain::dependency_analysis::MAX_ANALYZER_FILE_BYTES;
 const MAX_MANIFEST_BYTES: u64 = 256 * 1024 * 1024;
-const IGNORED_DIRECTORY_NAMES: &[&str] = &[".git", ".hg", ".svn", "node_modules"];
 const CARGO_BUILD_DIRECTORY: &str = "target";
 const CARGO_MANIFEST: &str = "Cargo.toml";
 const CACHE_DIRECTORY_TAG: &str = "CACHEDIR.TAG";
@@ -33,11 +32,7 @@ pub(crate) struct Snapshot {
 
 impl Snapshot {
     pub(crate) fn open(root: &Path, manifest: Option<&Path>) -> Result<Self, String> {
-        let root = fs::canonicalize(root)
-            .map_err(|error| format!("cannot read snapshot directory: {error}"))?;
-        if !root.is_dir() {
-            return Err("snapshot path is not a directory".into());
-        }
+        let root = canonical_snapshot_root(root)?;
         let mut snapshot = Self {
             root,
             files: BTreeMap::new(),
@@ -45,7 +40,13 @@ impl Snapshot {
             gaps: Vec::new(),
         };
         match manifest {
-            Some(manifest) => snapshot.load_manifest(&read_manifest(manifest)?)?,
+            Some(path) => {
+                let manifest = SnapshotManifest::read(path, MAX_MANIFEST_BYTES)?;
+                for file in manifest.into_validated_files(&snapshot.root.clone()) {
+                    let file = file?;
+                    snapshot.insert(file.path, file.size_bytes, file.materialized)?;
+                }
+            }
             None => snapshot.walk()?,
         }
         Ok(snapshot)
@@ -68,16 +69,12 @@ impl Snapshot {
     }
 
     pub(crate) fn files_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
-        self.files
-            .keys()
-            .map(String::as_str)
+        self.paths()
             .filter(move |path| paths::file_name(path) == name)
     }
 
     pub(crate) fn files_in<'a>(&'a self, directory: &'a str) -> impl Iterator<Item = &'a str> + 'a {
-        self.files
-            .keys()
-            .map(String::as_str)
+        self.paths()
             .filter(move |path| paths::parent(path) == directory)
     }
 
@@ -139,7 +136,7 @@ impl Snapshot {
         Ok(absolute)
     }
 
-    fn insert(&mut self, path: String, file: SnapshotFile) -> Result<(), String> {
+    fn insert(&mut self, path: String, size_bytes: u64, materialized: bool) -> Result<(), String> {
         if self.files.len() >= MAX_FILES {
             return Err(format!("snapshot file limit exceeded ({MAX_FILES})"));
         }
@@ -147,63 +144,12 @@ impl Snapshot {
         while !directory.is_empty() && self.directories.insert(directory.to_owned()) {
             directory = paths::parent(directory);
         }
-        if self.directories.contains(&path) || self.files.insert(path.clone(), file).is_some() {
-            return Err(format!("conflicting snapshot path: {path}"));
-        }
-        Ok(())
-    }
-
-    fn load_manifest(&mut self, manifest: &SnapshotManifest) -> Result<(), String> {
-        let mut checked = BTreeSet::new();
-        for SnapshotManifestEntry {
-            path,
+        let file = SnapshotFile {
             size_bytes,
             materialized,
-        } in &manifest.files
-        {
-            if !is_snapshot_manifest_path(path) {
-                return Err(format!("invalid snapshot manifest path: {path:?}"));
-            }
-            if is_in_ignored_directory(path) {
-                continue;
-            }
-            if *materialized {
-                self.check_materialized(path, *size_bytes, &mut checked)?;
-            }
-            self.insert(
-                path.clone(),
-                SnapshotFile {
-                    size_bytes: *size_bytes,
-                    materialized: *materialized,
-                },
-            )?;
-        }
-        Ok(())
-    }
-
-    fn check_materialized(
-        &self,
-        path: &str,
-        size_bytes: u64,
-        checked: &mut BTreeSet<String>,
-    ) -> Result<(), String> {
-        for (index, _) in path.match_indices('/') {
-            let directory = &path[..index];
-            if checked.insert(directory.to_owned()) {
-                let metadata =
-                    fs::symlink_metadata(self.root.join(directory)).map_err(inventory_error)?;
-                if !metadata.is_dir() {
-                    return Err(format!(
-                        "snapshot directory is not a regular directory: {directory}"
-                    ));
-                }
-            }
-        }
-        let metadata = fs::symlink_metadata(self.root.join(path)).map_err(inventory_error)?;
-        if !metadata.is_file() || metadata.len() != size_bytes {
-            return Err(format!(
-                "snapshot file does not match manifest type or size: {path}"
-            ));
+        };
+        if self.directories.contains(&path) || self.files.insert(path.clone(), file).is_some() {
+            return Err(format!("conflicting snapshot path: {path}"));
         }
         Ok(())
     }
@@ -243,28 +189,12 @@ impl Snapshot {
                     }
                 } else if file_type.is_file() {
                     let size_bytes = entry.metadata().map_err(inventory_error)?.len();
-                    self.insert(
-                        path,
-                        SnapshotFile {
-                            size_bytes,
-                            materialized: true,
-                        },
-                    )?;
+                    self.insert(path, size_bytes, true)?;
                 }
             }
         }
         Ok(())
     }
-}
-
-fn read_manifest(path: &Path) -> Result<SnapshotManifest, String> {
-    let metadata = fs::symlink_metadata(path).map_err(inventory_error)?;
-    if !metadata.is_file() || metadata.len() > MAX_MANIFEST_BYTES {
-        return Err("snapshot manifest is not a regular file within the size limit".into());
-    }
-    let file = fs::File::open(path).map_err(inventory_error)?;
-    serde_json::from_reader(BufReader::new(file))
-        .map_err(|error| format!("cannot read snapshot manifest: {error}"))
 }
 
 fn is_cargo_build_directory(parent_absolute: &Path, parent: &str, name: &str) -> bool {
@@ -276,13 +206,6 @@ fn is_cargo_build_directory(parent_absolute: &Path, parent: &str, name: &str) ->
 
 fn is_regular_file(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
-}
-
-fn is_in_ignored_directory(path: &str) -> bool {
-    path.split('/')
-        .rev()
-        .skip(1)
-        .any(|segment| IGNORED_DIRECTORY_NAMES.contains(&segment))
 }
 
 fn inventory_error(error: std::io::Error) -> String {

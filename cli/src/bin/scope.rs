@@ -1,10 +1,6 @@
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, error::ErrorKind};
 use scope_cli::{
-    api::{api_url, http_client},
-    error::CliError,
-    git_credential::run_git_credential,
-    login::session_from_cache_or_browser,
-    request::{RequestArgs, prepare_request_command, run_request_command},
+    error::CliError, git_credential::run_git_credential, request::RequestArgs,
     visibility::VisibilityArgs,
 };
 use scope_domain::views::ViewId;
@@ -232,7 +228,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         CommandKind::Pull(args) => scope_cli::pull::run(args.remote.as_deref()),
         CommandKind::Visibility(args) => scope_cli::visibility::run(args),
         CommandKind::View(args) => scope_cli::view::run(args),
-        CommandKind::Request(args) => run_request(args),
+        CommandKind::Request(args) => scope_cli::request::run(args),
         CommandKind::Clone(args) => scope_cli::clone::clone_repo(
             &args.repository,
             args.view.as_ref(),
@@ -263,11 +259,4 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             Ok(())
         }
     }
-}
-fn run_request(args: RequestArgs) -> anyhow::Result<()> {
-    let command = prepare_request_command(args)?;
-    let api_url = api_url()?;
-    let client = http_client()?;
-    let session = session_from_cache_or_browser(&client, &api_url)?;
-    run_request_command(command, session.api())?.render()
 }

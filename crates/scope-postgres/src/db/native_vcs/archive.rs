@@ -1,9 +1,10 @@
 use super::{
     commit::{NativeSlabWrite, clear_pending_slabs, fence_repository},
     retention::NativeHistoryRetention,
-    rows::{object_id, seq, seq_column, statement, zone},
+    rows::{object_id, seq, seq_column, zone},
     web_reads::zone_entries_at,
 };
+use crate::db::statement;
 use crate::{
     db::{NativeVcsStore, begin_metadata_read_snapshot},
     error::PostgresError,

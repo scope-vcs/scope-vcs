@@ -4,6 +4,7 @@ use super::{
     joined_rows::{joined, prefixed_columns},
     request_access::{ensure_user_exists, lock_request_repository},
 };
+use crate::db::statement;
 use crate::error::PostgresError;
 use scope_domain::{
     repository::{
@@ -18,8 +19,8 @@ use scope_domain::{
     views::Views,
 };
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseBackend, EntityTrait, FromQueryResult,
-    IntoActiveModel, QueryFilter, QueryOrder, Statement, TransactionTrait,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, FromQueryResult, IntoActiveModel,
+    QueryFilter, QueryOrder, TransactionTrait,
 };
 use std::collections::HashMap;
 
@@ -93,8 +94,7 @@ pub(super) async fn author_standings<C: ConnectionTrait>(
         .collect::<Vec<_>>()
         .join(", ");
     let rows = conn
-        .query_all_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_all_raw(statement(
             format!(
                 "SELECT author.user_id AS author_user_id, {}, totals.*
                  FROM unnest($2::text[]) AS author(user_id)

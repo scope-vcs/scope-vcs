@@ -1,7 +1,8 @@
 use super::{
     commit::{NativeSlabWrite, clear_pending_slabs, fence_repository, lock_repository},
-    rows::{NativeSlabRecord, SLAB_COLUMNS, object_id, statement},
+    rows::{NativeSlabRecord, SLAB_COLUMNS, object_id},
 };
+use crate::db::statement;
 use crate::{
     db::{
         NativeVcsStore,
@@ -83,7 +84,7 @@ impl NativeVcsStore {
         let budget: i64 = queue.try_get("", "byte_budget")?;
         let page = tx
             .query_all_raw(statement(
-                &format!(
+                format!(
                     "SELECT page.*, live.objects, live.within_budget
                      FROM (
                        SELECT {SLAB_COLUMNS}, key_version, checked_objects FROM scope_vcs_slabs
@@ -188,7 +189,7 @@ impl NativeVcsStore {
         fence_repository(&tx, &source.repo_id, &source.incarnation_id, None).await?;
         let current = tx
             .query_one_raw(statement(
-                &format!(
+                format!(
                     "SELECT {SLAB_COLUMNS}, key_version FROM scope_vcs_slabs
               WHERE repo_id = $1 AND zone_id = $2 AND slab_id = $3 FOR UPDATE"
                 ),

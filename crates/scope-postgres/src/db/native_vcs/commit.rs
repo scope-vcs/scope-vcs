@@ -1,8 +1,9 @@
 use super::{
     manifests::{ManifestEdit, edit_manifest},
     object_rows::{commit_ops, require_zone_objects, upserted_objects, write_objects},
-    rows::{mode_code, seq, seq_column, statement},
+    rows::{mode_code, seq, seq_column},
 };
+use crate::db::statement;
 use crate::{
     db::{
         NativeVcsStore,

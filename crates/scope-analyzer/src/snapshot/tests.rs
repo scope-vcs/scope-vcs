@@ -1,5 +1,5 @@
 use super::*;
-use scope_dependency_analyzer::write_snapshot_manifest;
+use scope_dependency_analyzer::{SnapshotManifestEntry, write_snapshot_manifest};
 
 fn write(path: &Path, contents: &str) {
     fs::create_dir_all(path.parent().expect("fixture parent")).expect("fixture directory");

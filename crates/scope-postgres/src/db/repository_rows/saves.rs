@@ -1,22 +1,19 @@
+use crate::db::statement;
 use crate::{
     db::{collaboration_rows::save_repository_collaboration_delta, entities},
     error::PostgresError,
 };
 use scope_domain::{repository::Repository, views::Views};
 use sea_orm::{
-    ActiveValue::Set, ColumnTrait, ConnectionTrait, DatabaseBackend, EntityTrait, IntoActiveModel,
-    QueryFilter, Statement,
+    ActiveValue::Set, ColumnTrait, ConnectionTrait, EntityTrait, IntoActiveModel, QueryFilter,
 };
 
-pub(in crate::db) async fn save_repository_delta<C>(
-    conn: &C,
+pub(in crate::db) async fn save_repository_delta(
+    conn: &impl ConnectionTrait,
     before: &Repository,
     after: &Repository,
     now_unix: u64,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     save_repository_rows(conn, before, after).await?;
     if after.record.content_version != before.record.content_version {
         crate::db::dependency_analysis::enqueue_dependency_analysis_for_repository(
@@ -27,14 +24,11 @@ where
     Ok(())
 }
 
-pub(in crate::db) async fn save_repository_rows<C>(
-    conn: &C,
+pub(in crate::db) async fn save_repository_rows(
+    conn: &impl ConnectionTrait,
     before: &Repository,
     after: &Repository,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     if before.record.id != after.record.id {
         return Err(PostgresError::internal_message(
             "repository mutation cannot change repository identity",
@@ -108,12 +102,12 @@ where
     .await
 }
 
-async fn sync_open_audience<C>(conn: &C, repo_id: &str, views: &Views) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+async fn sync_open_audience(
+    conn: &impl ConnectionTrait,
+    repo_id: &str,
+    views: &Views,
+) -> Result<(), PostgresError> {
+    conn.execute_raw(statement(
         "UPDATE scope_requests
          SET is_open_audience = audience IS NOT DISTINCT FROM $2
          WHERE repo_id = $1

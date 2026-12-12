@@ -1,16 +1,17 @@
 use super::{
     history::{CHANGE_COLUMNS, NativeChange, OTHER_ZONES, group},
     reads::NativeZoneHead,
-    rows::{seq, seq_column, statement, zone, zone_ids},
+    rows::{seq, seq_column, zone, zone_ids},
     web_reads::zone_entries_at,
 };
+use crate::db::statement;
 use crate::{
     db::{NativeVcsStore, begin_metadata_read_snapshot},
     error::PostgresError,
 };
 use scope_domain::views::ZoneId;
 use scope_vcs::ZoneEntry;
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+use sea_orm::ConnectionTrait;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -132,8 +133,7 @@ impl NativeVcsStore {
             }
         }
         let rows = tx
-            .query_all_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .query_all_raw(statement(
                 format!(
                     "SELECT {CHANGE_COLUMNS} FROM (
                        SELECT log.zone_id, log.zone_seq, log.repo_seq, log.change_id,
@@ -161,7 +161,7 @@ async fn changes_since<C: ConnectionTrait>(
     let limit = i64::try_from(max_changes.saturating_add(1)).unwrap_or(i64::MAX);
     let row = conn
         .query_one_raw(statement(
-            &format!(
+            format!(
                 "SELECT COUNT(*) AS changes FROM (
                    SELECT DISTINCT log.repo_seq {RETAINED} AND log.repo_seq > $3 LIMIT $4
                  ) AS recent"
@@ -186,7 +186,7 @@ async fn window_start<C: ConnectionTrait>(
 ) -> Result<u64, PostgresError> {
     let bounds = conn
         .query_one_raw(statement(
-            &format!(
+            format!(
                 "SELECT COALESCE(MAX(head), 0) AS head, COALESCE(MAX(pruned_through), 0) AS pruned_through
                  FROM (
                    SELECT MAX(log.repo_seq) AS head,

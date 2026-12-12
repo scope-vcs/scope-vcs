@@ -6,14 +6,15 @@ use super::{
     entities,
     integer_columns::{i64_to_u64, optional_i64_to_u64, u64_to_i64},
 };
+use crate::db::statement;
 use crate::error::PostgresError;
 use scope_domain::account::{
     SessionIdentity,
     cli_auth::{CliSessionState, PresentedCliSessionToken, ProposedCliSessionTokenUse},
 };
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseTransaction,
-    EntityTrait, IntoActiveModel, QueryFilter, Statement, sea_query::Expr,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait,
+    IntoActiveModel, QueryFilter, sea_query::Expr,
 };
 
 pub(super) async fn insert_cli_session_in_tx<C>(
@@ -208,8 +209,7 @@ pub(super) async fn record_cli_session_use<C: ConnectionTrait>(
     session_id: &str,
     now_unix: u64,
 ) -> Result<(), PostgresError> {
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.execute_raw(statement(
         "UPDATE scope_cli_sessions SET last_used_at_unix = $2
          WHERE id = $1 AND revoked_at_unix IS NULL AND expires_at_unix > $2
            AND (last_used_at_unix IS NULL OR last_used_at_unix <= $3)",

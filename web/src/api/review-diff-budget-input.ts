@@ -5,6 +5,6 @@ export function parseReviewDiffRenderBudget(value: unknown): ReviewDiffRenderBud
   throw new Error('budget must be full or standard.')
 }
 
-export function setReviewDiffFormat(search: URLSearchParams, budget: ReviewDiffRenderBudget) {
-  if (budget === 'standard') search.set('format', 'hunks')
+export function reviewDiffFormat(budget: ReviewDiffRenderBudget) {
+  return budget === 'standard' ? 'hunks' : undefined
 }

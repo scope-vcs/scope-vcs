@@ -6,6 +6,7 @@ use super::{
     persistence::{as_i64, attachment_by_id, enum_string, insert_manifest},
     upload_parts::stored_parts,
 };
+use crate::db::statement;
 use crate::{
     db::{
         request_access::{
@@ -20,7 +21,7 @@ use scope_domain::requests::attachments::{
     RequestAttachmentState, RequestAttachmentStoredObject, RequestAttachmentTarget,
     RequestMediaObject, finish_attachment_upload, validate_prepare_attachment,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
+use sea_orm::{ConnectionTrait, TransactionTrait};
 
 impl MediaStore {
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "prepare_request_attachment"))]
@@ -190,8 +191,7 @@ impl MediaStore {
                 .now_unix
                 .checked_add(RequestAttachmentLimits::default().unbound_attachment_ttl_seconds)
                 .ok_or_else(|| PostgresError::internal_message("unbound expiry overflow"))?;
-            tx.execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            tx.execute_raw(statement(
                 "UPDATE scope_request_media_attachments
                  SET state = 'Uploaded', original_manifest_id = $2,
                      updated_at_unix = $3, unbound_expires_at_unix = $4
@@ -204,8 +204,7 @@ impl MediaStore {
                 ],
             ))
             .await?;
-            tx.execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            tx.execute_raw(statement(
                 "INSERT INTO scope_request_media_processing_jobs (
                     attachment_id, state, available_at_unix, created_at_unix, updated_at_unix, traceparent
                  ) VALUES ($1, 'Queued', $2, $2, $2, $3)
@@ -223,15 +222,12 @@ impl MediaStore {
     }
 }
 
-async fn target_is_writable<C>(
-    conn: &C,
+async fn target_is_writable(
+    conn: &impl ConnectionTrait,
     request_id: &str,
     target: &RequestAttachmentTarget,
     policy: &scope_domain::requests::RequestPolicyDecision,
-) -> Result<bool, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<bool, PostgresError> {
     if let RequestAttachmentTarget::Discussion {
         discussion_id: Some(discussion_id),
     }
@@ -242,17 +238,13 @@ where
     Ok(target.writable_with(&policy.permissions))
 }
 
-async fn ensure_discussion_belongs_to_request<C>(
-    conn: &C,
+async fn ensure_discussion_belongs_to_request(
+    conn: &impl ConnectionTrait,
     request_id: &str,
     discussion_id: &str,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<(), PostgresError> {
     let exists = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_one_raw(statement(
             "SELECT 1 AS present FROM scope_request_discussions WHERE id = $1 AND request_id = $2",
             [discussion_id.into(), request_id.into()],
         ))
@@ -265,19 +257,15 @@ where
     }
 }
 
-async fn count_target_attachments<C>(
-    conn: &C,
+async fn count_target_attachments(
+    conn: &impl ConnectionTrait,
     request_id: &str,
     uploader_user_id: &str,
     target: &RequestAttachmentTarget,
-) -> Result<usize, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<usize, PostgresError> {
     let target_json = serde_json::to_value(target).map_err(PostgresError::internal)?;
     let count = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_one_raw(statement(
             "SELECT COUNT(*)::bigint AS count
              FROM scope_request_media_attachments attachment
              WHERE attachment.request_id = $1
@@ -300,18 +288,14 @@ where
     usize::try_from(count).map_err(PostgresError::internal)
 }
 
-async fn attachment_for_operation<C>(
-    conn: &C,
+async fn attachment_for_operation(
+    conn: &impl ConnectionTrait,
     request_id: &str,
     uploader_user_id: &str,
     operation_id: &str,
-) -> Result<Option<RequestAttachment>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Option<RequestAttachment>, PostgresError> {
     let row = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_one_raw(statement(
             "SELECT id FROM scope_request_media_attachments
              WHERE request_id = $1 AND uploader_user_id = $2 AND operation_id = $3
              FOR UPDATE",
@@ -351,17 +335,13 @@ fn ensure_prepare_intent_matches(
     }
 }
 
-async fn insert_prepared_attachment<C>(
-    conn: &C,
+async fn insert_prepared_attachment(
+    conn: &impl ConnectionTrait,
     attachment: &RequestAttachment,
     reserved_source_bytes: u64,
     reserved_derivative_bytes: u64,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+) -> Result<(), PostgresError> {
+    conn.execute_raw(statement(
         "INSERT INTO scope_request_media_attachments (
             id, repository_id, request_id, uploader_user_id, upload_id, operation_id,
             target_json, filename, declared_media_type, kind, size_bytes, sha256, state,
@@ -465,6 +445,7 @@ pub(super) fn authorize_active_upload(
 mod tests {
     use super::*;
     use crate::{db::migration_tests::isolated_database, migrations};
+    use sea_orm::{DatabaseBackend, Statement};
     use sea_orm_migration::MigratorTrait;
 
     #[tokio::test]

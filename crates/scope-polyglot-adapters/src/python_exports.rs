@@ -1,7 +1,7 @@
 use crate::{
     python_expression_locals::walrus_targets,
-    python_imports::dotted_name,
-    python_lexer::{Token, tokenize},
+    python_imports::{dotted_name, from_parts, imported_names},
+    python_lexer::{Token, tokenize, unprefixed},
     python_patterns::CasePattern,
     python_sequences::with_items,
     python_strings::string_value,
@@ -143,10 +143,7 @@ impl PackageExports {
     }
 
     fn header(&mut self, binding: Binding, block: Block, header: &[Token<'_>]) {
-        let header = match header {
-            [Token::Name("async"), rest @ ..] => rest,
-            header => header,
-        };
+        let header = unprefixed(header);
         match header {
             [Token::Name("def" | "class"), Token::Name(name), ..] => self.bind(binding, name),
             [Token::Name("for"), rest @ ..] => {
@@ -166,10 +163,7 @@ impl PackageExports {
                     return;
                 }
                 if let [Token::Name("with"), items @ ..] = header {
-                    for target in with_items(items)
-                        .into_iter()
-                        .filter_map(|(_, target)| target)
-                    {
+                    for target in with_items(items).filter_map(|(_, target)| target) {
                         for name in target_names(target) {
                             self.bind(Binding::Conditional, name);
                         }
@@ -282,27 +276,14 @@ impl PackageExports {
     }
 
     fn from(&mut self, packages: &[String], binding: Binding, rest: &[Token<'_>]) {
-        let level = rest
-            .iter()
-            .take_while(|token| **token == Token::Dot)
-            .count();
-        let (module, used) = dotted_name(&rest[level..]);
-        let Some((Token::Name("import"), names)) = rest[level + used..].split_first() else {
+        let Some((level, module, names)) = from_parts(rest) else {
             return;
         };
         if names.contains(&Token::Star) {
             self.dynamic = true;
             return;
         }
-        for part in names.split(|token| *token == Token::Comma) {
-            let mut words = part.iter().filter_map(|token| token.name());
-            let Some(original) = words.next() else {
-                continue;
-            };
-            let bound = match (words.next(), words.next()) {
-                (Some("as"), Some(alias)) => alias,
-                _ => original,
-            };
+        for (original, bound) in imported_names(names) {
             if !loads_submodule(level, &module, Some(original), packages, bound) {
                 self.bind(binding, bound);
             }
@@ -410,10 +391,7 @@ fn binding_within(blocks: &[(usize, Block)]) -> Option<Binding> {
 }
 
 pub(crate) fn compound_header(line: &[Token<'_>]) -> Option<(Block, usize)> {
-    let header = match line {
-        [Token::Name("async"), rest @ ..] => rest,
-        line => line,
-    };
+    let header = unprefixed(line);
     let block = match header {
         [Token::Name("def" | "class"), ..] => Block::Scope,
         [Token::Name(keyword), ..] if BRANCH_KEYWORDS.contains(keyword) => Block::Branch,

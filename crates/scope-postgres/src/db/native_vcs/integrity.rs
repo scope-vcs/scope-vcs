@@ -1,8 +1,9 @@
-use super::rows::{NativeSlabRecord, statement, zone};
+use super::rows::{NativeSlabRecord, zone};
 use super::{
     NativePendingSlab,
     archive::{self, NativeArchiveLocation, NativeHistoryCoverage},
 };
+use crate::db::statement;
 use crate::db::{NativeVcsStore, begin_metadata_read_snapshot};
 use anyhow::{Context, Result};
 use scope_domain::views::ZoneId;
@@ -87,7 +88,7 @@ impl Cursor {
         values: Vec<Value>,
     ) -> Result<Self> {
         tx.execute_raw(statement(
-            &format!("DECLARE {name} NO SCROLL CURSOR FOR {sql}"),
+            format!("DECLARE {name} NO SCROLL CURSOR FOR {sql}"),
             values,
         ))
         .await?;

@@ -1,5 +1,6 @@
 use super::super::{AdminStore, acquire_aggregate_lock, entities};
 use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::statement;
 use crate::error::PostgresError;
 use sea_orm::{
     ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, EntityTrait,
@@ -69,8 +70,7 @@ impl HeldRemoval {
             loop {
                 let waiting = self
                     .db
-                    .query_one_raw(Statement::from_sql_and_values(
-                        DatabaseBackend::Postgres,
+                    .query_one_raw(statement(
                         "SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) LIMIT 1",
                         [self.pid.into()],
                     ))

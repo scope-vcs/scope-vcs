@@ -1,8 +1,9 @@
 use super::{
     NativeZoneSeqs,
     requests::{frontier_oid, frontiers, main_oid},
-    rows::{seq, seq_column, statement},
+    rows::{seq, seq_column},
 };
+use crate::db::statement;
 use crate::{
     db::{
         NativeVcsStore, dependency_analysis::enqueue_current_dependency_analysis,

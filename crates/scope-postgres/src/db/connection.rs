@@ -1,8 +1,8 @@
 use super::MetadataStore;
 use crate::error::PostgresError;
 use sea_orm::{
-    AccessMode, ConnectOptions, DatabaseConnection, DatabaseTransaction, IsolationLevel,
-    SqlxPostgresConnector, TransactionTrait,
+    AccessMode, ConnectOptions, DatabaseBackend, DatabaseConnection, DatabaseTransaction,
+    IsolationLevel, SqlxPostgresConnector, Statement, TransactionTrait, Value,
 };
 use sqlx::postgres::PgConnectOptions;
 use std::sync::Arc;
@@ -115,4 +115,11 @@ pub(super) async fn begin_metadata_read_snapshot(
     )
     .await
     .map_err(PostgresError::internal)
+}
+
+pub(super) fn statement(
+    sql: impl Into<String>,
+    values: impl IntoIterator<Item = Value>,
+) -> Statement {
+    Statement::from_sql_and_values(DatabaseBackend::Postgres, sql, values)
 }

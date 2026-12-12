@@ -3,7 +3,7 @@ use scope_domain::{
     dependency_analysis::{DependencyGap, ExtractorVersions, analyzer_language},
     dependency_graph::{
         DependencyEdgePrecision, DependencyGraph, DependencyGraphEdgeInput,
-        DependencyGraphNodeInput, DependencyNodeCoverage, DependencyNodeKind,
+        DependencyGraphNodeInput, DependencyNodeCoverage,
     },
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -34,7 +34,7 @@ impl PolyglotOutput {
         let kinds = self
             .nodes
             .iter()
-            .map(|node| (node.id.as_str(), node_kind(node.kind)))
+            .map(|node| (node.id.as_str(), node.kind))
             .collect::<HashMap<_, _>>();
         let nodes = self
             .nodes
@@ -43,11 +43,7 @@ impl PolyglotOutput {
             .chain(
                 self.analyzed_files
                     .iter()
-                    .map(|path| file_input(path, &analyzed)),
-            )
-            .chain(
-                self.unsupported_files
-                    .iter()
+                    .chain(&self.unsupported_files)
                     .map(|path| file_input(path, &analyzed)),
             )
             .collect();
@@ -91,32 +87,25 @@ impl PolyglotOutput {
 }
 
 fn node_input(node: &GraphNode, analyzed: &BTreeSet<&str>) -> DependencyGraphNodeInput {
-    match node.kind {
-        NodeKind::File => file_input(&node.id, analyzed),
-        NodeKind::Package => DependencyGraphNodeInput {
-            kind: DependencyNodeKind::Package,
-            key: node.id.clone(),
-            language: extractor_language(node),
-            coverage: DependencyNodeCoverage::Package,
-        },
-        NodeKind::External => DependencyGraphNodeInput {
-            kind: DependencyNodeKind::External,
-            key: node.id.clone(),
-            language: extractor_language(node),
-            coverage: DependencyNodeCoverage::External,
-        },
+    let coverage = match node.kind {
+        NodeKind::File => return file_input(&node.id, analyzed),
+        NodeKind::Package => DependencyNodeCoverage::Package,
+        NodeKind::External => DependencyNodeCoverage::External,
+    };
+    DependencyGraphNodeInput {
+        kind: node.kind,
+        key: node.id.clone(),
+        language: node
+            .language
+            .map(|language| language.extractor().to_owned()),
+        coverage,
     }
-}
-
-fn extractor_language(node: &GraphNode) -> Option<String> {
-    node.language
-        .map(|language| language.extractor().to_owned())
 }
 
 fn file_input(path: &str, analyzed: &BTreeSet<&str>) -> DependencyGraphNodeInput {
     let is_analyzed = analyzed.contains(path);
     DependencyGraphNodeInput {
-        kind: DependencyNodeKind::File,
+        kind: NodeKind::File,
         key: path.to_owned(),
         language: is_analyzed
             .then(|| analyzer_language(path).map(str::to_owned))
@@ -126,14 +115,6 @@ fn file_input(path: &str, analyzed: &BTreeSet<&str>) -> DependencyGraphNodeInput
         } else {
             DependencyNodeCoverage::Unsupported
         },
-    }
-}
-
-fn node_kind(kind: NodeKind) -> DependencyNodeKind {
-    match kind {
-        NodeKind::File => DependencyNodeKind::File,
-        NodeKind::Package => DependencyNodeKind::Package,
-        NodeKind::External => DependencyNodeKind::External,
     }
 }
 

@@ -30,16 +30,8 @@ pub(crate) fn push_head_to_ref_with_bearer(
     extra_headers: &[String],
 ) -> anyhow::Result<()> {
     with_git_retries(|| {
-        let plan = git_push_ref_auth_plan(
-            destination,
-            commit_oid,
-            refname,
-            expected_oid,
-            &bearer.current()?,
-            extra_headers,
-            inherited_git_config_count(),
-        );
-        let output = git_command(plan, None)
+        let output = GitAuth::new(destination, bearer)
+            .push(commit_oid, refname, expected_oid, extra_headers)?
             .output()
             .context("run authenticated Scope request branch push")?;
         if !output.status.success()
@@ -47,7 +39,7 @@ pub(crate) fn push_head_to_ref_with_bearer(
         {
             return Err(StaleRefLease.into());
         }
-        finish_git_plan_output(output, "git push to Scope request ref failed")
+        finish_git_output(output, "git push to Scope request ref failed")
     })
 }
 
@@ -56,18 +48,11 @@ pub(crate) fn clone_with_bearer(
     bearer: Bearer<'_>,
     destination: Option<&Path>,
 ) -> anyhow::Result<()> {
-    let plan = git_clone_auth_plan(
-        remote_url,
-        &bearer.current()?,
-        destination,
-        inherited_git_config_count(),
-    );
-    run_git_plan_output(
-        plan,
-        None,
-        "run authenticated Scope git clone",
-        "git clone from Scope failed",
-    )
+    let output = GitAuth::new(remote_url, bearer)
+        .clone_repo(destination)?
+        .output()
+        .context("run authenticated Scope git clone")?;
+    finish_git_output(output, "git clone from Scope failed")
 }
 
 pub(crate) fn fetch_scope_remote_refs_with_bearer(
@@ -77,18 +62,12 @@ pub(crate) fn fetch_scope_remote_refs_with_bearer(
     bearer: Bearer<'_>,
 ) -> anyhow::Result<()> {
     with_git_retries(|| {
-        let plan = git_fetch_refs_auth_plan(
-            destination,
-            remote,
-            &bearer.current()?,
-            inherited_git_config_count(),
-        );
-        run_git_plan_output(
-            plan,
-            Some(&repo.root),
-            "fetch Scope refs",
-            "git fetch from Scope failed",
-        )
+        let output = GitAuth::new(destination, bearer)
+            .fetch_remote(remote)?
+            .current_dir(&repo.root)
+            .output()
+            .context("fetch Scope refs")?;
+        finish_git_output(output, "git fetch from Scope failed")
     })
 }
 
@@ -98,13 +77,9 @@ fn fetch_refspecs_output(
     refspecs: &[String],
     bearer: Bearer<'_>,
 ) -> anyhow::Result<Output> {
-    let plan = git_fetch_refspecs_plan(
-        destination,
-        refspecs,
-        &bearer.current()?,
-        inherited_git_config_count(),
-    );
-    git_command(plan, Some(&repo.root))
+    GitAuth::new(destination, bearer)
+        .fetch(refspecs)?
+        .current_dir(&repo.root)
         .output()
         .context("fetch Scope refs")
 }
@@ -117,7 +92,7 @@ pub(crate) fn fetch_scope_refspecs_with_bearer(
 ) -> anyhow::Result<()> {
     with_git_retries(|| {
         let output = fetch_refspecs_output(repo, destination, refspecs, bearer)?;
-        finish_git_plan_output(output, "git fetch from Scope failed")
+        finish_git_output(output, "git fetch from Scope failed")
     })
 }
 
@@ -135,7 +110,7 @@ pub(crate) fn fetch_scope_ref_with_bearer(
         {
             return Ok(false);
         }
-        finish_git_plan_output(output, "git fetch from Scope failed").map(|()| true)
+        finish_git_output(output, "git fetch from Scope failed").map(|()| true)
     })?;
     if !found {
         git_output_in_repo(repo, &["update-ref", "-d", tracking])?;
@@ -158,14 +133,8 @@ pub(crate) fn fetch_scope_remote_with_bearer(
     failure: &str,
 ) -> anyhow::Result<()> {
     with_git_retries(|| {
-        let plan = git_fetch_auth_plan(
-            destination,
-            remote,
-            branch,
-            &bearer.current()?,
-            inherited_git_config_count(),
-        );
-        let mut command = git_command(plan, Some(&repo.root));
+        let mut command = GitAuth::new(destination, bearer).fetch_branch(remote, branch)?;
+        command.current_dir(&repo.root);
         let output = match cancellation {
             Some(cancellation) => run_cancellable(
                 &mut command,
@@ -177,167 +146,102 @@ pub(crate) fn fetch_scope_remote_with_bearer(
             None => command.output().map_err(Into::into),
         }
         .context("refresh Scope Git remote before push review")?;
-        finish_git_plan_output(output, failure)
+        finish_git_output(output, failure)
     })
 }
 
-pub(crate) fn git_push_ref_auth_plan(
-    destination: &str,
-    commit_oid: &str,
-    refname: &str,
-    expected_oid: &str,
-    bearer_token: &str,
-    extra_headers: &[String],
-    inherited_config_count: Option<usize>,
-) -> GitCommandPlan {
-    let mut headers = vec![format!("Authorization: Bearer {bearer_token}")];
-    headers.extend_from_slice(extra_headers);
-    git_auth_plan(
-        vec![
-            "-c".to_string(),
-            "push.recurseSubmodules=no".to_string(),
-            "push".to_string(),
-            format!("--force-with-lease={refname}:{expected_oid}"),
-            destination.to_string(),
-            format!("{commit_oid}:{refname}"),
-        ],
-        destination,
-        &headers,
-        inherited_config_count,
-    )
+pub(super) struct GitAuth<'a> {
+    pub(super) url: &'a str,
+    pub(super) bearer: Bearer<'a>,
+    pub(super) inherited: usize,
 }
 
-pub(crate) fn git_clone_auth_plan(
-    remote_url: &str,
-    bearer_token: &str,
-    destination: Option<&Path>,
-    inherited_config_count: Option<usize>,
-) -> GitCommandPlan {
-    let mut args = vec!["clone".to_string(), remote_url.to_string()];
-    if let Some(destination) = destination {
-        args.push(destination.to_string_lossy().to_string());
+impl<'a> GitAuth<'a> {
+    fn new(url: &'a str, bearer: Bearer<'a>) -> Self {
+        let inherited = env::var("GIT_CONFIG_COUNT")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0);
+        Self {
+            url,
+            bearer,
+            inherited,
+        }
     }
-    git_auth_plan(
-        args,
-        remote_url,
-        &[format!("Authorization: Bearer {bearer_token}")],
-        inherited_config_count,
-    )
-}
 
-pub(crate) fn git_fetch_auth_plan(
-    destination: &str,
-    remote: &str,
-    branch: &str,
-    bearer_token: &str,
-    inherited_config_count: Option<usize>,
-) -> GitCommandPlan {
-    let refspec = format!("+refs/heads/{branch}:refs/remotes/{remote}/{branch}");
-    git_fetch_refspecs_plan(
-        destination,
-        &[refspec],
-        bearer_token,
-        inherited_config_count,
-    )
-}
-
-fn git_fetch_refspecs_plan(
-    destination: &str,
-    refspecs: &[String],
-    bearer_token: &str,
-    inherited_config_count: Option<usize>,
-) -> GitCommandPlan {
-    let mut args = [
-        "-c",
-        "protocol.version=2",
-        "fetch",
-        "--no-tags",
-        destination,
-    ]
-    .map(String::from)
-    .to_vec();
-    args.extend_from_slice(refspecs);
-    git_auth_plan(
-        args,
-        destination,
-        &[format!("Authorization: Bearer {bearer_token}")],
-        inherited_config_count,
-    )
-}
-
-pub(crate) fn git_fetch_refs_auth_plan(
-    destination: &str,
-    remote: &str,
-    bearer_token: &str,
-    inherited_config_count: Option<usize>,
-) -> GitCommandPlan {
-    git_auth_plan(
-        vec![
-            "-c".to_string(),
-            "protocol.version=2".to_string(),
-            "fetch".to_string(),
-            "--prune".to_string(),
-            remote.to_string(),
-        ],
-        destination,
-        &[format!("Authorization: Bearer {bearer_token}")],
-        inherited_config_count,
-    )
-}
-
-fn git_auth_plan(
-    args: Vec<String>,
-    destination: &str,
-    headers: &[String],
-    inherited_config_count: Option<usize>,
-) -> GitCommandPlan {
-    let first_index = inherited_config_count.unwrap_or(0);
-    let mut env = vec![(
-        "GIT_CONFIG_COUNT".to_string(),
-        (first_index + headers.len()).to_string(),
-    )];
-    for (offset, header) in headers.iter().enumerate() {
-        let index = first_index + offset;
-        env.push((
-            format!("GIT_CONFIG_KEY_{index}"),
-            format!("http.{destination}.extraHeader"),
-        ));
-        env.push((format!("GIT_CONFIG_VALUE_{index}"), header.clone()));
+    fn command(&self, extra_headers: &[String]) -> anyhow::Result<Command> {
+        let authorization = format!("Authorization: Bearer {}", self.bearer.current()?);
+        let headers = std::iter::once(&authorization).chain(extra_headers);
+        let mut command = Command::new("git");
+        command
+            .env("LC_ALL", "C")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env(
+                "GIT_CONFIG_COUNT",
+                (self.inherited + 1 + extra_headers.len()).to_string(),
+            );
+        for (index, header) in (self.inherited..).zip(headers) {
+            command
+                .env(
+                    format!("GIT_CONFIG_KEY_{index}"),
+                    format!("http.{}.extraHeader", self.url),
+                )
+                .env(format!("GIT_CONFIG_VALUE_{index}"), header);
+        }
+        Ok(command)
     }
-    GitCommandPlan { args, env }
-}
 
-fn inherited_git_config_count() -> Option<usize> {
-    env::var("GIT_CONFIG_COUNT")
-        .ok()
-        .and_then(|value| value.parse().ok())
-}
-
-fn git_command(plan: GitCommandPlan, cwd: Option<&Path>) -> Command {
-    let mut command = Command::new("git");
-    if let Some(cwd) = cwd {
-        command.current_dir(cwd);
+    pub(super) fn push(
+        &self,
+        commit_oid: &str,
+        refname: &str,
+        expected_oid: &str,
+        extra_headers: &[String],
+    ) -> anyhow::Result<Command> {
+        let mut command = self.command(extra_headers)?;
+        command
+            .args(["-c", "push.recurseSubmodules=no", "push"])
+            .arg(format!("--force-with-lease={refname}:{expected_oid}"))
+            .arg(self.url)
+            .arg(format!("{commit_oid}:{refname}"));
+        Ok(command)
     }
-    command.env("LC_ALL", "C");
-    command.env("GIT_TERMINAL_PROMPT", "0");
-    command.args(plan.args);
-    command.envs(plan.env);
-    command
+
+    pub(super) fn clone_repo(&self, destination: Option<&Path>) -> anyhow::Result<Command> {
+        let mut command = self.command(&[])?;
+        command.args(["clone", self.url]);
+        if let Some(destination) = destination {
+            command.arg(destination.to_string_lossy().as_ref());
+        }
+        Ok(command)
+    }
+
+    fn fetch_command(&self) -> anyhow::Result<Command> {
+        let mut command = self.command(&[])?;
+        command.args(["-c", "protocol.version=2", "fetch"]);
+        Ok(command)
+    }
+
+    pub(super) fn fetch_remote(&self, remote: &str) -> anyhow::Result<Command> {
+        let mut command = self.fetch_command()?;
+        command.args(["--prune", remote]);
+        Ok(command)
+    }
+
+    fn fetch(&self, refspecs: &[String]) -> anyhow::Result<Command> {
+        let mut command = self.fetch_command()?;
+        command.args(["--no-tags", self.url]).args(refspecs);
+        Ok(command)
+    }
+
+    pub(super) fn fetch_branch(&self, remote: &str, branch: &str) -> anyhow::Result<Command> {
+        self.fetch(&[format!(
+            "+refs/heads/{branch}:refs/remotes/{remote}/{branch}"
+        )])
+    }
 }
 
-fn run_git_plan_output(
-    plan: GitCommandPlan,
-    cwd: Option<&Path>,
-    context: &str,
-    failure: &str,
-) -> anyhow::Result<()> {
-    let output = git_command(plan, cwd)
-        .output()
-        .with_context(|| context.to_string())?;
-    finish_git_plan_output(output, failure)
-}
-
-fn finish_git_plan_output(output: Output, failure: &str) -> anyhow::Result<()> {
+fn finish_git_output(output: Output, failure: &str) -> anyhow::Result<()> {
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stderr = stderr.trim();

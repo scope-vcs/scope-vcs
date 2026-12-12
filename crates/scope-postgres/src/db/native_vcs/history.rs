@@ -1,11 +1,12 @@
 use super::rows::{change_id, seq, seq_column, zone, zone_ids};
+use crate::db::statement;
 use crate::{
     db::{NativeVcsStore, json::decode_json},
     error::PostgresError,
 };
 use scope_domain::views::ZoneId;
 use scope_vcs::{ChangeId, DeltaOp};
-use sea_orm::{ConnectionTrait, DatabaseBackend, QueryResult, Statement};
+use sea_orm::{ConnectionTrait, QueryResult};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,8 +112,7 @@ impl NativeVcsStore {
         };
         let rows = self
             .db
-            .query_all_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .query_all_raw(statement(
                 format!(
                     "SELECT {CHANGE_COLUMNS} FROM unnest($2::text[]) AS wanted(zone_id)
                      CROSS JOIN LATERAL (
@@ -165,8 +165,7 @@ impl NativeVcsStore {
         }
         let rows = self
             .db
-            .query_all_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .query_all_raw(statement(
                 format!(
                     "SELECT {CHANGE_COLUMNS} FROM (
                        SELECT log.*, {OTHER_ZONES} FROM scope_vcs_history log

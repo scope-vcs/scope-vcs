@@ -24,24 +24,16 @@ pub(crate) enum Token<'a> {
 
 impl<'a> Token<'a> {
     pub(crate) fn name(self) -> Option<&'a str> {
-        match self {
-            Self::Name(name) => Some(name),
-            Self::Str(_)
-            | Self::Dot
-            | Self::Comma
-            | Self::Colon
-            | Self::Semicolon
-            | Self::Star
-            | Self::Equals
-            | Self::PlusEquals
-            | Self::Walrus
-            | Self::Open(_)
-            | Self::Close
-            | Self::Newline
-            | Self::Indent(_)
-            | Self::Other => None,
+        if let Self::Name(name) = self {
+            Some(name)
+        } else {
+            None
         }
     }
+}
+
+pub(crate) fn unprefixed<'t, 'a>(line: &'t [Token<'a>]) -> &'t [Token<'a>] {
+    line.strip_prefix(&[Token::Name("async")]).unwrap_or(line)
 }
 
 const STRING_PREFIXES: &[&str] = &["b", "br", "f", "fr", "r", "rb", "rf", "rt", "t", "tr", "u"];

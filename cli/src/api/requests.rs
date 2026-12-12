@@ -1,42 +1,12 @@
 use super::*;
-use crate::api::ApiSession;
+use reqwest::Method;
 
 #[derive(Clone, Copy)]
 pub(crate) struct RequestTarget<'a> {
+    pub api: ApiSession<'a>,
     pub owner: &'a str,
     pub repo: &'a str,
     pub request_id: &'a str,
-}
-
-pub(crate) struct StartRequestParams<'a> {
-    pub base: Option<RequestBase>,
-    pub owner: &'a str,
-    pub repo: &'a str,
-    pub name: String,
-    pub title: Option<String>,
-    pub view: ViewId,
-    pub resolves: Vec<String>,
-}
-
-pub(crate) struct CreateRequestDiscussionParams<'a> {
-    pub target: RequestTarget<'a>,
-    pub body_markdown: String,
-    pub client_discussion_id: String,
-    pub anchor: Option<RequestDiscussionAnchorInput>,
-}
-
-pub(crate) struct CreateRequestDiscussionReplyParams<'a> {
-    pub target: RequestTarget<'a>,
-    pub discussion_id: &'a str,
-    pub body_markdown: String,
-    pub client_reply_id: String,
-}
-
-pub(crate) struct RequestActivityParams<'a> {
-    pub target: RequestTarget<'a>,
-    pub after: Option<u64>,
-    pub latest: bool,
-    pub limit: Option<usize>,
 }
 
 pub(crate) fn request_named(
@@ -46,7 +16,7 @@ pub(crate) fn request_named(
     name: &str,
 ) -> anyhow::Result<Option<RequestListItemResponse>> {
     let page: RequestListResponse = execute(
-        api.request(reqwest::Method::GET, routes::repo_requests(owner, repo))
+        api.request(Method::GET, routes::repo_requests(owner, repo))
             .query(&[("name", name)]),
         format!("find request {name} in {owner}/{repo}"),
     )?;
@@ -75,178 +45,21 @@ pub(crate) fn request_queue_page(
     query: QueuePageQuery<'_>,
 ) -> anyhow::Result<RequestQueuePageResponse> {
     execute(
-        api.request(
-            reqwest::Method::GET,
-            routes::repo_request_queue(owner, repo),
-        )
-        .query(&query),
-        format!("load the request queue for {owner}/{repo}"),
-    )
-}
-
-pub(crate) fn apply_request_attention(
-    api: ApiSession<'_>,
-    target: RequestTarget<'_>,
-    action: &RequestAttentionActionRequest,
-) -> anyhow::Result<RequestAttentionMutationResponse> {
-    execute(
-        api.request(
-            reqwest::Method::PUT,
-            routes::repo_request_attention(target.owner, target.repo, target.request_id),
-        )
-        .json(action),
-        format!(
-            "change attention for request {} in {}/{}",
-            target.request_id, target.owner, target.repo
-        ),
-    )
-}
-
-pub(crate) fn get_request(
-    api: ApiSession<'_>,
-    target: RequestTarget<'_>,
-) -> anyhow::Result<RequestDetailResponse> {
-    execute(
-        api.request(reqwest::Method::GET, request_path(target)),
-        format!(
-            "load request {} for {}/{}",
-            target.request_id, target.owner, target.repo
-        ),
-    )
-}
-
-pub(crate) fn request_revisions(
-    api: ApiSession<'_>,
-    target: RequestTarget<'_>,
-    revision: Option<&str>,
-    commit: Option<&str>,
-    comparison: Option<&str>,
-) -> anyhow::Result<RequestRevisionListResponse> {
-    let mut request = api.request(
-        reqwest::Method::GET,
-        routes::repo_request_revisions(target.owner, target.repo, target.request_id),
-    );
-    if let Some(comparison) = comparison {
-        request = request.query(&[("comparison", comparison)]);
-    }
-    if let Some(revision) = revision {
-        request = request.query(&[("revision", revision)]);
-    }
-    if let Some(commit) = commit {
-        request = request.query(&[("commit", commit)]);
-    }
-    execute(
-        request,
-        format!(
-            "inspect request revisions {} for {}/{}",
-            target.request_id, target.owner, target.repo
-        ),
-    )
-}
-
-pub(crate) struct RequestFileDiffParams<'a> {
-    pub target: RequestTarget<'a>,
-    pub revision: &'a str,
-    pub commit: Option<&'a str>,
-    pub comparison: &'a str,
-    pub path: &'a str,
-}
-
-pub(crate) fn request_file_diff(
-    api: ApiSession<'_>,
-    params: RequestFileDiffParams<'_>,
-) -> anyhow::Result<ReviewFileDiffResponse> {
-    execute(
-        api.request(
-            reqwest::Method::GET,
-            match params.commit {
-                Some(commit) => routes::repo_request_revision_commit_file_diff(
-                    params.target.owner,
-                    params.target.repo,
-                    params.target.request_id,
-                    params.revision,
-                    commit,
-                ),
-                None => routes::repo_request_revision_file_diff(
-                    params.target.owner,
-                    params.target.repo,
-                    params.target.request_id,
-                    params.revision,
-                ),
-            },
-        )
-        .query(&[("path", params.path), ("comparison", params.comparison)]),
-        format!(
-            "inspect request file diff {} for {}/{}",
-            params.target.request_id, params.target.owner, params.target.repo
-        ),
-    )
-}
-
-pub(crate) fn request_checks(
-    api: ApiSession<'_>,
-    target: RequestTarget<'_>,
-) -> anyhow::Result<RequestChecksResponse> {
-    execute(
-        api.request(
-            reqwest::Method::GET,
-            routes::repo_request_checks(target.owner, target.repo, target.request_id),
-        ),
-        format!(
-            "load request CI {} for {}/{}",
-            target.request_id, target.owner, target.repo
-        ),
-    )
-}
-
-pub(crate) fn approve_request_checks(
-    api: ApiSession<'_>,
-    target: RequestTarget<'_>,
-    expected_head_oid: GitOid,
-) -> anyhow::Result<RequestChecksResponse> {
-    execute(
-        api.request(
-            reqwest::Method::POST,
-            routes::repo_request_checks_approve(target.owner, target.repo, target.request_id),
-        )
-        .json(&ApproveRequestChecksRequest { expected_head_oid }),
-        format!(
-            "allow request CI {} for {}/{}",
-            target.request_id, target.owner, target.repo
-        ),
-    )
-}
-
-pub(crate) fn close_request(
-    api: ApiSession<'_>,
-    target: RequestTarget<'_>,
-    query: CloseRequestQuery,
-) -> anyhow::Result<RequestCloseResponse> {
-    execute(
-        api.request(reqwest::Method::DELETE, request_path(target))
+        api.request(Method::GET, routes::repo_request_queue(owner, repo))
             .query(&query),
-        format!(
-            "close request {} for {}/{}",
-            target.request_id, target.owner, target.repo
-        ),
+        format!("load the request queue for {owner}/{repo}"),
     )
 }
 
 pub(crate) fn start_request(
     api: ApiSession<'_>,
-    params: StartRequestParams<'_>,
+    owner: &str,
+    repo: &str,
+    request: StartRequestRequest,
 ) -> anyhow::Result<RequestMutationResponse> {
-    let owner = params.owner;
-    let repo = params.repo;
     execute(
-        api.request(reqwest::Method::POST, routes::repo_requests(owner, repo))
-            .json(&StartRequestRequest {
-                base: params.base,
-                name: params.name,
-                title: params.title,
-                view: params.view,
-                resolves: params.resolves,
-            }),
+        api.request(Method::POST, routes::repo_requests(owner, repo))
+            .json(&request),
         format!("start request for {owner}/{repo}"),
     )
 }
@@ -258,394 +71,338 @@ pub(crate) fn create_request_ask(
     ask: &CreateRequestAskRequest,
 ) -> anyhow::Result<RequestMutationResponse> {
     execute(
-        api.request(
-            reqwest::Method::POST,
-            routes::repo_request_asks(owner, repo),
-        )
-        .json(ask),
+        api.request(Method::POST, routes::repo_request_asks(owner, repo))
+            .json(ask),
         format!("ask for a change in {owner}/{repo}"),
     )
 }
 
-pub(crate) fn attach_request_change(
-    api: ApiSession<'_>,
-    target: RequestTarget<'_>,
-    name: String,
-) -> anyhow::Result<RequestMutationResponse> {
-    execute(
-        api.request(
-            reqwest::Method::POST,
-            routes::repo_request_change(target.owner, target.repo, target.request_id),
-        )
-        .json(&AttachRequestChangeRequest { name }),
-        format!(
-            "add a change to request {} for {}/{}",
-            target.request_id, target.owner, target.repo
-        ),
-    )
-}
-
-pub(crate) fn submit_request(
-    api: ApiSession<'_>,
-    target: RequestTarget<'_>,
-) -> anyhow::Result<RequestMutationResponse> {
-    execute(
-        api.request(reqwest::Method::POST, request_action_path(target, "submit"))
-            .json(&SubmitRequestRequest {}),
-        format!(
-            "submit request {} for {}/{}",
-            target.request_id, target.owner, target.repo
-        ),
-    )
-}
-
-pub(crate) fn reopen_request(
-    api: ApiSession<'_>,
-    target: RequestTarget<'_>,
-) -> anyhow::Result<RequestMutationResponse> {
-    execute(
-        api.request(
-            reqwest::Method::POST,
-            routes::repo_request_reopen(target.owner, target.repo, target.request_id),
-        ),
-        format!(
-            "reopen request {} for {}/{}",
-            target.request_id, target.owner, target.repo
-        ),
-    )
-}
-
-pub(crate) fn merge_request(
-    api: ApiSession<'_>,
-    target: RequestTarget<'_>,
-    expected_head_oid: GitOid,
-) -> anyhow::Result<RequestMutationResponse> {
-    execute(
-        api.request(reqwest::Method::POST, request_action_path(target, "merge"))
-            .json(&MergeRequestRequest { expected_head_oid }),
-        format!(
-            "merge request {} for {}/{}",
-            target.request_id, target.owner, target.repo
-        ),
-    )
-}
-
-pub(crate) fn get_request_auto_merge(
-    api: ApiSession<'_>,
-    target: RequestTarget<'_>,
-) -> anyhow::Result<RequestAutoMergeResponse> {
-    execute(
-        api.request(
-            reqwest::Method::GET,
-            routes::repo_request_auto_merge(target.owner, target.repo, target.request_id),
-        ),
-        format!(
-            "load automatic merge status for request {} in {}/{}",
-            target.request_id, target.owner, target.repo
-        ),
-    )
-}
-
-pub(crate) fn authorize_request_auto_merge(
-    api: ApiSession<'_>,
-    target: RequestTarget<'_>,
-    expected_revision_id: String,
-    expected_head_oid: GitOid,
-) -> anyhow::Result<RequestAutoMergeResponse> {
-    execute(
-        api.request(
-            reqwest::Method::POST,
-            routes::repo_request_auto_merge(target.owner, target.repo, target.request_id),
-        )
-        .json(&AuthorizeRequestAutoMergeRequest {
-            expected_revision_id,
-            expected_head_oid,
-        }),
-        format!(
-            "authorize automatic merge for request {} in {}/{}",
-            target.request_id, target.owner, target.repo
-        ),
-    )
-}
-
-pub(crate) fn cancel_request_auto_merge(
-    api: ApiSession<'_>,
-    target: RequestTarget<'_>,
-    expected_intent_id: String,
-) -> anyhow::Result<RequestAutoMergeResponse> {
-    execute(
-        api.request(
-            reqwest::Method::DELETE,
-            routes::repo_request_auto_merge(target.owner, target.repo, target.request_id),
-        )
-        .json(&CancelRequestAutoMergeRequest { expected_intent_id }),
-        format!(
-            "cancel automatic merge for request {} in {}/{}",
-            target.request_id, target.owner, target.repo
-        ),
-    )
-}
-
-pub(crate) fn rate_request(
-    api: ApiSession<'_>,
-    target: RequestTarget<'_>,
-    score: u8,
-    reason: String,
-) -> anyhow::Result<RequestRatingResponse> {
-    execute(
-        api.request(
-            reqwest::Method::POST,
-            request_action_path(target, "ratings"),
-        )
-        .json(&CreateRequestRatingRequest { score, reason }),
-        format!(
-            "rate request participant {} for {}/{}",
-            target.request_id, target.owner, target.repo
-        ),
-    )
-}
-
-pub(crate) fn edit_request_identity(
-    api: ApiSession<'_>,
-    target: RequestTarget<'_>,
-    title: Option<String>,
-    description_markdown: Option<String>,
-    expected_description_markdown: Option<String>,
-) -> anyhow::Result<RequestMutationResponse> {
-    execute(
-        api.request(reqwest::Method::PATCH, request_path(target))
-            .json(&EditRequestIdentityRequest {
-                title,
-                description_markdown,
-                expected_description_markdown,
-            }),
-        format!(
-            "edit request identity {} for {}/{}",
-            target.request_id, target.owner, target.repo
-        ),
-    )
-}
-
-pub(crate) fn edit_request_links(
-    api: ApiSession<'_>,
-    target: RequestTarget<'_>,
-    links: EditRequestLinksRequest,
-) -> anyhow::Result<RequestDetailResponse> {
-    execute(
-        api.request(
-            reqwest::Method::POST,
-            routes::repo_request_links(target.owner, target.repo, target.request_id),
-        )
-        .json(&links),
-        format!(
-            "edit what request {} resolves for {}/{}",
-            target.request_id, target.owner, target.repo
-        ),
-    )
-}
-
-pub(crate) fn add_request_invitee(
-    api: ApiSession<'_>,
-    target: RequestTarget<'_>,
-    handle: String,
-) -> anyhow::Result<RequestInviteeMutationResponse> {
-    execute(
-        api.request(
-            reqwest::Method::PUT,
-            request_action_path(target, "invitees"),
-        )
-        .json(&AddRequestInviteeRequest { handle }),
-        format!(
-            "invite request collaborator {} for {}/{}",
-            target.request_id, target.owner, target.repo
-        ),
-    )
-}
-
-pub(crate) fn remove_request_invitee(
-    api: ApiSession<'_>,
-    target: RequestTarget<'_>,
-    handle: String,
-) -> anyhow::Result<RequestInviteeMutationResponse> {
-    execute(
-        api.request(
-            reqwest::Method::DELETE,
-            request_action_path(target, "invitees"),
-        )
-        .json(&RemoveRequestInviteeRequest { handle }),
-        format!(
-            "remove request invitee {} for {}/{}",
-            target.request_id, target.owner, target.repo
-        ),
-    )
-}
-
-pub(crate) fn leave_request(
-    api: ApiSession<'_>,
-    target: RequestTarget<'_>,
-) -> anyhow::Result<LeaveRequestResponse> {
-    execute(
-        api.request(
-            reqwest::Method::DELETE,
-            routes::repo_request_invitees_me(target.owner, target.repo, target.request_id),
-        ),
-        format!(
-            "leave request {} for {}/{}",
-            target.request_id, target.owner, target.repo
-        ),
-    )
-}
-
-pub(crate) fn get_request_activity(
-    api: ApiSession<'_>,
-    params: RequestActivityParams<'_>,
-) -> anyhow::Result<RequestActivityPageResponse> {
-    let mut request = api.request(
-        reqwest::Method::GET,
-        request_action_path(params.target, "activity"),
-    );
-    if let Some(after) = params.after {
-        request = request.query(&[("after", after)]);
+impl<'a> RequestTarget<'a> {
+    pub(super) fn route(
+        self,
+        method: Method,
+        path: fn(&str, &str, &str) -> String,
+    ) -> AuthenticatedRequest<'a> {
+        self.api
+            .request(method, path(self.owner, self.repo, self.request_id))
     }
-    if params.latest {
-        request = request.query(&[("latest", true)]);
+
+    pub(super) fn execute<R: DeserializeOwned>(
+        self,
+        request: AuthenticatedRequest<'_>,
+        action: &str,
+    ) -> anyhow::Result<R> {
+        execute(
+            request,
+            format!(
+                "{action} {} for {}/{}",
+                self.request_id, self.owner, self.repo
+            ),
+        )
     }
-    if let Some(limit) = params.limit {
-        request = request.query(&[("limit", limit)]);
+
+    pub(crate) fn attention(
+        self,
+        action: &RequestAttentionActionRequest,
+    ) -> anyhow::Result<RequestAttentionMutationResponse> {
+        execute(
+            self.route(Method::PUT, routes::repo_request_attention)
+                .json(action),
+            format!(
+                "change attention for request {} in {}/{}",
+                self.request_id, self.owner, self.repo
+            ),
+        )
     }
-    execute(
-        request,
-        format!(
-            "load request activity {} for {}/{}",
-            params.target.request_id, params.target.owner, params.target.repo
-        ),
-    )
-}
 
-pub(crate) fn list_request_discussions(
-    api: ApiSession<'_>,
-    target: RequestTarget<'_>,
-    cursor: Option<&str>,
-) -> anyhow::Result<RequestDiscussionPageResponse> {
-    let mut request = api
-        .request(
-            reqwest::Method::GET,
-            request_action_path(target, "timeline"),
+    pub(crate) fn detail(self) -> anyhow::Result<RequestDetailResponse> {
+        self.execute(
+            self.route(Method::GET, routes::repo_request),
+            "load request",
         )
-        .query(&[("limit", 100)]);
-    if let Some(cursor) = cursor {
-        request = request.query(&[("cursor", cursor)]);
     }
-    execute(
-        request,
-        format!(
-            "list request discussions {} for {}/{}",
-            target.request_id, target.owner, target.repo
-        ),
-    )
-}
 
-pub(crate) fn create_request_discussion(
-    api: ApiSession<'_>,
-    params: CreateRequestDiscussionParams<'_>,
-) -> anyhow::Result<RequestDiscussionMutationResponse> {
-    let target = params.target;
-    execute(
-        api.request(
-            reqwest::Method::POST,
-            request_action_path(target, "timeline"),
+    pub(crate) fn revisions(
+        self,
+        revision: Option<&str>,
+        commit: Option<&str>,
+        comparison: Option<&str>,
+    ) -> anyhow::Result<RequestRevisionListResponse> {
+        let mut request = self.route(Method::GET, routes::repo_request_revisions);
+        for (key, value) in [
+            ("comparison", comparison),
+            ("revision", revision),
+            ("commit", commit),
+        ] {
+            if let Some(value) = value {
+                request = request.query(&[(key, value)]);
+            }
+        }
+        self.execute(request, "inspect request revisions")
+    }
+
+    pub(crate) fn file_diff(
+        self,
+        revision: &str,
+        commit: Option<&str>,
+        comparison: &str,
+        path: &str,
+    ) -> anyhow::Result<ReviewFileDiffResponse> {
+        let route = match commit {
+            Some(commit) => routes::repo_request_revision_commit_file_diff(
+                self.owner,
+                self.repo,
+                self.request_id,
+                revision,
+                commit,
+            ),
+            None => routes::repo_request_revision_file_diff(
+                self.owner,
+                self.repo,
+                self.request_id,
+                revision,
+            ),
+        };
+        self.execute(
+            self.api
+                .request(Method::GET, route)
+                .query(&[("path", path), ("comparison", comparison)]),
+            "inspect request file diff",
         )
-        .json(&CreateRequestDiscussionRequest {
-            body_markdown: params.body_markdown,
-            client_discussion_id: params.client_discussion_id,
-            anchor: params.anchor,
-        }),
-        format!(
-            "create request discussion {} for {}/{}",
-            target.request_id, target.owner, target.repo
-        ),
-    )
-}
+    }
 
-pub(crate) fn create_request_discussion_reply(
-    api: ApiSession<'_>,
-    params: CreateRequestDiscussionReplyParams<'_>,
-) -> anyhow::Result<RequestDiscussionReplyMutationResponse> {
-    execute(
-        api.request(
-            reqwest::Method::POST,
-            request_discussion_action_path(params.target, params.discussion_id, "replies"),
+    pub(crate) fn checks(self) -> anyhow::Result<RequestChecksResponse> {
+        self.execute(
+            self.route(Method::GET, routes::repo_request_checks),
+            "load request CI",
         )
-        .json(&CreateRequestDiscussionReplyRequest {
-            body_markdown: params.body_markdown,
-            client_reply_id: params.client_reply_id,
-            reply_to_reply_id: None,
-            wait_after_reply: false,
-        }),
-        format!(
-            "reply to request discussion {} for {}/{}",
-            params.target.request_id, params.target.owner, params.target.repo
-        ),
-    )
-}
+    }
 
-pub(crate) fn resolve_request_discussion(
-    api: ApiSession<'_>,
-    target: RequestTarget<'_>,
-    discussion_id: &str,
-) -> anyhow::Result<RequestDiscussionMutationResponse> {
-    execute(
-        api.request(
-            reqwest::Method::POST,
-            request_discussion_action_path(target, discussion_id, "resolve"),
-        ),
-        format!(
-            "resolve request discussion {} for {}/{}",
-            target.request_id, target.owner, target.repo
-        ),
-    )
-}
-
-pub(crate) fn reopen_and_reply_to_request_discussion(
-    api: ApiSession<'_>,
-    params: CreateRequestDiscussionReplyParams<'_>,
-) -> anyhow::Result<RequestDiscussionReplyMutationResponse> {
-    execute(
-        api.request(
-            reqwest::Method::POST,
-            request_discussion_action_path(params.target, params.discussion_id, "reopen-and-reply"),
+    pub(crate) fn approve_checks(
+        self,
+        expected_head_oid: GitOid,
+    ) -> anyhow::Result<RequestChecksResponse> {
+        self.execute(
+            self.route(Method::POST, routes::repo_request_checks_approve)
+                .json(&ApproveRequestChecksRequest { expected_head_oid }),
+            "allow request CI",
         )
-        .json(&CreateRequestDiscussionReplyRequest {
-            body_markdown: params.body_markdown,
-            client_reply_id: params.client_reply_id,
-            reply_to_reply_id: None,
-            wait_after_reply: false,
-        }),
-        format!(
-            "reopen request discussion {} for {}/{}",
-            params.target.request_id, params.target.owner, params.target.repo
-        ),
-    )
-}
+    }
 
-fn request_path(target: RequestTarget<'_>) -> String {
-    routes::repo_request(target.owner, target.repo, target.request_id)
-}
+    pub(crate) fn close(self, query: CloseRequestQuery) -> anyhow::Result<RequestCloseResponse> {
+        self.execute(
+            self.route(Method::DELETE, routes::repo_request)
+                .query(&query),
+            "close request",
+        )
+    }
 
-fn request_action_path(target: RequestTarget<'_>, action: &str) -> String {
-    routes::repo_request_action(target.owner, target.repo, target.request_id, action)
-}
+    pub(crate) fn attach_change(self, name: String) -> anyhow::Result<RequestMutationResponse> {
+        self.execute(
+            self.route(Method::POST, routes::repo_request_change)
+                .json(&AttachRequestChangeRequest { name }),
+            "add a change to request",
+        )
+    }
 
-fn request_discussion_action_path(
-    target: RequestTarget<'_>,
-    discussion_id: &str,
-    action: &str,
-) -> String {
-    routes::repo_request_discussion_action(
-        target.owner,
-        target.repo,
-        target.request_id,
-        discussion_id,
-        action,
-    )
+    pub(crate) fn submit(self) -> anyhow::Result<RequestMutationResponse> {
+        self.execute(
+            self.route(Method::POST, routes::repo_request_submit)
+                .json(&SubmitRequestRequest {}),
+            "submit request",
+        )
+    }
+
+    pub(crate) fn reopen(self) -> anyhow::Result<RequestMutationResponse> {
+        self.execute(
+            self.route(Method::POST, routes::repo_request_reopen),
+            "reopen request",
+        )
+    }
+
+    pub(crate) fn merge(
+        self,
+        expected_head_oid: GitOid,
+    ) -> anyhow::Result<RequestMutationResponse> {
+        self.execute(
+            self.route(Method::POST, routes::repo_request_merge)
+                .json(&MergeRequestRequest { expected_head_oid }),
+            "merge request",
+        )
+    }
+
+    pub(crate) fn auto_merge(self) -> anyhow::Result<RequestAutoMergeResponse> {
+        execute(
+            self.route(Method::GET, routes::repo_request_auto_merge),
+            format!(
+                "load automatic merge status for request {} in {}/{}",
+                self.request_id, self.owner, self.repo
+            ),
+        )
+    }
+
+    pub(crate) fn authorize_auto_merge(
+        self,
+        expected_revision_id: String,
+        expected_head_oid: GitOid,
+    ) -> anyhow::Result<RequestAutoMergeResponse> {
+        execute(
+            self.route(Method::POST, routes::repo_request_auto_merge)
+                .json(&AuthorizeRequestAutoMergeRequest {
+                    expected_revision_id,
+                    expected_head_oid,
+                }),
+            format!(
+                "authorize automatic merge for request {} in {}/{}",
+                self.request_id, self.owner, self.repo
+            ),
+        )
+    }
+
+    pub(crate) fn cancel_auto_merge(
+        self,
+        expected_intent_id: String,
+    ) -> anyhow::Result<RequestAutoMergeResponse> {
+        execute(
+            self.route(Method::DELETE, routes::repo_request_auto_merge)
+                .json(&CancelRequestAutoMergeRequest { expected_intent_id }),
+            format!(
+                "cancel automatic merge for request {} in {}/{}",
+                self.request_id, self.owner, self.repo
+            ),
+        )
+    }
+
+    pub(crate) fn rate(self, score: u8, reason: String) -> anyhow::Result<RequestRatingResponse> {
+        self.execute(
+            self.route(Method::POST, routes::repo_request_ratings)
+                .json(&CreateRequestRatingRequest { score, reason }),
+            "rate request participant",
+        )
+    }
+
+    pub(crate) fn edit_identity(
+        self,
+        edit: EditRequestIdentityRequest,
+    ) -> anyhow::Result<RequestMutationResponse> {
+        self.execute(
+            self.route(Method::PATCH, routes::repo_request).json(&edit),
+            "edit request identity",
+        )
+    }
+
+    pub(crate) fn edit_links(
+        self,
+        links: EditRequestLinksRequest,
+    ) -> anyhow::Result<RequestDetailResponse> {
+        execute(
+            self.route(Method::POST, routes::repo_request_links)
+                .json(&links),
+            format!(
+                "edit what request {} resolves for {}/{}",
+                self.request_id, self.owner, self.repo
+            ),
+        )
+    }
+
+    pub(crate) fn invite(self, handle: String) -> anyhow::Result<RequestInviteeMutationResponse> {
+        self.execute(
+            self.route(Method::PUT, routes::repo_request_invitees)
+                .json(&AddRequestInviteeRequest { handle }),
+            "invite request collaborator",
+        )
+    }
+
+    pub(crate) fn uninvite(self, handle: String) -> anyhow::Result<RequestInviteeMutationResponse> {
+        self.execute(
+            self.route(Method::DELETE, routes::repo_request_invitees)
+                .json(&RemoveRequestInviteeRequest { handle }),
+            "remove request invitee",
+        )
+    }
+
+    pub(crate) fn leave(self) -> anyhow::Result<LeaveRequestResponse> {
+        self.execute(
+            self.route(Method::DELETE, routes::repo_request_invitees_me),
+            "leave request",
+        )
+    }
+
+    fn action(self, method: Method, action: &str) -> AuthenticatedRequest<'a> {
+        self.api.request(
+            method,
+            routes::repo_request_action(self.owner, self.repo, self.request_id, action),
+        )
+    }
+
+    pub(crate) fn activity(self, after: u64) -> anyhow::Result<RequestActivityPageResponse> {
+        self.execute(
+            self.action(Method::GET, "activity")
+                .query(&[("after", after), ("limit", 100)]),
+            "load request activity",
+        )
+    }
+
+    pub(crate) fn discussions(
+        self,
+        cursor: Option<&str>,
+    ) -> anyhow::Result<RequestDiscussionPageResponse> {
+        let mut request = self
+            .action(Method::GET, "timeline")
+            .query(&[("limit", 100)]);
+        if let Some(cursor) = cursor {
+            request = request.query(&[("cursor", cursor)]);
+        }
+        self.execute(request, "list request discussions")
+    }
+
+    pub(crate) fn start_discussion(
+        self,
+        discussion: CreateRequestDiscussionRequest,
+    ) -> anyhow::Result<RequestDiscussionMutationResponse> {
+        self.execute(
+            self.action(Method::POST, "timeline").json(&discussion),
+            "create request discussion",
+        )
+    }
+
+    fn discussion_action(self, discussion_id: &str, action: &str) -> AuthenticatedRequest<'a> {
+        self.api.request(
+            Method::POST,
+            routes::repo_request_discussion_action(
+                self.owner,
+                self.repo,
+                self.request_id,
+                discussion_id,
+                action,
+            ),
+        )
+    }
+
+    pub(crate) fn reply(
+        self,
+        discussion_id: &str,
+        reopen: bool,
+        reply: CreateRequestDiscussionReplyRequest,
+    ) -> anyhow::Result<RequestDiscussionReplyMutationResponse> {
+        let (action, context) = if reopen {
+            ("reopen-and-reply", "reopen request discussion")
+        } else {
+            ("replies", "reply to request discussion")
+        };
+        self.execute(
+            self.discussion_action(discussion_id, action).json(&reply),
+            context,
+        )
+    }
+
+    pub(crate) fn resolve_discussion(
+        self,
+        discussion_id: &str,
+    ) -> anyhow::Result<RequestDiscussionMutationResponse> {
+        self.execute(
+            self.discussion_action(discussion_id, "resolve"),
+            "resolve request discussion",
+        )
+    }
 }

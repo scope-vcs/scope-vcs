@@ -1,10 +1,6 @@
 use crate::{
-    python_exports::{Block, compound_header},
-    python_lexer::Token,
-    python_loader_scopes::{Frame, Kind},
-    python_loader_sources::Source,
-    python_loader_values::Value,
-    python_loaders::Tracker,
+    python_exports::compound_header, python_lexer::Token, python_loader_scopes::Frame,
+    python_loader_sources::Source, python_loader_values::Value, python_loaders::Tracker,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -42,8 +38,6 @@ impl LoopWork<'_> {
     }
 }
 
-pub(crate) type Declarations<'a> = BTreeMap<usize, Vec<(&'a str, Kind)>>;
-
 pub(crate) fn logical_lines<'t, 'a>(tokens: &'t [Token<'a>]) -> Vec<Line<'t, 'a>> {
     tokens
         .split(|token| *token == Token::Newline)
@@ -52,53 +46,6 @@ pub(crate) fn logical_lines<'t, 'a>(tokens: &'t [Token<'a>]) -> Vec<Line<'t, 'a>
             line => (0, line),
         })
         .filter(|(_, line)| !line.is_empty())
-        .collect()
-}
-
-pub(crate) fn scope_declarations<'a>(lines: &[Line<'_, 'a>]) -> Declarations<'a> {
-    lines
-        .iter()
-        .enumerate()
-        .filter_map(|(index, (width, line))| {
-            let (Block::Scope, colon) = compound_header(line)? else {
-                return None;
-            };
-            let mut names = declared_names(&line[colon + 1..]);
-            let mut nested = None;
-            for (inner, line) in lines[index + 1..]
-                .iter()
-                .take_while(|(inner, _)| inner > width)
-            {
-                if nested.is_some_and(|nested| inner > nested) {
-                    continue;
-                }
-                nested = None;
-                match compound_header(line) {
-                    Some((Block::Scope, _)) => nested = Some(inner),
-                    Some((Block::Branch, colon)) => {
-                        names.extend(declared_names(&line[colon + 1..]))
-                    }
-                    None => names.extend(declared_names(line)),
-                }
-            }
-            (!names.is_empty()).then_some((index, names))
-        })
-        .collect()
-}
-
-fn declared_names<'a>(line: &[Token<'a>]) -> Vec<(&'a str, Kind)> {
-    line.split(|token| *token == Token::Semicolon)
-        .flat_map(|statement| {
-            let owner = match statement.first() {
-                Some(Token::Name("global")) => Some(Kind::Module),
-                Some(Token::Name("nonlocal")) => Some(Kind::Function),
-                _ => None,
-            };
-            statement
-                .iter()
-                .skip(1)
-                .filter_map(move |token| Some((token.name()?, owner?)))
-        })
         .collect()
 }
 
@@ -202,11 +149,13 @@ impl<'t, 'a> Tracker<'t, 'a> {
             return;
         };
         self.header(width, &line[..colon]);
-        for (name, owner) in self.declarations.get(&index).cloned().unwrap_or_default() {
-            self.declare(name, owner);
-        }
-        if let Some(names) = self.scope_locals.get(&index).cloned() {
-            self.predeclare(&names);
+        if let Some(scope) = self.scope_locals.get(&index).cloned() {
+            for (name, owner) in scope.declarations {
+                self.declare(name, owner);
+            }
+            if !scope.names.is_empty() {
+                self.predeclare(&scope.names);
+            }
         }
         self.statements(&line[colon + 1..]);
     }

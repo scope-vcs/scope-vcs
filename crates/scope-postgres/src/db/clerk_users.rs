@@ -5,6 +5,7 @@ use super::{
     entities,
     joined_rows::{joined, prefixed_columns},
 };
+use crate::db::statement;
 use crate::error::PostgresError;
 use scope_domain::{
     account::UserAccount,
@@ -15,8 +16,8 @@ use scope_domain::{
     },
 };
 use sea_orm::{
-    ActiveModelTrait, ActiveValue::Set, ColumnTrait, DatabaseBackend, EntityTrait, FromQueryResult,
-    IntoActiveModel, QueryFilter, Statement, TransactionTrait,
+    ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, FromQueryResult, IntoActiveModel,
+    QueryFilter, TransactionTrait,
 };
 use sha2::{Digest, Sha256};
 
@@ -91,8 +92,7 @@ where
     C: sea_orm::ConnectionTrait,
 {
     let Some(row) = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_one_raw(statement(
             format!(
                 "SELECT {}, email_owner.id AS email_owner_id
              FROM scope_auth_identities identity

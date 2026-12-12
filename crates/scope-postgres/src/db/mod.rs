@@ -83,10 +83,10 @@ pub use cli_auth_results::{
     DeviceLoginPoll, NewCliSession, StartBrowserLoginCommand, StartDeviceLoginCommand,
     VerifiedCliSession,
 };
-use connection::begin_metadata_read_snapshot;
 #[cfg(test)]
 use connection::connect_postgres_store;
 pub use connection::{DEFAULT_METADATA_POOL_MAX_CONNECTIONS, MetadataPoolConfig};
+use connection::{begin_metadata_read_snapshot, statement};
 pub use dependency_analysis::{
     DependencyAnalysisClaim, DependencyCompletion, DependencyFailureKind, DependencyGraphCacheKey,
     DependencySnapshotFile, MaintainerDependencyGraphState, ProjectedViewGraphState,

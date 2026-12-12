@@ -1,15 +1,6 @@
-use crate::api::ApiSession;
 use crate::{
-    api::{
-        CreateRequestDiscussionParams, CreateRequestDiscussionReplyParams, RequestActivityParams,
-        RequestTarget, StartRequestParams, add_request_invitee, attach_request_change,
-        authorize_request_auto_merge, cancel_request_auto_merge,
-        close_request as api_close_request, create_request_discussion,
-        create_request_discussion_reply, edit_request_identity, get_request, get_request_activity,
-        get_request_auto_merge, leave_request, merge_request, rate_request, remove_request_invitee,
-        reopen_and_reply_to_request_discussion, resolve_request_discussion,
-        start_request as api_start_request, submit_request as api_submit_request,
-    },
+    api::{ApiSession, RequestTarget, StartRequestRequest, start_request},
+    execution::emit,
     git_repo::{
         GitRepo, current_branch, ensure_clean_working_tree, ensure_git_repo_ready, head_oid,
         run_git_in_repo, try_run_git_in_repo, warn_if_dirty_working_tree,
@@ -53,8 +44,7 @@ use crate::display::short_oid;
 use actions::*;
 pub use args::RequestArgs;
 use args::{
-    RequestCommand, RequestDiscussionArgs, RequestDiscussionCommand, RequestDiscussionReopenArgs,
-    RequestDiscussionReplyArgs, RequestDiscussionResolveArgs, RequestDiscussionStartArgs,
+    RequestCommand, RequestDiscussionArgs, RequestDiscussionCommand, RequestDiscussionResolveArgs,
     RequestStartArgs, RequestTargetArgs,
 };
 use branches::*;
@@ -77,60 +67,32 @@ use text::discussion_body;
 
 static CLIENT_MUTATION_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-pub struct PreparedRequestCommand {
-    args: RequestArgs,
-    git_repo: Option<GitRepo>,
-    native: Option<std::path::PathBuf>,
-}
-
-pub fn prepare_request_command(args: RequestArgs) -> anyhow::Result<PreparedRequestCommand> {
+pub fn run(args: RequestArgs) -> anyhow::Result<()> {
+    use RequestCommand::*;
     if let Some(repository) = crate::context::explicit_repository() {
         crate::clone::parse_repo_spec(repository)?;
     }
     let cwd = std::env::current_dir().context("inspect current directory")?;
-    if let Some(native_root) = crate::native_vcs::workspace_root(&cwd)
-        && crate::context::discover_optional()?.is_none_or(|git| native_root.starts_with(&git.root))
-    {
-        return Ok(PreparedRequestCommand {
-            args,
-            git_repo: None,
-            native: Some(cwd),
-        });
-    }
-    let local_command = match &args.command {
-        RequestCommand::Start(_) => Some(("scope request start", true)),
-        RequestCommand::Push(_) => Some(("scope request push", false)),
-        RequestCommand::Checkout(_) => Some(("scope request checkout", true)),
-        RequestCommand::Restack(_) => Some(("scope request restack", false)),
-        RequestCommand::Ask(_)
-        | RequestCommand::Submit(_)
-        | RequestCommand::Close(_)
-        | RequestCommand::Reopen(_)
-        | RequestCommand::Edit(_)
-        | RequestCommand::Invite(_)
-        | RequestCommand::Uninvite(_)
-        | RequestCommand::Leave(_)
-        | RequestCommand::Merge(_)
-        | RequestCommand::Rate(_)
-        | RequestCommand::Discussion(_)
-        | RequestCommand::Show(_)
-        | RequestCommand::List(_)
-        | RequestCommand::Claim(_)
-        | RequestCommand::Release(_)
-        | RequestCommand::Wait(_)
-        | RequestCommand::Settle(_)
-        | RequestCommand::Snooze(_)
-        | RequestCommand::Restore(_)
-        | RequestCommand::Status(_)
-        | RequestCommand::Diff(_)
-        | RequestCommand::Ci(_) => None,
+    let native = if let Some(root) = crate::native_vcs::workspace_root(&cwd) {
+        crate::context::discover_optional()?.is_none_or(|git| root.starts_with(&git.root))
+    } else {
+        false
     };
-    let git_repo = if let Some((name, clean)) = local_command {
+    let clean_checkout = |name| -> anyhow::Result<_> {
         let repo = ensure_git_repo_ready(name)?;
-        if clean {
-            ensure_clean_working_tree(&repo, name)?;
-        }
-        Some(repo)
+        ensure_clean_working_tree(&repo, name)?;
+        Ok(repo)
+    };
+    let git_repo = if native {
+        None
+    } else if let Start(_) = args.command {
+        Some(clean_checkout("scope request start")?)
+    } else if let Checkout(_) = args.command {
+        Some(clean_checkout("scope request checkout")?)
+    } else if let Push(_) = args.command {
+        Some(ensure_git_repo_ready("scope request push")?)
+    } else if let Restack(_) = args.command {
+        Some(ensure_git_repo_ready("scope request restack")?)
     } else {
         let repo = crate::context::discover_optional()?;
         if repo.is_none() && crate::context::explicit_repository().is_none() {
@@ -141,114 +103,67 @@ pub fn prepare_request_command(args: RequestArgs) -> anyhow::Result<PreparedRequ
         }
         repo
     };
-    Ok(PreparedRequestCommand {
-        args,
-        git_repo,
-        native: None,
-    })
-}
-
-pub fn run_request_command(
-    command: PreparedRequestCommand,
-    api: ApiSession<'_>,
-) -> anyhow::Result<RequestCommandOutcome> {
-    let PreparedRequestCommand {
-        args,
-        git_repo,
-        native,
-    } = command;
+    let url = crate::api::api_url()?;
+    let client = crate::api::http_client()?;
+    let session = crate::login::session_from_cache_or_browser(&client, &url)?;
+    let api = session.api();
     let git_repo = git_repo.as_ref();
-    match (args.command, native) {
-        (RequestCommand::Start(args), Some(root)) => native::start(&root, api, args),
-        (RequestCommand::Push(args), Some(root)) => native::push(&root, api, args),
-        (RequestCommand::Checkout(_) | RequestCommand::Restack(_), Some(_)) => {
-            Err(crate::error::CliError::usage(
-                "checkout and restack need a Git checkout; native workspaces push revisions with scope request push",
-            )
-            .into())
-        }
-        (command, _) => run_git_request_command(command, git_repo, api),
-    }
-}
-
-fn run_git_request_command(
-    command: RequestCommand,
-    git_repo: Option<&GitRepo>,
-    api: ApiSession<'_>,
-) -> anyhow::Result<RequestCommandOutcome> {
-    match command {
-        RequestCommand::Ask(args) => ask_for_change(git_repo, api, args),
-        #[expect(clippy::expect_used)]
-        RequestCommand::Start(args) => start_request_branch(
-            git_repo.expect("prepare_request_command opens the repository for local commands"),
-            api,
-            args,
-        ),
-        #[expect(clippy::expect_used)]
-        RequestCommand::Push(args) => push_request_branch(
-            git_repo.expect("prepare_request_command opens the repository for local commands"),
-            api,
-            args.target.remote,
-            args.target.request,
-            args.base,
-            args.base_revision,
-        ),
-        #[expect(clippy::expect_used)]
-        RequestCommand::Restack(args) => restack::run(
-            git_repo.expect("prepare_request_command opens the repository for local commands"),
-            api,
-            args,
-        ),
-        RequestCommand::Submit(args) => {
+    let local = || git_repo.context("request command needs a Git checkout");
+    match args.command {
+        Start(args) if native => native::start(&cwd, api, args),
+        Push(args) if native => native::push(&cwd, api, args),
+        Checkout(_) | Restack(_) if native => Err(crate::error::CliError::usage(
+            "checkout and restack need a Git checkout; native workspaces push revisions with scope request push",
+        ).into()),
+        Start(args) => start_request_branch(local()?, api, args),
+        Push(args) => push_request_branch(local()?, api, args),
+        Checkout(args) => inspect::checkout_request(local()?, api, args),
+        Restack(args) => restack::run(local()?, api, args),
+        Ask(args) => ask_for_change(git_repo, api, args),
+        Submit(args) => {
             submit_request_command(git_repo, api, args.target, args.yes)
         }
-        RequestCommand::Close(args) => close_request_branch(git_repo, api, args),
-        RequestCommand::Reopen(target) => reopen_request_command(git_repo, api, target),
-        RequestCommand::Edit(args) => edit_request(git_repo, api, args),
-        RequestCommand::Invite(args) => {
+        Close(args) => close_request_branch(git_repo, api, args),
+        Reopen(target) => reopen_request_command(git_repo, api, target),
+        Edit(args) => edit_request(git_repo, api, args),
+        Invite(args) => {
             invite_request(git_repo, api, args.target, args.handle, true)
         }
-        RequestCommand::Uninvite(args) => {
+        Uninvite(args) => {
             invite_request(git_repo, api, args.target, args.handle, false)
         }
-        RequestCommand::Leave(args) => leave_invited_request(git_repo, api, args),
-        RequestCommand::Merge(args) => merge_request_command(git_repo, api, args),
-        RequestCommand::Rate(args) => {
+        Leave(args) => leave_invited_request(git_repo, api, args),
+        Merge(args) => merge_request_command(git_repo, api, args),
+        Rate(args) => {
             rate_request_command(git_repo, api, args.target, args.score, args.reason)
         }
-        RequestCommand::Discussion(args) => run_request_discussion_command(git_repo, api, args),
-        RequestCommand::Show(args) => show_one_request(git_repo, api, args),
-        RequestCommand::List(args) => list_request_queue(git_repo, api, args),
-        RequestCommand::Claim(target) => {
+        Discussion(args) => run_request_discussion_command(git_repo, api, args),
+        Show(args) => show_one_request(git_repo, api, args),
+        List(args) => list_request_queue(git_repo, api, args),
+        Claim(target) => {
             change_attention(git_repo, api, target, AttentionCommand::Claim)
         }
-        RequestCommand::Release(target) => {
+        Release(target) => {
             change_attention(git_repo, api, target, AttentionCommand::Release)
         }
-        RequestCommand::Wait(target) => {
+        Wait(target) => {
             change_attention(git_repo, api, target, AttentionCommand::Wait)
         }
-        RequestCommand::Settle(target) => {
+        Settle(target) => {
             change_attention(git_repo, api, target, AttentionCommand::Settle)
         }
-        RequestCommand::Snooze(args) => change_attention(
+        Snooze(args) => change_attention(
             git_repo,
             api,
             args.target,
             AttentionCommand::Snooze(args.until),
         ),
-        RequestCommand::Restore(target) => {
+        Restore(target) => {
             change_attention(git_repo, api, target, AttentionCommand::Restore)
         }
-        #[expect(clippy::expect_used)]
-        RequestCommand::Checkout(args) => inspect::checkout_request(
-            git_repo.expect("prepare_request_command opens the repository for local commands"),
-            api,
-            args,
-        ),
-        RequestCommand::Diff(args) => inspect::diff_request(git_repo, api, args),
-        RequestCommand::Ci(args) => inspect::request_ci(git_repo, api, args),
-        RequestCommand::Status(args) => {
+        Diff(args) => inspect::diff_request(git_repo, api, args),
+        Ci(args) => inspect::request_ci(git_repo, api, args),
+        Status(args) => {
             show_request_status(git_repo, api, args.remote, args.request)
         }
     }
@@ -259,23 +174,23 @@ fn show_request_status(
     api: ApiSession<'_>,
     remote: Option<String>,
     request_id: Option<String>,
-) -> anyhow::Result<RequestCommandOutcome> {
+) -> anyhow::Result<()> {
     let context = load_context(git_repo, api, remote.as_deref())?;
     let mut human_lines = repo_access_lines(&context.repo);
     if let Some(request_id) = maybe_request_id_for_context(api, &context, request_id)? {
-        let detail = get_request(api, api_target(&context, &request_id))?;
+        let detail = context.request(api, &request_id).detail()?;
         human_lines.extend(request_detail_lines(&detail, &context.views));
-        return Ok(RequestCommandOutcome::new(
+        return emit(
             "request.status",
-            RequestCommandResult::Detail(Box::new(DetailResult {
+            &DetailResult {
                 repo: context.repo,
                 detail,
                 activity: None,
                 auto_merge: None,
                 review_bots: None,
-            })),
+            },
             human_lines,
-        ));
+        );
     }
 
     queue_outcome(
@@ -292,101 +207,64 @@ fn run_request_discussion_command(
     git_repo: Option<&GitRepo>,
     api: ApiSession<'_>,
     args: RequestDiscussionArgs,
-) -> anyhow::Result<RequestCommandOutcome> {
-    match args.command {
+) -> anyhow::Result<()> {
+    let (target, content, mutation) = match args.command {
         RequestDiscussionCommand::List(args) => {
-            list_request_discussions_command(git_repo, api, args)
+            return list_request_discussions_command(git_repo, api, args);
         }
-        RequestDiscussionCommand::Start(args) => start_request_discussion(git_repo, api, args),
-        RequestDiscussionCommand::Reply(args) => reply_to_request_discussion(git_repo, api, args),
         RequestDiscussionCommand::Resolve(args) => {
-            resolve_one_request_discussion(git_repo, api, args)
+            return resolve_one_request_discussion(git_repo, api, args);
         }
-        RequestDiscussionCommand::Reopen(args) => reopen_request_discussion(git_repo, api, args),
-    }
-}
-
-fn start_request_discussion(
-    git_repo: Option<&GitRepo>,
-    api: ApiSession<'_>,
-    args: RequestDiscussionStartArgs,
-) -> anyhow::Result<RequestCommandOutcome> {
-    let anchor = discussion_start_anchor(&args);
-    discussion_mutation(
-        git_repo,
-        api,
-        args.target,
-        args.content,
-        DiscussionMutation::Start(anchor),
-    )
-}
-
-fn discussion_start_anchor(
-    args: &RequestDiscussionStartArgs,
-) -> Option<RequestDiscussionAnchorInput> {
-    let lines = args.line.map(|end_line| RequestDiscussionLineRange {
-        side: args.side.into(),
-        start_line: args.start_line.unwrap_or(end_line),
-        end_line,
-    });
-    args.revision
-        .clone()
-        .map(|revision_id| RequestDiscussionAnchorInput {
-            revision_id,
-            commit_oid: args.commit.clone(),
-            path: args.path.clone(),
-            lines,
-        })
-}
-
-fn reply_to_request_discussion(
-    git_repo: Option<&GitRepo>,
-    api: ApiSession<'_>,
-    args: RequestDiscussionReplyArgs,
-) -> anyhow::Result<RequestCommandOutcome> {
-    discussion_mutation(
-        git_repo,
-        api,
-        args.target,
-        args.content,
-        DiscussionMutation::Reply(args.discussion_id),
-    )
-}
-
-fn reopen_request_discussion(
-    git_repo: Option<&GitRepo>,
-    api: ApiSession<'_>,
-    args: RequestDiscussionReopenArgs,
-) -> anyhow::Result<RequestCommandOutcome> {
-    discussion_mutation(
-        git_repo,
-        api,
-        args.target,
-        args.content,
-        DiscussionMutation::Reopen(args.discussion_id),
-    )
+        RequestDiscussionCommand::Start(args) => {
+            let anchor = args
+                .revision
+                .map(|revision_id| RequestDiscussionAnchorInput {
+                    revision_id,
+                    commit_oid: args.commit,
+                    path: args.path,
+                    lines: args.line.map(|end_line| RequestDiscussionLineRange {
+                        side: args.side.into(),
+                        start_line: args.start_line.unwrap_or(end_line),
+                        end_line,
+                    }),
+                });
+            (args.target, args.content, DiscussionMutation::Start(anchor))
+        }
+        RequestDiscussionCommand::Reply(args) => (
+            args.target,
+            args.content,
+            DiscussionMutation::Reply(args.discussion_id),
+        ),
+        RequestDiscussionCommand::Reopen(args) => (
+            args.target,
+            args.content,
+            DiscussionMutation::Reopen(args.discussion_id),
+        ),
+    };
+    discussion_mutation(git_repo, api, target, content, mutation)
 }
 
 fn resolve_one_request_discussion(
     git_repo: Option<&GitRepo>,
     api: ApiSession<'_>,
     args: RequestDiscussionResolveArgs,
-) -> anyhow::Result<RequestCommandOutcome> {
-    let (context, request_id) =
-        load_context_and_request_id(git_repo, api, args.target.remote, args.target.request)?;
-    let response =
-        resolve_request_discussion(api, api_target(&context, &request_id), &args.discussion_id)?;
+) -> anyhow::Result<()> {
+    let (context, request_id) = load_context_and_request_id(git_repo, api, args.target)?;
+    let response = context
+        .request(api, &request_id)
+        .resolve_discussion(&args.discussion_id)?;
     let human_lines = vec![discussion_resolved_receipt(&response)];
-    Ok(RequestCommandOutcome::new(
+    emit(
         "request.discussion.resolve",
-        RequestCommandResult::Discussion(DiscussionResult {
+        &DiscussionResult {
             repo: context.repo,
             request_id,
             discussion: response.discussion,
+            reply: None,
             attachments: Vec::new(),
-        }),
+        },
         human_lines,
-    ))
+    )
 }
 
 fn new_client_mutation_id(kind: &str) -> anyhow::Result<String> {
@@ -406,7 +284,7 @@ fn close_request_branch(
     git_repo: Option<&GitRepo>,
     api: ApiSession<'_>,
     args: args::RequestCloseArgs,
-) -> anyhow::Result<RequestCommandOutcome> {
+) -> anyhow::Result<()> {
     let query = close_query(args.reason, args.duplicate_of, args.fixed_by)?;
     let yes = args.yes;
     let (context, request_id, before) = load_exact_request(git_repo, api, args.target)?;
@@ -416,17 +294,15 @@ fn close_request_branch(
         format!("Close request {}", before.request.handle)
     };
     require_confirmation(&prompt, yes)?;
-    let response = api_close_request(api, api_target(&context, &request_id), query)?;
+    let response = context.request(api, &request_id).close(query)?;
     let human_line = close_receipt(&request_id, &response);
-    Ok(RequestCommandOutcome::new(
+    emit_target(
         "request.close",
-        RequestCommandResult::Close(TargetResponse {
-            repo: context.repo,
-            request_id,
-            response,
-        }),
-        vec![human_line],
-    ))
+        context.repo,
+        request_id,
+        response,
+        human_line,
+    )
 }
 
 fn close_query(
@@ -487,7 +363,5 @@ pub(crate) fn inspect_current_request(
     let Some(request_id) = maybe_request_id_for_context(api, context, None)? else {
         return Ok(None);
     };
-    Ok(Some(
-        get_request(api, api_target(context, &request_id))?.request,
-    ))
+    Ok(Some(context.request(api, &request_id).detail()?.request))
 }

@@ -3,57 +3,52 @@ use crate::{
         Block, assignment_targets, compound_header, target_names, top_level_position,
     },
     python_expression_locals::walrus_targets,
-    python_lexer::Token,
+    python_lexer::{Token, unprefixed},
     python_loader_flow::Line,
+    python_loader_scopes::Kind,
     python_patterns::CasePattern,
     python_sequences::with_items,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(crate) type ScopeLocals<'a> = BTreeMap<usize, BTreeSet<&'a str>>;
-
-pub(crate) fn scope_locals<'a>(lines: &[Line<'_, 'a>]) -> ScopeLocals<'a> {
-    lines
-        .iter()
-        .enumerate()
-        .filter_map(|(index, (width, line))| {
-            let [Token::Name("def" | "class"), ..] = unprefixed(line) else {
-                return None;
-            };
-            let (_, colon) = compound_header(line)?;
-            let mut names = statement_targets(&line[colon + 1..]);
-            let mut nested = None;
-            for (inner, line) in lines[index + 1..]
-                .iter()
-                .take_while(|(inner, _)| inner > width)
-            {
-                if nested.is_some_and(|nested| inner > nested) {
-                    continue;
-                }
-                nested = None;
-                match compound_header(line) {
-                    Some((Block::Scope, colon)) => {
-                        nested = Some(inner);
-                        names.extend(scope_name(line));
-                        names.extend(walrus_names(&line[..colon]));
-                    }
-                    Some((Block::Branch, colon)) => {
-                        names.extend(branch_targets(&line[..colon]));
-                        names.extend(statement_targets(&line[colon + 1..]));
-                    }
-                    None => names.extend(statement_targets(line)),
-                }
-            }
-            (!names.is_empty()).then_some((index, names))
-        })
-        .collect()
+#[derive(Clone, Default)]
+pub(crate) struct ScopeLocals<'a> {
+    pub(crate) names: BTreeSet<&'a str>,
+    pub(crate) declarations: Vec<(&'a str, Kind)>,
 }
 
-fn unprefixed<'t, 'a>(line: &'t [Token<'a>]) -> &'t [Token<'a>] {
-    match line {
-        [Token::Name("async"), rest @ ..] => rest,
-        line => line,
+pub(crate) fn scope_locals<'a>(lines: &[Line<'_, 'a>]) -> BTreeMap<usize, ScopeLocals<'a>> {
+    let mut scopes = BTreeMap::new();
+    let mut active = Vec::new();
+    for (index, &(width, line)) in lines.iter().enumerate() {
+        while active.last().is_some_and(|(indent, _)| *indent >= width) {
+            active.pop();
+        }
+        let header = compound_header(line);
+        if let Some(&(_, outer)) = active.last() {
+            let scope: &mut ScopeLocals = scopes.entry(outer).or_default();
+            match header {
+                Some((Block::Scope, colon)) => {
+                    scope.names.extend(scope_name(line));
+                    scope.names.extend(walrus_names(&line[..colon]));
+                }
+                Some((Block::Branch, colon)) => {
+                    scope.names.extend(branch_targets(&line[..colon]));
+                    scope.statements(&line[colon + 1..]);
+                }
+                None => scope.statements(line),
+            }
+        }
+        if let Some((Block::Scope, colon)) = header {
+            active.push((width, index));
+            scopes
+                .entry(index)
+                .or_default()
+                .statements(&line[colon + 1..]);
+        }
     }
+    scopes.retain(|_, scope| !scope.names.is_empty() || !scope.declarations.is_empty());
+    scopes
 }
 
 fn scope_name<'a>(line: &[Token<'a>]) -> Option<&'a str> {
@@ -95,25 +90,34 @@ fn branch_targets<'a>(header: &[Token<'a>]) -> BTreeSet<&'a str> {
     names
 }
 
-fn statement_targets<'a>(line: &[Token<'a>]) -> BTreeSet<&'a str> {
-    let mut names = BTreeSet::new();
-    for statement in line.split(|token| *token == Token::Semicolon) {
-        names.extend(walrus_names(statement));
-        match statement {
-            [Token::Name("import"), rest @ ..] => names.extend(imported(rest)),
-            [Token::Name("from"), rest @ ..] => {
-                if let Some(import) = top_level_position(rest, Token::Name("import"))
-                    && !rest[import..].contains(&Token::Star)
-                {
-                    names.extend(imported(&rest[import + 1..]));
+impl<'a> ScopeLocals<'a> {
+    fn statements(&mut self, line: &[Token<'a>]) {
+        let names = &mut self.names;
+        for statement in line.split(|token| *token == Token::Semicolon) {
+            names.extend(walrus_names(statement));
+            match statement {
+                [Token::Name("import"), rest @ ..] => names.extend(imported(rest)),
+                [Token::Name("from"), rest @ ..] => {
+                    if let Some(import) = top_level_position(rest, Token::Name("import"))
+                        && !rest[import..].contains(&Token::Star)
+                    {
+                        names.extend(imported(&rest[import + 1..]));
+                    }
                 }
+                [Token::Name("del"), rest @ ..] => names.extend(target_names(rest)),
+                [Token::Name(keyword @ ("global" | "nonlocal")), rest @ ..] => {
+                    let owner = if *keyword == "global" {
+                        Kind::Module
+                    } else {
+                        Kind::Function
+                    };
+                    self.declarations
+                        .extend(rest.iter().filter_map(|token| Some((token.name()?, owner))));
+                }
+                statement => names.extend(written(statement)),
             }
-            [Token::Name("del"), rest @ ..] => names.extend(target_names(rest)),
-            [Token::Name("global" | "nonlocal"), ..] => {}
-            statement => names.extend(written(statement)),
         }
     }
-    names
 }
 
 fn imported<'a>(names: &[Token<'a>]) -> Vec<&'a str> {

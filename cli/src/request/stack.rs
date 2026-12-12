@@ -14,7 +14,7 @@ pub(super) fn current_revisions(
     context: &local::RequestContext,
     request_id: &str,
 ) -> anyhow::Result<RequestRevisionListResponse> {
-    crate::api::request_revisions(api, api_target(context, request_id), None, None, None)
+    context.request(api, request_id).revisions(None, None, None)
 }
 
 pub(super) fn review_revision(

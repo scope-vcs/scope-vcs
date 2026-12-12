@@ -3,8 +3,9 @@ use super::{
         NativeObjectWrite, NativeSlabWrite, fence_repository, lock_repository, write_slab_rows,
     },
     object_rows::{require_zone_objects, upserted_objects, write_objects},
-    rows::{object_id, seq, statement, zone, zone_ids},
+    rows::{object_id, seq, zone, zone_ids},
 };
+use crate::db::statement;
 use crate::{
     db::{
         NativeVcsStore,
@@ -310,7 +311,7 @@ pub(in crate::db) async fn latest_request_revision<C: ConnectionTrait>(
     request_id: &str,
 ) -> Result<Option<NativeRequestRevision>, PostgresError> {
     conn.query_one_raw(statement(
-        &format!(
+        format!(
             "SELECT {REVISION_COLUMNS} FROM scope_vcs_request_revisions
              WHERE request_id = $1
                AND head_oid = (SELECT head_oid FROM scope_requests WHERE id = $1)
@@ -437,7 +438,7 @@ impl NativeVcsStore {
     ) -> Result<Option<NativeRequestRevision>, PostgresError> {
         self.db
             .query_one_raw(statement(
-                &format!(
+                format!(
                     "SELECT {REVISION_COLUMNS} FROM scope_vcs_request_revisions
                      WHERE request_id = $1 AND {column} = $2
                      ORDER BY created_at_unix DESC, revision_id DESC LIMIT 1"
@@ -477,7 +478,7 @@ impl NativeVcsStore {
         }
         self.db
             .query_all_raw(statement(
-                &format!(
+                format!(
                     "SELECT DISTINCT ON (request_id) {REVISION_COLUMNS} FROM scope_vcs_request_revisions
                      WHERE request_id = ANY($1::text[])
                        AND (request_id, head_oid) IN (

@@ -1,7 +1,8 @@
 use super::{
     reads::NativePathState,
-    rows::{path_entry, seq, seq_column, statement, zone},
+    rows::{path_entry, seq, seq_column, zone},
 };
+use crate::db::statement;
 use crate::{
     db::{NativeVcsStore, begin_metadata_read_snapshot, integer_columns::u64_to_i64},
     error::PostgresError,

@@ -41,8 +41,7 @@ pub fn discover_js_ts_roots(
         Err(error) => RootDiscovery {
             roots: Vec::new(),
             gaps: vec![repository_gap(format!(
-                "entry roots could not be discovered: {}",
-                error.0
+                "entry roots could not be discovered: {error}"
             ))],
         },
     }
@@ -83,7 +82,7 @@ fn is_package_manifest(path: &str) -> bool {
 }
 
 fn read_text(inventory: &Inventory, path: &str) -> Result<String, String> {
-    let absolute = inventory.materialized_path(path).map_err(|error| error.0)?;
+    let absolute = inventory.materialized_path(path)?;
     let metadata = fs::symlink_metadata(&absolute)
         .map_err(|error| format!("entry root source could not be inspected: {error}"))?;
     if !metadata.is_file() {

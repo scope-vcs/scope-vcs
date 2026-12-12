@@ -8,6 +8,7 @@ use super::{
         request_visibility_sql, restricted_to_request_views,
     },
 };
+use crate::db::statement;
 use crate::{
     db::integer_columns::{i64_to_u64, u64_to_i64},
     error::PostgresError,
@@ -22,7 +23,7 @@ use scope_domain::{
     },
     views::{ViewId, Views},
 };
-use sea_orm::{DatabaseBackend, FromQueryResult, Statement, Value};
+use sea_orm::{FromQueryResult, Value};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -188,8 +189,7 @@ impl RequestStore {
                 .into(),
         ];
         let snapshot = begin_metadata_read_snapshot(self.db.as_ref()).await?;
-        let total = BacklogTotal::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        let total = BacklogTotal::find_by_statement(statement(
             format!("SELECT count(*) AS total {matching}"),
             matched_by.clone(),
         ))
@@ -197,8 +197,7 @@ impl RequestStore {
         .await?
         .ok_or_else(|| PostgresError::internal_message("backlog count returned no row"))?
         .total;
-        let rows = BacklogModel::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        let rows = BacklogModel::find_by_statement(statement(
             page_sql,
             matched_by.into_iter().chain(paged_by),
         ))
@@ -312,8 +311,7 @@ async fn resolution_rollups<'a, C: sea_orm::ConnectionTrait>(
             views,
         ),
     );
-    ResolutionModel::find_by_statement(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    ResolutionModel::find_by_statement(statement(
         sql,
         [
             repo_id.into(),

@@ -1,10 +1,7 @@
 use crate::api::ApiSession;
 use crate::display::short_oid;
 use crate::{
-    api::{
-        RepoSummaryResponse, RequestSummaryResponse, RequestTarget, get_repo, get_request,
-        request_named,
-    },
+    api::{RepoSummaryResponse, RequestSummaryResponse, RequestTarget, get_repo, request_named},
     error::CliError,
     git_repo::{
         GitRepo, GitSnapshot, StaleRefLease, branch_config_value, current_branch,
@@ -34,6 +31,19 @@ pub(crate) struct RequestContext {
 }
 
 impl RequestContext {
+    pub(super) fn request<'a>(
+        &'a self,
+        api: ApiSession<'a>,
+        request_id: &'a str,
+    ) -> RequestTarget<'a> {
+        RequestTarget {
+            api,
+            owner: &self.target.owner,
+            repo: &self.target.repo,
+            request_id,
+        }
+    }
+
     pub(crate) fn new(
         checkout: Option<GitSnapshot>,
         target: ScopeRemote,
@@ -63,11 +73,10 @@ pub(super) fn load_context(
 pub(super) fn load_context_and_request_id(
     git_repo: Option<&GitRepo>,
     api: ApiSession<'_>,
-    remote: Option<String>,
-    request_id: Option<String>,
+    target: super::RequestTargetArgs,
 ) -> anyhow::Result<(RequestContext, String)> {
-    let context = load_context(git_repo, api, remote.as_deref())?;
-    let request_id = request_id_for_context(api, &context, request_id)?;
+    let context = load_context(git_repo, api, target.remote.as_deref())?;
+    let request_id = request_id_for_context(api, &context, target.request)?;
     Ok((context, request_id))
 }
 
@@ -163,12 +172,7 @@ pub(super) fn maybe_request_id_for_context(
         .as_deref()
         .filter(|value| !matches!(RequestReference::parse(value), RequestReference::Id(_)))
     {
-        let target = RequestTarget {
-            owner: &context.target.owner,
-            repo: &context.target.repo,
-            request_id: reference,
-        };
-        match get_request(api, target) {
+        match context.request(api, reference).detail() {
             Ok(detail) => return Ok(Some(detail.request.id)),
             Err(error)
                 if error

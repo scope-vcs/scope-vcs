@@ -1,5 +1,6 @@
 use super::{GeneratedIdKind, JobStore, decode_json, generated_ids::generate_id};
 use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::statement;
 use crate::{error::PostgresError, job_trace::QueuedTrace};
 use files::{HEAD_LATERAL, live_snapshot_files};
 use scope_domain::{
@@ -11,10 +12,7 @@ use scope_domain::{
     views::ZoneId,
 };
 use scope_vcs::ObjectId;
-use sea_orm::{
-    ConnectionTrait, DatabaseBackend, IsolationLevel, QueryResult, Statement, TransactionTrait,
-    TryGetable,
-};
+use sea_orm::{ConnectionTrait, IsolationLevel, QueryResult, TransactionTrait, TryGetable};
 
 const MAX_DEPENDENCY_RETRY_SECONDS: i64 = 30 * 60;
 
@@ -79,8 +77,7 @@ pub(super) async fn load_claim_from_job<C: ConnectionTrait>(
         .await?
         .ok_or_else(|| PostgresError::internal_message("dependency job has no repository"))?;
     let Some(head_oid) = current.head_oid.clone() else {
-        conn.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        conn.execute_raw(statement(
             "DELETE FROM scope_dependency_analysis_jobs WHERE repo_id = $1",
             [repo_id.into()],
         ))
@@ -168,8 +165,7 @@ impl JobStore {
             .begin_with_config(Some(IsolationLevel::RepeatableRead), None)
             .await?;
         let Some(job) = tx
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .query_one_raw(statement(
                 r#"
                     UPDATE scope_dependency_analysis_jobs job
                     SET lease_generation = $3, lease_owner = $4,
@@ -217,8 +213,7 @@ impl JobStore {
         let expires = lease_expiry(now, lease_seconds)?;
         let result = self
             .db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .execute_raw(statement(
                 "UPDATE scope_dependency_analysis_jobs
                  SET lease_expires_at_unix = $3, updated_at_unix = GREATEST(updated_at_unix, $2)
                  WHERE repo_id = $1 AND lease_generation = $4 AND lease_expires_at_unix > $2",
@@ -259,8 +254,7 @@ impl JobStore {
         )?)?;
         graph_store::store_dependency_graph(&tx, claim, &config, encoded, now).await?;
         let deleted = tx
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .execute_raw(statement(
                 "DELETE FROM scope_dependency_analysis_jobs
              WHERE repo_id = $1 AND lease_generation = $2",
                 [
@@ -311,8 +305,7 @@ impl JobStore {
             ));
         }
         let deleted = tx
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .execute_raw(statement(
                 "DELETE FROM scope_dependency_analysis_jobs
              WHERE repo_id = $1 AND lease_generation = $2",
                 [
@@ -351,8 +344,7 @@ impl JobStore {
             return Ok(false);
         }
         let updated = tx
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .execute_raw(statement(
                 r#"
                 UPDATE scope_dependency_analysis_jobs
                 SET lease_generation = NULL, lease_owner = NULL, lease_expires_at_unix = NULL,
@@ -393,8 +385,7 @@ pub(super) async fn enqueue_dependency_analysis_target<C: ConnectionTrait>(
     validate_analyzer_version(analyzer_version)?;
     let version = dependency_version(repo_version)?;
     let now = dependency_time(now_unix)?;
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.execute_raw(statement(
         r#"
             INSERT INTO scope_dependency_analysis_jobs (
                 repo_id, incarnation_id, repo_version, head_oid, analyzer_version,
@@ -444,8 +435,7 @@ async fn current_claim_repository<C: ConnectionTrait>(
     claim: &DependencyAnalysisClaim,
     now: i64,
 ) -> Result<Option<QueryResult>, PostgresError> {
-    conn.query_one_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.query_one_raw(statement(
         format!(
             r#"
             SELECT repository.repo_config

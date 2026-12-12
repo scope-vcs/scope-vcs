@@ -1,4 +1,5 @@
-use super::rows::{seq, seq_column, statement};
+use super::rows::{seq, seq_column};
+use crate::db::statement;
 use crate::{
     db::{NativeVcsStore, integer_columns::u64_to_i64},
     error::PostgresError,
@@ -128,7 +129,7 @@ pub(super) async fn insert_anchors(
     let mut values = target.params()?;
     values.extend([states.into(), repo_seqs.into(), oids.into(), objects.into()]);
     conn.execute_raw(statement(
-        &format!(
+        format!(
             "INSERT INTO {table} (
                 repo_id, incarnation_id, {key}, zone_seqs, repo_seq, git_oid, commit_object
              )
@@ -146,7 +147,7 @@ pub(super) async fn insert_anchors(
     values.extend([states.into(), oids.into()]);
     let row = conn
         .query_one_raw(statement(
-            &format!(
+            format!(
                 "SELECT EXISTS (
                    SELECT 1 FROM UNNEST($4::text[], $5::text[]) AS ours(zone_seqs, git_oid)
                    JOIN {table} stored ON stored.repo_id = $1 AND stored.incarnation_id = $2
@@ -207,7 +208,7 @@ impl NativeVcsStore {
         let rows = self
             .db
             .query_all_raw(statement(
-                &format!(
+                format!(
                     "(SELECT *, true AS chained FROM {filter} AND repo_seq >= COALESCE(LEAST(
                         (SELECT MIN(recent.repo_seq) FROM (
                            SELECT repo_seq FROM {filter} ORDER BY repo_seq DESC LIMIT $5
@@ -244,7 +245,7 @@ impl NativeVcsStore {
         }
         let tx = self.db.begin().await?;
         tx.execute_raw(statement(
-            &format!("DELETE FROM {}", target.filter()),
+            format!("DELETE FROM {}", target.filter()),
             target.params()?,
         ))
         .await?;
@@ -264,7 +265,7 @@ impl NativeVcsStore {
         let rows = self
             .db
             .query_all_raw(statement(
-                &format!(
+                format!(
                     "SELECT state.main_oid FROM scope_vcs_main_states state
                      WHERE state.repo_id = $1 AND state.main_oid = ANY($4::text[])
                        AND state.repo_seq <= (SELECT MAX(repo_seq) FROM {})",

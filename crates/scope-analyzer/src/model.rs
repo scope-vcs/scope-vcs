@@ -1,4 +1,7 @@
-pub use scope_domain::dependency_analysis::DependencyEdgeKind as EdgeKind;
+pub use scope_domain::{
+    dependency_analysis::DependencyEdgeKind as EdgeKind,
+    dependency_graph::DependencyNodeKind as NodeKind,
+};
 use scope_domain::{
     dependency_analysis::{
         DEPENDENCY_ANALYZER_VERSION, GO_EXTRACTOR, GO_EXTRACTOR_VERSION, JS_TS_EXTRACTOR,
@@ -38,13 +41,7 @@ impl Language {
     ];
 
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Rust => "rust",
-            Self::JsTs => "js-ts",
-            Self::Python => "python",
-            Self::Go => "go",
-            Self::PathRefs => "path-refs",
-        }
+        self.extractor()
     }
 
     pub fn extractor(self) -> &'static str {
@@ -91,14 +88,6 @@ impl FromStr for Language {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum NodeKind {
-    File,
-    Package,
-    External,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
 pub enum EdgePrecision {
     Heuristic,
     Confirmed,
@@ -126,22 +115,13 @@ impl GraphNode {
 
     pub fn cargo_package(name: &str, manifest_path: &str) -> Self {
         Self {
-            id: cargo_package_id(name),
-            kind: NodeKind::Package,
-            label: name.to_owned(),
             path: Some(manifest_path.to_owned()),
-            language: Some(Language::Rust),
+            ..Self::package(cargo_package_id(name), name, Language::Rust)
         }
     }
 
     pub fn cargo_external(name: &str) -> Self {
-        Self {
-            id: cargo_external_id(name),
-            kind: NodeKind::External,
-            label: name.to_owned(),
-            path: None,
-            language: Some(Language::Rust),
-        }
+        Self::external(cargo_external_id(name), name, Language::Rust)
     }
 
     pub fn package(id: String, label: &str, language: Language) -> Self {

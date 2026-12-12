@@ -33,16 +33,12 @@ export function parseCreateRepoInviteInput(input: unknown): CreateRepoInviteInpu
 }
 
 export function parseUpdateRepoMemberInput(input: unknown): UpdateRepoMemberInput {
-  const params = parseRepoParams(input)
+  const member = parseRepoMemberInput(input)
   const data = input as Partial<UpdateRepoMemberInput>
-  return {
-    ...params,
-    member_user_id: requiredId(data.member_user_id, 'Repository member route is incomplete.'),
-    permissions: parseMemberPermissions(data.permissions),
-  }
+  return { ...member, permissions: parseMemberPermissions(data.permissions) }
 }
 
-export function parseDeleteRepoMemberInput(input: unknown): DeleteRepoMemberInput {
+export function parseRepoMemberInput(input: unknown): DeleteRepoMemberInput {
   const params = parseRepoParams(input)
   const data = input as Partial<DeleteRepoMemberInput>
   return {

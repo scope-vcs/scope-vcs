@@ -10,28 +10,16 @@ pub(super) fn load_exact_request(
     String,
     crate::api::RequestDetailResponse,
 )> {
-    let context = load_context(git_repo, api, target.remote.as_deref())?;
-    let request_id = request_id_for_context(api, &context, target.request)?;
-    let detail = get_request(api, api_target(&context, &request_id))?;
+    let (context, request_id) = load_context_and_request_id(git_repo, api, target)?;
+    let detail = context.request(api, &request_id).detail()?;
     Ok((context, request_id, detail))
-}
-
-pub(super) fn api_target<'a>(
-    context: &'a local::RequestContext,
-    request_id: &'a str,
-) -> RequestTarget<'a> {
-    RequestTarget {
-        owner: &context.target.owner,
-        repo: &context.target.repo,
-        request_id,
-    }
 }
 
 pub(super) fn ask_for_change(
     git_repo: Option<&GitRepo>,
     api: ApiSession<'_>,
     args: args::RequestAskArgs,
-) -> anyhow::Result<RequestCommandOutcome> {
+) -> anyhow::Result<()> {
     let text_markdown = text::discussion_body(args.body, args.body_file)?;
     let context = load_context(git_repo, api, args.remote.as_deref())?;
     let response = crate::api::create_request_ask(
@@ -55,15 +43,7 @@ pub(super) fn ask_for_change(
         ),
         format!("Next: {}", change::start_for_command(request)),
     ];
-    Ok(RequestCommandOutcome::new(
-        "request.ask",
-        RequestCommandResult::Mutation(MutationResult {
-            repo: context.repo,
-            response,
-            attachments: Vec::new(),
-        }),
-        human_lines,
-    ))
+    emit_response("request.ask", context.repo, response, human_lines)
 }
 
 pub(super) fn submit_request_command(
@@ -71,22 +51,22 @@ pub(super) fn submit_request_command(
     api: ApiSession<'_>,
     target: RequestTargetArgs,
     yes: bool,
-) -> anyhow::Result<RequestCommandOutcome> {
+) -> anyhow::Result<()> {
     let (context, request_id, before) = load_exact_request(git_repo, api, target)?;
     require_confirmation("Submit this request to its maintainers", yes)?;
-    let target = api_target(&context, &request_id);
-    let response = api_submit_request(api, target).or_else(|error| {
+    let target = context.request(api, &request_id);
+    let response = target.submit().or_else(|error| {
         if !matches!(
             crate::error::response(&error).code,
             ErrorCode::ServiceUnavailable | ErrorCode::RequestTimeout
         ) {
             return Err(error);
         }
-        confirmed_submission(api, target, &before.request).ok_or(error)
+        confirmed_submission(target, &before.request).ok_or(error)
     })?;
     let mut human_lines = request_mutation_receipt_lines("Submitted", &response);
     if !crate::execution::json() {
-        match crate::api::request_checks(api, target) {
+        match target.checks() {
             Ok(checks) => human_lines.extend(super::render::github_delivery_lines(&checks)),
             Err(error) => human_lines.push(format!(
                 "Could not confirm GitHub delivery. Run `scope request ci --request {}`.\n{}",
@@ -95,19 +75,10 @@ pub(super) fn submit_request_command(
             )),
         }
     }
-    Ok(RequestCommandOutcome::new(
-        "request.submit",
-        RequestCommandResult::Mutation(MutationResult {
-            repo: context.repo,
-            response,
-            attachments: Vec::new(),
-        }),
-        human_lines,
-    ))
+    emit_response("request.submit", context.repo, response, human_lines)
 }
 
 fn confirmed_submission(
-    api: ApiSession<'_>,
     target: RequestTarget<'_>,
     before: &crate::api::RequestSummaryResponse,
 ) -> Option<crate::api::RequestMutationResponse> {
@@ -115,7 +86,7 @@ fn confirmed_submission(
         return None;
     }
     let head = &before.change.as_ref()?.head_oid;
-    let request = get_request(api, target).ok()?.request;
+    let request = target.detail().ok()?.request;
     (request.id == before.id
         && request.state == crate::api::RequestState::Open
         && request.submitted_at_unix.is_some()
@@ -127,30 +98,21 @@ pub(super) fn reopen_request_command(
     git_repo: Option<&GitRepo>,
     api: ApiSession<'_>,
     target: RequestTargetArgs,
-) -> anyhow::Result<RequestCommandOutcome> {
-    let context = load_context(git_repo, api, target.remote.as_deref())?;
-    let request_id = request_id_for_context(api, &context, target.request)?;
-    let response = crate::api::reopen_request(api, api_target(&context, &request_id))?;
+) -> anyhow::Result<()> {
+    let (context, request_id) = load_context_and_request_id(git_repo, api, target)?;
+    let response = context.request(api, &request_id).reopen()?;
     let human_lines = request_mutation_receipt_lines("Reopened", &response);
-    Ok(RequestCommandOutcome::new(
-        "request.reopen",
-        RequestCommandResult::Mutation(MutationResult {
-            repo: context.repo,
-            response,
-            attachments: Vec::new(),
-        }),
-        human_lines,
-    ))
+    emit_response("request.reopen", context.repo, response, human_lines)
 }
 
 pub(super) fn edit_request(
     git_repo: Option<&GitRepo>,
     api: ApiSession<'_>,
     args: args::RequestEditArgs,
-) -> anyhow::Result<RequestCommandOutcome> {
+) -> anyhow::Result<()> {
     let supplied_description = args.description_file.map(text::read_markdown).transpose()?;
     let (context, request_id, before) = load_exact_request(git_repo, api, args.target)?;
-    let target = api_target(&context, &request_id);
+    let target = context.request(api, &request_id);
     let links = crate::api::EditRequestLinksRequest {
         resolve: args.resolves,
         stop_resolving: args.stop_resolving,
@@ -161,7 +123,6 @@ pub(super) fn edit_request(
         || !args.attachments.paths.is_empty();
     let (response, attachments, human_lines) = if edits_identity {
         let (response, attachments, mut human_lines) = edit_request_identity_command(
-            api,
             target,
             &before,
             args.title,
@@ -170,13 +131,14 @@ pub(super) fn edit_request(
         )?;
         if edits_links {
             let retry = links_retry_command(target, &links);
-            let linked = crate::api::edit_request_links(api, target, links)
+            let linked = target
+                .edit_links(links)
                 .map_err(|error| links_not_saved(&request_id, retry, error))?;
             human_lines.extend(render::links_lines(&linked));
         }
         (response, attachments, human_lines)
     } else {
-        let linked = crate::api::edit_request_links(api, target, links)?;
+        let linked = target.edit_links(links)?;
         let link_lines = render::links_lines(&linked);
         let response = crate::api::RequestMutationResponse {
             request: linked.request,
@@ -185,15 +147,15 @@ pub(super) fn edit_request(
         human_lines.extend(link_lines);
         (response, Vec::new(), human_lines)
     };
-    Ok(RequestCommandOutcome::new(
+    emit(
         "request.edit",
-        RequestCommandResult::Mutation(MutationResult {
+        &MutationResult {
             repo: context.repo,
             response,
             attachments,
-        }),
+        },
         human_lines,
-    ))
+    )
 }
 
 fn links_retry_command(
@@ -246,7 +208,6 @@ type IdentityEdit = (
 );
 
 fn edit_request_identity_command(
-    api: ApiSession<'_>,
     target: RequestTarget<'_>,
     before: &crate::api::RequestDetailResponse,
     title: Option<String>,
@@ -255,7 +216,6 @@ fn edit_request_identity_command(
 ) -> anyhow::Result<IdentityEdit> {
     let has_attachments = !attachments.paths.is_empty();
     let uploaded = attachments::upload(
-        api,
         target,
         scope_api_contract::attachments::RequestAttachmentTargetInput {
             kind: scope_api_contract::attachments::RequestAttachmentTargetKind::Description,
@@ -279,17 +239,15 @@ fn edit_request_identity_command(
     } else {
         supplied_description
     };
-    let response = edit_request_identity(
-        api,
-        target,
+    let response = target.edit_identity(crate::api::EditRequestIdentityRequest {
         title,
-        description,
-        has_attachments.then(|| before.request.description_markdown.clone()),
-    )?;
+        description_markdown: description,
+        expected_description_markdown: has_attachments
+            .then(|| before.request.description_markdown.clone()),
+    })?;
     let mut human_lines = request_mutation_receipt_lines("Edited request", &response);
     human_lines.extend(attachment_receipt_lines(&uploaded.attachments));
     let attachments = uploaded.complete_saved(
-        api,
         target,
         attachments.wait,
         None,
@@ -332,52 +290,43 @@ pub(super) fn invite_request(
     target: RequestTargetArgs,
     handle: String,
     invite: bool,
-) -> anyhow::Result<RequestCommandOutcome> {
+) -> anyhow::Result<()> {
     let (context, request_id, _) = load_exact_request(git_repo, api, target)?;
     let handle = exact_handle(handle)?;
     let (command, response, human_line) = if invite {
-        let response = add_request_invitee(api, api_target(&context, &request_id), handle)?;
+        let response = context.request(api, &request_id).invite(handle)?;
         let human_line = invitee_added_receipt(&response);
         ("request.invite", response, human_line)
     } else {
-        let response = remove_request_invitee(api, api_target(&context, &request_id), handle)?;
+        let response = context.request(api, &request_id).uninvite(handle)?;
         let human_line = invitee_removed_receipt(&response);
         ("request.uninvite", response, human_line)
     };
-    Ok(RequestCommandOutcome::new(
-        command,
-        RequestCommandResult::Invitee(RepoResponse {
-            repo: context.repo,
-            response,
-        }),
-        vec![human_line],
-    ))
+    emit_response(command, context.repo, response, vec![human_line])
 }
 
 pub(super) fn leave_invited_request(
     git_repo: Option<&GitRepo>,
     api: ApiSession<'_>,
     target: RequestTargetArgs,
-) -> anyhow::Result<RequestCommandOutcome> {
+) -> anyhow::Result<()> {
     let (context, request_id, _) = load_exact_request(git_repo, api, target)?;
-    let response = leave_request(api, api_target(&context, &request_id))?;
+    let response = context.request(api, &request_id).leave()?;
     let human_line = leave_receipt(&request_id, &response);
-    Ok(RequestCommandOutcome::new(
+    emit_target(
         "request.leave",
-        RequestCommandResult::Leave(TargetResponse {
-            repo: context.repo,
-            request_id,
-            response,
-        }),
-        vec![human_line],
-    ))
+        context.repo,
+        request_id,
+        response,
+        human_line,
+    )
 }
 
 pub(super) fn merge_request_command(
     git_repo: Option<&GitRepo>,
     api: ApiSession<'_>,
     args: args::RequestMergeArgs,
-) -> anyhow::Result<RequestCommandOutcome> {
+) -> anyhow::Result<()> {
     let (context, request_id, before) = load_exact_request(git_repo, api, args.target)?;
     let head_oid = change::request_change(&before.request)?.head_oid.clone();
     if args.auto || args.cancel_auto {
@@ -394,17 +343,9 @@ pub(super) fn merge_request_command(
         &format!("Merge request {} into main", before.request.handle),
         args.yes,
     )?;
-    let response = merge_request(api, api_target(&context, &request_id), head_oid)?;
+    let response = context.request(api, &request_id).merge(head_oid)?;
     let human_lines = request_mutation_receipt_lines("Merged", &response);
-    Ok(RequestCommandOutcome::new(
-        "request.merge",
-        RequestCommandResult::Mutation(MutationResult {
-            repo: context.repo,
-            response,
-            attachments: Vec::new(),
-        }),
-        human_lines,
-    ))
+    emit_response("request.merge", context.repo, response, human_lines)
 }
 
 fn update_request_auto_merge(
@@ -414,9 +355,9 @@ fn update_request_auto_merge(
     request_handle: String,
     authorize: bool,
     yes: bool,
-) -> anyhow::Result<RequestCommandOutcome> {
-    let target = api_target(&context, &request_id);
-    let current = get_request_auto_merge(api, target)?;
+) -> anyhow::Result<()> {
+    let target = context.request(api, &request_id);
+    let current = target.auto_merge()?;
     let (command, response, action) = if authorize {
         let revision_id = current.revision_id.clone().ok_or_else(|| {
             anyhow::anyhow!(
@@ -435,7 +376,7 @@ fn update_request_auto_merge(
         )?;
         (
             "request.merge.auto",
-            authorize_request_auto_merge(api, target, revision_id, head_oid)?,
+            target.authorize_auto_merge(revision_id, head_oid)?,
             "Auto-merge enabled",
         )
     } else {
@@ -449,19 +390,12 @@ fn update_request_auto_merge(
         )?;
         (
             "request.merge.cancel-auto",
-            cancel_request_auto_merge(api, target, intent_id)?,
+            target.cancel_auto_merge(intent_id)?,
             "Automatic merge authorization canceled",
         )
     };
     let human_lines = auto_merge_receipt_lines(action, &response);
-    Ok(RequestCommandOutcome::new(
-        command,
-        RequestCommandResult::AutoMerge(RepoResponse {
-            repo: context.repo,
-            response,
-        }),
-        human_lines,
-    ))
+    emit_response(command, context.repo, response, human_lines)
 }
 
 pub(super) fn rate_request_command(
@@ -470,38 +404,25 @@ pub(super) fn rate_request_command(
     target: RequestTargetArgs,
     score: u8,
     reason: String,
-) -> anyhow::Result<RequestCommandOutcome> {
+) -> anyhow::Result<()> {
     let (context, request_id, _) = load_exact_request(git_repo, api, target)?;
-    let response = rate_request(api, api_target(&context, &request_id), score, reason)?;
+    let response = context.request(api, &request_id).rate(score, reason)?;
     let human_line = format!(
         "Rated @{} {}/5 — {}",
         terminal_text(&response.subject.handle),
         response.score,
         terminal_text(&response.reason)
     );
-    Ok(RequestCommandOutcome::new(
+    emit_target(
         "request.rate",
-        RequestCommandResult::Rating(TargetResponse {
-            repo: context.repo,
-            request_id,
-            response,
-        }),
-        vec![human_line],
-    ))
-}
-
-fn events_through_version(
-    events: Vec<crate::api::RequestEventResponse>,
-    version: u64,
-) -> Vec<crate::api::RequestEventResponse> {
-    events
-        .into_iter()
-        .filter(|event| event.position <= version)
-        .collect()
+        context.repo,
+        request_id,
+        response,
+        human_line,
+    )
 }
 
 pub(super) fn full_request_activity(
-    api: ApiSession<'_>,
     target: RequestTarget<'_>,
     after_position: u64,
     version: u64,
@@ -509,21 +430,13 @@ pub(super) fn full_request_activity(
     let mut events = Vec::new();
     let mut after = after_position;
     while after < version {
-        let page = get_request_activity(
-            api,
-            RequestActivityParams {
-                target,
-                after: Some(after),
-                latest: false,
-                limit: Some(100),
-            },
-        )?;
-        let page_events = events_through_version(page.events, version);
-        let next = page_events
-            .last()
-            .map(|event| event.position)
-            .unwrap_or(after);
-        events.extend(page_events);
+        let page = target.activity(after)?;
+        events.extend(
+            page.events
+                .into_iter()
+                .filter(|event| event.position <= version),
+        );
+        let next = events.last().map_or(after, |event| event.position);
         if next == after {
             break;
         }
@@ -539,29 +452,25 @@ pub(super) fn show_one_request(
     git_repo: Option<&GitRepo>,
     api: ApiSession<'_>,
     target: RequestTargetArgs,
-) -> anyhow::Result<RequestCommandOutcome> {
+) -> anyhow::Result<()> {
     let (context, request_id, detail) = load_exact_request(git_repo, api, target)?;
-    let activity = full_request_activity(
-        api,
-        api_target(&context, &request_id),
-        0,
-        detail.request.activity_version,
-    )?;
-    let auto_merge = get_request_auto_merge(api, api_target(&context, &request_id))?;
-    let checks = crate::api::request_checks(api, api_target(&context, &request_id))?;
+    let target = context.request(api, &request_id);
+    let activity = full_request_activity(target, 0, detail.request.activity_version)?;
+    let auto_merge = target.auto_merge()?;
+    let checks = target.checks()?;
     let mut human_lines = request_detail_lines(&detail, &context.views);
     human_lines.extend(super::render::review_bots_detail_lines(&checks));
     human_lines.extend(auto_merge_status_lines(&auto_merge));
     human_lines.extend(request_activity_lines_for_response(&activity));
-    Ok(RequestCommandOutcome::new(
+    emit(
         "request.show",
-        RequestCommandResult::Detail(Box::new(DetailResult {
+        &DetailResult {
             repo: context.repo,
             detail,
             activity: Some(activity),
             auto_merge: Some(auto_merge),
             review_bots: Some(checks.review_bots),
-        })),
+        },
         human_lines,
-    ))
+    )
 }

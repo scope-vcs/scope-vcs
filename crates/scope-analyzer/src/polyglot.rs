@@ -12,65 +12,38 @@ use std::collections::BTreeSet;
 
 const MAX_POLYGLOT_SOURCE_BYTES: usize = 64 * 1024 * 1024;
 
-#[derive(Clone, Copy)]
-enum Adapter {
-    Python,
-    Go,
-    PathRefs,
+struct Adapter {
+    language: Language,
+    external_prefix: &'static str,
+    accepts: fn(&str) -> bool,
+    run: fn(&[AdapterInputFile], &BTreeSet<String>, usize) -> AdapterResult,
 }
 
-impl Adapter {
-    fn for_language(language: Language) -> Option<Self> {
-        match language {
-            Language::Python => Some(Self::Python),
-            Language::Go => Some(Self::Go),
-            Language::PathRefs => Some(Self::PathRefs),
-            Language::Rust | Language::JsTs => None,
-        }
-    }
-
-    fn language(self) -> Language {
-        match self {
-            Self::Python => Language::Python,
-            Self::Go => Language::Go,
-            Self::PathRefs => Language::PathRefs,
-        }
-    }
-
-    fn accepts(self, path: &str) -> bool {
-        match self {
-            Self::Python => is_python_input(path),
-            Self::Go => is_go_input(path),
-            Self::PathRefs => scans_path_references(path),
-        }
-    }
-
-    fn run(
-        self,
-        files: &[AdapterInputFile],
-        tracked_paths: &BTreeSet<String>,
-        edge_budget: usize,
-    ) -> AdapterResult {
-        match self {
-            Self::Python => analyze_python(files, tracked_paths, edge_budget),
-            Self::Go => analyze_go(files, tracked_paths, edge_budget),
-            Self::PathRefs => analyze_path_references(files, tracked_paths, edge_budget),
-        }
-    }
-
-    fn external_id(self, key: &str) -> String {
-        match self {
-            Self::Python => format!("py-external:{key}"),
-            Self::Go => format!("go-external:{key}"),
-            Self::PathRefs => format!("path-external:{key}"),
-        }
-    }
-}
+const ADAPTERS: [Adapter; 3] = [
+    Adapter {
+        language: Language::Python,
+        external_prefix: "py-external",
+        accepts: is_python_input,
+        run: analyze_python,
+    },
+    Adapter {
+        language: Language::Go,
+        external_prefix: "go-external",
+        accepts: is_go_input,
+        run: analyze_go,
+    },
+    Adapter {
+        language: Language::PathRefs,
+        external_prefix: "path-external",
+        accepts: scans_path_references,
+        run: analyze_path_references,
+    },
+];
 
 pub(crate) fn analyze(snapshot: &Snapshot, languages: &[Language], graph: &mut GraphBuilder) {
-    let adapters = languages
+    let adapters = ADAPTERS
         .iter()
-        .filter_map(|language| Adapter::for_language(*language))
+        .filter(|adapter| languages.contains(&adapter.language))
         .collect::<Vec<_>>();
     if adapters.is_empty() {
         return;
@@ -87,31 +60,30 @@ pub(crate) fn analyze(snapshot: &Snapshot, languages: &[Language], graph: &mut G
         MAX_POLYGLOT_SOURCE_BYTES,
     );
     for adapter in adapters {
-        let result = adapter.run(&files, &tracked_paths, graph.remaining_edges());
+        let result = (adapter.run)(&files, &tracked_paths, graph.remaining_edges());
         record(graph, adapter, result);
     }
 }
 
 fn input_files(
     snapshot: &Snapshot,
-    adapters: &[Adapter],
+    adapters: &[&Adapter],
     tracked_paths: &BTreeSet<String>,
     graph: &mut GraphBuilder,
     source_budget: usize,
 ) -> Vec<AdapterInputFile> {
     let mut retained = 0_usize;
-    let mut exhausted = false;
     let mut files = Vec::new();
     for path in tracked_paths
         .iter()
-        .filter(|path| adapters.iter().any(|adapter| adapter.accepts(path)))
+        .filter(|path| adapters.iter().any(|adapter| (adapter.accepts)(path)))
     {
-        if exhausted {
-            break;
-        }
         match snapshot.read(path) {
             Ok(content) if retained.saturating_add(content.len()) > source_budget => {
-                exhausted = true;
+                graph.gap("", format!(
+                    "Python, Go, and path-reference analysis stopped reading sources after {source_budget} bytes; later files were not analyzed."
+                ));
+                break;
             }
             Ok(content) => {
                 retained += content.len();
@@ -127,18 +99,10 @@ fn input_files(
             Err(reason) => graph.gap(path.as_str(), reason),
         }
     }
-    if exhausted {
-        graph.gap(
-            "",
-            format!(
-                "Python, Go, and path-reference analysis stopped reading sources after {source_budget} bytes; later files were not analyzed."
-            ),
-        );
-    }
     files
 }
 
-fn record(graph: &mut GraphBuilder, adapter: Adapter, result: AdapterResult) {
+fn record(graph: &mut GraphBuilder, adapter: &Adapter, result: AdapterResult) {
     for path in &result.analyzed_files {
         graph.analyzed(path);
         graph.node(GraphNode::file(path));
@@ -164,17 +128,19 @@ fn record(graph: &mut GraphBuilder, adapter: Adapter, result: AdapterResult) {
     }));
 }
 
-fn graph_node(adapter: Adapter, kind: AdapterNodeKind, key: &str) -> GraphNode {
+fn graph_node(adapter: &Adapter, kind: AdapterNodeKind, key: &str) -> GraphNode {
     match kind {
         AdapterNodeKind::File => GraphNode::file(key),
         AdapterNodeKind::Package => GraphNode::package(
             key.to_owned(),
             key.split_once(':').map_or(key, |(_, name)| name),
-            adapter.language(),
+            adapter.language,
         ),
-        AdapterNodeKind::External => {
-            GraphNode::external(adapter.external_id(key), key, adapter.language())
-        }
+        AdapterNodeKind::External => GraphNode::external(
+            format!("{}:{key}", adapter.external_prefix),
+            key,
+            adapter.language,
+        ),
     }
 }
 

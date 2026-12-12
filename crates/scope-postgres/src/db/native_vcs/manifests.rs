@@ -1,4 +1,5 @@
-use super::rows::{object_id, seq, statement, zone, zone_ids};
+use super::rows::{object_id, seq, zone, zone_ids};
+use crate::db::statement;
 use crate::{
     db::{
         NativeCheckoutSnapshot,

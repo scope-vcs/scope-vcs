@@ -1,7 +1,8 @@
 use super::*;
 use crate::db::joined_rows::{joined, prefixed_columns};
+use crate::db::statement;
 use scope_domain::repository::access::repository_access_for_user_id;
-use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, QueryResult, Statement};
+use sea_orm::{ConnectionTrait, FromQueryResult, QueryResult};
 
 pub(super) struct StateRow(QueryResult);
 
@@ -15,8 +16,7 @@ pub(super) async fn load<C: ConnectionTrait>(
 ) -> Result<StateRow, PostgresError> {
     let probes_files = files_probe.is_some();
     let (digest, zones) = files_probe.unwrap_or_default();
-    conn.query_one_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.query_one_raw(statement(
         state_sql(),
         [
             request_id.into(),

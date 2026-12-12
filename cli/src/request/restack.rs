@@ -5,7 +5,7 @@ pub(super) fn run(
     repo: &GitRepo,
     api: ApiSession<'_>,
     args: RequestRestackArgs,
-) -> anyhow::Result<RequestCommandOutcome> {
+) -> anyhow::Result<()> {
     if args.continue_rebase || args.abort {
         let branch = super::native_git::restacking_branch(repo)?
             .ok_or_else(|| crate::error::CliError::usage("there is no restack in progress"))?;

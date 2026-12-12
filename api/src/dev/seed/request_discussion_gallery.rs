@@ -1,9 +1,11 @@
 use super::request_discussions::{CONTRIBUTOR_ID, MAINTAINER_ID};
 use crate::error::ApiError;
 use crate::use_cases::request_discussion_mutation::{
-    CreateRequestDiscussionReplyCommand, DiscussionTransition, TransitionRequestDiscussionCommand,
+    DiscussionTransition, TransitionRequestDiscussionCommand,
 };
-use scope_domain::requests::{CreateRequestDiscussionInput, RequestDiscussionAnchor};
+use scope_domain::requests::{
+    CreateRequestDiscussionInput, CreateRequestDiscussionReplyInput, RequestDiscussionAnchor,
+};
 use scope_postgres::db::MetadataStore;
 
 const REQUEST_ID: &str = "req_demo_ready";
@@ -109,7 +111,7 @@ async fn create_retry_cap_conversation(metadata: &MetadataStore) -> Result<(), A
     .await?;
     crate::use_cases::request_discussion_mutation::persist_reply(
         &metadata.requests(),
-        CreateRequestDiscussionReplyCommand {
+        CreateRequestDiscussionReplyInput {
             request_id: REQUEST_ID.to_string(),
             discussion_id: RETRY_CAP_ID.to_string(),
             id: RETRY_CAP_MAINTAINER_REPLY_ID.to_string(),
@@ -121,14 +123,15 @@ async fn create_retry_cap_conversation(metadata: &MetadataStore) -> Result<(), A
             )
             .to_string(),
             reply_to_reply_id: None,
-            wait_after_reply: false,
             now_unix: 1_800_000_121,
         },
+        false,
+        None,
     )
     .await?;
     crate::use_cases::request_discussion_mutation::persist_reply(
         &metadata.requests(),
-        CreateRequestDiscussionReplyCommand {
+        CreateRequestDiscussionReplyInput {
             request_id: REQUEST_ID.to_string(),
             discussion_id: RETRY_CAP_ID.to_string(),
             id: RETRY_CAP_CONTRIBUTOR_REPLY_ID.to_string(),
@@ -140,14 +143,15 @@ async fn create_retry_cap_conversation(metadata: &MetadataStore) -> Result<(), A
             )
             .to_string(),
             reply_to_reply_id: Some(RETRY_CAP_MAINTAINER_REPLY_ID.to_string()),
-            wait_after_reply: false,
             now_unix: 1_800_000_122,
         },
+        false,
+        None,
     )
     .await?;
     crate::use_cases::request_discussion_mutation::persist_reply(
         &metadata.requests(),
-        CreateRequestDiscussionReplyCommand {
+        CreateRequestDiscussionReplyInput {
             request_id: REQUEST_ID.to_string(),
             discussion_id: RETRY_CAP_ID.to_string(),
             id: "discussion_reply_demo_retry_cap_nested".to_string(),
@@ -159,9 +163,10 @@ async fn create_retry_cap_conversation(metadata: &MetadataStore) -> Result<(), A
             )
             .to_string(),
             reply_to_reply_id: Some(RETRY_CAP_CONTRIBUTOR_REPLY_ID.to_string()),
-            wait_after_reply: false,
             now_unix: 1_800_000_123,
         },
+        false,
+        None,
     )
     .await?;
     Ok(())
@@ -187,7 +192,7 @@ async fn create_jitter_conversation(metadata: &MetadataStore) -> Result<(), ApiE
     .await?;
     crate::use_cases::request_discussion_mutation::persist_reply(
         &metadata.requests(),
-        CreateRequestDiscussionReplyCommand {
+        CreateRequestDiscussionReplyInput {
             request_id: REQUEST_ID.to_string(),
             discussion_id: JITTER_ID.to_string(),
             id: "discussion_reply_demo_jitter".to_string(),
@@ -199,9 +204,10 @@ async fn create_jitter_conversation(metadata: &MetadataStore) -> Result<(), ApiE
             )
             .to_string(),
             reply_to_reply_id: None,
-            wait_after_reply: false,
             now_unix: 1_800_000_131,
         },
+        false,
+        None,
     )
     .await?;
     Ok(())
@@ -227,7 +233,7 @@ async fn create_resolved_docs_conversation(metadata: &MetadataStore) -> Result<(
     .await?;
     crate::use_cases::request_discussion_mutation::persist_reply(
         &metadata.requests(),
-        CreateRequestDiscussionReplyCommand {
+        CreateRequestDiscussionReplyInput {
             request_id: REQUEST_ID.to_string(),
             discussion_id: RESOLVED_DOCS_ID.to_string(),
             id: "discussion_reply_demo_resolved_docs".to_string(),
@@ -236,9 +242,10 @@ async fn create_resolved_docs_conversation(metadata: &MetadataStore) -> Result<(
             body_markdown: "The new doc comment now says the returned delay is in milliseconds."
                 .to_string(),
             reply_to_reply_id: None,
-            wait_after_reply: false,
             now_unix: 1_800_000_141,
         },
+        false,
+        None,
     )
     .await?;
     crate::use_cases::request_discussion_mutation::persist_discussion_transition(

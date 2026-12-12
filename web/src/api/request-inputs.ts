@@ -112,10 +112,6 @@ export function parseRepoDependencyWhatIfInput(input: unknown) {
   return { ...parseRepoParams(data), ...body }
 }
 
-export function parseRepoRequestDependencyDiffInput(input: unknown) {
-  return parseRequestParams(input)
-}
-
 const MAX_WHAT_IF_MOVES = 32
 
 function parseReachabilityProfile(value: unknown): RepositoryReachabilityProfile {

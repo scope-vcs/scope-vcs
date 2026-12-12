@@ -372,10 +372,9 @@ impl RequestStore {
         repo_id: &str,
         seconds: u64,
     ) -> Result<(), PostgresError> {
-        use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+        use crate::db::statement;
         self.db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .execute_raw(statement(
                 "UPDATE scope_github_check_refreshes
                     SET applied_read_started_at_unix = applied_read_started_at_unix - $2
                   WHERE repo_id = $1 AND applied_read > 0",

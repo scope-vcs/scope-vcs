@@ -9,9 +9,10 @@ use super::super::{
     request_revision_rows::latest_revision_for_request,
     request_rows::request_by_id,
 };
+use crate::db::statement;
 use crate::error::PostgresError;
 use scope_domain::requests::{Request, RequestCheckEvaluation, RequestCheckResults};
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement};
+use sea_orm::{ConnectionTrait, DatabaseTransaction};
 
 impl RequestStore {
     pub async fn request_merge_evidence(
@@ -51,7 +52,7 @@ impl RequestStore {
                 None => None,
             },
         };
-        tx.commit().await.map_err(PostgresError::internal)?;
+        tx.commit().await?;
         Ok(expected)
     }
 }
@@ -92,13 +93,11 @@ pub(super) async fn locked_merge_checks(
     {
         return Err(stale_evidence());
     }
-    tx.query_one_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    tx.query_one_raw(statement(
         "SELECT repo_id FROM scope_github_connections WHERE repo_id = $1 FOR UPDATE",
         [request.repo_id.clone().into()],
     ))
-    .await
-    .map_err(PostgresError::internal)?;
+    .await?;
     let evaluation = evaluation_for_head(tx, &request.id, &request.change()?.head_oid).await?;
     let (actual, github_read) = match evaluation.as_ref() {
         Some(evaluation) => {
@@ -199,8 +198,7 @@ async fn read_github_sequence(
         "SELECT started_reads, applied_read, applied_read_started_at_unix FROM scope_github_check_refreshes WHERE repo_id = $1 AND github_repository_id = $2 AND commit_oid = $3"
     };
     let row = tx
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_one_raw(statement(
             sql,
             [
                 repo_id.to_string().into(),
@@ -208,8 +206,7 @@ async fn read_github_sequence(
                 tested_oid.to_string().into(),
             ],
         ))
-        .await
-        .map_err(PostgresError::internal)?;
+        .await?;
     row.map(|row| {
         Ok(GitHubReadSequence {
             started_reads: i64_to_u64(

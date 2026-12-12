@@ -22,7 +22,7 @@ const UNSUPPORTED_SOURCE_EXTENSIONS: &[&str] = &[
     ".rb", ".rs", ".scala", ".svelte", ".swift", ".vue", ".astro",
 ];
 
-const IGNORED_DIRECTORY_NAMES: &[&str] = &[".git", ".hg", ".svn", "node_modules"];
+pub const IGNORED_DIRECTORY_NAMES: &[&str] = &[".git", ".hg", ".svn", "node_modules"];
 const MAX_MANIFEST_BYTES: u64 =
     (limits::MAX_FILES * (6 * limits::MAX_PATH_BYTES + 128) + 32) as u64;
 
@@ -46,14 +46,6 @@ pub fn write_snapshot_manifest(path: &Path, manifest: &SnapshotManifest) -> io::
     writer.flush()
 }
 
-pub(crate) struct SnapshotError(pub(crate) String);
-
-impl From<SnapshotError> for String {
-    fn from(error: SnapshotError) -> Self {
-        error.0
-    }
-}
-
 pub(crate) struct SourceFile {
     pub(crate) path: String,
     pub(crate) bytes: u64,
@@ -70,15 +62,13 @@ pub(crate) struct Inventory {
 }
 
 impl Inventory {
-    pub(crate) fn absolute(&self, path: &str) -> Result<PathBuf, SnapshotError> {
+    pub(crate) fn absolute(&self, path: &str) -> Result<PathBuf, String> {
         absolute_snapshot_path(&self.root, path)
     }
 
-    pub(crate) fn materialized_path(&self, path: &str) -> Result<PathBuf, SnapshotError> {
+    pub(crate) fn materialized_path(&self, path: &str) -> Result<PathBuf, String> {
         if !self.materialized_files.contains(path) {
-            return Err(SnapshotError(format!(
-                "snapshot file is not materialized: {path}"
-            )));
+            return Err(format!("snapshot file is not materialized: {path}"));
         }
         self.absolute(path)
     }
@@ -100,34 +90,46 @@ impl Inventory {
 pub(crate) fn absolute_snapshot_path(
     root: &Path,
     path: impl AsRef<Path>,
-) -> Result<PathBuf, SnapshotError> {
+) -> Result<PathBuf, String> {
     let absolute = resolve_lexically(root, path);
     if is_outside(root, &absolute) {
-        return Err(SnapshotError("snapshot path escapes its root".into()));
+        return Err("snapshot path escapes its root".into());
     }
     Ok(absolute)
+}
+
+pub fn canonical_snapshot_root(requested_root: &Path) -> Result<PathBuf, String> {
+    let root = fs::canonicalize(requested_root)
+        .map_err(|error| format!("cannot read snapshot directory: {error}"))?;
+    if !root.is_dir() {
+        return Err("snapshot path is not a directory".into());
+    }
+
+    Ok(root)
 }
 
 pub(crate) fn inventory(
     requested_root: &Path,
     manifest_path: Option<&Path>,
-) -> Result<Inventory, SnapshotError> {
-    let root = fs::canonicalize(requested_root)
-        .map_err(|error| SnapshotError(format!("cannot read snapshot directory: {error}")))?;
-    if !root.is_dir() {
-        return Err(SnapshotError("snapshot path is not a directory".into()));
-    }
-
+) -> Result<Inventory, String> {
+    let root = canonical_snapshot_root(requested_root)?;
     let mut directories = HashSet::from([String::new()]);
     let files = match manifest_path {
         Some(manifest_path) => {
-            let manifest = read_manifest(manifest_path)?;
-            validate_manifest(&root, &manifest, &mut directories)?;
-            manifest
-                .files
-                .into_iter()
-                .filter(|entry| !is_in_ignored_directory(&entry.path))
-                .collect()
+            let manifest = SnapshotManifest::read(manifest_path, MAX_MANIFEST_BYTES)?;
+            check_file_limit(manifest.files.len())?;
+            let mut files = Vec::new();
+            for file in manifest.into_validated_files(&root) {
+                let file = file?;
+                for (index, _) in file.path.match_indices('/') {
+                    let parent = &file.path[..index];
+                    if !directories.contains(parent) {
+                        directories.insert(parent.to_owned());
+                    }
+                }
+                files.push(file);
+            }
+            files
         }
         None => walk(&root, &mut directories)?,
     };
@@ -144,22 +146,22 @@ pub(crate) fn inventory(
     } in files
     {
         if !all_files.insert(path.clone()) || directories.contains(&path) {
-            return Err(SnapshotError(format!("conflicting snapshot path: {path}")));
+            return Err(format!("conflicting snapshot path: {path}"));
         }
         if materialized {
             materialized_files.insert(path.clone());
             if size_bytes > limits::MAX_SOURCE_BYTES {
-                return Err(SnapshotError(format!(
+                return Err(format!(
                     "analyzer input file size limit exceeded ({} bytes): {path}",
                     limits::MAX_SOURCE_BYTES
-                )));
+                ));
             }
             total_input_bytes += size_bytes;
             if total_input_bytes > limits::MAX_TOTAL_SOURCE_BYTES {
-                return Err(SnapshotError(format!(
+                return Err(format!(
                     "total analyzer input size limit exceeded ({} bytes)",
                     limits::MAX_TOTAL_SOURCE_BYTES
-                )));
+                ));
             }
         }
         if is_resolution_config(&path) {
@@ -172,10 +174,10 @@ pub(crate) fn inventory(
         } else if UNSUPPORTED_SOURCE_EXTENSIONS.contains(&extension.as_str()) {
             unsupported_files.push(path);
             if unsupported_files.len() > limits::MAX_UNSUPPORTED_SOURCES {
-                return Err(SnapshotError(format!(
+                return Err(format!(
                     "unsupported source file limit exceeded ({})",
                     limits::MAX_UNSUPPORTED_SOURCES
-                )));
+                ));
             }
         }
     }
@@ -194,59 +196,63 @@ pub(crate) fn inventory(
     })
 }
 
-fn read_manifest(path: &Path) -> Result<SnapshotManifest, SnapshotError> {
-    let metadata = fs::symlink_metadata(path).map_err(inventory_error)?;
-    if !metadata.is_file() || metadata.len() > MAX_MANIFEST_BYTES {
-        return Err(SnapshotError(
-            "snapshot manifest is not a regular file within the size limit".into(),
-        ));
+impl SnapshotManifest {
+    pub fn read(path: &Path, max_bytes: u64) -> Result<Self, String> {
+        let metadata = fs::symlink_metadata(path).map_err(inventory_error)?;
+        if !metadata.is_file() || metadata.len() > max_bytes {
+            return Err("snapshot manifest is not a regular file within the size limit".into());
+        }
+        let file = fs::File::open(path).map_err(inventory_error)?;
+        serde_json::from_reader(BufReader::new(file))
+            .map_err(|error| format!("cannot read snapshot manifest: {error}"))
     }
-    let file = fs::File::open(path).map_err(inventory_error)?;
-    serde_json::from_reader(BufReader::new(file))
-        .map_err(|error| SnapshotError(format!("cannot read snapshot manifest: {error}")))
+
+    pub fn into_validated_files(
+        self,
+        root: &Path,
+    ) -> impl Iterator<Item = Result<SnapshotManifestEntry, String>> {
+        let mut checked = HashSet::new();
+        self.files.into_iter().filter_map(move |file| {
+            let path = &file.path;
+            if !is_snapshot_manifest_path(path) {
+                return Some(Err(format!("invalid snapshot manifest path: {path:?}")));
+            }
+            if is_in_ignored_directory(path) {
+                return None;
+            }
+            if file.materialized
+                && let Err(error) = file.check_materialized(root, &mut checked)
+            {
+                return Some(Err(error));
+            }
+            Some(Ok(file))
+        })
+    }
 }
 
-fn validate_manifest(
-    root: &Path,
-    manifest: &SnapshotManifest,
-    directories: &mut HashSet<String>,
-) -> Result<(), SnapshotError> {
-    check_file_limit(manifest.files.len())?;
-    let mut checked_directories = HashSet::new();
-    for file in &manifest.files {
-        let path = &file.path;
-        if !is_snapshot_manifest_path(path) {
-            return Err(SnapshotError(format!(
-                "invalid snapshot manifest path: {path:?}"
-            )));
-        }
-        if is_in_ignored_directory(path) {
-            continue;
-        }
+impl SnapshotManifestEntry {
+    fn check_materialized(&self, root: &Path, checked: &mut HashSet<String>) -> Result<(), String> {
+        let path = &self.path;
         for (index, _) in path.match_indices('/') {
             let parent = &path[..index];
-            if !directories.contains(parent) {
-                directories.insert(parent.to_owned());
-            }
-            if file.materialized && checked_directories.insert(parent) {
+            if !checked.contains(parent) {
+                checked.insert(parent.to_owned());
                 let metadata = fs::symlink_metadata(root.join(parent)).map_err(inventory_error)?;
                 if !metadata.is_dir() {
-                    return Err(SnapshotError(format!(
+                    return Err(format!(
                         "snapshot directory is not a regular directory: {parent}"
-                    )));
+                    ));
                 }
             }
         }
-        if file.materialized {
-            let metadata = fs::symlink_metadata(root.join(path)).map_err(inventory_error)?;
-            if !metadata.is_file() || metadata.len() != file.size_bytes {
-                return Err(SnapshotError(format!(
-                    "snapshot file does not match manifest type or size: {path}"
-                )));
-            }
+        let metadata = fs::symlink_metadata(root.join(path)).map_err(inventory_error)?;
+        if !metadata.is_file() || metadata.len() != self.size_bytes {
+            return Err(format!(
+                "snapshot file does not match manifest type or size: {path}"
+            ));
         }
+        Ok(())
     }
-    Ok(())
 }
 
 pub fn is_snapshot_manifest_path(path: &str) -> bool {
@@ -272,7 +278,7 @@ fn is_in_ignored_directory(path: &str) -> bool {
 fn walk(
     root: &Path,
     known_directories: &mut HashSet<String>,
-) -> Result<Vec<SnapshotManifestEntry>, SnapshotError> {
+) -> Result<Vec<SnapshotManifestEntry>, String> {
     let mut files = Vec::new();
     let mut directories = vec![(root.to_path_buf(), String::new())];
     while let Some((absolute, parent)) = directories.pop() {
@@ -290,9 +296,7 @@ fn walk(
             check_path_length(&path)?;
             let file_type = entry.file_type().map_err(inventory_error)?;
             if file_type.is_symlink() {
-                return Err(SnapshotError(format!(
-                    "symbolic links are not analyzed: {path}"
-                )));
+                return Err(format!("symbolic links are not analyzed: {path}"));
             }
             if file_type.is_dir() {
                 if !IGNORED_DIRECTORY_NAMES.contains(&name.as_str()) {
@@ -323,26 +327,23 @@ fn walk(
     Ok(files)
 }
 
-fn check_path_length(path: &str) -> Result<(), SnapshotError> {
+fn check_path_length(path: &str) -> Result<(), String> {
     if path.len() > limits::MAX_PATH_BYTES {
-        return Err(SnapshotError(format!(
+        return Err(format!(
             "path length limit exceeded ({} bytes)",
             limits::MAX_PATH_BYTES
-        )));
+        ));
     }
     Ok(())
 }
 
-fn check_file_limit(count: usize) -> Result<(), SnapshotError> {
+fn check_file_limit(count: usize) -> Result<(), String> {
     if count > limits::MAX_FILES {
-        return Err(SnapshotError(format!(
-            "file limit exceeded ({})",
-            limits::MAX_FILES
-        )));
+        return Err(format!("file limit exceeded ({})", limits::MAX_FILES));
     }
     Ok(())
 }
 
-fn inventory_error(error: std::io::Error) -> SnapshotError {
-    SnapshotError(format!("cannot inventory snapshot: {error}"))
+fn inventory_error(error: std::io::Error) -> String {
+    format!("cannot inventory snapshot: {error}")
 }

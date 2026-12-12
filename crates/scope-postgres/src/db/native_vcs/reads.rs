@@ -1,8 +1,9 @@
 use super::{
     manifests::assembled_manifest,
     retention,
-    rows::{NativeSlabRecord, SLAB_COLUMNS, change_id, object_id, seq, statement, zone, zone_ids},
+    rows::{NativeSlabRecord, SLAB_COLUMNS, change_id, object_id, seq, zone, zone_ids},
 };
+use crate::db::statement;
 use crate::{
     db::{
         NativeVcsStore, begin_metadata_read_snapshot, integer_columns::i64_to_u64,
@@ -108,10 +109,7 @@ impl NativeVcsStore {
                 "repository visibility policy changed during checkout; retry",
             ));
         }
-        let mut heads = zones
-            .iter()
-            .map(|zone| (zone.clone(), NativeZoneHead::default()))
-            .collect::<BTreeMap<_, _>>();
+        let mut heads = empty_heads(zones);
         let mut latest = None;
         for row in tx
             .query_all_raw(statement(
@@ -123,11 +121,7 @@ impl NativeVcsStore {
             ))
             .await?
         {
-            let head = NativeZoneHead {
-                head_seq: seq(row.try_get("", "head_seq")?)?,
-                history_floor_seq: seq(row.try_get("", "history_floor_seq")?)?,
-                policy_digest: row.try_get("", "policy_digest")?,
-            };
+            let head = NativeZoneHead::from_row(&row)?;
             if head.head_seq > 0 && head.policy_digest != policy {
                 return Err(PostgresError::conflict(
                     "zone visibility policy changed during checkout; retry",
@@ -154,30 +148,7 @@ impl NativeVcsStore {
         repo_id: &str,
         zones: &[ZoneId],
     ) -> Result<BTreeMap<ZoneId, NativeZoneHead>, PostgresError> {
-        let mut heads = zones
-            .iter()
-            .map(|zone| (zone.clone(), NativeZoneHead::default()))
-            .collect::<BTreeMap<_, _>>();
-        for row in self
-            .db
-            .query_all_raw(statement(
-                "SELECT zone_id, head_seq, history_floor_seq, policy_digest
-                 FROM scope_vcs_zone_frontiers
-                 WHERE repo_id = $1 AND zone_id = ANY($2::text[])",
-                vec![repo_id.into(), zone_ids(zones).into()],
-            ))
-            .await?
-        {
-            heads.insert(
-                zone(row.try_get("", "zone_id")?)?,
-                NativeZoneHead {
-                    head_seq: seq(row.try_get("", "head_seq")?)?,
-                    history_floor_seq: seq(row.try_get("", "history_floor_seq")?)?,
-                    policy_digest: row.try_get("", "policy_digest")?,
-                },
-            );
-        }
-        Ok(heads)
+        self.read_heads(repo_id, zones, Some(zones)).await
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_all_zone_heads"))]
@@ -186,27 +157,29 @@ impl NativeVcsStore {
         repo_id: &str,
         zones: &[ZoneId],
     ) -> Result<BTreeMap<ZoneId, NativeZoneHead>, PostgresError> {
-        let mut heads = zones
-            .iter()
-            .map(|zone| (zone.clone(), NativeZoneHead::default()))
-            .collect::<BTreeMap<_, _>>();
+        self.read_heads(repo_id, zones, None).await
+    }
+
+    async fn read_heads(
+        &self,
+        repo_id: &str,
+        zones: &[ZoneId],
+        only: Option<&[ZoneId]>,
+    ) -> Result<BTreeMap<ZoneId, NativeZoneHead>, PostgresError> {
+        let mut heads = empty_heads(zones);
         for row in self
             .db
             .query_all_raw(statement(
                 "SELECT zone_id, head_seq, history_floor_seq, policy_digest
-                 FROM scope_vcs_zone_frontiers
-                 WHERE repo_id = $1",
-                vec![repo_id.into()],
+             FROM scope_vcs_zone_frontiers
+             WHERE repo_id = $1 AND ($2::text[] IS NULL OR zone_id = ANY($2::text[]))",
+                [repo_id.into(), only.map(zone_ids).into()],
             ))
             .await?
         {
             heads.insert(
                 zone(row.try_get("", "zone_id")?)?,
-                NativeZoneHead {
-                    head_seq: seq(row.try_get("", "head_seq")?)?,
-                    history_floor_seq: seq(row.try_get("", "history_floor_seq")?)?,
-                    policy_digest: row.try_get("", "policy_digest")?,
-                },
+                NativeZoneHead::from_row(&row)?,
             );
         }
         Ok(heads)
@@ -255,7 +228,7 @@ impl NativeVcsStore {
         }
         self.db
             .query_all_raw(statement(
-                &format!(
+                format!(
                     "SELECT object.zone_id, object.object_id, object.size_bytes
                      FROM scope_vcs_objects object
                      WHERE object.repo_id = $1 AND object.zone_id = ANY($2::text[])
@@ -314,7 +287,7 @@ impl NativeVcsStore {
         }
         self.db
             .query_all_raw(statement(
-                &format!(
+                format!(
                     "SELECT object.zone_id, object.object_id, object.slab_id, object.storage_kind,
                             object.size_bytes, slab.object_key
                      FROM scope_vcs_objects object
@@ -347,7 +320,7 @@ impl NativeVcsStore {
     ) -> Result<Vec<ObjectId>, PostgresError> {
         self.db
             .query_all_raw(statement(
-                &format!(
+                format!(
                     "SELECT object.object_id FROM scope_vcs_objects object
                      WHERE object.repo_id = $1 AND object.zone_id = $2 AND object.slab_id = $3
                        AND {PUBLISHED}
@@ -437,7 +410,7 @@ impl NativeVcsStore {
         };
         self.db
             .query_all_raw(statement(
-                &format!(
+                format!(
                     "SELECT {SLAB_COLUMNS} FROM scope_vcs_slabs
                      WHERE repo_id = $1 AND incarnation_id = $2
                        AND zone_id = ANY($3::text[]) {filter} AND max_seq > 0
@@ -468,7 +441,7 @@ impl NativeVcsStore {
     ) -> Result<Option<NativeSlabRecord>, PostgresError> {
         self.db
             .query_one_raw(statement(
-                &format!(
+                format!(
                     "SELECT {SLAB_COLUMNS} FROM scope_vcs_slabs
                      WHERE repo_id = $1 AND incarnation_id = $2 AND zone_id = $3
                        AND slab_id = $4 AND max_seq > 0
@@ -547,6 +520,23 @@ impl NativeVcsStore {
                     .map_err(PostgresError::internal)
             })
             .collect()
+    }
+}
+
+fn empty_heads(zones: &[ZoneId]) -> BTreeMap<ZoneId, NativeZoneHead> {
+    zones
+        .iter()
+        .map(|zone| (zone.clone(), NativeZoneHead::default()))
+        .collect()
+}
+
+impl NativeZoneHead {
+    fn from_row(row: &sea_orm::QueryResult) -> Result<Self, PostgresError> {
+        Ok(Self {
+            head_seq: seq(row.try_get("", "head_seq")?)?,
+            history_floor_seq: seq(row.try_get("", "history_floor_seq")?)?,
+            policy_digest: row.try_get("", "policy_digest")?,
+        })
     }
 }
 

@@ -1,7 +1,3 @@
-#[expect(unsafe_code)]
-mod memory;
-
-use rayon::ThreadPoolBuilder;
 use scope_analyzer::model::Language;
 use std::{
     env,
@@ -11,8 +7,6 @@ use std::{
     process::ExitCode,
 };
 
-const MAX_ANALYZER_MEMORY_BYTES: u64 = 512 * 1024 * 1024;
-const ANALYZER_THREADS: usize = 2;
 const USAGE: &str = "usage: scope-analyzer <snapshot_root> [--manifest <manifest_path>] \
      [--languages js-ts,rust,python,go,path-refs] [--format polyglot | --format graph --commit <oid>]";
 
@@ -36,15 +30,8 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if let Err(error) = memory::limit(MAX_ANALYZER_MEMORY_BYTES) {
-        eprintln!("cannot limit analyzer memory: {error}");
-        return ExitCode::FAILURE;
-    }
-    if let Err(error) = ThreadPoolBuilder::new()
-        .num_threads(ANALYZER_THREADS)
-        .build_global()
-    {
-        eprintln!("cannot limit analyzer threads: {error}");
+    if let Err(error) = scope_dependency_analyzer::limit_analyzer_process() {
+        eprintln!("cannot limit analyzer {error}");
         return ExitCode::FAILURE;
     }
     let output = scope_analyzer::analyze(

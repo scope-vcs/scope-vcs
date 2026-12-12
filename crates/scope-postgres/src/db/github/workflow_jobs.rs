@@ -7,10 +7,11 @@ use super::super::{
         i32_to_u32, i64_to_u64, optional_i64_to_u64, optional_u64_to_i64, u32_to_i32, u64_to_i64,
     },
 };
+use crate::db::statement;
 use crate::error::PostgresError;
 use scope_domain::github::workflow_jobs::{GitHubJobLog, GitHubJobLogState, GitHubWorkflowJob};
 use scope_domain::requests::GitHubCheckStatus;
-use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement};
+use sea_orm::{ConnectionTrait, FromQueryResult};
 
 #[derive(FromQueryResult)]
 pub(super) struct JobRow {
@@ -79,8 +80,7 @@ impl RepositoryStore {
         github_run_id: u64,
         now_unix: u64,
     ) -> Result<(), PostgresError> {
-        self.db.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        self.db.execute_raw(statement(
             "INSERT INTO scope_github_workflow_job_reads (repo_id, github_repository_id, github_run_id, attempts, generation, next_attempt_at_unix)
              VALUES ($1, $2, $3, 0, 0, $4)
              ON CONFLICT (repo_id, github_repository_id, github_run_id)
@@ -182,8 +182,7 @@ impl RepositoryStore {
         github_run_id: u64,
         run_attempt: u32,
     ) -> Result<Vec<GitHubWorkflowJob>, PostgresError> {
-        JobRow::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        JobRow::find_by_statement(statement(
             format!(
                 "SELECT {SELECT_JOB} FROM scope_github_workflow_jobs
                   WHERE repo_id = $1 AND github_repository_id = $2
@@ -212,26 +211,23 @@ impl RepositoryStore {
         github_run_id: u64,
         run_attempt: u32,
     ) -> Result<bool, PostgresError> {
-        Ok(
-            UnfinishedRow::find_by_statement(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
-                "SELECT EXISTS (
+        Ok(UnfinishedRow::find_by_statement(statement(
+            "SELECT EXISTS (
                 SELECT 1 FROM scope_github_workflow_jobs
                  WHERE repo_id = $1 AND github_repository_id = $2
                    AND github_run_id = $3 AND run_attempt = $4
                    AND status <> $5) AS unfinished",
-                [
-                    repo_id.into(),
-                    u64_to_i64(github_repository_id, "GitHub repository id")?.into(),
-                    u64_to_i64(github_run_id, "GitHub workflow run id")?.into(),
-                    u32_to_i32(run_attempt, "GitHub run attempt")?.into(),
-                    encode_enum(GitHubCheckStatus::Completed)?.into(),
-                ],
-            ))
-            .one(self.db.as_ref())
-            .await?
-            .is_some_and(|row| row.unfinished),
-        )
+            [
+                repo_id.into(),
+                u64_to_i64(github_repository_id, "GitHub repository id")?.into(),
+                u64_to_i64(github_run_id, "GitHub workflow run id")?.into(),
+                u32_to_i32(run_attempt, "GitHub run attempt")?.into(),
+                encode_enum(GitHubCheckStatus::Completed)?.into(),
+            ],
+        ))
+        .one(self.db.as_ref())
+        .await?
+        .is_some_and(|row| row.unfinished))
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "github_workflow_job"))]
@@ -242,8 +238,7 @@ impl RepositoryStore {
         github_run_id: u64,
         github_job_id: u64,
     ) -> Result<Option<GitHubWorkflowJob>, PostgresError> {
-        JobRow::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        JobRow::find_by_statement(statement(
             format!(
                 "SELECT {SELECT_JOB} FROM scope_github_workflow_jobs
                   WHERE repo_id = $1 AND github_repository_id = $2
@@ -267,8 +262,7 @@ impl RepositoryStore {
         &self,
         github_job_id: u64,
     ) -> Result<Option<GitHubJobLogState>, PostgresError> {
-        Ok(LogRow::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        Ok(LogRow::find_by_statement(statement(
             "SELECT log_text, truncated FROM scope_github_workflow_job_logs
               WHERE github_job_id = $1",
             [u64_to_i64(github_job_id, "GitHub job id")?.into()],
@@ -296,8 +290,7 @@ impl RepositoryStore {
             GitHubJobLogState::Expired => (None, false),
         };
         self.db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .execute_raw(statement(
                 "INSERT INTO scope_github_workflow_job_logs
                     (github_job_id, log_text, truncated, stored_at_unix)
                  VALUES ($1, $2, $3, $4)
@@ -321,8 +314,7 @@ async fn save_job<C: ConnectionTrait>(
     job: &GitHubWorkflowJob,
 ) -> Result<(), PostgresError> {
     let progress = job.progress();
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.execute_raw(statement(
         "INSERT INTO scope_github_workflow_jobs (github_job_id, repo_id, github_repository_id,
                 github_run_id, run_attempt, name, status, conclusion, started_at_unix,
                 completed_at_unix, html_url, steps, stage, steps_completed, steps_started)

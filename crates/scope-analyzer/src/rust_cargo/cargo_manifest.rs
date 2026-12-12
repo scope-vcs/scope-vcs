@@ -139,20 +139,12 @@ fn package_section(root: &Table, value: &Value) -> Result<PackageSection, String
         None | Some(Value::Boolean(true)) => BuildScript::Auto,
         Some(Value::Boolean(false)) => BuildScript::Disabled,
         Some(Value::String(path)) => BuildScript::Path(path.clone()),
-        Some(Value::Other(_) | Value::Array(_) | Value::Table(_)) => {
+        Some(Value::Other | Value::Array(_) | Value::Table(_)) => {
             return Err("[package] build must be a string or boolean".into());
         }
     };
     let auto_flag = |key: &str| table.get(key).and_then(Value::as_bool).unwrap_or(true);
-    let workspace = table
-        .get("workspace")
-        .map(|value| {
-            value
-                .as_str()
-                .map(str::to_owned)
-                .ok_or("[package] workspace must be a string")
-        })
-        .transpose()?;
+    let workspace = string_field(table, "workspace", "[package]")?;
     Ok(PackageSection {
         name,
         build,
@@ -175,21 +167,22 @@ fn package_section(root: &Table, value: &Value) -> Result<PackageSection, String
 
 fn target_spec(value: &Value) -> Result<TargetSpec, String> {
     let table = value.as_table().ok_or("target sections must be tables")?;
-    let field = |key: &str| -> Result<Option<String>, String> {
-        table
-            .get(key)
-            .map(|value| {
-                value
-                    .as_str()
-                    .map(str::to_owned)
-                    .ok_or_else(|| format!("target {key} must be a string"))
-            })
-            .transpose()
-    };
     Ok(TargetSpec {
-        name: field("name")?,
-        path: field("path")?,
+        name: string_field(table, "name", "target")?,
+        path: string_field(table, "path", "target")?,
     })
+}
+
+fn string_field(table: &Table, key: &str, context: &str) -> Result<Option<String>, String> {
+    table
+        .get(key)
+        .map(|value| {
+            value
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| format!("{context} {key} must be a string"))
+        })
+        .transpose()
 }
 
 fn target_list(root: &Table, key: &str) -> Result<Vec<TargetSpec>, String> {
@@ -239,22 +232,12 @@ fn dependency_spec(key: &str, value: &Value) -> Result<DependencySpec, String> {
             });
         }
         Value::Table(table) => table,
-        Value::Boolean(_) | Value::Other(_) | Value::Array(_) => {
+        Value::Boolean(_) | Value::Other | Value::Array(_) => {
             return Err(format!("dependency {key} must be a string or table"));
         }
     };
-    let string_field = |field: &str| -> Result<Option<String>, String> {
-        table
-            .get(field)
-            .map(|value| {
-                value
-                    .as_str()
-                    .map(str::to_owned)
-                    .ok_or_else(|| format!("dependency {key} {field} must be a string"))
-            })
-            .transpose()
-    };
-    let package = string_field("package")?;
+    let context = format!("dependency {key}");
+    let package = string_field(table, "package", &context)?;
     let location = if table.get("workspace").and_then(Value::as_bool) == Some(true) {
         if package.is_some() || table.contains_key("path") {
             return Err(format!(
@@ -262,7 +245,7 @@ fn dependency_spec(key: &str, value: &Value) -> Result<DependencySpec, String> {
             ));
         }
         DependencyLocation::Workspace
-    } else if let Some(path) = string_field("path")? {
+    } else if let Some(path) = string_field(table, "path", &context)? {
         DependencyLocation::Path(path)
     } else {
         DependencyLocation::Registry

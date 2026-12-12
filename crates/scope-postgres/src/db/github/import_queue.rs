@@ -1,8 +1,9 @@
 use super::super::integer_columns::u64_to_i64;
 use super::read_queue::{GitHubJobOutcome, prefixed_columns};
+use crate::db::statement;
 use crate::error::PostgresError;
 use scope_domain::github::import::github_import_error;
-use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement};
+use sea_orm::{ConnectionTrait, FromQueryResult};
 
 pub(in crate::db) struct GitHubImportQueue {
     pub table: &'static str,
@@ -17,8 +18,7 @@ impl GitHubImportQueue {
         repo_id: &str,
     ) -> Result<Option<R>, PostgresError> {
         let Self { table, columns, .. } = self;
-        Ok(R::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        Ok(R::find_by_statement(statement(
             format!("SELECT {columns} FROM {table} WHERE repo_id = $1"),
             [repo_id.into()],
         ))
@@ -39,8 +39,7 @@ impl GitHubImportQueue {
             columns,
             label,
         } = self;
-        Ok(R::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        Ok(R::find_by_statement(statement(
             format!(
                 "UPDATE {table} import
                     SET state = 'running', lease_until_unix = $2, claim_token = $3,
@@ -74,8 +73,7 @@ impl GitHubImportQueue {
         claim_token: &str,
     ) -> Result<Option<R>, PostgresError> {
         let Self { table, columns, .. } = self;
-        Ok(R::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        Ok(R::find_by_statement(statement(
             format!(
                 "SELECT {}
                    FROM {table} import
@@ -104,8 +102,7 @@ impl GitHubImportQueue {
     ) -> Result<bool, PostgresError> {
         let Self { table, label, .. } = self;
         let result = conn
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .execute_raw(statement(
                 format!(
                     "UPDATE {table}
                         SET lease_until_unix = greatest(lease_until_unix, $3),
@@ -171,8 +168,7 @@ impl GitHubImportQueue {
             ),
         };
         let result = conn
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .execute_raw(statement(
                 format!(
                     "UPDATE {table}
                         SET state = $3, last_error = $4,
@@ -202,8 +198,7 @@ impl GitHubImportQueue {
         conn: &impl ConnectionTrait,
         repo_id: &str,
     ) -> Result<(), PostgresError> {
-        conn.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        conn.execute_raw(statement(
             format!("DELETE FROM {} WHERE repo_id = $1", self.table),
             [repo_id.into()],
         ))

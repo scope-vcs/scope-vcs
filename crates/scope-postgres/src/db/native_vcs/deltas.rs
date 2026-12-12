@@ -1,4 +1,5 @@
-use super::rows::{self, change_id, seq, seq_column, statement};
+use super::rows::{self, change_id, seq, seq_column};
+use crate::db::statement;
 use crate::{
     db::{NativeCheckoutSnapshot, NativeVcsStore, begin_metadata_read_snapshot, json::decode_json},
     error::PostgresError,

@@ -3,8 +3,9 @@ use super::{
     commit::{NativeCommit, commit_zones, fence_repository, lock_repository, write_slab_rows},
     manifests::{ManifestEdit, edit_manifest},
     object_rows::{commit_ops, require_zone_objects, write_objects},
-    rows::{seq, statement},
+    rows::seq,
 };
+use crate::db::statement;
 use crate::{db::NativeVcsStore, error::PostgresError};
 use scope_domain::{policy::ScopePath, views::ZoneId};
 use scope_vcs::CommittedZone;

@@ -6,9 +6,10 @@ use super::{
     },
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::statement;
 use crate::error::PostgresError;
 use scope_domain::requests::{GitHubTestedCommit, Request, RequestCheckPlan};
-use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement, TransactionTrait};
+use sea_orm::{ConnectionTrait, FromQueryResult, TransactionTrait};
 
 use super::request_checks::RequestChecksMutation;
 
@@ -122,8 +123,7 @@ impl RequestStore {
         evaluation_id: &str,
     ) -> Result<(), PostgresError> {
         self.db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .execute_raw(statement(
                 "UPDATE scope_requests SET current_check_evaluation_id = NULL
                   WHERE id = $1 AND current_check_evaluation_id = $2",
                 [request_id.into(), evaluation_id.into()],
@@ -137,8 +137,7 @@ impl RequestStore {
         &self,
         repo_id: &str,
     ) -> Result<Vec<Request>, PostgresError> {
-        entities::request::Model::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        entities::request::Model::find_by_statement(statement(
             r#"
                 SELECT request.*
                   FROM scope_request_check_evaluations evaluation

@@ -3,9 +3,10 @@ use super::super::{
     github::read_queue::GitHubReadQueue,
     integer_columns::{i32_to_u32, u32_to_i32, u64_to_i64},
 };
+use crate::db::statement;
 use crate::error::PostgresError;
 use scope_domain::github::webhook_delivery::GitHubWebhookDeliveryFinish;
-use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement};
+use sea_orm::{ConnectionTrait, FromQueryResult};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitHubWebhookDelivery {
@@ -43,8 +44,7 @@ impl RepositoryStore {
     ) -> Result<(), PostgresError> {
         let now = u64_to_i64(now_unix, "GitHub webhook delivery time")?;
         self.db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .execute_raw(statement(
                 "INSERT INTO scope_github_webhook_deliveries
                     (delivery_id, event, payload, attempts, next_attempt_at_unix, received_at_unix)
                  VALUES ($1, $2, $3, 0, $4, $4)
@@ -107,8 +107,7 @@ impl RepositoryStore {
                 let mut values = claim;
                 values.push(u64_to_i64(retry_at_unix, "GitHub webhook delivery time")?.into());
                 self.db
-                    .execute_raw(Statement::from_sql_and_values(
-                        DatabaseBackend::Postgres,
+                    .execute_raw(statement(
                         "UPDATE scope_github_webhook_deliveries
                             SET attempts = attempts - 1, next_attempt_at_unix = $3
                           WHERE delivery_id = $1 AND attempts = $2",

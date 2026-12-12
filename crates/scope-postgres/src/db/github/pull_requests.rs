@@ -7,13 +7,14 @@ use super::super::{
     request_rows::request_by_id,
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::statement;
 use crate::error::PostgresError;
 use scope_domain::requests::{
     GitHubPullRequest, GitHubPullRequestIntent, GitHubPullRequestMerge, GitHubPullRequestState,
     GitHubPushDestination, GitHubReviewRequest, OpenedGitHubPullRequest, Request,
     retains_request_branch_for_carrier,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement, TransactionTrait};
+use sea_orm::{ConnectionTrait, FromQueryResult, TransactionTrait};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GitHubPullRequestFinish {
@@ -72,8 +73,7 @@ impl RequestStore {
         lease_until_unix: u64,
         limit: u64,
     ) -> Result<Vec<GitHubPullRequest>, PostgresError> {
-        PullRequestRow::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        PullRequestRow::find_by_statement(statement(
             format!(
                 "UPDATE scope_github_pull_requests pull_request
                     SET job_state = 'running', lease_until_unix = $2, claim_token = $3,
@@ -184,8 +184,7 @@ impl RequestStore {
             .await?
             .is_some_and(|recorded| recorded.has_ended_on_github());
         let finished = tx
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .execute_raw(statement(
                 format!(
                     "UPDATE scope_github_pull_requests pull_request SET {RECORDED},
                         written_text_sha256 = $16, merge_commit_oid = $17,
@@ -232,8 +231,7 @@ impl RequestStore {
     ) -> Result<bool, PostgresError> {
         let row = self
             .db
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .query_one_raw(statement(
                 "SELECT EXISTS (SELECT 1 FROM scope_github_pull_requests
                     WHERE request_id = $1 AND claim_token = $2 AND job_state = 'running'
                       AND intent_sequence = $3
@@ -258,8 +256,7 @@ impl RequestStore {
     ) -> Result<bool, PostgresError> {
         let requeued = self
             .db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .execute_raw(statement(
                 format!(
                     "UPDATE scope_github_pull_requests pull_request SET
                         next_attempt_at_unix = CASE WHEN pull_request.job_state = 'running'
@@ -321,8 +318,7 @@ pub(in crate::db) async fn github_pull_request<C: ConnectionTrait>(
     conn: &C,
     request_id: &str,
 ) -> Result<Option<GitHubPullRequest>, PostgresError> {
-    PullRequestRow::find_by_statement(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    PullRequestRow::find_by_statement(statement(
         format!(
             "SELECT {SELECT_PULL_REQUEST} FROM scope_github_pull_requests WHERE request_id = $1"
         ),
@@ -338,8 +334,7 @@ pub(in crate::db) async fn fence_carrier_job<C: ConnectionTrait>(
     conn: &C,
     request_id: &str,
 ) -> Result<(), PostgresError> {
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.execute_raw(statement(
         "UPDATE scope_github_pull_requests SET intent_sequence = intent_sequence + 1
           WHERE request_id = $1",
         [request_id.into()],
@@ -353,8 +348,7 @@ pub(in crate::db) async fn requeue_carrier<C: ConnectionTrait>(
     request_id: &str,
     now_unix: u64,
 ) -> Result<(), PostgresError> {
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.execute_raw(statement(
         format!(
             "UPDATE scope_github_pull_requests pull_request SET
                 next_attempt_at_unix = CASE WHEN pull_request.job_state = 'running'
@@ -376,8 +370,7 @@ pub(in crate::db) async fn fence_running_carriers<C: ConnectionTrait>(
     conn: &C,
     repo_id: &str,
 ) -> Result<(), PostgresError> {
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.execute_raw(statement(
         "UPDATE scope_github_pull_requests SET intent_sequence = intent_sequence + 1
           WHERE repo_id = $1 AND intent = 'open' AND job_state = 'running'",
         [repo_id.into()],
@@ -405,8 +398,7 @@ pub(in crate::db) async fn queue_carrier_close<C: ConnectionTrait>(
     conn: &C,
     request: &Request,
 ) -> Result<(), PostgresError> {
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.execute_raw(statement(
         format!(
             "UPDATE scope_github_pull_requests pull_request
                 SET intent = 'close', intent_base = NULL, intent_head_oid = NULL,

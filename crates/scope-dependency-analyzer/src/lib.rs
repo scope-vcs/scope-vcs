@@ -18,8 +18,8 @@ use scope_domain::dependency_analysis::{
 };
 use serde::Serialize;
 pub use snapshot::{
-    SNAPSHOT_MANIFEST_FILE, SnapshotManifest, SnapshotManifestEntry, is_snapshot_manifest_path,
-    write_snapshot_manifest,
+    IGNORED_DIRECTORY_NAMES, SNAPSHOT_MANIFEST_FILE, SnapshotManifest, SnapshotManifestEntry,
+    canonical_snapshot_root, is_snapshot_manifest_path, write_snapshot_manifest,
 };
 use std::{
     ffi::OsString,
@@ -49,6 +49,18 @@ mod limits {
     pub(crate) const RESOLUTION_BATCH: usize = 16_384;
 }
 
+pub fn limit_analyzer_process() -> Result<(), String> {
+    limit_process(MAX_ANALYZER_MEMORY_BYTES)
+}
+
+fn limit_process(memory_limit_bytes: u64) -> Result<(), String> {
+    memory::limit(memory_limit_bytes).map_err(|error| format!("memory: {error}"))?;
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(ANALYZER_THREADS)
+        .build_global()
+        .map_err(|error| format!("threads: {error}"))
+}
+
 pub fn run_requested_analysis(arguments: impl Iterator<Item = OsString>) -> Option<ExitCode> {
     run_analysis_command(arguments, MAX_ANALYZER_MEMORY_BYTES)
 }
@@ -74,15 +86,8 @@ fn run_analysis_command(
         }
         _ => return None,
     };
-    if let Err(error) = memory::limit(memory_limit_bytes) {
-        eprintln!("cannot limit dependency analyzer memory: {error}");
-        return Some(ExitCode::FAILURE);
-    }
-    if let Err(error) = rayon::ThreadPoolBuilder::new()
-        .num_threads(ANALYZER_THREADS)
-        .build_global()
-    {
-        eprintln!("cannot limit dependency analyzer threads: {error}");
+    if let Err(error) = limit_process(memory_limit_bytes) {
+        eprintln!("cannot limit dependency analyzer {error}");
         return Some(ExitCode::FAILURE);
     }
     let output = match manifest {
@@ -110,7 +115,7 @@ pub fn analyze_snapshot_with_manifest(snapshot: &Path, manifest: &Path) -> Analy
 fn analyze_snapshot_inner(snapshot: &Path, manifest: Option<&Path>) -> AnalyzerOutput {
     let output = match snapshot::inventory(snapshot, manifest) {
         Ok(inventory) => analyze_inventory(&inventory),
-        Err(error) => incomplete(error.0),
+        Err(error) => incomplete(error),
     };
     within_output_budget(output)
 }

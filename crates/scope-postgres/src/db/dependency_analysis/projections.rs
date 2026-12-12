@@ -7,6 +7,7 @@ use super::{
         current_repository, full_view_graph_state, maintainer_repository,
     },
 };
+use crate::db::statement;
 use crate::{
     db::{
         JobStore, RepositoryStore, begin_metadata_read_snapshot,
@@ -26,7 +27,7 @@ use scope_domain::{
     repository::repo_id,
     views::ViewId,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, QueryResult, Statement, TransactionTrait};
+use sea_orm::{ConnectionTrait, QueryResult, TransactionTrait};
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -176,8 +177,7 @@ impl JobStore {
             return Ok(DependencyCompletion::Stale);
         }
         if let Some(bytes) = encoded {
-            tx.execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            tx.execute_raw(statement(
                 "DELETE FROM scope_dependency_graphs
                  WHERE repo_id = $1 AND view_id = $2
                    AND (view_manifest_hash, extractor_versions_key) <> ($3, $4)",
@@ -189,8 +189,7 @@ impl JobStore {
                 ],
             ))
             .await?;
-            tx.execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            tx.execute_raw(statement(
                 r#"
                     INSERT INTO scope_dependency_graphs (
                         repo_id, view_id, view_manifest_hash, extractor_versions_key,
@@ -220,8 +219,7 @@ impl JobStore {
             ))
             .await?;
         }
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        tx.execute_raw(statement(
             r#"
                 INSERT INTO scope_dependency_view_jobs (
                     repo_id, view_id, incarnation_id, repo_version, head_oid,
@@ -268,8 +266,7 @@ impl JobStore {
         let mut settled = BTreeMap::new();
         for row in self
             .db
-            .query_all_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .query_all_raw(statement(
                 "SELECT view_id, view_manifest_hash, status FROM scope_dependency_view_jobs
                  WHERE repo_id = $1 AND incarnation_id = $2 AND repo_version = $3
                    AND head_oid = $4 AND extractor_versions_key = $5",
@@ -306,8 +303,7 @@ impl JobStore {
             return Ok(BTreeMap::new());
         }
         self.db
-            .query_all_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .query_all_raw(statement(
                 "SELECT blob_oid, extraction FROM scope_dependency_blob_extractions
                  WHERE repo_id = $1 AND incarnation_id = $2 AND extractor_version = $3
                    AND blob_oid = ANY($4::text[])",
@@ -359,8 +355,7 @@ impl JobStore {
             .map(|extraction| serde_json::to_string(extraction).map_err(PostgresError::internal))
             .collect::<Result<Vec<_>, _>>()?;
         self.db
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .execute_raw(statement(
                 r#"
                     INSERT INTO scope_dependency_blob_extractions (
                         repo_id, incarnation_id, blob_oid, extractor_version, extraction,
@@ -410,8 +405,7 @@ impl RepositoryStore {
             return Ok(None);
         };
         let jobs = tx
-            .query_all_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .query_all_raw(statement(
                 format!(
                     "SELECT {VIEW_JOB_COLUMNS} FROM scope_dependency_view_jobs WHERE repo_id = $1"
                 ),
@@ -427,8 +421,7 @@ impl RepositoryStore {
             })
             .collect::<Result<HashMap<_, _>, PostgresError>>()?;
         let graphs = tx
-            .query_all_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            .query_all_raw(statement(
                 format!(
                     "SELECT {VIEW_GRAPH_COLUMNS} FROM scope_dependency_graphs
                      WHERE repo_id = $1 AND incarnation_id = $2
@@ -514,8 +507,7 @@ impl RepositoryStore {
             }
         } else {
             let job = tx
-                .query_one_raw(Statement::from_sql_and_values(
-                    DatabaseBackend::Postgres,
+                .query_one_raw(statement(
                     format!(
                         "SELECT {VIEW_JOB_COLUMNS} FROM scope_dependency_view_jobs
                          WHERE repo_id = $1 AND view_id = $2"
@@ -527,8 +519,7 @@ impl RepositoryStore {
                 .map(ViewJobRow::decode)
                 .transpose()?;
             let graph_key = tx
-                .query_one_raw(Statement::from_sql_and_values(
-                    DatabaseBackend::Postgres,
+                .query_one_raw(statement(
                     format!(
                         "SELECT {VIEW_GRAPH_COLUMNS} FROM scope_dependency_graphs
                          WHERE repo_id = $1 AND view_id = $2 AND incarnation_id = $3

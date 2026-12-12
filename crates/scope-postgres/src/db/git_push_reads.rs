@@ -1,8 +1,7 @@
 use super::joined_rows::{joined, prefixed_columns};
 use super::{RepositoryStore, entities};
-use sea_orm::{
-    ConnectionTrait, DatabaseBackend, FromQueryResult, IdenStatic, QueryResult, Statement,
-};
+use crate::db::statement;
+use sea_orm::{ConnectionTrait, FromQueryResult, IdenStatic, QueryResult};
 use std::sync::OnceLock;
 use {
     crate::error::PostgresError,
@@ -44,14 +43,10 @@ pub(super) async fn git_push_state_for_id<C: ConnectionTrait>(
     id: &str,
     user_id: &str,
 ) -> Result<Option<GitPushState>, PostgresError> {
-    conn.query_one_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
-        git_push_state_sql(),
-        [id.into(), user_id.into()],
-    ))
-    .await?
-    .map(|row| git_push_state_from_row(&row, id, user_id))
-    .transpose()
+    conn.query_one_raw(statement(git_push_state_sql(), [id.into(), user_id.into()]))
+        .await?
+        .map(|row| git_push_state_from_row(&row, id, user_id))
+        .transpose()
 }
 
 fn git_push_state_from_row(

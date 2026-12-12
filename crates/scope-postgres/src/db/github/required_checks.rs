@@ -1,9 +1,10 @@
 use super::super::RepositoryStore;
+use crate::db::statement;
 use crate::error::PostgresError;
 use scope_domain::{
     github::connection::set_github_required_checks, repository::RepositoryIncarnation,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+use sea_orm::ConnectionTrait;
 
 impl RepositoryStore {
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "github_required_checks"))]
@@ -25,15 +26,13 @@ impl RepositoryStore {
             .begin_github_change(repo_id, user_id, &["github-required-checks"])
             .await?;
         let names = set_github_required_checks(context.access.clone(), names)?;
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        tx.execute_raw(statement(
             "DELETE FROM scope_github_required_checks WHERE repo_id = $1",
             [repo_id.into()],
         ))
         .await?;
         for (position, name) in names.iter().enumerate() {
-            tx.execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
+            tx.execute_raw(statement(
                 "INSERT INTO scope_github_required_checks (repo_id, name, position)
                  VALUES ($1, $2, $3)",
                 [
@@ -55,8 +54,7 @@ pub(in crate::db) async fn required_check_names<C: ConnectionTrait>(
     conn: &C,
     repo_id: &str,
 ) -> Result<Vec<String>, PostgresError> {
-    conn.query_all_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
+    conn.query_all_raw(statement(
         "SELECT name FROM scope_github_required_checks WHERE repo_id = $1 ORDER BY position",
         [repo_id.into()],
     ))

@@ -1,14 +1,19 @@
-import type { RepoParams, RequestParams } from './types'
-import { buildApiPath } from './types.generated'
+import { ApiRouteTemplates, buildApiPath } from './types.generated'
 
-export function repoRoute(template: string, params: RepoParams) {
-  return buildApiPath(template, { owner: params.owner, repo: params.repo })
-}
+type PathKeys<Path extends string> =
+  Path extends `${string}{${infer Key}}${infer Tail}` ? Key | PathKeys<Tail> : never
 
-export function requestRoute(template: string, params: RequestParams) {
-  return buildApiPath(template, {
-    owner: params.owner,
-    repo: params.repo,
-    request_id: params.request_id,
-  })
+export function apiPath<Route extends keyof typeof ApiRouteTemplates>(
+  route: Route,
+  params: Record<PathKeys<(typeof ApiRouteTemplates)[Route]>, string>,
+  query?: Record<string, string | number | null | undefined>,
+) {
+  const path = buildApiPath(ApiRouteTemplates[route], params)
+  if (!query) return path
+
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== null && value !== undefined && value !== '') search.set(key, String(value))
+  }
+  return search.size ? `${path}?${search}` : path
 }

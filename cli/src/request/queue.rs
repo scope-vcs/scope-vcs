@@ -2,7 +2,7 @@ use super::*;
 use crate::api::{
     QueuePageQuery, RequestAttentionActionRequest, RequestAttentionReason,
     RequestMergeabilityStatus, RequestQueueGroup, RequestQueueItemResponse, RequestQueueSection,
-    apply_request_attention, request_queue_page,
+    request_queue_page,
 };
 use crate::display::terminal_text;
 use crate::error::CliError;
@@ -168,30 +168,13 @@ fn queue_row_line(row: &QueueRow, now_unix: u64) -> String {
     } else {
         ' '
     };
-    let review_hold = match request.mergeability.status {
-        RequestMergeabilityStatus::ReviewsPending
-        | RequestMergeabilityStatus::ReviewFindingsOpen => {
-            format!(" · {}", render::mergeability_label(&request.mergeability))
-        }
-        RequestMergeabilityStatus::WaitingForParent
-        | RequestMergeabilityStatus::ParentRewritten
-        | RequestMergeabilityStatus::ParentClosed
-        | RequestMergeabilityStatus::AncestorBlocked
-        | RequestMergeabilityStatus::IntegrationConflict
-        | RequestMergeabilityStatus::NeedsMainUpdate
-        | RequestMergeabilityStatus::Ready
-        | RequestMergeabilityStatus::RepositoryNotReady
-        | RequestMergeabilityStatus::NoChangeYet
-        | RequestMergeabilityStatus::Draft
-        | RequestMergeabilityStatus::Closed
-        | RequestMergeabilityStatus::Merged
-        | RequestMergeabilityStatus::NotMaintainer
-        | RequestMergeabilityStatus::MissingRequestBranch
-        | RequestMergeabilityStatus::ChecksNotEvaluated
-        | RequestMergeabilityStatus::ChecksAwaitingApproval
-        | RequestMergeabilityStatus::ChecksPending
-        | RequestMergeabilityStatus::ChecksFailed
-        | RequestMergeabilityStatus::ChecksConfigurationError => String::new(),
+    let review_hold = if matches!(
+        request.mergeability.status,
+        RequestMergeabilityStatus::ReviewsPending | RequestMergeabilityStatus::ReviewFindingsOpen
+    ) {
+        format!(" · {}", render::mergeability_label(&request.mergeability))
+    } else {
+        String::new()
     };
     let changes = request
         .diff_stat
@@ -224,26 +207,28 @@ pub(super) fn queue_outcome(
     section: Option<RequestQueueSection>,
     search: Option<&str>,
     limit: u32,
-) -> anyhow::Result<RequestCommandOutcome> {
-    let sections = section.map_or(DEFAULT_SECTIONS.to_vec(), |section| vec![section]);
-    let rows = load_queue(api, &context, &sections, search, limit)?;
+) -> anyhow::Result<()> {
+    let sections = section
+        .as_ref()
+        .map_or(DEFAULT_SECTIONS.as_slice(), std::slice::from_ref);
+    let rows = load_queue(api, &context, sections, search, limit)?;
     let mut human_lines = repo_access_lines(&context.repo);
     human_lines.extend(queue_lines(&rows, section.is_none(), crate::unix_now()));
-    Ok(RequestCommandOutcome::new(
+    emit(
         command,
-        RequestCommandResult::List(ListResult {
+        &ListResult {
             repo: context.repo,
             requests: rows,
-        }),
+        },
         human_lines,
-    ))
+    )
 }
 
 pub(super) fn list_request_queue(
     git_repo: Option<&GitRepo>,
     api: ApiSession<'_>,
     args: args::RequestListArgs,
-) -> anyhow::Result<RequestCommandOutcome> {
+) -> anyhow::Result<()> {
     let context = load_context(git_repo, api, args.remote.as_deref())?;
     queue_outcome(
         "request.list",
@@ -283,7 +268,7 @@ pub(super) fn change_attention(
     api: ApiSession<'_>,
     target: RequestTargetArgs,
     command: AttentionCommand,
-) -> anyhow::Result<RequestCommandOutcome> {
+) -> anyhow::Result<()> {
     let (context, request_id, detail) = load_exact_request(git_repo, api, target)?;
     let expected_activity_version = detail.request.activity_version;
     let action = match command {
@@ -308,9 +293,9 @@ pub(super) fn change_attention(
         },
     };
     let name = terminal_text(&detail.request.handle);
-    let target = api_target(&context, &request_id);
-    let response = apply_request_attention(api, target, &action).map_err(|error| {
-        explain_stale_attention(api, target, &name, expected_activity_version, error)
+    let target = context.request(api, &request_id);
+    let response = target.attention(&action).map_err(|error| {
+        explain_stale_attention(target, &name, expected_activity_version, error)
     })?;
     let receipt = match command {
         AttentionCommand::Claim => format!("Claimed {name} · you're reviewing it"),
@@ -323,19 +308,10 @@ pub(super) fn change_attention(
         },
         AttentionCommand::Restore => format!("Restored {name} · back in Needs you"),
     };
-    Ok(RequestCommandOutcome::new(
-        command.name(),
-        RequestCommandResult::Attention(TargetResponse {
-            repo: context.repo,
-            request_id,
-            response,
-        }),
-        vec![receipt],
-    ))
+    emit_target(command.name(), context.repo, request_id, response, receipt)
 }
 
 fn explain_stale_attention(
-    api: ApiSession<'_>,
     target: RequestTarget<'_>,
     name: &str,
     sent_version: u64,
@@ -347,7 +323,7 @@ fn explain_stale_attention(
     if refusal.response().code != ErrorCode::Conflict {
         return error;
     }
-    let Ok(current) = get_request(api, target) else {
+    let Ok(current) = target.detail() else {
         return error;
     };
     let current_version = current.request.activity_version;
@@ -356,7 +332,7 @@ fn explain_stale_attention(
     if !moved_while_open {
         return error;
     }
-    let Ok(activity) = full_request_activity(api, target, sent_version, current_version) else {
+    let Ok(activity) = full_request_activity(target, sent_version, current_version) else {
         return error;
     };
     let mut recovery = vec![format!("{name} has newer activity since it was loaded.")];

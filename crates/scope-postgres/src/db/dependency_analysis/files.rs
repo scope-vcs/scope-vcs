@@ -1,6 +1,7 @@
 use super::{
     DependencySnapshotFile, database_u64, database_value, enqueue_dependency_analysis_target,
 };
+use crate::db::statement;
 use crate::{db::native_vcs::live_entries, error::PostgresError};
 use scope_domain::{
     content::SourceBlob,
@@ -14,7 +15,7 @@ use scope_domain::{
     views::{ViewId, ZoneId},
 };
 use scope_vcs::ZoneEntry;
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+use sea_orm::ConnectionTrait;
 
 pub(super) const HEAD_LATERAL: &str = r#"LATERAL (
     SELECT state.main_oid AS head_oid FROM scope_vcs_main_states state
@@ -67,8 +68,7 @@ pub(super) async fn live_file_exists<C: ConnectionTrait>(
     path: &ScopePath,
 ) -> Result<bool, PostgresError> {
     Ok(conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_one_raw(statement(
             "SELECT 1 FROM scope_vcs_path_versions
              WHERE repo_id = $1 AND path = $2 AND is_latest AND NOT deleted LIMIT 1",
             [repo_id.into(), path.as_str().into()],
@@ -111,8 +111,7 @@ pub(in crate::db) async fn enqueue_current_dependency_analysis<C: ConnectionTrai
     now_unix: u64,
 ) -> Result<(), PostgresError> {
     let Some(row) = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
+        .query_one_raw(statement(
             format!(
                 "SELECT repository.incarnation_id, repository.content_version, head.head_oid
                  FROM scope_repositories repository JOIN {HEAD_LATERAL}

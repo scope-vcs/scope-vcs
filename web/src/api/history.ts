@@ -1,7 +1,7 @@
 import { createApiClient } from '@/api/client'
 import { renderReviewFileDiff } from '@/features/code-render/code-render-server'
 import { parseHistoryFeed } from './history-inputs'
-import { setReviewDiffFormat } from './review-diff-budget-input'
+import { reviewDiffFormat } from './review-diff-budget-input'
 import { parseViewId } from './repo-views'
 import type {
   HistoryEntryDetailInput,
@@ -13,7 +13,7 @@ import type {
   HistoryEntryDetailResponse,
   HistoryPageResponse,
 } from './types.generated'
-import { ApiRouteTemplates, buildApiPath } from './types.generated'
+import { apiPath } from './paths'
 import {
   HistoryEntryDetailResponseValidator,
   HistoryPageResponseValidator,
@@ -29,17 +29,13 @@ export async function loadHistoryPageForRequest(
   data: HistoryPageInput,
   signal?: AbortSignal,
 ): Promise<HistoryPageResponse> {
-  const query = new URLSearchParams()
-  if (data.view) query.set('view', parseViewId(data.view))
-  if (data.before) query.set('before', data.before)
-  if (data.search) query.set('search', data.search)
-  query.set('feed', parseHistoryFeed(data.feed))
-
   return createApiClient().get(
-    `${buildApiPath(ApiRouteTemplates.repoHistory, {
-      owner: data.owner,
-      repo: data.repo,
-    })}?${query}`,
+    apiPath('repoHistory', data, {
+      view: data.view && parseViewId(data.view),
+      before: data.before,
+      search: data.search,
+      feed: parseHistoryFeed(data.feed),
+    }),
     HistoryPageResponseValidator,
     { auth: 'optional', signal },
   )
@@ -48,15 +44,8 @@ export async function loadHistoryPageForRequest(
 export async function loadHistoryEntryForRequest(
   data: HistoryEntryDetailInput,
 ): Promise<HistoryEntryDetailResponse> {
-  const query = new URLSearchParams()
-  if (data.view) query.set('view', parseViewId(data.view))
-
   return createApiClient().get(
-    `${buildApiPath(ApiRouteTemplates.repoHistoryEntry, {
-      owner: data.owner,
-      repo: data.repo,
-      entry_id: data.entry,
-    })}?${query}`,
+    apiPath('repoHistoryEntry', { ...data, entry_id: data.entry }, { view: data.view && parseViewId(data.view) }),
     HistoryEntryDetailResponseValidator,
     { auth: 'optional' },
   )
@@ -66,20 +55,13 @@ export async function loadHistoryEntryFileDiffForRequest(
   data: HistoryEntryFileDiffInput,
   signal?: AbortSignal,
 ): Promise<ReviewFileDiff> {
-  const query = new URLSearchParams({
-    view: parseViewId(data.view),
-    path: data.path,
-  })
-
-  if (data.visibility_change) query.set('visibility_change', data.visibility_change)
-  setReviewDiffFormat(query, data.budget)
-
   const diff = await createApiClient().get(
-    `${buildApiPath(ApiRouteTemplates.repoHistoryEntryFileDiff, {
-      owner: data.owner,
-      repo: data.repo,
-      entry_id: data.entry,
-    })}?${query}`,
+    apiPath('repoHistoryEntryFileDiff', { ...data, entry_id: data.entry }, {
+      view: parseViewId(data.view),
+      path: data.path,
+      visibility_change: data.visibility_change,
+      format: reviewDiffFormat(data.budget),
+    }),
     ReviewFileDiffResponseValidator,
     { auth: 'optional', signal },
   )
