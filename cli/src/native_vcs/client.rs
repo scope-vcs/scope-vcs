@@ -55,13 +55,22 @@ impl<'a> NativeRemote<'a> {
         self.round_trips.load(Ordering::Relaxed)
     }
 
-    fn request(&self, method: Method, path: String) -> anyhow::Result<RequestBuilder> {
+    fn request<B: Serialize>(
+        &self,
+        method: Method,
+        path: String,
+        body: Option<&B>,
+    ) -> anyhow::Result<RequestBuilder> {
         self.round_trips.fetch_add(1, Ordering::Relaxed);
-        Ok(self
+        let request = self
             .api
             .client
             .request(method, format!("{}{}", self.api.base_url, path))
-            .bearer_auth(self.api.bearer.current()?))
+            .bearer_auth(self.api.bearer.current()?);
+        Ok(match body {
+            Some(body) => request.json(body),
+            None => request,
+        })
     }
 
     fn send<B: Serialize>(
@@ -71,11 +80,9 @@ impl<'a> NativeRemote<'a> {
         body: Option<&B>,
         context: &str,
     ) -> anyhow::Result<Response> {
-        let mut request = self.request(method, path)?;
-        if let Some(body) = body {
-            request = request.json(body);
-        }
-        request.send().with_context(|| context.to_string())
+        self.request(method, path, body)?
+            .send()
+            .with_context(|| context.to_string())
     }
 
     fn call<B: Serialize, R: DeserializeOwned>(
@@ -95,14 +102,14 @@ impl<'a> NativeRemote<'a> {
         body: Option<&B>,
         context: &str,
     ) -> anyhow::Result<Vec<(ObjectId, Vec<u8>)>> {
-        let mut request = self.request(method, path)?.header(
-            OBJECT_FRAMES_VERSION_HEADER,
-            OBJECT_FRAMES_VERSION_V2.to_string(),
-        );
-        if let Some(body) = body {
-            request = request.json(body);
-        }
-        let response = request.send().with_context(|| context.to_string())?;
+        let response = self
+            .request(method, path, body)?
+            .header(
+                OBJECT_FRAMES_VERSION_HEADER,
+                OBJECT_FRAMES_VERSION_V2.to_string(),
+            )
+            .send()
+            .with_context(|| context.to_string())?;
         let mut response = successful_response(response, context)?;
         let mut bytes = Vec::new();
         response
@@ -231,7 +238,7 @@ impl<'a> NativeRemote<'a> {
     ) -> anyhow::Result<R> {
         let body = encode_upload(request).with_context(|| format!("encode {context}"))?;
         let response = self
-            .request(Method::POST, path)?
+            .request::<()>(Method::POST, path, None)?
             .header(CONTENT_TYPE, UPLOAD_CONTENT_TYPE)
             .body(body)
             .send()

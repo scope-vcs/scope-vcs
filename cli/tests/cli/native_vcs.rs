@@ -3,7 +3,7 @@ mod server;
 mod transport;
 mod workspace_safety;
 
-use crate::support::{TempDir, TestServer, repository_response, session_response};
+use crate::support::{TempDir, TestServer, repository_response, scope_json, session_response};
 use axum::{Json, Router, routing::get};
 use scope_vcs::blob_id;
 use serde_json::{Value, json};
@@ -46,11 +46,23 @@ impl Harness {
         );
         let repo = Arc::new(Mutex::new(fake));
         let requests = requests::SharedRequests::default();
-        let view_name = view.to_string();
-        let summary_repo = repo.clone();
-        let summary_view = view_name.clone();
-        let config_repo = repo.clone();
-        let config_view = view_name;
+        let summary = {
+            let (repo, view) = (repo.clone(), view.to_string());
+            move || {
+                let config = repo.lock().unwrap().config();
+                let views_json = serde_json::to_value(config.views()).unwrap();
+                let summary = repository_response(json!({
+                    "id": REPO_ID,
+                    "owner_handle": "owner",
+                    "name": "repo",
+                    "access": {"view": view, "can_push": true},
+                    "zones": views_json["zones"],
+                    "views": views_json["views"],
+                }));
+                (config, summary)
+            }
+        };
+        let config_summary = summary.clone();
         let session_repo = repo.clone();
         let app = Router::new()
             .route(
@@ -63,32 +75,14 @@ impl Harness {
             .route(
                 "/v1/repos/owner/repo",
                 get(move || {
-                    let config = summary_repo.lock().unwrap().config();
-                    let views_json = serde_json::to_value(config.views()).unwrap();
-                    let summary = repository_response(json!({
-                        "id": REPO_ID,
-                        "owner_handle": "owner",
-                        "name": "repo",
-                        "access": {"view": summary_view, "can_push": true},
-                        "zones": views_json["zones"],
-                        "views": views_json["views"],
-                    }));
+                    let (_, summary) = summary();
                     async { Json(summary) }
                 }),
             )
             .route(
                 "/v1/repos/owner/repo/config",
                 get(move || {
-                    let config = config_repo.lock().unwrap().config();
-                    let views_json = serde_json::to_value(config.views()).unwrap();
-                    let summary = repository_response(json!({
-                        "id": REPO_ID,
-                        "owner_handle": "owner",
-                        "name": "repo",
-                        "access": {"view": config_view, "can_push": true},
-                        "zones": views_json["zones"],
-                        "views": views_json["views"],
-                    }));
+                    let (config, summary) = config_summary();
                     let response = json!({
                         "config": scope_api_contract::RepoConfig::from(config),
                         "config_hash": "hash",
@@ -115,13 +109,7 @@ impl Harness {
     }
 
     pub(crate) fn store(&self) -> PathBuf {
-        let incarnation = self
-            .repo
-            .lock()
-            .unwrap()
-            .incarnation_id
-            .clone()
-            .unwrap_or_else(|| server::DEFAULT_INCARNATION.to_string());
+        let incarnation = self.repo.lock().unwrap().incarnation();
         scope_cli::native_vcs::store_root(
             self.home.path(),
             &self.server.api_url,
@@ -136,44 +124,50 @@ impl Harness {
     }
 
     pub(crate) fn output_in(&self, home: &Path, cwd: &Path, args: &[&str]) -> std::process::Output {
-        self.server
-            .command(cwd)
-            .env("SCOPE_VCS_HOME", home)
-            .arg("--json")
-            .args(args)
-            .output()
-            .unwrap()
+        self.command(home, cwd, args).output().unwrap()
+    }
+
+    fn command(&self, home: &Path, cwd: &Path, args: &[&str]) -> std::process::Command {
+        let mut command = self.server.command(cwd);
+        command.env("SCOPE_VCS_HOME", home).arg("--json").args(args);
+        command
     }
 
     pub(crate) fn run(&self, cwd: &Path, args: &[&str]) -> Value {
+        let mut command = self.command(self.home.path(), cwd, args);
+        scope_json(&mut command)["result"].take()
+    }
+
+    pub(crate) fn failure(&self, cwd: &Path, args: &[&str]) -> String {
         let output = self.output(cwd, args);
         assert!(
-            output.status.success(),
-            "scope {args:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
+            !output.status.success(),
+            "scope {args:?} unexpectedly passed"
         );
-        serde_json::from_slice::<Value>(&output.stdout).unwrap()["result"].clone()
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    }
+
+    pub(crate) fn clone_view(&self, name: &str, view: &str) -> Value {
+        self.run(self.work.path(), &clone_args(name, view))
     }
 
     pub(crate) fn clone_private(&self) -> PathBuf {
-        let result = self.run(
-            self.work.path(),
-            &[
-                "clone",
-                "owner/repo",
-                "private",
-                "--view",
-                "private",
-                "--native",
-            ],
-        );
+        let result = self.clone_view("private", "private");
         assert_eq!(result["files"], 5, "{result}");
         self.dir("private")
+    }
+
+    pub(crate) fn commit(&self, files: &[(&str, Option<&str>)]) -> scope_vcs::ChangeId {
+        self.repo.lock().unwrap().commit(files, false)
     }
 
     pub(crate) fn take_log(&self) -> Vec<String> {
         std::mem::take(&mut self.repo.lock().unwrap().log)
     }
+}
+
+pub(crate) fn clone_args<'a>(name: &'a str, view: &'a str) -> [&'a str; 6] {
+    ["clone", "owner/repo", name, "--view", view, "--native"]
 }
 
 pub(crate) fn read(path: PathBuf) -> String {
@@ -192,17 +186,7 @@ pub(crate) fn paths(value: &Value) -> Vec<String> {
 #[test]
 fn native_clone_and_public_workspace_share_one_store() {
     let harness = Harness::new();
-    let result = harness.run(
-        harness.work.path(),
-        &[
-            "clone",
-            "owner/repo",
-            "private",
-            "--view",
-            "private",
-            "--native",
-        ],
-    );
+    let result = harness.clone_view("private", "private");
     let private = harness.dir("private");
     assert_eq!(result["view"], "private");
     assert_eq!(result["repo_id"], REPO_ID);
@@ -321,9 +305,7 @@ fn workspace_status_reports_changes_protected_paths_and_leaks() {
         }])
     );
 
-    let rejected = harness.output(&private, &["workspace", "push", "-m", "blocked"]);
-    assert!(!rejected.status.success());
-    let stderr = String::from_utf8_lossy(&rejected.stderr);
+    let stderr = harness.failure(&private, &["workspace", "push", "-m", "blocked"]);
     assert!(stderr.contains("local policy blocks this push"), "{stderr}");
     assert!(stderr.contains("/AGENTS.md"), "{stderr}");
     assert!(
@@ -439,12 +421,7 @@ fn pending_push_requires_explicit_abandonment_and_preserves_edits() {
     let private = harness.clone_private();
     fs::write(private.join("README.md"), "original push\n").unwrap();
     harness.repo.lock().unwrap().disconnect_after_apply = true;
-    assert!(
-        !harness
-            .output(&private, &["workspace", "push", "-m", "original"])
-            .status
-            .success()
-    );
+    harness.failure(&private, &["workspace", "push", "-m", "original"]);
     fs::write(private.join("README.md"), "later edit\n").unwrap();
     harness.take_log();
     for args in [
@@ -453,7 +430,7 @@ fn pending_push_requires_explicit_abandonment_and_preserves_edits() {
         &["request", "start", "separate"],
         &["request", "push"],
     ] {
-        assert!(!harness.output(&private, args).status.success());
+        harness.failure(&private, args);
     }
     assert!(harness.take_log().is_empty());
     assert_eq!(
@@ -461,12 +438,7 @@ fn pending_push_requires_explicit_abandonment_and_preserves_edits() {
         true
     );
     assert_eq!(read(private.join("README.md")), "later edit\n");
-    assert!(
-        !harness
-            .output(&private, &["workspace", "abandon-push", "--yes"])
-            .status
-            .success()
-    );
+    harness.failure(&private, &["workspace", "abandon-push", "--yes"]);
 }
 
 #[test]
@@ -480,13 +452,11 @@ fn workspace_push_recovers_after_disconnect_and_settles_the_installed_snapshot()
         repo.commit(&[("/other.txt", Some("before\n"))], false);
         repo.disconnect_after_apply = true;
     }
-    let lost = harness.output(&private, &["workspace", "push", "-m", "original"]);
-    assert!(!lost.status.success());
+    harness.failure(&private, &["workspace", "push", "-m", "original"]);
     assert_eq!(harness.take_log(), ["prepare private", "apply private"]);
     let lost_apply = harness.repo.lock().unwrap().lost_apply.take().unwrap();
     fs::write(private.join("README.md"), "later edit\n").unwrap();
-    let unknown = harness.output(&private, &["workspace", "push", "-m", "later"]);
-    assert!(!unknown.status.success());
+    harness.failure(&private, &["workspace", "push", "-m", "later"]);
     assert_eq!(harness.take_log(), ["apply private"]);
     let receipt = lost_apply.1.clone();
     let latest = {
@@ -495,8 +465,7 @@ fn workspace_push_recovers_after_disconnect_and_settles_the_installed_snapshot()
         repo.commit(&[("/other.txt", Some("after\n"))], false)
     };
     fs::write(private.join("other.txt"), "untracked edit\n").unwrap();
-    let blocked = harness.output(&private, &["workspace", "push", "-m", "another message"]);
-    assert!(!blocked.status.success());
+    harness.failure(&private, &["workspace", "push", "-m", "another message"]);
     assert_eq!(harness.take_log(), ["apply private", "sync private"]);
     assert_eq!(read(private.join("other.txt")), "untracked edit\n");
     fs::remove_file(private.join("other.txt")).unwrap();
@@ -556,11 +525,7 @@ fn workspace_push_installs_changes_already_synced_by_another_view() {
         &private,
         &["workspace", "add", "../public", "--view", "public"],
     );
-    harness
-        .repo
-        .lock()
-        .unwrap()
-        .commit(&[("/README.md", Some("shared change\n"))], false);
+    harness.commit(&[("/README.md", Some("shared change\n"))]);
     harness.run(&harness.dir("public"), &["workspace", "sync"]);
     fs::write(private.join("internal/secret.ts"), "private edit\n").unwrap();
     let pushed = harness.run(&private, &["workspace", "push", "-m", "private edit"]);

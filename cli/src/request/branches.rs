@@ -55,10 +55,10 @@ pub(super) fn start_request_branch(
         Some(request) => attach_request_change(api, api_target(&context, &request.id), name)?,
         None => api_start_request(
             api,
-            StartRequestParams {
+            &context.target.owner,
+            &context.target.repo,
+            &crate::api::StartRequestRequest {
                 base,
-                owner: &context.target.owner,
-                repo: &context.target.repo,
                 name,
                 title: args.title,
                 view: view.clone(),
@@ -147,7 +147,7 @@ pub(super) fn start_request_branch(
     };
     Ok(RequestCommandOutcome::new(
         "request.start",
-        RequestCommandResult::Started(result),
+        result,
         human_lines,
     ))
 }
@@ -212,7 +212,7 @@ pub(super) fn push_request_branch(
     };
     Ok(RequestCommandOutcome::new(
         "request.push",
-        RequestCommandResult::Detail(Box::new(result)),
+        result,
         human_lines,
     ))
 }

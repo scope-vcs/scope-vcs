@@ -36,9 +36,7 @@ pub(crate) fn visibility_history(
     if let Some(before) = before {
         query.push(("before", before));
     }
-    execute(
-        api.request(reqwest::Method::GET, routes::repo_history(owner, repo))
-            .query(&query),
-        "list visibility changes".to_string(),
-    )
+    api.get(routes::repo_history(owner, repo))
+        .query(&query)
+        .execute("list visibility changes")
 }

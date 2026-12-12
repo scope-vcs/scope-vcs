@@ -161,12 +161,12 @@ pub(super) fn diff_request(
     }
     Ok(RequestCommandOutcome::new(
         "request.diff",
-        RequestCommandResult::Diff(DiffResult {
+        DiffResult {
             repo: context.repo,
             request_id,
             revisions,
             files,
-        }),
+        },
         lines,
     ))
 }
@@ -314,10 +314,10 @@ pub(super) fn request_ci(
     let lines = super::render::request_checks_lines(&checks);
     Ok(RequestCommandOutcome::new(
         "request.ci",
-        RequestCommandResult::Checks(ChecksResult {
+        ChecksResult {
             repo: context.repo,
             checks,
-        }),
+        },
         lines,
     ))
 }

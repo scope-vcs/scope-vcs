@@ -74,16 +74,9 @@ pub fn login(
         Some(token) => Some(token),
         None => exchange_file.map(read_private_exchange_token).transpose()?,
     };
-    if let Some(exchange_token) = exchange_token {
-        let session = exchange_login(&client, &api_url, &exchange_token)?;
-        return crate::execution::emit(
-            "login",
-            &session.user,
-            vec![format!("Signed in as {}", display_user(&session.user))],
-        );
-    }
-
-    let session = if headless {
+    let session = if let Some(exchange_token) = exchange_token {
+        exchange_login(&client, &api_url, &exchange_token)?
+    } else if headless {
         session_from_cache_or_login(&client, &api_url, device_login)?
     } else {
         session_from_cache_or_browser(&client, &api_url)?

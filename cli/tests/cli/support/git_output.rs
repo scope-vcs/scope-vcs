@@ -1,7 +1,5 @@
-use std::{
-    path::Path,
-    process::{Command, Output},
-};
+use super::git::run_git;
+use std::{ffi::OsStr, path::Path, process::Output};
 
 pub(crate) fn assert_success(output: &Output, action: &str) {
     assert!(
@@ -12,22 +10,16 @@ pub(crate) fn assert_success(output: &Output, action: &str) {
     );
 }
 
-pub(crate) fn git_stdout(
-    cwd: &Path,
-    args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
-) -> String {
-    let output = Command::new("git")
-        .current_dir(cwd)
-        .args(args)
-        .output()
-        .unwrap();
-    assert_success(&output, "inspect Git checkout");
-    String::from_utf8(output.stdout).unwrap().trim().to_string()
+pub(crate) fn git_stdout(cwd: &Path, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> String {
+    String::from_utf8(run_git(cwd, args).stdout)
+        .unwrap()
+        .trim()
+        .to_string()
 }
 
 pub(crate) fn commit_all(cwd: &Path, message: &str) -> String {
-    super::git::run_git(cwd, ["add", "-A"]);
-    super::git::run_git(
+    run_git(cwd, ["add", "-A"]);
+    run_git(
         cwd,
         [
             "-c",
@@ -39,8 +31,5 @@ pub(crate) fn commit_all(cwd: &Path, message: &str) -> String {
             message,
         ],
     );
-    String::from_utf8(super::git::run_git(cwd, ["rev-parse", "HEAD"]).stdout)
-        .unwrap()
-        .trim()
-        .to_owned()
+    git_stdout(cwd, ["rev-parse", "HEAD"])
 }

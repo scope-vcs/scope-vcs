@@ -84,10 +84,6 @@ pub(super) fn summary(name: &str, base: Value, author: &str, view: &str) -> Valu
     })
 }
 
-fn detail(request: &Value) -> Value {
-    json!({"request": request, "links": {"resolves": [], "resolved_by": [], "close_named": null}, "resolution_rollup": {"total": 0, "merged": 0, "open": 0}, "stack_navigation": {"parent": null, "ancestors": [], "ancestors_unavailable": false, "children": {"requests": [], "next_cursor": null}}})
-}
-
 fn checks(id: &str) -> Value {
     json!({"request_id": id, "head_oid": NATIVE_HEAD, "state": "started", "message": null, "outcome": "pending", "checks": [], "can_approve": false, "github_push": null, "changes_github_workflows": false, "private_request_on_public_github": false, "review_bots": [], "review_bots_enforced": false, "mergeability": {"status": "ChecksPending", "current_main_oid": NATIVE_HEAD, "request_head_oid": NATIVE_HEAD, "reason": null}})
 }
@@ -349,7 +345,7 @@ async fn start(State(fake): State<Fake>, Json(body): Json<Value>) -> Json<Value>
 
 async fn show(State(fake): State<Fake>, UriPath(reference): UriPath<String>) -> Response {
     match fake.find(&reference) {
-        Some(request) => Json(detail(&request)).into_response(),
+        Some(request) => Json(request_detail(request)).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -544,28 +540,11 @@ impl Native {
     }
 
     pub(super) fn scope<const N: usize>(&self, dir: &Path, args: [&str; N]) -> Value {
-        let output = self
-            .server
-            .command(dir)
-            .arg("--json")
-            .args(args)
-            .output()
-            .unwrap();
-        assert_success(&output, &format!("scope {args:?}"));
-        serde_json::from_slice(&output.stdout).unwrap()
+        scope_json(self.server.command(dir).arg("--json").args(args))
     }
 
     pub(super) fn scope_error<const N: usize>(&self, dir: &Path, args: [&str; N]) -> Value {
-        let output = self
-            .server
-            .command(dir)
-            .arg("--json")
-            .args(args)
-            .output()
-            .unwrap();
-        assert_failure(&output, &format!("scope {args:?}"));
-        let stderr = String::from_utf8(output.stderr).unwrap();
-        serde_json::from_str(stderr.lines().last().unwrap()).unwrap()
+        scope_json_error(self.server.command(dir).arg("--json").args(args))
     }
 
     pub(super) fn assert_native_only(&self) {

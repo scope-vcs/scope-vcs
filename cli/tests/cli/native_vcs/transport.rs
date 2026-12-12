@@ -1,24 +1,11 @@
-use super::{APP, Harness, paths, read};
+use super::{APP, Harness, clone_args, paths, read};
 use scope_vcs::{NATIVE_PROTOCOL_VERSION, ObjectId, blob_id};
 use std::path::Path;
 
 const SECRET: &str = "export const secret = 2;\n";
 
-fn clone_args(destination: &str) -> [&str; 6] {
-    [
-        "clone",
-        "owner/repo",
-        destination,
-        "--view",
-        "private",
-        "--native",
-    ]
-}
-
 fn clone_failure(harness: &Harness) -> String {
-    let output = harness.output(harness.work.path(), &clone_args("private"));
-    assert!(!output.status.success(), "clone unexpectedly passed");
-    String::from_utf8_lossy(&output.stderr).into_owned()
+    harness.failure(harness.work.path(), &clone_args("private", "private"))
 }
 
 fn stored(store: &Path, id: ObjectId) -> bool {
@@ -43,7 +30,7 @@ fn cold_clone_fetches_only_head_objects_through_the_want_list() {
         repo.commit(&[("/internal/secret.ts", Some("rotated\n"))], true);
     }
 
-    let cloned = harness.run(harness.work.path(), &clone_args("private"));
+    let cloned = harness.run(harness.work.path(), &clone_args("private", "private"));
     assert_eq!(harness.take_log(), ["open private", "objects private 4"]);
     assert_eq!(cloned["files"], 4, "{cloned}");
     assert_eq!(cloned["slabs_fetched"], 0, "{cloned}");

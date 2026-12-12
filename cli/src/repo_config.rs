@@ -12,7 +12,6 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     process::Command,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 const REPO_CONFIG_FILE: &str = "repo.json";
@@ -385,40 +384,14 @@ fn ensure_safe_state_directory_exists(directory: &Path) -> anyhow::Result<()> {
 }
 
 fn write_config_atomically(path: &Path, contents: &str, label: &str) -> anyhow::Result<()> {
-    let parent = path
-        .parent()
+    path.parent()
         .context("Scope repo state path is missing a parent directory")?;
-    let temp_path = temporary_config_path(parent, path)?;
-    let result = (|| -> anyhow::Result<()> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp_path)
-            .with_context(|| format!("create temporary {label}"))?;
-        file.write_all(contents.as_bytes())
-            .with_context(|| format!("write temporary {label}"))?;
-        file.sync_all()
-            .with_context(|| format!("sync temporary {label}"))?;
-        drop(file);
-        fs::rename(&temp_path, path).with_context(|| format!("replace {label}"))
-    })();
-
-    if result.is_err() {
-        fs::remove_file(&temp_path).ok();
-    }
-    result
-}
-
-fn temporary_config_path(parent: &Path, path: &Path) -> anyhow::Result<PathBuf> {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .context("system clock is before Unix epoch")?
-        .as_nanos();
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .context("Scope repo state file has no name")?;
-    Ok(parent.join(format!(".{file_name}.{}.{}.tmp", std::process::id(), nanos)))
+    crate::atomic_file::write_atomic(path, contents.as_bytes(), false, |step| match step {
+        crate::atomic_file::WriteStep::Create => format!("create temporary {label}"),
+        crate::atomic_file::WriteStep::Write => format!("write temporary {label}"),
+        crate::atomic_file::WriteStep::Sync => format!("sync temporary {label}"),
+        crate::atomic_file::WriteStep::Replace => format!("replace {label}"),
+    })
 }
 
 #[cfg(test)]

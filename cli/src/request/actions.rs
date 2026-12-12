@@ -57,11 +57,11 @@ pub(super) fn ask_for_change(
     ];
     Ok(RequestCommandOutcome::new(
         "request.ask",
-        RequestCommandResult::Mutation(MutationResult {
+        MutationResult {
             repo: context.repo,
             response,
             attachments: Vec::new(),
-        }),
+        },
         human_lines,
     ))
 }
@@ -97,11 +97,11 @@ pub(super) fn submit_request_command(
     }
     Ok(RequestCommandOutcome::new(
         "request.submit",
-        RequestCommandResult::Mutation(MutationResult {
+        MutationResult {
             repo: context.repo,
             response,
             attachments: Vec::new(),
-        }),
+        },
         human_lines,
     ))
 }
@@ -134,11 +134,11 @@ pub(super) fn reopen_request_command(
     let human_lines = request_mutation_receipt_lines("Reopened", &response);
     Ok(RequestCommandOutcome::new(
         "request.reopen",
-        RequestCommandResult::Mutation(MutationResult {
+        MutationResult {
             repo: context.repo,
             response,
             attachments: Vec::new(),
-        }),
+        },
         human_lines,
     ))
 }
@@ -187,11 +187,11 @@ pub(super) fn edit_request(
     };
     Ok(RequestCommandOutcome::new(
         "request.edit",
-        RequestCommandResult::Mutation(MutationResult {
+        MutationResult {
             repo: context.repo,
             response,
             attachments,
-        }),
+        },
         human_lines,
     ))
 }
@@ -282,9 +282,12 @@ fn edit_request_identity_command(
     let response = edit_request_identity(
         api,
         target,
-        title,
-        description,
-        has_attachments.then(|| before.request.description_markdown.clone()),
+        &crate::api::EditRequestIdentityRequest {
+            title,
+            description_markdown: description,
+            expected_description_markdown: has_attachments
+                .then(|| before.request.description_markdown.clone()),
+        },
     )?;
     let mut human_lines = request_mutation_receipt_lines("Edited request", &response);
     human_lines.extend(attachment_receipt_lines(&uploaded.attachments));
@@ -346,10 +349,10 @@ pub(super) fn invite_request(
     };
     Ok(RequestCommandOutcome::new(
         command,
-        RequestCommandResult::Invitee(RepoResponse {
+        RepoResponse {
             repo: context.repo,
             response,
-        }),
+        },
         vec![human_line],
     ))
 }
@@ -364,11 +367,11 @@ pub(super) fn leave_invited_request(
     let human_line = leave_receipt(&request_id, &response);
     Ok(RequestCommandOutcome::new(
         "request.leave",
-        RequestCommandResult::Leave(TargetResponse {
+        TargetResponse {
             repo: context.repo,
             request_id,
             response,
-        }),
+        },
         vec![human_line],
     ))
 }
@@ -398,11 +401,11 @@ pub(super) fn merge_request_command(
     let human_lines = request_mutation_receipt_lines("Merged", &response);
     Ok(RequestCommandOutcome::new(
         "request.merge",
-        RequestCommandResult::Mutation(MutationResult {
+        MutationResult {
             repo: context.repo,
             response,
             attachments: Vec::new(),
-        }),
+        },
         human_lines,
     ))
 }
@@ -456,10 +459,10 @@ fn update_request_auto_merge(
     let human_lines = auto_merge_receipt_lines(action, &response);
     Ok(RequestCommandOutcome::new(
         command,
-        RequestCommandResult::AutoMerge(RepoResponse {
+        RepoResponse {
             repo: context.repo,
             response,
-        }),
+        },
         human_lines,
     ))
 }
@@ -481,11 +484,11 @@ pub(super) fn rate_request_command(
     );
     Ok(RequestCommandOutcome::new(
         "request.rate",
-        RequestCommandResult::Rating(TargetResponse {
+        TargetResponse {
             repo: context.repo,
             request_id,
             response,
-        }),
+        },
         vec![human_line],
     ))
 }
@@ -509,15 +512,7 @@ pub(super) fn full_request_activity(
     let mut events = Vec::new();
     let mut after = after_position;
     while after < version {
-        let page = get_request_activity(
-            api,
-            RequestActivityParams {
-                target,
-                after: Some(after),
-                latest: false,
-                limit: Some(100),
-            },
-        )?;
+        let page = get_request_activity(api, target, after, 100)?;
         let page_events = events_through_version(page.events, version);
         let next = page_events
             .last()
@@ -555,13 +550,13 @@ pub(super) fn show_one_request(
     human_lines.extend(request_activity_lines_for_response(&activity));
     Ok(RequestCommandOutcome::new(
         "request.show",
-        RequestCommandResult::Detail(Box::new(DetailResult {
+        DetailResult {
             repo: context.repo,
             detail,
             activity: Some(activity),
             auto_merge: Some(auto_merge),
             review_bots: Some(checks.review_bots),
-        })),
+        },
         human_lines,
     ))
 }

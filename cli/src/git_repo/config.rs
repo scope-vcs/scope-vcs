@@ -8,14 +8,12 @@ pub(crate) fn install_scope_fetch_auth(
     let helper_key = credential_config_key(remote_url, "helper")?;
     let use_http_path_key = credential_config_key(remote_url, "useHttpPath")?;
     let git_origin = transport_origin(remote_url)?;
-    let unset = Command::new("git")
-        .current_dir(repo_root)
-        .args(["config", "--local", "--unset-all", &helper_key])
-        .status()
-        .context("clear existing Scope Git credential helpers")?;
-    if !unset.success() && unset.code() != Some(5) {
-        bail!("clear existing Scope Git credential helpers failed");
-    }
+    git_config(
+        repo_root,
+        &["--unset-all", &helper_key],
+        "clear existing Scope Git credential helpers",
+        true,
+    )?;
     run_git_config(repo_root, &["--add", &helper_key, ""])?;
     run_git_config(
         repo_root,
@@ -67,14 +65,28 @@ pub(super) fn transport_origin(value: &str) -> anyhow::Result<String> {
 }
 
 fn run_git_config(repo_root: &Path, args: &[&str]) -> anyhow::Result<()> {
+    git_config(
+        repo_root,
+        args,
+        "configure Scope Git credential helper",
+        false,
+    )
+}
+
+fn git_config(
+    repo_root: &Path,
+    args: &[&str],
+    action: &str,
+    allow_missing: bool,
+) -> anyhow::Result<()> {
     let status = Command::new("git")
         .current_dir(repo_root)
         .args(["config", "--local"])
         .args(args)
         .status()
-        .context("configure Scope Git credential helper")?;
-    if !status.success() {
-        bail!("configure Scope Git credential helper failed");
+        .with_context(|| action.to_string())?;
+    if !status.success() && !(allow_missing && status.code() == Some(5)) {
+        bail!("{action} failed");
     }
     Ok(())
 }
@@ -87,20 +99,12 @@ fn credential_config_key(remote_url: &str, name: &str) -> anyhow::Result<String>
 }
 
 pub(crate) fn clear_scope_push_address(repo_root: &Path, remote: &str) -> anyhow::Result<()> {
-    let unset = Command::new("git")
-        .current_dir(repo_root)
-        .args([
-            "config",
-            "--local",
-            "--unset-all",
-            &format!("remote.{remote}.pushurl"),
-        ])
-        .status()
-        .context("clear Scope push address")?;
-    if !unset.success() && unset.code() != Some(5) {
-        bail!("clear Scope push address failed");
-    }
-    Ok(())
+    git_config(
+        repo_root,
+        &["--unset-all", &format!("remote.{remote}.pushurl")],
+        "clear Scope push address",
+        true,
+    )
 }
 
 pub(crate) fn branch_config_value(

@@ -1,8 +1,7 @@
 use super::*;
 
 pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
-    run_git(&maintainer.repo, ["switch", "main"]);
-    maintainer.json(["pull"]);
+    maintainer.sync_main();
     let parent_name = format!("e2e-auto-parent-{suffix}");
     let child_name = format!("e2e-auto-child-{suffix}");
     let parent_path = format!("internal/auto-parent-{suffix}.txt");
@@ -11,22 +10,15 @@ pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
 
     let parent = maintainer.json(["request", "start", &parent_name, "--view", "private"]);
     let parent_id = string_at(&parent, "/result/request/id");
-    fs::write(maintainer.repo.join(&parent_path), "parent layer\n").unwrap();
-    run_git(&maintainer.repo, ["add", &parent_path]);
-    commit_all(&maintainer.repo, "Private auto-merge parent");
-    let parent_push = maintainer.json(["request", "push"]);
-    let pinned_parent_head = string_at(&parent_push, "/result/request/change/head_oid");
+    let pinned_parent_head =
+        maintainer.publish(&parent_path, "parent layer\n", "Private auto-merge parent");
     maintainer.json(["request", "submit", "--yes"]);
     let parent_diff = maintainer.json(["request", "diff"]);
     let pinned_parent_revision = string_at(&parent_diff, "/result/revisions/review_revision_id");
 
     let child = maintainer.json(["request", "start", &child_name, "--base", &parent_id]);
     let child_id = string_at(&child, "/result/request/id");
-    fs::write(maintainer.repo.join(&child_path), "child layer\n").unwrap();
-    run_git(&maintainer.repo, ["add", &child_path]);
-    commit_all(&maintainer.repo, "Private auto-merge child");
-    let child_push = maintainer.json(["request", "push"]);
-    let child_head = string_at(&child_push, "/result/request/change/head_oid");
+    let child_head = maintainer.publish(&child_path, "child layer\n", "Private auto-merge child");
     maintainer.json(["request", "submit", "--yes"]);
     let child_diff = maintainer.json(["request", "diff"]);
     let child_revision = string_at(&child_diff, "/result/revisions/review_revision_id");
@@ -79,11 +71,11 @@ pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
     assert_eq!(parent_before["result"]["request"]["state"], "Open");
 
     run_git(&maintainer.repo, ["switch", &parent_name]);
-    fs::write(maintainer.repo.join(&extension_path), "parent extension\n").unwrap();
-    run_git(&maintainer.repo, ["add", &extension_path]);
-    commit_all(&maintainer.repo, "Extend parent after child authorization");
-    let extended = maintainer.json(["request", "push"]);
-    let extended_parent_head = string_at(&extended, "/result/request/change/head_oid");
+    let extended_parent_head = maintainer.publish(
+        &extension_path,
+        "parent extension\n",
+        "Extend parent after child authorization",
+    );
     let extended_diff = maintainer.json(["request", "diff"]);
     let extended_parent_revision =
         string_at(&extended_diff, "/result/revisions/review_revision_id");
@@ -187,17 +179,13 @@ pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
         landed_child["result"]["request"]["change"]["head_oid"],
         child_head
     );
-    run_git(&maintainer.repo, ["switch", "main"]);
-    maintainer.json(["pull"]);
+    maintainer.sync_main();
     for (path, contents) in [
         (&parent_path, "parent layer\n"),
         (&extension_path, "parent extension\n"),
         (&child_path, "child layer\n"),
     ] {
-        assert_eq!(
-            fs::read_to_string(maintainer.repo.join(path)).unwrap(),
-            contents
-        );
+        assert_eq!(maintainer.read(path), contents);
     }
     for id in [&parent_id, &child_id] {
         assert_error(
@@ -206,8 +194,7 @@ pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
             "not_found",
         );
     }
-    run_git(&contributor.repo, ["switch", "main"]);
-    contributor.json(["pull"]);
+    contributor.sync_main();
     for path in [&parent_path, &extension_path, &child_path] {
         assert!(!contributor.repo.join(path).exists());
     }

@@ -231,10 +231,10 @@ pub(super) fn queue_outcome(
     human_lines.extend(queue_lines(&rows, section.is_none(), crate::unix_now()));
     Ok(RequestCommandOutcome::new(
         command,
-        RequestCommandResult::List(ListResult {
+        ListResult {
             repo: context.repo,
             requests: rows,
-        }),
+        },
         human_lines,
     ))
 }
@@ -325,11 +325,11 @@ pub(super) fn change_attention(
     };
     Ok(RequestCommandOutcome::new(
         command.name(),
-        RequestCommandResult::Attention(TargetResponse {
+        TargetResponse {
             repo: context.repo,
             request_id,
             response,
-        }),
+        },
         vec![receipt],
     ))
 }

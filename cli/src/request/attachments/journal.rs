@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Write},
+    io,
     path::{Path, PathBuf},
 };
 
@@ -236,20 +236,17 @@ fn save_journal(path: &Path, journal: &mut ReceiptJournal) -> anyhow::Result<()>
         .context("Scope attachment receipt journal path has no parent")?;
     ensure_journal_directory(parent)?;
     reject_symlink(path, "Scope attachment receipt journal")?;
-    let temp_path = parent.join(format!(
-        ".request-attachments.{}.{}.tmp",
-        std::process::id(),
-        unix_now()
-    ));
-    let result = (|| -> anyhow::Result<()> {
-        write_private_file(&temp_path, &bytes)?;
-        fs::rename(&temp_path, path).context("replace Scope attachment receipt journal")?;
-        Ok(())
-    })();
-    if result.is_err() {
-        fs::remove_file(&temp_path).ok();
-    }
-    result
+    crate::atomic_file::write_atomic(path, &bytes, true, |step| {
+        match step {
+            crate::atomic_file::WriteStep::Create => {
+                "create temporary Scope attachment receipt journal"
+            }
+            crate::atomic_file::WriteStep::Write => "write Scope attachment receipt journal",
+            crate::atomic_file::WriteStep::Sync => "sync Scope attachment receipt journal",
+            crate::atomic_file::WriteStep::Replace => "replace Scope attachment receipt journal",
+        }
+        .to_string()
+    })
 }
 
 fn journal_path() -> anyhow::Result<PathBuf> {
@@ -283,23 +280,6 @@ fn reject_symlink(path: &Path, label: &str) -> anyhow::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error).with_context(|| format!("inspect {label}")),
     }
-}
-
-fn write_private_file(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options
-        .open(path)
-        .context("create temporary Scope attachment receipt journal")?;
-    file.write_all(bytes)
-        .context("write Scope attachment receipt journal")?;
-    file.sync_all()
-        .context("sync Scope attachment receipt journal")
 }
 
 fn secure_directory(path: &Path) -> anyhow::Result<()> {
