@@ -1,6 +1,6 @@
 use crate::db::entities::decode_enum;
 pub(super) use crate::db::entities::encode_enum as enum_string;
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
+use crate::db::{sql::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::error::PostgresError;
 use scope_domain::requests::attachments::{
     RequestAttachment, RequestAttachmentBinding, RequestAttachmentBindingTarget,
@@ -78,16 +78,23 @@ struct BindingRow {
     reply_id: Option<String>,
 }
 
+const ATTACHMENT_COLUMNS: &str = "attachment.*, original.size_bytes AS original_size_bytes,
+     original.sha256 AS original_sha256";
+const ATTACHMENTS_WITH_ORIGINAL: &str = "scope_request_media_attachments attachment
+     LEFT JOIN scope_request_media_manifests original ON original.id = attachment.original_manifest_id";
+const WITHOUT_CLEANUP_JOB: &str = "NOT EXISTS (
+     SELECT 1 FROM scope_request_media_cleanup_jobs cleanup WHERE cleanup.attachment_id = attachment.id
+ )";
+
 pub(super) async fn attachment_by_id<C: ConnectionTrait>(
     conn: &C,
     attachment_id: &str,
 ) -> Result<Option<RequestAttachment>, PostgresError> {
     let Some(row) = conn
         .pg_one(
-            "SELECT attachment.*, original.size_bytes AS original_size_bytes, original.sha256 AS original_sha256
-             FROM scope_request_media_attachments attachment
-             LEFT JOIN scope_request_media_manifests original ON original.id = attachment.original_manifest_id
-             WHERE attachment.id = $1",
+            format!(
+                "SELECT {ATTACHMENT_COLUMNS} FROM {ATTACHMENTS_WITH_ORIGINAL} WHERE attachment.id = $1"
+            ),
             [attachment_id.into()],
         )
         .await?
@@ -105,7 +112,8 @@ pub(super) async fn live_attachment_with_bindings<C: ConnectionTrait>(
 ) -> Result<Option<(RequestAttachment, Vec<RequestAttachmentBinding>)>, PostgresError> {
     let Some(row) = conn
         .pg_one(
-            "SELECT attachment.*, original.size_bytes AS original_size_bytes, original.sha256 AS original_sha256,
+            format!(
+                "SELECT {ATTACHMENT_COLUMNS},
                  COALESCE((
                      SELECT json_agg(derivative ORDER BY derivative.id)
                      FROM scope_request_media_derivatives derivative
@@ -116,22 +124,22 @@ pub(super) async fn live_attachment_with_bindings<C: ConnectionTrait>(
                      FROM scope_request_media_bindings binding
                      WHERE binding.attachment_id = attachment.id
                  ), '[]'::json) AS bindings_json
-             FROM scope_request_media_attachments attachment
-             LEFT JOIN scope_request_media_manifests original ON original.id = attachment.original_manifest_id
-             WHERE attachment.id = $1 AND NOT EXISTS (
-                 SELECT 1 FROM scope_request_media_cleanup_jobs cleanup WHERE cleanup.attachment_id = attachment.id
-             )",
+             FROM {ATTACHMENTS_WITH_ORIGINAL}
+             WHERE attachment.id = $1 AND {WITHOUT_CLEANUP_JOB}"
+            ),
             [attachment_id.into()],
         )
         .await?
     else {
         return Ok(None);
     };
-    let derivatives = json_rows::<DerivativeRow>(&row, "derivatives_json")?
+    let derivatives = row
+        .json::<Vec<DerivativeRow>>("derivatives_json")?
         .into_iter()
         .map(derivative_from_row)
         .collect::<Result<_, _>>()?;
-    let bindings = json_rows::<BindingRow>(&row, "bindings_json")?
+    let bindings = row
+        .json::<Vec<BindingRow>>("bindings_json")?
         .into_iter()
         .map(binding_from)
         .collect::<Result<_, _>>()?;
@@ -139,40 +147,39 @@ pub(super) async fn live_attachment_with_bindings<C: ConnectionTrait>(
     Ok(Some((attachment, bindings)))
 }
 
-fn json_rows<T: serde::de::DeserializeOwned>(
-    row: &QueryResult,
-    column: &str,
-) -> Result<Vec<T>, PostgresError> {
-    serde_json::from_value(row.col::<serde_json::Value>(column)?).map_err(PostgresError::internal)
-}
-
 pub(super) async fn attachments_for_request<C: ConnectionTrait>(
     conn: &C,
     request_id: &str,
 ) -> Result<Vec<RequestAttachment>, PostgresError> {
-    let rows = conn.pg_all(
-        "SELECT attachment.*, original.size_bytes AS original_size_bytes, original.sha256 AS original_sha256
-         FROM scope_request_media_attachments attachment
-         LEFT JOIN scope_request_media_manifests original ON original.id = attachment.original_manifest_id
-         WHERE attachment.request_id = $1 AND NOT EXISTS (
-             SELECT 1 FROM scope_request_media_cleanup_jobs cleanup WHERE cleanup.attachment_id = attachment.id
-         ) ORDER BY attachment.created_at_unix, attachment.id",
-        [request_id.into()],
-    ).await?;
+    let rows = conn
+        .pg_all(
+            format!(
+                "SELECT {ATTACHMENT_COLUMNS} FROM {ATTACHMENTS_WITH_ORIGINAL}
+         WHERE attachment.request_id = $1 AND {WITHOUT_CLEANUP_JOB}
+         ORDER BY attachment.created_at_unix, attachment.id"
+            ),
+            [request_id.into()],
+        )
+        .await?;
     if rows.is_empty() {
         return Ok(Vec::new());
     }
     let mut derivatives: BTreeMap<String, Vec<RequestAttachmentDerivative>> = BTreeMap::new();
-    for row in conn.pg_all(
-        "SELECT derivative.* FROM scope_request_media_derivatives derivative
+    for row in conn
+        .pg_model_all::<DerivativeRow>(
+            format!(
+                "SELECT derivative.* FROM scope_request_media_derivatives derivative
          JOIN scope_request_media_attachments attachment ON attachment.id = derivative.attachment_id
-         WHERE attachment.request_id = $1 AND NOT EXISTS (
-             SELECT 1 FROM scope_request_media_cleanup_jobs cleanup WHERE cleanup.attachment_id = attachment.id
-         ) ORDER BY derivative.id",
-        [request_id.into()],
-    ).await? {
-        let row = DerivativeRow::from_query_result(&row, "")?;
-        derivatives.entry(row.attachment_id.clone()).or_default().push(derivative_from_row(row)?);
+         WHERE attachment.request_id = $1 AND {WITHOUT_CLEANUP_JOB} ORDER BY derivative.id"
+            ),
+            [request_id.into()],
+        )
+        .await?
+    {
+        derivatives
+            .entry(row.attachment_id.clone())
+            .or_default()
+            .push(derivative_from_row(row)?);
     }
     rows.into_iter()
         .map(|row| {
@@ -269,16 +276,13 @@ async fn derivatives_for_attachment<C: ConnectionTrait>(
     conn: &C,
     attachment_id: &str,
 ) -> Result<Vec<RequestAttachmentDerivative>, PostgresError> {
-    conn.pg_all(
+    conn.pg_model_all::<DerivativeRow>(
         "SELECT * FROM scope_request_media_derivatives WHERE attachment_id = $1 ORDER BY id",
         [attachment_id.into()],
     )
     .await?
     .into_iter()
-    .map(|row| {
-        let row = DerivativeRow::from_query_result(&row, "")?;
-        derivative_from_row(row)
-    })
+    .map(derivative_from_row)
     .collect()
 }
 
@@ -306,7 +310,7 @@ pub(super) async fn manifest_by_id<C: ConnectionTrait>(
     manifest_id: &str,
 ) -> Result<Option<RequestMediaObject>, PostgresError> {
     let rows = conn
-        .pg_all(
+        .pg_model_all::<ManifestChunkRow>(
             "SELECT manifest.media_type, manifest.size_bytes, manifest.sha256,
                  chunk.chunk_index, chunk.object_key, chunk.plaintext_offset,
                  chunk.plaintext_size_bytes, chunk.sha256 AS chunk_sha256
@@ -316,10 +320,7 @@ pub(super) async fn manifest_by_id<C: ConnectionTrait>(
              ORDER BY chunk.chunk_index",
             [manifest_id.into()],
         )
-        .await?
-        .into_iter()
-        .map(|row| ManifestChunkRow::from_query_result(&row, ""))
-        .collect::<Result<Vec<_>, _>>()?;
+        .await?;
     let Some(manifest) = rows.first() else {
         return Ok(None);
     };
@@ -404,13 +405,13 @@ pub(super) async fn bindings_for_attachment<C: ConnectionTrait>(
     conn: &C,
     attachment_id: &str,
 ) -> Result<Vec<RequestAttachmentBinding>, PostgresError> {
-    conn.pg_all(
+    conn.pg_model_all::<BindingRow>(
         "SELECT * FROM scope_request_media_bindings WHERE attachment_id = $1 ORDER BY target_key",
         [attachment_id.into()],
     )
     .await?
     .into_iter()
-    .map(binding_from_row)
+    .map(binding_from)
     .collect()
 }
 
@@ -419,21 +420,17 @@ pub(super) async fn bindings_for_request<C: ConnectionTrait>(
     request_id: &str,
 ) -> Result<BTreeMap<String, Vec<RequestAttachmentBinding>>, PostgresError> {
     let mut bindings: BTreeMap<String, Vec<RequestAttachmentBinding>> = BTreeMap::new();
-    for row in conn.pg_all(
+    for row in conn.pg_model_all::<BindingRow>(
         "SELECT binding.* FROM scope_request_media_bindings binding
          WHERE binding.request_id = $1 AND NOT EXISTS (
              SELECT 1 FROM scope_request_media_cleanup_jobs cleanup WHERE cleanup.attachment_id = binding.attachment_id
          ) ORDER BY binding.target_key",
         [request_id.into()],
     ).await? {
-        let binding = binding_from_row(row)?;
+        let binding = binding_from(row)?;
         bindings.entry(binding.attachment_id.clone()).or_default().push(binding);
     }
     Ok(bindings)
-}
-
-fn binding_from_row(row: QueryResult) -> Result<RequestAttachmentBinding, PostgresError> {
-    binding_from(BindingRow::from_query_result(&row, "")?)
 }
 
 fn binding_from(row: BindingRow) -> Result<RequestAttachmentBinding, PostgresError> {
@@ -482,4 +479,41 @@ pub(super) fn binding_target_parts(
             Some(reply_id.clone()),
         ),
     }
+}
+
+pub(super) async fn lock_attachment_row<C: ConnectionTrait>(
+    conn: &C,
+    attachment_id: &str,
+) -> Result<Option<QueryResult>, PostgresError> {
+    conn.pg_one(
+        "SELECT * FROM scope_request_media_attachments WHERE id = $1 FOR UPDATE",
+        [attachment_id.into()],
+    )
+    .await
+}
+
+pub(super) async fn lock_attachment<C: ConnectionTrait>(
+    conn: &C,
+    attachment_id: &str,
+) -> Result<RequestAttachment, PostgresError> {
+    lock_attachment_row(conn, attachment_id)
+        .await?
+        .ok_or_else(|| PostgresError::not_found("request attachment not found"))?;
+    attachment_by_id(conn, attachment_id)
+        .await?
+        .ok_or_else(|| PostgresError::not_found("request attachment not found"))
+}
+
+pub(super) async fn lock_processing_job<C: ConnectionTrait>(
+    conn: &C,
+    attachment_id: &str,
+) -> Result<bool, PostgresError> {
+    Ok(conn
+        .pg_one(
+            "SELECT attachment_id FROM scope_request_media_processing_jobs
+             WHERE attachment_id = $1 FOR UPDATE",
+            [attachment_id.into()],
+        )
+        .await?
+        .is_some())
 }

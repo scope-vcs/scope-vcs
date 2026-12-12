@@ -13,6 +13,7 @@ use super::{
 };
 #[cfg(any(test, feature = "test-support"))]
 use crate::db::locks::{RepositoryLock, lock_repository};
+#[cfg(feature = "seeding")]
 use crate::db::sql::{PgConnExt, RowExt};
 #[cfg(any(test, feature = "test-support"))]
 use scope_domain::{
@@ -363,34 +364,55 @@ async fn ensure_repository_users_for_tests<C: sea_orm::ConnectionTrait>(
     conn: &C,
     repo: &Repository,
 ) -> Result<(), PostgresError> {
-    let users = std::iter::once((
-        repo.record.owner_user_id.as_str(),
-        repo.record.owner_handle.as_str(),
-    ))
-    .chain(
-        repo.collaboration
-            .members
-            .iter()
-            .map(|member| (member.user_id.as_str(), member.user_id.as_str())),
-    );
-    for (id, handle) in users {
-        if entities::user::Entity::find_by_id(id.to_string())
+    for user in repository_users(repo) {
+        if entities::user::Entity::find_by_id(user.id.clone())
             .one(conn)
             .await?
             .is_none()
         {
-            entities::user::Model::from_domain(&UserAccount {
-                id: id.to_string(),
-                handle: handle.to_string(),
-                email: format!("{id}@scope.test"),
-                email_verified: true,
-            })
-            .into_active_model()
-            .insert(conn)
-            .await?;
+            entities::user::Model::from_domain(&user)
+                .into_active_model()
+                .insert(conn)
+                .await?;
         }
     }
     Ok(())
+}
+
+pub(crate) fn test_user(id: &str, handle: &str) -> UserAccount {
+    UserAccount {
+        id: id.to_string(),
+        handle: handle.to_string(),
+        email: format!("{id}@scope.test"),
+        email_verified: true,
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn ready_repository(
+    owner: &UserAccount,
+    name: &str,
+    incarnation_id: &str,
+) -> scope_domain::repository::Repository {
+    let zone = scope_domain::views::ZoneId::parse("public").unwrap();
+    let mut repo =
+        scope_domain::repository::Repository::new(owner, name, zone, incarnation_id).unwrap();
+    repo.record.lifecycle_state = scope_domain::repository::RepoLifecycleState::Ready;
+    repo
+}
+
+fn repository_users(
+    repo: &scope_domain::repository::Repository,
+) -> impl Iterator<Item = UserAccount> + '_ {
+    let owner = (&repo.record.owner_user_id, &repo.record.owner_handle);
+    std::iter::once(owner)
+        .chain(
+            repo.collaboration
+                .members
+                .iter()
+                .map(|member| (&member.user_id, &member.user_id)),
+        )
+        .map(|(id, handle)| test_user(id, handle))
 }
 
 #[cfg(feature = "seeding")]
@@ -505,28 +527,13 @@ async fn seed_catalog_rows(
 }
 
 fn complete_test_users(catalog: &mut CatalogFixture) {
-    let identities = catalog.repositories.values().flat_map(|repo| {
-        std::iter::once((
-            repo.record.owner_user_id.clone(),
-            repo.record.owner_handle.clone(),
-        ))
-        .chain(
-            repo.collaboration
-                .members
-                .iter()
-                .map(|member| (member.user_id.clone(), member.user_id.clone())),
-        )
-    });
-    for (id, handle) in identities.collect::<Vec<_>>() {
-        catalog
-            .users
-            .entry(id.clone())
-            .or_insert_with(|| UserAccount {
-                id: id.clone(),
-                handle,
-                email: format!("{id}@scope.test"),
-                email_verified: true,
-            });
+    let users = catalog
+        .repositories
+        .values()
+        .flat_map(repository_users)
+        .collect::<Vec<_>>();
+    for user in users {
+        catalog.users.entry(user.id.clone()).or_insert(user);
     }
 }
 

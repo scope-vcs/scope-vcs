@@ -5,7 +5,7 @@ use crate::db::github::{
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::db::request_rows::request_by_id;
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
+use crate::db::{sql::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::{db::RequestStore, error::PostgresError};
 use scope_domain::requests::{
     PublishedMergeEffect, Request, RequestCarrierFacts, published_merge_effect,

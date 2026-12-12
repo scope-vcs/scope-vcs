@@ -3,8 +3,9 @@ use super::{
     request_access::{ensure_user_exists, lock_request_repository, request_actor},
 };
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, IntoActiveModel, QueryFilter,
-    QueryOrder, TransactionTrait,
+    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, EntityTrait, FromQueryResult,
+    IntoActiveModel, QueryFilter, QueryOrder, QuerySelect, Select, TransactionTrait,
+    sea_query::{Expr, SimpleExpr},
 };
 use std::collections::BTreeMap;
 use {
@@ -12,15 +13,13 @@ use {
     scope_domain::{
         account::UserAccount,
         requests::{
-            AddRequestInviteeInput, LeaveRequestInput, RemoveRequestInviteeInput, RequestInvitee,
-            add_request_invitee as add_invitee, leave_request,
+            AddRequestInviteeInput, GitFetchCandidates, LeaveRequestInput,
+            REQUEST_BRANCH_MUTABLE_STATES, RemoveRequestInviteeInput, Request, RequestInvitee,
+            RequestState, add_request_invitee as add_invitee, leave_request,
             remove_request_invitee as remove_invitee,
         },
     },
 };
-
-mod branch_mutable;
-mod git_fetch;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestInviteeRead {
@@ -295,5 +294,131 @@ async fn delete_request_invitee<C: ConnectionTrait>(
         Err(PostgresError::internal_message(
             "request invitee row disappeared during mutation",
         ))
+    }
+}
+
+#[derive(FromQueryResult)]
+struct RequestWithInviteeRow {
+    #[sea_orm(nested)]
+    request: entities::request::Model,
+    is_invitee: bool,
+}
+
+fn is_invitee(user_id: &str) -> SimpleExpr {
+    Expr::cust_with_values(
+        "EXISTS (SELECT 1 FROM scope_request_invitees i
+         WHERE i.request_id = scope_requests.id AND i.user_id = $1)",
+        [user_id],
+    )
+}
+
+async fn requests_with_invitee_status(
+    store: &RequestStore,
+    query: Select<entities::request::Entity>,
+    invitee: SimpleExpr,
+) -> Result<Vec<(Request, bool)>, PostgresError> {
+    query
+        .column_as(invitee, "is_invitee")
+        .into_model::<RequestWithInviteeRow>()
+        .all(store.db.as_ref())
+        .await?
+        .into_iter()
+        .map(|row| Ok((row.request.try_into_domain()?, row.is_invitee)))
+        .collect()
+}
+
+impl RequestStore {
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "branch_mutable_requests_with_invitee_status"))]
+    pub async fn branch_mutable_requests_with_invitee_status(
+        &self,
+        repository_id: &str,
+        actor_user_id: &str,
+    ) -> Result<Vec<(Request, bool)>, PostgresError> {
+        use entities::request::{Column, Entity};
+        let lifecycle = REQUEST_BRANCH_MUTABLE_STATES
+            .into_iter()
+            .fold(Condition::any(), |condition, state| {
+                condition.add(request_state_condition(state))
+            });
+        let query = Entity::find()
+            .filter(Column::RepoId.eq(repository_id))
+            .filter(lifecycle)
+            .order_by_asc(Column::Id);
+        requests_with_invitee_status(self, query, is_invitee(actor_user_id)).await
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "git_fetch_requests"))]
+    pub async fn git_fetch_requests(
+        &self,
+        repository_id: &str,
+        viewer_user_id: Option<&str>,
+        candidates: &GitFetchCandidates,
+        advertised_request_ids: &[String],
+    ) -> Result<Vec<(Request, bool)>, PostgresError> {
+        use entities::request::Column;
+        let invitee = viewer_user_id.map_or_else(|| Expr::val(false), is_invitee);
+        let own = match viewer_user_id {
+            Some(user) => Condition::any()
+                .add(Column::AuthorUserId.eq(user))
+                .add(invitee.clone()),
+            None => Condition::all().add(Expr::val(false)),
+        };
+        let selected = match candidates {
+            GitFetchCandidates::Every => Condition::all(),
+            GitFetchCandidates::Listing {
+                own_name_prefixes,
+                names,
+            } => Condition::any()
+                .add(Column::Name.is_in(names.iter().cloned()))
+                .add(match own_name_prefixes {
+                    None => own,
+                    Some(prefixes) => Condition::all().add(own).add(name_has_any_prefix(prefixes)),
+                }),
+            GitFetchCandidates::Heads(heads) => {
+                Condition::any().add(Column::HeadOid.is_in(heads.iter().cloned()))
+            }
+        };
+        let query = entities::request::Entity::find()
+            .filter(Column::RepoId.eq(repository_id))
+            .filter(Column::MergedAtUnix.is_null())
+            .filter(Column::ClosedAtUnix.is_null())
+            .filter(
+                Condition::any()
+                    .add(selected)
+                    .add(Column::Id.is_in(advertised_request_ids.iter().cloned())),
+            )
+            .order_by_asc(Column::Name);
+        requests_with_invitee_status(self, query, invitee).await
+    }
+}
+
+fn name_has_any_prefix(prefixes: &std::collections::BTreeSet<String>) -> SimpleExpr {
+    Expr::cust_with_values(
+        "EXISTS (SELECT 1 FROM unnest($1::text[]) prefix
+         WHERE starts_with(scope_requests.name, prefix))",
+        [prefixes.iter().cloned().collect::<Vec<_>>()],
+    )
+}
+
+fn request_state_condition(state: RequestState) -> Condition {
+    use entities::request::Column;
+    match state {
+        RequestState::Asked | RequestState::Draft => Condition::all()
+            .add(Column::MergedAtUnix.is_null())
+            .add(Column::ClosedAtUnix.is_null())
+            .add(Column::SubmittedAtUnix.is_null())
+            .add(if state == RequestState::Asked {
+                Column::AskNumber.is_not_null()
+            } else {
+                Column::AskNumber.is_null()
+            }),
+        RequestState::Open => Condition::all()
+            .add(Column::MergedAtUnix.is_null())
+            .add(Column::ClosedAtUnix.is_null())
+            .add(Column::SubmittedAtUnix.is_not_null()),
+        RequestState::Closed => Condition::all()
+            .add(Column::MergedAtUnix.is_null())
+            .add(Column::ClosedAtUnix.is_not_null()),
+        RequestState::Merged => Condition::all().add(Column::MergedAtUnix.is_not_null()),
     }
 }

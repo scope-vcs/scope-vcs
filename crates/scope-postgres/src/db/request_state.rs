@@ -168,12 +168,7 @@ async fn read_request_state(
     }
     let invitees = if policy.invitees_visible {
         super::request_invitees::request_invitee_reads(&tx, request_id)
-            .instrument(tracing::info_span!(
-                "request_invitee_reads",
-                otel.kind = "client",
-                db.system.name = "postgresql",
-                db.operation.name = "request_invitee_reads"
-            ))
+            .instrument(db_span!("request_invitee_reads"))
             .await?
     } else {
         Vec::new()
@@ -206,12 +201,7 @@ async fn read_request_state(
     let evaluation = row.evaluation()?.filter(|_| reads_change);
     let results =
         super::request_checks::request_check_results(&tx, &request.repo_id, evaluation.as_ref())
-            .instrument(tracing::info_span!(
-                "request_check_results",
-                otel.kind = "client",
-                db.system.name = "postgresql",
-                db.operation.name = "request_check_results"
-            ))
+            .instrument(db_span!("request_check_results"))
             .await?;
     let revision = row.revision()?.filter(|_| reads_change);
     let auto_merge = row.auto_merge()?.filter(|_| reads_change);
@@ -243,20 +233,10 @@ async fn read_request_state(
     );
     let github_connection =
         super::github::connections::repository_github_connection(&tx, &request.repo_id)
-            .instrument(tracing::info_span!(
-                "repository_github_connection",
-                otel.kind = "client",
-                db.system.name = "postgresql",
-                db.operation.name = "repository_github_connection"
-            ))
+            .instrument(db_span!("repository_github_connection"))
             .await?;
     let github_push = super::github::pushes::latest_github_push(&tx, request_id)
-        .instrument(tracing::info_span!(
-            "latest_github_push",
-            otel.kind = "client",
-            db.system.name = "postgresql",
-            db.operation.name = "latest_github_push"
-        ))
+        .instrument(db_span!("latest_github_push"))
         .await?
         .filter(|_| reads_change);
     let github_pull_request = super::github::pull_requests::github_pull_request(&tx, request_id)
@@ -267,12 +247,7 @@ async fn read_request_state(
         &request.repo_id,
         std::slice::from_ref(&request.id),
     )
-    .instrument(tracing::info_span!(
-        "request_bot_reviews",
-        otel.kind = "client",
-        db.system.name = "postgresql",
-        db.operation.name = "request_bot_reviews"
-    ))
+    .instrument(db_span!("request_bot_reviews"))
     .await?
     .remove(&request.id)
     .filter(|_| reads_change)
@@ -314,12 +289,7 @@ async fn read_request_state(
         Default::default()
     };
     tx.commit()
-        .instrument(tracing::info_span!(
-            "commit_read_snapshot",
-            otel.kind = "client",
-            db.system.name = "postgresql",
-            db.operation.name = "commit_read_snapshot"
-        ))
+        .instrument(db_span!("commit_read_snapshot"))
         .await?;
     Ok(RequestStateSnapshot {
         stack_navigation,

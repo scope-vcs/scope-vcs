@@ -4,19 +4,19 @@ use super::{
     begin_metadata_read_snapshot,
     request_discussion_actors::github_accounts_by_ids,
     request_queue::{
-        QueuePlacementParameters, escaped_search_pattern, queue_placement_sql,
-        request_visibility_sql, restricted_to_request_views,
+        QueuePlacementParameters, page_limit, queue_placement_sql, request_visibility_sql,
+        restricted_to_request_views, search_values,
     },
 };
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt};
+use crate::db::{sql::IntColExt, sql::PgConnExt};
 use crate::error::PostgresError;
 use scope_domain::{
     account::UserAccount,
     github::account::GitHubAccount,
     requests::{
-        REQUEST_BACKLOG_HIDDEN_QUEUE_SECTION, REQUEST_LIST_MAX_PAGE_SIZE, RequestAskOrigin,
-        RequestBacklogSort, RequestBacklogWorking, RequestResolutionRollup, RequestSearch,
-        RequestViewer, request_ask_handle, request_backlog_predicate, request_list_predicate,
+        REQUEST_BACKLOG_HIDDEN_QUEUE_SECTION, RequestAskOrigin, RequestBacklogSort,
+        RequestBacklogWorking, RequestResolutionRollup, RequestSearch, RequestViewer,
+        request_ask_handle, request_backlog_predicate, request_list_predicate,
     },
     views::{ViewId, Views},
 };
@@ -133,26 +133,15 @@ impl RequestStore {
                 "{hidden_section}",
                 REQUEST_BACKLOG_HIDDEN_QUEUE_SECTION.as_str(),
             );
+        let search = search_values(input.search);
         let matched_by: [Value; 9] = [
             input.repo_id.into(),
             input.viewer.user_id.map(str::to_string).into(),
             working_name(input.working).into(),
-            input.search.is_some().into(),
-            input
-                .search
-                .and_then(|search| search.github_issue_number)
-                .and_then(|number| i64::try_from(number).ok())
-                .into(),
-            input
-                .search
-                .and_then(|search| search.text.as_deref())
-                .map(escaped_search_pattern)
-                .into(),
-            input
-                .search
-                .and_then(|search| search.ask_number)
-                .and_then(|number| i64::try_from(number).ok())
-                .into(),
+            search.active.into(),
+            search.github_issue_number.into(),
+            search.text.into(),
+            search.ask_number.into(),
             input.viewer.access.is_maintainer().into(),
             input.now_unix.to_i64("backlog time")?.into(),
         ];
@@ -164,7 +153,6 @@ impl RequestStore {
             .replace("{matching}", &matching)
             .replace("{after}", after)
             .replace("{order}", order);
-        let limit = input.limit.min((REQUEST_LIST_MAX_PAGE_SIZE + 1) as u64);
         let paged_by: [Value; 3] = [
             input
                 .after
@@ -176,9 +164,7 @@ impl RequestStore {
                 .map(|cursor| cursor.ask_number.to_i64("backlog cursor ask number"))
                 .transpose()?
                 .into(),
-            i64::try_from(limit)
-                .map_err(PostgresError::internal)?
-                .into(),
+            page_limit(input.limit)?.into(),
         ];
         let snapshot = begin_metadata_read_snapshot(self.db.as_ref()).await?;
         let total = snapshot

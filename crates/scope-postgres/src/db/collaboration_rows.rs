@@ -1,6 +1,6 @@
 use super::{entities, repository_access::load_repo_record};
-use crate::db::integer_columns::IntColExt;
 use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::sql::IntColExt;
 use crate::error::PostgresError;
 use scope_domain::repository::collaboration::{
     CollaborationState, RepositoryCollaboration, RepositoryInvite, RepositoryMember,

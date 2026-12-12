@@ -1,5 +1,5 @@
 use super::{auth::load_users_by_ids, entities};
-use crate::db::integer_columns::IntColExt;
+use crate::db::sql::IntColExt;
 use crate::error::PostgresError;
 use scope_domain::{
     account::UserAccount,

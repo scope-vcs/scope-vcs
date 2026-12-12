@@ -4,7 +4,7 @@ use super::{
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::db::sql::RowExt;
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt};
+use crate::db::{sql::IntColExt, sql::PgConnExt};
 use crate::{db::JobStore, error::PostgresError};
 use scope_domain::repository::RepositoryIncarnation;
 use sea_orm::{IsolationLevel, TransactionTrait};
@@ -49,31 +49,6 @@ const VIEW_PROJECTIONS_UNSETTLED: &str = r#"(
     )
 )"#;
 
-const VIEW_PROJECTIONS_DUE: &str = r#"(
-    EXISTS (
-        SELECT 1
-        FROM jsonb_array_elements(repository.repo_config -> 'views') configured_view
-        LEFT JOIN scope_dependency_view_jobs view_job
-            ON view_job.repo_id = repository.id
-           AND view_job.view_id = configured_view ->> 'id'
-        WHERE configured_view ->> 'zones' IS DISTINCT FROM 'all'
-          AND (
-              view_job.repo_id IS NULL
-              OR ROW(
-                  view_job.incarnation_id, view_job.repo_version, view_job.head_oid
-              ) IS DISTINCT FROM ROW(
-                  repository.incarnation_id, repository.content_version, head.head_oid
-              )
-              OR view_job.status IN ('pending', 'failed')
-          )
-    )
-    AND graph.updated_at_unix <= $3
-    AND NOT EXISTS (
-        SELECT 1 FROM scope_dependency_view_jobs attempted
-        WHERE attempted.repo_id = repository.id AND attempted.updated_at_unix > $3
-    )
-)"#;
-
 impl JobStore {
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "enqueue_dependency_analysis_backfill"))]
     pub async fn enqueue_dependency_analysis_backfill(
@@ -109,7 +84,7 @@ impl JobStore {
                         ) IS DISTINCT FROM ROW(
                             repository.incarnation_id, repository.content_version,
                             head.head_oid, $1
-                        ) OR {VIEW_PROJECTIONS_DUE}
+                        ) OR ({VIEW_PROJECTIONS_UNSETTLED} AND graph.updated_at_unix <= $3)
                     ) AND (
                         job.repo_id IS NULL OR ROW(
                             job.incarnation_id, job.repo_version,
@@ -156,7 +131,10 @@ impl JobStore {
                                 repository.incarnation_id, repository.content_version,
                                 head.head_oid, $2
                             ), FALSE) AS job_current,
-                            COALESCE({VIEW_PROJECTIONS_DUE}, FALSE) AS projections_due
+                            COALESCE(
+                                {VIEW_PROJECTIONS_UNSETTLED} AND graph.updated_at_unix <= $3,
+                                FALSE
+                            ) AS projections_due
                         FROM scope_repositories repository
                         JOIN {HEAD_LATERAL}
                         {FULL_VIEW_GRAPH_JOIN}

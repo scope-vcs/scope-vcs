@@ -1,6 +1,6 @@
-use super::joined_rows::{joined, prefixed_columns};
+use super::sql::{joined_member_permissions, repo_columns};
 use super::{RepositoryStore, begin_metadata_read_snapshot, entities};
-use crate::db::integer_columns::IntColExt;
+use crate::db::sql::IntColExt;
 use crate::db::sql::{PgConnExt, RowExt};
 use crate::error::PostgresError;
 use scope_domain::{
@@ -12,8 +12,8 @@ use scope_domain::{
     views::ViewId,
 };
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait, FromQueryResult, IdenStatic,
-    QueryFilter, QueryResult, QuerySelect,
+    ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait, FromQueryResult, QueryFilter,
+    QueryResult, QuerySelect,
 };
 
 #[derive(FromQueryResult)]
@@ -288,15 +288,7 @@ fn access_context(
     viewer_user_id: Option<&str>,
 ) -> Result<RepositoryAccessContext, PostgresError> {
     let record = AccessRow::from_query_result(row, "r_")?.try_into_domain()?;
-    let permissions = if joined(row, "m_repo_id")? {
-        Some(
-            entities::repository_member::Model::from_query_result(row, "m_")?
-                .try_into_domain()?
-                .permissions,
-        )
-    } else {
-        None
-    };
+    let permissions = joined_member_permissions(row)?;
     let config: scope_domain::repo_config::RepoConfig =
         super::decode_json(row.col("repo_config")?)?;
     let access = viewer_user_id.map_or_else(
@@ -339,13 +331,8 @@ fn access_sql() -> &'static str {
     static MEMBERSHIP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     MEMBERSHIP.get_or_init(|| {
         let membership = format!(
-            "SELECT {}, repo.repo_config, {}",
-            access_columns()
-                .iter()
-                .map(|column| format!("repo.\"{0}\" AS \"r_{0}\"", column.as_str()))
-                .collect::<Vec<_>>()
-                .join(", "),
-            prefixed_columns::<entities::repository_member::Column>("member", "m_"),
+            "SELECT repo.repo_config, {}",
+            repo_columns(&access_columns())
         );
         format!(
             "{membership}

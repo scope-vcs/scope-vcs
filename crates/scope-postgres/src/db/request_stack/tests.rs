@@ -1,10 +1,10 @@
 use super::*;
-use crate::db::MetadataStore;
 use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::{MetadataStore, requests::tests::revision_input};
 use scope_domain::{
     requests::{
         RecordRequestRevisionInput, RequestActorRole, RequestAutoMergeStopReason,
-        RequestRevisionGitFacts, RequestStackStatus, StartRequestInput,
+        RequestStackStatus, StartRequestInput,
     },
     views::ViewId,
 };
@@ -25,22 +25,10 @@ fn input(request: &Request, head: &str, event: &str, now: u64) -> RecordRequestR
             .collect::<String>()[..40]
             .to_string()
     };
-    let head = encoded.as_str();
+    let old_head = &request.change().unwrap().head_oid;
     RecordRequestRevisionInput {
-        new_base: None,
-        new_base_stack_depth: None,
-        request_id: request.id.clone(),
-        actor_user_id: "user_owner".into(),
-        expected_old_head_oid: Some(request.change().unwrap().head_oid.clone()),
-        new_head_oid: head.into(),
-        git_facts: RequestRevisionGitFacts {
-            contains_old_head: true,
-            contained_main_oid: None,
-            contained_main_descends_from_base: false,
-        },
-        event_id: event.into(),
-        body: None,
         now_unix: now,
+        ..revision_input(&request.id, "user_owner", old_head, &encoded, event)
     }
 }
 

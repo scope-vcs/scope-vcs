@@ -2,10 +2,10 @@ use super::{
     AuthInvalidation,
     auth::load_user_by_id,
     auth_invalidations::notify_auth_invalidation,
-    cli_auth_results::{CliSessionSummary, NewCliSession},
+    cli_auth::{CliSessionSummary, NewCliSession},
     entities,
 };
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt};
+use crate::db::{sql::IntColExt, sql::PgConnExt};
 use crate::error::PostgresError;
 use scope_domain::account::{
     SessionIdentity,

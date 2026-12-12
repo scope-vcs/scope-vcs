@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::integer_columns::IntColExt;
+use crate::db::sql::IntColExt;
 
 pub(crate) mod repository {
     use super::*;

@@ -1,5 +1,5 @@
 use super::super::{RepositoryStore, github::read_queue::GitHubReadQueue};
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt};
+use crate::db::{sql::IntColExt, sql::PgConnExt};
 use crate::error::PostgresError;
 use sea_orm::FromQueryResult;
 

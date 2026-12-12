@@ -3,7 +3,7 @@ use super::super::{
     request_discussion_actors::save_github_accounts,
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt};
+use crate::db::{sql::IntColExt, sql::PgConnExt};
 use crate::error::PostgresError;
 use scope_domain::github::account::GitHubAccount;
 use sea_orm::{ConnectionTrait, FromQueryResult, TransactionTrait};

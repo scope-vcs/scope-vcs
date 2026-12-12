@@ -1,6 +1,6 @@
 use super::{
     AuthStore, acquire_aggregate_lock,
-    cli_auth_results::{
+    cli_auth::{
         CliSessionRotation, DeviceLoginPoll, NewCliSession, StartDeviceLoginCommand,
         VerifiedCliSession,
     },
@@ -11,7 +11,7 @@ use super::{
     },
     entities,
 };
-use crate::db::integer_columns::IntColExt;
+use crate::db::sql::IntColExt;
 use crate::error::PostgresError;
 use scope_domain::{
     account::SessionIdentity, account::UserAccount, account::cli_auth as cli_auth_rules,

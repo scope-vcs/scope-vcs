@@ -1,16 +1,22 @@
 use super::{
     GeneratedIdKind, RepositoryStore, acquire_aggregate_lock, entities, generated_ids::generate_id,
-    repository_from_model, repository_rows::insert_repository,
-    request_media::tombstone_repository_attachments, request_rows::requests_by_repo_id,
+    repository_access::repository_access, repository_from_model,
+    repository_rows::insert_repository, request_media::tombstone_repository_attachments,
+    request_rows::requests_by_repo_id,
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::sql::IntColExt;
 use crate::error::PostgresError;
 use scope_domain::{
     repo_actions::{create_repo as create_repo_command, delete_repo as delete_repo_command},
-    repository::{Repository, RepositoryIncarnation, repo_id},
+    repo_metadata::update_repo_metadata,
+    repository::{RepoRecord, Repository, RepositoryIncarnation, repo_id},
     views::ZoneId,
 };
-use sea_orm::{ColumnTrait, DatabaseTransaction, EntityTrait, QueryFilter, TransactionTrait};
+use sea_orm::{
+    ActiveModelTrait, ActiveValue::Set, ColumnTrait, DatabaseTransaction, EntityTrait, QueryFilter,
+    TransactionTrait,
+};
 
 #[cfg(test)]
 use super::MetadataStore;
@@ -136,6 +142,48 @@ async fn lock_requests_for_repo_postgres(
     }
     Ok(())
 }
+pub struct RepositoryMetadataUpdate {
+    pub record: RepoRecord,
+    pub changed: bool,
+}
+
+impl RepositoryStore {
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "update_repository_metadata"))]
+    pub async fn update_repository_metadata(
+        &self,
+        owner: &str,
+        name: &str,
+        user_id: &str,
+        description: Option<String>,
+        website_url: Option<String>,
+    ) -> Result<RepositoryMetadataUpdate, PostgresError> {
+        let repo_id = repo_id(owner, name);
+        let tx = self.db.begin().await?;
+        lock_repository(&tx, &repo_id, RepositoryLock::Lifecycle).await?;
+        let mut repository = repository_access(&tx, &repo_id, Some(user_id))
+            .await?
+            .ok_or_else(|| PostgresError::not_found(format!("repo {owner}/{name} not found")))?;
+        let changed = update_repo_metadata(&mut repository, description, website_url)?;
+        if changed {
+            let record = &repository.record;
+            entities::repository::ActiveModel {
+                id: Set(repo_id),
+                description: Set(record.description.clone()),
+                website_url: Set(record.website_url.clone()),
+                change_version: Set(record.change_version.to_i64("repository change version")?),
+                ..Default::default()
+            }
+            .update(&tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(RepositoryMetadataUpdate {
+            record: repository.record,
+            changed,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

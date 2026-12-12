@@ -1,3 +1,4 @@
+use super::request_checks::RequestChecksMutation;
 use super::{
     RequestStore, entities,
     request_checks::{
@@ -6,12 +7,11 @@ use super::{
     },
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
-use crate::db::sql::PgConnExt;
+use crate::db::{sql::IntColExt, sql::PgConnExt};
 use crate::error::PostgresError;
+use scope_domain::repository::RepositoryIncarnation;
 use scope_domain::requests::{GitHubTestedCommit, Request, RequestCheckPlan};
 use sea_orm::{ConnectionTrait, TransactionTrait};
-
-use super::request_checks::RequestChecksMutation;
 
 #[derive(Clone, Debug)]
 pub struct RebuildCheckCommitCommand {
@@ -170,4 +170,70 @@ pub(super) async fn canonical_main_oid<C: ConnectionTrait>(
     repo_id: &str,
 ) -> Result<Option<String>, PostgresError> {
     super::native_vcs::main_oid(conn, repo_id, None).await
+}
+
+impl RequestStore {
+    pub async fn requests_needing_check_recovery(
+        &self,
+        after_id: Option<&str>,
+        limit: u64,
+    ) -> Result<Vec<Request>, PostgresError> {
+        self.db.as_ref().pg_model_all::<entities::request::Model>(r#"SELECT request.* FROM scope_requests request
+             LEFT JOIN scope_request_check_evaluations evaluation ON evaluation.id = request.current_check_evaluation_id
+             LEFT JOIN LATERAL (
+               SELECT state.main_oid FROM scope_vcs_main_states state
+               WHERE state.repo_id = request.repo_id ORDER BY state.repo_seq DESC LIMIT 1
+             ) native_head ON TRUE
+             WHERE request.merged_at_unix IS NULL AND request.closed_at_unix IS NULL
+               AND ($1::text IS NULL OR request.id > $1)
+               AND EXISTS (SELECT 1 FROM scope_request_revisions revision WHERE revision.request_id = request.id AND revision.new_head_oid = request.head_oid)
+               AND (evaluation.request_id IS NULL
+                    OR (evaluation.state = 'started' AND evaluation.check_private_main_oid IS NOT NULL
+                        AND evaluation.check_private_main_oid IS DISTINCT FROM native_head.main_oid)
+                    OR (evaluation.changes_github_workflows IS NULL AND jsonb_array_length(evaluation.checks) > 0))
+             ORDER BY request.id LIMIT $2"#, [after_id.map(str::to_string).into(), limit.to_i64("request check recovery page size")?.into()]).await?
+          .into_iter().map(entities::request::Model::try_into_domain).collect()
+    }
+
+    pub async fn record_request_workflow_changes(
+        &self,
+        incarnation: &RepositoryIncarnation,
+        request: &Request,
+        changed: bool,
+    ) -> Result<bool, PostgresError> {
+        let tx = self.db.begin().await?;
+        lock_repository(&tx, incarnation.repository_id(), RepositoryLock::Work).await?;
+        super::acquire_aggregate_lock(&tx, "request", &request.id).await?;
+        let repo = super::repository_access::load_repo_record(&tx, &request.repo_id).await?;
+        let current = super::request_rows::request_by_id(&tx, &request.id).await?;
+        if !repo.is_some_and(|repo| repo.incarnation() == *incarnation)
+            || !current.is_some_and(|current| {
+                current
+                    .change
+                    .as_ref()
+                    .zip(request.change.as_ref())
+                    .is_some_and(|(current, request)| {
+                        current.head_oid == request.head_oid
+                            && current.base == request.base
+                            && current.base_version == request.base_version
+                    })
+                    && !current.is_terminal()
+            })
+        {
+            return Ok(false);
+        }
+        let Some(mut evaluation) = super::request_checks::evaluation_for_head(
+            &tx,
+            &request.id,
+            &request.change()?.head_oid,
+        )
+        .await?
+        .filter(|evaluation| evaluation.changes_github_workflows.is_none()) else {
+            return Ok(false);
+        };
+        evaluation.changes_github_workflows = Some(changed);
+        super::request_checks::save_evaluation(&tx, &evaluation).await?;
+        tx.commit().await?;
+        Ok(true)
+    }
 }
