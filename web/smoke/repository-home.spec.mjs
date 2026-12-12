@@ -4,13 +4,16 @@ import { assertMobileFilesCollapsed, baseUrl, repoPath, requestRepoPath, waitFor
 
 const viewport = { width: 1280, height: 900 }
 
-test('Home shows only the README and Browse code opens the file tree', async () => {
+test('Home shows visible updates and the README before opening the file tree', async () => {
   await withPage(requestRepoPath, async (page) => {
     const readme = page.getByRole('region', { name: 'Repository README' })
     await readme.locator('article h1').waitFor()
     await page.getByRole('button', { name: 'Languages: Markdown 100.0%', exact: true }).waitFor()
     assert.equal(await page.getByLabel('Repository file navigator').count(), 0)
-    assert.equal(await page.getByLabel('Latest repository change', { exact: true }).count(), 0)
+    const updates = page.getByRole('region', { name: 'Latest updates' })
+    await updates.getByRole('link').first().waitFor()
+    assert.match(await updates.getByRole('link').first().getAttribute('href'), /\/updates\//)
+    assert.equal(await page.getByRole('link', { name: 'Manage access' }).count(), 0)
     assert.equal(await page.getByRole('alert').count(), 0)
     assert.equal(await page.getByRole('button', { name: 'Request public feedback' }).count(), 0)
     const browse = page.getByRole('link', { name: 'Browse code', exact: true })

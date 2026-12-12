@@ -34,7 +34,7 @@ type RepositorySearchGroup = {
 const SUMMARY_LIMIT = 5
 const FILTERED_LIMIT = 30
 
-export function historyEntryOpensCode(entry: Pick<HistoryEntrySummaryResponse, 'kind'>) {
+export function isCodeUpdate(entry: Pick<HistoryEntrySummaryResponse, 'kind'>) {
   return entry.kind === 'push' || entry.kind === 'merged_request'
 }
 
@@ -111,7 +111,7 @@ export function repositorySearchGroups({
     })
   }
   if (filter === 'files' || (filter === 'all' && needle)) {
-    const { shown, total } = matchingRepositoryFiles(files, needle)
+    const { shown, total } = matchingRepositoryFiles(files, query.trim())
     groups.push({
       id: 'files',
       label: repositoryFilesLabel(version),
@@ -132,6 +132,11 @@ const REPOSITORY_FILE_MATCH_LIMIT = 100
 
 function matchingRepositoryFiles<T extends RepositoryPath>(files: readonly T[], query: string) {
   const needle = query.trim().toLowerCase()
-  const matches = files.filter((file) => displayRouteFilePath(file.path).toLowerCase().includes(needle))
+  const matches = files.filter((file) => {
+    const path = displayRouteFilePath(file.path)
+    if (query === './') return !path.includes('/')
+    if (query.startsWith('./')) return path.startsWith(query.slice(2))
+    return path.toLowerCase().includes(needle)
+  })
   return { shown: matches.slice(0, REPOSITORY_FILE_MATCH_LIMIT), total: matches.length }
 }

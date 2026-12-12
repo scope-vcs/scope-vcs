@@ -2,8 +2,10 @@ import type { RepoParams } from '@/api/types'
 import type { RepoSummaryResponse } from '@/api/types.generated'
 import { DiffStatSummary } from '@/components/diff-stat'
 import { NavigationSearch } from '@/components/navigation-search'
+import { historyEntryKindLabel } from '@/features/history/history-row-labels'
 import { RelativeTimestamp } from '@/components/timestamp'
 import { Button } from '@/components/ui/button'
+import { Select } from '@/components/ui/select'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { diffStatWithChanges } from '@/lib/diff-stat'
 import { resourceErrorMessage, useCachedResource } from '@/lib/use-cached-resource'
@@ -23,7 +25,7 @@ import { useViewingAs } from '../repo-detail/use-viewing-as'
 import { requestBacklogSource } from '../requests/backlog/request-backlog-model'
 import { actorHandle } from '../requests/detail/request-actor'
 import {
-  historyEntryOpensCode,
+  isCodeUpdate,
   repositorySearchFeed,
   repositorySearchIncludesAsks,
   repositorySearchGroups,
@@ -50,14 +52,14 @@ export function RepositorySearch({ params, repo }: { params: RepoParams; repo: R
   const { view } = useViewingAs()
   const pathname = useLocation({ select: (location) => location.pathname })
   const routeSearch = useSearch({ strict: false })
+  const browsingCode = pathname.split('/').filter(Boolean)[2] === 'code'
   const version = useMemo(
     () => repositoryVersion(parseRepositoryVersionSearch(routeSearch)),
     [routeSearch],
   )
   const [open, setOpen] = useState(false)
-  const [query, setQuery] = useState('')
   const [settledQuery, setSettledQuery] = useState('')
-  const { filter, setFilter } = useRepositorySearch()
+  const { filter, setFilter, query, setQuery } = useRepositorySearch()
   const [activeIndex, setActiveIndex] = useState(0)
   const [more, setMore] = useState<{ error: string | null; loading: boolean }>({ error: null, loading: false })
   const rootRef = useRef<HTMLDivElement>(null)
@@ -113,6 +115,13 @@ export function RepositorySearch({ params, repo }: { params: RepoParams; repo: R
   useEffect(() => {
     listRef.current?.querySelector('[data-active="true"]')?.scrollIntoView({ block: 'nearest' })
   }, [active])
+
+  function changeFilter(value: string) {
+    const option = FILTERS.find((item) => item.value === value)
+    if (!option) return
+    setFilter(option.value)
+    setActiveIndex(0)
+  }
 
   function close() {
     setOpen(false)
@@ -192,15 +201,14 @@ export function RepositorySearch({ params, repo }: { params: RepoParams; repo: R
       />
       {open && (
         <div className="absolute inset-x-0 top-full z-50 mt-1.5 overflow-hidden rounded-lg border border-border bg-popover text-popover-foreground shadow-[var(--shadow-pop)]">
-          <div className="overflow-x-auto p-2">
+          <div className="@container p-2">
+            <Select aria-label="Search filter" className="w-full @[29rem]:hidden" onChange={(event) => changeFilter(event.target.value)} value={filter}>
+              {FILTERS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+            </Select>
             <ToggleGroup
+              className="hidden @[29rem]:inline-flex"
               aria-label="Search filter"
-              onValueChange={(value) => {
-                if (value) {
-                  setFilter(value as RepositorySearchFilter)
-                  setActiveIndex(0)
-                }
-              }}
+              onValueChange={changeFilter}
               type="single"
               value={filter}
             >
@@ -230,6 +238,7 @@ export function RepositorySearch({ params, repo }: { params: RepoParams; repo: R
                   return (
                     <SearchRow
                       active={rowActive}
+                      browsingCode={browsingCode}
                       file={typeof routeSearch.file === 'string' ? routeSearch.file : undefined}
                       id={`${listId}-${row.id}`}
                       key={row.id}
@@ -270,6 +279,7 @@ export function RepositorySearch({ params, repo }: { params: RepoParams; repo: R
 
 function SearchRow({
   active,
+  browsingCode,
   file,
   id,
   onNavigate,
@@ -279,6 +289,7 @@ function SearchRow({
   version,
 }: {
   active: boolean
+  browsingCode: boolean
   file: string | undefined
   id: string
   onNavigate: () => void
@@ -319,7 +330,7 @@ function SearchRow({
         <span className="font-mono">{request.handle}</span> · {actorHandle(author)}
       </RowBody>
     )
-    return request.change ? (
+    return browsingCode && request.change ? (
       <Link {...shared} params={params} search={{ file, request: request.id }} to="/$owner/$repo/code">
         {body}
       </Link>
@@ -351,13 +362,13 @@ function SearchRow({
   const [firstLine = ''] = entry.message.split('\n', 1)
   const title = firstLine === '' ? 'Repository updated' : firstLine
   const body = (
-    <RowBody icon={historyEntryOpensCode(entry) ? <History /> : <Eye />} title={title}>
-      {historyKindLabel(entry.kind)}
+    <RowBody icon={isCodeUpdate(entry) ? <History /> : <Eye />} title={title}>
+      {historyEntryKindLabel(entry.kind)}
       {entry.author ? ` · ${entry.author}` : ''}
       {entry.occurred_at_unix !== null && <> · <RelativeTimestamp value={entry.occurred_at_unix} /></>}
     </RowBody>
   )
-  return historyEntryOpensCode(entry) ? (
+  return browsingCode && isCodeUpdate(entry) ? (
     <Link {...shared} params={params} search={{ file, update: entry.source_id }} to="/$owner/$repo/code">
       {body}
     </Link>
@@ -389,10 +400,4 @@ function RowBody({
       {children && <span className="col-start-2 col-end-4 min-w-0 truncate text-xs text-muted-foreground">{children}</span>}
     </>
   )
-}
-
-function historyKindLabel(kind: 'push' | 'merged_request' | 'visibility_change' | 'views_change') {
-  if (kind === 'push') return 'Push'
-  if (kind === 'merged_request') return 'Merge'
-  return kind === 'views_change' ? 'Views' : 'Visibility'
 }

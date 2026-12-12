@@ -5,11 +5,13 @@ import { ArrowLeft, ChevronLeft, ChevronRight } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 export function UpdateNavigation({
+  snapshot,
   newer,
   older,
   params,
   viewingAs,
 }: {
+  snapshot?: string
   newer: string | null
   older: string | null
   params: RepoParams
@@ -22,9 +24,14 @@ export function UpdateNavigation({
         params={params}
         to="/$owner/$repo"
       >
-        <ArrowLeft aria-hidden="true" className="size-3.5" /> Code
+        <ArrowLeft aria-hidden="true" className="size-3.5" /> Home
       </Link>
       <span className="ml-auto flex flex-wrap items-center justify-end gap-x-3 gap-y-2">
+        {snapshot && (
+          <Link className="py-1 font-medium hover:underline" params={params} search={{ update: snapshot }} to="/$owner/$repo/code">
+            Browse this version
+          </Link>
+        )}
         {viewingAs}
         <span className="flex items-center gap-1">
           <NeighborLink entryId={older} params={params}>

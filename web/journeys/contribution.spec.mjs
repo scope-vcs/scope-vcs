@@ -104,7 +104,6 @@ test('a CLI contribution is discussed and merged in the browser', async () => {
   await waitForClientHydration(search)
   await search.fill(name)
   await maintainer.page.getByRole('option', { name: new RegExp(name) }).click()
-  await clickAfterHydration(maintainer.page.getByRole('link', { name: 'Open request', exact: true }))
   await maintainer.page.waitForURL(`**${repoPath}/requests/${id}`)
 
   const question = `Why this file? (${runId})`

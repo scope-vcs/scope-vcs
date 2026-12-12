@@ -1,6 +1,7 @@
 import type { RepoParams, ReviewDiffRenderBudget } from '@/api/types'
 import { WorkbenchPane } from '@/components/page-header'
 import { useRepoLayout, useRepoScope } from '@/features/repo-detail/repo-layout-context'
+import { isCodeUpdate } from '@/features/repo-search/repository-search-model'
 import { useReviewFileDiffResource } from '@/features/review/review-file-diff-resource'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { loadHistoryEntry, loadHistoryEntryFileDiff } from '@/routes/-repo-history-actions'
@@ -46,6 +47,7 @@ export function UpdatePage(props: UpdatePageProps) {
   return (
     <WorkbenchPane>
       <UpdateNavigation
+        snapshot={detail && isCodeUpdate(detail) ? detail.source_id : undefined}
         viewingAs={<RepoViewingAsPicker compact />}
         newer={detail?.newer_source_id ?? null}
         older={detail?.older_source_id ?? null}

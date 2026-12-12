@@ -128,7 +128,6 @@ function RunsCiEmptyState({
     github: settings.value?.github ?? null,
     maintainer,
   })
-  if (offer.kind === 'none') return <EmptyState icon={<TerminalSquare />} title="No runs yet" />
 
   async function connect() {
     setError(null)
@@ -144,13 +143,15 @@ function RunsCiEmptyState({
   return (
     <div>
       <EmptyState
-        action={offer.canConnect ? (
+        action={offer.kind === 'connect' && offer.canConnect ? (
           <Button disabled={pending} onClick={() => void connect()} size="sm" type="button">
             {pending ? <LoaderCircle className="size-3.5 animate-spin" /> : <Plug className="size-3.5" />}
             <span>Connect GitHub</span>
           </Button>
         ) : undefined}
-        description={RUNS_COME_FROM_GITHUB}
+        description={offer.kind === 'connect' ? RUNS_COME_FROM_GITHUB
+          : github.configured ? 'GitHub Actions runs will appear here when a workflow starts.'
+            : 'GitHub Actions is unavailable on this server.'}
         icon={<TerminalSquare />}
         title="No runs yet"
       />

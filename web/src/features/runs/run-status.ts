@@ -12,6 +12,9 @@ const TONES: Record<string, RunTone> = {
   queued: 'waiting',
   running: 'running',
   skipped: 'inert',
+  neutral: 'inert',
+  cancelled: 'inert',
+  stale: 'inert',
   succeeded: 'success',
 }
 

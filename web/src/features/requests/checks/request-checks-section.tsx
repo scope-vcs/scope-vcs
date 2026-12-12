@@ -96,7 +96,7 @@ export function RequestChecksSection({
 
 function RequestCheckTrack({ params, summary }: { params: RepoParams; summary: RequestChecksSummary }) {
   const { status } = summary
-  const label = status?.tone === 'success' ? 'Checks passed' : status?.text
+  const label = status?.text
   const labelClass = cn('shrink-0 font-medium', status?.tone === 'danger' && 'text-danger-strong')
   if (!summary.track.length) return label ? <span className={labelClass}>{label}</span> : null
   return (
@@ -172,7 +172,9 @@ function ResultRow({ params, row }: { params: RepoParams; row: RequestCheckRow }
         <span className={cn('block break-words', row.tone === 'inert' && 'text-muted-foreground')}>{row.leaf}</span>
         {row.parents.length ? <span className="block break-words text-xs text-muted-foreground">{row.parents.join(' / ')}</span> : null}
       </span>
-      {row.reason ? <span className="shrink-0 text-xs text-danger-strong">{row.reason}</span> : null}
+      {row.reason || row.tone === 'inert' ? (
+        <span className={cn('shrink-0 text-xs', row.tone === 'danger' ? 'text-danger-strong' : 'text-muted-foreground')}>{row.reason ?? row.state}</span>
+      ) : null}
       <ChevronRight aria-hidden="true" className={cn('size-3 shrink-0', row.run ? 'opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100' : 'invisible')} />
     </>
   )

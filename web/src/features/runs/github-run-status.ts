@@ -13,13 +13,13 @@ const GITHUB_STATUS: Record<GitHubCheckStatus, GitHubRunResult> = {
 
 const GITHUB_CONCLUSION: Record<GitHubCheckConclusion, GitHubRunResult> = {
   success: { state: 'succeeded', label: 'succeeded' },
-  neutral: { state: 'succeeded', label: 'neutral' },
+  neutral: { state: 'neutral', label: 'neutral' },
   skipped: { state: 'skipped', label: 'skipped' },
   failure: { state: 'failed', label: 'failed' },
-  cancelled: { state: 'failed', label: 'cancelled' },
+  cancelled: { state: 'cancelled', label: 'cancelled' },
   timed_out: { state: 'failed', label: 'timed out' },
   action_required: { state: 'failed', label: 'action required' },
-  stale: { state: 'failed', label: 'stale' },
+  stale: { state: 'stale', label: 'stale' },
   startup_failure: { state: 'failed', label: 'startup failure' },
 }
 
