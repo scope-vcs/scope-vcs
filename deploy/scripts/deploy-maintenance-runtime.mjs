@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { assertDeploymentImage } from './railway-artifact.mjs';
 import { readRailway } from './railway-read.mjs';
-import { mutateRailway } from './railway-client.mjs';
+import { isolatedRailwayEnv, mutateRailway } from './railway-client.mjs';
 
 const runtimeImage = /^ghcr\.io\/scope-vcs\/scope-vcs\/railway-private-maintenance@sha256:[a-f0-9]{64}$/;
 const apiImage = /^ghcr\.io\/scope-vcs\/scope-vcs\/railway-private-api@sha256:[a-f0-9]{64}$/;
@@ -93,8 +93,7 @@ export async function deployMaintenanceRuntime({ manifest, environment, receipt,
 }
 
 export function railwayClient(env, execute = execFileSync) {
-  const isolated = { ...env };
-  if (isolated.RAILWAY_API_TOKEN) delete isolated.RAILWAY_TOKEN;
+  const isolated = isolatedRailwayEnv(env);
   if (!isolated.RAILWAY_API_TOKEN && !isolated.RAILWAY_TOKEN) throw new Error('A Railway mutation token is required.');
   return (query, variables) => {
     const input = JSON.stringify(variables);

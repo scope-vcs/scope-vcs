@@ -78,24 +78,3 @@ export function normalizedRates({ ok, bytes, logicalBytes }, elapsedSeconds) {
     logicalBytesPerOperation: round(logicalBytes / Math.max(1, ok)),
   };
 }
-
-export function normalizeProcessMeasurement(measurement, inputBytes, outputBytes) {
-  const inputMiB = inputBytes / MIB;
-  const wallSeconds = measurement.wallMs / 1000;
-  return {
-    inputBytes,
-    outputBytes,
-    wallMsPerMiB: inputMiB > 0 ? round(measurement.wallMs / inputMiB) : null,
-    cpuMsPerMiB: inputMiB > 0 ? round(measurement.cpuMs / inputMiB) : null,
-    inputMiBPerSecond: wallSeconds > 0 ? round(inputMiB / wallSeconds) : null,
-    outputToInputRatio: inputBytes > 0 ? round(outputBytes / inputBytes) : null,
-  };
-}
-
-export function bytesLabel(bytes) {
-  if (!Number.isFinite(bytes)) return 'n/a';
-  if (bytes >= 1024 ** 3) return `${round(bytes / 1024 ** 3)} GiB`;
-  if (bytes >= MIB) return `${round(bytes / MIB)} MiB`;
-  if (bytes >= 1024) return `${round(bytes / 1024)} KiB`;
-  return `${bytes} B`;
-}

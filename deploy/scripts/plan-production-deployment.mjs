@@ -98,7 +98,7 @@ function pathsSinceSuccessfulDeployments(revisions, head) {
   }));
 }
 
-function argument(name, fallback = "") {
+export function argument(name, fallback = "") {
   const index = process.argv.indexOf(name);
   return index === -1 ? fallback : process.argv[index + 1] ?? fallback;
 }

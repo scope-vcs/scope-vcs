@@ -12,6 +12,15 @@ export function killCommandTree(child) {
   }
 }
 
+export function trapInterrupts(activeCommands, onInterrupt) {
+  const interrupt = () => {
+    onInterrupt();
+    for (const child of activeCommands) killCommandTree(child);
+  };
+  process.once('SIGINT', interrupt);
+  process.once('SIGTERM', interrupt);
+}
+
 export function execute(program, args, options = {}) {
   return new Promise((resolveCommand) => {
     const child = spawn(program, args, {
@@ -58,7 +67,7 @@ export function execute(program, args, options = {}) {
       input?.destroy();
       options.activeCommands?.delete(child);
       resolveCommand({
-        code, signal, error, timedOut, firstByteMs, stdoutBytes, stderrBytes,
+        ok: code === 0 && !error && !timedOut, code, signal, error, timedOut, firstByteMs, stdoutBytes, stderrBytes,
         stdout: Buffer.concat(stdout).toString('utf8'),
         stderr: Buffer.concat(stderr).toString('utf8'),
       });

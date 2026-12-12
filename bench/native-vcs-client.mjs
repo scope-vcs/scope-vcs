@@ -29,35 +29,38 @@ export class NativeVcsClient {
     return nativeVcsPath(this.view, this.owner, this.repo, action);
   }
 
-  async request(method, action, body = undefined, started = performance.now()) {
+  async #send(method, action, headers, body, started, read) {
     const path = this.path(action);
-    const headers = { accept: 'application/json' };
     if (this.token) headers.authorization = `Bearer ${this.token}`;
     const binary = Buffer.isBuffer(body);
     const payload = body === undefined || binary ? body : JSON.stringify(body);
     if (payload !== undefined) headers['content-type'] = binary ? UPLOAD_CONTENT_TYPE : 'application/json';
+    const requestBytes = payload ? Buffer.byteLength(payload) : 0;
     try {
       const response = await this.fetchImpl(`${this.apiUrl}${path}`, {
         method, headers, body: payload, signal: AbortSignal.timeout(Math.max(1, Math.ceil(this.timeoutMs))),
       });
       const ttfbMs = performance.now() - started;
-      const text = await response.text();
-      let json = null;
-      try { json = text ? JSON.parse(text) : null; } catch { json = null; }
-      const durationMs = performance.now() - started;
-      const detail = text.trim().replace(/\s+/g, ' ').slice(0, 500);
-      return {
-        ok: response.ok, status: response.status, json, text, ttfbMs, durationMs, completionMs: durationMs,
-        bytes: Buffer.byteLength(text) + (payload ? Buffer.byteLength(payload) : 0),
-        error: response.ok ? null : `${method} ${path}: HTTP ${response.status}${detail ? ` ${detail}` : ''}`,
-      };
+      const content = await read(response);
+      return { path, requestBytes, response, content, ttfbMs, durationMs: performance.now() - started };
     } catch (error) {
-      const durationMs = performance.now() - started;
+      return { requestBytes, durationMs: performance.now() - started, failure: `${method} ${path}: ${error?.message || error}` };
+    }
+  }
+
+  async request(method, action, body = undefined, started = performance.now()) {
+    const sent = await this.#send(method, action, { accept: 'application/json' }, body, started, readJson);
+    const { response, content: { text, json } = {}, ttfbMs, durationMs } = sent;
+    if (sent.failure) {
       return {
         ok: false, status: null, json: null, text: '', ttfbMs: durationMs, durationMs, completionMs: durationMs,
-        bytes: 0, error: `${method} ${path}: ${error?.message || error}`,
+        bytes: 0, error: sent.failure,
       };
     }
+    return {
+      ok: response.ok, status: response.status, json, text, ttfbMs, durationMs, completionMs: durationMs,
+      bytes: Buffer.byteLength(text) + sent.requestBytes, error: response.ok ? null : httpError(method, sent.path, response.status, text),
+    };
   }
 
   async openPage(body, started) {
@@ -107,37 +110,24 @@ export class NativeVcsClient {
   }
 
   async requestFrames(method, action, body = undefined, started = performance.now()) {
-    const path = this.path(action);
     const headers = { accept: 'application/octet-stream', [OBJECT_FRAMES_VERSION_HEADER]: String(OBJECT_FRAMES_VERSION_V2) };
-    if (this.token) headers.authorization = `Bearer ${this.token}`;
-    const payload = body === undefined ? undefined : JSON.stringify(body);
-    if (payload !== undefined) headers['content-type'] = 'application/json';
-    const requestBytes = payload ? Buffer.byteLength(payload) : 0;
-    try {
-      const response = await this.fetchImpl(`${this.apiUrl}${path}`, {
-        method, headers, body: payload, signal: AbortSignal.timeout(Math.max(1, Math.ceil(this.timeoutMs))),
-      });
-      const ttfbMs = performance.now() - started;
-      const raw = Buffer.from(await response.arrayBuffer());
-      const durationMs = performance.now() - started;
-      const base = {
-        status: response.status, body: raw, bytes: raw.byteLength, requestBytes, ttfbMs, durationMs, completionMs: durationMs,
-      };
-      if (!response.ok) {
-        const detail = raw.toString('utf8').trim().replace(/\s+/g, ' ').slice(0, 500);
-        return { ...base, ok: false, objects: [], text: raw.toString('utf8'), error: `${method} ${path}: HTTP ${response.status}${detail ? ` ${detail}` : ''}` };
-      }
-      try {
-        return { ...base, ok: true, objects: decodeObjectFrames(raw), error: null };
-      } catch (error) {
-        return { ...base, ok: false, objects: [], error: `${method} ${path}: ${error.message}` };
-      }
-    } catch (error) {
-      const durationMs = performance.now() - started;
+    const sent = await this.#send(method, action, headers, body, started, async (response) => Buffer.from(await response.arrayBuffer()));
+    const { response, content: raw, requestBytes, ttfbMs, durationMs } = sent;
+    if (sent.failure) {
       return {
         ok: false, status: null, body: Buffer.alloc(0), objects: [], bytes: 0, requestBytes, ttfbMs: durationMs, durationMs,
-        completionMs: durationMs, error: `${method} ${path}: ${error?.message || error}`,
+        completionMs: durationMs, error: sent.failure,
       };
+    }
+    const base = { status: response.status, body: raw, bytes: raw.byteLength, requestBytes, ttfbMs, durationMs, completionMs: durationMs };
+    if (!response.ok) {
+      const text = raw.toString('utf8');
+      return { ...base, ok: false, objects: [], text, error: httpError(method, sent.path, response.status, text) };
+    }
+    try {
+      return { ...base, ok: true, objects: decodeObjectFrames(raw), error: null };
+    } catch (error) {
+      return { ...base, ok: false, objects: [], error: `${method} ${sent.path}: ${error.message}` };
     }
   }
 
@@ -166,7 +156,7 @@ export class NativeVcsClient {
   async getObjects(objectIds, started = performance.now(), sizes = new Map()) {
     const totals = { ok: true, status: 200, objects: [], bytes: 0, requestBytes: 0, batches: 0, error: null };
     let last = null;
-    for (const batch of objectBatches([...new Set(objectIds)], sizes)) {
+    for (const batch of sizedBatches([...new Set(objectIds)], (id) => sizes.get(id) || 0, MAX_WANTED_OBJECTS, OBJECT_FETCH_BATCH_BYTES)) {
       last = await this.objectsBatch(batch, started);
       totals.batches += 1;
       totals.bytes += last.bytes;
@@ -326,18 +316,28 @@ export class NativeVcsClient {
   }
 }
 
-export function objectBatches(ids, sizes = new Map(), maxIds = MAX_WANTED_OBJECTS, maxBytes = OBJECT_FETCH_BATCH_BYTES) {
+async function readJson(response) {
+  const text = await response.text();
+  try { return { text, json: text ? JSON.parse(text) : null }; } catch { return { text, json: null }; }
+}
+
+function httpError(method, path, status, text) {
+  const detail = text.trim().replace(/\s+/g, ' ').slice(0, 500);
+  return `${method} ${path}: HTTP ${status}${detail ? ` ${detail}` : ''}`;
+}
+
+export function sizedBatches(items, sizeOf, maxCount, maxBytes) {
   const batches = [];
   let current = [];
   let bytes = 0;
-  for (const id of ids) {
-    const size = sizes.get(id) || 0;
-    if (current.length && (current.length >= maxIds || bytes + size > maxBytes)) {
+  for (const item of items) {
+    const size = sizeOf(item);
+    if (current.length && (current.length >= maxCount || bytes + size > maxBytes)) {
       batches.push(current);
       current = [];
       bytes = 0;
     }
-    current.push(id);
+    current.push(item);
     bytes += size;
   }
   if (current.length) batches.push(current);
@@ -392,11 +392,5 @@ export function assembleOpenPages(pages) {
 export function openPaths(openResponse) {
   return Object.entries(openResponse?.inline_manifests || {}).flatMap(([zone, encoded]) => (
     decodeManifest(Buffer.from(encoded, 'base64')).map((entry) => ({ zone, ...entry }))
-  ));
-}
-
-export function syncPaths(syncResponse) {
-  return Object.entries(syncResponse?.deltas || {}).flatMap(([zone, deltas]) => (
-    deltas.flatMap((delta) => delta.ops.map((op) => ({ zone, path: op.path, op: op.op })))
   ));
 }

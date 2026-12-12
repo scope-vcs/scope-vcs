@@ -3,15 +3,10 @@
 import { appendFileSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
-import { COMPONENTS } from "./plan-production-deployment.mjs";
+import { COMPONENTS, argument } from "./plan-production-deployment.mjs";
 
 const API_VERSION = "2022-11-28";
 const SOURCE_SHA_PATTERN = /^[0-9a-f]{40}$/;
-
-function argument(name, fallback = "") {
-  const index = process.argv.indexOf(name);
-  return index === -1 ? fallback : process.argv[index + 1] ?? fallback;
-}
 
 async function githubRequest(path, options = {}, fetchImpl = fetch) {
   const token = process.env.GITHUB_TOKEN;

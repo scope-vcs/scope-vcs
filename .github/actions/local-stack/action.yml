@@ -1,0 +1,90 @@
+name: Start seeded local stack
+description: Download the prebuilt local stack, configure the seeded database and Clerk, start the stack, and wait for its seeded request projection.
+inputs:
+  up-args:
+    description: Extra arguments for dev/scope-dev up.
+    required: false
+    default: ''
+  with-cli:
+    description: Also download the prebuilt journey CLI.
+    required: false
+    default: 'false'
+  clerk:
+    description: development to validate and use the Clerk development keys, or headless for a fake publishable key.
+    required: true
+  clerk-publishable-key:
+    required: false
+    default: ''
+  clerk-secret-key:
+    required: false
+    default: ''
+  force-signed-out:
+    description: Force the web app to render signed out.
+    required: false
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      with:
+        name: integration-stack
+        path: ${{ env.SCOPE_DEV_PREBUILT_DIR }}
+
+    - if: inputs.with-cli == 'true'
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      with:
+        name: integration-cli
+        path: ${{ env.SCOPE_DEV_PREBUILT_DIR }}
+
+    - shell: bash
+      env:
+        CLERK: ${{ inputs.clerk }}
+        CLERK_DEVELOPMENT_PUBLISHABLE_KEY: ${{ inputs.clerk-publishable-key }}
+        CLERK_DEVELOPMENT_SECRET_KEY: ${{ inputs.clerk-secret-key }}
+        FORCE_SIGNED_OUT: ${{ inputs.force-signed-out }}
+      run: |
+        chmod +x "$SCOPE_DEV_PREBUILT_DIR"/*
+        printf '%s\n' \
+          'DATABASE_URL=postgres://scope:scope@127.0.0.1:5432/scope_dev' \
+          'SCOPE_DEV_USER_EMAIL=smoke@example.test' \
+          'SCOPE_DEV_USER_HANDLE=dev' > .env.local
+        if [[ "$CLERK" == headless ]]; then
+          clerk_payload="$(printf '%s' 'scope-e2e.clerk.accounts.dev$' | base64 | tr '/+' '_-' | tr -d '=\n')"
+          printf 'VITE_CLERK_PUBLISHABLE_KEY=pk_test_%s\n' "$clerk_payload" > web/.env.local
+          exit 0
+        fi
+        if [[ "$CLERK_DEVELOPMENT_PUBLISHABLE_KEY" != pk_test_* ]]; then
+          echo "::error::Repository secret CLERK_DEVELOPMENT_PUBLISHABLE_KEY must contain a Clerk development publishable key (pk_test_*)."
+          exit 1
+        fi
+        if [[ "$CLERK_DEVELOPMENT_SECRET_KEY" != sk_test_* ]]; then
+          echo "::error::Repository secret CLERK_DEVELOPMENT_SECRET_KEY must contain the matching Clerk development secret key (sk_test_*)."
+          exit 1
+        fi
+        {
+          printf 'VITE_CLERK_PUBLISHABLE_KEY=%s\nCLERK_SECRET_KEY=%s\n' \
+            "$CLERK_DEVELOPMENT_PUBLISHABLE_KEY" "$CLERK_DEVELOPMENT_SECRET_KEY"
+          [[ "$FORCE_SIGNED_OUT" != true ]] || echo 'VITE_SCOPE_WEB_FORCE_SIGNED_OUT=1'
+        } > web/.env.local
+
+    - shell: bash
+      env:
+        SCOPE_DEV_HEADLESS_E2E: ${{ inputs.clerk == 'headless' && '1' || '0' }}
+        UP_ARGS: ${{ inputs.up-args }}
+      run: |
+        read -ra up_args <<< "$UP_ARGS"
+        ./dev/scope-dev up "${up_args[@]}"
+
+    - shell: bash
+      run: |
+        request_url='http://localhost:8080/v1/repos/dev/update-demo/requests/req_demo_ready'
+        last_status='unavailable'
+        for _ in $(seq 1 90); do
+          last_status="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 2 "$request_url" || true)"
+          if [[ "$last_status" == '200' ]]; then
+            exit 0
+          fi
+          sleep 1
+        done
+        echo "::error::Seeded request projection did not become ready (last HTTP status: $last_status)."
+        exit 1
