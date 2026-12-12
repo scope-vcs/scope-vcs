@@ -1,6 +1,6 @@
 use super::{GeneratedIdKind, JobStore, generated_ids::generate_id};
 use crate::db::locks::{RepositoryLock, lock_repository};
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
+use crate::db::{sql::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::{error::PostgresError, job_trace::QueuedTrace};
 use files::{HEAD_LATERAL, live_snapshot_files};
 use scope_domain::{
@@ -12,7 +12,9 @@ use scope_domain::{
     views::ZoneId,
 };
 use scope_vcs::ObjectId;
-use sea_orm::{ConnectionTrait, IsolationLevel, QueryResult, TransactionTrait};
+use sea_orm::{
+    ConnectionTrait, DatabaseTransaction, IsolationLevel, QueryResult, TransactionTrait,
+};
 
 const MAX_DEPENDENCY_RETRY_SECONDS: i64 = 30 * 60;
 
@@ -236,35 +238,12 @@ impl JobStore {
     ) -> Result<DependencyCompletion, PostgresError> {
         let now = now_unix.to_i64("dependency analysis time")?;
         let encoded = graph_store::EncodedDependencyGraph::encode(graph, &claim.head_oid)?;
-        let tx = self.db.begin().await?;
-        lock_repository(
-            &tx,
-            claim.incarnation.repository_id(),
-            RepositoryLock::MainWrite,
-        )
-        .await?;
-        let Some(repository) = current_claim_repository(&tx, claim, now).await? else {
-            tx.commit().await?;
+        let Some((tx, repository)) = self.begin_current_claim(claim, now).await? else {
             return Ok(DependencyCompletion::Stale);
         };
         let config: RepoConfig = repository.json("repo_config")?;
         graph_store::store_dependency_graph(&tx, claim, &config, encoded, now).await?;
-        let deleted = tx
-            .pg_exec(
-                "DELETE FROM scope_dependency_analysis_jobs
-             WHERE repo_id = $1 AND lease_generation = $2",
-                [
-                    claim.incarnation.repository_id().into(),
-                    claim.lease_generation.clone().into(),
-                ],
-            )
-            .await?;
-        if deleted.rows_affected() != 1 {
-            tx.rollback().await?;
-            return Ok(DependencyCompletion::Stale);
-        }
-        tx.commit().await?;
-        Ok(DependencyCompletion::Completed)
+        finish_claimed_job(tx, claim).await
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "complete_reused_dependency_analysis_claim"))]
@@ -279,15 +258,7 @@ impl JobStore {
             ));
         }
         let now = now_unix.to_i64("dependency analysis time")?;
-        let tx = self.db.begin().await?;
-        lock_repository(
-            &tx,
-            claim.incarnation.repository_id(),
-            RepositoryLock::MainWrite,
-        )
-        .await?;
-        let Some(repository) = current_claim_repository(&tx, claim, now).await? else {
-            tx.commit().await?;
+        let Some((tx, repository)) = self.begin_current_claim(claim, now).await? else {
             return Ok(DependencyCompletion::Stale);
         };
         let config: RepoConfig = repository.json("repo_config")?;
@@ -297,22 +268,7 @@ impl JobStore {
                 "reusable dependency graph is no longer present",
             ));
         }
-        let deleted = tx
-            .pg_exec(
-                "DELETE FROM scope_dependency_analysis_jobs
-             WHERE repo_id = $1 AND lease_generation = $2",
-                [
-                    claim.incarnation.repository_id().into(),
-                    claim.lease_generation.clone().into(),
-                ],
-            )
-            .await?;
-        if deleted.rows_affected() != 1 {
-            tx.rollback().await?;
-            return Ok(DependencyCompletion::Stale);
-        }
-        tx.commit().await?;
-        Ok(DependencyCompletion::Completed)
+        finish_claimed_job(tx, claim).await
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "fail_dependency_analysis_claim"))]
@@ -325,17 +281,9 @@ impl JobStore {
     ) -> Result<bool, PostgresError> {
         let now = now_unix.to_i64("dependency analysis time")?;
         let error = bounded_dependency_error(error);
-        let tx = self.db.begin().await?;
-        lock_repository(
-            &tx,
-            claim.incarnation.repository_id(),
-            RepositoryLock::MainWrite,
-        )
-        .await?;
-        if current_claim_repository(&tx, claim, now).await?.is_none() {
-            tx.commit().await?;
+        let Some((tx, _)) = self.begin_current_claim(claim, now).await? else {
             return Ok(false);
-        }
+        };
         let updated = tx
             .pg_exec(
                 r#"
@@ -365,6 +313,45 @@ impl JobStore {
         tx.commit().await?;
         Ok(true)
     }
+
+    async fn begin_current_claim(
+        &self,
+        claim: &DependencyAnalysisClaim,
+        now: i64,
+    ) -> Result<Option<(DatabaseTransaction, QueryResult)>, PostgresError> {
+        let tx = self.db.begin().await?;
+        let repo_id = claim.incarnation.repository_id();
+        lock_repository(&tx, repo_id, RepositoryLock::MainWrite).await?;
+        match current_claim_repository(&tx, claim, now).await? {
+            Some(repository) => Ok(Some((tx, repository))),
+            None => {
+                tx.commit().await?;
+                Ok(None)
+            }
+        }
+    }
+}
+
+async fn finish_claimed_job(
+    tx: DatabaseTransaction,
+    claim: &DependencyAnalysisClaim,
+) -> Result<DependencyCompletion, PostgresError> {
+    let deleted = tx
+        .pg_exec(
+            "DELETE FROM scope_dependency_analysis_jobs
+             WHERE repo_id = $1 AND lease_generation = $2",
+            [
+                claim.incarnation.repository_id().into(),
+                claim.lease_generation.clone().into(),
+            ],
+        )
+        .await?;
+    if deleted.rows_affected() != 1 {
+        tx.rollback().await?;
+        return Ok(DependencyCompletion::Stale);
+    }
+    tx.commit().await?;
+    Ok(DependencyCompletion::Completed)
 }
 
 pub(super) async fn enqueue_dependency_analysis_target<C: ConnectionTrait>(

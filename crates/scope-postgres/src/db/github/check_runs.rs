@@ -2,7 +2,7 @@ use super::super::{
     RequestStore,
     entities::{decode_enum, encode_enum},
 };
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
+use crate::db::{sql::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::error::PostgresError;
 use scope_domain::requests::{GitHubCheckRun, Request, RequestCheckEvaluation};
 use sea_orm::{ConnectionTrait, FromQueryResult, TransactionTrait, Value};

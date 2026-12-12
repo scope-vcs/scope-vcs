@@ -14,7 +14,7 @@ use super::super::{
     },
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt};
+use crate::db::{sql::IntColExt, sql::PgConnExt};
 use crate::error::PostgresError;
 use scope_domain::{
     github::issue_import::{

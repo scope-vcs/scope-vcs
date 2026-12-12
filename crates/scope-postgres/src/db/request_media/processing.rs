@@ -1,17 +1,21 @@
-use super::stored_states::{ProcessingJobState, ProcessingObjectState, stored_state};
 use super::{
     CompleteRequestAttachmentProcessingCommand, FailRequestAttachmentProcessingCommand,
     MediaLeaseMutation, MediaStore, ValidateRequestAttachmentSourceCommand,
     access::cleanup_tombstone_exists,
-    locks::{lock_attachment, lock_processing_job},
-    persistence::{attachment_by_id, bindings_for_attachment, enum_string, manifest_by_id},
+    persistence::{
+        attachment_by_id, bindings_for_attachment, enum_string, lock_attachment,
+        lock_processing_job, manifest_by_id,
+    },
     processing_support::{
-        BudgetLock, adopt_manifest_keys, complete_job, derivative_object, ensure_derivative_budget,
-        ensure_manifest_keys_reserved, insert_derivative, lock_lease_attachment, save_attachment,
+        BudgetLock, LIVE_PROCESSING_LEASE, ProcessingJobState, ProcessingObjectState,
+        WITHOUT_CLEANUP_JOB, adopt_manifest_keys, begin_lease, complete_job, derivative_object,
+        ensure_derivative_budget, ensure_manifest_keys_reserved, insert_derivative, lease_counters,
+        live_lease_values, next_lease_counters, orphan_pending_objects, save_attachment,
+        stored_state,
     },
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
+use crate::db::{sql::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::{
     db::{
         repo_change_notifications::POSTGRES_REPO_CHANGE_CHANNEL,
@@ -113,24 +117,13 @@ impl MediaStore {
             tx.commit().await?;
             return Ok(ProcessingClaim::Retry);
         };
-        let old_generation =
-            u64::try_from(job.col::<i64>("lease_generation")?).map_err(PostgresError::internal)?;
+        let previous = lease_counters(&job, "processing")?;
+        let (old_generation, previous_attempt) = previous;
         let old_state = stored_state::<ProcessingJobState>(&job)?;
-        let previous_attempt =
-            u32::try_from(job.col::<i32>("attempt")?).map_err(PostgresError::internal)?;
         let mut attachment = lock_attachment(&tx, &attachment_id).await?;
         if old_state == ProcessingJobState::Leased {
-            tx.pg_exec(
-                "UPDATE scope_request_media_processing_objects
-                 SET state = 'Orphaned', updated_at_unix = $3
-                 WHERE attachment_id = $1 AND lease_generation = $2 AND state = 'Pending'",
-                [
-                    attachment_id.clone().into(),
-                    old_generation.to_i64("old lease generation")?.into(),
-                    now_unix.to_i64("orphan time")?.into(),
-                ],
-            )
-            .await?;
+            orphan_pending_objects(&tx, &attachment_id, old_generation, now_unix, "orphan time")
+                .await?;
             if processing_attempts_exhausted(previous_attempt) {
                 let failed = fail_interrupted_processing(&attachment, now_unix)?;
                 save_attachment(&tx, &failed, None).await?;
@@ -157,12 +150,7 @@ impl MediaStore {
             )?;
             save_attachment(&tx, &attachment, None).await?;
         }
-        let generation = old_generation.checked_add(1).ok_or_else(|| {
-            PostgresError::internal_message("processing lease generation overflow")
-        })?;
-        let attempt = previous_attempt
-            .checked_add(1)
-            .ok_or_else(|| PostgresError::internal_message("processing attempt overflow"))?;
+        let (generation, attempt) = next_lease_counters(previous, "processing")?;
         tx.pg_exec(
             "UPDATE scope_request_media_processing_jobs
              SET state = 'Leased', lease_token = $2, lease_generation = $3,
@@ -207,26 +195,22 @@ impl MediaStore {
         let result = self
             .db
             .pg_exec(
-                "UPDATE scope_request_media_processing_jobs job
-                 SET lease_expires_at_unix = $5, updated_at_unix = $4
-                 WHERE job.attachment_id = $1 AND job.state = 'Leased'
-                   AND job.lease_token = $2 AND job.lease_generation = $3
-                   AND job.lease_expires_at_unix > $4
-                   AND NOT EXISTS (
-                        SELECT 1 FROM scope_request_media_cleanup_jobs cleanup
-                        WHERE cleanup.attachment_id = job.attachment_id
-                   )",
-                [
-                    attachment_id.into(),
-                    lease_token.into(),
-                    lease_generation
-                        .to_i64("processing lease generation")?
-                        .into(),
-                    now_unix.to_i64("processing heartbeat time")?.into(),
-                    lease_expires_at_unix
-                        .to_i64("processing lease expiry")?
-                        .into(),
-                ],
+                format!(
+                    "UPDATE scope_request_media_processing_jobs job
+                     SET lease_expires_at_unix = $5, updated_at_unix = $4
+                     WHERE {LIVE_PROCESSING_LEASE} AND {WITHOUT_CLEANUP_JOB}"
+                ),
+                live_lease_values(
+                    attachment_id,
+                    lease_token,
+                    lease_generation,
+                    now_unix,
+                    "processing heartbeat time",
+                )?
+                .into_iter()
+                .chain([lease_expires_at_unix
+                    .to_i64("processing lease expiry")?
+                    .into()]),
             )
             .await?;
         Ok(result.rows_affected() == 1)
@@ -241,22 +225,19 @@ impl MediaStore {
         let valid = self
             .db
             .pg_one(
-                "SELECT attachment.original_manifest_id
-                 FROM scope_request_media_processing_jobs job
-                 JOIN scope_request_media_attachments attachment ON attachment.id = job.attachment_id
-                 WHERE job.attachment_id = $1 AND job.state = 'Leased'
-                   AND job.lease_token = $2 AND job.lease_generation = $3
-                   AND job.lease_expires_at_unix > $4
-                   AND NOT EXISTS (
-                        SELECT 1 FROM scope_request_media_cleanup_jobs cleanup
-                        WHERE cleanup.attachment_id = job.attachment_id
-                   )",
-                [
-                    lease.attachment_id.clone().into(),
-                    lease.lease_token.clone().into(),
-                    lease.lease_generation.to_i64("processing lease generation")?.into(),
-                    now_unix.to_i64("processing source read time")?.into(),
-                ],
+                format!(
+                    "SELECT attachment.original_manifest_id
+                     FROM scope_request_media_processing_jobs job
+                     JOIN scope_request_media_attachments attachment ON attachment.id = job.attachment_id
+                     WHERE {LIVE_PROCESSING_LEASE} AND {WITHOUT_CLEANUP_JOB}"
+                ),
+                live_lease_values(
+                    &lease.attachment_id,
+                    &lease.lease_token,
+                    lease.lease_generation,
+                    now_unix,
+                    "processing source read time",
+                )?,
             )
             .await?;
         let Some(row) = valid else {
@@ -280,9 +261,8 @@ impl MediaStore {
         if object_key.trim().is_empty() {
             return Err(PostgresError::invalid_input("media object key is required"));
         }
-        let tx = self.db.begin().await?;
-        if lock_lease_attachment(
-            &tx,
+        let Some((tx, _)) = begin_lease(
+            self.db.as_ref(),
             attachment_id,
             lease_token,
             lease_generation,
@@ -290,11 +270,9 @@ impl MediaStore {
             BudgetLock::Skip,
         )
         .await?
-        .is_none()
-        {
-            tx.commit().await?;
+        else {
             return Ok(MediaLeaseMutation::LeaseLost);
-        }
+        };
         if let Some(row) = tx
             .pg_one(
                 "SELECT attachment_id, lease_generation, state
@@ -304,9 +282,7 @@ impl MediaStore {
             .await?
         {
             let same = row.col::<String>("attachment_id")? == attachment_id
-                && u64::try_from(row.col::<i64>("lease_generation")?)
-                    .map_err(PostgresError::internal)?
-                    == lease_generation
+                && row.u64("lease_generation", "processing lease generation")? == lease_generation
                 && stored_state::<ProcessingObjectState>(&row)? == ProcessingObjectState::Pending;
             if !same {
                 return Err(PostgresError::conflict(
@@ -342,9 +318,8 @@ impl MediaStore {
         &self,
         command: ValidateRequestAttachmentSourceCommand,
     ) -> Result<MediaLeaseMutation<RequestAttachment>, PostgresError> {
-        let tx = self.db.begin().await?;
-        let Some(attachment) = lock_lease_attachment(
-            &tx,
+        let Some((tx, attachment)) = begin_lease(
+            self.db.as_ref(),
             &command.attachment_id,
             &command.lease_token,
             command.lease_generation,
@@ -353,7 +328,6 @@ impl MediaStore {
         )
         .await?
         else {
-            tx.commit().await?;
             return Ok(MediaLeaseMutation::LeaseLost);
         };
         let next = mark_processing_source_validated(&attachment, command.source, command.now_unix)?;
@@ -368,9 +342,8 @@ impl MediaStore {
         &self,
         command: CompleteRequestAttachmentProcessingCommand,
     ) -> Result<MediaLeaseMutation<RequestAttachment>, PostgresError> {
-        let tx = self.db.begin().await?;
-        let Some(attachment) = lock_lease_attachment(
-            &tx,
+        let Some((tx, attachment)) = begin_lease(
+            self.db.as_ref(),
             &command.attachment_id,
             &command.lease_token,
             command.lease_generation,
@@ -379,7 +352,6 @@ impl MediaStore {
         )
         .await?
         else {
-            tx.commit().await?;
             return Ok(MediaLeaseMutation::LeaseLost);
         };
         let mut derivative_bytes = 0_u64;
@@ -431,9 +403,8 @@ impl MediaStore {
         &self,
         command: FailRequestAttachmentProcessingCommand,
     ) -> Result<MediaLeaseMutation<RequestAttachment>, PostgresError> {
-        let tx = self.db.begin().await?;
-        let Some(attachment) = lock_lease_attachment(
-            &tx,
+        let Some((tx, attachment)) = begin_lease(
+            self.db.as_ref(),
             &command.attachment_id,
             &command.lease_token,
             command.lease_generation,
@@ -442,7 +413,6 @@ impl MediaStore {
         )
         .await?
         else {
-            tx.commit().await?;
             return Ok(MediaLeaseMutation::LeaseLost);
         };
         let next = validate_processing_failure(&attachment, command.failure, command.now_unix)?;
@@ -477,18 +447,12 @@ impl MediaStore {
             ],
         )
         .await?;
-        tx.pg_exec(
-            "UPDATE scope_request_media_processing_objects
-             SET state = 'Orphaned', updated_at_unix = $3
-             WHERE attachment_id = $1 AND lease_generation = $2 AND state = 'Pending'",
-            [
-                attachment.id.clone().into(),
-                command
-                    .lease_generation
-                    .to_i64("processing lease generation")?
-                    .into(),
-                command.now_unix.to_i64("processing failure time")?.into(),
-            ],
+        orphan_pending_objects(
+            &tx,
+            &attachment.id,
+            command.lease_generation,
+            command.now_unix,
+            "processing failure time",
         )
         .await?;
         notify_attachment_change(&tx, &next).await?;

@@ -5,9 +5,9 @@ use super::{
     rows::{mode_code, seq, seq_column},
 };
 use crate::db::sql::pg_statement;
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
+use crate::db::{sql::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::{
-    db::{NativeVcsStore, json::encode_json},
+    db::{NativeVcsStore, sql::encode_json},
     error::PostgresError,
 };
 use scope_domain::{repo_config::RepoConfig, views::ZoneId};

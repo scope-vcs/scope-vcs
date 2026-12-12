@@ -1,15 +1,13 @@
 use super::queue_github_push_for_tests as queue_github_push;
 use super::*;
-use crate::db::{locks::in_transaction, requests::tests::postgres_store};
+use crate::db::{
+    github::pull_requests::tests::oid, locks::in_transaction, requests::tests::postgres_store,
+};
 use scope_domain::requests::GitHubPushState;
 use sea_orm::DatabaseConnection;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const REPO: &str = "owner/repo";
-
-fn oid(digit: char) -> String {
-    digit.to_string().repeat(40)
-}
 
 fn destination() -> GitHubPushDestination {
     GitHubPushDestination {

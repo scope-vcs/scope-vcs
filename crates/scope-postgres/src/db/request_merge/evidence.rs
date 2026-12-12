@@ -2,13 +2,13 @@ use super::super::{
     RequestStore, begin_metadata_read_snapshot,
     github::connections::repository_github_connection,
     request_checks::{evaluation_for_head, request_check_results},
-    request_lifecycle_commands::{
-        ExpectedGitHubCheckRead, ExpectedRequestCheckEvaluation, ExpectedRequestMergeEvidence,
-    },
     request_revision_rows::latest_revision_for_request,
     request_rows::request_by_id,
 };
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
+use super::{
+    ExpectedGitHubCheckRead, ExpectedRequestCheckEvaluation, ExpectedRequestMergeEvidence,
+};
+use crate::db::{sql::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::error::PostgresError;
 use scope_domain::requests::{Request, RequestCheckEvaluation, RequestCheckResults};
 use sea_orm::DatabaseTransaction;

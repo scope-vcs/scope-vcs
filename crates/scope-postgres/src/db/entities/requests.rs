@@ -2,7 +2,7 @@ use super::github_accounts::{
     AuthorColumns, author_columns, discussion_author, discussion_resolver, resolver_columns,
 };
 use super::*;
-use crate::db::integer_columns::IntColExt;
+use crate::db::sql::IntColExt;
 use scope_domain::policy::ScopePath;
 use scope_domain::requests::{
     CheckCommitBase, Request, RequestActorRole, RequestAttention, RequestAttentionReason,

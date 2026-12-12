@@ -1,12 +1,11 @@
 use super::{
     FinishRequestAttachmentUploadCommand, MediaStore, PrepareRequestAttachmentCommand,
     PreparedRequestAttachment,
-    budget::{lock_media_budget, media_usage},
-    locks::lock_attachment,
-    persistence::{attachment_by_id, enum_string, insert_manifest},
+    persistence::{attachment_by_id, enum_string, insert_manifest, lock_attachment},
+    processing_support::{lock_media_budget, media_usage},
     upload_parts::stored_parts,
 };
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
+use crate::db::{sql::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::{
     db::{
         request_access::{

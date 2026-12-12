@@ -1,7 +1,7 @@
 use super::{
     RequestStore, entities,
-    joined_rows::{joined, prefixed_columns},
     request_access::{ensure_user_exists, lock_request_repository},
+    sql::{joined, prefixed_columns},
 };
 use crate::db::sql::{PgConnExt, RowExt};
 use crate::error::PostgresError;

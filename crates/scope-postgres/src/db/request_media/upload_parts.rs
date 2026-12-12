@@ -1,9 +1,9 @@
-use super::stored_states::UploadPartState;
 use super::{
     AttachmentUploadSession, MediaStore, ReserveUploadPartResult, StorePartResult,
+    processing_support::{UploadPartState, stored_state},
     upload::{authorize_active_upload, lock_authorized_upload},
 };
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
+use crate::db::{sql::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::error::PostgresError;
 use scope_domain::requests::attachments::{
     RequestAttachmentPartReceipt, RequestAttachmentStagedPart, validate_lease_grant,
@@ -226,25 +226,21 @@ async fn part_by_number<C: ConnectionTrait>(
 }
 
 fn part_from_row(row: QueryResult) -> Result<UploadPartRow, PostgresError> {
-    let state = super::stored_states::stored_state::<UploadPartState>(&row)?;
+    let state = stored_state::<UploadPartState>(&row)?;
     Ok(UploadPartRow {
         part: RequestAttachmentStagedPart {
             receipt: RequestAttachmentPartReceipt {
-                part_number: u32::try_from(row.col::<i32>("part_number")?)
-                    .map_err(PostgresError::internal)?,
-                size_bytes: u64::try_from(row.col::<i64>("plaintext_size_bytes")?)
-                    .map_err(PostgresError::internal)?,
+                part_number: row
+                    .col::<i32>("part_number")?
+                    .to_u32("upload part number")?,
+                size_bytes: row.u64("plaintext_size_bytes", "upload part size")?,
                 sha256: row.col("sha256")?,
             },
             object_key: row.col("object_key")?,
         },
         stored: state == UploadPartState::Stored,
         write_token: row.col("write_token")?,
-        write_expires_at_unix: row
-            .col::<Option<i64>>("write_expires_at_unix")?
-            .map(u64::try_from)
-            .transpose()
-            .map_err(PostgresError::internal)?,
+        write_expires_at_unix: row.opt_u64("write_expires_at_unix", "upload part write expiry")?,
     })
 }
 

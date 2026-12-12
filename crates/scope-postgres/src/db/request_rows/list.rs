@@ -1,4 +1,4 @@
-use crate::db::integer_columns::IntColExt;
+use crate::db::sql::IntColExt;
 use crate::{db::entities, error::PostgresError};
 use scope_domain::{
     repository::access::RepositoryAccess,

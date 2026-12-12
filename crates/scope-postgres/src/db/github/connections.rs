@@ -11,11 +11,11 @@ use super::super::{
 use super::review_bots::delete_review_bots;
 use super::review_imports::delete_review_imports;
 use crate::db::sql::pg_statement;
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt};
 use crate::db::{
     locks::{RepositoryLock, lock_repository},
     native_vcs::clear_github_commits,
 };
+use crate::db::{sql::IntColExt, sql::PgConnExt};
 use crate::error::PostgresError;
 use evaluations::{invalidate_request_check_destinations, requeue_started_github_evaluations};
 use scope_domain::github::review_bots::github_review_bots_survive;

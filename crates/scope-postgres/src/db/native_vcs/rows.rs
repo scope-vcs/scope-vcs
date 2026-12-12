@@ -1,4 +1,4 @@
-use crate::db::{integer_columns::IntColExt, sql::RowExt};
+use crate::db::{sql::IntColExt, sql::RowExt};
 use crate::error::PostgresError;
 use scope_domain::{policy::ScopePath, views::ZoneId};
 use scope_vcs::{ChangeId, FileMode, ObjectId, ZoneEntry};

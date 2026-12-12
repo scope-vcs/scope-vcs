@@ -1,10 +1,11 @@
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
-use crate::error::PostgresError;
-use scope_domain::requests::attachments::REQUEST_MEDIA_LATE_WRITE_GRACE_SECONDS;
-use scope_domain::requests::attachments::RequestAttachmentState;
-use sea_orm::{ConnectionTrait, QueryResult};
-
+use super::super::processing_support::{lease_counters, next_lease_counters, stored_state};
 use super::TOMBSTONE_RECONCILIATION_SECONDS;
+use crate::db::{sql::IntColExt, sql::PgConnExt, sql::RowExt};
+use crate::error::PostgresError;
+use scope_domain::requests::attachments::{
+    REQUEST_MEDIA_LATE_WRITE_GRACE_SECONDS, RequestAttachmentCleanupLease, RequestAttachmentState,
+};
+use sea_orm::{ConnectionTrait, QueryResult, TransactionTrait};
 
 const RECONCILIATION_BATCH_SIZE: i64 = 256;
 
@@ -184,10 +185,7 @@ pub(super) async fn cleanup_available_at<C: ConnectionTrait>(
         )
         .await?
         .ok_or_else(|| PostgresError::internal_message("upload write lease query missing"))?
-        .col::<Option<i64>>("expires")?
-        .map(u64::try_from)
-        .transpose()
-        .map_err(PostgresError::internal)?;
+        .opt_u64("expires", "media write lease expiry")?;
     Ok(max_expiry
         .and_then(|expiry| expiry.checked_add(REQUEST_MEDIA_LATE_WRITE_GRACE_SECONDS))
         .map_or(now_unix, |expiry| expiry.max(now_unix)))
@@ -199,18 +197,10 @@ pub(super) async fn attachment_cleanup_is_due<C: ConnectionTrait>(
     now_unix: u64,
 ) -> Result<bool, PostgresError> {
     let attachment_id = row.col::<String>("id")?;
-    let state =
-        crate::db::request_media::stored_states::stored_state::<RequestAttachmentState>(row)?;
-    if state == RequestAttachmentState::Prepared {
-        let expiry = u64::try_from(row.col::<i64>("upload_expires_at_unix")?)
-            .map_err(PostgresError::internal)?;
-        return Ok(expiry <= now_unix);
+    if stored_state::<RequestAttachmentState>(row)? == RequestAttachmentState::Prepared {
+        return Ok(row.u64("upload_expires_at_unix", "upload expiry")? <= now_unix);
     }
-    let expiry = row
-        .col::<Option<i64>>("unbound_expires_at_unix")?
-        .map(u64::try_from)
-        .transpose()
-        .map_err(PostgresError::internal)?;
+    let expiry = row.opt_u64("unbound_expires_at_unix", "unbound attachment expiry")?;
     if expiry.is_none_or(|expiry| expiry > now_unix) {
         return Ok(false);
     }
@@ -244,4 +234,106 @@ pub(super) async fn cancel_processing_and_orphan_outputs<C: ConnectionTrait>(
         [attachment_id.into(), now.into()],
     )
     .await
+}
+
+pub(super) async fn claim_orphan_objects(
+    db: &sea_orm::DatabaseConnection,
+    lease_token: &str,
+    now_unix: u64,
+    lease_expires_at_unix: u64,
+) -> Result<Option<RequestAttachmentCleanupLease>, PostgresError> {
+    loop {
+        match try_claim_orphan_objects(db, lease_token, now_unix, lease_expires_at_unix).await? {
+            OrphanClaim::Claimed(lease) => return Ok(Some(lease)),
+            OrphanClaim::Empty => return Ok(None),
+            OrphanClaim::Contended => {}
+        }
+    }
+}
+
+enum OrphanClaim {
+    Claimed(RequestAttachmentCleanupLease),
+    Contended,
+    Empty,
+}
+
+async fn try_claim_orphan_objects(
+    db: &sea_orm::DatabaseConnection,
+    lease_token: &str,
+    now_unix: u64,
+    lease_expires_at_unix: u64,
+) -> Result<OrphanClaim, PostgresError> {
+    let tx = db.begin().await?;
+    let candidate = tx
+        .pg_one(
+            "SELECT attachment.id
+             FROM scope_request_media_attachments attachment
+             WHERE NOT EXISTS (
+                    SELECT 1 FROM scope_request_media_cleanup_jobs cleanup
+                    WHERE cleanup.attachment_id = attachment.id
+               ) AND NOT EXISTS (
+                    SELECT 1 FROM scope_request_media_orphan_cleanup_leases lease
+                    WHERE lease.attachment_id = attachment.id
+                      AND lease.lease_expires_at_unix > $1
+               ) AND (
+                    EXISTS (SELECT 1 FROM scope_request_media_processing_objects object
+                            WHERE object.attachment_id = attachment.id AND object.state = 'Orphaned')
+                    OR EXISTS (SELECT 1 FROM scope_request_media_abandoned_objects object
+                               WHERE object.attachment_id = attachment.id AND object.deleted_at_unix IS NULL)
+               )
+             ORDER BY attachment.id FOR UPDATE OF attachment SKIP LOCKED LIMIT 1",
+            [now_unix.to_i64("orphan cleanup claim time")?.into()],
+        )
+        .await?;
+    let Some(candidate) = candidate else {
+        tx.commit().await?;
+        return Ok(OrphanClaim::Empty);
+    };
+    let attachment_id = candidate.col::<String>("id")?;
+    let existing = tx
+        .pg_one(
+            "SELECT * FROM scope_request_media_orphan_cleanup_leases
+             WHERE attachment_id = $1 FOR UPDATE",
+            [attachment_id.clone().into()],
+        )
+        .await?;
+    let (generation, attempt) = if let Some(existing) = existing {
+        if existing.u64("lease_expires_at_unix", "cleanup lease expiry")? > now_unix {
+            tx.commit().await?;
+            return Ok(OrphanClaim::Contended);
+        }
+        next_lease_counters(lease_counters(&existing, "cleanup")?, "cleanup")?
+    } else {
+        (1, 1)
+    };
+    tx.pg_exec(
+        "INSERT INTO scope_request_media_orphan_cleanup_leases (
+            attachment_id, lease_token, lease_generation, lease_expires_at_unix,
+            attempt, updated_at_unix
+         ) VALUES ($1,$2,$3,$4,$5,$6)
+         ON CONFLICT (attachment_id) DO UPDATE SET
+            lease_token = EXCLUDED.lease_token,
+            lease_generation = EXCLUDED.lease_generation,
+            lease_expires_at_unix = EXCLUDED.lease_expires_at_unix,
+            attempt = EXCLUDED.attempt,
+            updated_at_unix = EXCLUDED.updated_at_unix",
+        [
+            attachment_id.clone().into(),
+            lease_token.into(),
+            generation.to_i64("cleanup generation")?.into(),
+            lease_expires_at_unix.to_i64("cleanup expiry")?.into(),
+            attempt.to_i32("cleanup attempt")?.into(),
+            now_unix.to_i64("cleanup claim time")?.into(),
+        ],
+    )
+    .await?;
+    let object_keys = orphan_object_keys(&tx, &attachment_id).await?;
+    tx.commit().await?;
+    Ok(OrphanClaim::Claimed(RequestAttachmentCleanupLease {
+        attachment_id,
+        object_keys,
+        lease_token: lease_token.to_string(),
+        lease_generation: generation,
+        attempt,
+    }))
 }

@@ -1,5 +1,8 @@
 use super::*;
-use crate::db::{MetadataStore, requests::tests::postgres_store};
+use crate::db::{
+    MetadataStore,
+    requests::tests::{mark_submitted, postgres_store},
+};
 use scope_domain::{
     github::connection::ConnectGitHubRepository,
     requests::{
@@ -16,20 +19,8 @@ pub(crate) fn oid(digit: char) -> String {
 }
 
 pub(crate) async fn submitted_full_view_request(store: &MetadataStore, id: &str) -> Request {
-    let mut request = draft_full_view_request(store, id).await;
-    request = scope_domain::requests::Request::restore(scope_domain::requests::StoredRequest {
-        lifecycle: scope_domain::requests::RequestLifecycle {
-            submitted_at_unix: Some(3),
-            ..request.lifecycle().clone()
-        },
-        updated_at_unix: 3,
-        ..request.stored()
-    })
-    .unwrap();
-    crate::db::request_rows::save_request_row(store.db.as_ref(), &request)
-        .await
-        .unwrap();
-    request
+    let request = draft_full_view_request(store, id).await;
+    mark_submitted(store, request).await
 }
 
 async fn draft_full_view_request(store: &MetadataStore, id: &str) -> Request {

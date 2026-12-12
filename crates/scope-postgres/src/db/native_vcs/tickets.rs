@@ -5,7 +5,7 @@ use super::{
 };
 use crate::db::sql::{PgConnExt, RowExt};
 use crate::{
-    db::{NativeVcsStore, json::encode_json},
+    db::{NativeVcsStore, sql::encode_json},
     error::PostgresError,
 };
 use scope_domain::views::{ViewId, ZoneId};

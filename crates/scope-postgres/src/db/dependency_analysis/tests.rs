@@ -1,16 +1,16 @@
 use super::*;
 use crate::db::sql::PgConnExt;
+use crate::db::test_support::{ready_repository, test_user};
 use crate::db::{MetadataStore, TestDatabaseTarget};
 use scope_domain::dependency_analysis::DEPENDENCY_ANALYZER_VERSION;
 use scope_domain::{
-    account::UserAccount,
     dependency_analysis::{
         AnalyzerOutput, DependencyCheckStatus, DependencyCrossingSeverity, DependencyEdge,
         DependencyEdgeKind, DependencyFinding, StoredDependencyAnalysis,
     },
     dependency_graph::{DependencyGraph, MAX_DEPENDENCY_FINDINGS},
     repo_config::RepoConfigFileRule,
-    repository::{RepoLifecycleState, Repository},
+    repository::Repository,
     views::{ViewId, ZoneId},
 };
 
@@ -33,20 +33,8 @@ fn output() -> AnalyzerOutput {
 }
 
 fn repository() -> Repository {
-    let owner = UserAccount {
-        id: "dependency-owner-id".into(),
-        handle: "dependency-owner".into(),
-        email: "dependency-owner@scope.test".into(),
-        email_verified: true,
-    };
-    let mut repository = Repository::new(
-        &owner,
-        "repo",
-        ZoneId::parse("public").unwrap(),
-        "repoi_dependency_test",
-    )
-    .unwrap();
-    repository.record.lifecycle_state = RepoLifecycleState::Ready;
+    let owner = test_user("dependency-owner-id", "dependency-owner");
+    let mut repository = ready_repository(&owner, "repo", "repoi_dependency_test");
     repository.repo_config.files.rules.push(RepoConfigFileRule {
         path: "/private.ts".into(),
         zone: ZoneId::parse("private").unwrap(),

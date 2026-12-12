@@ -1,5 +1,5 @@
 use super::{AuthStore, entities};
-use crate::db::integer_columns::IntColExt;
+use crate::db::sql::IntColExt;
 use crate::error::PostgresError;
 use entities::clerk_user_deletion::{ActiveModel, Column, Entity};
 use scope_domain::account::deletion::{

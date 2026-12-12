@@ -3,7 +3,7 @@ use super::super::{
     github::import_queue::GitHubImportQueue, github::read_queue::GitHubJobOutcome,
     github::workflow_runs::save_workflow_run,
 };
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
+use crate::db::{sql::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::error::PostgresError;
 use scope_domain::{
     github::run_import::{

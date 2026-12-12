@@ -1,6 +1,6 @@
 use super::*;
-use crate::db::joined_rows::{joined, prefixed_columns};
 use crate::db::sql::{PgConnExt, RowExt};
+use crate::db::sql::{joined, prefixed_columns};
 use scope_domain::repository::access::repository_access_for_user_id;
 use sea_orm::{ConnectionTrait, FromQueryResult, QueryResult};
 

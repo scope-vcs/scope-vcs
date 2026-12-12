@@ -1,5 +1,5 @@
 use super::read_queue::{GitHubJobOutcome, prefixed_columns};
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt};
+use crate::db::{sql::IntColExt, sql::PgConnExt};
 use crate::error::PostgresError;
 use scope_domain::github::import::github_import_error;
 use sea_orm::{ConnectionTrait, FromQueryResult};

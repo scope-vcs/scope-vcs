@@ -11,7 +11,7 @@ use super::super::{
     request_rows::{request_by_id, save_request_row},
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
+use crate::db::{sql::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::error::PostgresError;
 use scope_domain::{
     github::account::GitHubAccount,

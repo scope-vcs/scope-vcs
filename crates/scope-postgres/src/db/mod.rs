@@ -1,3 +1,15 @@
+macro_rules! db_span {
+    ($operation:literal $(, $($field:tt)+)?) => {
+        tracing::info_span!(
+            $operation,
+            otel.kind = "client",
+            db.system.name = "postgresql",
+            db.operation.name = $operation
+            $(, $($field)+)?
+        )
+    };
+}
+
 mod account_deletion;
 mod auth;
 mod auth_invalidations;
@@ -6,7 +18,6 @@ mod catalog_fixture;
 mod clerk_user_deletions;
 mod clerk_users;
 mod cli_auth;
-mod cli_auth_results;
 mod cli_sessions;
 mod collaboration_rows;
 mod connection;
@@ -20,9 +31,6 @@ mod github;
 mod transaction_cancellation_tests;
 pub use github::webhook_deliveries::GitHubWebhookDelivery;
 pub use github::workflow_jobs::GitHubWorkflowJobReadJob;
-pub(crate) mod integer_columns;
-mod joined_rows;
-mod json;
 mod locks;
 mod maintenance;
 #[cfg(test)]
@@ -31,28 +39,24 @@ mod native_vcs;
 mod repo_change_notifications;
 mod repo_collaboration;
 mod repo_invite_emails;
-mod repo_invite_retention;
 mod repo_lifecycle;
-mod repo_metadata;
 mod repo_reads;
 mod repository_access;
 pub(crate) mod repository_rows;
 mod request_access;
 mod request_asks;
-mod sql;
+pub(crate) mod sql;
 pub use request_asks::{OpenNativeAskCommand, OpenRequestFromAskCommand};
 mod request_attention;
 mod request_auto_merge;
 mod request_backlog;
 mod request_check_commits;
-mod request_check_recovery;
 mod request_checks;
 mod request_diff_stats;
 mod request_discussion_actors;
 mod request_discussion_rows;
 mod request_discussions;
 mod request_invitees;
-mod request_lifecycle_commands;
 mod request_lifecycle_effects;
 mod request_links;
 mod request_media;
@@ -71,7 +75,6 @@ mod requests;
 mod stores;
 #[cfg(any(test, feature = "seeding"))]
 mod test_support;
-mod worker_wakeups;
 
 pub use crate::migrations::{MigrationLimits, MigrationPlan, PendingMigration};
 pub use account_deletion::{AccountDeletionChange, AccountDeletionError, DeletedAccount};
@@ -79,7 +82,7 @@ pub use auth_invalidations::{AuthInvalidation, AuthInvalidationFeed};
 #[cfg(any(test, feature = "seeding"))]
 pub use catalog_fixture::CatalogFixture;
 pub use clerk_users::scope_user_id_for_auth_identity;
-pub use cli_auth_results::{
+pub use cli_auth::{
     BrowserLoginCompletion, CliSessionRotation, CliSessionSummary, CreateCliExchangeGrantCommand,
     DeviceLoginPoll, NewCliSession, StartBrowserLoginCommand, StartDeviceLoginCommand,
     VerifiedCliSession,
@@ -118,7 +121,6 @@ pub use github::workflow_runs::{
     GitHubWorkflowRunCursor, GitHubWorkflowRunDetailRead, GitHubWorkflowRunPageQuery,
     GitHubWorkflowRunRead, GitHubWorkflowRunReadJob, GitHubWorkflowRunReference,
 };
-use json::{decode_json, encode_json};
 use locks::acquire_aggregate_lock;
 pub use maintenance::{
     apply_maintenance_migrations, migration_plan, migration_preflight, verify_schema,
@@ -146,7 +148,7 @@ pub use repo_collaboration::{
 };
 pub use repo_invite_emails::{RepositoryInviteEmailDelivery, RequestRepositoryInviteEmailCommand};
 pub use repo_lifecycle::CreateRepositoryCommand;
-pub use repo_metadata::RepositoryMetadataUpdate;
+pub use repo_lifecycle::RepositoryMetadataUpdate;
 pub use repo_reads::RepoSummaryRead;
 pub use repository_access::RepositoryReadPolicy;
 use repository_rows::repository_from_model;
@@ -171,16 +173,16 @@ pub use request_discussions::{
 pub use request_invitees::{
     AddRequestInviteeCommand, LeaveRequestCommand, RemoveRequestInviteeCommand, RequestInviteeRead,
 };
-pub use request_lifecycle_commands::{
-    ExpectedGitHubCheckRead, ExpectedRequestAutoMerge, ExpectedRequestCheckEvaluation,
-    ExpectedRequestMergeEvidence,
-};
 pub use request_media::{
     AttachmentUploadSession, CompleteRequestAttachmentProcessingCommand,
     CompletedRequestAttachmentDerivative, FailRequestAttachmentProcessingCommand,
     FinishRequestAttachmentUploadCommand, MediaLeaseMutation, PrepareRequestAttachmentCommand,
     PreparedRequestAttachment, RequestMediaObjectTarget, ReserveUploadPartResult, StorePartResult,
     ValidateRequestAttachmentSourceCommand,
+};
+pub use request_merge::{
+    ExpectedGitHubCheckRead, ExpectedRequestAutoMerge, ExpectedRequestCheckEvaluation,
+    ExpectedRequestMergeEvidence,
 };
 pub use request_merge::{NativeRequestMergeCommand, NativeRequestMergeMutation, RejectedMerge};
 pub use request_queue::{
@@ -192,6 +194,7 @@ pub use request_stack::{
     RequestBasePublicationFacts, RequestParentPublicationFacts, RequestStackChildFacts,
 };
 pub use request_state::RequestStateSnapshot;
+use sql::{decode_json, encode_json};
 pub use stores::{
     AdminStore, AuthStore, JobStore, MediaStore, MetadataStore, NativeVcsStore, RepositoryStore,
     RequestStore,

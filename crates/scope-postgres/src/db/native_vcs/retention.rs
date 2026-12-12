@@ -3,7 +3,7 @@ use super::{
     reads::NativePathState,
     rows::{path_entry, seq_column},
 };
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
+use crate::db::{sql::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::{
     db::{NativeVcsStore, begin_metadata_read_snapshot},
     error::PostgresError,

@@ -1,5 +1,5 @@
 use super::{RepositoryStore, begin_metadata_read_snapshot, entities, repository_from_model};
-use crate::db::integer_columns::IntColExt;
+use crate::db::sql::IntColExt;
 use sea_orm::{
     ColumnTrait, Condition, ConnectionTrait, EntityTrait, FromQueryResult, QueryFilter, QueryOrder,
     QuerySelect,
@@ -200,22 +200,10 @@ async fn member_permissions_for_viewer<C: ConnectionTrait>(
     row: &RepoReadRow,
     viewer_user_id: Option<&str>,
 ) -> Result<Option<RepositoryMemberPermissions>, PostgresError> {
-    use entities::repository_member::{Column, Entity};
-    let Some(user_id) = viewer_user_id else {
-        return Ok(None);
-    };
-    if user_id == row.owner_user_id {
-        return Ok(None);
-    }
-    let Some(member) = Entity::find()
-        .filter(Column::RepoId.eq(row.id.clone()))
-        .filter(Column::UserId.eq(user_id.to_string()))
-        .one(conn)
+    let rows = std::slice::from_ref(row);
+    Ok(member_permissions_for_rows(conn, rows, viewer_user_id)
         .await?
-    else {
-        return Ok(None);
-    };
-    Ok(Some(member.try_into_domain()?.permissions))
+        .remove(&row.id))
 }
 
 async fn member_permissions_for_rows<C: ConnectionTrait>(
@@ -241,14 +229,15 @@ async fn member_permissions_for_rows<C: ConnectionTrait>(
         .all(conn)
         .await?;
 
-    let mut permissions = BTreeMap::new();
-    for member in members {
-        permissions.insert(
-            member.repo_id.clone(),
-            member.try_into_domain()?.permissions,
-        );
-    }
-    Ok(permissions)
+    members
+        .into_iter()
+        .map(|member| {
+            Ok((
+                member.repo_id.clone(),
+                member.try_into_domain()?.permissions,
+            ))
+        })
+        .collect()
 }
 
 async fn readable_repo_row<C: ConnectionTrait>(

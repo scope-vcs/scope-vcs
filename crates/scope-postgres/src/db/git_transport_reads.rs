@@ -37,7 +37,7 @@ impl RepositoryStore {
             .one(&tx)
             .await?
             .ok_or_else(|| PostgresError::not_found("repo not found"))?;
-        let repo_config = super::json::decode_json(config)?;
+        let repo_config = super::decode_json(config)?;
         tx.commit().await?;
         Ok(Some(GitReadSource {
             repo_config,

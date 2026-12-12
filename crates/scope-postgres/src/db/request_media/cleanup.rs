@@ -1,19 +1,17 @@
-mod orphan_claim;
 mod support;
 
+use super::persistence::{lock_attachment_row, lock_processing_job};
+use super::processing_support::{lease_counters, next_lease_counters};
 use super::{MediaLeaseMutation, MediaStore};
 use crate::db::locks::{RepositoryLock, lock_repository};
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
+use crate::db::{sql::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::{error::PostgresError, job_trace::QueuedTrace};
 use scope_domain::requests::attachments::{RequestAttachmentCleanupLease, validate_lease_grant};
 use sea_orm::{ConnectionTrait, TransactionTrait};
-
-use super::locks::{lock_attachment_row, lock_processing_job};
-use orphan_claim::claim_orphan_objects;
 use support::{
     all_attachment_object_keys, attachment_cleanup_is_due, cancel_processing_and_orphan_outputs,
-    cleanup_available_at, mark_all_inventory_deleted, mark_orphan_inventory_deleted,
-    reconcile_completed_inventories,
+    claim_orphan_objects, cleanup_available_at, mark_all_inventory_deleted,
+    mark_orphan_inventory_deleted, reconcile_completed_inventories,
 };
 
 const TOMBSTONE_RECONCILIATION_SECONDS: u64 = 24 * 60 * 60;
@@ -131,42 +129,34 @@ impl MediaStore {
         lease_expires_at_unix: u64,
     ) -> Result<bool, PostgresError> {
         validate_lease_grant(lease_token, now_unix, lease_expires_at_unix)?;
-        let updated = self
-            .db
-            .pg_exec(
-                "UPDATE scope_request_media_cleanup_jobs
-                 SET lease_expires_at_unix = $5, updated_at_unix = $4
-                 WHERE attachment_id = $1 AND state = 'Leased' AND lease_token = $2
-                   AND lease_generation = $3 AND lease_expires_at_unix > $4",
-                [
-                    attachment_id.into(),
-                    lease_token.into(),
-                    lease_generation.to_i64("cleanup lease generation")?.into(),
-                    now_unix.to_i64("cleanup heartbeat time")?.into(),
-                    lease_expires_at_unix.to_i64("cleanup lease expiry")?.into(),
-                ],
-            )
-            .await?;
-        if updated.rows_affected() == 1 {
-            return Ok(true);
+        let values = [
+            attachment_id.into(),
+            lease_token.into(),
+            lease_generation.to_i64("cleanup lease generation")?.into(),
+            now_unix.to_i64("cleanup heartbeat time")?.into(),
+            lease_expires_at_unix.to_i64("cleanup lease expiry")?.into(),
+        ];
+        for (table, leased) in [
+            ("scope_request_media_cleanup_jobs", "state = 'Leased' AND "),
+            ("scope_request_media_orphan_cleanup_leases", ""),
+        ] {
+            let updated = self
+                .db
+                .pg_exec(
+                    format!(
+                        "UPDATE {table}
+                         SET lease_expires_at_unix = $5, updated_at_unix = $4
+                         WHERE {leased}attachment_id = $1 AND lease_token = $2
+                           AND lease_generation = $3 AND lease_expires_at_unix > $4"
+                    ),
+                    values.clone(),
+                )
+                .await?;
+            if updated.rows_affected() == 1 {
+                return Ok(true);
+            }
         }
-        let orphan_updated = self
-            .db
-            .pg_exec(
-                "UPDATE scope_request_media_orphan_cleanup_leases
-                 SET lease_expires_at_unix = $5, updated_at_unix = $4
-                 WHERE attachment_id = $1 AND lease_token = $2 AND lease_generation = $3
-                   AND lease_expires_at_unix > $4",
-                [
-                    attachment_id.into(),
-                    lease_token.into(),
-                    lease_generation.to_i64("cleanup lease generation")?.into(),
-                    now_unix.to_i64("cleanup heartbeat time")?.into(),
-                    lease_expires_at_unix.to_i64("cleanup lease expiry")?.into(),
-                ],
-            )
-            .await?;
-        Ok(orphan_updated.rows_affected() == 1)
+        Ok(false)
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "complete_cleanup_job"))]
@@ -176,73 +166,61 @@ impl MediaStore {
         now_unix: u64,
     ) -> Result<MediaLeaseMutation<()>, PostgresError> {
         let attachment_id = lease.attachment_id.as_str();
-        let lease_token = lease.lease_token.as_str();
-        let lease_generation = lease.lease_generation;
         let tx = self.db.begin().await?;
-        if let Some(expires_at) = locked_cleanup_lease_expiry(
+        let applied = match locked_cleanup_lease(
             &tx,
-            TOMBSTONE_LEASE,
             attachment_id,
-            lease_token,
-            lease_generation,
+            &lease.lease_token,
+            lease.lease_generation,
         )
         .await?
         {
-            if now_unix >= expires_at
-                || cleanup_available_at(&tx, attachment_id, now_unix).await? > now_unix
-            {
-                tx.commit().await?;
-                return Ok(MediaLeaseMutation::LeaseLost);
+            Some((CleanupLeaseKind::Tombstone, expires_at)) => {
+                let live = now_unix < expires_at
+                    && cleanup_available_at(&tx, attachment_id, now_unix).await? <= now_unix;
+                if live {
+                    tx.pg_exec(
+                        "UPDATE scope_request_media_cleanup_jobs
+                         SET state = 'Completed', lease_token = NULL, lease_expires_at_unix = NULL,
+                             completed_at_unix = $2, updated_at_unix = $2
+                         WHERE attachment_id = $1",
+                        [
+                            attachment_id.into(),
+                            now_unix.to_i64("cleanup completion time")?.into(),
+                        ],
+                    )
+                    .await?;
+                    tx.pg_exec(
+                        "UPDATE scope_request_media_attachments
+                         SET budget_released_at_unix = COALESCE(budget_released_at_unix, $2)
+                         WHERE id = $1",
+                        [
+                            attachment_id.into(),
+                            now_unix.to_i64("media budget release time")?.into(),
+                        ],
+                    )
+                    .await?;
+                    mark_all_inventory_deleted(&tx, attachment_id, now_unix).await?;
+                }
+                live
             }
-            tx.pg_exec(
-                "UPDATE scope_request_media_cleanup_jobs
-                 SET state = 'Completed', lease_token = NULL, lease_expires_at_unix = NULL,
-                     completed_at_unix = $2, updated_at_unix = $2
-                 WHERE attachment_id = $1",
-                [
-                    attachment_id.into(),
-                    now_unix.to_i64("cleanup completion time")?.into(),
-                ],
-            )
-            .await?;
-            tx.pg_exec(
-                "UPDATE scope_request_media_attachments
-                 SET budget_released_at_unix = COALESCE(budget_released_at_unix, $2)
-                 WHERE id = $1",
-                [
-                    attachment_id.into(),
-                    now_unix.to_i64("media budget release time")?.into(),
-                ],
-            )
-            .await?;
-            mark_all_inventory_deleted(&tx, attachment_id, now_unix).await?;
-            tx.commit().await?;
-            return Ok(MediaLeaseMutation::Applied(()));
-        }
-        if let Some(expires_at) = locked_cleanup_lease_expiry(
-            &tx,
-            ORPHAN_LEASE,
-            attachment_id,
-            lease_token,
-            lease_generation,
-        )
-        .await?
-        {
-            if now_unix >= expires_at {
-                tx.commit().await?;
-                return Ok(MediaLeaseMutation::LeaseLost);
+            Some((CleanupLeaseKind::Orphan, expires_at)) => {
+                let live = now_unix < expires_at;
+                if live {
+                    mark_orphan_inventory_deleted(&tx, attachment_id, &lease.object_keys, now_unix)
+                        .await?;
+                    tx.pg_exec(
+                        "DELETE FROM scope_request_media_orphan_cleanup_leases WHERE attachment_id = $1",
+                        [attachment_id.into()],
+                    )
+                    .await?;
+                }
+                live
             }
-            mark_orphan_inventory_deleted(&tx, attachment_id, &lease.object_keys, now_unix).await?;
-            tx.pg_exec(
-                "DELETE FROM scope_request_media_orphan_cleanup_leases WHERE attachment_id = $1",
-                [attachment_id.into()],
-            )
-            .await?;
-            tx.commit().await?;
-            return Ok(MediaLeaseMutation::Applied(()));
-        }
+            None => false,
+        };
         tx.commit().await?;
-        Ok(MediaLeaseMutation::LeaseLost)
+        Ok(lease_mutation(applied))
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "fail_cleanup_job"))]
@@ -261,74 +239,46 @@ impl MediaStore {
             ));
         }
         let tx = self.db.begin().await?;
-        if locked_cleanup_lease_expiry(
-            &tx,
-            TOMBSTONE_LEASE,
-            attachment_id,
-            lease_token,
-            lease_generation,
-        )
-        .await?
-        .is_some()
-        {
-            let result = tx
-                .pg_exec(
-                    "UPDATE scope_request_media_cleanup_jobs
-                     SET state = 'Queued', available_at_unix = $5, lease_token = NULL,
-                         lease_expires_at_unix = NULL, last_error = $6, updated_at_unix = $4
-                     WHERE attachment_id = $1 AND state = 'Leased' AND lease_token = $2
-                       AND lease_generation = $3 AND lease_expires_at_unix > $4",
-                    [
-                        attachment_id.into(),
-                        lease_token.into(),
-                        lease_generation.to_i64("cleanup lease generation")?.into(),
-                        now_unix.to_i64("cleanup failure time")?.into(),
-                        retry_at_unix.to_i64("cleanup retry time")?.into(),
-                        error.into(),
-                    ],
-                )
-                .await?;
-            tx.commit().await?;
-            return Ok(if result.rows_affected() == 1 {
-                MediaLeaseMutation::Applied(())
-            } else {
-                MediaLeaseMutation::LeaseLost
-            });
-        }
-        if locked_cleanup_lease_expiry(
-            &tx,
-            ORPHAN_LEASE,
-            attachment_id,
-            lease_token,
-            lease_generation,
-        )
-        .await?
-        .is_some()
-        {
-            let result = tx
-                .pg_exec(
-                    "UPDATE scope_request_media_orphan_cleanup_leases
-                 SET lease_token = '', lease_expires_at_unix = $5, updated_at_unix = $4
-                 WHERE attachment_id = $1 AND lease_token = $2 AND lease_generation = $3
-                   AND lease_expires_at_unix > $4",
-                    [
-                        attachment_id.into(),
-                        lease_token.into(),
-                        lease_generation.to_i64("cleanup lease generation")?.into(),
-                        now_unix.to_i64("cleanup failure time")?.into(),
-                        retry_at_unix.to_i64("cleanup retry time")?.into(),
-                    ],
-                )
-                .await?;
-            tx.commit().await?;
-            return Ok(if result.rows_affected() == 1 {
-                MediaLeaseMutation::Applied(())
-            } else {
-                MediaLeaseMutation::LeaseLost
-            });
-        }
+        let lease = locked_cleanup_lease(&tx, attachment_id, lease_token, lease_generation).await?;
+        let applied = match lease {
+            None => false,
+            Some((kind, _)) => {
+                let mut values = vec![
+                    attachment_id.into(),
+                    lease_token.into(),
+                    lease_generation.to_i64("cleanup lease generation")?.into(),
+                    now_unix.to_i64("cleanup failure time")?.into(),
+                    retry_at_unix.to_i64("cleanup retry time")?.into(),
+                ];
+                let sql = match kind {
+                    CleanupLeaseKind::Tombstone => {
+                        values.push(error.into());
+                        "UPDATE scope_request_media_cleanup_jobs
+                         SET state = 'Queued', available_at_unix = $5, lease_token = NULL,
+                             lease_expires_at_unix = NULL, last_error = $6, updated_at_unix = $4
+                         WHERE attachment_id = $1 AND state = 'Leased' AND lease_token = $2
+                           AND lease_generation = $3 AND lease_expires_at_unix > $4"
+                    }
+                    CleanupLeaseKind::Orphan => {
+                        "UPDATE scope_request_media_orphan_cleanup_leases
+                         SET lease_token = '', lease_expires_at_unix = $5, updated_at_unix = $4
+                         WHERE attachment_id = $1 AND lease_token = $2 AND lease_generation = $3
+                           AND lease_expires_at_unix > $4"
+                    }
+                };
+                tx.pg_exec(sql, values).await?.rows_affected() == 1
+            }
+        };
         tx.commit().await?;
-        Ok(MediaLeaseMutation::LeaseLost)
+        Ok(lease_mutation(applied))
+    }
+}
+
+fn lease_mutation(applied: bool) -> MediaLeaseMutation<()> {
+    if applied {
+        MediaLeaseMutation::Applied(())
+    } else {
+        MediaLeaseMutation::LeaseLost
     }
 }
 
@@ -502,14 +452,7 @@ async fn claim_attachment_tombstone(
         tx.commit().await?;
         return Ok(None);
     }
-    let generation = u64::try_from(row.col::<i64>("lease_generation")?)
-        .map_err(PostgresError::internal)?
-        .checked_add(1)
-        .ok_or_else(|| PostgresError::internal_message("cleanup generation overflow"))?;
-    let attempt = u32::try_from(row.col::<i32>("attempt")?)
-        .map_err(PostgresError::internal)?
-        .checked_add(1)
-        .ok_or_else(|| PostgresError::internal_message("cleanup attempt overflow"))?;
+    let (generation, attempt) = next_lease_counters(lease_counters(&row, "cleanup")?, "cleanup")?;
     tx.pg_exec(
         "UPDATE scope_request_media_cleanup_jobs
          SET state = 'Leased', lease_token = $2, lease_generation = $3,
@@ -540,33 +483,47 @@ async fn claim_attachment_tombstone(
     )))
 }
 
-const TOMBSTONE_LEASE: &str = "SELECT lease_expires_at_unix FROM scope_request_media_cleanup_jobs
-     WHERE attachment_id = $1 AND state = 'Leased' AND lease_token = $2
-       AND lease_generation = $3 FOR UPDATE";
-const ORPHAN_LEASE: &str = "SELECT lease.lease_expires_at_unix
-     FROM scope_request_media_orphan_cleanup_leases lease
-     JOIN scope_request_media_attachments attachment ON attachment.id = lease.attachment_id
-     WHERE lease.attachment_id = $1 AND lease.lease_token = $2
-       AND lease.lease_generation = $3 FOR UPDATE OF lease";
+enum CleanupLeaseKind {
+    Tombstone,
+    Orphan,
+}
 
-async fn locked_cleanup_lease_expiry<C: ConnectionTrait>(
+async fn locked_cleanup_lease<C: ConnectionTrait>(
     conn: &C,
-    query: &'static str,
     attachment_id: &str,
     lease_token: &str,
     lease_generation: u64,
-) -> Result<Option<u64>, PostgresError> {
-    conn.pg_one(
-        query,
-        [
-            attachment_id.into(),
-            lease_token.into(),
-            lease_generation.to_i64("cleanup generation")?.into(),
-        ],
-    )
-    .await?
-    .map(|row| {
-        u64::try_from(row.col::<i64>("lease_expires_at_unix")?).map_err(PostgresError::internal)
-    })
-    .transpose()
+) -> Result<Option<(CleanupLeaseKind, u64)>, PostgresError> {
+    for (kind, query) in [
+        (
+            CleanupLeaseKind::Tombstone,
+            "SELECT lease_expires_at_unix FROM scope_request_media_cleanup_jobs
+             WHERE attachment_id = $1 AND state = 'Leased' AND lease_token = $2
+               AND lease_generation = $3 FOR UPDATE",
+        ),
+        (
+            CleanupLeaseKind::Orphan,
+            "SELECT lease.lease_expires_at_unix
+             FROM scope_request_media_orphan_cleanup_leases lease
+             JOIN scope_request_media_attachments attachment ON attachment.id = lease.attachment_id
+             WHERE lease.attachment_id = $1 AND lease.lease_token = $2
+               AND lease.lease_generation = $3 FOR UPDATE OF lease",
+        ),
+    ] {
+        let row = conn
+            .pg_one(
+                query,
+                [
+                    attachment_id.into(),
+                    lease_token.into(),
+                    lease_generation.to_i64("cleanup generation")?.into(),
+                ],
+            )
+            .await?;
+        if let Some(row) = row {
+            let expires_at = row.u64("lease_expires_at_unix", "cleanup lease expiry")?;
+            return Ok(Some((kind, expires_at)));
+        }
+    }
+    Ok(None)
 }

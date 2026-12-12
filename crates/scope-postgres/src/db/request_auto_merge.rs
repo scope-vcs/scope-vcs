@@ -6,7 +6,7 @@ use super::{
     request_revision_rows::latest_revision_for_request,
     request_rows::{insert_request_event_row, request_by_id, save_request_row},
 };
-use crate::db::integer_columns::IntColExt;
+use crate::db::sql::IntColExt;
 use crate::error::PostgresError;
 use scope_domain::requests::{
     AuthorizeRequestAutoMergeInput, CancelRequestAutoMergeInput, MergeGateInput, RequestActor,

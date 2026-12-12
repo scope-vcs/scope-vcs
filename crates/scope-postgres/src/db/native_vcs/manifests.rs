@@ -1,6 +1,6 @@
 use super::rows::NativeRowExt;
 use super::rows::{object_id, zone_ids};
-use crate::db::{integer_columns::IntColExt, sql::PgConnExt, sql::RowExt};
+use crate::db::{sql::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::{db::NativeCheckoutSnapshot, error::PostgresError};
 use scope_domain::views::ZoneId;
 use scope_vcs::{
