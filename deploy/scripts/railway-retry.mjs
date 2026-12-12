@@ -54,8 +54,12 @@ export class RailwayRequestError extends Error {
   }
 }
 
+export function pauseSync(milliseconds) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
+}
+
 export function retryRailway(operation, {
-  pause = (milliseconds) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds),
+  pause = pauseSync,
   report = (message) => console.error(message),
 } = {}) {
   for (let attempt = 1; attempt <= 3; attempt += 1) {

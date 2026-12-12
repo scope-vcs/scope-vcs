@@ -4,7 +4,6 @@ import { deriveKey } from './blake3.mjs';
 
 export const BLOB_CONTEXT = 'scope/vcs/blob/v1';
 export const MANIFEST_CONTEXT = 'scope/vcs/manifest/v1';
-export const INLINE_UPLOAD_LIMIT_BYTES = 262_144;
 export const FILE_MODE = Object.freeze({ regular: 0o100644, executable: 0o100755, symlink: 0o120000 });
 export const NATIVE_PROTOCOL_VERSION = 1;
 export const OBJECT_FRAMES_MAGIC = Buffer.from('SVOF');

@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 import { agentBranchName, seedFilePath } from './agent-fixtures.mjs';
-import { latencySummary, stageRow } from './agent-load-report.mjs';
 import { NativeVcsClient, frontierOf } from './native-vcs-client.mjs';
 import { NATIVE_READ_VIEW, seedBatches } from './native-load.mjs';
 
@@ -53,7 +53,7 @@ export async function nativePushNext(config, repository, agent, attempts = PUSH_
     result = await client.push({ changes, message: `${agent.name} change ${agent.next}` }, started);
     if (result.ok || result.status !== 409 || attempt === attempts) break;
     conflictRetries += 1;
-    await new Promise((resolveRetry) => setTimeout(resolveRetry, Math.random() * 10 * attempt));
+    await sleep(Math.random() * 10 * attempt);
   }
   const durationMs = performance.now() - started;
   if (!result.ok) return { ok: false, durationMs, error: result.error, conflictRetries };
@@ -86,42 +86,4 @@ export async function nativeFetchAndVerify(config, repository, push) {
     fetch: { ok: !error, durationMs: fetchedAt - started, bytes: result.bytes || 0, ...(error && { error }) },
     pushToFetch: { ok: !error, durationMs: verifiedMs - push.firstAttemptMs, ...(error && { error }) },
   };
-}
-
-export async function runNativePushStages(context, repository, agents, report, { record, sleep, pauseMs }) {
-  const { config } = context;
-  for (const [position, concurrency] of config.stages.entries()) {
-    if (context.interrupted) break;
-    const samples = [];
-    const readerRuns = [];
-    const startedAt = new Date().toISOString();
-    const started = performance.now();
-    const deadline = started + config.stageSeconds * 1000;
-    const active = [...agents].sort((left, right) => (left.next - right.next) || (left.index - right.index)).slice(0, concurrency);
-    await Promise.all(active.map(async (agent) => {
-      while (performance.now() < deadline && agent.next < agent.commits.length && !context.interrupted) {
-        const result = await nativePushNext(config, repository, agent);
-        samples.push(result);
-        if (result.ok) {
-          for (let reader = 0; reader < config.fetchesPerPush; reader += 1) {
-            readerRuns.push(nativeFetchAndVerify(config, repository, result));
-          }
-        }
-      }
-    }));
-    const wallSeconds = (performance.now() - started) / 1000;
-    const readerSamples = await Promise.all(readerRuns);
-    record(report, {
-      ...stageRow({ mode: 'push', concurrency, samples, wallSeconds, startedAt, completedAt: new Date().toISOString() }),
-      protocol: 'native', fetchesPerPush: config.fetchesPerPush,
-      conflictRetries: samples.reduce((total, sample) => total + (sample.conflictRetries || 0), 0),
-      ...(config.fetchesPerPush > 0 && {
-        pushToFetch: latencySummary(readerSamples.map((entry) => entry.pushToFetch)),
-        fetch: latencySummary(readerSamples.map((entry) => entry.fetch)),
-        fetchBytes: readerSamples.reduce((total, entry) => total + (entry.fetch.bytes || 0), 0),
-      }),
-      exhaustedAgents: active.filter((agent) => agent.next >= agent.commits.length).length,
-    });
-    if (position < config.stages.length - 1) await sleep(pauseMs);
-  }
 }

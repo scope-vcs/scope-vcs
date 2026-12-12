@@ -3,10 +3,12 @@ import { randomBytes } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
+import { apiJson as requestJson, authEnvironment, ready, repoPath } from './api-client.mjs';
 import { FixtureCleanup } from './fixture-cleanup.mjs';
-import { execute, killCommandTree } from './subprocess.mjs';
+import { execute, trapInterrupts } from './subprocess.mjs';
 import { writeLinearHistoryStream } from './git-history.mjs';
 import { directoryBytes, message } from './host.mjs';
 import { configuration, publicConfig } from './load-config.mjs';
@@ -33,7 +35,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
 async function main() {
   const config = configuration();
   for (const api of config.apiUrls) assertSafeTarget(api, config.targetKind);
-  await ready(config);
+  await ready(config.apiUrls, config.timeoutMs, (endpoint) => `API is not ready at ${endpoint}`);
   const runRoot = join(config.outputRoot, new Date().toISOString().replaceAll(':', '-'));
   await mkdir(runRoot, { recursive: true });
   const cleanup = new FixtureCleanup((fixture) => deleteRepository(config, fixture));
@@ -44,12 +46,7 @@ async function main() {
     cleanup: { attemptedRepositories: 0, attemptedClients: 0, failed: [] },
   };
   let interrupted = false;
-  const interrupt = () => {
-    interrupted = true;
-    for (const child of activeCommands) killCommandTree(child);
-  };
-  process.once('SIGINT', interrupt);
-  process.once('SIGTERM', interrupt);
+  trapInterrupts(activeCommands, () => { interrupted = true; });
   try {
     console.log(`targets: ${config.apiUrls.join(', ')} · routing: ${config.routingMode} · topology: ${config.topologyLabel} · read replicas: ${config.readReplicaCount} · repeat: ${config.repeatIndex}`);
     console.log(config.rates ? `rates: ${config.rates.join(', ')}/s` : `concurrency: ${config.stages.join(', ')}`);
@@ -472,10 +469,10 @@ export async function seedRepository(config, cleanup, runRoot, label, bytes, his
 
 async function addFixtureHistory(config, repo, count) {
   const streamPath = join(repo, '.git', 'scope-bench-history.fast-import');
-  const base = await gitOutput(config, ['rev-parse', 'HEAD'], repo);
+  const base = await checkedGit(config, ['rev-parse', 'HEAD'], repo, { capture: true });
   await writeLinearHistoryStream(streamPath, base, count);
   try {
-    await checkedGit(config, ['fast-import', '--quiet'], repo, streamPath);
+    await checkedGit(config, ['fast-import', '--quiet'], repo, { stdinPath: streamPath });
   } finally {
     await rm(streamPath, { force: true });
   }
@@ -553,7 +550,7 @@ async function updateAndPush(config, fixture, iteration, scheduledAt = performan
 async function pushCurrentHead(config, fixture, started = performance.now(), routeKey = null) {
   const endpoint = endpointFor(config, fixture, routeKey);
   const repoConfig = await apiJson(config, `${repoPath(fixture)}/config`, { endpoint });
-  const head = await gitOutput(config, ['rev-parse', 'HEAD'], fixture.dir);
+  const head = await checkedGit(config, ['rev-parse', 'HEAD'], fixture.dir, { capture: true });
   const proposedConfig = config.pushPath === 'aggregate'
     ? toggleBenchmarkVisibilityRule(repoConfig.config)
     : repoConfig.config;
@@ -567,7 +564,7 @@ async function pushCurrentHead(config, fixture, started = performance.now(), rou
     config,
     ['git', '-c', 'push.recurseSubmodules=no', 'push', destination, `HEAD:${fixture.branch}`],
     fixture.dir,
-    authEnvironment(destination, fixture.pushToken, intent.token),
+    authEnvironment(destination, fixture.pushToken, [`X-Scope-Push-Intent: ${intent.token}`]),
     started,
   );
 }
@@ -588,7 +585,7 @@ async function gitFetch(config, pair, scheduledAt = performance.now(), routeKey 
 }
 
 async function gitObjectBytes(config, directory) {
-  const output = await gitOutput(config, ['count-objects', '-v'], directory);
+  const output = await checkedGit(config, ['count-objects', '-v'], directory, { capture: true });
   const fields = Object.fromEntries(output.split('\n').map((line) => line.split(':').map((part) => part.trim())));
   return ((Number(fields.size) || 0) + (Number(fields['size-pack']) || 0)) * 1024;
 }
@@ -694,17 +691,10 @@ export function remoteView(remotePath) {
   return view;
 }
 
-function repoPath(fixture) { return `/v1/repos/${encodeURIComponent(fixture.owner)}/${encodeURIComponent(fixture.repo)}`; }
-
-async function checkedGit(config, args, cwd, stdinPath = null) {
-  const result = await command(config, ['git', ...args], cwd, undefined, undefined, false, stdinPath);
+async function checkedGit(config, args, cwd, { capture = false, stdinPath = null } = {}) {
+  const result = await command(config, ['git', ...args], cwd, undefined, undefined, capture, stdinPath);
   if (!result.ok) throw new Error(result.error || `git ${args.join(' ')} failed`);
-}
-
-async function gitOutput(config, args, cwd) {
-  const result = await command(config, ['git', ...args], cwd, undefined, undefined, true);
-  if (!result.ok) throw new Error(result.error || `git ${args.join(' ')} failed`);
-  return result.output.trim();
+  return capture ? result.output.trim() : '';
 }
 
 async function command(config, [program, ...args], cwd, extraEnv, started = performance.now(), capture = false, stdinPath = null) {
@@ -712,7 +702,7 @@ async function command(config, [program, ...args], cwd, extraEnv, started = perf
     cwd, env: extraEnv, started, captureStdout: capture, stdinPath,
     timeoutMs: config.timeoutMs, activeCommands,
   });
-  const ok = execution.code === 0 && !execution.error && !execution.timedOut;
+  const { ok } = execution;
   const error = ok ? null : execution.timedOut ? `client timeout (SIGKILL): ${execution.stderr.slice(-1200)}`
     : execution.error || execution.stderr.slice(-1200) || String(execution.signal);
   const result = sample(ok, started, execution.code, execution.stdoutBytes + execution.stderrBytes, error, execution.firstByteMs);
@@ -720,40 +710,10 @@ async function command(config, [program, ...args], cwd, extraEnv, started = perf
   return result;
 }
 
-async function apiJson(config, path, options = {}) {
-  const headers = apiHeaders(config.token);
-  if (options.body) headers['content-type'] = 'application/json';
-  const endpoint = options.endpoint || endpointFor(config);
-  const response = await fetch(`${endpoint}${path}`, {
-    method: options.method || 'GET',
-    headers,
-    body: options.body ? JSON.stringify(options.body) : undefined,
-    signal: AbortSignal.timeout(options.timeoutMs || config.timeoutMs),
+function apiJson(config, path, options = {}) {
+  return requestJson(options.endpoint || endpointFor(config), config.token, path, {
+    ...options, timeoutMs: options.timeoutMs || config.timeoutMs, detailBytes: 500,
   });
-  const body = await response.text();
-  if (!response.ok) throw new Error(`${options.method || 'GET'} ${path}: HTTP ${response.status} ${body.slice(0, 500)}`);
-  return body ? JSON.parse(body) : null;
-}
-
-function apiHeaders(token) {
-  return { accept: 'application/json', authorization: `Bearer ${token}`, 'x-scope-cli-protocol': '5' };
-}
-
-function authEnvironment(destination, secret, pushIntent) {
-  return {
-    GIT_CONFIG_COUNT: '2',
-    GIT_CONFIG_KEY_0: `http.${destination}.extraHeader`,
-    GIT_CONFIG_VALUE_0: `Authorization: Bearer ${secret}`,
-    GIT_CONFIG_KEY_1: `http.${destination}.extraHeader`,
-    GIT_CONFIG_VALUE_1: `X-Scope-Push-Intent: ${pushIntent}`,
-  };
-}
-
-async function ready(config) {
-  for (const endpoint of config.apiUrls) {
-    const response = await fetch(`${endpoint}/readyz`, { signal: AbortSignal.timeout(config.timeoutMs) });
-    if (!response.ok) throw new Error(`API is not ready at ${endpoint}: HTTP ${response.status}`);
-  }
 }
 
 function sample(ok, started, status, bytes, error, ttfbMs = null) {
@@ -784,5 +744,3 @@ export function consistencyStats(samples) {
     staleReads: values.reduce((total, sample) => total + sample.staleReads, 0),
   };
 }
-
-function sleep(milliseconds) { return new Promise((resolveSleep) => setTimeout(resolveSleep, milliseconds)); }

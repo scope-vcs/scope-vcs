@@ -3,7 +3,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { describeProcessFailure, describeRailwayErrors, parseRailwayResponse } from "./railway-retry.mjs";
+import { describeProcessFailure, describeRailwayErrors, parseRailwayResponse, pauseSync } from "./railway-retry.mjs";
 
 const ATTEMPTS = 3;
 const READ_TIMEOUT_MS = 30_000;
@@ -39,10 +39,6 @@ function validateRead(args, input) {
   if (!allowed || (stdinVariables ? typeof input !== "string" : input !== undefined)) {
     throw new Error("Unsupported Railway read command");
   }
-}
-
-function pauseSync(milliseconds) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
 }
 
 function readOperation(args) {
