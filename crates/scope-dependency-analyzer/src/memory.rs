@@ -1,7 +1,7 @@
 use std::io;
 
 #[cfg(unix)]
-pub(crate) fn limit(bytes: u64) -> io::Result<()> {
+pub fn limit(bytes: u64) -> io::Result<()> {
     let mut current = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
@@ -21,7 +21,7 @@ pub(crate) fn limit(bytes: u64) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-pub(crate) fn limit(bytes: u64) -> io::Result<()> {
+pub fn limit(bytes: u64) -> io::Result<()> {
     use windows_sys::Win32::System::{
         JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_PROCESS_MEMORY,

@@ -1,6 +1,7 @@
 use crate::{model::AnalysisGap, paths};
 use scope_dependency_analyzer::{
-    SnapshotManifest, SnapshotManifestEntry, is_snapshot_manifest_path,
+    IGNORED_DIRECTORY_NAMES, SnapshotManifest, SnapshotManifestEntry, is_in_ignored_directory,
+    is_snapshot_manifest_path,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -12,7 +13,6 @@ use std::{
 pub(crate) const MAX_FILES: usize = 100_000;
 pub(crate) const MAX_SOURCE_BYTES: u64 = scope_domain::dependency_analysis::MAX_ANALYZER_FILE_BYTES;
 const MAX_MANIFEST_BYTES: u64 = 256 * 1024 * 1024;
-const IGNORED_DIRECTORY_NAMES: &[&str] = &[".git", ".hg", ".svn", "node_modules"];
 const CARGO_BUILD_DIRECTORY: &str = "target";
 const CARGO_MANIFEST: &str = "Cargo.toml";
 const CACHE_DIRECTORY_TAG: &str = "CACHEDIR.TAG";
@@ -78,7 +78,7 @@ impl Snapshot {
         self.files
             .keys()
             .map(String::as_str)
-            .filter(move |path| paths::parent(path) == directory)
+            .filter(move |path| paths::parent_directory(path) == directory)
     }
 
     pub(crate) fn subdirectories<'a>(
@@ -88,7 +88,7 @@ impl Snapshot {
         self.directories
             .iter()
             .map(String::as_str)
-            .filter(move |path| !path.is_empty() && paths::parent(path) == directory)
+            .filter(move |path| !path.is_empty() && paths::parent_directory(path) == directory)
     }
 
     pub(crate) fn read(&self, path: &str) -> Result<String, String> {
@@ -143,9 +143,9 @@ impl Snapshot {
         if self.files.len() >= MAX_FILES {
             return Err(format!("snapshot file limit exceeded ({MAX_FILES})"));
         }
-        let mut directory = paths::parent(&path);
+        let mut directory = paths::parent_directory(&path);
         while !directory.is_empty() && self.directories.insert(directory.to_owned()) {
-            directory = paths::parent(directory);
+            directory = paths::parent_directory(directory);
         }
         if self.directories.contains(&path) || self.files.insert(path.clone(), file).is_some() {
             return Err(format!("conflicting snapshot path: {path}"));
@@ -276,13 +276,6 @@ fn is_cargo_build_directory(parent_absolute: &Path, parent: &str, name: &str) ->
 
 fn is_regular_file(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
-}
-
-fn is_in_ignored_directory(path: &str) -> bool {
-    path.split('/')
-        .rev()
-        .skip(1)
-        .any(|segment| IGNORED_DIRECTORY_NAMES.contains(&segment))
 }
 
 fn inventory_error(error: std::io::Error) -> String {

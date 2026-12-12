@@ -11,16 +11,12 @@ proc-macro2 = { version = "1.0.107", default-features = false }
 rayon = "1.12.0"
 scope_dependency_analyzer.workspace = true
 scope_domain.workspace = true
-scope_polyglot_adapters.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 syn = { version = "2.0.119", default-features = false, features = ["full", "parsing", "visit"] }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]
 tempfile.workspace = true

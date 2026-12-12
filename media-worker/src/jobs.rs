@@ -8,7 +8,9 @@ use crate::{
     runtime::{JobLoop, JobOutcome, lease_expiry, retry_delay},
     scratch::ScratchSpace,
 };
-use failures::{DECLARED_TYPE_MISMATCH, codec_failure, storage_failure};
+use failures::{
+    DECLARED_TYPE_MISMATCH, codec_failure, retryable_internal_failure, storage_failure,
+};
 use scope_domain::requests::attachments::{
     RequestAttachmentDerivative, RequestAttachmentDerivativeKind, RequestAttachmentFailure,
     RequestAttachmentFailureCode, RequestAttachmentImageMetadata, RequestAttachmentKind,
@@ -279,11 +281,7 @@ async fn process_claim(
                             "local derivative upload preparation failed"
                         );
                         Err(WorkError::Failure {
-                            failure: RequestAttachmentFailure {
-                                code: RequestAttachmentFailureCode::Internal,
-                                message: "Media processing failed. Retry processing.".to_owned(),
-                                retryable: true,
-                            },
+                            failure: retryable_internal_failure(),
                             validated_source: Some(Box::new(validated_source)),
                         })
                     }
@@ -518,11 +516,10 @@ fn local_failure<E: std::fmt::Display>(
     let attachment_id = lease.attachment_id.clone();
     move |error| {
         tracing::warn!(%attachment_id, %error, "{context} failed");
-        failure(
-            RequestAttachmentFailureCode::Internal,
-            "Media processing failed. Retry processing.",
-            true,
-        )
+        WorkError::Failure {
+            failure: retryable_internal_failure(),
+            validated_source: None,
+        }
     }
 }
 

@@ -2,7 +2,7 @@ mod config;
 mod findings;
 mod jsonc;
 #[expect(unsafe_code)]
-mod memory;
+pub mod memory;
 mod paths;
 mod resolve;
 mod roots;
@@ -18,8 +18,8 @@ use scope_domain::dependency_analysis::{
 };
 use serde::Serialize;
 pub use snapshot::{
-    SNAPSHOT_MANIFEST_FILE, SnapshotManifest, SnapshotManifestEntry, is_snapshot_manifest_path,
-    write_snapshot_manifest,
+    IGNORED_DIRECTORY_NAMES, SNAPSHOT_MANIFEST_FILE, SnapshotManifest, SnapshotManifestEntry,
+    is_in_ignored_directory, is_snapshot_manifest_path, write_snapshot_manifest,
 };
 use std::{
     ffi::OsString,

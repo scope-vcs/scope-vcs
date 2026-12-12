@@ -35,7 +35,7 @@ pub(crate) fn analyze(snapshot: &Snapshot, graph: &mut GraphBuilder) {
         .enumerate()
         .map(|(scope, root)| PendingSource {
             file: root.file.clone(),
-            module_directory: paths::parent(&root.file).to_owned(),
+            module_directory: paths::parent_directory(&root.file).to_owned(),
             syntax: SourceSyntax::Module,
             scope,
             test_only: false,
@@ -178,7 +178,7 @@ fn record_findings(
         );
         if include.kind == IncludeKind::RustSource {
             children.push(PendingSource {
-                module_directory: paths::parent(&include.path).to_owned(),
+                module_directory: paths::parent_directory(&include.path).to_owned(),
                 file: include.path,
                 syntax: SourceSyntax::Inclusion,
                 scope: pending.scope,
@@ -237,7 +237,7 @@ fn resolve_module(
     match module {
         ModuleTarget::Explicit(path) => {
             if snapshot.contains_file(path) {
-                return Some((path.clone(), paths::parent(path).to_owned()));
+                return Some((path.clone(), paths::parent_directory(path).to_owned()));
             }
             graph.gap(
                 source,

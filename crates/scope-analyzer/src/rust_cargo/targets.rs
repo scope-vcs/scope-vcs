@@ -145,7 +145,7 @@ pub(crate) fn target_files(
 fn implicit_name(file: &str) -> &str {
     let name = paths::file_name(file);
     match name.strip_suffix(".rs") {
-        Some("main") => paths::file_name(paths::parent(file)),
+        Some("main") => paths::file_name(paths::parent_directory(file)),
         Some(stem) => stem,
         None => name,
     }
