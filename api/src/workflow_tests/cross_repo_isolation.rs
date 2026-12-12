@@ -170,14 +170,10 @@ async fn call(repo_a: &RepoA, case: &Case, uri: &str, caller: Caller) -> Observe
     } else {
         caller.bearer()
     };
-    let response = api_request(
-        repo_a.app.clone(),
-        case.method,
-        uri,
-        bearer.as_deref(),
-        body,
-    )
-    .await;
+    let response = repo_a
+        .app
+        .request(case.method, uri, bearer.as_deref(), body)
+        .await;
     let status = response.status();
     let mut text = format!("{:?}", response.headers());
     let content_type = response

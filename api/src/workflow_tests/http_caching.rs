@@ -8,39 +8,12 @@ use std::io::Read;
 const REPO: &str = "/v1/repos/owner/repo";
 const FILES: &str = "/v1/repos/owner/repo/files";
 
-async fn send(
-    app: &axum::Router,
-    method: &str,
-    uri: &str,
-    bearer: Option<&str>,
-    headers: &[(HeaderName, &str)],
-    json: Option<serde_json::Value>,
-) -> Response {
-    let mut request = Request::builder().method(method).uri(uri).header(
-        scope_api_contract::CLI_PROTOCOL_HEADER,
-        scope_api_contract::CLI_PROTOCOL_VERSION,
-    );
-    if let Some(bearer) = bearer {
-        request = request.header(AUTHORIZATION, bearer);
-    }
-    for (name, value) in headers {
-        request = request.header(name, *value);
-    }
-    let body = match json {
-        Some(json) => {
-            request = request.header(CONTENT_TYPE, "application/json");
-            Body::from(json.to_string())
-        }
-        None => Body::empty(),
-    };
-    app.clone()
-        .oneshot(request.body(body).unwrap())
-        .await
-        .unwrap()
-}
-
 async fn get(app: &axum::Router, uri: &str, headers: &[(HeaderName, &str)]) -> Response {
-    send(app, "GET", uri, Some(&bearer_header()), headers, None).await
+    let mut call = app.get(uri, &bearer_header());
+    for (name, value) in headers {
+        call = call.header(name, value);
+    }
+    call.await
 }
 
 async fn body(response: Response) -> Vec<u8> {
@@ -195,20 +168,15 @@ async fn json_reads_answer_matching_if_none_match_with_304_until_content_changes
     assert_eq!(stale.status(), StatusCode::OK);
     assert_eq!(body(stale).await, first_body);
 
-    let head = send(
-        &app,
-        "HEAD",
-        REPO,
-        Some(&bearer_header()),
-        &[(IF_NONE_MATCH, &etag)],
-        None,
-    )
-    .await;
+    let head = app
+        .request("HEAD", REPO, &bearer_header(), None)
+        .header(IF_NONE_MATCH, &etag)
+        .await;
     assert_eq!(head.status(), StatusCode::OK);
     assert_eq!(header(&head, &ETAG), None);
     assert!(body(head).await.is_empty());
 
-    let anonymous = send(&app, "GET", REPO, None, &[], None).await;
+    let anonymous = app.get(REPO, None).await;
     assert_eq!(anonymous.status(), StatusCode::OK);
     let anonymous_etag = header(&anonymous, &ETAG).unwrap().to_string();
     assert_eq!(
@@ -217,15 +185,14 @@ async fn json_reads_answer_matching_if_none_match_with_304_until_content_changes
         "ETags partition exactly by the bytes each viewer receives"
     );
 
-    let patched = send(
-        &app,
-        "PATCH",
-        "/v1/repos/owner/repo/metadata",
-        Some(&bearer_header()),
-        &[(IF_NONE_MATCH, "*")],
-        Some(serde_json::json!({"description": "Cached reads revalidate"})),
-    )
-    .await;
+    let patched = app
+        .patch(
+            "/v1/repos/owner/repo/metadata",
+            &bearer_header(),
+            serde_json::json!({"description": "Cached reads revalidate"}),
+        )
+        .header(IF_NONE_MATCH, "*")
+        .await;
     assert_eq!(patched.status(), StatusCode::OK);
     assert_eq!(header(&patched, &ETAG), None);
     assert_eq!(header(&patched, &CACHE_CONTROL), None);
@@ -252,15 +219,14 @@ async fn errors_and_writes_are_never_tagged() {
     assert_eq!(header(&missing, &ETAG), None);
     assert_eq!(header(&missing, &CACHE_CONTROL), None);
 
-    let created = send(
-        &app,
-        "POST",
-        "/v1/repos/owner/repo/requests",
-        Some(&bearer_header()),
-        &[(IF_NONE_MATCH, "*")],
-        Some(serde_json::json!({"title": "Tagged writes are a bug"})),
-    )
-    .await;
+    let created = app
+        .post(
+            "/v1/repos/owner/repo/requests",
+            &bearer_header(),
+            serde_json::json!({"title": "Tagged writes are a bug"}),
+        )
+        .header(IF_NONE_MATCH, "*")
+        .await;
     assert_ne!(created.status(), StatusCode::NOT_MODIFIED);
     assert_eq!(header(&created, &ETAG), None);
 }
@@ -320,16 +286,13 @@ async fn per_viewer_attention_changes_invalidate_the_queue_etag() {
     )
     .await;
     let app = router(state.clone());
-    let submitted = send(
-        &app,
-        "POST",
+    app.post(
         "/v1/repos/owner/repo/requests/req_attention_etag/submit",
-        Some(&bearer_header()),
-        &[],
-        Some(serde_json::json!({})),
+        &bearer_header(),
+        serde_json::json!({}),
     )
+    .expect_status(StatusCode::OK)
     .await;
-    assert_eq!(submitted.status(), StatusCode::OK);
     let uri = "/v1/repos/owner/repo/requests/queue?section=active";
     let initial = get(&app, uri, &[]).await;
     assert_eq!(initial.status(), StatusCode::OK);
@@ -350,19 +313,16 @@ async fn per_viewer_attention_changes_invalidate_the_queue_etag() {
             .change_version
     };
     let before = change_version(state.clone()).await;
-    let claim = send(
-        &app,
-        "PUT",
+    app.put(
         "/v1/repos/owner/repo/requests/req_attention_etag/attention",
-        Some(&bearer_header()),
-        &[],
-        Some(serde_json::json!({
+        &bearer_header(),
+        serde_json::json!({
             "action": "claim",
             "expected_activity_version": activity_version
-        })),
+        }),
     )
+    .expect_status(StatusCode::OK)
     .await;
-    assert_eq!(claim.status(), StatusCode::OK);
     assert_eq!(change_version(state).await, before);
 
     let claimed = get(&app, uri, &[(IF_NONE_MATCH, &etag)]).await;

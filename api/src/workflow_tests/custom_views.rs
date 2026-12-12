@@ -122,24 +122,15 @@ pub(super) async fn stored_repo(state: &AppState) -> Repository {
 }
 
 async fn add_member(state: &AppState) {
-    state
-        .metadata
-        .auth()
-        .insert_user_for_tests(test_user(member_id(), "agent-member", MEMBER_EMAIL))
-        .await
-        .unwrap();
-    state
-        .metadata
-        .repositories()
-        .mutate_repository_for_tests(TEST_REPO_ID, |repo| {
-            repo.collaboration.members.push(test_repository_member(
-                TEST_REPO_ID,
-                member_id(),
-                member_permissions(false, false),
-            ));
-        })
-        .await
-        .unwrap();
+    insert_test_user(state, test_user(member_id(), "agent-member", MEMBER_EMAIL)).await;
+    mutate_test_repo(state, |repo| {
+        repo.collaboration.members.push(test_repository_member(
+            TEST_REPO_ID,
+            member_id(),
+            member_permissions(false, false),
+        ));
+    })
+    .await;
 }
 
 pub(super) async fn assign_member(state: &AppState, member_view: &str, can_push: bool) {
@@ -150,31 +141,17 @@ pub(super) async fn assign_member(state: &AppState, member_view: &str, can_push:
             "view": member_view,
         }
     });
-    expect_json(
-        api_request(
-            router(state.clone()),
-            "PATCH",
-            &format!("/v1/repos/owner/repo/members/{}", member_id()),
-            Some(&bearer_header()),
-            Some(&permissions.to_string()),
-        )
-        .await,
-        StatusCode::OK,
-    )
-    .await;
+    let uri = format!("/v1/repos/owner/repo/members/{}", member_id());
+    state.patch(uri, &bearer_header(), permissions).ok().await;
 }
 
 pub(super) async fn set_config(state: &AppState, config: RepoConfig) {
-    state
-        .metadata
-        .repositories()
-        .mutate_repository_for_tests(TEST_REPO_ID, move |repo| {
-            repo.policy = scope_domain::policy::Policy::new(config.files.default.clone());
-            repo.repo_config = config;
-            repo.bump_content_version();
-        })
-        .await
-        .unwrap();
+    mutate_test_repo(state, move |repo| {
+        repo.policy = scope_domain::policy::Policy::new(config.files.default.clone());
+        repo.repo_config = config;
+        repo.bump_content_version();
+    })
+    .await;
 }
 
 pub(super) fn text(output: &Output) -> String {
@@ -206,6 +183,12 @@ pub(super) async fn agent_state() -> AppState {
     add_member(&state).await;
     assign_member(&state, "agent", false).await;
     state
+}
+
+impl TestClient for ViewRepo {
+    fn app(&self) -> axum::Router {
+        self.native.app.clone()
+    }
 }
 
 impl ViewRepo {
@@ -361,17 +344,9 @@ impl ViewRepo {
             .frontier
     }
 
-    pub(super) async fn status(&self, method: &str, uri: &str, bearer: Option<&str>) -> StatusCode {
-        self.native.call(method, uri, bearer, None).await.0
-    }
-
-    pub(super) async fn get(&self, uri: &str, bearer: &str) -> serde_json::Value {
-        self.native.json_ok("GET", uri, bearer, None).await
-    }
-
     pub(super) async fn change(&self, request_id: &str) -> serde_json::Value {
         let uri = format!("/v1/repos/{TEST_REPO_ID}/requests/{request_id}");
-        self.get(&uri, &bearer_header()).await["request"]["change"].clone()
+        self.get(uri, &bearer_header()).ok().await["request"]["change"].clone()
     }
 
     pub(super) async fn fetch_requests(&self, dir: &str, bearer: &str, git_view: &str) {

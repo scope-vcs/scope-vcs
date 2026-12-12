@@ -12,8 +12,7 @@ async fn an_asked_request_shows_its_ask_to_everyone_and_its_draft_change_to_its_
     let owner = bearer_header();
     let state_path = "/v1/repos/owner/repo/requests/req_asked/state";
 
-    let read = api_request(app.clone(), "GET", state_path, None, None).await;
-    let detail = &expect_json(read, StatusCode::OK).await["detail"];
+    let detail = &app.get(state_path, None).ok().await["detail"];
     assert_eq!(detail["asker"]["kind"], "github");
     assert_eq!(detail["asker"]["account"]["login"], "tomasz-k");
     assert_eq!(detail["request"]["handle"], "r-1");
@@ -28,42 +27,37 @@ async fn an_asked_request_shows_its_ask_to_everyone_and_its_draft_change_to_its_
     assert_eq!(detail["request"]["change"], serde_json::Value::Null);
     assert_eq!(detail["request"]["mergeability"]["status"], "NoChangeYet");
 
-    let attached = api_request(
-        app.clone(),
-        "POST",
-        "/v1/repos/owner/repo/requests/gh-142/change",
-        Some(&owner),
-        Some(r#"{"name":"login-timeout"}"#),
-    )
-    .await;
-    let request = &expect_json(attached, StatusCode::OK).await["request"];
+    let request = &app
+        .post(
+            "/v1/repos/owner/repo/requests/gh-142/change",
+            &owner,
+            r#"{"name":"login-timeout"}"#,
+        )
+        .ok()
+        .await["request"];
     assert_eq!(request["id"], "req_asked");
     assert_eq!(request["change"]["branch_name"], "login-timeout");
     assert_eq!(request["author_user_id"], test_owner_id());
     assert_eq!(request["permissions"]["can_push_branch"], true);
-    let by_handle = api_request(
-        app.clone(),
-        "GET",
-        "/v1/repos/owner/repo/requests/gh-142",
-        Some(&owner),
-        None,
-    )
-    .await;
     assert_eq!(
-        expect_json(by_handle, StatusCode::OK).await["request"]["id"],
+        app.get("/v1/repos/owner/repo/requests/gh-142", &owner)
+            .ok()
+            .await["request"]["id"],
         "req_asked"
     );
     let mut unreadable = Vec::new();
     for reference in ["gh-999", "req_missing"] {
         let path = format!("/v1/repos/owner/missing/requests/{reference}");
-        let response = api_request(app.clone(), "GET", &path, None, None).await;
-        unreadable.push(expect_json(response, StatusCode::NOT_FOUND).await);
+        unreadable.push(app.get(path, None).expect(StatusCode::NOT_FOUND).await);
     }
     assert_eq!(unreadable[0], unreadable[1]);
     for oversized in ["r-18446744073709551615", "gh-18446744073709551615"] {
         let path = format!("/v1/repos/owner/repo/requests/{oversized}");
-        let response = api_request(app.clone(), "GET", &path, None, None).await;
-        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{oversized}");
+        assert_eq!(
+            app.get(path, None).status().await,
+            StatusCode::NOT_FOUND,
+            "{oversized}"
+        );
     }
 
     requests
@@ -76,8 +70,7 @@ async fn an_asked_request_shows_its_ask_to_everyone_and_its_draft_change_to_its_
         })
         .await
         .unwrap();
-    let visitor = api_request(app.clone(), "GET", state_path, None, None).await;
-    let visitor = expect_json(visitor, StatusCode::OK).await;
+    let visitor = app.get(state_path, None).ok().await;
     assert_eq!(
         visitor["detail"]["request"]["mergeability"]["status"],
         "Draft"
@@ -94,45 +87,32 @@ async fn an_asked_request_shows_its_ask_to_everyone_and_its_draft_change_to_its_
         visitor["detail"]["request"]["change"]["pushed_at_unix"],
         serde_json::Value::Null
     );
-    let changes = api_request(
-        app.clone(),
-        "GET",
-        "/v1/repos/owner/repo/requests/req_asked/changes",
-        None,
-        None,
-    )
-    .await;
-    assert_eq!(changes.status(), StatusCode::NOT_FOUND);
-    let author = api_request(app.clone(), "GET", state_path, Some(&owner), None).await;
+    app.get("/v1/repos/owner/repo/requests/req_asked/changes", None)
+        .expect_status(StatusCode::NOT_FOUND)
+        .await;
     assert_eq!(
-        expect_json(author, StatusCode::OK).await["detail"]["request"]["permissions"]["can_read_change"],
+        app.get(state_path, &owner).ok().await["detail"]["request"]["permissions"]["can_read_change"],
         true
     );
 
     let close_path = "/v1/repos/owner/repo/requests/req_asked";
-    let refused = api_request(app.clone(), "DELETE", close_path, Some(&owner), None).await;
-    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
-    let closed = api_request(
-        app.clone(),
-        "DELETE",
-        &format!("{close_path}?reason=not_planned"),
-        Some(&owner),
-        None,
-    )
-    .await;
-    let closed = expect_json(closed, StatusCode::OK).await;
+    app.delete(close_path, &owner)
+        .expect_status(StatusCode::BAD_REQUEST)
+        .await;
+    let closed = app
+        .delete(format!("{close_path}?reason=not_planned"), &owner)
+        .ok()
+        .await;
     assert_eq!(closed["deleted"], false);
     assert_eq!(closed["request"]["state"], "Closed");
     assert_eq!(closed["request"]["close_reason"], "not_planned");
-    let activity = api_request(
-        app,
-        "GET",
-        "/v1/repos/owner/repo/requests/req_asked/activity?latest=true",
-        None,
-        None,
-    )
-    .await;
-    let activity = expect_json(activity, StatusCode::OK).await;
+    let activity = app
+        .get(
+            "/v1/repos/owner/repo/requests/req_asked/activity?latest=true",
+            None,
+        )
+        .ok()
+        .await;
     assert_eq!(
         activity["events"].as_array().unwrap().last().unwrap()["payload"]["Closed"]["head_oid"],
         visitor["detail"]["request"]["change"]["main_ancestor_oid"]
@@ -146,14 +126,8 @@ pub(crate) async fn open_ask(
     view: Option<&str>,
 ) -> Response {
     let body = serde_json::json!({ "title": title, "text_markdown": "", "view": view });
-    api_request(
-        app.clone(),
-        "POST",
-        "/v1/repos/owner/repo/requests/asks",
-        Some(bearer),
-        Some(&body.to_string()),
-    )
-    .await
+    app.post("/v1/repos/owner/repo/requests/asks", bearer, body)
+        .await
 }
 
 async fn revise_request(native: &Native, request_id: &str, path: &str, branch: &str) {
@@ -178,15 +152,12 @@ async fn a_native_ask_graduates_through_its_handle_and_closes_when_its_resolving
     };
     let owner = bearer_header();
     let detail = async |reference: &str| {
-        let read = api_request(
-            app.clone(),
-            "GET",
-            &format!("/v1/repos/{TEST_REPO_ID}/requests/{reference}"),
-            Some(&owner),
-            None,
+        app.get(
+            format!("/v1/repos/{TEST_REPO_ID}/requests/{reference}"),
+            &owner,
         )
-        .await;
-        expect_json(read, StatusCode::OK).await
+        .ok()
+        .await
     };
 
     let graduating = open_ask(&app, &owner, "Retry flaky uploads", Some("private")).await;
@@ -194,16 +165,14 @@ async fn a_native_ask_graduates_through_its_handle_and_closes_when_its_resolving
         .as_str()
         .unwrap()
         .to_string();
-    let attached = api_request(
-        app.clone(),
-        "POST",
-        &format!("/v1/repos/{TEST_REPO_ID}/requests/r-1/change"),
-        Some(&owner),
-        Some(r#"{"name":"retry-uploads"}"#),
-    )
-    .await;
     assert_eq!(
-        expect_json(attached, StatusCode::OK).await["request"]["id"],
+        app.post(
+            format!("/v1/repos/{TEST_REPO_ID}/requests/r-1/change"),
+            &owner,
+            r#"{"name":"retry-uploads"}"#,
+        )
+        .ok()
+        .await["request"]["id"],
         graduating.as_str()
     );
     revise_request(&native, &graduating, "/retry.md", "retry-uploads").await;
@@ -237,15 +206,11 @@ async fn a_native_ask_graduates_through_its_handle_and_closes_when_its_resolving
             .await;
     revise_request(&native, &fix_id, "/timeout.md", "upload-timeout").await;
     submit_request(app.clone(), &fix_id, &owner).await;
-    let backlog = api_request(
-        app.clone(),
-        "GET",
-        &format!("/v1/repos/{TEST_REPO_ID}/requests/backlog"),
-        Some(&owner),
-        None,
-    )
-    .await;
-    let backlog = expect_json(backlog, StatusCode::OK).await["requests"].clone();
+    let backlog = app
+        .get(format!("/v1/repos/{TEST_REPO_ID}/requests/backlog"), &owner)
+        .ok()
+        .await["requests"]
+        .clone();
     assert_eq!(backlog.as_array().unwrap().len(), 2);
     let r2 = backlog
         .as_array()
@@ -256,16 +221,14 @@ async fn a_native_ask_graduates_through_its_handle_and_closes_when_its_resolving
     assert_eq!(r2["resolving_total"], 1);
     assert_eq!(r2["resolving_merged"], 0);
 
-    let merged = api_request(
-        app.clone(),
-        "POST",
-        &format!("/v1/repos/{TEST_REPO_ID}/requests/{fix_id}/merge"),
-        Some(&owner),
-        None,
-    )
-    .await;
     assert_eq!(
-        expect_json(merged, StatusCode::OK).await["request"]["state"],
+        app.post(
+            format!("/v1/repos/{TEST_REPO_ID}/requests/{fix_id}/merge"),
+            &owner,
+            None,
+        )
+        .ok()
+        .await["request"]["state"],
         "Merged"
     );
     let closed = detail("r-2").await;

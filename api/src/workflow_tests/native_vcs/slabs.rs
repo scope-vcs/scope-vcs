@@ -1,7 +1,7 @@
 use super::*;
 use crate::vcs::compaction::{CompactionReport, compact_inline_objects, reclaim_all_orphan_slabs};
 use crate::vcs::rotation::rotate_inline_page;
-use scope_postgres::db::{NativeInlineReplacement, NativeRotationCursor};
+use scope_postgres::db::{NativeInlineReplacement, NativeRotationCursor, NativeSlabReplacement};
 use scope_vcs::{
     OBJECT_FRAMES_VERSION, OBJECT_FRAMES_VERSION_HEADER, OBJECT_FRAMES_VERSION_V2, ObjectId,
     ObjectsRequest, decode_object_frames, slab_storage_key,
@@ -36,6 +36,25 @@ impl Native {
             .unwrap(),
         );
         self.app = router(self.state.clone());
+    }
+
+    pub(super) async fn sql(&self, query: &str) {
+        let db = self.state.metadata.admin();
+        db.execute_for_tests(query).await.unwrap();
+    }
+
+    pub(super) async fn schedule_key_rotation(&self) {
+        self.sql(&format!(
+            "INSERT INTO scope_vcs_slab_maintenance (repo_id, incarnation_id, target_key_version)
+         SELECT id, incarnation_id, 2 FROM scope_repositories WHERE id = '{TEST_REPO_ID}'"
+        ))
+        .await;
+    }
+
+    async fn claim_replacement(&self, version: u32) -> Option<NativeSlabReplacement> {
+        let store = self.state.metadata.native_vcs();
+        let repos = vec![TEST_REPO_ID.into()];
+        store.claim_slab_replacement(version, repos).await.unwrap()
     }
 
     async fn framed(
@@ -133,17 +152,11 @@ async fn native_vcs_large_pushes_seal_encrypted_zone_slabs_readable_only_by_zone
     let mut native = native().await;
     let public_blob = large(300 * 1024, 3);
     let private_blob = large(20 * 1024, 7);
-    let pushed = native
-        .push(
-            "private",
-            &owner(),
-            &[
-                upsert("/assets/big.bin", &public_blob),
-                upsert("/secret/model.bin", &private_blob),
-            ],
-            vec![upload(&public_blob), upload(&private_blob)],
-        )
-        .await;
+    let files = [
+        ("/assets/big.bin", &public_blob[..]),
+        ("/secret/model.bin", &private_blob[..]),
+    ];
+    let pushed = native.push_files("private", &owner(), &files).await;
     assert_eq!(pushed.merged_paths, 2);
     assert_eq!(native.state.test_object_backend.object_count(), 2);
     assert!(
@@ -208,25 +221,9 @@ async fn native_vcs_object_fetches_return_inline_and_slab_objects_in_one_call() 
     let readme = b"inline readme\n".to_vec();
     let big = large(300 * 1024, 21);
     let secret = b"private only\n".to_vec();
-    native
-        .push(
-            "private",
-            &owner(),
-            &[
-                upsert("/README.md", &readme),
-                upsert("/secret/key.txt", &secret),
-            ],
-            vec![upload(&readme), upload(&secret)],
-        )
-        .await;
-    native
-        .push(
-            "public",
-            &member(),
-            &[upsert("/assets/big.bin", &big)],
-            vec![upload(&big)],
-        )
-        .await;
+    let files: &[(&str, &[u8])] = &[("/README.md", &readme), ("/secret/key.txt", &secret)];
+    native.push_files("private", &owner(), files).await;
+    native.push_public("/assets/big.bin", &big).await;
     let unknown = blob_id(b"never stored");
     let fetched = native
         .objects(
@@ -277,18 +274,12 @@ async fn native_vcs_object_fetches_return_inline_and_slab_objects_in_one_call() 
 async fn native_vcs_compaction_moves_inline_objects_into_slabs_with_identical_reads() {
     let mut native = native().await;
     let files = [b"one\n".to_vec(), b"two\n".to_vec(), b"three\n".to_vec()];
-    native
-        .push(
-            "public",
-            &member(),
-            &[
-                upsert("/a.txt", &files[0]),
-                upsert("/b.txt", &files[1]),
-                upsert("/c.txt", &files[2]),
-            ],
-            files.iter().map(|bytes| upload(bytes)).collect(),
-        )
-        .await;
+    let paths: &[(&str, &[u8])] = &[
+        ("/a.txt", &files[0]),
+        ("/b.txt", &files[1]),
+        ("/c.txt", &files[2]),
+    ];
+    native.push_files("public", &member(), paths).await;
     let ids = files.iter().map(|bytes| blob_id(bytes)).collect::<Vec<_>>();
     let before = native.objects("public", &member(), ids.clone()).await;
     assert_eq!(before.len(), 3);
@@ -409,14 +400,8 @@ async fn inline_rotation_reports_a_corrupt_row_without_blocking_healthy_objects(
 #[tokio::test]
 async fn inline_rotation_resumes_after_restart_and_rejects_stale_batches() {
     let mut native = native().await;
-    let files = [b"first".as_slice(), b"second"];
     native
-        .push(
-            "public",
-            &member(),
-            &[upsert("/a", files[0]), upsert("/b", files[1])],
-            files.iter().map(|bytes| upload(bytes)).collect(),
-        )
+        .push_files("public", &member(), &[("/a", b"first"), ("/b", b"second")])
         .await;
     let store = native.state.metadata.native_vcs();
     let public = zone("public");
@@ -492,24 +477,13 @@ async fn native_vcs_slabs_of_a_deleted_repository_are_reclaimed_from_the_ledger(
     let native = native().await;
     let incarnation = native.incarnation().await;
     let big = large(300 * 1024, 41);
-    native
-        .push(
-            "public",
-            &member(),
-            &[upsert("/assets/big.bin", &big)],
-            vec![upload(&big)],
-        )
-        .await;
+    native.push_public("/assets/big.bin", &big).await;
     assert_eq!(native.state.test_object_backend.object_count(), 1);
-    let response = api_request(
-        native.app.clone(),
-        "DELETE",
-        "/v1/repos/owner/repo",
-        Some(&owner()),
-        None,
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
+    native
+        .app
+        .delete("/v1/repos/owner/repo", &owner())
+        .expect_status(StatusCode::OK)
+        .await;
 
     let store = native.state.metadata.native_vcs();
     let ledger = store.list_all_orphan_slabs(i64::MAX, 10).await.unwrap();
@@ -565,11 +539,10 @@ async fn replacement_candidate() -> (Native, String) {
     let native = native().await;
     let big = large(300 * 1024, 31);
     native
-        .push(
+        .push_files(
             "public",
             &member(),
-            &[upsert("/old.bin", &big), upsert("/live.txt", b"live")],
-            vec![upload(&big), upload(b"live")],
+            &[("/old.bin", &big), ("/live.txt", b"live")],
         )
         .await;
     let original = native
@@ -580,16 +553,12 @@ async fn replacement_candidate() -> (Native, String) {
     native.push_public("/old.bin", b"small").await;
     native.push_public("/next.txt", b"next").await;
     native
-        .state
-        .metadata
-        .admin()
-        .execute_for_tests(&format!(
+        .sql(&format!(
             "UPDATE scope_vcs_slabs SET created_at_unix = 1;
          INSERT INTO scope_vcs_slab_maintenance (repo_id, incarnation_id, repack, delete_retired)
          SELECT id, incarnation_id, true, true FROM scope_repositories WHERE id = '{TEST_REPO_ID}'"
         ))
-        .await
-        .unwrap();
+        .await;
     (native, original.slab_id)
 }
 
@@ -600,16 +569,15 @@ async fn native_vcs_slab_replacement_retries_after_upload_and_honors_readers_and
     let (mut native, old_id) = replacement_candidate().await;
     native.approve_restore(0).await;
     let state = &native.state;
-    let db = state.metadata.admin();
     assert_eq!(native.prune_public().await.objects, 1);
-    db.execute_for_tests(
-        "CREATE FUNCTION interrupt_swap() RETURNS trigger LANGUAGE plpgsql AS $$
+    native
+        .sql(
+            "CREATE FUNCTION interrupt_swap() RETURNS trigger LANGUAGE plpgsql AS $$
              BEGIN RAISE EXCEPTION 'interrupted swap'; END $$;
          CREATE TRIGGER interrupt BEFORE INSERT ON scope_vcs_retired_slabs
              FOR EACH ROW EXECUTE FUNCTION interrupt_swap()",
-    )
-    .await
-    .unwrap();
+        )
+        .await;
     assert!(replace_one(state).await.is_err());
     assert_eq!(state.test_object_backend.object_count(), 2);
     assert_eq!(reclaim_all_orphan_slabs(state, i64::MAX).await.unwrap(), 1);
@@ -619,12 +587,12 @@ async fn native_vcs_slab_replacement_retries_after_upload_and_honors_readers_and
             .await,
         vec![frame(b"live")]
     );
-    db.execute_for_tests(
-        "DROP TRIGGER interrupt ON scope_vcs_retired_slabs;
+    native
+        .sql(
+            "DROP TRIGGER interrupt ON scope_vcs_retired_slabs;
          UPDATE scope_vcs_slab_maintenance SET next_run_at = now()",
-    )
-    .await
-    .unwrap();
+        )
+        .await;
     replace_one(state).await.unwrap();
 
     let mut open = native.open("public", &member()).await;
@@ -652,18 +620,18 @@ async fn native_vcs_slab_replacement_retries_after_upload_and_honors_readers_and
     assert_eq!(sync.len(), 1);
     assert!(sync[0].compressed_bytes > current.compressed_bytes);
 
-    db.execute_for_tests(
-        "UPDATE scope_vcs_retired_slabs SET retired_at = now() - interval '25 hours';
+    native
+        .sql(
+            "UPDATE scope_vcs_retired_slabs SET retired_at = now() - interval '25 hours';
          UPDATE scope_vcs_slab_maintenance SET backup_hold = true",
-    )
-    .await
-    .unwrap();
+        )
+        .await;
     assert_eq!(reclaim_retired_slabs(state).await.unwrap(), 0);
     assert_eq!(state.test_object_backend.object_count(), 2);
     assert!(!store.claim_slab_deletion(&sync[0], true).await.unwrap());
-    db.execute_for_tests("UPDATE scope_vcs_slab_maintenance SET backup_hold = false")
-        .await
-        .unwrap();
+    native
+        .sql("UPDATE scope_vcs_slab_maintenance SET backup_hold = false")
+        .await;
     let approvals = serde_json::to_value(state.native_rollout.backups(1)).unwrap();
     assert_eq!(store.expired_retired_slabs(approvals).await.unwrap(), sync);
     assert!(store.claim_slab_deletion(&sync[0], true).await.unwrap());
@@ -672,9 +640,9 @@ async fn native_vcs_slab_replacement_retries_after_upload_and_honors_readers_and
         .delete(&sync[0].object_key)
         .await
         .unwrap();
-    db.execute_for_tests("UPDATE scope_vcs_slab_maintenance SET backup_hold = true")
-        .await
-        .unwrap();
+    native
+        .sql("UPDATE scope_vcs_slab_maintenance SET backup_hold = true")
+        .await;
     assert_eq!(
         native.slab("public", &member(), "public", &old_id).await,
         StatusCode::NOT_FOUND
@@ -704,56 +672,33 @@ async fn native_vcs_slab_replacement_retries_membership_changes_and_halts_on_cor
     native.approve_restore(0).await;
     let state = &native.state;
     let store = state.metadata.native_vcs();
-    let db = state.metadata.admin();
-    let job = store
-        .claim_slab_replacement(1, vec![TEST_REPO_ID.into()])
-        .await
-        .unwrap()
-        .unwrap();
+    let job = native.claim_replacement(1).await.unwrap();
     assert_eq!(job.objects.len(), 2);
-    db.execute_for_tests(
-        "UPDATE scope_vcs_slab_maintenance SET backup_hold = true, next_run_at = now()",
-    )
-    .await
-    .unwrap();
+    native
+        .sql("UPDATE scope_vcs_slab_maintenance SET backup_hold = true, next_run_at = now()")
+        .await;
     assert!(store.finish_slab_replacement(&job, None).await.is_err());
-    assert!(
-        store
-            .claim_slab_replacement(1, vec![TEST_REPO_ID.into()])
-            .await
-            .unwrap()
-            .is_none()
-    );
-    db.execute_for_tests("UPDATE scope_vcs_slab_maintenance SET backup_hold = false")
-        .await
-        .unwrap();
+    assert!(native.claim_replacement(1).await.is_none());
+    native
+        .sql("UPDATE scope_vcs_slab_maintenance SET backup_hold = false")
+        .await;
     native.prune_public().await;
     assert!(store.finish_slab_replacement(&job, None).await.is_err());
-    let retry = store
-        .claim_slab_replacement(1, vec![TEST_REPO_ID.into()])
-        .await
-        .unwrap()
-        .unwrap();
+    let retry = native.claim_replacement(1).await.unwrap();
     assert_eq!(retry.objects.len(), 1);
-    db.execute_for_tests("UPDATE scope_vcs_slab_maintenance SET next_run_at = now()")
-        .await
-        .unwrap();
+    native
+        .sql("UPDATE scope_vcs_slab_maintenance SET next_run_at = now()")
+        .await;
     let key = &job.source.object_key;
     let original = state.test_object_backend.object(key).unwrap();
     let mut corrupt = original.to_vec();
     corrupt[0] ^= 1;
     state.object_backend.put(key, corrupt.into()).await.unwrap();
     assert!(crate::vcs::replacement::replace_one(state).await.is_err());
-    db.execute_for_tests("UPDATE scope_vcs_slab_maintenance SET next_run_at = now()")
-        .await
-        .unwrap();
-    assert!(
-        store
-            .claim_slab_replacement(1, vec![TEST_REPO_ID.into()])
-            .await
-            .unwrap()
-            .is_none()
-    );
+    native
+        .sql("UPDATE scope_vcs_slab_maintenance SET next_run_at = now()")
+        .await;
+    assert!(native.claim_replacement(1).await.is_none());
     state.object_backend.put(key, original).await.unwrap();
     assert_eq!(
         native
@@ -780,27 +725,9 @@ async fn native_vcs_slab_rotation_keeps_dense_request_only_data_unpublished() {
         .await;
     let state = &native.state;
     let store = state.metadata.native_vcs();
-    state
-        .metadata
-        .admin()
-        .execute_for_tests(&format!(
-            "INSERT INTO scope_vcs_slab_maintenance (repo_id, incarnation_id, target_key_version)
-         SELECT id, incarnation_id, 2 FROM scope_repositories WHERE id = '{TEST_REPO_ID}'"
-        ))
-        .await
-        .unwrap();
-    assert!(
-        store
-            .claim_slab_replacement(1, vec![TEST_REPO_ID.into()])
-            .await
-            .unwrap()
-            .is_none()
-    );
-    let job = store
-        .claim_slab_replacement(2, vec![TEST_REPO_ID.into()])
-        .await
-        .unwrap()
-        .unwrap();
+    native.schedule_key_rotation().await;
+    assert!(native.claim_replacement(1).await.is_none());
+    let job = native.claim_replacement(2).await.unwrap();
     let source = &job.source;
     let zone_key = |master: &MasterKey| {
         derive_zone_kek(
@@ -856,21 +783,9 @@ async fn request_publication_during_rotation_keeps_the_new_slab_published() {
         .await;
     native.restart_with_writer("2");
     let state = &native.state;
-    state
-        .metadata
-        .admin()
-        .execute_for_tests(&format!(
-            "INSERT INTO scope_vcs_slab_maintenance (repo_id, incarnation_id, target_key_version)
-         SELECT id, incarnation_id, 2 FROM scope_repositories WHERE id = '{TEST_REPO_ID}'"
-        ))
-        .await
-        .unwrap();
+    native.schedule_key_rotation().await;
     let store = state.metadata.native_vcs();
-    let job = store
-        .claim_slab_replacement(2, vec![TEST_REPO_ID.into()])
-        .await
-        .unwrap()
-        .unwrap();
+    let job = native.claim_replacement(2).await.unwrap();
     assert_eq!(job.source.max_seq, 0);
     let (status, body) = native.submit_and_merge(&request).await;
     assert_eq!(status, StatusCode::OK, "{body}");

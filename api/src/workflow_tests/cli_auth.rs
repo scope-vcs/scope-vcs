@@ -5,16 +5,14 @@ const LOOPBACK_CALLBACK: &str = "http://127.0.0.1:49152/scope-cli-callback";
 #[tokio::test]
 async fn cli_browser_login_exchanges_local_callback_for_cli_token() {
     let app = router(test_state_with_jwks());
-    let start = api_request(
-        app.clone(),
-        "POST",
-        "/v1/cli/browser-login",
-        None,
-        Some(&serde_json::json!({"callback_url": LOOPBACK_CALLBACK}).to_string()),
-    )
-    .await;
-    assert_eq!(start.status(), StatusCode::OK);
-    let start = response_json(start).await;
+    let start = app
+        .post(
+            "/v1/cli/browser-login",
+            None,
+            serde_json::json!({"callback_url": LOOPBACK_CALLBACK}),
+        )
+        .ok()
+        .await;
     let request_id = start["request_id"].as_str().unwrap();
     let request_secret = start["request_secret"].as_str().unwrap();
     assert!(request_id.starts_with("cli_browser_"));
@@ -24,16 +22,14 @@ async fn cli_browser_login_exchanges_local_callback_for_cli_token() {
     assert!(authorization_url.contains(request_id));
     assert!(!authorization_url.contains(request_secret));
 
-    let complete = api_request(
-        app.clone(),
-        "POST",
-        &format!("/v1/cli/browser-login/{request_id}/complete"),
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
-    assert_eq!(complete.status(), StatusCode::OK);
-    let complete = response_json(complete).await;
+    let complete = app
+        .post(
+            format!("/v1/cli/browser-login/{request_id}/complete"),
+            &bearer_header(),
+            None,
+        )
+        .ok()
+        .await;
     let callback_url = reqwest::Url::parse(complete["callback_url"].as_str().unwrap()).unwrap();
     assert_eq!(callback_url.scheme(), "http");
     assert_eq!(callback_url.host_str(), Some("127.0.0.1"));
@@ -46,55 +42,28 @@ async fn cli_browser_login_exchanges_local_callback_for_cli_token() {
     let callback_code = query.get("code").unwrap();
     assert!(callback_code.starts_with("scope_callback_"));
 
-    let exchanged = api_request(
-        app.clone(),
-        "POST",
-        &format!("/v1/cli/browser-login/{}/exchange", request_id),
-        None,
-        Some(
-            &serde_json::json!({"request_secret": request_secret, "callback_code": callback_code})
-                .to_string(),
-        ),
-    )
-    .await;
-    assert_eq!(exchanged.status(), StatusCode::OK);
-    let exchanged = response_json(exchanged).await;
+    let exchange = || {
+        app.post(
+            format!("/v1/cli/browser-login/{request_id}/exchange"),
+            None,
+            serde_json::json!({"request_secret": request_secret, "callback_code": callback_code}),
+        )
+    };
+    let exchanged = exchange().ok().await;
     let cli_token = exchanged["session_token"].as_str().unwrap();
     assert!(cli_token.starts_with(CLI_SESSION_TOKEN_PREFIX));
+    let cli_bearer = format!("Bearer {cli_token}");
 
-    let session = api_request(
-        app.clone(),
-        "GET",
-        "/v1/session",
-        Some(&format!("Bearer {cli_token}")),
-        None,
-    )
-    .await;
-    assert_eq!(session.status(), StatusCode::OK);
+    app.get("/v1/session", &cli_bearer)
+        .expect_status(StatusCode::OK)
+        .await;
     assert_eq!(exchanged["identity"]["user_id"], test_owner_id());
 
-    let consumed = api_request(
-        app.clone(),
-        "POST",
-        &format!("/v1/cli/browser-login/{}/exchange", request_id),
-        None,
-        Some(
-            &serde_json::json!({"request_secret": request_secret, "callback_code": callback_code})
-                .to_string(),
-        ),
-    )
-    .await;
-    assert_eq!(consumed.status(), StatusCode::CONFLICT);
+    exchange().expect_status(StatusCode::CONFLICT).await;
 
-    let session = api_request(
-        app.clone(),
-        "GET",
-        "/v1/session",
-        Some(&format!("Bearer {cli_token}")),
-        None,
-    )
-    .await;
-    assert_eq!(session.status(), StatusCode::OK);
+    app.get("/v1/session", &cli_bearer)
+        .expect_status(StatusCode::OK)
+        .await;
 }
 
 #[tokio::test]
@@ -105,15 +74,13 @@ async fn cli_browser_login_rejects_non_loopback_callbacks() {
         "http://127.0.0.1:49152/other",
         "http://127.0.0.1:49152/scope-cli-callback?next=/other",
     ] {
-        let response = api_request(
-            app.clone(),
-            "POST",
+        app.post(
             "/v1/cli/browser-login",
             None,
-            Some(&serde_json::json!({"callback_url": callback}).to_string()),
+            serde_json::json!({"callback_url": callback}),
         )
+        .expect_status(StatusCode::BAD_REQUEST)
         .await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 }
 
@@ -122,59 +89,36 @@ async fn cli_exchange_grant_is_single_use_and_sessions_are_revocable() {
     let state = test_state_with_jwks();
     let app = router(state.clone());
 
-    let grant = create_exchange_grant(&app, bearer_header()).await;
-    assert_eq!(grant.status(), StatusCode::OK);
-    let grant = response_json(grant).await;
+    let grant = app
+        .post("/v1/cli/exchange-grants", &bearer_header(), None)
+        .ok()
+        .await;
     let exchange_token = grant["exchange_token"].as_str().unwrap();
     assert!(exchange_token.starts_with("scope_otc_"));
 
-    let exchanged = api_request(
-        app.clone(),
-        "POST",
-        "/v1/cli/exchange-grants/exchange",
-        None,
-        Some(&serde_json::json!({"exchange_token": exchange_token}).to_string()),
-    )
-    .await;
-    assert_eq!(exchanged.status(), StatusCode::OK);
-    let exchanged = response_json(exchanged).await;
+    let exchange = || {
+        app.post(
+            "/v1/cli/exchange-grants/exchange",
+            None,
+            serde_json::json!({"exchange_token": exchange_token}),
+        )
+    };
+    let exchanged = exchange().ok().await;
     let cli_token = exchanged["session_token"].as_str().unwrap();
     assert!(cli_token.starts_with(CLI_SESSION_TOKEN_PREFIX));
+    let cli_bearer = format!("Bearer {cli_token}");
 
-    let reused = api_request(
-        app.clone(),
-        "POST",
-        "/v1/cli/exchange-grants/exchange",
-        None,
-        Some(&serde_json::json!({"exchange_token": exchange_token}).to_string()),
-    )
-    .await;
-    assert_eq!(reused.status(), StatusCode::CONFLICT);
+    exchange().expect_status(StatusCode::CONFLICT).await;
 
-    let sessions = api_request(
-        app.clone(),
-        "GET",
-        "/v1/cli/sessions",
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
-    assert_eq!(sessions.status(), StatusCode::OK);
-    let sessions = response_json(sessions).await;
+    let sessions = app.get("/v1/cli/sessions", &bearer_header()).ok().await;
     let session_id = sessions["sessions"][0]["id"].as_str().unwrap();
     assert_eq!(
         sessions["sessions"][0]["last_used_at_unix"],
         serde_json::Value::Null
     );
-    let session = api_request(
-        app.clone(),
-        "GET",
-        "/v1/session",
-        Some(&format!("Bearer {cli_token}")),
-        None,
-    )
-    .await;
-    assert_eq!(session.status(), StatusCode::OK);
+    app.get("/v1/session", &cli_bearer)
+        .expect_status(StatusCode::OK)
+        .await;
 
     let user = state
         .cli_auth()
@@ -186,25 +130,13 @@ async fn cli_exchange_grant_is_single_use_and_sessions_are_revocable() {
         .revoke_session_for_user(&user, session_id, unix_now())
         .await
         .unwrap();
-    let session = api_request(
-        app.clone(),
-        "GET",
-        "/v1/session",
-        Some(&format!("Bearer {cli_token}")),
-        None,
-    )
-    .await;
-    assert_eq!(session.status(), StatusCode::UNAUTHORIZED);
+    app.get("/v1/session", &cli_bearer)
+        .expect_status(StatusCode::UNAUTHORIZED)
+        .await;
 
-    let revoked_again = api_request(
-        app.clone(),
-        "DELETE",
-        &format!("/v1/cli/sessions/{session_id}"),
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
-    assert_eq!(revoked_again.status(), StatusCode::NOT_FOUND);
+    app.delete(format!("/v1/cli/sessions/{session_id}"), &bearer_header())
+        .expect_status(StatusCode::NOT_FOUND)
+        .await;
 }
 
 #[tokio::test]
@@ -217,54 +149,36 @@ async fn rotated_cli_tokens_work_briefly_and_their_reuse_after_that_revokes_the_
     let app = router(state.clone());
     let service = state.cli_auth();
     let next_day = unix_now() + CLI_SESSION_TOKEN_ROTATION_AGE_SECS + 60;
-    let grant = response_json(create_exchange_grant(&app, bearer_header()).await).await;
-    let exchanged = api_request(
-        app.clone(),
-        "POST",
-        "/v1/cli/exchange-grants/exchange",
-        None,
-        Some(&serde_json::json!({"exchange_token": grant["exchange_token"]}).to_string()),
-    )
-    .await;
-    let first = response_json(exchanged).await["session_token"]
+    let grant = app
+        .post("/v1/cli/exchange-grants", &bearer_header(), None)
+        .json()
+        .await;
+    let first = app
+        .post(
+            "/v1/cli/exchange-grants/exchange",
+            None,
+            serde_json::json!({"exchange_token": grant["exchange_token"]}),
+        )
+        .json()
+        .await["session_token"]
         .as_str()
         .unwrap()
         .to_string();
     let proposal =
         |byte: u8| CliSessionSecret::from_random_bytes([byte; CLI_SESSION_TOKEN_SECRET_BYTES]);
     let bearer = |token: &str| format!("Bearer {token}");
-    let status_of = |method: &'static str, route: &'static str, token: String| {
-        let app = app.clone();
-        async move {
-            api_request(app, method, route, Some(&bearer(&token)), None)
-                .await
-                .status()
-        }
-    };
-    let rotate = |token: String, proposed: String| {
-        let app = app.clone();
-        async move {
-            api_request(
-                app,
-                "POST",
-                "/v1/cli/session/rotation",
-                Some(&bearer(&token)),
-                Some(&serde_json::json!({ "session_token": proposed }).to_string()),
-            )
-            .await
-            .status()
-        }
+    let session_status = |token: &str| app.get("/v1/session", &bearer(token)).status();
+    let rotate = |token: &str, proposed: &str| {
+        app.post(
+            "/v1/cli/session/rotation",
+            &bearer(token),
+            serde_json::json!({ "session_token": proposed }),
+        )
+        .status()
     };
 
-    let fresh = api_request(
-        app.clone(),
-        "GET",
-        "/v1/cli/session",
-        Some(&bearer(&first)),
-        None,
-    )
-    .await;
-    assert_eq!(response_json(fresh).await["token_rotation_due"], false);
+    let fresh = app.get("/v1/cli/session", &bearer(&first)).json().await;
+    assert_eq!(fresh["token_rotation_due"], false);
     assert!(
         service
             .session_status(&first, next_day)
@@ -275,35 +189,20 @@ async fn rotated_cli_tokens_work_briefly_and_their_reuse_after_that_revokes_the_
 
     let second = proposal(2).into_string();
     assert_eq!(
-        rotate(first.clone(), "scope_cli_short".to_string()).await,
+        rotate(&first, "scope_cli_short").await,
         StatusCode::BAD_REQUEST
     );
-    assert_eq!(
-        rotate(first.clone(), first.clone()).await,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        rotate(first.clone(), second.clone()).await,
-        StatusCode::NO_CONTENT
-    );
+    assert_eq!(rotate(&first, &first).await, StatusCode::BAD_REQUEST);
+    assert_eq!(rotate(&first, &second).await, StatusCode::NO_CONTENT);
     for token in [&second, &first] {
-        assert_eq!(
-            status_of("GET", "/v1/session", token.clone()).await,
-            StatusCode::OK
-        );
+        assert_eq!(session_status(token).await, StatusCode::OK);
     }
+    assert_eq!(rotate(&first, &second).await, StatusCode::NO_CONTENT);
     assert_eq!(
-        rotate(first.clone(), second.clone()).await,
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        rotate(first.clone(), proposal(3).into_string()).await,
+        rotate(&first, &proposal(3).into_string()).await,
         StatusCode::CONFLICT
     );
-    assert_eq!(
-        rotate(second.clone(), first.clone()).await,
-        StatusCode::BAD_REQUEST
-    );
+    assert_eq!(rotate(&second, &first).await, StatusCode::BAD_REQUEST);
 
     let third = proposal(3);
     let rotation = service
@@ -314,16 +213,9 @@ async fn rotated_cli_tokens_work_briefly_and_their_reuse_after_that_revokes_the_
         rotation.expires_at_unix,
         next_day + CLI_SESSION_IDLE_EXPIRY_SECS
     );
-    let sessions = api_request(
-        app.clone(),
-        "GET",
-        "/v1/cli/sessions",
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
+    let sessions = app.get("/v1/cli/sessions", &bearer_header()).json().await;
     assert_eq!(
-        response_json(sessions).await["sessions"][0]["expires_at_unix"],
+        sessions["sessions"][0]["expires_at_unix"],
         rotation.expires_at_unix
     );
 
@@ -337,22 +229,11 @@ async fn rotated_cli_tokens_work_briefly_and_their_reuse_after_that_revokes_the_
         crate::error::ErrorKind::Unauthorized
     );
     assert_eq!(
-        status_of("GET", "/v1/session", third.as_str().to_string()).await,
+        session_status(third.as_str()).await,
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
-        rotate(third.into_string(), proposal(4).into_string()).await,
+        rotate(third.as_str(), &proposal(4).into_string()).await,
         StatusCode::UNAUTHORIZED
     );
-}
-
-async fn create_exchange_grant(app: &axum::Router, bearer: String) -> Response {
-    api_request(
-        (app).clone(),
-        "POST",
-        "/v1/cli/exchange-grants",
-        Some(&bearer),
-        None,
-    )
-    .await
 }

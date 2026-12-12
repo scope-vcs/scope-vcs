@@ -24,39 +24,22 @@ async fn canonical_rules_alone_do_not_publish_a_repository() {
         ))
         .await
         .unwrap();
-    let owner = api_request(
-        router(state.clone()),
-        "GET",
-        "/v1/repos/owner/repo/files/content?path=secret.txt",
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
-    assert_text_content(
-        &expect_json(owner, StatusCode::OK).await["content"],
-        "secret",
-    );
-    let files = api_request(
-        router(state.clone()),
-        "GET",
-        "/v1/repos/owner/repo/files",
-        None,
-        None,
-    )
-    .await;
-    assert_eq!(files.status(), StatusCode::NOT_FOUND);
-    assert_eq!(
-        api_request(
-            router(state),
-            "GET",
+    let owner = state
+        .get(
             "/v1/repos/owner/repo/files/content?path=secret.txt",
-            None,
-            None
+            &bearer_header(),
         )
-        .await
-        .status(),
-        StatusCode::NOT_FOUND
-    );
+        .ok()
+        .await;
+    assert_text_content(&owner["content"], "secret");
+    state
+        .get("/v1/repos/owner/repo/files", None)
+        .expect_status(StatusCode::NOT_FOUND)
+        .await;
+    state
+        .get("/v1/repos/owner/repo/files/content?path=secret.txt", None)
+        .expect_status(StatusCode::NOT_FOUND)
+        .await;
 }
 
 #[tokio::test]
@@ -64,23 +47,13 @@ async fn logged_in_non_member_cannot_read_repo_without_public_project_files() {
     let state = test_state_with_repo();
     cache_test_jwks(&state);
     let auth = bearer_header_for("user_other", "other@example.com");
-    let repo = api_request(
-        router(state.clone()),
-        "GET",
-        "/v1/repos/owner/repo",
-        Some(&auth),
-        None,
-    )
-    .await;
-    assert_eq!(repo.status(), StatusCode::NOT_FOUND);
+    state
+        .get("/v1/repos/owner/repo", &auth)
+        .expect_status(StatusCode::NOT_FOUND)
+        .await;
 
-    let files = api_request(
-        router(state),
-        "GET",
-        "/v1/repos/owner/repo/files",
-        Some(&auth),
-        None,
-    )
-    .await;
-    assert_eq!(files.status(), StatusCode::NOT_FOUND);
+    state
+        .get("/v1/repos/owner/repo/files", &auth)
+        .expect_status(StatusCode::NOT_FOUND)
+        .await;
 }

@@ -6,15 +6,18 @@ use scope_domain::views::ViewId;
 use std::time::Duration;
 use tokio_stream::StreamExt;
 
-async fn events(state: AppState, auth: Option<String>) -> Response {
-    api_request(
-        router(state),
-        "GET",
-        "/v1/repos/owner/repo/events",
-        auth.as_deref(),
-        None,
-    )
-    .await
+async fn subscribe(state: &AppState, bearer: Option<&str>) -> axum::body::BodyDataStream {
+    let response = state
+        .get("/v1/repos/owner/repo/events", bearer)
+        .expect_status(StatusCode::OK)
+        .await;
+    let mut stream = response.into_body().into_data_stream();
+    assert!(
+        next_event(&mut stream)
+            .await
+            .contains(r#""kind":{"Synced""#)
+    );
+    stream
 }
 
 async fn next_event(stream: &mut axum::body::BodyDataStream) -> String {
@@ -62,25 +65,13 @@ async fn private_repo_with_readme(state: &AppState) -> Repository {
 async fn native_push_emits_one_post_commit_event_and_a_refused_push_emits_none() {
     use super::native_vcs::{native, owner, upload, upsert};
     let native = native().await;
-    let response = events(native.state.clone(), Some(bearer_header())).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let mut stream = response.into_body().into_data_stream();
-    assert!(
-        next_event(&mut stream)
-            .await
-            .contains(r#""kind":{"Synced""#)
-    );
+    let mut stream = subscribe(&native.state, Some(&bearer_header())).await;
 
     let stale_ops = [upsert("/README.html", b"<h1>stale</h1>\n")];
     let stale = native.prepare("private", &owner(), &stale_ops).await;
     let landing = b"<h1>native push</h1>\n";
     native
-        .push(
-            "private",
-            &owner(),
-            &[upsert("/README.html", landing)],
-            vec![upload(landing)],
-        )
+        .push_files("private", &owner(), &[("/README.html", landing)])
         .await;
     let version = find_repo(&native.state, TEST_REPO_OWNER, TEST_REPO_NAME)
         .await
@@ -142,18 +133,8 @@ async fn an_access_change_withholds_events_buffered_before_it_from_a_removed_mem
             member_permissions(true, false),
         ));
     replace_test_repo(&state, with_writer).await;
-    let response = events(
-        state.clone(),
-        Some(bearer_header_for("user_writer", "writer@example.com")),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let mut stream = response.into_body().into_data_stream();
-    assert!(
-        next_event(&mut stream)
-            .await
-            .contains(r#""kind":{"Synced""#)
-    );
+    let writer = bearer_header_for("user_writer", "writer@example.com");
+    let mut stream = subscribe(&state, Some(&writer)).await;
 
     state.repo_events.publish_event(repository_change_event(
         &test_repo_incarnation(),
@@ -176,48 +157,44 @@ async fn an_access_change_withholds_events_buffered_before_it_from_a_removed_mem
 #[tokio::test]
 async fn public_repo_stream_drops_private_request_identifiers() {
     let state = test_state_with_readme().await;
-    state
-        .metadata
-        .requests()
-        .start_request(StartRequestInput {
-            base: scope_domain::requests::RequestBase::Main {
-                review_base_oid: ("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string()).clone(),
-            },
-            id: "req_private_stream".to_string(),
-            repo_id: TEST_REPO_ID.to_string(),
-            name: "private-stream".to_string(),
-            author_user_id: test_owner_id(),
-            title: Some("Private stream".to_string()),
-            author_role: RequestActorRole::Owner,
-            author_view: scope_domain::views::ViewId::parse("private").unwrap(),
-            view: ViewId::parse("private").unwrap(),
-            main_ancestor_oid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
-            event_id: "event_private_stream_started".to_string(),
-            now_unix: 1,
-        })
-        .await
-        .unwrap();
-    state
-        .metadata
-        .requests()
-        .start_request(StartRequestInput {
-            base: scope_domain::requests::RequestBase::Main {
-                review_base_oid: ("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string()).clone(),
-            },
-            id: "req_public_stream".to_string(),
-            repo_id: TEST_REPO_ID.to_string(),
-            name: "public-stream".to_string(),
-            author_user_id: test_owner_id(),
-            title: Some("Public stream".to_string()),
-            author_role: RequestActorRole::Owner,
-            author_view: scope_domain::views::ViewId::parse("private").unwrap(),
-            view: ViewId::parse("public").unwrap(),
-            main_ancestor_oid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
-            event_id: "event_public_stream_started".to_string(),
-            now_unix: 1,
-        })
-        .await
-        .unwrap();
+    for (id, name, title, view, event_id) in [
+        (
+            "req_private_stream",
+            "private-stream",
+            "Private stream",
+            "private",
+            "event_private_stream_started",
+        ),
+        (
+            "req_public_stream",
+            "public-stream",
+            "Public stream",
+            "public",
+            "event_public_stream_started",
+        ),
+    ] {
+        state
+            .metadata
+            .requests()
+            .start_request(StartRequestInput {
+                base: scope_domain::requests::RequestBase::Main {
+                    review_base_oid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
+                },
+                id: id.to_string(),
+                repo_id: TEST_REPO_ID.to_string(),
+                name: name.to_string(),
+                author_user_id: test_owner_id(),
+                title: Some(title.to_string()),
+                author_role: RequestActorRole::Owner,
+                author_view: ViewId::parse("private").unwrap(),
+                view: ViewId::parse(view).unwrap(),
+                main_ancestor_oid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
+                event_id: event_id.to_string(),
+                now_unix: 1,
+            })
+            .await
+            .unwrap();
+    }
     state
         .metadata
         .requests()
@@ -231,14 +208,7 @@ async fn public_repo_stream_drops_private_request_identifiers() {
         .await
         .unwrap();
 
-    let response = events(state.clone(), None).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let mut stream = response.into_body().into_data_stream();
-    assert!(
-        next_event(&mut stream)
-            .await
-            .contains(r#""kind":{"Synced""#)
-    );
+    let mut stream = subscribe(&state, None).await;
 
     state
         .after_commit_request_state(&test_repo_incarnation(), "req_private_stream")

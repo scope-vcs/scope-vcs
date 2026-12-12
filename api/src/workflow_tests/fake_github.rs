@@ -6,12 +6,13 @@ mod pulls;
 use crate::github::{GitHubApp, config::GitHubAppConfig};
 use axum::{
     Json, Router,
-    extract::{Path as AxumPath, Query as AxumQuery, State as AxumState},
-    http::HeaderMap as AxumHeaderMap,
+    extract::{FromRequestParts, Path as AxumPath, Query as AxumQuery},
+    http::{HeaderMap as AxumHeaderMap, request::Parts},
     response::IntoResponse,
     routing::{get, post},
 };
 use hmac::{Hmac, KeyInit, Mac};
+use serde_json::{Value, json};
 use sha2::Sha256;
 use std::{
     collections::HashMap,
@@ -62,20 +63,20 @@ fAFIvg2Ihs8lJFryn8Z/kFk=
 #[derive(Default)]
 pub(super) struct FakeGitHub {
     pub(super) user_installations: Mutex<Vec<u64>>,
-    pub(super) user_repositories: Mutex<Vec<(u64, serde_json::Value)>>,
-    pub(super) installation_repositories: Mutex<Vec<(u64, serde_json::Value)>>,
+    pub(super) user_repositories: Mutex<Vec<(u64, Value)>>,
+    pub(super) installation_repositories: Mutex<Vec<(u64, Value)>>,
     pub(super) installation_states: Mutex<BTreeMap<u64, InstallationState>>,
     pub(super) token_mints: AtomicUsize,
     installation_listings: AtomicUsize,
     pub(super) revoke_at_listing: Mutex<Option<usize>>,
-    pub(super) check_runs: Mutex<HashMap<String, Vec<serde_json::Value>>>,
+    pub(super) check_runs: Mutex<HashMap<String, Vec<Value>>>,
     pub(super) check_run_reads: AtomicUsize,
     pub(super) check_runs_unavailable: AtomicBool,
     pub(super) check_runs_rate_limited_until: Mutex<Option<u64>>,
     pub(super) client_clock_unix: Arc<std::sync::atomic::AtomicU64>,
-    workflow_runs: Mutex<HashMap<String, Vec<serde_json::Value>>>,
+    workflow_runs: Mutex<HashMap<String, Vec<Value>>>,
     pub(super) workflow_run_unavailable: AtomicBool,
-    workflow_jobs: Mutex<HashMap<u64, Vec<serde_json::Value>>>,
+    workflow_jobs: Mutex<HashMap<u64, Vec<Value>>>,
     pub(super) job_list_reads: AtomicUsize,
     pub(super) job_list_unavailable: AtomicBool,
     job_logs: Mutex<HashMap<u64, Option<String>>>,
@@ -83,11 +84,11 @@ pub(super) struct FakeGitHub {
     pub(super) job_log_bytes_served: AtomicUsize,
     pub(super) run_list_reads: AtomicUsize,
     pub(super) run_list_unavailable: AtomicBool,
-    pull_reviews: Mutex<HashMap<u64, serde_json::Value>>,
-    review_comments: Mutex<HashMap<u64, serde_json::Value>>,
+    pull_reviews: Mutex<HashMap<u64, Value>>,
+    review_comments: Mutex<HashMap<u64, Value>>,
     collaborator_permissions: Mutex<HashMap<String, Option<(&'static str, u64)>>>,
     pub(super) permission_reads: AtomicUsize,
-    review_threads: Mutex<HashMap<String, serde_json::Value>>,
+    review_threads: Mutex<HashMap<String, Value>>,
     pub(super) pulls: pulls::FakePulls,
     pub(super) check_sources: check_sources::FakeCheckSources,
     pub(super) issues: issues::FakeIssues,
@@ -108,17 +109,12 @@ pub(super) enum InstallationState {
     Uninstalled,
 }
 
-pub(super) fn github_repository(id: u64, full_name: &str) -> serde_json::Value {
-    serde_json::json!({ "id": id, "full_name": full_name, "private": true, "owner": {} })
+pub(super) fn github_repository(id: u64, full_name: &str) -> Value {
+    json!({ "id": id, "full_name": full_name, "private": true, "owner": {} })
 }
 
-pub(super) fn check_run(
-    id: u64,
-    name: &str,
-    commit_oid: &str,
-    conclusion: Option<&str>,
-) -> serde_json::Value {
-    serde_json::json!({
+pub(super) fn check_run(id: u64, name: &str, commit_oid: &str, conclusion: Option<&str>) -> Value {
+    json!({
         "id": id,
         "name": name,
         "head_sha": commit_oid,
@@ -129,25 +125,135 @@ pub(super) fn check_run(
     })
 }
 
-pub(super) fn user_repository(id: u64, full_name: &str, push: bool) -> serde_json::Value {
+pub(super) fn user_repository(id: u64, full_name: &str, push: bool) -> Value {
     let mut repository = github_repository(id, full_name);
     repository["permissions"] =
-        serde_json::json!({ "admin": false, "maintain": false, "push": push, "pull": true });
+        json!({ "admin": false, "maintain": false, "push": push, "pull": true });
     repository
 }
 
-pub(super) fn listed(
-    repositories: &Mutex<Vec<(u64, serde_json::Value)>>,
-    installation_id: u64,
-) -> Json<serde_json::Value> {
-    let repositories = repositories
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(id, _)| *id == installation_id)
-        .map(|(_, repository)| repository.clone())
-        .collect::<Vec<_>>();
-    Json(serde_json::json!({ "total_count": repositories.len(), "repositories": repositories }))
+fn listed(repositories: &Mutex<Vec<(u64, Value)>>, installation_id: u64) -> Json<Value> {
+    let repositories = repositories.lock().unwrap();
+    let repositories = repositories.iter().filter(|(id, _)| *id == installation_id);
+    let repositories = repositories.map(|(_, repository)| repository.clone());
+    let repositories = repositories.collect::<Vec<_>>();
+    Json(json!({ "total_count": repositories.len(), "repositories": repositories }))
+}
+
+struct Hit {
+    fake: Arc<FakeGitHub>,
+    path: HashMap<String, String>,
+    query: HashMap<String, String>,
+    headers: AxumHeaderMap,
+}
+
+impl FromRequestParts<Arc<FakeGitHub>> for Hit {
+    type Rejection = StatusCode;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        fake: &Arc<FakeGitHub>,
+    ) -> Result<Self, Self::Rejection> {
+        let path = AxumPath::<HashMap<String, String>>::from_request_parts(parts, fake)
+            .await
+            .map(|AxumPath(path)| path)
+            .map_err(|_| StatusCode::BAD_REQUEST)?;
+        for (key, value) in &path {
+            let valid = match key.as_str() {
+                "id" | "number" | "comment_id" => value.parse::<u64>().is_ok(),
+                "attempt" => value.parse::<u32>().is_ok(),
+                _ => true,
+            };
+            if !valid {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+        }
+        let query = AxumQuery::<HashMap<String, String>>::try_from_uri(&parts.uri)
+            .map(|AxumQuery(query)| query)
+            .unwrap_or_default();
+        Ok(Self {
+            fake: Arc::clone(fake),
+            path,
+            query,
+            headers: parts.headers.clone(),
+        })
+    }
+}
+
+impl Hit {
+    fn full_name(&self) -> String {
+        format!("{}/{}", self.path["owner"], self.path["name"])
+    }
+
+    fn id(&self, name: &str) -> u64 {
+        self.path[name].parse().unwrap()
+    }
+
+    fn bearer(&self) -> &str {
+        self.headers
+            .get(AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .unwrap_or_default()
+    }
+
+    fn installation(&self) -> Option<u64> {
+        self.bearer()
+            .strip_prefix("installation-token-")?
+            .parse()
+            .ok()
+    }
+
+    fn number(&self, name: &str) -> usize {
+        self.query[name].parse().unwrap()
+    }
+
+    fn number_or(&self, name: &str, default: usize) -> usize {
+        self.query
+            .get(name)
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(default)
+    }
+
+    fn page<T>(&self, items: impl IntoIterator<Item = T>) -> Vec<T> {
+        paged(items, self.number("page"), self.number("per_page"))
+    }
+
+    fn first_page<T>(&self, items: impl FnOnce() -> Vec<T>) -> Vec<T> {
+        if self.query["page"] == "1" {
+            items()
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+fn paged<T>(items: impl IntoIterator<Item = T>, page: usize, per_page: usize) -> Vec<T> {
+    items
+        .into_iter()
+        .skip((page - 1) * per_page)
+        .take(per_page)
+        .collect()
+}
+
+fn reply(value: impl serde::Serialize) -> Response {
+    Json(value).into_response()
+}
+
+fn found(value: Option<Value>) -> Response {
+    value.map_or_else(|| StatusCode::NOT_FOUND.into_response(), reply)
+}
+
+fn message(status: StatusCode, message: &str) -> Response {
+    (status, Json(json!({ "message": message }))).into_response()
+}
+
+fn rate_limited(reset: impl ToString, text: &str) -> Response {
+    let headers = [
+        ("x-ratelimit-remaining", "0".to_string()),
+        ("x-ratelimit-reset", reset.to_string()),
+    ];
+    (headers, message(StatusCode::FORBIDDEN, text)).into_response()
 }
 
 impl FakeGitHub {
@@ -200,12 +306,8 @@ impl FakeGitHub {
     pub(super) fn create_repository(&self, full_name: &str) {
         let repository = self.repository_path_of(full_name);
         fs::create_dir_all(repository.parent().unwrap()).unwrap();
-        run_git(
-            None,
-            &["init", "--quiet", "--bare", repository.to_str().unwrap()],
-            "create a fake GitHub repository",
-        )
-        .unwrap();
+        let args = ["init", "--quiet", "--bare", repository.to_str().unwrap()];
+        run_git(None, &args, "create a fake GitHub repository").unwrap();
     }
 
     pub(super) fn branch_head(&self, branch: &str) -> Option<String> {
@@ -213,342 +315,60 @@ impl FakeGitHub {
     }
 
     pub(super) fn branch_head_of(&self, full_name: &str, branch: &str) -> Option<String> {
-        let output = run_git_output(
-            Some(&self.repository_path_of(full_name)),
-            &[
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                &format!("refs/heads/{branch}"),
-            ],
-            "read a fake GitHub branch",
-        )
-        .unwrap();
+        let repository = self.repository_path_of(full_name);
+        let args = [
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ];
+        let output = run_git_output(Some(&repository), &args, "read a fake GitHub branch").unwrap();
         output
             .status
             .success()
             .then(|| String::from_utf8(output.stdout).unwrap().trim().to_string())
     }
 
-    fn repository_workflow_runs(&self, full_name: &str) -> Vec<serde_json::Value> {
-        self.workflow_runs
-            .lock()
-            .unwrap()
-            .get(full_name)
-            .cloned()
-            .unwrap_or_default()
+    fn repository_workflow_runs(&self, full_name: &str) -> Vec<Value> {
+        let runs = self.workflow_runs.lock().unwrap();
+        runs.get(full_name).cloned().unwrap_or_default()
     }
 
-    fn job(&self, job_id: u64) -> Option<serde_json::Value> {
-        self.workflow_jobs
-            .lock()
-            .unwrap()
-            .values()
-            .flatten()
-            .find(|job| job["id"] == job_id)
-            .cloned()
-    }
-
-    pub(super) fn report_check_runs(&self, commit_oid: &str, runs: Vec<serde_json::Value>) {
-        self.check_runs
-            .lock()
-            .unwrap()
-            .insert(commit_oid.to_string(), runs);
+    pub(super) fn report_check_runs(&self, commit_oid: &str, runs: Vec<Value>) {
+        let mut reported = self.check_runs.lock().unwrap();
+        reported.insert(commit_oid.to_string(), runs);
     }
 
     async fn serve(self: Arc<Self>) -> String {
-        fn bearer(headers: &AxumHeaderMap) -> String {
-            headers
-                .get(AUTHORIZATION)
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.strip_prefix("Bearer "))
-                .unwrap_or_default()
-                .to_string()
-        }
         let app = Router::new()
-            .route(
-                "/login/oauth/access_token",
-                post(|Json(body): Json<serde_json::Value>| async move {
-                    Json(if body["code"] == GOOD_CODE {
-                        serde_json::json!({ "access_token": USER_TOKEN, "token_type": "bearer" })
-                    } else {
-                        serde_json::json!({ "error": "bad_verification_code" })
-                    })
-                }),
-            )
-            .route(
-                "/user/installations",
-                get(
-                    |AxumState(fake): AxumState<Arc<FakeGitHub>>, headers: AxumHeaderMap| async move {
-                        assert_eq!(bearer(&headers), USER_TOKEN);
-                        let installations = fake.user_installations.lock().unwrap().clone();
-                        Json(serde_json::json!({
-                            "total_count": installations.len(),
-                            "installations": installations
-                                .iter()
-                                .map(|id| serde_json::json!({ "id": id }))
-                                .collect::<Vec<_>>(),
-                        }))
-                    },
-                ),
-            )
+            .route("/login/oauth/access_token", post(user_token))
+            .route("/user/installations", get(user_installations))
             .route(
                 "/user/installations/{id}/repositories",
-                get(
-                    |AxumState(fake): AxumState<Arc<FakeGitHub>>,
-                     AxumPath(id): AxumPath<u64>,
-                     headers: AxumHeaderMap| async move {
-                        assert_eq!(bearer(&headers), USER_TOKEN);
-                        listed(&fake.user_repositories, id)
-                    },
-                ),
+                get(user_repositories),
             )
-            .route(
-                "/app/installations/{id}",
-                get(
-                    |AxumState(fake): AxumState<Arc<FakeGitHub>>,
-                     AxumPath(id): AxumPath<u64>,
-                     headers: AxumHeaderMap| async move {
-                        assert_eq!(bearer(&headers).split('.').count(), 3);
-                        match fake.installation_states.lock().unwrap().get(&id) {
-                            Some(InstallationState::Uninstalled) => {
-                                StatusCode::NOT_FOUND.into_response()
-                            }
-                            Some(InstallationState::Suspended) => Json(serde_json::json!({
-                                "id": id, "suspended_at": "2026-10-01T00:00:00Z",
-                                "permissions": fake.check_sources.permissions.lock().unwrap().clone(),
-                            }))
-                            .into_response(),
-                            None => Json(serde_json::json!({
-                                "id": id, "suspended_at": null,
-                                "permissions": fake.check_sources.permissions.lock().unwrap().clone(),
-                            }))
-                            .into_response(),
-                        }
-                    },
-                ),
-            )
+            .route("/app/installations/{id}", get(installation))
             .route(
                 "/app/installations/{id}/access_tokens",
-                post(
-                    |AxumState(fake): AxumState<Arc<FakeGitHub>>,
-                     AxumPath(id): AxumPath<u64>,
-                     headers: AxumHeaderMap| async move {
-                        assert_eq!(bearer(&headers).split('.').count(), 3);
-                        fake.token_mints.fetch_add(1, Ordering::SeqCst);
-                        Json(serde_json::json!({
-                            "token": format!("installation-token-{id}"),
-                            "expires_at": "2099-01-01T00:00:00Z",
-                        }))
-                    },
-                ),
+                post(installation_token),
             )
-            .route(
-                "/installation/repositories",
-                get(
-                    |AxumState(fake): AxumState<Arc<FakeGitHub>>, headers: AxumHeaderMap| async move {
-                        let installation_id = bearer(&headers)
-                            .strip_prefix("installation-token-")
-                            .and_then(|id| id.parse().ok())
-                            .unwrap();
-                        let listing = fake.installation_listings.fetch_add(1, Ordering::SeqCst) + 1;
-                        if *fake.revoke_at_listing.lock().unwrap() == Some(listing) {
-                            fake.installation_repositories.lock().unwrap().clear();
-                        }
-                        listed(&fake.installation_repositories, installation_id)
-                    },
-                ),
-            )
+            .route("/installation/repositories", get(installation_repositories))
             .route(
                 "/repos/{owner}/{name}/commits/{sha}/check-runs",
-                get(
-                    |AxumState(fake): AxumState<Arc<FakeGitHub>>,
-                     AxumPath((owner, name, sha)): AxumPath<(String, String, String)>,
-                     AxumQuery(query): AxumQuery<HashMap<String, String>>,
-                     headers: AxumHeaderMap| async move {
-                        assert_eq!(format!("{owner}/{name}"), GITHUB_FULL_NAME);
-                        assert_eq!(
-                            bearer(&headers),
-                            format!("installation-token-{INSTALLATION_ID}")
-                        );
-                        assert_eq!(query["filter"], "all");
-                        fake.check_run_reads.fetch_add(1, Ordering::SeqCst);
-                        if fake.check_runs_unavailable.load(Ordering::SeqCst) {
-                            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-                        }
-                        if let Some(reset) = *fake.check_runs_rate_limited_until.lock().unwrap() {
-                            return (
-                                StatusCode::FORBIDDEN,
-                                [
-                                    ("x-ratelimit-remaining", "0".to_string()),
-                                    ("x-ratelimit-reset", reset.to_string()),
-                                ],
-                                Json(serde_json::json!({
-                                    "message": "API rate limit exceeded for installation ID 7."
-                                })),
-                            )
-                                .into_response();
-                        }
-                        let runs = if query["page"] == "1" {
-                            fake.check_runs
-                                .lock()
-                                .unwrap()
-                                .get(&sha)
-                                .cloned()
-                                .unwrap_or_default()
-                        } else {
-                            Vec::new()
-                        };
-                        Json(serde_json::json!({ "total_count": runs.len(), "check_runs": runs }))
-                            .into_response()
-                    },
-                ),
+                get(check_runs),
             )
-            .route(
-                "/repos/{owner}/{name}/actions/runs",
-                get(
-                    |AxumState(fake): AxumState<Arc<FakeGitHub>>,
-                     AxumPath((owner, name)): AxumPath<(String, String)>,
-                     AxumQuery(query): AxumQuery<HashMap<String, String>>| async move {
-                        let runs = fake.repository_workflow_runs(&format!("{owner}/{name}"));
-                        let page = query["page"].parse::<usize>().unwrap();
-                        let per_page = query["per_page"].parse::<usize>().unwrap();
-                        let runs = if query.contains_key("branch") {
-                            runs.into_iter()
-                                .filter(|run| {
-                                    page == 1
-                                        && run["head_branch"] == query["branch"].as_str()
-                                        && run["head_sha"] == query["head_sha"].as_str()
-                                })
-                                .collect::<Vec<_>>()
-                        } else {
-                            fake.run_list_reads.fetch_add(1, Ordering::SeqCst);
-                            if fake.run_list_unavailable.load(Ordering::SeqCst) {
-                                return (
-                                    StatusCode::BAD_GATEWAY,
-                                    Json(serde_json::json!({ "message": "Server Error" })),
-                                )
-                                    .into_response();
-                            }
-                            let mut runs = runs;
-                            runs.sort_by_key(|run| std::cmp::Reverse(run["id"].as_u64()));
-                            runs.into_iter()
-                                .skip((page - 1) * per_page)
-                                .take(per_page)
-                                .collect()
-                        };
-                        Json(serde_json::json!({
-                            "total_count": runs.len(), "workflow_runs": runs,
-                        }))
-                        .into_response()
-                    },
-                ),
-            )
-            .route(
-                "/repos/{owner}/{name}/actions/runs/{id}",
-                get(
-                    |AxumState(fake): AxumState<Arc<FakeGitHub>>,
-                     AxumPath((owner, name, id)): AxumPath<(String, String, u64)>| async move {
-                        if fake.workflow_run_unavailable.load(Ordering::SeqCst) {
-                            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-                        }
-                        fake.repository_workflow_runs(&format!("{owner}/{name}"))
-                            .into_iter()
-                            .find(|run| run["id"] == id)
-                            .map_or_else(
-                                || StatusCode::NOT_FOUND.into_response(),
-                                |run| Json(run).into_response(),
-                            )
-                    },
-                ),
-            )
+            .route("/repos/{owner}/{name}/actions/runs", get(workflow_runs))
+            .route("/repos/{owner}/{name}/actions/runs/{id}", get(workflow_run))
             .route(
                 "/repos/{owner}/{name}/actions/runs/{id}/attempts/{attempt}/jobs",
-                get(
-                    |AxumState(fake): AxumState<Arc<FakeGitHub>>,
-                     AxumPath((_, _, id, _)): AxumPath<(String, String, u64, u32)>,
-                     AxumQuery(query): AxumQuery<HashMap<String, String>>| async move {
-                        fake.job_list_reads.fetch_add(1, Ordering::SeqCst);
-                        if fake.job_list_unavailable.load(Ordering::SeqCst) {
-                            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-                        }
-                        let jobs = if query["page"] == "1" {
-                            fake.workflow_jobs.lock().unwrap().get(&id).cloned().unwrap_or_default()
-                        } else {
-                            Vec::new()
-                        };
-                        Json(serde_json::json!({ "total_count": jobs.len(), "jobs": jobs }))
-                            .into_response()
-                    },
-                ),
+                get(jobs),
             )
-            .route(
-                "/repos/{owner}/{name}/actions/jobs/{id}",
-                get(
-                    |AxumState(fake): AxumState<Arc<FakeGitHub>>,
-                     AxumPath((_, _, id)): AxumPath<(String, String, u64)>| async move {
-                        fake.job(id).map_or_else(
-                            || StatusCode::NOT_FOUND.into_response(),
-                            |job| Json(job).into_response(),
-                        )
-                    },
-                ),
-            )
+            .route("/repos/{owner}/{name}/actions/jobs/{id}", get(job))
             .route(
                 "/repos/{owner}/{name}/actions/jobs/{id}/logs",
-                get(|AxumPath((_, _, id)): AxumPath<(String, String, u64)>| async move {
-                    (
-                        StatusCode::FOUND,
-                        [(axum::http::header::LOCATION, format!("/job-logs/{id}"))],
-                    )
-                }),
+                get(job_log_location),
             )
-            .route(
-                "/job-logs/{id}",
-                get(
-                    |AxumState(fake): AxumState<Arc<FakeGitHub>>,
-                     AxumPath(id): AxumPath<u64>,
-                     headers: axum::http::HeaderMap| async move {
-                        fake.job_log_reads.fetch_add(1, Ordering::SeqCst);
-                        let range = headers
-                            .get(axum::http::header::RANGE)
-                            .and_then(|range| range.to_str().ok())
-                            .and_then(|range| range.strip_prefix("bytes="))
-                            .and_then(|range| range.split_once('-'))
-                            .map(|(start, end)| {
-                                (start.parse::<usize>().unwrap(), end.parse::<usize>().ok())
-                            });
-                        match fake.job_logs.lock().unwrap().get(&id).cloned() {
-                            Some(Some(log)) => {
-                                let bytes = log.into_bytes();
-                                let Some((start, end)) = range else {
-                                    fake.job_log_bytes_served
-                                        .fetch_add(bytes.len(), Ordering::SeqCst);
-                                    return bytes.into_response();
-                                };
-                                if start >= bytes.len() {
-                                    return StatusCode::RANGE_NOT_SATISFIABLE.into_response();
-                                }
-                                let last = end.unwrap_or(bytes.len() - 1).min(bytes.len() - 1);
-                                let part = bytes[start..=last].to_vec();
-                                fake.job_log_bytes_served
-                                    .fetch_add(part.len(), Ordering::SeqCst);
-                                (
-                                    StatusCode::PARTIAL_CONTENT,
-                                    [(
-                                        axum::http::header::CONTENT_RANGE,
-                                        format!("bytes {start}-{last}/{}", bytes.len()),
-                                    )],
-                                    part,
-                                )
-                                    .into_response()
-                            }
-                            Some(None) => StatusCode::GONE.into_response(),
-                            None => StatusCode::NOT_FOUND.into_response(),
-                        }
-                    },
-                ),
-            )
+            .route("/job-logs/{id}", get(job_log))
             .merge(reviews::routes())
             .merge(pulls::routes())
             .merge(check_sources::routes())
@@ -561,12 +381,164 @@ impl FakeGitHub {
     }
 }
 
-pub(super) async fn webhook(
-    state: &AppState,
-    event: &str,
-    body: serde_json::Value,
-    secret: &str,
-) -> Response {
+async fn user_token(Json(body): Json<Value>) -> Json<Value> {
+    Json(if body["code"] == GOOD_CODE {
+        json!({ "access_token": USER_TOKEN, "token_type": "bearer" })
+    } else {
+        json!({ "error": "bad_verification_code" })
+    })
+}
+
+async fn user_installations(h: Hit) -> Json<Value> {
+    assert_eq!(h.bearer(), USER_TOKEN);
+    let installations = h.fake.user_installations.lock().unwrap().clone();
+    let ids = installations.iter().map(|id| json!({ "id": id }));
+    Json(json!({ "total_count": installations.len(), "installations": ids.collect::<Vec<_>>() }))
+}
+
+async fn user_repositories(h: Hit) -> Json<Value> {
+    assert_eq!(h.bearer(), USER_TOKEN);
+    listed(&h.fake.user_repositories, h.id("id"))
+}
+
+async fn installation(h: Hit) -> Response {
+    assert_eq!(h.bearer().split('.').count(), 3);
+    let id = h.id("id");
+    let suspended_at = match h.fake.installation_states.lock().unwrap().get(&id) {
+        Some(InstallationState::Uninstalled) => return StatusCode::NOT_FOUND.into_response(),
+        Some(InstallationState::Suspended) => Some("2026-10-01T00:00:00Z"),
+        None => None,
+    };
+    let permissions = h.fake.check_sources.permissions.lock().unwrap().clone();
+    reply(json!({ "id": id, "suspended_at": suspended_at, "permissions": permissions }))
+}
+
+async fn installation_token(h: Hit) -> Json<Value> {
+    assert_eq!(h.bearer().split('.').count(), 3);
+    h.fake.token_mints.fetch_add(1, Ordering::SeqCst);
+    Json(json!({
+        "token": format!("installation-token-{}", h.id("id")),
+        "expires_at": "2099-01-01T00:00:00Z",
+    }))
+}
+
+async fn installation_repositories(h: Hit) -> Json<Value> {
+    let installation_id = h.installation().unwrap();
+    let listing = h.fake.installation_listings.fetch_add(1, Ordering::SeqCst) + 1;
+    if *h.fake.revoke_at_listing.lock().unwrap() == Some(listing) {
+        h.fake.installation_repositories.lock().unwrap().clear();
+    }
+    listed(&h.fake.installation_repositories, installation_id)
+}
+
+async fn check_runs(h: Hit) -> Response {
+    assert_eq!(h.full_name(), GITHUB_FULL_NAME);
+    assert_eq!(h.bearer(), format!("installation-token-{INSTALLATION_ID}"));
+    assert_eq!(h.query["filter"], "all");
+    h.fake.check_run_reads.fetch_add(1, Ordering::SeqCst);
+    if h.fake.check_runs_unavailable.load(Ordering::SeqCst) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if let Some(reset) = *h.fake.check_runs_rate_limited_until.lock().unwrap() {
+        return rate_limited(reset, "API rate limit exceeded for installation ID 7.");
+    }
+    let runs = h.first_page(|| {
+        let runs = h.fake.check_runs.lock().unwrap();
+        runs.get(&h.path["sha"]).cloned().unwrap_or_default()
+    });
+    reply(json!({ "total_count": runs.len(), "check_runs": runs }))
+}
+
+async fn workflow_runs(h: Hit) -> Response {
+    let runs = h.fake.repository_workflow_runs(&h.full_name());
+    let (page, per_page) = (h.number("page"), h.number("per_page"));
+    let runs = if h.query.contains_key("branch") {
+        let (branch, head_sha) = (h.query["branch"].as_str(), h.query["head_sha"].as_str());
+        let matching = |run: &Value| run["head_branch"] == branch && run["head_sha"] == head_sha;
+        runs.into_iter()
+            .filter(|run| page == 1 && matching(run))
+            .collect::<Vec<_>>()
+    } else {
+        h.fake.run_list_reads.fetch_add(1, Ordering::SeqCst);
+        if h.fake.run_list_unavailable.load(Ordering::SeqCst) {
+            return message(StatusCode::BAD_GATEWAY, "Server Error");
+        }
+        let mut runs = runs;
+        runs.sort_by_key(|run| std::cmp::Reverse(run["id"].as_u64()));
+        paged(runs, page, per_page)
+    };
+    reply(json!({ "total_count": runs.len(), "workflow_runs": runs }))
+}
+
+async fn workflow_run(h: Hit) -> Response {
+    if h.fake.workflow_run_unavailable.load(Ordering::SeqCst) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let runs = h.fake.repository_workflow_runs(&h.full_name());
+    found(runs.into_iter().find(|run| run["id"] == h.id("id")))
+}
+
+async fn jobs(h: Hit) -> Response {
+    h.fake.job_list_reads.fetch_add(1, Ordering::SeqCst);
+    if h.fake.job_list_unavailable.load(Ordering::SeqCst) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let jobs = h.first_page(|| {
+        let jobs = h.fake.workflow_jobs.lock().unwrap();
+        jobs.get(&h.id("id")).cloned().unwrap_or_default()
+    });
+    reply(json!({ "total_count": jobs.len(), "jobs": jobs }))
+}
+
+async fn job(h: Hit) -> Response {
+    let jobs = h.fake.workflow_jobs.lock().unwrap();
+    found(
+        jobs.values()
+            .flatten()
+            .find(|job| job["id"] == h.id("id"))
+            .cloned(),
+    )
+}
+
+async fn job_log_location(h: Hit) -> impl IntoResponse {
+    let location = format!("/job-logs/{}", h.id("id"));
+    (
+        StatusCode::FOUND,
+        [(axum::http::header::LOCATION, location)],
+    )
+}
+
+async fn job_log(h: Hit) -> Response {
+    h.fake.job_log_reads.fetch_add(1, Ordering::SeqCst);
+    let range = h
+        .headers
+        .get(axum::http::header::RANGE)
+        .and_then(|range| range.to_str().ok())
+        .and_then(|range| range.strip_prefix("bytes="))
+        .and_then(|range| range.split_once('-'))
+        .map(|(start, end)| (start.parse::<usize>().unwrap(), end.parse().ok()));
+    let bytes = match h.fake.job_logs.lock().unwrap().get(&h.id("id")).cloned() {
+        Some(Some(log)) => log.into_bytes(),
+        Some(None) => return StatusCode::GONE.into_response(),
+        None => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let served = &h.fake.job_log_bytes_served;
+    let Some((start, end)) = range else {
+        served.fetch_add(bytes.len(), Ordering::SeqCst);
+        return bytes.into_response();
+    };
+    if start >= bytes.len() {
+        return StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+    }
+    let last = end.unwrap_or(bytes.len() - 1).min(bytes.len() - 1);
+    let part = bytes[start..=last].to_vec();
+    served.fetch_add(part.len(), Ordering::SeqCst);
+    let content_range = format!("bytes {start}-{last}/{}", bytes.len());
+    let headers = [(axum::http::header::CONTENT_RANGE, content_range)];
+    (StatusCode::PARTIAL_CONTENT, headers, part).into_response()
+}
+
+pub(super) async fn webhook(state: &AppState, event: &str, body: Value, secret: &str) -> Response {
     static DELIVERIES: AtomicUsize = AtomicUsize::new(0);
     let delivery_id = format!("delivery-{}", DELIVERIES.fetch_add(1, Ordering::SeqCst));
     let response = queue_webhook(state, &delivery_id, event, body, secret).await;
@@ -583,7 +555,7 @@ pub(super) async fn queue_webhook(
     state: &AppState,
     delivery_id: &str,
     event: &str,
-    body: serde_json::Value,
+    body: Value,
     secret: &str,
 ) -> Response {
     let body = body.to_string();
@@ -645,12 +617,12 @@ pub(super) async fn deliver_event(
     event: &str,
     action: &str,
     github_repository_id: u64,
-    subject: serde_json::Value,
+    subject: Value,
 ) {
     let delivery = webhook(
         state,
         event,
-        serde_json::json!({
+        json!({
             "action": action,
             "repository": { "id": github_repository_id, "full_name": GITHUB_FULL_NAME },
             (event): subject,
@@ -661,27 +633,20 @@ pub(super) async fn deliver_event(
     assert_eq!(delivery.status(), StatusCode::NO_CONTENT);
 }
 
-pub(super) async fn github_api(
+pub(super) fn github_api(
     state: &AppState,
     method: &str,
     path: &str,
     bearer: &str,
-    body: Option<serde_json::Value>,
-) -> Response {
-    api_request(
-        router(state.clone()),
-        method,
-        &format!("/v1/repos/{TEST_REPO_OWNER}/{TEST_REPO_NAME}/github{path}"),
-        Some(bearer),
-        body.map(|body| body.to_string()).as_deref(),
-    )
-    .await
+    body: Option<Value>,
+) -> Call {
+    let uri = format!("/v1/repos/{TEST_REPO_OWNER}/{TEST_REPO_NAME}/github{path}");
+    let body = body.map(|body| body.to_string());
+    state.request(method, uri, bearer, body.as_deref())
 }
 
-pub(super) async fn github_json(state: &AppState, method: &str, path: &str) -> serde_json::Value {
-    expect_json(
-        github_api(state, method, path, &bearer_header(), None).await,
-        StatusCode::OK,
-    )
-    .await
+pub(super) async fn github_json(state: &AppState, method: &str, path: &str) -> Value {
+    github_api(state, method, path, &bearer_header(), None)
+        .ok()
+        .await
 }

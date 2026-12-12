@@ -114,23 +114,13 @@ async fn deliver_review_id(owner: &OwnerRequest, review_id: u64, head_repository
 }
 
 async fn threads(owner: &OwnerRequest) -> Vec<serde_json::Value> {
-    let page = expect_json(
-        api_request(
-            router(owner.state.clone()),
-            "GET",
-            &repo_request_action(
-                TEST_REPO_OWNER,
-                TEST_REPO_NAME,
-                &owner.request_id,
-                "timeline",
-            ),
-            Some(&bearer_header()),
-            None,
-        )
-        .await,
-        StatusCode::OK,
-    )
-    .await;
+    let route = repo_request_action(
+        TEST_REPO_OWNER,
+        TEST_REPO_NAME,
+        &owner.request_id,
+        "timeline",
+    );
+    let page = owner.state.get(route, &bearer_header()).ok().await;
     page["discussions"].as_array().unwrap().clone()
 }
 

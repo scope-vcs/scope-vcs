@@ -44,28 +44,18 @@ async fn native_restore_isolated_drill() {
     let mut source = native().await;
     let big = slabs::large(300 * 1024, 5);
     source
-        .push(
+        .push_files(
             "private",
             &owner(),
             &[
-                upsert("/readme", b"old"),
-                upsert("/secret/key", b"hidden"),
-                upsert("/later", b"removed from public"),
-            ],
-            vec![
-                upload(b"old"),
-                upload(b"hidden"),
-                upload(b"removed from public"),
+                ("/readme", b"old"),
+                ("/secret/key", b"hidden"),
+                ("/later", b"removed from public"),
             ],
         )
         .await;
     source
-        .push(
-            "private",
-            &owner(),
-            &[upsert("/big", &big)],
-            vec![upload(&big)],
-        )
+        .push_files("private", &owner(), &[("/big", &big)])
         .await;
     let request = source
         .start_request_id(&owner(), "restore", "private")
@@ -86,16 +76,7 @@ async fn native_restore_isolated_drill() {
     );
     let old_bytes = source.state.test_object_backend.object(&old_key).unwrap();
     source.restart_with_writer("2");
-    source
-        .state
-        .metadata
-        .admin()
-        .execute_for_tests(&format!(
-            "INSERT INTO scope_vcs_slab_maintenance (repo_id, incarnation_id, target_key_version)
-         SELECT id, incarnation_id, 2 FROM scope_repositories WHERE id = '{TEST_REPO_ID}'"
-        ))
-        .await
-        .unwrap();
+    source.schedule_key_rotation().await;
     crate::vcs::replacement::replace_one(&source.state)
         .await
         .unwrap();
@@ -302,16 +283,14 @@ async fn native_restore_isolated_drill() {
     );
 
     let state = &bridge.native.state;
-    state
-        .metadata
-        .admin()
-        .execute_for_tests(
+    bridge
+        .native
+        .sql(
             "UPDATE scope_vcs_objects SET storage_kind = 'slab', inline_bytes = NULL,
             slab_id = (SELECT slab_id FROM scope_vcs_slabs WHERE zone_id = 'public')
          WHERE object_id IN (SELECT object_id FROM scope_vcs_request_objects);",
         )
-        .await
-        .unwrap();
+        .await;
     let misplaced = inspect(state).await;
     assert!(
         misplaced
@@ -330,16 +309,14 @@ async fn native_restore_isolated_drill() {
         .put(&key, damaged.into())
         .await
         .unwrap();
-    state
-        .metadata
-        .admin()
-        .execute_for_tests(
+    bridge
+        .native
+        .sql(
             "DELETE FROM scope_vcs_delta_log WHERE zone_id = 'public' AND zone_seq = 3;
          DELETE FROM scope_vcs_request_objects;
          UPDATE scope_vcs_objects SET inline_bytes = 'x' WHERE zone_id = 'private';",
         )
-        .await
-        .unwrap();
+        .await;
     let report = inspect(state).await;
     assert_eq!(report.zones["public"].gaps, vec![(3, 3)]);
     assert!(
@@ -382,12 +359,7 @@ async fn missing_pushed_head_fails_verification_even_without_pins() {
     repo.revise_files(("private", &owner()), &request, &[("/readme", b"proposed")])
         .await;
     assert!(inspect(&repo.state).await.verified());
-    repo.state
-        .metadata
-        .admin()
-        .execute_for_tests("DELETE FROM scope_vcs_request_revisions")
-        .await
-        .unwrap();
+    repo.sql("DELETE FROM scope_vcs_request_revisions").await;
     let report = inspect(&repo.state).await;
     assert!(!report.verified());
     assert!(
@@ -407,11 +379,11 @@ async fn new_incarnation_ignores_old_slab_cleanup_and_keeps_the_default_writer_o
     repo.state.native_rollout = Arc::default();
     repo.app = router(repo.state.clone());
     repo.push_public("/new", b"current").await;
-    repo.state.metadata.admin().execute_for_tests(&format!(
+    repo.sql(&format!(
         "INSERT INTO scope_vcs_slabs
            (repo_id, incarnation_id, zone_id, slab_id, object_key, min_seq, max_seq, compressed_bytes, created_at_unix)
          VALUES ('{TEST_REPO_ID}', 'previous', 'public', repeat('a', 32), 'previous.slab', 1, 1, 1024, 1)"
-    )).await.unwrap();
+    )).await;
     let report = inspect(&repo.state).await;
     assert!(report.verified(), "{report:?}");
     assert!(report.slabs_by_key.is_empty());

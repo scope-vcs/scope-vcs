@@ -102,9 +102,8 @@ impl Connected {
     }
 
     async fn push_file(&self, (view, bearer): (&str, &str), path: &str, contents: &[u8]) {
-        let ops = [upsert(path, contents)];
         self.native
-            .push(view, bearer, &ops, vec![upload(contents)])
+            .push_files(view, bearer, &[(path, contents)])
             .await;
     }
 

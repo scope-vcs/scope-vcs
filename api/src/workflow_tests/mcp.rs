@@ -22,8 +22,9 @@ async fn signed_in_app() -> (AppState, axum::Router) {
         bearer_header(),
         bearer_header_for(OUTSIDER_ID, OUTSIDER_EMAIL),
     ] {
-        let response = get(app.clone(), "/v1/repos/owner/repo", Some(&session)).await;
-        assert_eq!(response.status(), StatusCode::OK);
+        app.get("/v1/repos/owner/repo", &session)
+            .expect_status(StatusCode::OK)
+            .await;
     }
     (state, app)
 }
@@ -58,21 +59,13 @@ fn grant_until(
     );
 }
 
-async fn rpc(
-    app: &axum::Router,
-    bearer: Option<&str>,
-    headers: &[(&str, &str)],
-    body: Value,
-) -> Response {
+async fn rpc(app: &axum::Router, bearer: Option<&str>, body: Value) -> Response {
     let mut request = Request::builder()
         .method("POST")
         .uri(routes::MCP)
         .header(CONTENT_TYPE, "application/json");
     if let Some(bearer) = bearer {
         request = request.header(AUTHORIZATION, bearer);
-    }
-    for (name, value) in headers {
-        request = request.header(*name, *value);
     }
     app.clone()
         .oneshot(request.body(Body::from(body.to_string())).unwrap())
@@ -100,7 +93,7 @@ fn challenge(response: &Response) -> String {
 async fn an_agent_without_a_token_is_sent_to_sign_in_through_the_resource_metadata() {
     let (_, app) = signed_in_app().await;
 
-    let refused = rpc(&app, None, &[], legacy_call("repo_list", json!({}))).await;
+    let refused = rpc(&app, None, legacy_call("repo_list", json!({}))).await;
 
     assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
     let challenge = challenge(&refused);
@@ -113,7 +106,7 @@ async fn an_agent_without_a_token_is_sent_to_sign_in_through_the_resource_metada
     let metadata_path = metadata_url
         .strip_prefix(crate::config::LOCAL_API_ORIGIN)
         .unwrap_or(metadata_url);
-    let metadata = expect_json(get(app, metadata_path, None).await, StatusCode::OK).await;
+    let metadata = app.get(metadata_path, None).ok().await;
     assert_eq!(metadata["resource"], public_mcp_resource().unwrap());
     assert_eq!(
         metadata["authorization_servers"],
@@ -153,23 +146,11 @@ async fn only_active_agent_tokens_issued_for_this_endpoint_reach_the_tools() {
         "Bearer oat_stranger",
         &bearer_header(),
     ] {
-        let response = rpc(
-            &app,
-            Some(refused),
-            &[],
-            legacy_call("repo_list", json!({})),
-        )
-        .await;
+        let response = rpc(&app, Some(refused), legacy_call("repo_list", json!({}))).await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{refused}");
     }
     let listed = expect_json(
-        rpc(
-            &app,
-            Some(OWNER_AGENT),
-            &[],
-            legacy_call("repo_list", json!({})),
-        )
-        .await,
+        rpc(&app, Some(OWNER_AGENT), legacy_call("repo_list", json!({}))).await,
         StatusCode::OK,
     )
     .await;
@@ -207,7 +188,7 @@ async fn a_tool_needs_its_permission_and_reads_only_what_the_signed_in_user_can(
         json!({ "repo": "owner/repo", "path": "secret.txt" }),
     );
 
-    let unscoped = rpc(&app, Some("Bearer oat_profile"), &[], read_secret.clone()).await;
+    let unscoped = rpc(&app, Some("Bearer oat_profile"), read_secret.clone()).await;
     assert_eq!(unscoped.status(), StatusCode::FORBIDDEN);
     let challenge = challenge(&unscoped);
     assert!(
@@ -217,24 +198,21 @@ async fn a_tool_needs_its_permission_and_reads_only_what_the_signed_in_user_can(
     assert!(challenge.contains(r#"scope="read""#), "{challenge}");
 
     let owner = expect_json(
-        rpc(&app, Some(OWNER_AGENT), &[], read_secret.clone()).await,
+        rpc(&app, Some(OWNER_AGENT), read_secret.clone()).await,
         StatusCode::OK,
     )
     .await;
-    let http = expect_json(
-        get(
-            app.clone(),
+    let http = app
+        .get(
             "/v1/repos/owner/repo/files/content?path=secret.txt",
-            Some(&bearer_header()),
+            &bearer_header(),
         )
-        .await,
-        StatusCode::OK,
-    )
-    .await;
+        .ok()
+        .await;
     assert_eq!(owner["result"]["structuredContent"], http);
 
     let outsider = expect_json(
-        rpc(&app, Some(OUTSIDER_AGENT), &[], read_secret).await,
+        rpc(&app, Some(OUTSIDER_AGENT), read_secret).await,
         StatusCode::OK,
     )
     .await;
@@ -248,7 +226,6 @@ async fn a_tool_needs_its_permission_and_reads_only_what_the_signed_in_user_can(
     let unknown = rpc(
         &app,
         Some(OWNER_AGENT),
-        &[],
         legacy_call("repo_delete", json!({})),
     )
     .await;
@@ -303,7 +280,7 @@ async fn request_diff_sends_hunks_and_explains_revisions_from_before_native_stor
         let app = native.app.clone();
         async move {
             expect_json(
-                rpc(&app, Some(OWNER_AGENT), &[], legacy_call(tool, arguments)).await,
+                rpc(&app, Some(OWNER_AGENT), legacy_call(tool, arguments)).await,
                 StatusCode::OK,
             )
             .await["result"]
@@ -395,18 +372,16 @@ async fn request_backlog_matches_http_for_filtered_pages_and_view_access() {
         let response = requests::open_ask(&app, &owner, title, Some(view)).await;
         expect_json(response, StatusCode::OK).await;
     }
-    let attached = api_request(
-        app.clone(),
-        "POST",
+    app.post(
         "/v1/repos/owner/repo/requests/r-1/change",
-        Some(&owner),
-        Some(r#"{"name":"retry-sync"}"#),
+        &owner,
+        r#"{"name":"retry-sync"}"#,
     )
+    .ok()
     .await;
-    expect_json(attached, StatusCode::OK).await;
 
     let call = async |agent: &str, args: Value| {
-        let response = rpc(&app, Some(agent), &[], legacy_call("request_backlog", args)).await;
+        let response = rpc(&app, Some(agent), legacy_call("request_backlog", args)).await;
         expect_json(response, StatusCode::OK).await["result"].clone()
     };
     let mine = call(OWNER_AGENT, json!({"repo": TEST_REPO_ID, "working": "me"})).await;
@@ -428,7 +403,7 @@ async fn request_backlog_matches_http_for_filtered_pages_and_view_access() {
         "/v1/repos/{TEST_REPO_ID}/requests/backlog?working=nobody&sort=newest&view=public&search=Retry&limit=1"
     );
     for title in ["Retry uploads", "Retry downloads"] {
-        let http = expect_json(get(app.clone(), &path, Some(&owner)).await, StatusCode::OK).await;
+        let http = app.get(&path, &owner).ok().await;
         let page = call(OWNER_AGENT, args.clone()).await;
         assert_eq!(page["structuredContent"], http);
         assert_eq!(http["total"], 2);

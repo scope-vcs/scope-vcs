@@ -34,18 +34,14 @@ fn prepare_body(operation_id: &str) -> String {
 }
 
 async fn prepare(state: &AppState, operation: &str) -> PrepareRequestAttachmentResponse {
-    let response = api_request(
-        router(state.clone()),
-        "POST",
-        &format!("{ROOT}/prepare"),
-        Some(&bearer_header()),
-        Some(&prepare_body(operation)),
-    )
-    .await;
-    let status = response.status();
-    let body = response_json(response).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    serde_json::from_value(body).unwrap()
+    state
+        .post(
+            format!("{ROOT}/prepare"),
+            &bearer_header(),
+            prepare_body(operation),
+        )
+        .ok_as()
+        .await
 }
 
 async fn finish(
@@ -93,20 +89,15 @@ async fn finish(
         )
         .await
         .unwrap();
-    let body = serde_json::json!({"upload_id": prepared.transfer.upload_id, "parts": [receipt]})
-        .to_string();
-    let response = api_request(
-        router(state.clone()),
-        "POST",
-        &format!("{ROOT}/{}/finish", prepared.attachment.id),
-        Some(&bearer_header()),
-        Some(&body),
-    )
-    .await;
-    let status = response.status();
-    let body = response_json(response).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    serde_json::from_value(body).unwrap()
+    let body = serde_json::json!({"upload_id": prepared.transfer.upload_id, "parts": [receipt]});
+    state
+        .post(
+            format!("{ROOT}/{}/finish", prepared.attachment.id),
+            &bearer_header(),
+            body,
+        )
+        .ok_as()
+        .await
 }
 
 async fn validate_source(state: &AppState, attachment_id: &str) {
@@ -151,15 +142,15 @@ async fn request_attachment_original_read_requires_fenced_source_validation() {
     let prepared = prepare(&state, "validated-original").await;
     finish(&state, &prepared).await;
     validate_source(&state, &prepared.attachment.id).await;
-    let response = api_request(
-        router(state),
-        "HEAD",
-        &format!("{ROOT}/{}/original", prepared.attachment.id),
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
+    let response = state
+        .request(
+            "HEAD",
+            format!("{ROOT}/{}/original", prepared.attachment.id),
+            &bearer_header(),
+            None,
+        )
+        .expect_status(StatusCode::OK)
+        .await;
     assert_eq!(response.headers()[CACHE_CONTROL], "private, no-store");
     assert_eq!(response.headers()[CONTENT_LENGTH], "4");
     assert!(
@@ -197,34 +188,37 @@ async fn public_attachment_requires_a_published_binding_and_exact_repository_pat
     finish(&state, &prepared).await;
     validate_source(&state, &prepared.attachment.id).await;
     let original_path = format!("{ROOT}/{}/original", prepared.attachment.id);
-    let response = api_request(router(state.clone()), "HEAD", &original_path, None, None).await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    state
+        .request("HEAD", &original_path, None, None)
+        .expect_status(StatusCode::NOT_FOUND)
+        .await;
 
     let update = serde_json::json!({
         "description_markdown": format!("![public photo](/request-attachments/{})", prepared.attachment.id),
         "expected_description_markdown": "",
-    }).to_string();
-    let response = api_request(
-        router(state.clone()),
-        "PATCH",
-        "/v1/repos/owner/repo/requests/req_media",
-        Some(&bearer_header()),
-        Some(&update),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let response = api_request(router(state.clone()), "HEAD", &original_path, None, None).await;
-    assert_eq!(response.status(), StatusCode::OK);
+    });
+    state
+        .patch(
+            "/v1/repos/owner/repo/requests/req_media",
+            &bearer_header(),
+            update,
+        )
+        .expect_status(StatusCode::OK)
+        .await;
+    state
+        .request("HEAD", &original_path, None, None)
+        .expect_status(StatusCode::OK)
+        .await;
 
-    let response = api_request(
-        router(state),
-        "HEAD",
-        &original_path.replace("owner/repo", "owner/wrong-repo"),
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    state
+        .request(
+            "HEAD",
+            original_path.replace("owner/repo", "owner/wrong-repo"),
+            &bearer_header(),
+            None,
+        )
+        .expect_status(StatusCode::NOT_FOUND)
+        .await;
 }
 
 #[tokio::test]
@@ -258,19 +252,11 @@ async fn api_serves_media_upload_parts_and_viewer_partitioned_derivative_reads()
         "declared_media_type": "image/jpeg",
         "size_bytes": payload.len(),
         "sha256": digest,
-    })
-    .to_string();
-    let response = api_request(
-        router(state.clone()),
-        "POST",
-        &format!("{ROOT}/prepare"),
-        Some(&bearer_header()),
-        Some(&prepare_req),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let prepared: PrepareRequestAttachmentResponse =
-        serde_json::from_value(response_json(response).await).unwrap();
+    });
+    let prepared: PrepareRequestAttachmentResponse = state
+        .post(format!("{ROOT}/prepare"), &bearer_header(), prepare_req)
+        .ok_as()
+        .await;
     assert_eq!(
         prepared.transfer.media_base_url,
         crate::config::LOCAL_API_ORIGIN
@@ -295,17 +281,15 @@ async fn api_serves_media_upload_parts_and_viewer_partitioned_derivative_reads()
     let finish_body = serde_json::json!({
         "upload_id": prepared.transfer.upload_id,
         "parts": [receipt],
-    })
-    .to_string();
-    let response = api_request(
-        router(state.clone()),
-        "POST",
-        &format!("{ROOT}/{}/finish", prepared.attachment.id),
-        Some(&bearer_header()),
-        Some(&finish_body),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
+    });
+    state
+        .post(
+            format!("{ROOT}/{}/finish", prepared.attachment.id),
+            &bearer_header(),
+            finish_body,
+        )
+        .expect_status(StatusCode::OK)
+        .await;
 
     let now = crate::persistence::unix_now().unwrap();
     let media = state.metadata.media();
@@ -383,32 +367,20 @@ async fn api_serves_media_upload_parts_and_viewer_partitioned_derivative_reads()
         .await
         .unwrap();
 
-    let list_response = api_request(
-        router(state.clone()),
-        "GET",
-        ROOT,
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
-    assert_eq!(list_response.status(), StatusCode::OK);
-    let list: RequestAttachmentListResponse =
-        serde_json::from_value(response_json(list_response).await).unwrap();
+    let list: RequestAttachmentListResponse = state.get(ROOT, &bearer_header()).ok_as().await;
     assert_eq!(list.media_cache_key.len(), 22);
 
     let derivative_path = format!(
         "{ROOT}/{}/derivatives/{derivative_id}",
         prepared.attachment.id
     );
-    let ok_response = api_request(
-        router(state.clone()),
-        "GET",
-        &format!("{derivative_path}?k={}", list.media_cache_key),
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
-    assert_eq!(ok_response.status(), StatusCode::OK);
+    let ok_response = state
+        .get(
+            format!("{derivative_path}?k={}", list.media_cache_key),
+            &bearer_header(),
+        )
+        .expect_status(StatusCode::OK)
+        .await;
     assert_eq!(
         ok_response.headers()[CACHE_CONTROL],
         "private, max-age=31536000, immutable, no-transform"
@@ -445,36 +417,31 @@ async fn api_serves_media_upload_parts_and_viewer_partitioned_derivative_reads()
         "private, max-age=31536000, immutable, no-transform"
     );
 
-    let wrong_key = api_request(
-        router(state.clone()),
-        "GET",
-        &format!("{derivative_path}?k=wrong-viewer-key"),
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
-    assert_eq!(wrong_key.status(), StatusCode::OK);
+    let wrong_key = state
+        .get(
+            format!("{derivative_path}?k=wrong-viewer-key"),
+            &bearer_header(),
+        )
+        .expect_status(StatusCode::OK)
+        .await;
     assert_eq!(
         wrong_key.headers()[CACHE_CONTROL],
         "private, no-cache, no-transform"
     );
 
-    let no_key = api_request(
-        router(state.clone()),
-        "GET",
-        &derivative_path,
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
-    assert_eq!(no_key.status(), StatusCode::OK);
+    let no_key = state
+        .get(&derivative_path, &bearer_header())
+        .expect_status(StatusCode::OK)
+        .await;
     assert_eq!(
         no_key.headers()[CACHE_CONTROL],
         "private, no-cache, no-transform"
     );
 
-    let anon = api_request(router(state.clone()), "GET", &derivative_path, None, None).await;
-    assert_eq!(anon.status(), StatusCode::NOT_FOUND);
+    let anon = state
+        .get(&derivative_path, None)
+        .expect_status(StatusCode::NOT_FOUND)
+        .await;
     assert_eq!(anon.headers()[CACHE_CONTROL], "no-store");
 
     let original_range = router(state)
