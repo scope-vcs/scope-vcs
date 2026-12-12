@@ -92,13 +92,6 @@ where
             ],
         ))
         .await?;
-        conn.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            "UPDATE scope_request_media_attachments SET unbound_expires_at_unix = NULL
-             WHERE id = $1",
-            [binding.attachment_id.clone().into()],
-        ))
-        .await?;
     }
 
     let unbound_at = now_unix

@@ -17,6 +17,7 @@ const LATEST_MIGRATIONS: &[&str] = &[
     "m0147_native_push_receipts",
     "m0148_native_history",
     "m0149_slab_replacement",
+    "m0150_request_attachment_binding_history",
 ];
 const BRIDGED_LEDGER: &str = include_str!("../migrations/m0146_bridged_ledger.txt");
 
