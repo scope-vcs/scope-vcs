@@ -63,6 +63,9 @@ async fn persist_ended_request_effects(
                 )
                 .await?;
             }
+            EndedRequestEffect::LookupCarrierPullRequest => {
+                super::github::pull_requests::requeue_carrier(tx, &request.id, now_unix).await?;
+            }
             EndedRequestEffect::CloseCarrierPullRequest => {
                 super::github::pull_requests::queue_carrier_close(tx, request).await?;
             }

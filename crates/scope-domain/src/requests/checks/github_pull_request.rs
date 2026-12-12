@@ -341,14 +341,29 @@ impl GitHubPullRequest {
             .is_some_and(|opened| opened.state == GitHubPullRequestState::Open)
     }
 
+    pub fn needs_merge_lookup(
+        &self,
+        request: &Request,
+        connection: Option<&GitHubConnection>,
+    ) -> bool {
+        self.pull_request.is_none()
+            && matches!(self.intent, GitHubPullRequestIntent::Open { .. })
+            && request.state() == RequestState::Merged
+            && connection.is_some_and(|connection| {
+                connection.publishes_main && self.destination.is_connected_through(connection)
+            })
+    }
+
     pub fn awaits_github_merge(
         &self,
         request: &Request,
         connection: Option<&GitHubConnection>,
     ) -> bool {
-        request.state() == RequestState::Merged
-            && !closes_carrier_pull_request(request, connection)
-            && self.is_open_on_github()
+        (self.is_open_on_github()
+            && request.state() == RequestState::Merged
+            && !closes_carrier_pull_request(request, connection))
+            || (self.job_state != GitHubPullRequestJobState::Done
+                && self.needs_merge_lookup(request, connection))
     }
 
     pub fn github_merge_outlook(
