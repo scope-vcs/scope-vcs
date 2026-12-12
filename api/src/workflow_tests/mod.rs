@@ -68,7 +68,7 @@ mod wire_budget;
 
 use auth_fixtures::*;
 use git_client::*;
-use http::{api_request, get};
+use http::{Call, TestClient};
 
 const TEST_REPO_OWNER: &str = "owner";
 const TEST_REPO_NAME: &str = "repo";
@@ -137,16 +137,12 @@ async fn repo_with_readme(state: &AppState) -> Repository {
 
 async fn set_test_default_zone(state: &AppState, zone: &str) {
     let zone = ZoneId::parse(zone).unwrap();
-    state
-        .metadata
-        .repositories()
-        .mutate_repository_for_tests(TEST_REPO_ID, move |repo| {
-            repo.repo_config = repo_config(zone.clone());
-            repo.policy = Policy::new(zone);
-            repo.bump_content_version();
-        })
-        .await
-        .unwrap();
+    mutate_test_repo(state, move |repo| {
+        repo.repo_config = repo_config(zone.clone());
+        repo.policy = Policy::new(zone);
+        repo.bump_content_version();
+    })
+    .await;
 }
 
 async fn set_test_file_zones(state: &AppState, rules: &[(&str, &str)]) {
@@ -159,16 +155,12 @@ async fn set_test_file_zones(state: &AppState, rules: &[(&str, &str)]) {
             },
         )
         .collect::<Vec<_>>();
-    state
-        .metadata
-        .repositories()
-        .mutate_repository_for_tests(TEST_REPO_ID, move |repo| {
-            repo.repo_config.files.rules = rules;
-            repo.repo_config.validate().unwrap();
-            repo.bump_content_version();
-        })
-        .await
-        .unwrap();
+    mutate_test_repo(state, move |repo| {
+        repo.repo_config.files.rules = rules;
+        repo.repo_config.validate().unwrap();
+        repo.bump_content_version();
+    })
+    .await;
 }
 
 async fn seed_main(state: &AppState, message: &str, files: &crate::vcs::seed::SeedFiles<'_>) {
@@ -306,13 +298,26 @@ fn repo_config(default_zone: ZoneId) -> RepoConfig {
 }
 
 async fn submit_request(app: axum::Router, request_id: &str, bearer: &str) {
-    let submitted = api_request(
-        app,
-        "POST",
-        &format!("/v1/repos/{TEST_REPO_ID}/requests/{request_id}/submit"),
-        Some(bearer),
-        Some("{}"),
-    )
-    .await;
-    assert_eq!(submitted.status(), StatusCode::OK);
+    let uri = format!("/v1/repos/{TEST_REPO_ID}/requests/{request_id}/submit");
+    app.post(uri, bearer, "{}")
+        .expect_status(StatusCode::OK)
+        .await;
+}
+
+async fn insert_test_user(state: &AppState, user: UserAccount) {
+    state
+        .metadata
+        .auth()
+        .insert_user_for_tests(user)
+        .await
+        .unwrap();
+}
+
+async fn mutate_test_repo(state: &AppState, op: impl FnOnce(&mut Repository)) {
+    state
+        .metadata
+        .repositories()
+        .mutate_repository_for_tests(TEST_REPO_ID, op)
+        .await
+        .unwrap();
 }

@@ -5,15 +5,14 @@ mod privacy;
 mod stacks;
 
 async fn start_agent_request(state: &AppState, name: &str) -> String {
-    let started = api_request(
-        router(state.clone()),
-        "POST",
-        &format!("/v1/repos/{TEST_REPO_ID}/requests"),
-        Some(&member_bearer()),
-        Some(&serde_json::json!({ "name": name, "view": "agent" }).to_string()),
-    )
-    .await;
-    let started = expect_json(started, StatusCode::OK).await;
+    let started = state
+        .post(
+            format!("/v1/repos/{TEST_REPO_ID}/requests"),
+            &member_bearer(),
+            serde_json::json!({ "name": name, "view": "agent" }),
+        )
+        .ok()
+        .await;
     assert_eq!(started["request"]["view"], "agent");
     started["request"]["id"].as_str().unwrap().to_string()
 }
@@ -31,21 +30,15 @@ async fn pushed_agent_request(repo: &ViewRepo, name: &str, files: &[(&str, &str)
 
 async fn latest_change_files(repo: &ViewRepo, history_view: &str) -> Vec<(String, String)> {
     let owner = bearer_header();
+    let history = "/v1/repos/owner/repo/history";
     let page = repo
-        .get(
-            &format!("/v1/repos/owner/repo/history?view={history_view}"),
-            &owner,
-        )
+        .get(format!("{history}?view={history_view}"), &owner)
+        .ok()
         .await;
-    let entry = &page["entries"][0];
+    let entry = page["entries"][0]["source_id"].as_str().unwrap();
     let detail = repo
-        .get(
-            &format!(
-                "/v1/repos/owner/repo/history/{}?view={history_view}",
-                entry["source_id"].as_str().unwrap()
-            ),
-            &owner,
-        )
+        .get(format!("{history}/{entry}?view={history_view}"), &owner)
+        .ok()
         .await;
     let mut files = detail["files"]
         .as_array()

@@ -3,10 +3,6 @@ use crate::{
     clerk_backend::ClerkUserDeletion, use_cases::account_deletion::delete_due_clerk_users,
 };
 
-async fn request(app: &axum::Router, method: &str, path: &str, bearer: &str) -> Response {
-    api_request(app.clone(), method, path, Some(bearer), None).await
-}
-
 #[tokio::test]
 async fn deleting_the_account_ends_its_sessions_and_then_its_clerk_user() {
     let state = test_state_with_repo();
@@ -14,23 +10,27 @@ async fn deleting_the_account_ends_its_sessions_and_then_its_clerk_user() {
     let app = router(state.clone());
     let cli = cli_bearer(&app).await;
     for bearer in [&cli, &bearer_header()] {
-        let session = request(&app, "GET", "/v1/session", bearer).await;
-        assert_eq!(session.status(), StatusCode::OK);
+        app.get("/v1/session", bearer)
+            .expect_status(StatusCode::OK)
+            .await;
     }
 
-    let from_cli = request(&app, "DELETE", "/v1/account", &cli).await;
-    assert_eq!(from_cli.status(), StatusCode::UNAUTHORIZED);
+    app.delete("/v1/account", &cli)
+        .expect_status(StatusCode::UNAUTHORIZED)
+        .await;
 
-    let deleted = request(&app, "DELETE", "/v1/account", &bearer_header()).await;
-    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    app.delete("/v1/account", &bearer_header())
+        .expect_status(StatusCode::NO_CONTENT)
+        .await;
     assert!(
         find_repo(&state, TEST_REPO_OWNER, TEST_REPO_NAME)
             .await
             .is_err()
     );
     for bearer in [&cli, &bearer_header()] {
-        let session = request(&app, "GET", "/v1/session", bearer).await;
-        assert_eq!(session.status(), StatusCode::UNAUTHORIZED);
+        app.get("/v1/session", bearer)
+            .expect_status(StatusCode::UNAUTHORIZED)
+            .await;
     }
 
     let clerk = scripted_clerk(&state);
@@ -54,6 +54,7 @@ async fn deleting_the_account_ends_its_sessions_and_then_its_clerk_user() {
         *clerk.attempts.lock().unwrap(),
         [TEST_CLERK_USER_ID, TEST_CLERK_USER_ID]
     );
-    let session = request(&app, "GET", "/v1/session", &bearer_header()).await;
-    assert_eq!(session.status(), StatusCode::UNAUTHORIZED);
+    app.get("/v1/session", &bearer_header())
+        .expect_status(StatusCode::UNAUTHORIZED)
+        .await;
 }

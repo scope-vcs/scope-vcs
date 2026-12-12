@@ -55,15 +55,12 @@ async fn reclassify(state: &AppState, paths: &[&str]) {
 
 async fn status(state: &AppState, uri: &str, owner: bool) -> StatusCode {
     let bearer = owner.then(bearer_header);
-    api_request(router(state.clone()), "GET", uri, bearer.as_deref(), None)
-        .await
-        .status()
+    state.get(uri, bearer.as_deref()).status().await
 }
 
 async fn read(state: &AppState, uri: &str, owner: bool) -> Value {
     let bearer = owner.then(bearer_header);
-    let response = api_request(router(state.clone()), "GET", uri, bearer.as_deref(), None).await;
-    expect_json(response, StatusCode::OK).await
+    state.get(uri, bearer.as_deref()).ok().await
 }
 
 #[tokio::test]
@@ -91,16 +88,15 @@ async fn latest_history_metadata_and_revision_ignore_private_only_activity() {
     );
 
     let private_author_id = "scope_usr_private_author";
-    state
-        .metadata
-        .auth()
-        .insert_user_for_tests(test_user(
+    insert_test_user(
+        &state,
+        test_user(
             private_author_id,
             "private-author",
             "private-author@example.com",
-        ))
-        .await
-        .unwrap();
+        ),
+    )
+    .await;
     let secret = ("Secret change", 1_800_000_000);
     commit_as(
         &state,

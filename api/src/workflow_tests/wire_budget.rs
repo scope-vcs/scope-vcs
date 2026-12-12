@@ -31,13 +31,10 @@ const REQUEST_TIMELINE: WireBudget = WireBudget {
     ceiling_bytes: 200,
 };
 
-async fn body_bytes(app: &axum::Router, uri: &str, bearer: Option<&str>) -> Vec<u8> {
-    let response = get(app.clone(), uri, bearer).await;
-    assert_eq!(response.status(), StatusCode::OK, "{uri}");
-    to_bytes(response.into_body(), 4 * 1024 * 1024)
-        .await
-        .unwrap()
-        .to_vec()
+async fn body_bytes(app: &axum::Router, uri: &str, bearer: &str) -> Vec<u8> {
+    let (status, body) = app.get(uri, bearer).bytes_with_limit(4 * 1024 * 1024).await;
+    assert_eq!(status, StatusCode::OK, "{uri}");
+    body
 }
 
 fn within(budget: &WireBudget, bytes: usize) -> Option<String> {
@@ -54,16 +51,11 @@ async fn key_read_paths_stay_within_wire_byte_budgets() {
     let state = test_state_with_readme().await;
     cache_test_jwks(&state);
     let author_id = scope_postgres::db::scope_user_id_for_auth_identity("clerk", "budget_author");
-    state
-        .metadata
-        .auth()
-        .insert_user_for_tests(test_user(
-            &author_id,
-            "budget-author",
-            "budget-author@example.com",
-        ))
-        .await
-        .unwrap();
+    insert_test_user(
+        &state,
+        test_user(&author_id, "budget-author", "budget-author@example.com"),
+    )
+    .await;
     for index in 0..OPEN_PUBLIC_REQUESTS {
         let id = format!("req_budget_{index:02}");
         create_public_request(&state, &id, author_id.clone(), REQUEST_HEAD).await;
@@ -75,8 +67,7 @@ async fn key_read_paths_stay_within_wire_byte_budgets() {
     closed_fixture(&state, "req_budget_closed", 10, 20, "Closed", "body").await;
 
     let app = router(state);
-    let maintainer = bearer_header();
-    let maintainer = Some(maintainer.as_str());
+    let maintainer = &bearer_header();
     let summary = body_bytes(&app, "/v1/repos/owner/repo", maintainer).await;
     let bootstrap = body_bytes(
         &app,

@@ -48,13 +48,7 @@ impl Native {
     }
 
     pub(super) async fn push_public(&self, path: &str, bytes: &[u8]) {
-        self.push(
-            "public",
-            &member(),
-            &[upsert(path, bytes)],
-            vec![upload(bytes)],
-        )
-        .await;
+        self.push_files("public", &member(), &[(path, bytes)]).await;
     }
 }
 

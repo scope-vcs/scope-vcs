@@ -12,12 +12,7 @@ async fn native_checkout_identity_survives_a_commit_during_open_and_final_sync()
         };
         let push: futures_util::future::BoxFuture<'static, ()> = Box::pin(async move {
             writer
-                .push(
-                    "private",
-                    &owner(),
-                    &[upsert(path, path.as_bytes())],
-                    vec![upload(path.as_bytes())],
-                )
+                .push_files("private", &owner(), &[(path, path.as_bytes())])
                 .await;
         });
         std::cell::Cell::new(Some(push))
@@ -67,12 +62,7 @@ async fn native_checkout_pages_reject_changed_heads_and_policy_and_offer_safe_re
     assert_eq!(first_page.change_id, first.change_id);
     request.manifest_cursor = Some(first_page.next_manifest_cursor.unwrap());
     let push = native
-        .push(
-            "private",
-            &owner(),
-            &[upsert("/new", b"new")],
-            vec![upload(b"new")],
-        )
+        .push_files("private", &owner(), &[("/new", b"new")])
         .await;
     assert_eq!(
         native

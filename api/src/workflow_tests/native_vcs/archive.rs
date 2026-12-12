@@ -102,13 +102,12 @@ async fn archived_history_preserves_mixed_changes_request_bases_and_policy_erasu
     assert_eq!(diff, native.changes(&user, &request, "").await);
     let (status, body) = native.submit_and_merge(&request).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let db = native.state.metadata.admin();
-    db.execute_for_tests(&format!(
-        "INSERT INTO scope_vcs_slab_maintenance (repo_id, incarnation_id, backup_hold)
+    native
+        .sql(&format!(
+            "INSERT INTO scope_vcs_slab_maintenance (repo_id, incarnation_id, backup_hold)
          SELECT id, incarnation_id, true FROM scope_repositories WHERE id = '{TEST_REPO_ID}'"
-    ))
-    .await
-    .unwrap();
+        ))
+        .await;
     native
         .set_rules(&[("/secret/**", "private"), ("/README.md", "private")])
         .await;
@@ -120,9 +119,9 @@ async fn archived_history_preserves_mixed_changes_request_bases_and_policy_erasu
             .unwrap()
             .is_empty()
     );
-    db.execute_for_tests("UPDATE scope_vcs_slab_maintenance SET backup_hold=false")
-        .await
-        .unwrap();
+    native
+        .sql("UPDATE scope_vcs_slab_maintenance SET backup_hold=false")
+        .await;
     let pending = store
         .expired_pending_slabs(None, i64::MAX, 10)
         .await
@@ -131,30 +130,28 @@ async fn archived_history_preserves_mixed_changes_request_bases_and_policy_erasu
         .iter()
         .find(|p| p.object_key == locations[0].object_key)
         .unwrap();
-    db.execute_for_tests("UPDATE scope_vcs_slab_maintenance SET backup_hold=true")
-        .await
-        .unwrap();
+    native
+        .sql("UPDATE scope_vcs_slab_maintenance SET backup_hold=true")
+        .await;
     assert!(
         !store
             .claim_pending_slab_for_reclaim(released, i64::MAX)
             .await
             .unwrap()
     );
-    db.execute_for_tests("DELETE FROM scope_vcs_slab_maintenance")
-        .await
-        .unwrap();
+    native.sql("DELETE FROM scope_vcs_slab_maintenance").await;
     assert!(
         store
             .claim_pending_slab_for_reclaim(released, i64::MAX)
             .await
             .unwrap()
     );
-    db.execute_for_tests(
+    native.sql(
         "DO $$ BEGIN
            UPDATE scope_vcs_slab_maintenance SET backup_hold=true;
            IF NOT FOUND THEN RAISE EXCEPTION 'cleanup did not create a row for the first hold'; END IF;
          END $$"
-    ).await.unwrap();
+    ).await;
     assert!(
         store
             .history_segments(TEST_REPO_ID, &zones[0], 0, false)

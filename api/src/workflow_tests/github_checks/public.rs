@@ -15,8 +15,8 @@ fn private_content() -> String {
     String::from_utf8(KEY.to_vec()).unwrap()
 }
 
-async fn approve(request: &OwnerRequest) -> Response {
-    request.approve(&reader()).await
+fn approve(request: &OwnerRequest) -> Call {
+    request.approve(&reader())
 }
 
 async fn approved_contribution(path: &str, content: &str) -> OwnerRequest {
@@ -27,7 +27,7 @@ async fn approved_contribution(path: &str, content: &str) -> OwnerRequest {
         .submit(&contributor(), &request.request_id)
         .await;
     request.settle().await;
-    expect_json(approve(&request).await, StatusCode::OK).await;
+    approve(&request).ok().await;
     request
 }
 
@@ -59,7 +59,7 @@ async fn a_public_contribution_is_tested_merged_onto_private_main() {
     let base = evaluation.check_commit_base.clone().unwrap();
     assert_eq!(base.canonical_main_oid, native_main_oid(state).await);
 
-    expect_json(approve(&request).await, StatusCode::OK).await;
+    approve(&request).ok().await;
     assert_eq!(push_pass(state, unix_now()).await, 1);
     assert_eq!(fake.branch_head(&request.branch()), Some(tested.clone()));
     assert_eq!(file_at(fake, &tested, PRIVATE_FILE), private_content());
@@ -105,22 +105,12 @@ async fn a_public_contribution_is_tested_merged_onto_private_main() {
     let contributor_view = checks(state, &request.request_id, &public).await;
     assert_eq!(contributor_view["head_oid"], head);
     assert_eq!(contributor_view["checks"][0]["conclusion"], "success");
-    let request_view = expect_json(
-        api_request(
-            router(state.clone()),
-            "GET",
-            &scope_api_contract::routes::repo_request(
-                TEST_REPO_OWNER,
-                TEST_REPO_NAME,
-                &request.request_id,
-            ),
-            Some(&public),
-            None,
-        )
-        .await,
-        StatusCode::OK,
-    )
-    .await;
+    let route = scope_api_contract::routes::repo_request(
+        TEST_REPO_OWNER,
+        TEST_REPO_NAME,
+        &request.request_id,
+    );
+    let request_view = state.get(route, &public).ok().await;
     for view in [&contributor_view, &request_view] {
         for private_oid in [&tested, &base.canonical_main_oid] {
             assert!(!view.to_string().contains(private_oid.as_str()), "{view}");
@@ -144,15 +134,8 @@ async fn a_check_commit_is_private_code_and_waits_for_a_public_repository_to_be_
         scope_domain::github::connection::PRIVATE_REQUESTS_WITHHELD_MESSAGE
     );
 
-    let confirmed = api_request(
-        router(state.clone()),
-        "POST",
-        "/v1/repos/owner/repo/github/public-confirmation",
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
-    expect_json(confirmed, StatusCode::OK).await;
+    let confirmation = "/v1/repos/owner/repo/github/public-confirmation";
+    state.post(confirmation, &bearer_header(), None).ok().await;
     assert_eq!(push_pass(state, unix_now()).await, 1);
     assert_eq!(
         fake.branch_head(&request.branch()),
@@ -217,18 +200,9 @@ async fn a_contributors_push_reaches_github_only_after_a_maintainer_approves() {
     assert_eq!(contributor_view["can_approve"], false);
     assert_eq!(contributor_view["changes_github_workflows"], false);
 
-    let approved = expect_json(
-        api_request(
-            router(state.clone()),
-            "POST",
-            &repo_request_checks_approve(TEST_REPO_OWNER, TEST_REPO_NAME, request_id),
-            Some(&member),
-            Some(&serde_json::json!({ "expected_head_oid": head }).to_string()),
-        )
-        .await,
-        StatusCode::OK,
-    )
-    .await;
+    let route = repo_request_checks_approve(TEST_REPO_OWNER, TEST_REPO_NAME, request_id);
+    let body = serde_json::json!({ "expected_head_oid": head });
+    let approved = state.post(route, &member, body).ok().await;
     assert_eq!(approved["state"], "started");
     assert_eq!(approved["github_push"]["state"], "sending");
     assert_eq!(approved["can_approve"], false);
@@ -238,18 +212,9 @@ async fn a_contributors_push_reaches_github_only_after_a_maintainer_approves() {
     assert_ne!(tested, head);
     assert_eq!(fake.branch_head(&branch), Some(tested));
 
-    expect_json(
-        api_request(
-            router(state.clone()),
-            "DELETE",
-            &scope_api_contract::routes::repo_request(TEST_REPO_OWNER, TEST_REPO_NAME, request_id),
-            Some(&public),
-            None,
-        )
-        .await,
-        StatusCode::OK,
-    )
-    .await;
+    let route =
+        scope_api_contract::routes::repo_request(TEST_REPO_OWNER, TEST_REPO_NAME, request_id);
+    state.delete(route, &public).ok().await;
     assert_eq!(push_pass(state, unix_now()).await, 1);
     assert_eq!(fake.branch_head(&branch), None);
 }

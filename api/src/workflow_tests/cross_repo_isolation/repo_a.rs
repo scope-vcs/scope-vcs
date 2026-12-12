@@ -100,26 +100,6 @@ fn outsider_repo() -> Repository {
     repo
 }
 
-async fn owner_json(
-    state: &AppState,
-    method: &str,
-    uri: &str,
-    body: Option<String>,
-) -> serde_json::Value {
-    expect_json(
-        api_request(
-            router(state.clone()),
-            method,
-            uri,
-            Some(&bearer_header()),
-            body.as_deref(),
-        )
-        .await,
-        StatusCode::OK,
-    )
-    .await
-}
-
 async fn seed_repo_a(state: &AppState) -> String {
     let files = [
         (VISIBLE_PATH, VISIBLE_CONTENT),
@@ -243,117 +223,77 @@ pub(super) async fn repo_a() -> RepoA {
     )
     .await;
     seed_github_run(&state).await;
-    state
-        .metadata
-        .repositories()
-        .mutate_repository_for_tests(TEST_REPO_ID, |repo| {
-            repo.collaboration.members.push(test_repository_member(
-                TEST_REPO_ID,
-                member_id(),
-                RepositoryMemberPermissions::read_only(view("agent")),
-            ));
-        })
-        .await
-        .unwrap();
+    mutate_test_repo(&state, |repo| {
+        repo.collaboration.members.push(test_repository_member(
+            TEST_REPO_ID,
+            member_id(),
+            RepositoryMemberPermissions::read_only(view("agent")),
+        ));
+    })
+    .await;
 
+    let owner = bearer_header();
     let request_id =
         super::super::requests::start_private_request(&state, REQUEST_NAME, None).await;
     let request = format!("/v1/repos/{TEST_REPO_ID}/requests/{request_id}");
-    owner_json(
-        &state,
-        "PATCH",
-        &request,
-        Some(serde_json::json!({ "description_markdown": REQUEST_DESCRIPTION }).to_string()),
-    )
-    .await;
+    let description = serde_json::json!({ "description_markdown": REQUEST_DESCRIPTION });
+    state.patch(&request, &owner, description).ok().await;
     let revision_head = push_request_revision(&state, &request_id).await;
-    let revisions = owner_json(&state, "GET", &format!("{request}/changes"), None).await;
+    let revisions = state.get(format!("{request}/changes"), &owner).ok().await;
     let revision_id = revisions["revisions"][0]["id"]
         .as_str()
         .unwrap_or_else(|| panic!("no revision: {revisions}"))
         .to_string();
-    let discussion = owner_json(
-        &state,
-        "POST",
-        &format!("{request}/timeline"),
-        Some(serde_json::json!({ "body_markdown": DISCUSSION_BODY, "client_discussion_id": "isolation" }).to_string()),
-    )
-    .await;
-    let discussion_id = discussion["discussion"]["id"].as_str().unwrap().to_string();
-    owner_json(
-        &state,
-        "POST",
-        &format!("{request}/threads/{discussion_id}/replies"),
-        Some(
-            serde_json::json!({
-                "body_markdown": REPLY_BODY,
-                "client_reply_id": "isolation-reply",
-                "reply_to_reply_id": null,
-                "wait_after_reply": false,
-            })
-            .to_string(),
-        ),
-    )
-    .await;
-    let attachment = owner_json(
-        &state,
-        "POST",
-        &format!("{request}/attachments/prepare"),
-        Some(
-            serde_json::json!({
-                "operation_id": "isolation-attachment",
-                "target": { "kind": "Description" },
-                "filename": ATTACHMENT_FILENAME,
-                "declared_media_type": "image/jpeg",
-                "size_bytes": 4,
-                "sha256": "a".repeat(64),
-            })
-            .to_string(),
-        ),
-    )
-    .await;
-    let invite = owner_json(
-        &state,
-        "POST",
-        &format!("/v1/repos/{TEST_REPO_ID}/invites"),
-        Some(
-            serde_json::json!({
-                "email": INVITE_EMAIL,
-                "permissions": RepositoryMemberPermissions::read_only(scope_domain::views::ViewId::parse("private").unwrap()),
-            })
-            .to_string(),
-        ),
-    )
-    .await;
-    let invite_id = invite["id"].as_str().unwrap().to_string();
-    owner_json(
-        &state,
-        "POST",
-        &format!("/v1/repos/{TEST_REPO_ID}/invites/{invite_id}/links"),
-        None,
-    )
-    .await;
-    let grant = owner_json(&state, "POST", routes::CLI_EXCHANGE_GRANTS, None).await;
-    expect_json(
-        api_request(
-            router(state.clone()),
-            "POST",
-            routes::CLI_EXCHANGE_GRANTS_EXCHANGE,
-            None,
-            Some(&serde_json::json!({ "exchange_token": grant["exchange_token"] }).to_string()),
+    let discussion = state
+        .post(
+            format!("{request}/timeline"),
+            &owner,
+            serde_json::json!({ "body_markdown": DISCUSSION_BODY, "client_discussion_id": "isolation" }),
         )
-        .await,
-        StatusCode::OK,
-    )
-    .await;
-    let sessions = owner_json(&state, "GET", routes::CLI_SESSIONS, None).await;
-    let history = owner_json(
-        &state,
-        "GET",
-        &format!("/v1/repos/{TEST_REPO_ID}/history"),
-        None,
-    )
-    .await;
+        .ok()
+        .await;
+    let discussion_id = discussion["discussion"]["id"].as_str().unwrap().to_string();
+    let reply = serde_json::json!({
+        "body_markdown": REPLY_BODY,
+        "client_reply_id": "isolation-reply",
+        "reply_to_reply_id": null,
+        "wait_after_reply": false,
+    });
+    let replies = format!("{request}/threads/{discussion_id}/replies");
+    state.post(replies, &owner, reply).ok().await;
+    let attachment = serde_json::json!({
+        "operation_id": "isolation-attachment",
+        "target": { "kind": "Description" },
+        "filename": ATTACHMENT_FILENAME,
+        "declared_media_type": "image/jpeg",
+        "size_bytes": 4,
+        "sha256": "a".repeat(64),
+    });
+    let prepare = format!("{request}/attachments/prepare");
+    let attachment = state.post(prepare, &owner, attachment).ok().await;
+    let invite = serde_json::json!({
+        "email": INVITE_EMAIL,
+        "permissions": RepositoryMemberPermissions::read_only(scope_domain::views::ViewId::parse("private").unwrap()),
+    });
+    let invites = format!("/v1/repos/{TEST_REPO_ID}/invites");
+    let invite = state.post(&invites, &owner, invite).ok().await;
+    let invite_id = invite["id"].as_str().unwrap().to_string();
+    let links = format!("{invites}/{invite_id}/links");
+    state.post(links, &owner, None).ok().await;
+    let grant = state
+        .post(routes::CLI_EXCHANGE_GRANTS, &owner, None)
+        .ok()
+        .await;
+    let exchange = serde_json::json!({ "exchange_token": grant["exchange_token"] });
+    state
+        .post(routes::CLI_EXCHANGE_GRANTS_EXCHANGE, None, exchange)
+        .ok()
+        .await;
+    let sessions = state.get(routes::CLI_SESSIONS, &owner).ok().await;
+    let history = state
+        .get(format!("/v1/repos/{TEST_REPO_ID}/history"), &owner)
+        .ok()
+        .await;
     let entry_id = history["entries"][0]["source_id"]
         .as_str()
         .unwrap_or_else(|| panic!("no history entry: {history}"))

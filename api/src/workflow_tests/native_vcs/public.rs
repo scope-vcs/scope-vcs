@@ -17,12 +17,7 @@ async fn native_vcs_anonymous_readers_see_public_files_after_a_native_only_first
     );
     let secret = b"private before anything public\n".to_vec();
     native
-        .push(
-            "private",
-            &owner(),
-            &[upsert("/secret/key.txt", &secret)],
-            vec![upload(&secret)],
-        )
+        .push_files("private", &owner(), &[("/secret/key.txt", &secret)])
         .await;
     for action in ["open", "sync"] {
         let (status, body) = native.post(action, "public", None, &open).await;
@@ -36,12 +31,7 @@ async fn native_vcs_anonymous_readers_see_public_files_after_a_native_only_first
 
     let readme = b"public after a native first push\n".to_vec();
     native
-        .push(
-            "private",
-            &owner(),
-            &[upsert("/README.md", &readme)],
-            vec![upload(&readme)],
-        )
+        .push_files("private", &owner(), &[("/README.md", &readme)])
         .await;
     let (status, body) = native.post("open", "public", None, &open).await;
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));

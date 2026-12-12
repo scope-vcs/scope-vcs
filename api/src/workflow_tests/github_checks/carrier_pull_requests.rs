@@ -33,30 +33,24 @@ fn review_request(head: &str) -> String {
 }
 
 async fn close_request(request: &OwnerRequest) {
-    let closed = api_request(
-        router(request.state.clone()),
-        "DELETE",
-        &format!("/v1/repos/{TEST_REPO_ID}/requests/{}", request.request_id),
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
-    assert_eq!(closed.status(), StatusCode::OK);
+    let uri = format!("/v1/repos/{TEST_REPO_ID}/requests/{}", request.request_id);
+    request
+        .state
+        .delete(uri, &bearer_header())
+        .expect_status(StatusCode::OK)
+        .await;
 }
 
 async fn reopen_request(request: &OwnerRequest) {
-    let reopened = api_request(
-        router(request.state.clone()),
-        "POST",
-        &format!(
-            "/v1/repos/{TEST_REPO_ID}/requests/{}/reopen",
-            request.request_id
-        ),
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
-    assert_eq!(reopened.status(), StatusCode::OK);
+    let uri = format!(
+        "/v1/repos/{TEST_REPO_ID}/requests/{}/reopen",
+        request.request_id
+    );
+    request
+        .state
+        .post(uri, &bearer_header(), None)
+        .expect_status(StatusCode::OK)
+        .await;
 }
 
 async fn revise(request: &OwnerRequest, contents: &str) {
@@ -203,11 +197,9 @@ async fn a_private_request_gets_no_pull_request_when_github_turned_public_before
 async fn ready_to_merge() -> OwnerRequest {
     let request = opted_in_request().await;
     let state = &request.state;
-    expect_json(
-        github_main_publication::set_publication(state, true).await,
-        StatusCode::OK,
-    )
-    .await;
+    github_main_publication::set_publication(state, true)
+        .ok()
+        .await;
     push_pass(state, unix_now()).await;
     request
         .deliver(&[(1, REQUIRED_CHECK, Some("success"))])
@@ -225,7 +217,7 @@ async fn a_merge_keeps_the_branch_of_a_carrier_being_adopted() {
     let id = request.request_id.clone();
     *fake.pulls.before_lookup.lock().unwrap() = Some(Box::new(move || {
         Box::pin(async move {
-            expect_json(merge(&app, &id).await, StatusCode::OK).await;
+            merge(&app, &id).ok().await;
         })
     }));
 
@@ -249,7 +241,7 @@ async fn a_merge_recovers_a_carrier_left_by_an_expired_claim() {
         .unwrap();
     assert_eq!(claimed.len(), 1);
     fake.pulls.open(&request.branch(), "main");
-    expect_json(merge(state, &request.request_id).await, StatusCode::OK).await;
+    merge(state, &request.request_id).ok().await;
 
     run_due_github_pull_requests(state, expires).await.unwrap();
     assert_eq!(request.checks().await["github_pull_request"]["number"], 1);
@@ -269,7 +261,7 @@ async fn a_merged_branch_waits_for_a_successful_empty_carrier_lookup() {
     let tested = request.tested().await;
     fake.pulls.forbidden.store(true, Ordering::SeqCst);
     pull_request_pass(state).await;
-    expect_json(merge(state, &request.request_id).await, StatusCode::OK).await;
+    merge(state, &request.request_id).ok().await;
     assert_eq!(pull_request_pass(state).await, 1);
     fake.pulls.forbidden.store(false, Ordering::SeqCst);
     push_pass(state, unix_now()).await;

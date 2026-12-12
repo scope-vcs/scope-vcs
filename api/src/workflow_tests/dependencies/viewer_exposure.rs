@@ -47,28 +47,16 @@ async fn analyze_next_claim(state: &AppState) {
 
 async fn add_partner(state: &AppState) -> String {
     let member_id = scope_postgres::db::scope_user_id_for_auth_identity("clerk", PARTNER_SUBJECT);
-    state
-        .metadata
-        .auth()
-        .insert_user_for_tests(test_user(
+    let partner = test_user(&member_id, "viewer-exposure-partner", PARTNER_EMAIL);
+    insert_test_user(state, partner).await;
+    mutate_test_repo(state, |repo| {
+        repo.collaboration.members.push(test_repository_member(
+            TEST_REPO_ID,
             &member_id,
-            "viewer-exposure-partner",
-            PARTNER_EMAIL,
-        ))
-        .await
-        .unwrap();
-    state
-        .metadata
-        .repositories()
-        .mutate_repository_for_tests(TEST_REPO_ID, |repo| {
-            repo.collaboration.members.push(test_repository_member(
-                TEST_REPO_ID,
-                &member_id,
-                RepositoryMemberPermissions::read_only(view("partners")),
-            ));
-        })
-        .await
-        .unwrap();
+            RepositoryMemberPermissions::read_only(view("partners")),
+        ));
+    })
+    .await;
     bearer_header_for(PARTNER_SUBJECT, PARTNER_EMAIL)
 }
 
@@ -78,23 +66,11 @@ async fn read_view_file(
     path: &str,
     authorization: Option<&str>,
 ) -> (StatusCode, Vec<u8>) {
-    let response = api_request(
-        router(state.clone()),
-        "GET",
-        &format!(
-            "{}?path={path}",
-            scope_api_contract::routes::repo_view_dependency_file("owner", "repo", view_id)
-        ),
-        authorization,
-        None,
-    )
-    .await;
-    let status = response.status();
-    let body = to_bytes(response.into_body(), 1024 * 1024)
+    let file = scope_api_contract::routes::repo_view_dependency_file("owner", "repo", view_id);
+    state
+        .get(format!("{file}?path={path}"), authorization)
+        .bytes()
         .await
-        .unwrap()
-        .to_vec();
-    (status, body)
 }
 
 async fn visible_map(

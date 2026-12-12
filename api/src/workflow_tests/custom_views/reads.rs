@@ -28,7 +28,7 @@ async fn custom_views_define_label_assign_and_read_through_git() {
         with_docs(agent_config("Agents", &["public"]), "public"),
     )
     .await;
-    let summary = repo.get("/v1/repos/owner/repo", &member).await;
+    let summary = repo.get("/v1/repos/owner/repo", &member).ok().await;
     assert_eq!(summary["views"][2]["id"], "agent", "{summary}");
     assert_eq!(summary["views"][2]["name"], "Agents", "{summary}");
     assert_eq!(repo.remote_main("agent", &member).await, agent_head);
@@ -95,18 +95,14 @@ async fn a_member_on_a_narrower_view_cannot_read_or_push_through_the_full_view()
             StatusCode::FORBIDDEN,
         ),
     ] {
-        assert_eq!(
-            repo.status("GET", uri, Some(&member)).await,
-            expected,
-            "{uri}"
-        );
+        repo.get(uri, &member).expect_status(expected).await;
     }
     for (queue_view, listed) in [("private", true), ("agent", false)] {
         let mut ids = Vec::new();
         for section in ["active", "unclaimed", "set_aside", "done"] {
             let uri =
                 format!("/v1/repos/owner/repo/requests/queue?section={section}&view={queue_view}");
-            let page = repo.get(&uri, &owner).await;
+            let page = repo.get(uri, &owner).ok().await;
             ids.extend(
                 page["requests"]
                     .as_array()
@@ -121,7 +117,7 @@ async fn a_member_on_a_narrower_view_cannot_read_or_push_through_the_full_view()
             "{queue_view}: {ids:?}"
         );
     }
-    let files = repo.get("/v1/repos/owner/repo/files", &member).await;
+    let files = repo.get("/v1/repos/owner/repo/files", &member).ok().await;
     assert_eq!(
         files
             .as_array()
@@ -153,7 +149,7 @@ async fn a_member_on_a_narrower_view_cannot_read_or_push_through_the_full_view()
             vec![("Rust", 29)],
         ),
     ] {
-        let languages = repo.get(uri, bearer).await;
+        let languages = repo.get(uri, bearer).ok().await;
         assert_eq!(
             languages
                 .as_array()
@@ -168,7 +164,7 @@ async fn a_member_on_a_narrower_view_cannot_read_or_push_through_the_full_view()
             "{uri}"
         );
     }
-    let summary = repo.get("/v1/repos/owner/repo", &member).await;
+    let summary = repo.get("/v1/repos/owner/repo", &member).ok().await;
     assert!(
         summary["git_remote_url"]
             .as_str()
@@ -185,9 +181,10 @@ async fn a_member_on_a_narrower_view_cannot_read_or_push_through_the_full_view()
             .map(|file| file["path"].as_str().unwrap().to_string())
             .collect::<Vec<_>>()
     };
-    let full = paths(repo.get("/v1/repos/owner/repo/files", &owner).await);
+    let full = paths(repo.get("/v1/repos/owner/repo/files", &owner).ok().await);
     let agent = paths(
         repo.get("/v1/repos/owner/repo/files?view=agent", &owner)
+            .ok()
             .await,
     );
     assert_eq!(
@@ -206,11 +203,7 @@ async fn a_member_on_a_narrower_view_cannot_read_or_push_through_the_full_view()
         ("agent", StatusCode::FORBIDDEN),
     ] {
         let uri = format!("/git/{git_view}/owner/repo/info/refs?service=git-receive-pack");
-        assert_eq!(
-            repo.status("GET", &uri, Some(&member)).await,
-            expected,
-            "{git_view}"
-        );
+        repo.get(uri, &member).expect_status(expected).await;
     }
     let frontier = repo.frontier().await;
     repo.clone_ok("agent", Some(&member), "agent").await;
