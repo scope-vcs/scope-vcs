@@ -317,28 +317,31 @@ async fn send(
     let git_ref = push.branch.git_ref();
     let (check_state, check_push, check_claim) =
         (state.clone(), push.clone(), claim_token.to_string());
-    let expected_oid = target_oid.clone();
-    let owned_by_scope = push.branch.owned_by_scope();
-    let push_when_current = move |repo: &Path, oid: &str| {
+    let check = move || {
         crate::git::blocking::block_on(ensure_current(
             &check_state,
             &check_push,
             &check_claim,
             carries_private_code,
         ))
-        .and_then(|()| {
-            if owned_by_scope {
-                remote.push(repo, oid, &git_ref).map_err(JobFailure::Retry)
-            } else {
-                remote.publish(repo, oid, &git_ref).map_err(publish_failure)
-            }
-        })
     };
     let Some((request, evaluation)) = tested else {
-        return native::publish_main(state, (push, claim_token), &record, push_when_current).await;
+        return native::publish_main(
+            state,
+            (push, claim_token),
+            &record,
+            views.full(),
+            remote,
+            check,
+        )
+        .await;
+    };
+    let push_when_current = move |repo: &Path, oid: &str| {
+        check()?;
+        remote.push(repo, oid, &git_ref).map_err(JobFailure::Retry)
     };
     let tested = (&request, &evaluation);
-    let target = (expected_oid.as_str(), push_when_current);
+    let target = (target_oid.as_str(), push_when_current);
     native::push_request(state, (push, claim_token), &record, tested, target).await
 }
 

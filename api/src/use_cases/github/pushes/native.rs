@@ -1,5 +1,6 @@
-use super::{JobFailure, release_merges_in_main};
+use super::{JobFailure, publish_failure, release_merges_in_main};
 use crate::{
+    github::push::GitHubPushRemote,
     state::AppState,
     use_cases::request_checks::{
         best_effort_evaluate_saved_head, renew_stale_check_commits_in_background,
@@ -10,6 +11,7 @@ use crate::{
 use scope_domain::{
     repository::RepoRecord,
     requests::{GitHubPush, Request, RequestCheckEvaluation, RequestCheckEvaluationState},
+    views::ViewId,
 };
 use std::path::Path;
 
@@ -19,7 +21,9 @@ pub(super) async fn publish_main(
     state: &AppState,
     (push, claim_token): Claimed<'_>,
     record: &RepoRecord,
-    push_when_current: impl FnOnce(&Path, &str) -> Result<(), JobFailure> + Send + 'static,
+    full_view: &ViewId,
+    remote: GitHubPushRemote,
+    check: impl FnOnce() -> Result<(), JobFailure> + Send + 'static,
 ) -> Result<(), JobFailure> {
     let current = state.metadata.native_vcs().main_state(&record.id).await?;
     if current.map(|main| main.main_oid) != push.target_oid {
@@ -30,14 +34,42 @@ pub(super) async fn publish_main(
         return Err(JobFailure::Stale);
     }
     let github_repository_id = push.destination.github_repository_id;
-    let exported = github_export::export_main(state, record, github_repository_id).await?;
-    let Some(main_oid) = exported.main_oid().cloned() else {
+    let mut exported = github_export::export_main(state, record, github_repository_id).await?;
+    let through = exported.main_states.last().map(|(_, seq, _)| *seq);
+    let mut parents = state
+        .metadata
+        .native_vcs()
+        .github_merge_parents(
+            (&record.id, &record.incarnation_id),
+            github_repository_id,
+            full_view.as_str(),
+            through,
+        )
+        .await?;
+    let timeout = state.runtime_budgets.git_command_timeout();
+    let git_ref = push.branch.git_ref();
+    let Some(exported) = crate::git::blocking::run(move || {
+        remote
+            .fetch_merge_parents(exported.as_ref(), &mut parents)
+            .map_err(crate::error::ApiError::infrastructure_unavailable)?;
+        if !parents.is_empty() {
+            exported.attach_merge_parents(&parents, timeout)?;
+        }
+        let Some(oid) = exported.main_oid() else {
+            return Ok(Ok(None));
+        };
+        Ok(check()
+            .and_then(|()| {
+                remote
+                    .publish(exported.as_ref(), oid, &git_ref)
+                    .map_err(publish_failure)
+            })
+            .map(|()| Some(exported)))
+    })
+    .await??
+    else {
         return Ok(());
     };
-    let exported = crate::git::blocking::run(move || {
-        Ok(push_when_current(exported.as_ref(), &main_oid).map(|()| exported))
-    })
-    .await??;
     github_export::record_published(state, record, github_repository_id, exported).await?;
     release_merges_in_main(state, push, async |merged: Vec<String>| {
         let published =
