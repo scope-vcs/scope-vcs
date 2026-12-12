@@ -1,8 +1,7 @@
 use super::*;
 
 pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
-    run_git(&maintainer.repo, ["switch", "main"]);
-    maintainer.json(["pull"]);
+    maintainer.sync_main();
     let parent_name = format!("e2e-private-parent-{suffix}");
     let child_name = format!("e2e-private-child-{suffix}");
     let parent_path = format!("internal/stack-parent-{suffix}.txt");
@@ -10,11 +9,11 @@ pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
 
     let parent = maintainer.json(["request", "start", &parent_name, "--view", "private"]);
     let parent_id = string_at(&parent, "/result/request/id");
-    fs::write(maintainer.repo.join(&parent_path), "parent layer\n").unwrap();
-    run_git(&maintainer.repo, ["add", &parent_path]);
-    commit_all(&maintainer.repo, "Exercise private parent request");
-    let parent_push = maintainer.json(["request", "push"]);
-    let parent_head = string_at(&parent_push, "/result/request/change/head_oid");
+    let parent_head = maintainer.publish(
+        &parent_path,
+        "parent layer\n",
+        "Exercise private parent request",
+    );
     maintainer.json(["request", "submit", "--yes"]);
     let parent_diff = maintainer.json(["request", "diff"]);
     let parent_revision = string_at(&parent_diff, "/result/revisions/comparison/revision_id");
@@ -37,24 +36,16 @@ pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
         string_at(&child, "/result/base_oid"),
         tracked_request(maintainer, "private", &parent_name)
     );
-    fs::write(maintainer.repo.join(&child_path), "child layer\n").unwrap();
-    run_git(&maintainer.repo, ["add", &child_path]);
-    commit_all(&maintainer.repo, "Exercise private child request");
-    maintainer.json(["request", "push"]);
+    maintainer.publish(
+        &child_path,
+        "child layer\n",
+        "Exercise private child request",
+    );
     maintainer.json(["request", "submit", "--yes"]);
 
     let diff = maintainer.json(["request", "diff"]);
     assert_eq!(diff["result"]["revisions"]["comparison"]["mode"], "request");
-    let files = diff["result"]["files"].as_array().unwrap();
-    assert_eq!(files.len(), 1, "child review included parent work: {diff}");
-    assert_eq!(
-        files[0]["diff"]["path"]
-            .as_str()
-            .unwrap()
-            .trim_start_matches('/'),
-        child_path
-    );
-    assert_eq!(files[0]["diff"]["new_content"]["text"], "child layer\n");
+    assert_layer(&diff, &child_path);
     let shown = maintainer.json(["request", "show", "--request", &child_id]);
     assert_eq!(
         shown["result"]["request"]["change"]["base"]["head_oid"],
@@ -109,10 +100,7 @@ pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
         local_head
     );
     assert!(!maintainer.repo.join(&parent_path).exists());
-    assert_eq!(
-        fs::read_to_string(maintainer.repo.join(&child_path)).unwrap(),
-        "child layer\n"
-    );
+    assert_eq!(maintainer.read(&child_path), "child layer\n");
     let published = maintainer.json(["request", "show", "--request", &child_id]);
     assert_eq!(published["result"]["request"]["id"], child_id);
     assert_ne!(
@@ -132,32 +120,14 @@ pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
         "main"
     );
     assert_eq!(published["result"]["request"]["change"]["stack_depth"], 1);
-    let recovered_diff = maintainer.json(["request", "diff"]);
-    let recovered_files = recovered_diff["result"]["files"].as_array().unwrap();
-    assert_eq!(
-        recovered_files.len(),
-        1,
-        "reparented review included removed parent work: {recovered_diff}"
-    );
-    assert_eq!(
-        recovered_files[0]["diff"]["path"]
-            .as_str()
-            .unwrap()
-            .trim_start_matches('/'),
-        child_path
-    );
-    assert_eq!(
-        recovered_files[0]["diff"]["new_content"]["text"],
-        "child layer\n"
-    );
+    assert_layer(&maintainer.json(["request", "diff"]), &child_path);
     assert_error(
         contributor,
         ["request", "show", "--request", &child_id],
         "not_found",
     );
     maintainer.json(["request", "close", "--request", &child_id, "--yes"]);
-    run_git(&maintainer.repo, ["switch", "main"]);
-    maintainer.json(["pull"]);
+    maintainer.sync_main();
     assert!(!maintainer.repo.join(parent_path).exists());
     assert!(!maintainer.repo.join(child_path).exists());
 }

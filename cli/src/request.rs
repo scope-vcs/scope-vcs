@@ -1,13 +1,11 @@
 use crate::api::ApiSession;
 use crate::{
     api::{
-        CreateRequestDiscussionParams, CreateRequestDiscussionReplyParams, RequestActivityParams,
-        RequestTarget, StartRequestParams, add_request_invitee, attach_request_change,
-        authorize_request_auto_merge, cancel_request_auto_merge,
-        close_request as api_close_request, create_request_discussion,
-        create_request_discussion_reply, edit_request_identity, get_request, get_request_activity,
-        get_request_auto_merge, leave_request, merge_request, rate_request, remove_request_invitee,
-        reopen_and_reply_to_request_discussion, resolve_request_discussion,
+        RequestTarget, add_request_invitee, attach_request_change, authorize_request_auto_merge,
+        cancel_request_auto_merge, close_request as api_close_request, create_request_discussion,
+        edit_request_identity, get_request, get_request_activity, get_request_auto_merge,
+        leave_request, merge_request, rate_request, remove_request_invitee,
+        reply_to_request_discussion, resolve_request_discussion,
         start_request as api_start_request, submit_request as api_submit_request,
     },
     git_repo::{
@@ -33,7 +31,6 @@ mod change;
 mod confirm;
 mod diff;
 mod discussion;
-mod restack;
 mod stack;
 use discussion::{DiscussionMutation, discussion_mutation, list_request_discussions_command};
 mod inspect;
@@ -53,9 +50,8 @@ use crate::display::short_oid;
 use actions::*;
 pub use args::RequestArgs;
 use args::{
-    RequestCommand, RequestDiscussionArgs, RequestDiscussionCommand, RequestDiscussionReopenArgs,
-    RequestDiscussionReplyArgs, RequestDiscussionResolveArgs, RequestDiscussionStartArgs,
-    RequestStartArgs, RequestTargetArgs,
+    RequestCommand, RequestDiscussionArgs, RequestDiscussionCommand, RequestDiscussionResolveArgs,
+    RequestDiscussionStartArgs, RequestStartArgs, RequestTargetArgs,
 };
 use branches::*;
 use confirm::require_confirmation;
@@ -194,7 +190,7 @@ fn run_git_request_command(
             args.base_revision,
         ),
         #[expect(clippy::expect_used)]
-        RequestCommand::Restack(args) => restack::run(
+        RequestCommand::Restack(args) => restack(
             git_repo.expect("prepare_request_command opens the repository for local commands"),
             api,
             args,
@@ -254,6 +250,25 @@ fn run_git_request_command(
     }
 }
 
+fn restack(
+    repo: &GitRepo,
+    api: ApiSession<'_>,
+    args: args::RequestRestackArgs,
+) -> anyhow::Result<RequestCommandOutcome> {
+    if args.continue_rebase || args.abort {
+        let branch = native_git::restacking_branch(repo)?
+            .ok_or_else(|| crate::error::CliError::usage("there is no restack in progress"))?;
+        return native_git::resume(repo, api, args.remote.as_deref(), branch, args.abort);
+    }
+    ensure_clean_working_tree(repo, "scope request restack")?;
+    let branch = current_branch(repo).map_err(|_| {
+        crate::error::CliError::usage("restack requires an attached request branch")
+    })?;
+    let context = load_context(Some(repo), api, args.remote.as_deref())?;
+    local::require_git_remote(&context)?;
+    native_git::restack(repo, api, context, branch, args.onto)
+}
+
 fn show_request_status(
     git_repo: Option<&GitRepo>,
     api: ApiSession<'_>,
@@ -267,13 +282,13 @@ fn show_request_status(
         human_lines.extend(request_detail_lines(&detail, &context.views));
         return Ok(RequestCommandOutcome::new(
             "request.status",
-            RequestCommandResult::Detail(Box::new(DetailResult {
+            DetailResult {
                 repo: context.repo,
                 detail,
                 activity: None,
                 auto_merge: None,
                 review_bots: None,
-            })),
+            },
             human_lines,
         ));
     }
@@ -298,11 +313,23 @@ fn run_request_discussion_command(
             list_request_discussions_command(git_repo, api, args)
         }
         RequestDiscussionCommand::Start(args) => start_request_discussion(git_repo, api, args),
-        RequestDiscussionCommand::Reply(args) => reply_to_request_discussion(git_repo, api, args),
+        RequestDiscussionCommand::Reply(args) => discussion_mutation(
+            git_repo,
+            api,
+            args.target,
+            args.content,
+            DiscussionMutation::Reply(args.discussion_id),
+        ),
         RequestDiscussionCommand::Resolve(args) => {
             resolve_one_request_discussion(git_repo, api, args)
         }
-        RequestDiscussionCommand::Reopen(args) => reopen_request_discussion(git_repo, api, args),
+        RequestDiscussionCommand::Reopen(args) => discussion_mutation(
+            git_repo,
+            api,
+            args.target,
+            args.content,
+            DiscussionMutation::Reopen(args.discussion_id),
+        ),
     }
 }
 
@@ -339,34 +366,6 @@ fn discussion_start_anchor(
         })
 }
 
-fn reply_to_request_discussion(
-    git_repo: Option<&GitRepo>,
-    api: ApiSession<'_>,
-    args: RequestDiscussionReplyArgs,
-) -> anyhow::Result<RequestCommandOutcome> {
-    discussion_mutation(
-        git_repo,
-        api,
-        args.target,
-        args.content,
-        DiscussionMutation::Reply(args.discussion_id),
-    )
-}
-
-fn reopen_request_discussion(
-    git_repo: Option<&GitRepo>,
-    api: ApiSession<'_>,
-    args: RequestDiscussionReopenArgs,
-) -> anyhow::Result<RequestCommandOutcome> {
-    discussion_mutation(
-        git_repo,
-        api,
-        args.target,
-        args.content,
-        DiscussionMutation::Reopen(args.discussion_id),
-    )
-}
-
 fn resolve_one_request_discussion(
     git_repo: Option<&GitRepo>,
     api: ApiSession<'_>,
@@ -379,12 +378,13 @@ fn resolve_one_request_discussion(
     let human_lines = vec![discussion_resolved_receipt(&response)];
     Ok(RequestCommandOutcome::new(
         "request.discussion.resolve",
-        RequestCommandResult::Discussion(DiscussionResult {
+        DiscussionResult {
             repo: context.repo,
             request_id,
             discussion: response.discussion,
+            reply: None,
             attachments: Vec::new(),
-        }),
+        },
         human_lines,
     ))
 }
@@ -420,11 +420,11 @@ fn close_request_branch(
     let human_line = close_receipt(&request_id, &response);
     Ok(RequestCommandOutcome::new(
         "request.close",
-        RequestCommandResult::Close(TargetResponse {
+        TargetResponse {
             repo: context.repo,
             request_id,
             response,
-        }),
+        },
         vec![human_line],
     ))
 }

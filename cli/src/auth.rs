@@ -18,10 +18,7 @@ use std::{
     sync::Arc,
 };
 #[cfg(not(any(target_os = "macos", windows)))]
-use std::{
-    io::{self, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
-};
+use std::{io, os::unix::fs::PermissionsExt};
 
 #[cfg(any(target_os = "macos", windows))]
 const KEYCHAIN_SERVICE: &str = "scope-vcs";
@@ -288,17 +285,14 @@ fn write_token_entry(key: &str, session_token: &str) -> anyhow::Result<()> {
     restrict_directory_to_owner(parent)
         .with_context(|| session_file_error_context("secure Scope CLI session directory"))?;
 
-    let temp_path = path.with_file_name(format!(
-        ".{}.tmp.{}",
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("scope-session"),
-        std::process::id()
-    ));
-    write_session_file(&temp_path, session_token)
-        .with_context(|| session_file_error_context("write Scope CLI session file"))?;
-    fs::rename(&temp_path, &path)
-        .with_context(|| session_file_error_context("replace Scope CLI session file"))?;
+    crate::atomic_file::write_atomic(&path, session_token.as_bytes(), true, |step| {
+        session_file_error_context(match step {
+            crate::atomic_file::WriteStep::Replace => "replace Scope CLI session file",
+            crate::atomic_file::WriteStep::Create
+            | crate::atomic_file::WriteStep::Write
+            | crate::atomic_file::WriteStep::Sync => "write Scope CLI session file",
+        })
+    })?;
     restrict_file_to_owner(&path)
         .with_context(|| session_file_error_context("secure Scope CLI session file"))?;
     Ok(())
@@ -357,19 +351,6 @@ fn session_file_path(key: &str) -> anyhow::Result<PathBuf> {
             "locate Scope CLI session directory",
         ))?
         .join(key))
-}
-
-#[cfg(not(any(target_os = "macos", windows)))]
-fn write_session_file(path: &Path, session_token: &str) -> anyhow::Result<()> {
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
-    file.write_all(session_token.as_bytes())?;
-    file.sync_all()?;
-    Ok(())
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]

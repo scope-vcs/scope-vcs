@@ -1,4 +1,5 @@
 use super::{Harness, read};
+use crate::support::request_detail;
 use axum::{
     Json, Router,
     body::Bytes,
@@ -100,7 +101,7 @@ async fn detail(
     State(log): State<SharedRequests>,
     Path((_, _, request_id)): Path<(String, String, String)>,
 ) -> Json<Value> {
-    let mut detail = match request_id.as_str() {
+    let mut response = match request_id.as_str() {
         "r-42" | "req_ask" => ask(!log.lock().unwrap().attached.is_empty()),
         "req_public" => {
             let mut public = ask(false);
@@ -111,11 +112,7 @@ async fn detail(
         _ if log.lock().unwrap().submitted.contains(&request_id) => submitted(&request_id),
         _ => summary(&request_id),
     };
-    detail["links"] = json!({"resolves": [], "resolved_by": [], "close_named": null});
-    detail["resolution_rollup"] = json!({"total": 0, "merged": 0, "open": 0});
-    detail["stack_navigation"] = json!({"parent": null, "ancestors": [],
-        "ancestors_unavailable": false, "children": {"requests": [], "next_cursor": null}});
-    Json(detail)
+    Json(request_detail(response["request"].take()))
 }
 
 fn submitted(id: &str) -> Value {
@@ -326,8 +323,7 @@ fn native_request_rejects_other_views_before_mutation_or_upload() {
         &["request", "start", "native-change", "--view", "public"],
         &["request", "push", "--request", "req_public"],
     ] {
-        let output = harness.output(&private, args);
-        assert!(!output.status.success(), "{args:?}");
+        harness.failure(&private, args);
     }
     assert_eq!(read(private.join(".scope-workspace.json")), before);
     let log = harness.requests.lock().unwrap();
@@ -362,11 +358,10 @@ fn native_request_start_enforces_local_policy_on_attached_changes() {
     let harness = Harness::new();
     let workspace = harness.clone_private();
     fs::write(workspace.join("AGENTS.md"), "protected edit").unwrap();
-    let refused = harness.output(
+    harness.failure(
         &workspace,
         &["request", "start", "native-change", "--for", "r-42"],
     );
-    assert!(!refused.status.success());
     let log = harness.requests.lock().unwrap();
     assert!(log.revisions.is_empty());
 }

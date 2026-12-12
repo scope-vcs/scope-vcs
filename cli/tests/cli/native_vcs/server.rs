@@ -82,6 +82,12 @@ impl FakeRepo {
         self.config.clone().unwrap_or_else(native_config)
     }
 
+    pub(crate) fn incarnation(&self) -> String {
+        self.incarnation_id
+            .clone()
+            .unwrap_or_else(|| DEFAULT_INCARNATION.to_string())
+    }
+
     pub(crate) fn commit(&mut self, files: &[(&str, Option<&str>)], slab: bool) -> ChangeId {
         let ops = files
             .iter()
@@ -218,10 +224,13 @@ impl FakeRepo {
     }
 }
 
-fn view_of(config: &RepoConfig, raw: &str) -> Result<(ViewId, Vec<ZoneId>), (StatusCode, String)> {
+type ViewScope = (RepoConfig, ViewId, Vec<ZoneId>);
+
+fn view_of(repo: &FakeRepo, raw: &str) -> Result<ViewScope, (StatusCode, String)> {
+    let config = repo.config();
     let view = ViewId::parse(raw).map_err(|_| (StatusCode::NOT_FOUND, "view".to_string()))?;
     let zones = config.views().view_zones(&view).into_iter().collect();
-    Ok((view, zones))
+    Ok((config, view, zones))
 }
 
 async fn open(
@@ -230,8 +239,7 @@ async fn open(
     Json(request): Json<OpenRequest>,
 ) -> Reply<OpenResponse> {
     let mut repo = shared.lock().unwrap();
-    let config = repo.config();
-    let (view, zones) = view_of(&config, &view)?;
+    let (config, view, zones) = view_of(&repo, &view)?;
     repo.log.push(format!("open {view}"));
     let views = config.views().clone();
     let mut summaries = Vec::new();
@@ -274,11 +282,7 @@ async fn open(
         policy_digest: Some(scope_vcs::policy_digest(&config)),
         protocol_version: repo.protocol_version.unwrap_or(NATIVE_PROTOCOL_VERSION),
         repo_id: REPO_ID.into(),
-        incarnation_id: Some(
-            repo.incarnation_id
-                .clone()
-                .unwrap_or_else(|| DEFAULT_INCARNATION.to_string()),
-        ),
+        incarnation_id: Some(repo.incarnation()),
         view,
         change_id: repo.latest,
         zones: summaries,
@@ -295,8 +299,7 @@ async fn sync(
     Json(request): Json<SyncRequest>,
 ) -> Reply<SyncResponse> {
     let mut repo = shared.lock().unwrap();
-    let config = repo.config();
-    let (view, zones) = view_of(&config, &view)?;
+    let (config, view, zones) = view_of(&repo, &view)?;
     repo.log.push(format!("sync {view}"));
     let views = config.views().clone();
     let refresh_required = repo.public_floor > 0
@@ -352,11 +355,7 @@ async fn sync(
         policy_digest: Some(scope_vcs::policy_digest(&config)),
         snapshot_id: Some(format!("{}-{view}", repo.changes)),
         refresh_required,
-        incarnation_id: Some(
-            repo.incarnation_id
-                .clone()
-                .unwrap_or_else(|| DEFAULT_INCARNATION.to_string()),
-        ),
+        incarnation_id: Some(repo.incarnation()),
         change_id: repo.latest,
         frontier,
         deltas,
@@ -396,8 +395,7 @@ async fn slab(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     let mut repo = shared.lock().unwrap();
-    let config = repo.config();
-    let (view, zones) = view_of(&config, &view)?;
+    let (_, view, zones) = view_of(&repo, &view)?;
     let zone = zone(&zone_raw);
     if !zones.contains(&zone) {
         return Err((StatusCode::NOT_FOUND, "slab".to_string()));
@@ -419,8 +417,7 @@ async fn objects(
     Json(request): Json<ObjectsRequest>,
 ) -> impl IntoResponse {
     let mut repo = shared.lock().unwrap();
-    let config = repo.config();
-    let (view, zones) = view_of(&config, &view)?;
+    let (_, view, zones) = view_of(&repo, &view)?;
     let wanted = request.object_ids.into_iter().collect::<BTreeSet<_>>();
     if wanted.len() > MAX_WANTED_OBJECTS {
         return Err((StatusCode::BAD_REQUEST, "too many objects".into()));
@@ -444,13 +441,9 @@ async fn prepare(
     Json(request): Json<PrepareRequest>,
 ) -> Reply<PrepareResponse> {
     let mut repo = shared.lock().unwrap();
-    let config = repo.config();
-    let (view, _) = view_of(&config, &view)?;
+    let (config, view, _) = view_of(&repo, &view)?;
     repo.log.push(format!("prepare {view}"));
-    let current_incarnation = repo
-        .incarnation_id
-        .clone()
-        .unwrap_or_else(|| DEFAULT_INCARNATION.to_string());
+    let current_incarnation = repo.incarnation();
     if let Some(expected) = request.expected_incarnation_id.as_deref()
         && expected != current_incarnation
     {
@@ -505,8 +498,7 @@ async fn apply(
     let request: ApplyRequest = decode_upload(&body, usize::MAX, u64::MAX)
         .map_err(|error| (StatusCode::BAD_REQUEST, error.to_string()))?;
     let mut repo = shared.lock().unwrap();
-    let config = repo.config();
-    let (view, zones) = view_of(&config, &view)?;
+    let (config, view, zones) = view_of(&repo, &view)?;
     repo.log.push(format!("apply {view}"));
     if let Some((original, receipt)) = &repo.lost_apply
         && original.ticket_id == request.ticket_id

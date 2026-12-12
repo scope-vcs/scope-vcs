@@ -132,20 +132,12 @@ fn inspect(remote: Option<&str>, offline: bool) -> Report {
     };
     let valid_endpoint = match endpoint_error {
         None => {
-            record(
-                &mut report,
-                "endpoint",
-                DiagnosticState::Ok,
-                endpoint.clone(),
-                None,
-            );
+            report.ok("endpoint", endpoint.clone());
             true
         }
         Some(error) => {
-            record(
-                &mut report,
+            report.problem(
                 "endpoint",
-                DiagnosticState::Problem,
                 error.to_string(),
                 Some("Set --api-url to a valid Scope HTTP(S) endpoint".into()),
             );
@@ -156,8 +148,7 @@ fn inspect(remote: Option<&str>, offline: bool) -> Report {
         Ok(output) if output.status.success() => {
             let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
             let supported = crate::git_version::supported(&version);
-            record(
-                &mut report,
+            report.record(
                 "git",
                 if supported {
                     DiagnosticState::Ok
@@ -175,11 +166,9 @@ fn inspect(remote: Option<&str>, offline: bool) -> Report {
             true
         }
         _ => {
-            record(
-                &mut report,
+            report.problem(
                 "git",
-                DiagnosticState::Problem,
-                "Git is not available on PATH".into(),
+                "Git is not available on PATH",
                 Some(format!(
                     "Install Git {} or newer",
                     crate::git_version::minimum_version_text()
@@ -195,13 +184,7 @@ fn inspect(remote: Option<&str>, offline: bool) -> Report {
         }) {
             Ok(checkout) => checkout,
             Err(error) => {
-                record(
-                    &mut report,
-                    "checkout",
-                    DiagnosticState::Problem,
-                    error.to_string(),
-                    None,
-                );
+                report.problem("checkout", error.to_string(), None);
                 None
             }
         }
@@ -211,39 +194,23 @@ fn inspect(remote: Option<&str>, offline: bool) -> Report {
     if let Some((snapshot, repo)) = &checkout {
         match local_state(repo, snapshot) {
             Ok(local) => {
-                record(
-                    &mut report,
-                    "checkout",
-                    DiagnosticState::Ok,
-                    local.root.display().to_string(),
-                    None,
-                );
+                report.ok("checkout", local.root.display().to_string());
                 if local.head_oid.is_none() {
-                    record(
-                        &mut report,
+                    report.problem(
                         "commit",
-                        DiagnosticState::Problem,
-                        "No committed HEAD".into(),
+                        "No committed HEAD",
                         Some("Create a Git commit before publishing or running a workflow".into()),
                     );
                 }
                 report.local = Some(local);
             }
-            Err(error) => record(
-                &mut report,
-                "checkout",
-                DiagnosticState::Problem,
-                error.to_string(),
-                None,
-            ),
+            Err(error) => report.problem("checkout", error.to_string(), None),
         }
         inspect_visibility(&mut report, repo);
     } else {
-        record(
-            &mut report,
+        report.info(
             "checkout",
-            DiagnosticState::Info,
-            "No local checkout; remote-only commands can use --repo owner/repo".into(),
+            "No local checkout; remote-only commands can use --repo owner/repo",
             None,
         );
     }
@@ -257,13 +224,7 @@ fn inspect(remote: Option<&str>, offline: bool) -> Report {
         ) {
             Ok(target) => {
                 report.target = Some(format!("{}/{}", target.owner, target.repo));
-                record(
-                    &mut report,
-                    "repository",
-                    DiagnosticState::Ok,
-                    format!("{}/{}", target.owner, target.repo),
-                    None,
-                );
+                report.ok("repository", format!("{}/{}", target.owner, target.repo));
                 if let Some((snapshot, repo)) = &checkout {
                     let views = crate::repo_config::worktree_views(&repo.root).ok();
                     main_push_remote = views.as_ref().and_then(|views| {
@@ -287,7 +248,7 @@ fn inspect(remote: Option<&str>, offline: bool) -> Report {
                 Some(target)
             }
             Err(error) => {
-                record(&mut report, "repository", DiagnosticState::Problem, error.to_string(), Some("Choose --remote NAME or --repo owner/repo; initialize a new Scope repository with scope init --name NAME".into()));
+                report.problem("repository", error.to_string(), Some("Choose --remote NAME or --repo owner/repo; initialize a new Scope repository with scope init --name NAME".into()));
                 None
             }
         }
@@ -295,11 +256,10 @@ fn inspect(remote: Option<&str>, offline: bool) -> Report {
         None
     };
     if offline {
-        record(
-            &mut report,
+        report.record(
             "remote",
             DiagnosticState::NotChecked,
-            "Offline mode; account, server visibility, and requests were not queried".into(),
+            "Offline mode; account, server visibility, and requests were not queried",
             None,
         );
     } else if valid_endpoint {
@@ -327,10 +287,8 @@ fn inspect(remote: Option<&str>, offline: bool) -> Report {
         request_comparison_unavailable = true;
         let branch = local.branch.clone().unwrap_or_else(|| "BRANCH".into());
         let reattach = format!("scope request checkout --request {request_id} --branch {branch}");
-        record(
-            &mut report,
+        report.unavailable(
             "request comparison",
-            DiagnosticState::Unavailable,
             format!("Request {request_id} has no saved comparison ref"),
             Some(format!("Re-attach with {reattach}")),
         );
@@ -367,25 +325,53 @@ fn main_push_target(remote: &crate::git_transport::ScopeRemote) -> String {
     format!("{}/main", remote.remote)
 }
 
-fn record(
-    report: &mut Report,
-    name: &'static str,
-    state: DiagnosticState,
-    message: String,
-    recovery: Option<String>,
-) {
-    if matches!(
-        state,
-        DiagnosticState::Problem | DiagnosticState::Unavailable
+impl Report {
+    fn record(
+        &mut self,
+        name: &'static str,
+        state: DiagnosticState,
+        message: impl Into<String>,
+        recovery: Option<String>,
     ) {
-        report.healthy = false;
+        if matches!(
+            state,
+            DiagnosticState::Problem | DiagnosticState::Unavailable
+        ) {
+            self.healthy = false;
+        }
+        self.diagnostics.push(Diagnostic {
+            name,
+            state,
+            message: message.into(),
+            recovery,
+        });
     }
-    report.diagnostics.push(Diagnostic {
-        name,
-        state,
-        message,
-        recovery,
-    });
+
+    fn ok(&mut self, name: &'static str, message: impl Into<String>) {
+        self.record(name, DiagnosticState::Ok, message, None);
+    }
+
+    fn info(&mut self, name: &'static str, message: impl Into<String>, recovery: Option<String>) {
+        self.record(name, DiagnosticState::Info, message, recovery);
+    }
+
+    fn problem(
+        &mut self,
+        name: &'static str,
+        message: impl Into<String>,
+        recovery: Option<String>,
+    ) {
+        self.record(name, DiagnosticState::Problem, message, recovery);
+    }
+
+    fn unavailable(
+        &mut self,
+        name: &'static str,
+        message: impl Into<String>,
+        recovery: Option<String>,
+    ) {
+        self.record(name, DiagnosticState::Unavailable, message, recovery);
+    }
 }
 
 fn check_fetch_auth(
@@ -407,19 +393,14 @@ fn check_fetch_auth(
         ],
     );
     if helper.as_deref() == Some("!scope git-credential") {
-        record(
-            report,
+        report.ok(
             "git_authentication",
-            DiagnosticState::Ok,
-            "Repository credential helper configured".into(),
-            None,
+            "Repository credential helper configured",
         );
     } else {
-        record(
-            report,
+        report.problem(
             "git_authentication",
-            DiagnosticState::Problem,
-            "Scope credential helper is missing for the Scope remote".into(),
+            "Scope credential helper is missing for the Scope remote",
             Some("Use scope pull to configure fetch authentication".into()),
         );
     }

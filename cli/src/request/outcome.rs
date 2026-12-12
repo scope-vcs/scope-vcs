@@ -1,56 +1,27 @@
 use crate::api::{
-    LeaveRequestResponse, RepoSummaryResponse, RequestActivityPageResponse,
-    RequestAttentionMutationResponse, RequestCloseResponse, RequestDiscussionReplyResponse,
-    RequestDiscussionSummaryResponse, RequestInviteeMutationResponse, RequestMutationResponse,
-    RequestRatingResponse, RequestSummaryResponse,
+    RepoSummaryResponse, RequestActivityPageResponse, RequestDiscussionReplyResponse,
+    RequestDiscussionSummaryResponse, RequestMutationResponse, RequestSummaryResponse,
 };
 use serde::Serialize;
 
 pub struct RequestCommandOutcome {
-    command: &'static str,
-    result: RequestCommandResult,
-    human_lines: Vec<String>,
+    render: Box<dyn FnOnce() -> anyhow::Result<()> + Send + Sync>,
 }
 
 impl RequestCommandOutcome {
-    pub(super) fn new(
+    pub(super) fn new<T: Serialize + Send + Sync + 'static>(
         command: &'static str,
-        result: RequestCommandResult,
+        result: T,
         human_lines: Vec<String>,
     ) -> Self {
         Self {
-            command,
-            result,
-            human_lines,
+            render: Box::new(move || crate::execution::emit(command, &result, human_lines)),
         }
     }
 
     pub fn render(self) -> anyhow::Result<()> {
-        crate::execution::emit(self.command, &self.result, self.human_lines)
+        (self.render)()
     }
-}
-
-#[derive(Serialize)]
-#[serde(untagged)]
-pub(super) enum RequestCommandResult {
-    Started(StartResult),
-    Checkout(CheckoutResult),
-    Restack(RestackResult),
-    Diff(DiffResult),
-    Checks(ChecksResult),
-    Detail(Box<DetailResult>),
-    List(ListResult),
-    Mutation(MutationResult),
-    AutoMerge(RepoResponse<crate::api::RequestAutoMergeResponse>),
-    Invitee(RepoResponse<RequestInviteeMutationResponse>),
-    Leave(TargetResponse<LeaveRequestResponse>),
-    Close(TargetResponse<RequestCloseResponse>),
-    Discussion(DiscussionResult),
-    DiscussionReply(DiscussionReplyResult),
-    DiscussionList(DiscussionListResult),
-    Rating(TargetResponse<RequestRatingResponse>),
-    Attention(TargetResponse<RequestAttentionMutationResponse>),
-    NativeRevision(NativeRevisionResult),
 }
 
 #[derive(Serialize)]
@@ -109,6 +80,8 @@ pub(super) struct DiscussionResult {
     pub(super) repo: RepoSummaryResponse,
     pub(super) request_id: String,
     pub(super) discussion: RequestDiscussionSummaryResponse,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) reply: Option<RequestDiscussionReplyResponse>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) attachments: Vec<scope_api_contract::attachments::RequestAttachmentResponse>,
 }
@@ -118,16 +91,6 @@ pub(super) struct DiscussionListResult {
     pub(super) repo: RepoSummaryResponse,
     pub(super) request_id: String,
     pub(super) discussions: Vec<RequestDiscussionSummaryResponse>,
-}
-
-#[derive(Serialize)]
-pub(super) struct DiscussionReplyResult {
-    pub(super) repo: RepoSummaryResponse,
-    pub(super) request_id: String,
-    pub(super) discussion: RequestDiscussionSummaryResponse,
-    pub(super) reply: RequestDiscussionReplyResponse,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(super) attachments: Vec<scope_api_contract::attachments::RequestAttachmentResponse>,
 }
 
 #[derive(Serialize)]

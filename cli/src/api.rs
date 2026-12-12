@@ -74,6 +74,26 @@ impl<'a> ApiSession<'a> {
             bearer: self.bearer,
         }
     }
+
+    fn get(self, path: impl AsRef<str>) -> AuthenticatedRequest<'a> {
+        self.request(reqwest::Method::GET, path)
+    }
+
+    fn post(self, path: impl AsRef<str>) -> AuthenticatedRequest<'a> {
+        self.request(reqwest::Method::POST, path)
+    }
+
+    fn put(self, path: impl AsRef<str>) -> AuthenticatedRequest<'a> {
+        self.request(reqwest::Method::PUT, path)
+    }
+
+    fn patch(self, path: impl AsRef<str>) -> AuthenticatedRequest<'a> {
+        self.request(reqwest::Method::PATCH, path)
+    }
+
+    fn delete(self, path: impl AsRef<str>) -> AuthenticatedRequest<'a> {
+        self.request(reqwest::Method::DELETE, path)
+    }
 }
 
 pub(crate) struct AuthenticatedRequest<'a> {
@@ -94,6 +114,12 @@ impl AuthenticatedRequest<'_> {
 
     fn send(self) -> anyhow::Result<Response> {
         Ok(self.builder.bearer_auth(self.bearer.current()?).send()?)
+    }
+
+    fn execute<R: DeserializeOwned>(self, context: impl Into<String>) -> anyhow::Result<R> {
+        let context = context.into();
+        let response = self.send().with_context(|| context.clone())?;
+        decode_json_response(response, &context)
     }
 }
 
@@ -128,14 +154,6 @@ pub(crate) fn decode_json_response<T: DeserializeOwned>(
     response
         .json()
         .with_context(|| format!("parse {context} response"))
-}
-
-fn execute<R: DeserializeOwned>(
-    request: AuthenticatedRequest<'_>,
-    context: String,
-) -> anyhow::Result<R> {
-    let response = request.send().with_context(|| context.clone())?;
-    decode_json_response(response, &context)
 }
 
 pub(crate) fn successful_response(response: Response, context: &str) -> anyhow::Result<Response> {
@@ -259,7 +277,7 @@ pub(crate) fn cli_session_status(
     api: ApiSession<'_>,
 ) -> anyhow::Result<Option<CliSessionStatusResponse>> {
     let response = api
-        .request(reqwest::Method::GET, routes::CLI_SESSION)
+        .get(routes::CLI_SESSION)
         .send()
         .context("validate saved Scope login")?;
     if response.status() == StatusCode::UNAUTHORIZED {
@@ -279,7 +297,7 @@ pub(crate) fn rotate_cli_session(
     proposed_token: &str,
 ) -> anyhow::Result<CliSessionRotation> {
     let response = api
-        .request(reqwest::Method::POST, routes::CLI_SESSION_ROTATION)
+        .post(routes::CLI_SESSION_ROTATION)
         .json(&CliSessionRotationRequest {
             session_token: proposed_token.to_string(),
         })
@@ -297,7 +315,7 @@ pub(crate) fn rotate_cli_session(
 
 pub(crate) fn revoke_cli_session(api: ApiSession<'_>) -> anyhow::Result<()> {
     let response = api
-        .request(reqwest::Method::DELETE, routes::CLI_SESSION)
+        .delete(routes::CLI_SESSION)
         .send()
         .context("revoke Scope CLI session")?;
     if response.status() == StatusCode::UNAUTHORIZED {
@@ -314,11 +332,9 @@ pub(crate) fn create_repo(api: ApiSession<'_>, name: String) -> anyhow::Result<C
         file_default_zone: None,
         vcs_backend: None,
     };
-    execute(
-        api.request(reqwest::Method::POST, routes::REPOS)
-            .json(&request),
-        "create Scope repository".to_string(),
-    )
+    api.post(routes::REPOS)
+        .json(&request)
+        .execute("create Scope repository")
 }
 
 pub(crate) fn get_repo(
@@ -326,10 +342,8 @@ pub(crate) fn get_repo(
     owner: &str,
     repo: &str,
 ) -> anyhow::Result<RepoSummaryResponse> {
-    execute(
-        api.request(reqwest::Method::GET, routes::repo(owner, repo)),
-        format!("load Scope repo {owner}/{repo}"),
-    )
+    api.get(routes::repo(owner, repo))
+        .execute(format!("load Scope repo {owner}/{repo}"))
 }
 
 pub(crate) fn get_repo_config(
@@ -337,10 +351,9 @@ pub(crate) fn get_repo_config(
     owner: &str,
     repo: &str,
 ) -> anyhow::Result<RepoConfigContext> {
-    let response: RepoConfigResponse = execute(
-        api.request(reqwest::Method::GET, routes::repo_config(owner, repo)),
-        format!("get repo config for {owner}/{repo}"),
-    )?;
+    let response: RepoConfigResponse = api
+        .get(routes::repo_config(owner, repo))
+        .execute(format!("get repo config for {owner}/{repo}"))?;
     Ok(RepoConfigContext {
         config: response
             .config

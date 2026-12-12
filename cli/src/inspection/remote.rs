@@ -1,4 +1,4 @@
-use super::{DiagnosticState, Report, main_push_target, record};
+use super::{Report, main_push_target};
 use crate::{api, auth::StoredCliSession, git_repo::GitSnapshot, git_transport::ScopeRemote};
 use std::{thread, time::Duration};
 
@@ -15,13 +15,7 @@ pub(super) fn inspect_remote(
     {
         Ok(client) => client,
         Err(error) => {
-            record(
-                report,
-                "remote",
-                DiagnosticState::Problem,
-                error.to_string(),
-                None,
-            );
+            report.problem("remote", error.to_string(), None);
             return;
         }
     };
@@ -29,20 +23,16 @@ pub(super) fn inspect_remote(
     match credentials.stored_token() {
         Ok(Some(_)) => {}
         Ok(None) => {
-            record(
-                report,
+            report.problem(
                 "authentication",
-                DiagnosticState::Problem,
-                "Not signed in".into(),
+                "Not signed in",
                 Some("Run scope login, or scope login --exchange-file PATH for automation".into()),
             );
             return;
         }
         Err(error) => {
-            record(
-                report,
+            report.problem(
                 "authentication",
-                DiagnosticState::Problem,
                 error.to_string(),
                 Some("Check that the credential store is available".into()),
             );
@@ -60,30 +50,20 @@ pub(super) fn inspect_remote(
     });
     match account {
         Ok(Some(user)) => {
-            record(
-                report,
-                "authentication",
-                DiagnosticState::Ok,
-                format!("Signed in as @{}", user.handle),
-                None,
-            );
+            report.ok("authentication", format!("Signed in as @{}", user.handle));
             report.account = Some(user);
         }
         Ok(None) => {
-            record(
-                report,
+            report.problem(
                 "authentication",
-                DiagnosticState::Problem,
-                "Saved session expired or was revoked".into(),
+                "Saved session expired or was revoked",
                 Some("Run scope login".into()),
             );
             return;
         }
         Err(error) => {
-            record(
-                report,
+            report.unavailable(
                 "remote",
-                DiagnosticState::Unavailable,
                 error.to_string(),
                 Some(
                     "Retry when Scope is reachable; local state remains available with --offline"
@@ -99,26 +79,14 @@ pub(super) fn inspect_remote(
     let summary = match summary {
         Ok(summary) => summary,
         Err(error) => {
-            record(
-                report,
-                "repository access",
-                DiagnosticState::Problem,
-                error.to_string(),
-                None,
-            );
+            report.problem("repository access", error.to_string(), None);
             return;
         }
     };
     let reads_full_view = match crate::repository_views::reads_full_view(&summary) {
         Ok(reads_full_view) => reads_full_view,
         Err(error) => {
-            record(
-                report,
-                "repository views",
-                DiagnosticState::Problem,
-                format!("{error:#}"),
-                None,
-            );
+            report.problem("repository views", format!("{error:#}"), None);
             false
         }
     };
@@ -146,17 +114,11 @@ pub(super) fn inspect_remote(
                     .map(|base| base != &server.config_hash);
                 visibility.server_hash = Some(server.config_hash);
                 if visibility.server_changed == Some(true) {
-                    record(report, "visibility_drift", DiagnosticState::Problem, "Server visibility changed since local setup/review".into(), Some("Inspect scope visibility show and resolve local edits before scope push --main".into()));
+                    report.problem("visibility_drift", "Server visibility changed since local setup/review", Some("Inspect scope visibility show and resolve local edits before scope push --main".into()));
                 }
             }
         }
-        Some(Err(error)) => record(
-            report,
-            "server visibility",
-            DiagnosticState::Unavailable,
-            error.to_string(),
-            None,
-        ),
+        Some(Err(error)) => report.unavailable("server visibility", error.to_string(), None),
         None => {}
     }
     report.main_push_target = main_push_remote
@@ -174,13 +136,7 @@ pub(super) fn inspect_remote(
     report.repository = Some(summary);
     match request {
         Some(Ok(request)) => report.request = request,
-        Some(Err(error)) => record(
-            report,
-            "request",
-            DiagnosticState::Unavailable,
-            error.to_string(),
-            None,
-        ),
+        Some(Err(error)) => report.unavailable("request", error.to_string(), None),
         None => {}
     }
 }

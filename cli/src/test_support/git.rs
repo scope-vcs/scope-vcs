@@ -1,9 +1,10 @@
 use std::{
+    ffi::OsStr,
     path::Path,
     process::{Command, Output},
 };
 
-pub(crate) fn run_git<const N: usize>(cwd: &Path, args: [&str; N]) -> Output {
+pub(crate) fn run_git(cwd: &Path, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Output {
     let output = Command::new("git")
         .current_dir(cwd)
         .args(args)

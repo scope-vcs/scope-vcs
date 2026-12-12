@@ -410,12 +410,12 @@ pub(super) fn checkout(
     }
     Ok(RequestCommandOutcome::new(
         "request.checkout",
-        RequestCommandResult::Checkout(CheckoutResult {
+        CheckoutResult {
             repo: context.repo,
             request,
             branch: branch.clone(),
             head_oid: head.clone(),
-        }),
+        },
         vec![format!(
             "Checked out request {} on {branch} ({})",
             terminal_text(&name),
@@ -466,11 +466,7 @@ fn restack_outcome(
         backup_ref,
         remote: context.target.remote.clone(),
     };
-    Ok(RequestCommandOutcome::new(
-        "request.restack",
-        RequestCommandResult::Restack(result),
-        lines,
-    ))
+    Ok(RequestCommandOutcome::new("request.restack", result, lines))
 }
 
 fn attached_request(
