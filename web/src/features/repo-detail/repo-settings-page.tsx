@@ -7,23 +7,25 @@ import type {
   RepoSummaryResponse,
 } from '@/api/types.generated'
 import { PageErrorAlert } from '@/components/page-error-alert'
-import { SectionRow, SectionRows } from '@/components/section-rows'
+import { Button } from '@/components/ui/button'
 import { TypedConfirmationDialog } from '@/components/typed-confirmation-dialog'
 import { storeHomeFlash } from '@/lib/home-flash'
 import { resourceErrorMessage, type CachedResource } from '@/lib/use-cached-resource'
-import { ShieldCheck } from 'lucide-react'
-import { useNavigate, useRouter } from '@tanstack/react-router'
+import { useAuth } from '@clerk/tanstack-react-start'
+import { Link, useLocation, useNavigate, useRouter } from '@tanstack/react-router'
 import { useReducer, useState, type ReactNode } from 'react'
 import { RepositoryMembersSection, type RepoCollaborationActions } from './repo-members-section'
 import { MemberAccessSummary } from './repo-member-permissions'
 import { RepoCiSection, type RepoCiActions } from './repo-ci-section'
 import { RepositoryMetadataForm } from './repository-metadata-form'
-import { AccessSection, DangerZoneSection } from './repo-settings-sections'
+import { AccessSection, DangerZoneSection, SettingsSection } from './repo-settings-sections'
 import { useRepoLayout, useRepoSummaryRetention, useRepoViews } from './repo-layout-context'
 import { RepositoryViewsSection } from './repo-views-section'
 
 export function RepoSettingsPage({
   ciActions,
+  closeInvite,
+  inviting,
   collaboration,
   collaborationActions,
   collaborationLoading,
@@ -36,6 +38,8 @@ export function RepoSettingsPage({
   visibilityLog,
 }: {
   ciActions: RepoCiActions
+  closeInvite: () => void
+  inviting: boolean
   collaboration: RepositoryCollaborationResponse | null
   collaborationActions: RepoCollaborationActions
   collaborationLoading: boolean
@@ -101,6 +105,9 @@ export function RepoSettingsPage({
     updateMember: refreshing(collaborationActions.updateMember),
   }
 
+  if (repo.access.actor === 'Public') return <SettingsAccessNotice params={params} />
+
+  const owner = repo.access.actor === 'Owner'
   return (
     <>
       {refreshError && (
@@ -114,58 +121,38 @@ export function RepoSettingsPage({
         </PageErrorAlert>
       )}
 
-      {repo.access.actor === 'Public' && (
-        <PageErrorAlert title="Settings unavailable">
-          Sign in as the owner or a repository member to view repository
-          access.
-        </PageErrorAlert>
-      )}
+      <RepositoryViewsSection members={owner ? collaboration?.members : undefined} params={params} />
 
-      {repo.access.actor !== 'Public' && (
-        <RepositoryMetadataForm
-          key={repo.id}
+      {owner && !collaboration && collaborationLoading && <AccessSection ownerHandle={repo.owner_handle} />}
+      {owner && collaboration && (
+        <RepositoryMembersSection
+          actions={memberActions}
+          closeInvite={closeInvite}
+          collaboration={collaboration}
+          inviting={inviting}
           repo={repo}
-          save={(metadata) => mutateAndRefresh(updateMetadata(metadata))}
         />
       )}
-
-      {repo.access.actor !== 'Public' && <RepositoryViewsSection views={views} />}
-
-      {dependencyCheck}
+      {!owner && (
+        <SettingsSection title="Your access">
+          <MemberAccessSummary permissions={repo.access} views={views} />
+        </SettingsSection>
+      )}
 
       {readsFullView && visibilityLog}
-
+      {dependencyCheck}
       {readsFullView && (
         <RepoCiSection {...ciActions} checks={githubChecks} github={github} />
       )}
 
-      {repo.access.actor === 'Owner' && (
+      <RepositoryMetadataForm
+        key={repo.id}
+        repo={repo}
+        save={(metadata) => mutateAndRefresh(updateMetadata(metadata))}
+      />
+
+      {owner && (
         <DangerZoneSection onDelete={() => dispatch({ repo, type: 'deleteTargetChanged' })} />
-      )}
-
-      {repo.access.actor === 'Member' && (
-        <SectionRows>
-          <SectionRow
-            description="These permissions are assigned by the repository owner."
-            icon={<ShieldCheck className="size-4" />}
-            title="Your access"
-          >
-            <MemberAccessSummary permissions={repo.access} viewName={views.name(repo.access.view)} />
-          </SectionRow>
-        </SectionRows>
-      )}
-
-      {!collaboration && collaborationLoading && repo.access.actor === 'Owner' && (
-        <AccessSection canInvite={repo.lifecycle_state === 'Ready'} ownerHandle={repo.owner_handle} />
-      )}
-
-      {collaboration && (
-        <RepositoryMembersSection
-          actions={memberActions}
-          collaboration={collaboration}
-          params={params}
-          repo={repo}
-        />
       )}
 
       {deleteTarget && (
@@ -224,4 +211,22 @@ async function mutateSettings<T>(
   const result = await mutation
   void Promise.resolve().then(refresh).catch(onRefreshError)
   return result
+}
+
+function SettingsAccessNotice({ params }: { params: RepoParams }) {
+  const { isSignedIn } = useAuth()
+  const href = useLocation({ select: (location) => location.href })
+  return (
+    <section className="space-y-4">
+      <h1 className="text-2xl font-semibold tracking-tight">
+        {isSignedIn ? 'Repository settings are restricted' : 'Sign in to view settings'}
+      </h1>
+      <p className="text-sm text-muted-foreground">Only the owner and members can open settings for {params.owner}/{params.repo}.</p>
+      <Button asChild>
+        {isSignedIn
+          ? <Link params={params} to="/$owner/$repo">Back to repository</Link>
+          : <Link params={{ _splat: '' }} search={{ redirect_url: href }} to="/sign-in/$">Sign in and return</Link>}
+      </Button>
+    </section>
+  )
 }

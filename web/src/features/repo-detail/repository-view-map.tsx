@@ -98,7 +98,7 @@ function ReaderMap({ children, params, repo, rows, view }: ViewProps & {
           </div>
         ))}
         {!isPublic && !members && <p className="text-xs text-muted-foreground">{settings.status === 'loading' ? 'Loading members…' : 'Member list unavailable.'}</p>}
-        <Link className="inline-block py-2 text-sm font-medium hover:underline" params={params} to="/$owner/$repo/settings">
+        <Link className="inline-block py-2 text-sm font-medium hover:underline" params={params} search={{ section: 'views' }} to="/$owner/$repo/settings">
           {readers.length > visible.length ? `See all ${readers.length} readers` : 'Manage access'}
         </Link>
       </section>

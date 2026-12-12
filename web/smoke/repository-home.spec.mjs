@@ -71,3 +71,14 @@ test('central search opens files, keeps the open file, and honors keyboard rules
     await assertMobileFilesCollapsed(page, 'README.html')
   }, { viewport })
 })
+
+test('a signed-out invitation link preserves the requested settings section through sign-in', async () => {
+  const destination = `${requestRepoPath}/settings?section=invite`
+  await withPage(destination, async (page) => {
+    const link = page.getByRole('link', { name: 'Sign in and return' })
+    await waitForClientHydration(link)
+    const target = new URL(await link.getAttribute('href'), baseUrl)
+    assert.equal(target.searchParams.get('redirect_url'), destination)
+    assert.equal(await page.getByRole('alert').count(), 0)
+  }, { viewport: { width: 390, height: 844 } })
+})

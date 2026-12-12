@@ -27,43 +27,17 @@ function InvitePending() {
       contextLabel="Repository invite"
       label="Loading repository invite"
     >
-      <div className="py-8 lg:py-10">
+      <div className="mx-auto max-w-2xl py-8 lg:py-10">
         <PageHeader title="Repository invite" />
-        <TextSkeleton className="mt-3" length="medium" size="title" />
-        <TextSkeleton className="mt-2" length="long" size="meta" />
-        <div className="mt-6 divide-y divide-border">
-          {['Access', 'Continue'].map((title, index) => (
-            <section
-              className="grid gap-4 py-5 md:grid-cols-[220px_minmax(0,1fr)]"
-              key={title}
-            >
-              <div>
-                <div className="text-sm font-semibold leading-5">{title}</div>
-                <TextSkeleton className="mt-2" length="medium" size="meta" />
-                <TextSkeleton className="mt-1.5" length="short" size="meta" />
-              </div>
-              <div className="space-y-3">
-                {index === 0 ? (
-                  <>
-                    <div className="flex items-center justify-between gap-4">
-                      <TextSkeleton length="short" />
-                      <BlockSkeleton className="h-5 w-9 rounded-full" />
-                    </div>
-                    <div className="flex items-center justify-between gap-4">
-                      <TextSkeleton length="short" />
-                      <BlockSkeleton className="h-5 w-9 rounded-full" />
-                    </div>
-                  </>
-                ) : (
-                  <div className="flex flex-wrap gap-2">
-                    <BlockSkeleton className="h-9 w-32" />
-                    <BlockSkeleton className="h-9 w-20" />
-                  </div>
-                )}
-              </div>
-            </section>
+        <TextSkeleton className="mt-3" length="medium" />
+        <div className="my-6 divide-y divide-border border-y border-border">
+          {['view', 'changes', 'visibility'].map((key) => (
+            <div className="py-3" key={key}>
+              <TextSkeleton length="medium" />
+            </div>
           ))}
         </div>
+        <BlockSkeleton className="h-9 w-32" />
       </div>
     </ApplicationPendingShell>
   )

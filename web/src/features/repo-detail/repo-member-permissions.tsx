@@ -1,95 +1,55 @@
-import type { RepositoryMemberPermissions } from '@/api/types.generated'
+import type { RepositoryMemberPermissions, ViewDefinition } from '@/api/types.generated'
 import type { RepoViews } from '@/api/repo-views'
-import { Badge } from '@/components/ui/badge'
-import { Switch } from '@/components/ui/switch'
-import { Eye } from 'lucide-react'
-import {
-  permissionAvailable,
-  permissionDescription,
-  permissionLabels,
-  isNarrowerView,
-  permissionsWithView,
-} from './repo-member-permission-model'
-import { ViewSelect } from '../../components/view-select'
 import { useId } from 'react'
+import { permissionsForView, pushImpact, viewFiles } from './repo-member-permission-model'
+
+export function ViewLabel({ view }: { view: ViewDefinition }) {
+  return (
+    <>
+      <span className="font-medium">{view.name}</span>
+      {view.name.toLowerCase() !== view.id && <code className="ml-1 text-xs text-muted-foreground">{view.id}</code>}
+    </>
+  )
+}
 
 export function MemberAccessSummary({
   permissions,
-  viewName,
+  views,
 }: {
   permissions: RepositoryMemberPermissions
-  viewName: string
+  views?: RepoViews
 }) {
+  const view = views?.get(permissions.view)
   return (
-    <div className="space-y-3 text-sm">
-      <MemberViewRead viewName={viewName} />
-      <PermissionSummary permissions={permissions} />
-    </div>
+    <dl className="divide-y divide-border border-y border-border text-sm">
+      <div className="grid gap-1 py-3 sm:grid-cols-[9rem_minmax(0,1fr)]">
+        <dt className="font-medium">Read access</dt>
+        <dd>
+          {view && views ? (
+            <>
+              <ViewLabel view={view} />
+              <p className={view.id === views.full ? 'text-warning-strong' : 'text-muted-foreground'}>
+                {viewFiles(view, views)}
+              </p>
+            </>
+          ) : <>Files in the <code>{permissions.view}</code> view</>}
+        </dd>
+      </div>
+      <div className="grid gap-1 py-3 sm:grid-cols-[9rem_minmax(0,1fr)]">
+        <dt className="font-medium">Changes</dt>
+        <dd>{permissions.can_push
+          ? pushImpact(permissions.view, views)
+          : 'Propose changes for review. Direct pushes are off.'}</dd>
+      </div>
+      <div className="grid gap-1 py-3 sm:grid-cols-[9rem_minmax(0,1fr)]">
+        <dt className="font-medium">File visibility</dt>
+        <dd>{permissions.can_change_file_visibility ? 'Can change who can read files.' : 'Cannot change visibility rules.'}</dd>
+      </div>
+    </dl>
   )
 }
 
 export function PermissionEditor({
-  disabled = false,
-  onChange,
-  permissions,
-  views,
-}: {
-  disabled?: boolean
-  onChange: (permissions: RepositoryMemberPermissions) => void
-  permissions: RepositoryMemberPermissions
-  views: Pick<RepoViews, 'definitions' | 'full' | 'name'>
-}) {
-  return (
-    <div className="space-y-2">
-      <MemberViewField disabled={disabled} onChange={onChange} permissions={permissions} views={views} />
-      {permissionLabels.map((permission) => (
-        <label className="flex items-start justify-between gap-4 text-sm" key={permission.key}>
-          <span className="min-w-0">
-            <span className="block font-medium leading-5">{permission.label}</span>
-            <span className="block leading-5 text-muted-foreground">
-              {permissionDescription(permission.key, permissions.view, views)}
-            </span>
-          </span>
-          <Switch
-            checked={permissions[permission.key]}
-            disabled={disabled || !permissionAvailable(permission.key, permissions.view, views)}
-            onCheckedChange={(checked) => onChange({ ...permissions, [permission.key]: checked })}
-            type="button"
-          />
-        </label>
-      ))}
-    </div>
-  )
-}
-
-function PermissionSummary({ permissions }: { permissions: RepositoryMemberPermissions }) {
-  return (
-    <div className="space-y-2">
-      {permissionLabels.map((permission) => (
-        <div className="flex items-center justify-between gap-3" key={permission.key}>
-          <span>{permission.label}</span>
-          <Badge variant={permissions[permission.key] ? 'success' : 'neutral'}>
-            {permissions[permission.key] ? 'On' : 'Off'}
-          </Badge>
-        </div>
-      ))}
-    </div>
-  )
-}
-
-function MemberViewRead({ viewName }: { viewName: string }) {
-  return (
-    <div className="flex items-center justify-between gap-3 text-sm">
-      <span className="inline-flex items-center gap-2">
-        <Eye className="size-3.5 text-muted-foreground" />
-        <span>Read view</span>
-      </span>
-      <Badge variant="success">{viewName}</Badge>
-    </div>
-  )
-}
-
-function MemberViewField({
   disabled,
   onChange,
   permissions,
@@ -97,28 +57,68 @@ function MemberViewField({
 }: {
   disabled?: boolean
   onChange: (permissions: RepositoryMemberPermissions) => void
-  permissions: RepositoryMemberPermissions
-  views: Pick<RepoViews, 'definitions' | 'full' | 'name'>
+  permissions: RepositoryMemberPermissions | null
+  views: RepoViews
 }) {
-  const id = useId()
+  const group = useId()
   return (
-    <div className="space-y-1">
-      <div className="flex items-center justify-between gap-4 text-sm">
-        <label className="font-medium" htmlFor={id}>View</label>
-        <ViewSelect
-          className="max-w-48"
-          disabled={disabled}
-          id={id}
-          onChange={(view) => onChange(permissionsWithView(permissions, view, views))}
-          value={permissions.view}
-          views={views.definitions}
-        />
+    <fieldset className="min-w-0 text-sm" disabled={disabled}>
+      <legend className="mb-2 font-medium">Which view can they read?</legend>
+      <div className="divide-y divide-border border-y border-border">
+        {views.definitions.map((view) => (
+          <label className="flex cursor-pointer items-start gap-3 py-2.5 hover:text-primary" key={view.id}>
+            <input
+              checked={permissions?.view === view.id}
+              className="mt-1 accent-primary"
+              name={group}
+              onChange={() => onChange(permissionsForView(view.id))}
+              required
+              type="radio"
+              value={view.id}
+            />
+            <span>
+              <ViewLabel view={view} />
+              <span className={view.id === views.full ? 'block text-warning-strong' : 'block text-muted-foreground'}>
+                {viewFiles(view, views)}
+              </span>
+            </span>
+          </label>
+        ))}
       </div>
-      {isNarrowerView(permissions.view, views) && views.full && (
-        <p className="text-xs leading-5 text-muted-foreground">
-          Changing file visibility needs the {views.name(views.full)} view.
-        </p>
+      {permissions && (
+        <div className="mt-4 space-y-3">
+          <label className="flex cursor-pointer items-start gap-3">
+            <input
+              checked={permissions.can_push}
+              className="mt-1 accent-primary"
+              onChange={(event) => onChange({ ...permissions, can_push: event.target.checked })}
+              type="checkbox"
+            />
+            <span>
+              <span className="font-medium">Allow direct pushes</span>
+              <span className="block text-muted-foreground">
+                {permissions.view === views.full
+                  ? 'If enabled, they can push directly to this repository.'
+                  : 'If enabled, pushes to main merge automatically without review.'}
+              </span>
+            </span>
+          </label>
+          {permissions.view === views.full && (
+            <label className="flex cursor-pointer items-start gap-3">
+              <input
+                checked={permissions.can_change_file_visibility}
+                className="mt-1 accent-primary"
+                onChange={(event) => onChange({ ...permissions, can_change_file_visibility: event.target.checked })}
+                type="checkbox"
+              />
+              <span>
+                <span className="font-medium">Allow changes to file visibility</span>
+                <span className="block text-muted-foreground">If enabled, they can change who can read files.</span>
+              </span>
+            </label>
+          )}
+        </div>
       )}
-    </div>
+    </fieldset>
   )
 }

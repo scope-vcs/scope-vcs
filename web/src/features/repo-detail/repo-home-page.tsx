@@ -10,6 +10,7 @@ import { HistoryFeedState } from '@/features/history/history-feed-state'
 import { historyCommitTitle, historyEntryCountLabel, historyEntryKindLabel } from '@/features/history/history-row-labels'
 import { useRepositorySearch } from '@/features/repo-search/repository-search-context'
 import { useState } from 'react'
+import { pushImpact } from './repo-member-permission-model'
 import { RepositoryViewMap } from './repository-view-map'
 import { RepositoryViewDependencies } from './repository-dependency-check'
 import { Button } from '@/components/ui/button'
@@ -79,7 +80,7 @@ export function RepoHomePage({
           </h1>
           <p className="mt-2 text-sm text-muted-foreground">
             {publicView ? 'Anyone can read these files.' : view === views.full ? 'This view includes every file in the repository.' : 'Only files shared with this view are shown.'}
-            {!manage && !preview && view === reader && repo.access.can_push && ' You have push access.'}
+            {!manage && !preview && view === reader && repo.access.can_push && ' ' + pushImpact(view, views)}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -90,7 +91,7 @@ export function RepoHomePage({
           )}
           {manage && (
             <Button asChild size="sm" variant="success">
-              <Link params={params} to="/$owner/$repo/settings"><UserPlus />Manage members</Link>
+              <Link params={params} search={{ section: 'invite' }} to="/$owner/$repo/settings"><UserPlus />Invite member</Link>
             </Button>
           )}
           {!manage && content.value && (

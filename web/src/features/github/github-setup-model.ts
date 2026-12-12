@@ -1,4 +1,5 @@
-import type { RepoParams } from '../../api/types'
+import type { ConnectRepoGitHubInput, RepoParams } from '../../api/types'
+import type { GitHubRepositoryResponse, GitHubSetupResponse } from '../../api/types.generated'
 
 export type GitHubSetupSearch = {
   code?: string
@@ -50,5 +51,23 @@ export function githubReturnPath(stored: string | null, connected: RepoParams) {
   const samePage = rest !== null
     && /^(\/[A-Za-z0-9._~%-]+)+$/.test(rest)
     && !rest.split('/').some((segment) => segment === '.' || segment === '..')
-  return samePage ? `${base}${rest}` : `${base}/settings`
+  return samePage && rest !== '/settings' ? `${base}${rest}` : `${base}/settings#ci`
+}
+
+export function githubConnectionInput(
+  setup: GitHubSetupResponse,
+  destination: GitHubRepositoryResponse | undefined,
+  approvedPublicId: number | null,
+  runImportCount: number | null,
+): ConnectRepoGitHubInput | null {
+  if (!destination || runImportCount === null) return null
+  if (!destination.private && approvedPublicId !== destination.id) return null
+  return {
+    owner: setup.owner_handle,
+    repo: setup.repo_name,
+    grant: setup.grant,
+    github_repository_id: destination.id,
+    acknowledge_public: !destination.private,
+    run_import_count: runImportCount,
+  }
 }

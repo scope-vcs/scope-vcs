@@ -1,4 +1,4 @@
-import type { RepoParams } from '@/api/types'
+import { Button } from '@/components/ui/button'
 import type {
   RepositoryCollaborationResponse,
   RepositoryInviteLinkResponse,
@@ -12,7 +12,8 @@ import { RemovableRowList, RemoveButton } from './removable-row-list'
 import { InviteMemberDialog } from './repo-invite-dialog'
 import { InvitationList } from './repo-invite-list'
 import { visibleInvitations } from './repo-invite-model'
-import { AccessSection } from './repo-settings-sections'
+import { AccessSection, SettingsSection } from './repo-settings-sections'
+import { permissionSummaryText } from './repo-member-permission-model'
 import { PermissionEditor } from './repo-member-permissions'
 import { useRepoViews } from './repo-layout-context'
 
@@ -28,45 +29,45 @@ export type RepoCollaborationActions = {
 export function RepositoryMembersSection({
   actions,
   collaboration,
-  params,
+  closeInvite,
+  inviting,
   repo,
 }: {
   actions: RepoCollaborationActions
   collaboration: RepositoryCollaborationResponse
-  params: RepoParams
+  closeInvite: () => void
+  inviting: boolean
   repo: RepoSummaryResponse
 }) {
-  const [inviting, setInviting] = useState(false)
+  const [renewEmail, setRenewEmail] = useState<string | null>(null)
+  const ready = repo.lifecycle_state === 'Ready'
   const invitations = visibleInvitations(
     collaboration.invites,
     collaboration.members.map((member) => member.email),
   )
 
   return (
-    <AccessSection
-      canInvite={repo.lifecycle_state === 'Ready'}
-      onInvite={() => setInviting(true)}
-      ownerHandle={repo.owner_handle}
-    >
-      {collaboration.members.length > 0 && (
-        <div className="border-t border-border pt-4">
-          <MemberList actions={actions} members={collaboration.members} />
-        </div>
-      )}
-
+    <>
+      <AccessSection ownerHandle={repo.owner_handle}>
+        {collaboration.members.length > 0 && <MemberList actions={actions} members={collaboration.members} />}
+      </AccessSection>
       {invitations.length > 0 && (
-        <div className="border-t border-border pt-4">
-          <InvitationList actions={actions} invites={invitations} />
-        </div>
+        <SettingsSection title="Invitations">
+          <InvitationList actions={actions} invites={invitations} renew={ready ? setRenewEmail : undefined} />
+        </SettingsSection>
       )}
-
-      <InviteMemberDialog
-        createInvite={actions.createInvite}
-        onOpenChange={setInviting}
-        open={inviting}
-        repoLabel={`${params.owner}/${params.repo}`}
-      />
-    </AccessSection>
+      {ready && (inviting || renewEmail !== null) && (
+        <InviteMemberDialog
+          key={JSON.stringify(repo.views)}
+          createInvite={actions.createInvite}
+          initialEmail={renewEmail ?? ''}
+          onClose={() => {
+            setRenewEmail(null)
+            if (inviting) closeInvite()
+          }}
+        />
+      )}
+    </>
   )
 }
 
@@ -78,6 +79,7 @@ function MemberList({
   members: RepositoryMemberResponse[]
 }) {
   const views = useRepoViews()
+  const [editing, setEditing] = useState<string | null>(null)
   return (
     <RemovableRowList
       confirm={{
@@ -92,26 +94,64 @@ function MemberList({
       onRemove={(member) => deleteMember(member.user_id)}
       renderRow={(member, actions) => (
         <>
-          <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
             <div className="min-w-0">
-              <div className="truncate text-sm font-medium leading-5">
-                @{member.handle}
-              </div>
-              <div className="truncate text-sm leading-5 text-muted-foreground">
-                {member.email}
-              </div>
+              <span className="font-medium">@{member.handle}</span>{' '}
+              <span className="text-muted-foreground">{member.email}</span>
+              <p className="text-muted-foreground">{permissionSummaryText(member.permissions, views)}</p>
             </div>
-            <RemoveButton label="Remove" onClick={actions.remove} pending={actions.pending} />
+            <Button
+              aria-expanded={editing === member.user_id}
+              disabled={actions.pending}
+              onClick={() => setEditing(editing === member.user_id ? null : member.user_id)}
+              size="sm"
+              type="button"
+              variant="secondary"
+            >
+              {editing === member.user_id ? 'Cancel' : 'Manage'}
+            </Button>
           </div>
-          <PermissionEditor
-            disabled={actions.pending}
-            onChange={(permissions) => actions.run(() => updateMember(member.user_id, permissions))}
-            permissions={member.permissions}
-            views={views}
-          />
+          {editing === member.user_id && (
+            <EditMember
+              key={JSON.stringify([member.permissions, views.definitions])}
+              onRemove={actions.remove}
+              onSave={(permissions) => actions.run(async () => {
+                await updateMember(member.user_id, permissions)
+                setEditing(null)
+              })}
+              pending={actions.pending}
+              permissions={member.permissions}
+            />
+          )}
         </>
       )}
-      rowClassName="space-y-3 py-3 first:pt-0"
+      rowClassName="space-y-3 py-3 first:mt-3 first:border-t first:border-border last:pb-0"
     />
+  )
+}
+
+function EditMember({
+  onRemove,
+  onSave,
+  pending,
+  permissions,
+}: {
+  onRemove: () => void
+  onSave: (permissions: RepositoryMemberPermissions) => void
+  pending: boolean
+  permissions: RepositoryMemberPermissions
+}) {
+  const views = useRepoViews()
+  const [draft, setDraft] = useState(permissions)
+  return (
+    <>
+      <PermissionEditor disabled={pending} onChange={setDraft} permissions={draft} views={views} />
+      <div className="flex flex-wrap justify-between gap-2">
+        <RemoveButton label="Remove" onClick={onRemove} pending={pending} />
+        <Button disabled={pending || draft === permissions} onClick={() => onSave(draft)} size="sm" type="button">
+          Save access
+        </Button>
+      </div>
+    </>
   )
 }

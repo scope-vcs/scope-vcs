@@ -1,18 +1,39 @@
-import { SectionRow, SectionRows } from '@/components/section-rows'
 import { Button } from '@/components/ui/button'
-import { CircleCheck, Eye, History, MailPlus, Trash2, Users } from 'lucide-react'
+import { History, Trash2 } from 'lucide-react'
 import type { ReactNode } from 'react'
+
+export function SettingsSection({
+  action,
+  children,
+  description,
+  id,
+  title,
+}: {
+  action?: ReactNode
+  children: ReactNode
+  description?: string
+  id?: string
+  title: string
+}) {
+  return (
+    <section className="mt-8 scroll-mt-20 text-sm" id={id}>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
+        <div className="min-w-0">
+          <h2 className="text-[15px] font-semibold tracking-tight">{title}</h2>
+          {description && <p className="mt-1 text-muted-foreground">{description}</p>}
+        </div>
+        {action}
+      </div>
+      {children}
+    </section>
+  )
+}
 
 export function RepositoryDetailsSection({ children }: { children: ReactNode }) {
   return (
-    <SectionRows className="mt-0 border-b border-border">
-      <SectionRow
-        description="Help visitors understand the project. These details are public."
-        title="Repository details"
-      >
-        {children}
-      </SectionRow>
-    </SectionRows>
+    <SettingsSection description="These details are public." title="Repository details">
+      {children}
+    </SettingsSection>
   )
 }
 
@@ -24,21 +45,17 @@ export function VisibilityChangesSection({
   onOpenHistory?: () => void
 }) {
   return (
-    <SectionRows>
-      <SectionRow
-        actions={(
-          <Button className="-ml-2.5 text-muted-foreground" disabled={!onOpenHistory} onClick={onOpenHistory} size="sm" type="button" variant="ghost">
-            <History />
-            Visibility history
-          </Button>
-        )}
-        description="How paths' visibility changed over time, including changes made by pushes."
-        icon={<Eye className="size-4" />}
-        title="Visibility changes"
-      >
-        {children}
-      </SectionRow>
-    </SectionRows>
+    <SettingsSection
+      action={(
+        <Button disabled={!onOpenHistory} onClick={onOpenHistory} size="sm" type="button" variant="ghost">
+          <History />
+          View history
+        </Button>
+      )}
+      title="File visibility changes"
+    >
+      {children}
+    </SettingsSection>
   )
 }
 
@@ -48,79 +65,32 @@ export const REPOSITORY_DETAIL_FIELDS = {
 } as const
 
 export function CiSection({ children }: { children: ReactNode }) {
-  return (
-    <SectionRows>
-      <SectionRow
-        description="Run GitHub Actions workflows on requests."
-        icon={<CircleCheck className="size-4" />}
-        id="ci"
-        title="CI"
-      >
-        {children}
-      </SectionRow>
-    </SectionRows>
-  )
+  return <SettingsSection id="ci" title="GitHub connection">{children}</SettingsSection>
 }
 
-export function DangerZoneSection({ onDelete }: { onDelete?: () => void }) {
+export function DangerZoneSection({ onDelete }: { onDelete: () => void }) {
   return (
-    <SectionRows>
-      <SectionRow
-        description="Permanently removes repo metadata and stored Git data from Scope."
-        icon={<Trash2 className="size-4" />}
-        title="Danger zone"
-      >
-        <Button
-          disabled={!onDelete}
-          onClick={onDelete}
-          size="sm"
-          type="button"
-          variant="destructive"
-        >
-          <Trash2 className="size-3.5" />
-          <span>Delete repository</span>
+    <details className="mt-8 border-t border-border pt-4 text-sm">
+      <summary className="cursor-pointer font-medium text-danger-strong">Delete repository</summary>
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+        <p className="text-muted-foreground">Permanently remove repository details and Git history from Scope.</p>
+        <Button onClick={onDelete} size="sm" type="button" variant="destructive">
+          <Trash2 />
+          Delete repository
         </Button>
-      </SectionRow>
-    </SectionRows>
+      </div>
+    </details>
   )
 }
 
-export function AccessSection({
-  canInvite,
-  children,
-  onInvite,
-  ownerHandle,
-}: {
-  canInvite: boolean
-  children?: ReactNode
-  onInvite?: () => void
-  ownerHandle: string
-}) {
+export function AccessSection({ children, ownerHandle }: { children?: ReactNode; ownerHandle: string }) {
   return (
-    <SectionRows>
-      <SectionRow
-        description={
-          canInvite
-            ? 'Members can read private files and take part in maintainer reviews. Only the owner manages membership.'
-            : 'Members can be invited after the first Scope push is applied.'
-        }
-        icon={<Users className="size-4" />}
-        title="Access"
-      >
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
-            <div className="min-w-0">
-              <div className="truncate font-medium leading-5">@{ownerHandle}</div>
-              <div className="leading-5 text-muted-foreground">Owner · Full access</div>
-            </div>
-            <Button disabled={!canInvite || !onInvite} onClick={onInvite} size="sm" type="button">
-              <MailPlus className="size-3.5" />
-              <span>Invite member</span>
-            </Button>
-          </div>
-          {children}
-        </div>
-      </SectionRow>
-    </SectionRows>
+    <SettingsSection title="Members">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-medium">@{ownerHandle}</span>
+        <span className="text-muted-foreground">Owner · Every file</span>
+      </div>
+      {children}
+    </SettingsSection>
   )
 }
