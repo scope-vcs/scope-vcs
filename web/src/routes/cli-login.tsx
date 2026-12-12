@@ -9,7 +9,7 @@ import { AppShell } from '@/components/app-shell'
 import { PageContent, PageHeader } from '@/components/page-header'
 import { PageErrorAlert } from '@/components/page-error-alert'
 import { BlockSkeleton } from '@/components/ui/skeleton'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { TerminalPermissions } from '@/features/account/terminal-permissions'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -18,12 +18,11 @@ import {
   handOffCliCallbackToLocalCli,
   parseCliCallbackHandoffUrl,
 } from '@/lib/cli-callback-handoff'
-import { SignInButton, useUser } from '@clerk/tanstack-react-start'
-import { createFileRoute } from '@tanstack/react-router'
+import { useUser } from '@clerk/tanstack-react-start'
+import { createFileRoute, Link, useLocation } from '@tanstack/react-router'
 import { createServerFn } from '@tanstack/react-start'
-import { CheckCircle2, LoaderCircle, LogIn, ShieldCheck } from 'lucide-react'
-import { type ReactNode, type SubmitEvent, useEffect, useState } from 'react'
-import { cn } from '@/lib/utils'
+import { ArrowRight, KeyRound, LoaderCircle, Monitor } from 'lucide-react'
+import { useEffect, useState } from 'react'
 
 const completeCliLogin = createServerFn({ method: 'POST' })
   .validator(parseCompleteCliLoginInput)
@@ -49,11 +48,16 @@ export const Route = createFileRoute('/cli-login')({
 })
 
 function CliLoginRoute() {
-  const search = Route.useSearch()
-  const { isLoaded, isSignedIn } = useUser()
+  const { request_id: browserRequestId } = Route.useSearch()
+  const { user } = useUser()
+  return <TerminalLogin browserRequestId={browserRequestId} key={JSON.stringify([browserRequestId, user?.id])} />
+}
+
+function TerminalLogin({ browserRequestId }: { browserRequestId?: string }) {
+  const { isLoaded, user } = useUser()
+  const href = useLocation({ select: location => location.href })
   const [code, setCode] = useState('')
   const [state, setState] = useState<CliLoginRouteState>({ kind: 'idle' })
-  const browserRequestId = search.request_id
   const callbackUrl =
     state.kind === 'callback-handoff' ? state.callbackUrl : null
 
@@ -80,10 +84,22 @@ function CliLoginRoute() {
     }
   }, [callbackUrl])
 
-  async function authorize(complete: () => Promise<CliLoginRouteState>) {
+  async function authorize() {
+    if (!user || state.kind === 'pending' || (!browserRequestId && !code.trim())) return
     setState({ kind: 'pending' })
     try {
-      setState(await complete())
+      if (browserRequestId) {
+        const result = await completeBrowserCliLogin({ data: { requestId: browserRequestId } })
+        setState({
+          kind: 'callback-handoff',
+          callbackUrl: parseCliCallbackHandoffUrl(result.callback_url),
+          fallbackAvailable: false,
+        })
+      } else {
+        await completeCliLogin({ data: { code } })
+        setCode('')
+        setState({ kind: 'complete' })
+      }
     } catch (error) {
       setState({
         kind: 'error',
@@ -92,124 +108,103 @@ function CliLoginRoute() {
     }
   }
 
-  function authorizeCli(event: SubmitEvent<HTMLFormElement>) {
-    event.preventDefault()
-    void authorize(async () => {
-      await completeCliLogin({ data: { code } })
-      setCode('')
-      return { kind: 'complete' }
-    })
-  }
-
-  function authorizeBrowserCli(requestId: string) {
-    void authorize(async () => {
-      const result = await completeBrowserCliLogin({ data: { requestId } })
-      return {
-        kind: 'callback-handoff',
-        callbackUrl: parseCliCallbackHandoffUrl(result.callback_url),
-        fallbackAvailable: false,
-      }
-    })
-  }
-
-  const loginAction = { isLoaded, isPending: state.kind === 'pending', isSignedIn }
-
+  const authorized = state.kind === 'complete' || state.kind === 'callback-handoff'
+  const pending = state.kind === 'pending'
   return (
     <AppShell header={<ApplicationTopbar contextLabel="CLI login" />}>
       <PageContent>
-        <PageHeader
-          description={
-            browserRequestId
-              ? 'Approve the terminal session that opened this browser.'
-              : 'Authorize this terminal session to create repositories and push config-owned updates.'
-          }
-          title="Authorize Scope CLI"
-        />
-
-        {state.kind === 'error' && (
-          <PageErrorAlert title="CLI authorization failed">
-            {state.message}
-          </PageErrorAlert>
-        )}
-
-        {state.kind === 'complete' && (
-          <Alert className="mt-6">
-            <CheckCircle2 className="size-4" />
-            <AlertTitle>CLI authorized</AlertTitle>
-            <AlertDescription>
-              <p>Return to your terminal.</p>
-            </AlertDescription>
-          </Alert>
-        )}
-
-        {state.kind === 'callback-handoff' && (
-          <Alert className="mt-6">
-            <LoaderCircle className="size-4 animate-spin" />
-            <AlertTitle>Opening CLI callback</AlertTitle>
-            <AlertDescription>
-              <p>
-                Your browser is opening the local Scope CLI callback to finish
-                this login.
-              </p>
-              {state.fallbackAvailable && (
-                <div className="mt-3 flex flex-col items-start gap-2">
-                  <p>
-                    If your terminal is still waiting, finish the local CLI
-                    callback manually.
-                  </p>
-                  <Button
-                    asChild
-                    className="no-underline hover:no-underline"
-                    size="sm"
-                    variant="secondary"
-                  >
+        <div className="mx-auto max-w-[490px] space-y-6 sm:pt-6 [overflow-wrap:anywhere]">
+          <PageHeader
+            description={authorized
+              ? 'Return to your terminal to continue.'
+              : 'Only continue if you started this sign-in yourself.'}
+            title={authorized ? 'Terminal authorized' : 'Authorize this terminal?'}
+          />
+          {state.kind === 'error' && (
+            <PageErrorAlert title="Terminal authorization failed">{state.message}</PageErrorAlert>
+          )}
+          {state.kind === 'callback-handoff' && (
+            <div className="space-y-3 border-y border-border py-4 text-sm" role="status">
+              {state.fallbackAvailable ? (
+                <>
+                  <p>If your terminal is still waiting, finish the local callback manually.</p>
+                  <Button asChild variant="secondary">
                     <a href={state.callbackUrl}>Finish terminal login</a>
                   </Button>
-                </div>
+                </>
+              ) : (
+                <p className="flex items-center gap-2"><LoaderCircle className="size-4 animate-spin" />Connecting to your local CLI…</p>
               )}
-            </AlertDescription>
-          </Alert>
-        )}
-
-        {!isTerminalLoginComplete(state) && browserRequestId && (
-          <section className="mt-8 border-y border-border py-5">
-            <TerminalAuthorization
-              action={<CliLoginAction {...loginAction} onAuthorize={() => authorizeBrowserCli(browserRequestId)} />}
-              className="sm:items-center"
-            >
-              <p className="mt-1 max-w-[560px] text-sm leading-5 text-muted-foreground">
-                This approves a short-lived Scope CLI session on this machine.
+            </div>
+          )}
+          {authorized ? (
+            <Button asChild>
+              <Link hash="cli-access" to="/settings">Manage sessions <ArrowRight /></Link>
+            </Button>
+          ) : (
+            <>
+              <dl className="divide-y divide-border border-y border-border text-sm">
+                <div className="py-4">
+                  <dt className="font-semibold">Account</dt>
+                  <dd className="mt-1 text-muted-foreground">
+                    {!isLoaded ? <BlockSkeleton className="h-5 w-40" /> : user
+                      ? user.primaryEmailAddress?.emailAddress ?? user.fullName ?? user.id
+                      : 'Sign in to choose an account.'}
+                  </dd>
+                </div>
+                <div className="py-4">
+                  <dt className="flex items-center gap-2 font-semibold"><Monitor aria-hidden className="size-4" />Terminal</dt>
+                  <dd className="mt-1 text-muted-foreground">
+                    {browserRequestId
+                      ? 'Continue only if Scope opened this browser from a terminal on this device.'
+                      : 'The device showing your login code. Never enter a code sent by someone else.'}
+                  </dd>
+                </div>
+              </dl>
+              <TerminalPermissions />
+              <p className="text-sm">
+                Revoke access anytime in{' '}
+                <Link className="text-success-strong hover:underline" hash="cli-access" to="/settings">account settings</Link>.
               </p>
-            </TerminalAuthorization>
-          </section>
-        )}
-
-        {!isTerminalLoginComplete(state) && !browserRequestId && (
-          <form className="mt-8 border-y border-border py-5" onSubmit={authorizeCli}>
-            <TerminalAuthorization
-              action={<CliLoginAction {...loginAction} disabled={code.trim().length === 0} />}
-              className="sm:items-end"
-            >
-              <label
-                className="mt-3 block text-xs font-medium leading-4 text-muted-foreground"
-                htmlFor="cli-login-code"
-              >
-                Code
-              </label>
-              <Input
-                autoCapitalize="characters"
-                autoComplete="one-time-code"
-                className="mt-1 max-w-[320px] font-mono uppercase"
-                disabled={state.kind === 'pending'}
-                id="cli-login-code"
-                inputMode="text"
-                onChange={(event) => setCode(event.target.value)}
-                placeholder="A1B2-C3D4-E5F6-A7B8"
-                value={code}
-              />
-            </TerminalAuthorization>
-          </form>
-        )}
+              <form className="space-y-5" onSubmit={event => {
+                event.preventDefault()
+                void authorize()
+              }}>
+                {user && !browserRequestId && (
+                  <label className="block text-sm font-medium">
+                    Terminal login code
+                    <Input
+                      autoCapitalize="characters"
+                      autoComplete="one-time-code"
+                      className="mt-2 font-mono uppercase"
+                      disabled={pending}
+                      id="cli-login-code"
+                      onChange={event => setCode(event.target.value)}
+                      placeholder="A1B2-C3D4-E5F6-A7B8"
+                      required
+                      value={code}
+                    />
+                  </label>
+                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  {!isLoaded ? <BlockSkeleton className="h-9 w-40" /> : user ? (
+                    <Button disabled={pending || (!browserRequestId && !code.trim())} type="submit">
+                      {pending ? <LoaderCircle className="animate-spin" /> : <KeyRound aria-hidden />}
+                      {pending ? 'Authorizing…' : 'Authorize terminal'}
+                    </Button>
+                  ) : (
+                    <Button asChild>
+                      <Link params={{ _splat: '' }} search={{ redirect_url: href }} to="/sign-in/$">
+                        Sign in and return <ArrowRight />
+                      </Link>
+                    </Button>
+                  )}
+                  {!pending && <Button asChild variant="secondary"><Link to="/">Cancel</Link></Button>}
+                </div>
+              </form>
+            </>
+          )}
+        </div>
       </PageContent>
     </AppShell>
   )
@@ -225,75 +220,3 @@ type CliLoginRouteState =
     }
   | { kind: 'complete' }
   | { kind: 'error'; message: string }
-
-function isTerminalLoginComplete(state: CliLoginRouteState) {
-  return state.kind === 'complete' || state.kind === 'callback-handoff'
-}
-
-function TerminalAuthorization({
-  action,
-  children,
-  className,
-}: {
-  action: ReactNode
-  children: ReactNode
-  className: string
-}) {
-  return (
-    <div className={cn('flex flex-col gap-4 sm:flex-row sm:justify-between', className)}>
-      <div className="min-w-0">
-        <div className="flex items-center gap-2 text-sm font-semibold leading-5">
-          <ShieldCheck className="size-4" />
-          <span>Terminal authorization</span>
-        </div>
-        {children}
-      </div>
-      {action}
-    </div>
-  )
-}
-
-function CliLoginAction({
-  disabled = false,
-  isLoaded,
-  isPending,
-  isSignedIn,
-  onAuthorize,
-}: {
-  disabled?: boolean
-  isLoaded: boolean
-  isPending: boolean
-  isSignedIn: boolean | undefined
-  onAuthorize?: () => void
-}) {
-  if (!isLoaded) {
-    return <BlockSkeleton className="h-8 w-24" />
-  }
-
-  if (!isSignedIn) {
-    return (
-      <SignInButton mode="modal">
-        <Button size="sm" type="button">
-          <LogIn className="size-3.5" />
-          <span>Sign in</span>
-        </Button>
-      </SignInButton>
-    )
-  }
-
-  return (
-    <Button
-      disabled={isPending || disabled}
-      onClick={onAuthorize}
-      size="sm"
-      type={onAuthorize ? 'button' : 'submit'}
-    >
-      {isPending ? (
-        <LoaderCircle className="size-3.5 animate-spin" />
-      ) : (
-        <ShieldCheck className="size-3.5" />
-      )}
-      <span>{isPending ? 'Authorizing…' : 'Authorize'}</span>
-    </Button>
-  )
-}

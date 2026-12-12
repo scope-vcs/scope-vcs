@@ -262,9 +262,14 @@ test('signed-in private stack navigation preserves the pin across parent extensi
   }
 })
 
-test('the sign-in form signs a collaborator in with a Clerk test code', async () => {
-  const session = await signInThroughForm(browser, collaborators.contributor)
-  assert.deepEqual(session.pageErrors, [])
-  await closeSession(session)
+test('Clerk sign-in returns a collaborator to the account settings they requested', async () => {
+  const session = await signInThroughForm(browser, collaborators.contributor, '/settings')
+  try {
+    await session.page.waitForURL(`${baseUrl}/settings`)
+    await session.page.getByText(`@${collaborators.contributor.handle}`, { exact: true }).first().waitFor()
+    assert.deepEqual(session.pageErrors, [])
+  } finally {
+    await closeSession(session)
+  }
 })
 

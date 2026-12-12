@@ -146,10 +146,10 @@ async function signInOnce(browser, collaborator) {
   return session
 }
 
-export async function signInThroughForm(browser, collaborator, contextOptions) {
-  const session = await newSession(browser, contextOptions)
+export async function signInThroughForm(browser, collaborator, destination) {
+  const session = await newSession(browser)
   const { page } = session
-  await page.goto(`${baseUrl}/sign-in`)
+  await page.goto(`${baseUrl}${destination}`)
   await page.getByRole('textbox', { name: 'Email address', exact: true }).fill(collaborator.email)
   const codeSent = page.waitForResponse((response) => response.url().includes('/prepare_first_factor') && response.ok())
   await page.getByRole('button', { name: 'Continue', exact: true }).click()
