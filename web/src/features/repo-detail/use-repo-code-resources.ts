@@ -6,18 +6,17 @@ import type {
 import { displayRouteFilePath } from '@/lib/route-file'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { loadRepoContent, loadRepoFile } from '@/routes/-repo-code-actions'
-import { useAuth } from '@clerk/tanstack-react-start'
 import { useCallback, useMemo } from 'react'
 import { repoContentCacheKey, repoContentResource } from './repo-content-cache'
 import { loadRepoFileWhenReady, repositoryLandingPath } from './repo-code-route-data'
 import { repoFileCacheKey, repoFileResource } from './repo-file-cache'
 import type { RepoFile } from './repo-file-highlight'
-import { repoResourceScope } from './repo-resource-scope'
 import {
   repositoryVersionSearch,
   type RepositoryVersion,
 } from './repository-version'
 import { useViewingAs } from './use-viewing-as'
+import { useRepoScope } from './repo-layout-context'
 
 type RepoCodeParams = { owner: string; repo: string }
 
@@ -57,9 +56,8 @@ export function useRepoCodeResources({
   repo: RepoSummaryResponse
   version: RepositoryVersion
 }) {
-  const { userId, isLoaded } = useAuth()
   const { view } = useViewingAs()
-  const scope = isLoaded ? repoResourceScope(repo, userId ?? null) : null
+  const scope = useRepoScope(repo)
   const { owner, repo: repoName } = params
   const refreshVersion = repoCodeRefreshVersion(repo, version)
   const { contentIdentity } = repoCodeCacheKeys(repo, scope, view, null, version)

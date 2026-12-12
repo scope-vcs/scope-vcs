@@ -12,7 +12,7 @@ import {
 import { loadRepoSettingsData, startRepoGitHubAuthorization } from '@/routes/-repo-settings-actions'
 import { useAuth } from '@clerk/tanstack-react-start'
 import { useCallback, useMemo, useState } from 'react'
-import { useRepoLayout } from '../repo-detail/repo-layout-context'
+import { useRepoLayout, useRepoScope } from '../repo-detail/repo-layout-context'
 import { repoResourceScope } from '../repo-detail/repo-resource-scope'
 import { RunsPageError } from './runs-page-error'
 import { RunsPagePending } from './runs-page-pending'
@@ -25,9 +25,8 @@ import { openGitHubAuthorization } from '../github/github-authorization'
 import { type RepoSettingsData, repoSettingsResource } from '../repo-detail/repo-settings-resource'
 
 export function RepositoryRunsRoute({ params }: { params: RepoParams }) {
-  const { userId, isLoaded } = useAuth()
   const { repo } = useRepoLayout()
-  const scope = isLoaded ? repoResourceScope(repo, userId ?? null) : null
+  const scope = useRepoScope(repo)
   const { owner, repo: repoName } = params
   const page = useCachedResource({
     fallbackError: 'Runs are unavailable.',

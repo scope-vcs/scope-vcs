@@ -1,8 +1,4 @@
-import type {
-  RepositoryInviteLinkResponse,
-  RepositoryInviteResponse,
-  RepositoryMemberPermissions,
-} from '@/api/types.generated'
+import type { RepositoryInviteResponse } from '@/api/types.generated'
 import { CopyableCodeBlock } from '@/components/copyable-code-block'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -14,22 +10,14 @@ import { RemovableRowList, RemoveButton, type RowActions } from './removable-row
 import { emailActionLabel, invitationDetail, notEmailedNotice } from './repo-invite-model'
 import { permissionSummaryText } from './repo-member-permission-model'
 import { useRepoViews } from './repo-layout-context'
+import type { RepoCollaborationActions } from './repo-members-section'
 
 export function InvitationList({
-  createInviteLink,
-  deleteInvite,
+  actions: { createInvite, createInviteLink, deleteInvite, sendInviteEmail },
   invites,
-  sendInviteEmail,
-  sendNewInvitation,
 }: {
-  createInviteLink: (inviteId: string) => Promise<RepositoryInviteLinkResponse>
-  deleteInvite: (inviteId: string) => Promise<RepositoryInviteResponse>
+  actions: RepoCollaborationActions
   invites: RepositoryInviteResponse[]
-  sendInviteEmail: (inviteId: string) => Promise<RepositoryInviteResponse>
-  sendNewInvitation: (input: {
-    email: string
-    permissions: RepositoryMemberPermissions
-  }) => Promise<RepositoryInviteResponse>
 }) {
   const [uncopiedLink, setUncopiedLink] = useState<string | null>(null)
   const views = useRepoViews()
@@ -47,7 +35,7 @@ export function InvitationList({
   }
 
   async function sendNew(invite: RepositoryInviteResponse) {
-    const created = await sendNewInvitation({
+    const created = await createInvite({
       email: invite.invited_email,
       permissions: invite.permissions,
     })

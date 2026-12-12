@@ -213,11 +213,6 @@
   color: var(--foreground);
 }
 
-.request-workspace-asks-more:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-}
-
 .request-workspace-asks-more svg {
   width: 13px;
   height: 13px;
