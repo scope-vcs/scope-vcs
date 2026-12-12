@@ -1,9 +1,5 @@
 use super::storage;
-use crate::{
-    background_work::{BackgroundLoop, BackgroundWork, Cadence, Readiness},
-    error::ApiError,
-    state::AppState,
-};
+use crate::{background_work::StopSignal, error::ApiError, state::AppState};
 use scope_postgres::db::{NativeInlineCandidate, NativeInlineReplacement, NativeRotationCursor};
 use scope_vcs::{
     Incarnation, MasterKeyRing, VcsError, derive_zone_kek, inline_key_version, seal_inline_object,
@@ -12,7 +8,6 @@ use std::{collections::BTreeMap, time::Duration};
 
 const ROTATION_ROWS: u64 = 64;
 const ROTATION_BYTES: u64 = 2 * 1024 * 1024;
-const ROTATION_DELAY: Duration = Duration::from_secs(1);
 const ROTATION_IDLE: Duration = Duration::from_secs(15 * 60);
 
 type Replacements = BTreeMap<(String, String), Vec<NativeInlineReplacement>>;
@@ -106,45 +101,22 @@ pub(crate) async fn rotate_inline_page(
     failure.map_or(Ok(rotated), Err)
 }
 
-impl BackgroundWork {
-    pub(crate) fn start_inline_rotation(&mut self) {
-        let stopping = self.stopping();
-        self.spawn_with_progress(
-            BackgroundLoop {
-                name: "native VCS inline key rotation",
-                cadence: Cadence::AfterPass {
-                    delay: ROTATION_DELAY,
-                    wakeup: None,
-                },
-                readiness: Readiness::SchemaRequired,
-            },
-            NativeRotationCursor::default(),
-            move |state, mut after| {
-                let mut stopped = stopping.clone();
-                async move {
-                    match rotate_inline_page(&state, &mut after, ROTATION_ROWS, ROTATION_BYTES)
-                        .await
-                    {
-                        Ok(rotated) => {
-                            if rotated > 0 {
-                                tracing::info!(
-                                    rotated,
-                                    version = state.vcs_master_keys.active().key_version(),
-                                    "rotated native VCS inline objects"
-                                );
-                            }
-                            if rotated == 0 {
-                                tokio::select! {
-                                    _ = stopped.set() => (),
-                                    _ = tokio::time::sleep(ROTATION_IDLE) => (),
-                                }
-                            }
-                            (after, Ok(()))
-                        }
-                        Err(error) => (after, Err(error)),
-                    }
-                }
-            },
-        );
+pub(crate) async fn rotate_inline_pass(
+    state: AppState,
+    mut after: NativeRotationCursor,
+    mut stopped: StopSignal,
+) -> (NativeRotationCursor, Result<(), ApiError>) {
+    match rotate_inline_page(&state, &mut after, ROTATION_ROWS, ROTATION_BYTES).await {
+        Ok(0) => tokio::select! {
+            _ = stopped.set() => (),
+            _ = tokio::time::sleep(ROTATION_IDLE) => (),
+        },
+        Ok(rotated) => tracing::info!(
+            rotated,
+            version = state.vcs_master_keys.active().key_version(),
+            "rotated native VCS inline objects"
+        ),
+        Err(error) => return (after, Err(error)),
     }
+    (after, Ok(()))
 }

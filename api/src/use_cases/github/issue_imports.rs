@@ -1,5 +1,3 @@
-use crate::after_commit::Wakeup;
-use crate::background_work::{BackgroundLoop, BackgroundWork, Cadence, Readiness};
 use crate::{
     auth::tokens::random_token,
     error::ApiError,
@@ -18,9 +16,7 @@ use scope_domain::{
     requests::GitHubIssueImportResult,
 };
 use scope_postgres::db::ImportGitHubIssueCommand;
-use std::time::Duration;
 
-const POLL_INTERVAL: Duration = Duration::from_secs(10);
 const LEASE_SECS: u64 = 10 * 60;
 const ISSUES_PER_ANNOUNCEMENT: usize = 25;
 const REPOSITORY_UNREACHABLE: &str =
@@ -197,21 +193,5 @@ fn github_failure(error: ApiError) -> JobFailure {
     match error.retry_at_unix() {
         Some(_) => error.into(),
         None => JobFailure::Retry(error.into_operator_diagnostic()),
-    }
-}
-
-impl BackgroundWork {
-    pub(crate) fn start_github_issue_imports(&mut self) {
-        self.spawn(
-            BackgroundLoop {
-                name: "GitHub issue import pass",
-                cadence: Cadence::AfterPass {
-                    delay: POLL_INTERVAL,
-                    wakeup: Some(Wakeup::GitHubIssueImports),
-                },
-                readiness: Readiness::SchemaRequired,
-            },
-            |state| async move { import_due_github_issues(&state, unix_now()?).await },
-        );
     }
 }

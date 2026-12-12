@@ -34,13 +34,7 @@ pub(crate) async fn start_cli_browser_login(
         .cli_auth()
         .start_browser_login(&app_origin, &request.callback_url, unix_now()?)
         .await?;
-
-    Ok(Json(BrowserLoginStartResponse {
-        request_id: login.request_id,
-        request_secret: login.request_secret,
-        authorization_url: login.authorization_url,
-        expires_at_unix: login.expires_at_unix,
-    }))
+    Ok(Json(login))
 }
 
 pub(crate) async fn complete_cli_browser_login(
@@ -85,12 +79,7 @@ pub(crate) async fn exchange_cli_browser_login(
         &token.identity.user_id,
         CliSessionMethod::Browser,
     ))]);
-
-    Ok(Json(CliSessionTokenResponse {
-        session_token: token.session_token,
-        expires_at_unix: token.expires_at_unix,
-        identity: token.identity.into(),
-    }))
+    Ok(Json(token))
 }
 
 pub(crate) async fn create_cli_exchange_grant(
@@ -102,11 +91,7 @@ pub(crate) async fn create_cli_exchange_grant(
         .cli_auth()
         .create_exchange_grant(&user, unix_now()?)
         .await?;
-
-    Ok(Json(CliExchangeGrantResponse {
-        exchange_token: grant.exchange_token,
-        expires_at_unix: grant.expires_at_unix,
-    }))
+    Ok(Json(grant))
 }
 
 pub(crate) async fn exchange_cli_grant(
@@ -121,12 +106,7 @@ pub(crate) async fn exchange_cli_grant(
         &token.identity.user_id,
         CliSessionMethod::ExchangeGrant,
     ))]);
-
-    Ok(Json(CliSessionTokenResponse {
-        session_token: token.session_token,
-        expires_at_unix: token.expires_at_unix,
-        identity: token.identity.into(),
-    }))
+    Ok(Json(token))
 }
 
 pub(crate) async fn list_cli_sessions(

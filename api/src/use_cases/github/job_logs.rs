@@ -1,6 +1,5 @@
 use super::workflow_jobs::publish;
 use crate::after_commit::{AfterCommit, Wakeup};
-use crate::background_work::{BackgroundLoop, BackgroundWork, Cadence, Readiness};
 use crate::repo_events::{DeliveredRepoEvent, RepoChangeEvent, RepoChangeKind};
 use crate::{error::ApiError, persistence::unix_now, state::AppState};
 use scope_domain::{
@@ -13,7 +12,6 @@ use tokio::sync::broadcast;
 
 const READ_BATCH_SIZE: u64 = 10;
 const READ_LEASE_SECS: u64 = 5 * 60;
-const POLL_INTERVAL: Duration = Duration::from_secs(30);
 pub(crate) const JOB_LOG_WAIT: Duration = Duration::from_secs(2);
 
 pub(crate) enum GitHubJobLogRead {
@@ -168,10 +166,12 @@ async fn queue(state: &AppState, github_job_ids: &[u64], now_unix: u64) -> Resul
     Ok(())
 }
 
-pub(crate) async fn read_due_github_job_logs_once(
-    state: &AppState,
-    now_unix: u64,
-) -> Result<usize, ApiError> {
+pub(crate) async fn read_due_github_job_logs(state: &AppState) -> Result<(), ApiError> {
+    while read_due_github_job_logs_once(state, unix_now()?).await? as u64 == READ_BATCH_SIZE {}
+    Ok(())
+}
+
+async fn read_due_github_job_logs_once(state: &AppState, now_unix: u64) -> Result<usize, ApiError> {
     let repositories = state.metadata.repositories();
     let started = std::time::Instant::now();
     let clock = || now_unix.saturating_add(started.elapsed().as_secs());
@@ -257,27 +257,4 @@ async fn read_log(
         .await?;
     publish(state, &connection, job.github_run_id).await?;
     Ok(LogReadOutcome::Settled)
-}
-
-impl BackgroundWork {
-    pub(crate) fn start_github_job_log_reads(&mut self) {
-        self.spawn(
-            BackgroundLoop {
-                name: "GitHub job log read pass",
-                cadence: Cadence::AfterPass {
-                    delay: POLL_INTERVAL,
-                    wakeup: Some(Wakeup::GitHubJobLogs),
-                },
-                readiness: Readiness::SchemaRequired,
-            },
-            |state| async move {
-                loop {
-                    let claimed = read_due_github_job_logs_once(&state, unix_now()?).await?;
-                    if claimed as u64 != READ_BATCH_SIZE {
-                        return Ok(());
-                    }
-                }
-            },
-        );
-    }
 }

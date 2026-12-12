@@ -10,10 +10,7 @@ pub(crate) use request_diff::{
 };
 
 use crate::{
-    after_commit::AfterCommit,
-    background_work::{BackgroundLoop, BackgroundWork, Cadence, Readiness, StopSignal},
-    error::ApiError,
-    state::AppState,
+    after_commit::AfterCommit, background_work::StopSignal, error::ApiError, state::AppState,
 };
 use scope_domain::{
     dependency_analysis::DEPENDENCY_ANALYZER_VERSION, dependency_graph::DependencyGraph,
@@ -24,20 +21,16 @@ use scope_postgres::{
     error::{PostgresError, PostgresErrorKind},
 };
 use scope_service_runtime::unix_now;
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use tracing::Instrument as _;
 
-const WORKERS: usize = 2;
+pub(crate) const WORKERS: usize = 2;
 const LEASE_SECONDS: u64 = 60;
 const HEARTBEAT: Duration = Duration::from_secs(5);
 const ANALYSIS_TIMEOUT: Duration = Duration::from_secs(300);
 const BACKFILL_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const BACKFILL_BATCH_SIZE: usize = 10;
-const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const RETRYABLE_FAILURE: &str = "Dependency check could not finish. It will retry automatically.";
 const TERMINAL_FAILURE: &str =
     "Dependency check cannot analyze this commit. It runs again when the repository changes.";
@@ -50,48 +43,23 @@ enum PollOutcome {
 }
 
 #[derive(Default)]
-struct Queue {
+pub(crate) struct Queue {
     active: Mutex<[Option<String>; WORKERS]>,
     next_backfill: Mutex<Option<Instant>>,
 }
 
-impl BackgroundWork {
-    pub(crate) fn start_dependency_analysis(&mut self) {
-        let queue = Arc::new(Queue::default());
-        for worker in 0..WORKERS {
-            let stop = self.stopping();
-            let queue = queue.clone();
-            self.spawn(
-                BackgroundLoop {
-                    name: "dependency analysis",
-                    cadence: Cadence::AfterPass {
-                        delay: POLL_INTERVAL,
-                        wakeup: None,
-                    },
-                    readiness: Readiness::SchemaRequired,
-                },
-                move |state| {
-                    let stop = stop.clone();
-                    let queue = queue.clone();
-                    async move {
-                        analyze_until_idle(&state, &queue, worker, &stop)
-                            .await
-                            .map_err(|error| ApiError::internal_message(format!("{error:#}")))
-                    }
-                },
-            );
-        }
-    }
-}
-
-async fn analyze_until_idle(
+pub(crate) async fn analyze_until_idle(
     state: &AppState,
     queue: &Queue,
     worker: usize,
     stop: &StopSignal,
-) -> anyhow::Result<()> {
-    while !stop.is_set() && process_next(state, queue, worker, stop).await? == PollOutcome::Worked {
-    }
+) -> Result<(), ApiError> {
+    while !stop.is_set()
+        && process_next(state, queue, worker, stop)
+            .await
+            .map_err(|error| ApiError::internal_message(format!("{error:#}")))?
+            == PollOutcome::Worked
+    {}
     Ok(())
 }
 

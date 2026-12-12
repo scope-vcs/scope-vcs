@@ -1,5 +1,4 @@
 use crate::after_commit::{AfterCommit, Wakeup};
-use crate::background_work::{BackgroundLoop, BackgroundWork, Cadence, Readiness};
 use crate::{
     error::ApiError,
     github::{GitHubPullReview, GitHubPullReviewComment, webhook::GitHubReviewDelivery},
@@ -28,14 +27,10 @@ use scope_postgres::db::{
     GitHubReviewImportJob, GitHubThreadTransition, ImportGitHubReviewCommand,
     QueueGitHubReviewImport, SkipGitHubReview, TransitionGitHubDiscussionCommand,
 };
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::Duration,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 mod authors;
 
-const POLL_INTERVAL: Duration = Duration::from_secs(30);
 const BATCH_SIZE: u64 = 10;
 const LEASE_SECS: u64 = 5 * 60;
 
@@ -543,21 +538,5 @@ async fn publish(state: &AppState, request: &Request, discussions: &[RequestDisc
             discussion.last_activity_position,
             request.view.clone(),
         )]);
-    }
-}
-
-impl BackgroundWork {
-    pub(crate) fn start_github_review_imports(&mut self) {
-        self.spawn(
-            BackgroundLoop {
-                name: "GitHub review import pass",
-                cadence: Cadence::AfterPass {
-                    delay: POLL_INTERVAL,
-                    wakeup: Some(Wakeup::GitHubReviewImports),
-                },
-                readiness: Readiness::SchemaRequired,
-            },
-            |state| async move { import_due_github_reviews(&state, unix_now()?).await },
-        );
     }
 }

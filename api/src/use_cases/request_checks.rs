@@ -1,11 +1,5 @@
 use crate::after_commit::{AfterCommit, Wakeup};
-use crate::{
-    background_work::{BackgroundLoop, BackgroundWork, Cadence, Readiness},
-    error::ApiError,
-    persistence::unix_now,
-    state::AppState,
-    vcs::github_export,
-};
+use crate::{error::ApiError, persistence::unix_now, state::AppState, vcs::github_export};
 use scope_domain::{
     repository::{RepoRecord, RepositoryIncarnation},
     requests::{
@@ -19,7 +13,7 @@ use scope_domain::{
 use scope_postgres::db::{
     RebuildCheckCommitCommand, RecordRequestChecksCommand, RequestChecksMutation, RequestListRow,
 };
-use std::{collections::HashMap, future::Future, time::Duration};
+use std::{collections::HashMap, future::Future};
 
 mod single_flight;
 mod workflow_changes;
@@ -27,8 +21,6 @@ mod workflow_changes;
 pub(crate) use single_flight::CheckRefreshes;
 
 use workflow_changes::changes_github_workflow_files;
-
-const CHECK_RECOVERY_INTERVAL: Duration = Duration::from_secs(30);
 
 struct RequestCheckSource<'a> {
     request: &'a Request,
@@ -503,28 +495,6 @@ pub(crate) struct RequestCheckRecoveryCursor {
 }
 
 const RECOVERY_BATCH_SIZE: u64 = 8;
-
-impl BackgroundWork {
-    pub(crate) fn start_request_check_recovery(&mut self) {
-        self.spawn_with_progress(
-            BackgroundLoop {
-                name: "request check recovery",
-                cadence: Cadence::AfterPass {
-                    delay: CHECK_RECOVERY_INTERVAL,
-                    wakeup: None,
-                },
-                readiness: Readiness::SchemaRequired,
-            },
-            RequestCheckRecoveryCursor::default(),
-            |state, mut cursor| async move {
-                let result = reconcile_request_checks_once(&state, &mut cursor)
-                    .await
-                    .map(drop);
-                (cursor, result)
-            },
-        );
-    }
-}
 
 pub(crate) async fn reconcile_request_checks_once(
     state: &AppState,

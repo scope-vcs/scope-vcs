@@ -2,7 +2,10 @@ use super::{
     cache::{AuthCache, CachedCliSession},
     tokens::{random_token, token_hash},
 };
-use crate::error::ApiError;
+use crate::{error::ApiError, http::responses::CliExchangeGrantResponse};
+use scope_api_contract::{
+    BrowserLoginStartResponse, CliSessionTokenResponse, DeviceLoginStartResponse,
+};
 use scope_domain::{
     account::SessionIdentity,
     account::UserAccount,
@@ -36,14 +39,6 @@ pub(crate) struct CliAuthService {
     cache: AuthCache,
 }
 
-pub(crate) struct DeviceLoginStart {
-    pub device_code: String,
-    pub user_code: String,
-    pub verification_url: String,
-    pub expires_at_unix: u64,
-    pub poll_interval_secs: u64,
-}
-
 pub(crate) enum DeviceLoginPoll {
     Pending {
         expires_at_unix: u64,
@@ -55,24 +50,6 @@ pub(crate) enum DeviceLoginPoll {
     },
 }
 
-pub(crate) struct BrowserLoginStart {
-    pub request_id: String,
-    pub request_secret: String,
-    pub authorization_url: String,
-    pub expires_at_unix: u64,
-}
-
-pub(crate) struct CliExchangeGrant {
-    pub exchange_token: String,
-    pub expires_at_unix: u64,
-}
-
-pub(crate) struct CliSessionToken {
-    pub session_token: String,
-    pub expires_at_unix: u64,
-    pub identity: SessionIdentity,
-}
-
 impl CliAuthService {
     pub(crate) fn new(store: AuthStore, cache: AuthCache) -> Self {
         Self { store, cache }
@@ -82,7 +59,7 @@ impl CliAuthService {
         &self,
         app_origin: &str,
         now_unix: u64,
-    ) -> Result<DeviceLoginStart, ApiError> {
+    ) -> Result<DeviceLoginStartResponse, ApiError> {
         let device_code =
             random_token(CLI_DEVICE_CODE_PREFIX, "failed to generate CLI device code")?;
         let user_code = random_user_code()?;
@@ -98,7 +75,7 @@ impl CliAuthService {
                 now_unix,
             )
             .await?;
-        Ok(DeviceLoginStart {
+        Ok(DeviceLoginStartResponse {
             device_code,
             user_code,
             verification_url: format!("{}/cli-login", app_origin.trim_end_matches('/')),
@@ -254,7 +231,7 @@ impl CliAuthService {
         app_origin: &str,
         callback_url: &str,
         now_unix: u64,
-    ) -> Result<BrowserLoginStart, ApiError> {
+    ) -> Result<BrowserLoginStartResponse, ApiError> {
         validate_loopback_callback_url(callback_url)?;
         let request_id = random_token(
             CLI_BROWSER_LOGIN_ID_PREFIX,
@@ -278,7 +255,7 @@ impl CliAuthService {
                 now_unix,
             )
             .await?;
-        Ok(BrowserLoginStart {
+        Ok(BrowserLoginStartResponse {
             request_id,
             request_secret,
             authorization_url,
@@ -313,7 +290,7 @@ impl CliAuthService {
         request_secret: &str,
         callback_code: &str,
         now_unix: u64,
-    ) -> Result<CliSessionToken, ApiError> {
+    ) -> Result<CliSessionTokenResponse, ApiError> {
         let (session_token, session) = new_cli_session(now_unix)?;
         let expires_at_unix = session.expires_at_unix;
         let identity = self
@@ -326,10 +303,10 @@ impl CliAuthService {
                 now_unix,
             )
             .await?;
-        Ok(CliSessionToken {
+        Ok(CliSessionTokenResponse {
             session_token,
             expires_at_unix,
-            identity,
+            identity: identity.into(),
         })
     }
 
@@ -337,7 +314,7 @@ impl CliAuthService {
         &self,
         user: &UserAccount,
         now_unix: u64,
-    ) -> Result<CliExchangeGrant, ApiError> {
+    ) -> Result<CliExchangeGrantResponse, ApiError> {
         self.create_exchange_grant_with_ttl(user, now_unix, CLI_EXCHANGE_GRANT_TTL_SECS)
             .await
     }
@@ -347,7 +324,7 @@ impl CliAuthService {
         &self,
         user: &UserAccount,
         now_unix: u64,
-    ) -> Result<CliExchangeGrant, ApiError> {
+    ) -> Result<CliExchangeGrantResponse, ApiError> {
         self.create_exchange_grant_with_ttl(user, now_unix, STAGING_SMOKE_EXCHANGE_GRANT_TTL_SECS)
             .await
     }
@@ -357,7 +334,7 @@ impl CliAuthService {
         user: &UserAccount,
         now_unix: u64,
         ttl_secs: u64,
-    ) -> Result<CliExchangeGrant, ApiError> {
+    ) -> Result<CliExchangeGrantResponse, ApiError> {
         let exchange_token = random_token(
             CLI_EXCHANGE_GRANT_PREFIX,
             "failed to generate CLI exchange token",
@@ -374,7 +351,7 @@ impl CliAuthService {
                 now_unix,
             )
             .await?;
-        Ok(CliExchangeGrant {
+        Ok(CliExchangeGrantResponse {
             exchange_token,
             expires_at_unix,
         })
@@ -384,17 +361,17 @@ impl CliAuthService {
         &self,
         exchange_token: &str,
         now_unix: u64,
-    ) -> Result<CliSessionToken, ApiError> {
+    ) -> Result<CliSessionTokenResponse, ApiError> {
         let (session_token, session) = new_cli_session(now_unix)?;
         let expires_at_unix = session.expires_at_unix;
         let identity = self
             .store
             .exchange_cli_grant_by_hash(&token_hash(exchange_token), session, now_unix)
             .await?;
-        Ok(CliSessionToken {
+        Ok(CliSessionTokenResponse {
             session_token,
             expires_at_unix,
-            identity,
+            identity: identity.into(),
         })
     }
 }

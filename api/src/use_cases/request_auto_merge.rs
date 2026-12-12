@@ -1,6 +1,5 @@
 use crate::after_commit::{AfterCommit, Wakeup};
 use crate::{
-    background_work::{BackgroundLoop, BackgroundWork, Cadence, Readiness},
     error::{ApiError, ErrorKind},
     persistence::unix_now,
     persistence_ids::generate_prefixed_id,
@@ -20,9 +19,6 @@ use scope_domain::{
 };
 use scope_postgres::db::{AuthorizeRequestAutoMergeCommand, CancelRequestAutoMergeCommand};
 use scope_product_analytics::{EventSource, ProductEvent};
-use std::time::Duration;
-
-const RECONCILE_INTERVAL: Duration = Duration::from_secs(5);
 
 pub(crate) struct AutoMergeActor<'a> {
     pub(crate) user_id: &'a str,
@@ -111,22 +107,6 @@ async fn publish_change(state: &AppState, intent: &RequestAutoMergeIntent) -> Re
 const CLAIM_SECONDS: u64 = 10 * 60;
 const BATCH_SIZE: u64 = 8;
 const CHECK_AGAIN_SECONDS: u64 = 5;
-
-impl BackgroundWork {
-    pub(crate) fn start_request_auto_merge(&mut self) {
-        self.spawn(
-            BackgroundLoop {
-                name: "request auto-merge reconciliation",
-                cadence: Cadence::AfterPass {
-                    delay: RECONCILE_INTERVAL,
-                    wakeup: Some(Wakeup::AutoMerge),
-                },
-                readiness: Readiness::SchemaRequired,
-            },
-            |state| async move { reconcile_once(&state, unix_now()?).await },
-        );
-    }
-}
 
 pub(crate) async fn reconcile_once(state: &AppState, now_unix: u64) -> Result<usize, ApiError> {
     let claims = state

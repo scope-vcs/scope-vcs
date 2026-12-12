@@ -3,9 +3,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use scope_api_contract::{
-    CAPACITY_EXHAUSTED_MESSAGE, ErrorCode, ErrorFields, ErrorResponse, SERVICE_UNAVAILABLE_MESSAGE,
-};
+use scope_api_contract::{ErrorCode, ErrorFields, ErrorResponse, SERVICE_UNAVAILABLE_MESSAGE};
 
 pub(crate) use scope_service_runtime::http::ErrorKind;
 
@@ -80,14 +78,6 @@ impl ApiError {
 
     fn temporarily_unavailable(message: impl Into<String>) -> Self {
         Self::new(ErrorKind::ServiceUnavailable, message)
-    }
-
-    fn capacity_exhausted(diagnostic: impl Into<String>) -> Self {
-        Self::from_diagnostic(
-            ErrorKind::TooManyRequests,
-            CAPACITY_EXHAUSTED_MESSAGE,
-            diagnostic,
-        )
     }
 
     fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
@@ -236,32 +226,6 @@ impl From<scope_domain::error::DomainError> for ApiError {
     }
 }
 
-impl From<scope_storage::ObjectStoreError> for ApiError {
-    fn from(error: scope_storage::ObjectStoreError) -> Self {
-        use scope_storage::ObjectStoreErrorKind;
-
-        match error.kind {
-            ObjectStoreErrorKind::CapacityExhausted => Self::capacity_exhausted(error.message),
-            ObjectStoreErrorKind::Integrity | ObjectStoreErrorKind::Internal => {
-                Self::internal_message(error.message)
-            }
-            ObjectStoreErrorKind::NotFound => Self::from_diagnostic(
-                ErrorKind::NotFound,
-                "stored content was not found",
-                error.message,
-            ),
-            ObjectStoreErrorKind::PayloadTooLarge => Self::from_diagnostic(
-                ErrorKind::PayloadTooLarge,
-                "stored content exceeds the supported size limit",
-                error.message,
-            ),
-            ObjectStoreErrorKind::ServiceUnavailable => {
-                Self::infrastructure_unavailable(error.message)
-            }
-        }
-    }
-}
-
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, body) = self.into_public_parts();
@@ -341,13 +305,6 @@ mod tests {
                     "git upload-pack exited 128: fatal: repository secret.git not found",
                 ),
                 "secret.git",
-                StatusCode::SERVICE_UNAVAILABLE,
-            ),
-            (
-                ApiError::from(scope_storage::ObjectStoreError::service_unavailable(
-                    "S3 endpoint https://objects.internal.example timed out",
-                )),
-                "objects.internal.example",
                 StatusCode::SERVICE_UNAVAILABLE,
             ),
         ];

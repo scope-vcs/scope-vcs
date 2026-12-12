@@ -9,7 +9,6 @@ pub(crate) const SCOPE_RUNTIME_ROLE_ENV: &str = "SCOPE_RUNTIME_ROLE";
 pub(crate) const SCOPE_REPO_ROOT_ENV: &str = "SCOPE_REPO_ROOT";
 pub(crate) const SCOPE_DATA_DIR_ENV: &str = "SCOPE_DATA_DIR";
 pub(crate) const SCOPE_OBJECT_ENCRYPTION_KEY_ENV: &str = "SCOPE_OBJECT_ENCRYPTION_KEY";
-pub(crate) const SCOPE_OBJECT_STORE_MAX_BYTES_ENV: &str = "SCOPE_OBJECT_STORE_MAX_BYTES";
 pub(crate) const SCOPE_NATIVE_VCS_HISTORY_KEEP_SEQS_ENV: &str =
     "SCOPE_NATIVE_VCS_HISTORY_KEEP_SEQS";
 pub(crate) const SCOPE_NATIVE_VCS_HISTORY_KEEP_DAYS_ENV: &str =
@@ -30,7 +29,6 @@ pub(crate) const GIT_RECEIVE_PACK: &str = "git-receive-pack";
 pub(crate) const AWAITING_FIRST_PUSH_GIT_ERROR: &str = "repo is awaiting its first push";
 pub(crate) const MAX_RECEIVE_PACK_BYTES: usize = 512 * 1024 * 1024;
 pub(crate) const MAX_UPLOAD_PACK_BYTES: usize = 64 * 1024 * 1024;
-pub(crate) const DEFAULT_MAX_OBJECT_BYTES: usize = 128 * 1024 * 1024;
 
 pub(crate) fn git_public_url_from_env(local_fallback: Option<&str>) -> anyhow::Result<String> {
     git_public_url(env::var(SCOPE_API_PUBLIC_URL_ENV)?, local_fallback)
@@ -104,10 +102,6 @@ pub(crate) fn native_vcs_history_window_from_env() -> anyhow::Result<NativeHisto
 
 pub(crate) fn non_empty_env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
-}
-
-pub(crate) fn max_object_bytes_from_env() -> anyhow::Result<usize> {
-    parse_positive_usize_env(SCOPE_OBJECT_STORE_MAX_BYTES_ENV, DEFAULT_MAX_OBJECT_BYTES)
 }
 
 pub(crate) fn metadata_pool_config_from_env() -> anyhow::Result<MetadataPoolConfig> {

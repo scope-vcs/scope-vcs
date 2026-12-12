@@ -1,4 +1,16 @@
-use crate::{after_commit::Wakeup, error::ApiError, runtime_role::RuntimeRole, state::AppState};
+use crate::{
+    after_commit::Wakeup,
+    dependency_analysis,
+    error::ApiError,
+    persistence::unix_now,
+    retention,
+    runtime_role::RuntimeRole,
+    state::AppState,
+    use_cases::{
+        clerk_user_deletion, github, invite_email_delivery, request_auto_merge, request_checks,
+    },
+    vcs::{compaction, replacement, rotation},
+};
 use std::{future::Future, sync::Arc, time::Duration};
 use tokio::{
     sync::{Notify, watch},
@@ -33,7 +45,7 @@ impl BackgroundWakeups {
     }
 }
 
-pub(crate) enum Cadence {
+enum Cadence {
     AfterPass {
         delay: Duration,
         wakeup: Option<Wakeup>,
@@ -44,15 +56,21 @@ pub(crate) enum Cadence {
     },
 }
 
-pub(crate) enum Readiness {
-    SchemaRequired,
-    Ungated,
+struct BackgroundLoop {
+    name: &'static str,
+    cadence: Cadence,
+    schema_required: bool,
 }
 
-pub(crate) struct BackgroundLoop {
-    pub(crate) name: &'static str,
-    pub(crate) cadence: Cadence,
-    pub(crate) readiness: Readiness,
+fn after_pass(name: &'static str, delay_secs: u64, wakeup: Option<Wakeup>) -> BackgroundLoop {
+    BackgroundLoop {
+        name,
+        cadence: Cadence::AfterPass {
+            delay: Duration::from_secs(delay_secs),
+            wakeup,
+        },
+        schema_required: true,
+    }
 }
 
 #[derive(Clone)]
@@ -125,30 +143,132 @@ impl BackgroundWork {
     }
 
     fn start_global_workers(&mut self) {
-        self.start_retention();
-        self.start_invite_email_delivery();
-        self.start_github_webhook_deliveries();
-        self.start_github_pushes();
-        self.start_github_pull_requests();
-        self.start_github_run_imports();
-        self.start_github_issue_imports();
-        self.start_github_review_imports();
-        self.start_github_review_bot_statuses();
-        self.start_github_job_reads();
-        self.start_github_job_log_reads();
-        self.start_github_check_reconciliation();
-        self.start_clerk_user_deletion();
-        self.start_native_vcs_maintenance();
-        self.start_slab_replacement(
-            self.state.native_rollout.replace_slabs,
-            self.state.native_rollout.delete_retired,
-        );
-        if self.state.rotate_inline {
-            self.start_inline_rotation();
+        use github::{
+            check_results::reconcile_github_checks_once, issue_imports::import_due_github_issues,
+            job_logs::read_due_github_job_logs, pull_requests::run_due_github_pull_requests,
+            pushes::push_due_github_branches,
+            review_bot_statuses::reconcile_due_review_bot_statuses,
+            review_imports::import_due_github_reviews, run_imports::import_due_github_runs,
+            webhook_deliveries::process_due_github_deliveries,
+            workflow_jobs::retry_github_workflow_job_reads_once,
+            workflow_runs::retry_github_workflow_run_reads_once,
+        };
+        use tokio::time::MissedTickBehavior::{Burst, Delay, Skip};
+        macro_rules! due {
+            ($($name:literal, $secs:literal, $wakeup:ident => $pass:path;)*) => {$(
+                let pass = |state: AppState| async move { $pass(&state, unix_now()?).await };
+                self.after($name, $secs, Some(Wakeup::$wakeup), pass);
+            )*};
         }
-        self.start_request_check_recovery();
-        self.start_request_auto_merge();
-        self.start_dependency_analysis();
+        self.fixed("retention", 3600, Burst, false, |state| async move {
+            retention::apply_retention(&state).await
+        });
+        self.after(
+            "invite email delivery pass",
+            15,
+            Some(Wakeup::InviteEmails),
+            |state| async move {
+                invite_email_delivery::deliver_due_invite_emails(&state, &unix_now).await
+            },
+        );
+        self.after(
+            "GitHub webhook delivery pass",
+            30,
+            Some(Wakeup::GitHubWebhookDeliveries),
+            |state| async move { process_due_github_deliveries(&state, unix_now).await },
+        );
+        due! {
+            "GitHub push pass", 5, GitHubPushes => push_due_github_branches;
+            "GitHub pull request pass", 5, GitHubPullRequests => run_due_github_pull_requests;
+            "GitHub run import pass", 10, GitHubRunImports => import_due_github_runs;
+            "GitHub issue import pass", 10, GitHubIssueImports => import_due_github_issues;
+            "GitHub review import pass", 30, GitHubReviewImports => import_due_github_reviews;
+            "GitHub review bot status pass", 30, GitHubReviewBotStatuses =>
+                reconcile_due_review_bot_statuses;
+            "GitHub job read pass", 30, GitHubJobReads => retry_github_workflow_job_reads_once;
+        }
+        self.after(
+            "GitHub job log read pass",
+            30,
+            Some(Wakeup::GitHubJobLogs),
+            |state| async move { read_due_github_job_logs(&state).await },
+        );
+        self.fixed(
+            "GitHub check reconciliation",
+            30,
+            Skip,
+            true,
+            |state| async move {
+                let now = unix_now()?;
+                let checks = reconcile_github_checks_once(&state, now).await;
+                checks.and(retry_github_workflow_run_reads_once(&state, now).await)
+            },
+        );
+        let clerk = Some(Wakeup::ClerkUserDeletion);
+        self.after("Clerk user deletion pass", 30, clerk, |state| async move {
+            clerk_user_deletion::delete_due_clerk_users(&state, &unix_now).await
+        });
+        self.fixed(
+            "native VCS history archive",
+            3600,
+            Delay,
+            false,
+            |state| async move {
+                let processed = compaction::sweep_history(&state, state.native_vcs_history).await?;
+                tracing::debug!(processed, "native VCS history archive completed");
+                Ok(())
+            },
+        );
+        self.fixed(
+            "native VCS orphan slab sweep",
+            600,
+            Burst,
+            false,
+            |state| async move { compaction::sweep_orphan_slabs(&state).await },
+        );
+        if self.state.native_rollout.replace_slabs {
+            self.after("native VCS slab replacement", 2, None, |state| async move {
+                replacement::replace_one(&state).await
+            });
+        }
+        if self.state.native_rollout.delete_retired {
+            self.after(
+                "native VCS retired slab deletion",
+                600,
+                None,
+                |state| async move { compaction::reclaim_retired_slabs(&state).await },
+            );
+        }
+        if self.state.rotate_inline {
+            let stopping = self.stopping();
+            self.spawn_with_progress(
+                after_pass("native VCS inline key rotation", 1, None),
+                Default::default(),
+                move |state, after| rotation::rotate_inline_pass(state, after, stopping.clone()),
+            );
+        }
+        self.spawn_with_progress(
+            after_pass("request check recovery", 30, None),
+            request_checks::RequestCheckRecoveryCursor::default(),
+            |state, mut cursor| async move {
+                let result = request_checks::reconcile_request_checks_once(&state, &mut cursor);
+                let result = result.await.map(drop);
+                (cursor, result)
+            },
+        );
+        due! {
+            "request auto-merge reconciliation", 5, AutoMerge => request_auto_merge::reconcile_once;
+        }
+        let queue = Arc::new(dependency_analysis::Queue::default());
+        for worker in 0..dependency_analysis::WORKERS {
+            let (stop, queue) = (self.stopping(), queue.clone());
+            self.after("dependency analysis", 1, None, move |state| {
+                let (stop, queue) = (stop.clone(), queue.clone());
+                async move {
+                    dependency_analysis::analyze_until_idle(&state, &queue, worker, &stop).await
+                }
+            });
+        }
     }
 
     pub(crate) fn start_worker_wakeups(&mut self) {
@@ -186,7 +306,39 @@ impl BackgroundWork {
         }
     }
 
-    pub(crate) fn spawn<F, Fut, T>(&mut self, spec: BackgroundLoop, pass: F)
+    fn after<F, Fut, T>(&mut self, name: &'static str, secs: u64, wakeup: Option<Wakeup>, pass: F)
+    where
+        F: Fn(AppState) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T, ApiError>> + Send + 'static,
+    {
+        self.spawn(after_pass(name, secs, wakeup), pass);
+    }
+
+    fn fixed<F, Fut, T>(
+        &mut self,
+        name: &'static str,
+        period_secs: u64,
+        missed_ticks: MissedTickBehavior,
+        schema_required: bool,
+        pass: F,
+    ) where
+        F: Fn(AppState) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T, ApiError>> + Send + 'static,
+    {
+        let period = Duration::from_secs(period_secs);
+        let cadence = Cadence::Fixed {
+            period,
+            missed_ticks,
+        };
+        let spec = BackgroundLoop {
+            name,
+            cadence,
+            schema_required,
+        };
+        self.spawn(spec, pass);
+    }
+
+    fn spawn<F, Fut, T>(&mut self, spec: BackgroundLoop, pass: F)
     where
         F: Fn(AppState) -> Fut + Send + 'static,
         Fut: Future<Output = Result<T, ApiError>> + Send + 'static,
@@ -197,12 +349,8 @@ impl BackgroundWork {
         });
     }
 
-    pub(crate) fn spawn_with_progress<P, F, Fut>(
-        &mut self,
-        spec: BackgroundLoop,
-        initial: P,
-        pass: F,
-    ) where
+    fn spawn_with_progress<P, F, Fut>(&mut self, spec: BackgroundLoop, initial: P, pass: F)
+    where
         P: Clone + Send + 'static,
         F: Fn(AppState, P) -> Fut + Send + 'static,
         Fut: Future<Output = (P, Result<(), ApiError>)> + Send + 'static,
@@ -210,7 +358,7 @@ impl BackgroundWork {
         let BackgroundLoop {
             name,
             cadence,
-            readiness,
+            schema_required,
         } = spec;
         let state = self.state.clone();
         let mut stopped = self.stop.subscribe();
@@ -225,9 +373,8 @@ impl BackgroundWork {
                 let readiness_state = state.clone();
                 let unchanged = progress.clone();
                 let attempt = pass(state.clone(), progress.clone());
-                let gated = matches!(readiness, Readiness::SchemaRequired);
                 match tokio::spawn(async move {
-                    if gated
+                    if schema_required
                         && let Err(error) = readiness_state.metadata.admin().readiness_check().await
                     {
                         return (unchanged, Err(error.into()));

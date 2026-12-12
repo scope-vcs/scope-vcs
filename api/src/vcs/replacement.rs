@@ -1,45 +1,10 @@
 use super::storage::{self, Incarnation};
-use crate::{
-    background_work::{BackgroundLoop, BackgroundWork, Cadence, Readiness},
-    error::ApiError,
-    state::AppState,
-};
+use crate::{error::ApiError, state::AppState};
 use scope_postgres::db::{NativeSlabReplacement, NativeSlabWrite};
 use scope_storage::BackendErrorKind;
 use scope_vcs::{ObjectId, SlabReader, SlabWriter, VcsError, ZoneKek, blob_id, slab_storage_key};
-use std::{collections::BTreeMap, time::Duration};
+use std::collections::BTreeMap;
 use tokio::io::AsyncReadExt;
-
-impl BackgroundWork {
-    pub(crate) fn start_slab_replacement(&mut self, replace: bool, delete: bool) {
-        if replace {
-            self.spawn(
-                BackgroundLoop {
-                    name: "native VCS slab replacement",
-                    cadence: Cadence::AfterPass {
-                        delay: Duration::from_secs(2),
-                        wakeup: None,
-                    },
-                    readiness: Readiness::SchemaRequired,
-                },
-                |state| async move { replace_one(&state).await },
-            );
-        }
-        if delete {
-            self.spawn(
-                BackgroundLoop {
-                    name: "native VCS retired slab deletion",
-                    cadence: Cadence::AfterPass {
-                        delay: Duration::from_secs(600),
-                        wakeup: None,
-                    },
-                    readiness: Readiness::SchemaRequired,
-                },
-                |state| async move { super::compaction::reclaim_retired_slabs(&state).await },
-            );
-        }
-    }
-}
 
 pub(crate) async fn replace_one(state: &AppState) -> Result<(), ApiError> {
     let store = state.metadata.native_vcs();
