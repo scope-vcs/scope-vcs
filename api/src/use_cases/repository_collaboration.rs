@@ -45,17 +45,6 @@ pub(crate) fn record_invite_created<T>(
     )]);
 }
 
-pub(crate) fn map_committed_mutation<T, U>(
-    mutation: RepositoryCollaborationMutation<T>,
-    map: impl FnOnce(T) -> U,
-) -> RepositoryCollaborationMutation<U> {
-    RepositoryCollaborationMutation {
-        incarnation: mutation.incarnation,
-        change_version: mutation.change_version,
-        value: map(mutation.value),
-    }
-}
-
 pub(crate) async fn publish_committed_mutation<T>(
     state: &AppState,
     mutation: RepositoryCollaborationMutation<T>,

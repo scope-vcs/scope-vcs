@@ -1,7 +1,7 @@
 use crate::{
     auth::scope::optional_scope_user,
     error::ApiError,
-    repo_access::find_read_access,
+    http::extract::find_read_access,
     repo_events::{
         DeliveredRepoEvent, RepoChangeEvent, RepoChangeKind, RepoChangeReason,
         affects_repository_access, repository_change_event, synced_event, unix_now_ms,

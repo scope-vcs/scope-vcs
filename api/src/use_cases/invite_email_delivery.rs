@@ -1,7 +1,7 @@
 use crate::{
-    auth::tokens::{generate_repository_invite_token, random_token},
+    auth::{generate_repository_invite_token, random_token},
+    config::public_app_origin,
     error::ApiError,
-    http::origins::public_app_origin,
     invite_mailer::{InviteEmailMessage, InviteEmailOutcome},
     repo_events::RepoChangeReason,
     state::AppState,

@@ -1,5 +1,5 @@
 use crate::{
-    auth::viewer::Viewer,
+    auth::Viewer,
     error::ApiError,
     http::{
         file_diffs::formatted_file_diff,

@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    clerk_backend::ClerkUserDeletion, use_cases::clerk_user_deletion::delete_due_clerk_users,
+    clerk_backend::ClerkUserDeletion, use_cases::account_deletion::delete_due_clerk_users,
 };
 
 async fn request(app: &axum::Router, method: &str, path: &str, bearer: &str) -> Response {

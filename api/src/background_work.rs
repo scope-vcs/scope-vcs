@@ -1,13 +1,13 @@
 use crate::{
     after_commit::Wakeup,
+    config::RuntimeRole,
     dependency_analysis,
     error::ApiError,
     persistence::unix_now,
     retention,
-    runtime_role::RuntimeRole,
     state::AppState,
     use_cases::{
-        clerk_user_deletion, github, invite_email_delivery, request_auto_merge, request_checks,
+        account_deletion, github, invite_email_delivery, request_auto_merge, request_checks,
     },
     vcs::{compaction, replacement, rotation},
 };
@@ -206,7 +206,7 @@ impl BackgroundWork {
         );
         let clerk = Some(Wakeup::ClerkUserDeletion);
         self.after("Clerk user deletion pass", 30, clerk, |state| async move {
-            clerk_user_deletion::delete_due_clerk_users(&state, &unix_now).await
+            account_deletion::delete_due_clerk_users(&state, &unix_now).await
         });
         self.fixed(
             "native VCS history archive",
@@ -457,7 +457,7 @@ mod tests {
     use super::BackgroundWork;
     use crate::{
         after_commit::{AfterCommit, Wakeup},
-        runtime_role::RuntimeRole,
+        config::RuntimeRole,
         state::AppState,
     };
     use std::time::Duration;

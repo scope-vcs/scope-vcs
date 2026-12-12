@@ -17,7 +17,7 @@ use crate::{
         },
     },
     state::AppState,
-    use_cases::request_diff_file::MAX_RENDERED_TEXT_BYTES,
+    use_cases::request_revision_list::MAX_RENDERED_TEXT_BYTES,
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use scope_domain::{

@@ -8,7 +8,7 @@ use crate::{
     error::ApiError,
     http::responses::{RepoFileContentResponse, RepoFileResponse},
     state::AppState,
-    use_cases::request_inspection_policy::MAX_REQUEST_INSPECTION_PATHS,
+    use_cases::request_revision_list::MAX_REQUEST_INSPECTION_PATHS,
 };
 use scope_domain::{
     policy::ScopePath,

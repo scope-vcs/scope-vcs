@@ -1,4 +1,4 @@
-use crate::object_store_config::{encryption_key_from_env, s3_backend_from_env};
+use crate::storage_runtime::{encryption_key_from_env, s3_backend_from_env};
 use scope_postgres::db::{
     MetadataStore, NativeVcsStore,
     native_integrity::{Inline, Report, Slab},
@@ -15,7 +15,7 @@ fn backend() -> anyhow::Result<Arc<dyn ObjectBackend>> {
     #[cfg(feature = "local-dev")]
     if crate::dev::is_local_dev_env() {
         let root = crate::config::data_dir(&crate::config::git_repo_root());
-        return crate::object_store_config::file_backend_from_env(&root.join("objects"));
+        return crate::storage_runtime::file_backend_from_env(&root.join("objects"));
     }
     s3_backend_from_env()
 }

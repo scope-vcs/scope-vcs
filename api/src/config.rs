@@ -136,3 +136,61 @@ pub(crate) fn git_repo_root() -> PathBuf {
 
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RuntimeRole {
+    #[default]
+    All,
+    Api,
+    Worker,
+}
+
+impl RuntimeRole {
+    pub fn from_env() -> anyhow::Result<Self> {
+        Self::parse(scope_service_runtime::env::var(SCOPE_RUNTIME_ROLE_ENV)?.as_deref())
+    }
+
+    fn parse(value: Option<&str>) -> anyhow::Result<Self> {
+        match value
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "" | "all" => Ok(Self::All),
+            "api" => Ok(Self::Api),
+            "worker" => Ok(Self::Worker),
+            other => {
+                anyhow::bail!("{SCOPE_RUNTIME_ROLE_ENV} must be all, api, or worker; got {other:?}")
+            }
+        }
+    }
+
+    pub(crate) fn serves_api(self) -> bool {
+        self != Self::Worker
+    }
+
+    pub(crate) fn runs_workers(self) -> bool {
+        self != Self::Api
+    }
+}
+
+pub(crate) fn public_app_origin(action: &str) -> Result<String, crate::error::ApiError> {
+    public_origin(SCOPE_APP_ORIGIN_ENV, LOCAL_APP_ORIGIN, action)
+}
+
+pub(crate) fn public_mcp_resource() -> Result<String, crate::error::ApiError> {
+    public_origin(SCOPE_API_PUBLIC_URL_ENV, LOCAL_API_ORIGIN, "serve agents")
+        .map(|origin| format!("{origin}{}", scope_api_contract::routes::MCP))
+}
+
+fn public_origin(env: &str, local: &str, action: &str) -> Result<String, crate::error::ApiError> {
+    non_empty_env(env)
+        .or_else(|| cfg!(debug_assertions).then(|| local.to_string()))
+        .map(|value| value.trim_end_matches('/').to_string())
+        .ok_or_else(|| {
+            crate::error::ApiError::infrastructure_unavailable(format!(
+                "{env} is required to {action}"
+            ))
+        })
+}

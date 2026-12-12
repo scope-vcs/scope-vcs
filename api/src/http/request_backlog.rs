@@ -1,9 +1,11 @@
 use super::{
     request_queue::{SEARCH_MAX_CHARS, requested_request_views},
-    requests::repo_metadata_and_access,
     responses::{github_account_response, recorded_actor_response, request_ask_origin_response},
 };
-use crate::{auth::viewer::Viewer, error::ApiError, state::AppState};
+use crate::{
+    auth::Viewer, error::ApiError, http::extract::find_read_access, http::extract::paginate,
+    state::AppState,
+};
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -26,8 +28,7 @@ pub(crate) async fn request_backlog(
     Query(query): Query<RequestBacklogQuery>,
     viewer: Viewer,
 ) -> Result<Json<RequestBacklogPageResponse>, ApiError> {
-    let (repo, viewer_user_id) =
-        repo_metadata_and_access(&state, &viewer, &owner, &repo_name).await?;
+    let repo = find_read_access(&state, &owner, &repo_name, viewer.user_id()).await?;
     let request_views = requested_request_views(&repo, query.view)?;
     let after = query.cursor.as_deref().map(parse_cursor).transpose()?;
     let search = query.search.as_deref().and_then(RequestSearch::parse);
@@ -41,8 +42,8 @@ pub(crate) async fn request_backlog(
         .limit
         .unwrap_or(REQUEST_LIST_DEFAULT_PAGE_SIZE)
         .clamp(1, REQUEST_LIST_MAX_PAGE_SIZE);
-    let viewer = RequestViewer::new(repo.access.clone(), viewer_user_id.as_deref(), false);
-    let mut page = state
+    let viewer = RequestViewer::new(repo.access.clone(), viewer.user_id(), false);
+    let page = state
         .metadata
         .requests()
         .request_backlog_page(RequestBacklogPageQuery {
@@ -58,15 +59,8 @@ pub(crate) async fn request_backlog(
             now_unix: crate::persistence::unix_now()?,
         })
         .await?;
-    let has_more = page.rows.len() > limit;
-    page.rows.truncate(limit);
-    let next_cursor = page
-        .rows
-        .last()
-        .filter(|_| has_more)
-        .map(|row| encode_cursor(&row.cursor()));
-    let requests = page
-        .rows
+    let (rows, next_cursor) = paginate(page.rows, limit, |row| encode_cursor(&row.cursor()));
+    let requests = rows
         .into_iter()
         .map(|row| {
             Ok(RequestBacklogItemResponse {

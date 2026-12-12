@@ -170,7 +170,7 @@ async fn push_request_revision(state: &AppState, request_id: &str) -> String {
 }
 
 fn grant_agents(state: &AppState) {
-    let resource = crate::http::origins::public_mcp_resource().unwrap();
+    let resource = crate::config::public_mcp_resource().unwrap();
     let clerk = scripted_clerk(state);
     let mut tokens = clerk.oauth_tokens.lock().unwrap();
     for caller in [Caller::Outsider, Caller::NarrowMember, Caller::Owner] {

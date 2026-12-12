@@ -8,13 +8,13 @@ use crate::{
     http::{file_diffs::binary_content_response, responses::ReviewFileContentResponse},
     state::AppState,
     use_cases::{
-        request_diff_file::{MAX_RENDERED_TEXT_BYTES, RequestDiffRange},
-        request_inspection_policy::MAX_REQUEST_INSPECTION_PATHS,
-        request_revision_inspection::{InspectedRequestChange, RequestChange},
+        request_revision_list::MAX_REQUEST_INSPECTION_PATHS,
+        request_revision_list::{InspectedRequestChange, RequestChange},
         request_revision_list::{
             ListedRequestRevision, RequestRevisionFiles, RequestRevisionList,
             RequestRevisionSelection, request_file_response, selected_mode,
         },
+        request_revision_list::{MAX_RENDERED_TEXT_BYTES, RequestDiffRange},
     },
 };
 use scope_api_contract::{

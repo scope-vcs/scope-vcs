@@ -1,12 +1,12 @@
 use crate::{
-    auth::viewer::Viewer,
+    auth::Viewer,
     error::{ApiError, ErrorKind},
     http::{
         repos::{get_file_content, get_owner_repositories},
         request_backlog::request_backlog,
         request_checks::get_request_checks,
         request_discussions::{list_discussions, list_replies},
-        request_review::{comparison::get_request_revision_file_diff, list_request_revisions},
+        request_review::{get_request_revision_file_diff, list_request_revisions},
         requests::{get_request, list_requests},
     },
     state::AppState,

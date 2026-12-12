@@ -1,10 +1,9 @@
 use crate::after_commit::AfterCommit;
 use crate::{
-    auth::{
-        scope::{caller_event_source, optional_scope_user, require_scope_user},
-        viewer::Viewer,
-    },
+    auth::Viewer,
     error::ApiError,
+    http::extract::find_read_access,
+    http::extract::{RepoPath, ScopeCaller, ScopeUser, UserJson, WithBody},
     http::repo_versions::{RepoVersion, RepoVersionRead, repo_version_file, repo_version_files},
     http::responses::*,
     persistence::unix_now,
@@ -18,7 +17,7 @@ use axum::{
 };
 use scope_api_contract::{
     CreateRepoRequest, CreateRepoResponse, OwnerProfileResponse, RepoConfigResponse,
-    RepoSummaryResponse,
+    RepoSummaryResponse, UpdateRepoMetadataRequest,
 };
 use scope_domain::policy::ScopePath;
 use scope_domain::repository::{VcsBackend, access::RepositoryActor};
@@ -51,10 +50,8 @@ pub(crate) async fn get_owner_repositories(
 
 pub(crate) async fn create_repo(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(input): Json<CreateRepoRequest>,
+    WithBody(ScopeUser(user), Json(input)): UserJson<CreateRepoRequest>,
 ) -> Result<Json<CreateRepoResponse>, ApiError> {
-    let user = require_scope_user(&state, &headers).await?;
     if input
         .vcs_backend
         .is_some_and(|backend| VcsBackend::from(backend) != VcsBackend::Native)
@@ -90,41 +87,25 @@ pub(crate) async fn create_repo(
     )
     .ok_or_else(|| ApiError::internal_message("created repository is missing owner role"))?;
     let init = repo_init_response(summary.clone());
-
-    let created = CreateRepoResponse {
+    Ok(Json(CreateRepoResponse {
         repo: summary,
         init,
-    };
-
-    Ok(Json(created))
+    }))
 }
 
 pub(crate) async fn get_repo(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo_name)): Path<(String, String)>,
+    Path((owner, repo_name)): RepoPath,
+    viewer: Viewer,
 ) -> Result<Json<RepoSummaryResponse>, ApiError> {
-    let user = optional_scope_user(&state, &headers).await?;
-    let summary = state
-        .metadata
-        .repositories()
-        .repo_summary(
-            &owner,
-            &repo_name,
-            user.as_ref().map(|user| user.id.as_str()),
-        )
-        .await?
-        .ok_or_else(|| ApiError::not_found(format!("repo {owner}/{repo_name} not found")))?;
-
-    Ok(Json(repo_summary_response(&state, summary)))
+    repo_summary(&state, &owner, &repo_name, viewer.user_id()).await
 }
 
 pub(crate) async fn delete_repo(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo_name)): Path<(String, String)>,
+    Path((owner, repo_name)): RepoPath,
+    ScopeCaller { user, source }: ScopeCaller,
 ) -> Result<Json<DeleteRepoResponse>, ApiError> {
-    let user = require_scope_user(&state, &headers).await?;
     let repo = state
         .metadata
         .repositories()
@@ -142,10 +123,9 @@ pub(crate) async fn delete_repo(
         AfterCommit::repo_change(&incarnation, delete_version, RepoChangeReason::RepoDeleted),
         AfterCommit::Analytics(
             ProductEvent::repository_deleted(&user.id, incarnation.incarnation_id())
-                .with_source(caller_event_source(&headers)),
+                .with_source(source),
         ),
     ]);
-
     Ok(Json(DeleteRepoResponse {
         id: repo_id,
         deleted: true,
@@ -154,10 +134,9 @@ pub(crate) async fn delete_repo(
 
 pub(crate) async fn get_repo_config(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo_name)): Path<(String, String)>,
+    Path((owner, repo_name)): RepoPath,
+    ScopeUser(user): ScopeUser,
 ) -> Result<Json<RepoConfigResponse>, ApiError> {
-    let user = require_scope_user(&state, &headers).await?;
     let repo = state
         .metadata
         .repositories()
@@ -165,7 +144,7 @@ pub(crate) async fn get_repo_config(
         .await?
         .ok_or_else(|| ApiError::not_found(format!("repo {owner}/{repo_name} not found")))?;
     if repo.access.actor == RepositoryActor::Public {
-        crate::repo_access::find_read_access(&state, &owner, &repo_name, Some(&user.id)).await?;
+        find_read_access(&state, &owner, &repo_name, Some(&user.id)).await?;
         return Err(ApiError::forbidden("repo membership required"));
     }
     let views = repo.repo_config.views();
@@ -174,7 +153,6 @@ pub(crate) async fn get_repo_config(
             "the repository's full view is required",
         ));
     }
-
     Ok(Json(RepoConfigResponse {
         config_hash: scope_domain::repo_config::repo_config_fingerprint(&repo.repo_config)
             .map_err(ApiError::internal)?,
@@ -186,22 +164,59 @@ pub(crate) async fn get_repo_config(
     }))
 }
 
+pub(crate) async fn update_repo_metadata(
+    State(state): State<AppState>,
+    Path((owner, repo_name)): RepoPath,
+    WithBody(ScopeUser(user), Json(input)): UserJson<UpdateRepoMetadataRequest>,
+) -> Result<Json<RepoSummaryResponse>, ApiError> {
+    find_read_access(&state, &owner, &repo_name, Some(&user.id)).await?;
+    let update = state
+        .metadata
+        .repositories()
+        .update_repository_metadata(
+            &owner,
+            &repo_name,
+            &user.id,
+            input.description,
+            input.website_url,
+        )
+        .await?;
+    if update.changed {
+        state.after_commit([AfterCommit::repo_change(
+            &update.record.incarnation(),
+            update.record.change_version,
+            RepoChangeReason::MetadataUpdated,
+        )]);
+    }
+    repo_summary(&state, &owner, &repo_name, Some(&user.id)).await
+}
+
+async fn repo_summary(
+    state: &AppState,
+    owner: &str,
+    repo_name: &str,
+    viewer_user_id: Option<&str>,
+) -> Result<Json<RepoSummaryResponse>, ApiError> {
+    let summary = state
+        .metadata
+        .repositories()
+        .repo_summary(owner, repo_name, viewer_user_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found(format!("repo {owner}/{repo_name} not found")))?;
+    Ok(Json(repo_summary_response(state, summary)))
+}
+
 pub(crate) async fn create_push_intent(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo_name)): Path<(String, String)>,
+    Path((owner, repo_name)): RepoPath,
+    ScopeUser(user): ScopeUser,
 ) -> ApiError {
-    let user = match require_scope_user(&state, &headers).await {
-        Ok(user) => user,
-        Err(error) => return error,
-    };
-    let access = crate::repo_access::find_read_access(&state, &owner, &repo_name, Some(&user.id));
-    if let Err(error) = access.await {
-        return error;
+    match find_read_access(&state, &owner, &repo_name, Some(&user.id)).await {
+        Err(error) => error,
+        Ok(_) => ApiError::conflict(format!(
+            "{owner}/{repo_name} uses native Scope VCS, which does not take Git push intents; update the Scope CLI and rerun scope push --main, or push with git push"
+        )),
     }
-    ApiError::conflict(format!(
-        "{owner}/{repo_name} uses native Scope VCS, which does not take Git push intents; update the Scope CLI and rerun scope push --main, or push with git push"
-    ))
 }
 
 pub(crate) async fn get_files(
@@ -231,11 +246,10 @@ pub(crate) async fn get_files(
 
 pub(crate) async fn get_languages(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo_name)): Path<(String, String)>,
+    Path((owner, repo_name)): RepoPath,
     Query(input): Query<RepoLanguagesRequest>,
+    viewer: Viewer,
 ) -> Result<Json<Vec<RepoLanguageResponse>>, ApiError> {
-    let viewer = Viewer::resolve(&state, &headers).await?;
     let view = input.view.map(ViewId::from);
     let repo =
         crate::vcs::web::web_repo(&state, viewer.user_id(), &owner, &repo_name, view).await?;
@@ -283,10 +297,7 @@ pub(crate) async fn get_file_content(
     ))
 }
 
-pub(super) fn repo_summary_response(
-    state: &AppState,
-    summary: RepoSummaryRead,
-) -> RepoSummaryResponse {
+fn repo_summary_response(state: &AppState, summary: RepoSummaryRead) -> RepoSummaryResponse {
     let scope_api_contract::Views {
         zones,
         views: definitions,

@@ -1,8 +1,8 @@
 use crate::{
-    auth::viewer::Viewer,
+    auth::Viewer,
     error::ApiError,
     http::{
-        requests::{repo_and_access, visible_request_change},
+        requests::{read_policy, visible_request_change},
         responses::{RepoFileContentResponse, RepoFileResponse},
     },
     state::AppState,
@@ -90,8 +90,8 @@ async fn request_reader(
     read: &RepoVersionRead<'_>,
     request_id: &str,
 ) -> Result<RequestReader, ApiError> {
-    let (repo, viewer_user_id) =
-        repo_and_access(read.state, read.viewer, read.owner, read.repo).await?;
+    let viewer_user_id = read.viewer.user_id();
+    let repo = read_policy(read.state, read.owner, read.repo, viewer_user_id).await?;
     let access = repo.context.access.clone();
     let reader = match read.view.clone() {
         Some(view) => view,
@@ -100,13 +100,8 @@ async fn request_reader(
     if !repo.context.can_read_view(&reader) {
         return Err(ApiError::forbidden("view access required"));
     }
-    let (request, _) = visible_request_change(
-        read.state,
-        &repo.context,
-        viewer_user_id.as_deref(),
-        request_id,
-    )
-    .await?;
+    let (request, _) =
+        visible_request_change(read.state, &repo.context, viewer_user_id, request_id).await?;
     let revision = read
         .state
         .metadata

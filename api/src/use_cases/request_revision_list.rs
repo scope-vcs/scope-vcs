@@ -1,9 +1,60 @@
-use crate::{error::ApiError, use_cases::request_revision_inspection::InspectedRequestChange};
+use crate::error::ApiError;
 use scope_api_contract::{
     CommitFileResponse, FileLineChangesResponse, GitOid, RequestComparisonMode,
     RequestComparisonResponse, RequestRevisionCommitResponse, RequestRevisionInspectionState,
 };
-use scope_domain::requests::{FileLineChanges, RequestRevision};
+use scope_domain::{
+    history::FileChangeKind,
+    policy::ScopePath,
+    requests::{FileLineChanges, RequestDiscussionAnchor, RequestRevision},
+    views::ZoneId,
+};
+
+pub(crate) const MAX_REQUEST_INSPECTION_PATHS: usize = 10_000;
+pub(crate) const MAX_RENDERED_TEXT_BYTES: usize = 1024 * 1024;
+
+#[derive(Clone, Debug)]
+pub(crate) enum RequestDiffRange {
+    Request,
+    Push,
+    Commit(String),
+}
+
+impl RequestDiffRange {
+    pub(crate) fn of_anchor(anchor: &RequestDiscussionAnchor) -> Self {
+        anchor
+            .commit_oid
+            .clone()
+            .map_or(Self::Request, Self::Commit)
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct InspectedRequestChange {
+    pub(crate) file: RequestChange,
+    pub(crate) lines: FileLineChanges,
+}
+
+#[derive(Debug)]
+pub(crate) struct RequestChange {
+    pub(crate) path: String,
+    pub(crate) old_path: Option<String>,
+    pub(crate) kind: FileChangeKind,
+    pub(crate) old_mode: Option<String>,
+    pub(crate) new_mode: Option<String>,
+    pub(crate) old_oid: Option<String>,
+    pub(crate) new_oid: Option<String>,
+    pub(crate) label: ZoneId,
+}
+
+pub(crate) fn normalized_scope_path(path: &str) -> Result<ScopePath, ApiError> {
+    let scope_path = ScopePath::parse(format!("/{}", path.trim_start_matches('/')))
+        .map_err(ApiError::bad_request)?;
+    if scope_path == ScopePath::root() {
+        return Err(ApiError::bad_request("file path is required"));
+    }
+    Ok(scope_path)
+}
 
 pub(crate) struct RequestRevisionSelection {
     pub(crate) comparison: Option<RequestComparisonMode>,

@@ -1,18 +1,18 @@
 use super::{
-    requests::{RequestListReads, repo_metadata_and_access},
+    extract::{RepoPath, RequestPath, ScopeUser, UserJson, WithBody, paginate},
+    requests::RequestListReads,
     responses::{
         author_record_response, recorded_actor_response, request_actor_summary_response,
         request_list_item_response, request_list_row_subject,
     },
 };
 use crate::after_commit::AfterCommit;
-use crate::auth::{scope::require_scope_user, viewer::Viewer};
 use crate::repo_events::RepoChangeReason;
+use crate::{auth::Viewer, http::extract::find_read_access};
 use crate::{error::ApiError, state::AppState};
 use axum::{
     Json,
     extract::{Path, Query, State},
-    http::HeaderMap,
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chacha20poly1305::{
@@ -57,12 +57,11 @@ pub(crate) struct RequestQueueBootstrapQuery {
 
 pub(crate) async fn request_queue(
     State(state): State<AppState>,
-    Path((owner, repo_name)): Path<(String, String)>,
+    Path((owner, repo_name)): RepoPath,
     Query(query): Query<RequestQueueQuery>,
     viewer: Viewer,
 ) -> Result<Json<RequestQueuePageResponse>, ApiError> {
-    let (repo, viewer_user_id) =
-        repo_metadata_and_access(&state, &viewer, &owner, &repo_name).await?;
+    let repo = find_read_access(&state, &owner, &repo_name, viewer.user_id()).await?;
     let after = query
         .cursor
         .as_deref()
@@ -76,14 +75,7 @@ pub(crate) async fn request_queue(
         })
         .transpose()?;
     let search = parse_queue_search(query.search.as_deref())?;
-    let reads = QueueSectionReads {
-        state: &state,
-        request_views: requested_request_views(&repo, query.view.clone())?,
-        repo: &repo,
-        viewer_user_id: viewer_user_id.as_deref(),
-        search: search.as_ref(),
-        now_unix: crate::persistence::unix_now()?,
-    };
+    let reads = QueueSectionReads::new(&state, &repo, viewer.user_id(), query.view, &search)?;
     let limit = query
         .limit
         .unwrap_or(REQUEST_LIST_DEFAULT_PAGE_SIZE)
@@ -95,30 +87,18 @@ pub(crate) async fn request_queue(
 
 pub(crate) async fn request_queue_bootstrap(
     State(state): State<AppState>,
-    Path((owner, repo_name)): Path<(String, String)>,
+    Path((owner, repo_name)): RepoPath,
     Query(query): Query<RequestQueueBootstrapQuery>,
     viewer: Viewer,
 ) -> Result<Json<RequestQueueBootstrapResponse>, ApiError> {
-    let (repo, viewer_user_id) =
-        repo_metadata_and_access(&state, &viewer, &owner, &repo_name).await?;
+    let repo = find_read_access(&state, &owner, &repo_name, viewer.user_id()).await?;
     let search = parse_queue_search(query.search.as_deref())?;
-    let reads = QueueSectionReads {
-        state: &state,
-        request_views: requested_request_views(&repo, query.view.clone())?,
-        repo: &repo,
-        viewer_user_id: viewer_user_id.as_deref(),
-        search: search.as_ref(),
-        now_unix: crate::persistence::unix_now()?,
-    };
-    let (active, unclaimed, set_aside, done) = reads
-        .bootstrap_pages(REQUEST_LIST_DEFAULT_PAGE_SIZE)
-        .await?;
-    Ok(Json(RequestQueueBootstrapResponse {
-        active,
-        unclaimed,
-        set_aside,
-        done,
-    }))
+    let reads = QueueSectionReads::new(&state, &repo, viewer.user_id(), query.view, &search)?;
+    Ok(Json(
+        reads
+            .bootstrap_pages(REQUEST_LIST_DEFAULT_PAGE_SIZE)
+            .await?,
+    ))
 }
 
 fn parse_queue_search(search: Option<&str>) -> Result<Option<RequestSearch>, ApiError> {
@@ -137,7 +117,24 @@ pub(super) struct QueueSectionReads<'a> {
     pub(super) now_unix: u64,
 }
 
-impl QueueSectionReads<'_> {
+impl<'a> QueueSectionReads<'a> {
+    fn new(
+        state: &'a AppState,
+        repo: &'a RepositoryAccessContext,
+        viewer_user_id: Option<&'a str>,
+        view: Option<scope_api_contract::ViewId>,
+        search: &'a Option<RequestSearch>,
+    ) -> Result<Self, ApiError> {
+        Ok(Self {
+            state,
+            request_views: requested_request_views(repo, view)?,
+            repo,
+            viewer_user_id,
+            search: search.as_ref(),
+            now_unix: crate::persistence::unix_now()?,
+        })
+    }
+
     pub(super) async fn page(
         &self,
         section: RequestQueueSection,
@@ -162,12 +159,7 @@ impl QueueSectionReads<'_> {
             })
             .await?;
         let (rows, next_cursor) = self.paginate_rows(section, page.rows, limit)?;
-        let list_rows = rows
-            .iter()
-            .map(|row| row.request.clone())
-            .collect::<Vec<_>>();
-        let mut reads =
-            RequestListReads::load(self.state, self.repo, self.viewer_user_id, &list_rows).await?;
+        let mut reads = self.list_reads(rows.iter()).await?;
         self.build_page(
             rows,
             &page.users,
@@ -177,18 +169,10 @@ impl QueueSectionReads<'_> {
         )
     }
 
-    pub(super) async fn bootstrap_pages(
+    async fn bootstrap_pages(
         &self,
         limit: usize,
-    ) -> Result<
-        (
-            RequestQueuePageResponse,
-            RequestQueuePageResponse,
-            RequestQueuePageResponse,
-            RequestQueuePageResponse,
-        ),
-        ApiError,
-    > {
+    ) -> Result<RequestQueueBootstrapResponse, ApiError> {
         let pages = self
             .state
             .metadata
@@ -204,78 +188,53 @@ impl QueueSectionReads<'_> {
                 now_unix: self.now_unix,
             })
             .await?;
-        let (active_rows, active_cursor) =
-            self.paginate_rows(RequestQueueSection::Active, pages.active, limit)?;
-        let (unclaimed_rows, unclaimed_cursor) =
-            self.paginate_rows(RequestQueueSection::Unclaimed, pages.unclaimed, limit)?;
-        let (set_aside_rows, set_aside_cursor) =
-            self.paginate_rows(RequestQueueSection::SetAside, pages.set_aside, limit)?;
-        let (done_rows, done_cursor) =
-            self.paginate_rows(RequestQueueSection::Done, pages.done, limit)?;
-        let list_rows = active_rows
-            .iter()
-            .chain(&unclaimed_rows)
-            .chain(&set_aside_rows)
-            .chain(&done_rows)
-            .map(|row| row.request.clone())
-            .collect::<Vec<_>>();
-        let mut reads =
-            RequestListReads::load(self.state, self.repo, self.viewer_user_id, &list_rows).await?;
-        Ok((
+        let [active, unclaimed, set_aside, done] = [
+            (RequestQueueSection::Active, pages.active),
+            (RequestQueueSection::Unclaimed, pages.unclaimed),
+            (RequestQueueSection::SetAside, pages.set_aside),
+            (RequestQueueSection::Done, pages.done),
+        ]
+        .map(|(section, rows)| self.paginate_rows(section, rows, limit));
+        let sections = [active?, unclaimed?, set_aside?, done?];
+        let mut reads = self
+            .list_reads(sections.iter().flat_map(|(rows, _)| rows))
+            .await?;
+        let [active, unclaimed, set_aside, done] = sections.map(|(rows, next_cursor)| {
             self.build_page(
-                active_rows,
+                rows,
                 &pages.users,
                 &mut reads,
-                active_cursor,
+                next_cursor,
                 pages.next_attention_at_unix,
-            )?,
-            self.build_page(
-                unclaimed_rows,
-                &pages.users,
-                &mut reads,
-                unclaimed_cursor,
-                pages.next_attention_at_unix,
-            )?,
-            self.build_page(
-                set_aside_rows,
-                &pages.users,
-                &mut reads,
-                set_aside_cursor,
-                pages.next_attention_at_unix,
-            )?,
-            self.build_page(
-                done_rows,
-                &pages.users,
-                &mut reads,
-                done_cursor,
-                pages.next_attention_at_unix,
-            )?,
-        ))
+            )
+        });
+        Ok(RequestQueueBootstrapResponse {
+            active: active?,
+            unclaimed: unclaimed?,
+            set_aside: set_aside?,
+            done: done?,
+        })
+    }
+
+    async fn list_reads(
+        &self,
+        rows: impl Iterator<Item = &scope_postgres::db::RequestQueueRow>,
+    ) -> Result<RequestListReads, ApiError> {
+        let list_rows = rows.map(|row| row.request.clone()).collect::<Vec<_>>();
+        RequestListReads::load(self.state, self.repo, self.viewer_user_id, &list_rows).await
     }
 
     fn paginate_rows(
         &self,
         section: RequestQueueSection,
-        mut rows: Vec<scope_postgres::db::RequestQueueRow>,
+        rows: Vec<scope_postgres::db::RequestQueueRow>,
         limit: usize,
     ) -> Result<(Vec<scope_postgres::db::RequestQueueRow>, Option<String>), ApiError> {
-        let has_more = rows.len() > limit;
-        rows.truncate(limit);
-        let next_cursor = if has_more {
-            rows.last()
-                .map(|row| {
-                    encode_cursor(
-                        self.state.cursor_signing_key.as_ref(),
-                        &self.repo.record.id,
-                        section,
-                        &row.cursor,
-                    )
-                })
-                .transpose()?
-        } else {
-            None
-        };
-        Ok((rows, next_cursor))
+        let key = self.state.cursor_signing_key.as_ref();
+        let (rows, next_cursor) = paginate(rows, limit, |row| {
+            encode_cursor(key, &self.repo.record.id, section, &row.cursor)
+        });
+        Ok((rows, next_cursor.transpose()?))
     }
 
     fn build_page(
@@ -384,57 +343,35 @@ pub(super) fn requested_request_views(
 
 pub(crate) async fn apply_attention(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo_name, request_id)): Path<(String, String, String)>,
-    Json(input): Json<RequestAttentionActionRequest>,
+    Path((owner, repo_name, request_id)): RequestPath,
+    WithBody(ScopeUser(user), Json(input)): UserJson<RequestAttentionActionRequest>,
 ) -> Result<Json<RequestAttentionMutationResponse>, ApiError> {
-    let user = require_scope_user(&state, &headers).await?;
-    let viewer = Viewer::signed_in(user.clone());
-    let (repo, _) = repo_metadata_and_access(&state, &viewer, &owner, &repo_name).await?;
+    use RequestAttentionActionRequest as Input;
+    use scope_domain::requests::RequestAttentionAction as Action;
+    let repo = find_read_access(&state, &owner, &repo_name, Some(&user.id)).await?;
     let (action, expected_activity_version) = match input {
-        RequestAttentionActionRequest::Claim {
-            expected_activity_version,
-        } => (
-            scope_domain::requests::RequestAttentionAction::Claim,
-            expected_activity_version,
-        ),
-        RequestAttentionActionRequest::Wait {
-            expected_activity_version,
-        } => (
-            scope_domain::requests::RequestAttentionAction::Wait,
-            expected_activity_version,
-        ),
-        RequestAttentionActionRequest::Settle {
-            expected_activity_version,
-        } => (
-            scope_domain::requests::RequestAttentionAction::Settle,
-            expected_activity_version,
-        ),
-        RequestAttentionActionRequest::Snooze {
-            expected_activity_version,
+        Input::Claim {
+            expected_activity_version: version,
+        } => (Action::Claim, version),
+        Input::Wait {
+            expected_activity_version: version,
+        } => (Action::Wait, version),
+        Input::Settle {
+            expected_activity_version: version,
+        } => (Action::Settle, version),
+        Input::Snooze {
+            expected_activity_version: version,
             until_unix,
-        } => (
-            scope_domain::requests::RequestAttentionAction::Snooze { until_unix },
-            expected_activity_version,
-        ),
-        RequestAttentionActionRequest::Restore {
-            expected_activity_version,
-        } => (
-            scope_domain::requests::RequestAttentionAction::Restore,
-            expected_activity_version,
-        ),
-        RequestAttentionActionRequest::Release {
-            expected_activity_version,
-        } => (
-            scope_domain::requests::RequestAttentionAction::Release,
-            expected_activity_version,
-        ),
-        RequestAttentionActionRequest::Acknowledge {
-            expected_activity_version,
-        } => (
-            scope_domain::requests::RequestAttentionAction::Acknowledge,
-            expected_activity_version,
-        ),
+        } => (Action::Snooze { until_unix }, version),
+        Input::Restore {
+            expected_activity_version: version,
+        } => (Action::Restore, version),
+        Input::Release {
+            expected_activity_version: version,
+        } => (Action::Release, version),
+        Input::Acknowledge {
+            expected_activity_version: version,
+        } => (Action::Acknowledge, version),
     };
     let result = state
         .metadata
@@ -442,7 +379,7 @@ pub(crate) async fn apply_attention(
         .apply_request_attention(scope_postgres::db::ApplyRequestAttentionCommand {
             repo_id: repo.record.id.clone(),
             request_id: request_id.clone(),
-            actor_user_id: user.id,
+            actor_user_id: user.id.clone(),
             expected_activity_version,
             action,
             now_unix: crate::persistence::unix_now()?,
@@ -466,7 +403,7 @@ pub(crate) async fn apply_attention(
         None
     };
     let snapshot =
-        super::request_state::load(&state, &viewer, &owner, &repo_name, &request_id).await?;
+        super::request_state::load(&state, Some(&user.id), &owner, &repo_name, &request_id).await?;
     let checks = snapshot.checks_outcome();
     let next_step = request_queue_next_step(
         scope_domain::requests::RequestMergeSubject::new(&snapshot.request, &snapshot.view_mains),

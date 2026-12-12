@@ -114,9 +114,9 @@ pub(crate) async fn close_submitted_request(store: &RequestStore, closer: &str) 
         .await
         .unwrap();
     let CloseRequestMutation::Closed { request, .. } =
-        crate::use_cases::request_close::persist_close(
+        crate::use_cases::request_lifecycle::persist_close(
             store,
-            crate::use_cases::request_close::CloseRequestCommand {
+            crate::use_cases::request_lifecycle::CloseRequestCommand {
                 request_id: "req_1".into(),
                 actor_user_id: closer.into(),
                 reason: None,

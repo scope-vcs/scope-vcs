@@ -1,5 +1,5 @@
 use crate::{
-    auth::{cache::ClerkUserKey, clerk::bearer_token, tokens::token_hash},
+    auth::{cache::ClerkUserKey, clerk::bearer_token, token_hash},
     clerk_backend::{ClerkOAuthAccessToken, ClerkOAuthTokenCheck},
     error::ApiError,
     persistence::unix_now,

@@ -1,9 +1,9 @@
-use super::{DiscussionAnchorInput, MutationContext};
+use super::MutationContext;
 use crate::{
     error::ApiError,
     http::responses::ReviewFileContentResponse,
     state::AppState,
-    use_cases::{request_diff_file::RequestDiffRange, scope_path_input::normalized_scope_path},
+    use_cases::request_revision_list::{RequestDiffRange, normalized_scope_path},
     vcs::request_reads,
 };
 use scope_api_contract::GitOid;
@@ -19,7 +19,7 @@ use scope_postgres::db::RepositoryReadPolicy;
 pub(super) async fn validate(
     state: &AppState,
     context: &MutationContext,
-    input: DiscussionAnchorInput,
+    input: scope_api_contract::RequestDiscussionAnchorInput,
 ) -> Result<RequestDiscussionAnchor, ApiError> {
     let revision = state
         .metadata

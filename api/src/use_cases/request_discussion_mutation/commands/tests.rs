@@ -53,6 +53,7 @@ async fn discussion_transactions_are_idempotent_atomic_and_self_read() {
             wait_after_reply: false,
             now_unix: 11,
         },
+        None,
     )
     .await
     .unwrap();
@@ -111,25 +112,26 @@ async fn discussion_transactions_are_idempotent_atomic_and_self_read() {
             wait_after_reply: false,
             now_unix: 14,
         },
+        None,
     )
     .await
     .unwrap_err();
     assert_eq!(reply_error.kind, PostgresErrorKind::Conflict);
 
-    let reopened = persist_reopen_and_reply(
+    let reopened = persist_reply(
         &store.requests(),
-        ReopenAndReplyToRequestDiscussionCommand {
+        CreateRequestDiscussionReplyCommand {
             request_id: "req_1".to_string(),
             discussion_id: first.discussion.id,
-            reply_id: "reply_1".to_string(),
+            id: "reply_1".to_string(),
             actor_user_id: "user_public".to_string(),
-            event_id: "event_discussion_reopened".to_string(),
             client_reply_id: "client_reply".to_string(),
             body_markdown: "One more point".to_string(),
             reply_to_reply_id: None,
             wait_after_reply: false,
             now_unix: 15,
         },
+        Some("event_discussion_reopened".to_string()),
     )
     .await
     .unwrap();
@@ -202,7 +204,7 @@ async fn discussion_commands_derive_actor_permissions_from_persisted_private_req
         now_unix: 5,
     };
     assert_eq!(
-        persist_reply(&store.requests(), reply.clone())
+        persist_reply(&store.requests(), reply.clone(), None)
             .await
             .unwrap_err()
             .kind,
@@ -214,6 +216,7 @@ async fn discussion_commands_derive_actor_permissions_from_persisted_private_req
             actor_user_id: "user_owner".into(),
             ..reply
         },
+        None,
     )
     .await
     .unwrap();
@@ -302,7 +305,7 @@ async fn create_discussion_and_reply(
         wait_after_reply: false,
         now_unix: now + 1,
     };
-    let saved = persist_reply(&store.requests(), reply.clone())
+    let saved = persist_reply(&store.requests(), reply.clone(), None)
         .await
         .unwrap();
     (discussion, reply, saved.read_state)

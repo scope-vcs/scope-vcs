@@ -43,6 +43,7 @@ async fn a_new_reply_waiting_for_an_invitation_removal_is_denied() {
                 wait_after_reply: false,
                 now_unix: 7,
             },
+            None,
         )
         .await
     });

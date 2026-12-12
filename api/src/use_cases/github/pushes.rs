@@ -1,6 +1,6 @@
 use crate::after_commit::{AfterCommit, Wakeup};
 use crate::{
-    auth::tokens::random_token,
+    auth::random_token,
     error::ApiError,
     github::{GitHubApp, GitHubPublishFailure, pull_requests::PullRequestCallError},
     persistence::unix_now,

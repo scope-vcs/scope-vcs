@@ -1,9 +1,9 @@
-use super::origins::{public_app_origin, public_mcp_resource};
 use crate::after_commit::AfterCommit;
+use crate::config::{public_app_origin, public_mcp_resource};
 use crate::{
     auth::{
+        Viewer,
         agent::{AgentCaller, require_agent_caller},
-        viewer::Viewer,
     },
     error::ApiError,
     state::AppState,

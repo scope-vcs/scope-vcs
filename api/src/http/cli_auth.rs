@@ -1,13 +1,16 @@
 use crate::after_commit::AfterCommit;
+use crate::config::public_app_origin;
 use crate::{
-    auth::scope::{require_clerk_scope_user, require_reconciled_clerk_scope_user},
+    auth::{
+        clerk::bearer_token,
+        cli::DeviceLoginPoll,
+        scope::{require_clerk_scope_user, require_reconciled_clerk_scope_user},
+    },
+    config::CLI_SESSION_TOKEN_PREFIX,
     error::ApiError,
-    http::{
-        origins::public_app_origin,
-        responses::{
-            BrowserLoginCompleteResponse, CliExchangeGrantResponse, CliSessionResponse,
-            CliSessionsResponse,
-        },
+    http::responses::{
+        BrowserLoginCompleteResponse, CliExchangeGrantResponse, CliSessionResponse,
+        CliSessionsResponse, DeviceLoginCompleteResponse, user_response,
     },
     operation_analytics::{ObservedId, ObservedOperation},
     persistence::unix_now,
@@ -20,8 +23,10 @@ use axum::{
 };
 use scope_api_contract::{
     BrowserLoginExchangeRequest, BrowserLoginStartRequest, BrowserLoginStartResponse,
-    CliExchangeGrantExchangeRequest, CliSessionTokenResponse,
+    CliExchangeGrantExchangeRequest, CliSessionRotationRequest, CliSessionStatusResponse,
+    CliSessionTokenResponse, DeviceLoginPollResponse, DeviceLoginStartResponse, DeviceLoginStatus,
 };
+use scope_domain::account::{UserAccount, cli_auth::CliSessionSecret};
 use scope_postgres::db::CliSessionSummary;
 use scope_product_analytics::{CliSessionMethod, EventSource, ProductEvent, ProductOperation};
 
@@ -43,21 +48,9 @@ pub(crate) async fn complete_cli_browser_login(
     Path(request_id): Path<String>,
 ) -> Result<Json<BrowserLoginCompleteResponse>, ApiError> {
     let user = require_reconciled_clerk_scope_user(&state, &headers).await?;
-    let callback_url = ObservedOperation {
-        actor_user_id: &user.id,
-        operation: ProductOperation::Login,
-        source: EventSource::Cli,
-        repository_id: ObservedId::default(),
-        request_id: ObservedId::default(),
-    }
-    .run(
-        &state,
-        state
-            .cli_auth()
-            .complete_browser_login(&request_id, &user, unix_now()?),
-    )
-    .await?;
-
+    let cli_auth = state.cli_auth();
+    let completion = cli_auth.complete_browser_login(&request_id, &user, unix_now()?);
+    let callback_url = observed_login(&state, &user, completion).await?;
     Ok(Json(BrowserLoginCompleteResponse { callback_url }))
 }
 
@@ -122,7 +115,6 @@ pub(crate) async fn list_cli_sessions(
         .into_iter()
         .map(cli_session_response)
         .collect();
-
     Ok(Json(CliSessionsResponse { sessions }))
 }
 
@@ -147,4 +139,126 @@ fn cli_session_response(session: CliSessionSummary) -> CliSessionResponse {
         last_used_at_unix: session.last_used_at_unix,
         expires_at_unix: session.expires_at_unix,
     }
+}
+
+async fn observed_login<T>(
+    state: &AppState,
+    user: &UserAccount,
+    completion: impl Future<Output = Result<T, ApiError>>,
+) -> Result<T, ApiError> {
+    ObservedOperation {
+        actor_user_id: &user.id,
+        operation: ProductOperation::Login,
+        source: EventSource::Cli,
+        repository_id: ObservedId::default(),
+        request_id: ObservedId::default(),
+    }
+    .run(state, completion)
+    .await
+}
+
+pub(crate) async fn start_cli_device_login(
+    State(state): State<AppState>,
+) -> Result<Json<DeviceLoginStartResponse>, ApiError> {
+    let app_origin = public_app_origin("build CLI login URL")?;
+    let login = state
+        .cli_auth()
+        .start_device_login(&app_origin, unix_now()?)
+        .await?;
+    Ok(Json(login))
+}
+
+pub(crate) async fn complete_cli_device_login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(user_code): Path<String>,
+) -> Result<Json<DeviceLoginCompleteResponse>, ApiError> {
+    let user = require_reconciled_clerk_scope_user(&state, &headers).await?;
+    let cli_auth = state.cli_auth();
+    let completion = cli_auth.complete_device_login(&user_code, &user, unix_now()?);
+    observed_login(&state, &user, completion).await?;
+    Ok(Json(DeviceLoginCompleteResponse {
+        status: DeviceLoginStatus::Complete,
+    }))
+}
+
+pub(crate) async fn poll_cli_device_login(
+    State(state): State<AppState>,
+    Path(device_code): Path<String>,
+) -> Result<Json<DeviceLoginPollResponse>, ApiError> {
+    match state
+        .cli_auth()
+        .poll_device_login(&device_code, unix_now()?)
+        .await?
+    {
+        DeviceLoginPoll::Pending { expires_at_unix } => Ok(Json(DeviceLoginPollResponse {
+            status: DeviceLoginStatus::Pending,
+            session_token: None,
+            expires_at_unix,
+            identity: None,
+        })),
+        DeviceLoginPoll::Complete {
+            session_token,
+            expires_at_unix,
+            identity,
+        } => {
+            state.after_commit([AfterCommit::Analytics(ProductEvent::cli_session_created(
+                &identity.user_id,
+                CliSessionMethod::Device,
+            ))]);
+            Ok(Json(DeviceLoginPollResponse {
+                status: DeviceLoginStatus::Complete,
+                session_token: Some(session_token),
+                expires_at_unix,
+                identity: Some(identity.into()),
+            }))
+        }
+    }
+}
+
+pub(crate) async fn get_current_cli_session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<CliSessionStatusResponse>, ApiError> {
+    let session = state
+        .cli_auth()
+        .session_status(cli_session_bearer(&headers)?, unix_now()?)
+        .await?;
+    Ok(Json(CliSessionStatusResponse {
+        user: user_response(session.user),
+        token_rotation_due: session.token_rotation_due,
+    }))
+}
+
+pub(crate) async fn rotate_current_cli_session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<CliSessionRotationRequest>,
+) -> Result<StatusCode, ApiError> {
+    let presented = cli_session_bearer(&headers)?;
+    let proposed = CliSessionSecret::parse(&request.session_token)?;
+    state
+        .cli_auth()
+        .rotate_session_token(presented, &proposed, unix_now()?)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) async fn revoke_current_cli_session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    state
+        .cli_auth()
+        .revoke_session_token(cli_session_bearer(&headers)?, unix_now()?)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn cli_session_bearer(headers: &HeaderMap) -> Result<&str, ApiError> {
+    let token = bearer_token(headers)?.ok_or_else(|| ApiError::unauthorized("sign in required"))?;
+    if !token.starts_with(CLI_SESSION_TOKEN_PREFIX) {
+        return Err(ApiError::unauthorized("CLI session required"));
+    }
+    Ok(token)
 }

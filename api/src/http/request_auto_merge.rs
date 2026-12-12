@@ -1,9 +1,9 @@
 use super::{
-    requests::actor_request,
+    extract::{ActorJson, ActorRequest, WithBody},
     responses::{git_oid_response, request_actor_summary_response},
 };
 use crate::{
-    auth::{scope::caller_event_source, viewer::Viewer},
+    auth::Viewer,
     error::ApiError,
     state::AppState,
     use_cases::request_auto_merge::{self, AutoMergeActor},
@@ -11,7 +11,6 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, State},
-    http::HeaderMap,
 };
 use scope_api_contract::{
     AuthorizeRequestAutoMergeRequest, CancelRequestAutoMergeRequest,
@@ -27,69 +26,48 @@ pub(crate) async fn get(
     viewer: Viewer,
 ) -> Result<Json<RequestAutoMergeResponse>, ApiError> {
     let snapshot =
-        super::request_state::load(&state, &viewer, &owner, &repo_name, &request_id).await?;
+        super::request_state::load(&state, viewer.user_id(), &owner, &repo_name, &request_id)
+            .await?;
     snapshot_response(&snapshot, super::request_state::viewer(&snapshot)).map(Json)
 }
 
 pub(crate) async fn authorize(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo_name, request_id)): Path<(String, String, String)>,
-    Json(input): Json<AuthorizeRequestAutoMergeRequest>,
+    WithBody(actor, Json(input)): ActorJson<AuthorizeRequestAutoMergeRequest>,
 ) -> Result<Json<RequestAutoMergeResponse>, ApiError> {
-    let (user, repo, request) =
-        actor_request(&state, &headers, &owner, &repo_name, &request_id).await?;
     request_auto_merge::authorize(
         &state,
-        &request.id,
-        AutoMergeActor {
-            user_id: &user.id,
-            role: request_actor_role(repo.access),
-            source: caller_event_source(&headers),
-        },
+        &actor.request.id,
+        auto_merge_actor(&actor),
         input.expected_revision_id,
         input.expected_head_oid.as_str().to_string(),
     )
     .await?;
-    let snapshot = super::request_state::load(
-        &state,
-        &Viewer::signed_in(user),
-        &owner,
-        &repo_name,
-        &request.id,
-    )
-    .await?;
+    let snapshot = actor.snapshot(&state).await?;
     snapshot_response(&snapshot, super::request_state::viewer(&snapshot)).map(Json)
 }
 
 pub(crate) async fn cancel(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo_name, request_id)): Path<(String, String, String)>,
-    Json(input): Json<CancelRequestAutoMergeRequest>,
+    WithBody(actor, Json(input)): ActorJson<CancelRequestAutoMergeRequest>,
 ) -> Result<Json<RequestAutoMergeResponse>, ApiError> {
-    let (user, repo, request) =
-        actor_request(&state, &headers, &owner, &repo_name, &request_id).await?;
     request_auto_merge::cancel(
         &state,
-        &request.id,
-        AutoMergeActor {
-            user_id: &user.id,
-            role: request_actor_role(repo.access),
-            source: caller_event_source(&headers),
-        },
+        &actor.request.id,
+        auto_merge_actor(&actor),
         input.expected_intent_id,
     )
     .await?;
-    let snapshot = super::request_state::load(
-        &state,
-        &Viewer::signed_in(user),
-        &owner,
-        &repo_name,
-        &request.id,
-    )
-    .await?;
+    let snapshot = actor.snapshot(&state).await?;
     snapshot_response(&snapshot, super::request_state::viewer(&snapshot)).map(Json)
+}
+
+fn auto_merge_actor(actor: &ActorRequest) -> AutoMergeActor<'_> {
+    AutoMergeActor {
+        user_id: &actor.user.id,
+        role: request_actor_role(actor.repo.access.clone()),
+        source: actor.source,
+    }
 }
 
 pub(crate) fn snapshot_response(

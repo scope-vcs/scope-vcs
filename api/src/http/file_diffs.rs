@@ -3,7 +3,7 @@ use crate::{
         ReviewFileContentResponse, ReviewFileDiffFormat, ReviewFileDiffResponse,
         ReviewFilePatchResponse, ReviewTextMetricsResponse,
     },
-    use_cases::request_diff_file::MAX_RENDERED_TEXT_BYTES,
+    use_cases::request_revision_list::MAX_RENDERED_TEXT_BYTES,
 };
 
 pub(crate) fn review_content_response_for_bytes(

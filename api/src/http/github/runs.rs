@@ -1,13 +1,14 @@
 use super::super::{
-    requests::{repo_metadata_and_access, visible_request_change},
+    requests::visible_request_change,
     responses::{
         GitHubWorkflowJobLogResponse, GitHubWorkflowRunDetailResponse,
         github_workflow_job_response, github_workflow_run_response,
     },
 };
 use crate::{
-    auth::viewer::Viewer,
+    auth::Viewer,
     error::ApiError,
+    http::extract::find_read_access,
     persistence::unix_now,
     state::AppState,
     use_cases::github::{self, job_logs::GitHubJobLogRead},
@@ -102,7 +103,7 @@ async fn open_run(
     repo: &str,
     run_id: u64,
 ) -> Result<OpenedRun, ApiError> {
-    let (repo, viewer_user_id) = repo_metadata_and_access(state, viewer, owner, repo).await?;
+    let repo = find_read_access(state, owner, repo, viewer.user_id()).await?;
     let not_found = || ApiError::not_found("workflow run not found");
     if state.github.is_none() {
         return Err(not_found());
@@ -118,8 +119,7 @@ async fn open_run(
         .ok_or_else(not_found)?;
     let request_visible = match detail.read.request_id.as_deref() {
         Some(request_id) if !repo.reads_full_view() => {
-            match visible_request_change(state, &repo, viewer_user_id.as_deref(), request_id).await
-            {
+            match visible_request_change(state, &repo, viewer.user_id(), request_id).await {
                 Ok(_) => true,
                 Err(error) if error.status() == StatusCode::NOT_FOUND => false,
                 Err(error) => return Err(error),

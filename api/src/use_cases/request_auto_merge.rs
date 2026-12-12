@@ -1,8 +1,8 @@
 use crate::after_commit::{AfterCommit, Wakeup};
 use crate::{
     error::{ApiError, ErrorKind},
+    persistence::generate_prefixed_id,
     persistence::unix_now,
-    persistence_ids::generate_prefixed_id,
     state::AppState,
     use_cases::{
         request_checks,
@@ -147,7 +147,7 @@ async fn reconcile_claim(
     if authorized_request(state, claim, now_unix).await?.is_none() {
         return Ok(());
     }
-    let context = crate::repo_access::find_read_access(
+    let context = crate::http::extract::find_read_access(
         state,
         &claim.owner,
         &claim.name,

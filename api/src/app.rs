@@ -1,21 +1,25 @@
 use crate::{
+    auth::clerk::bearer_token,
+    config::CLI_SESSION_TOKEN_PREFIX,
     git,
     http::{self, request_limits},
     state::AppState,
 };
 use axum::{
-    Router,
+    Json, Router,
+    extract::Request,
     http::{
-        Method,
+        HeaderMap, HeaderValue, Method, StatusCode, header,
         header::{
             ACCEPT_RANGES, AUTHORIZATION, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE,
             CONTENT_TYPE, ETAG, IF_NONE_MATCH, RANGE,
         },
     },
-    middleware,
+    middleware::{self, Next},
+    response::{Html, IntoResponse, Response},
     routing::{delete, get, patch, post, put},
 };
-use scope_api_contract::routes;
+use scope_api_contract::{CLI_PROTOCOL_HEADER, CLI_PROTOCOL_VERSION, ErrorResponse, routes};
 use std::time::Duration;
 use tower_http::{
     cors::{Any, CorsLayer},
@@ -38,7 +42,7 @@ fn unauthenticated_cli_login_routes() -> Router<AppState> {
     Router::new()
         .route(
             routes::CLI_DEVICE_LOGIN,
-            start(post(http::device_login::start_cli_device_login)),
+            start(post(http::cli_auth::start_cli_device_login)),
         )
         .route(
             routes::CLI_BROWSER_LOGIN,
@@ -46,7 +50,7 @@ fn unauthenticated_cli_login_routes() -> Router<AppState> {
         )
         .route(
             routes::CLI_DEVICE_LOGIN_POLL,
-            poll(post(http::device_login::poll_cli_device_login)),
+            poll(post(http::cli_auth::poll_cli_device_login)),
         )
         .route(
             routes::CLI_BROWSER_LOGIN_EXCHANGE,
@@ -95,14 +99,14 @@ pub fn router(state: AppState) -> Router {
         CLI_DOWNLOAD => get(cli_downloads::download);
         MCP => post(mcp::serve);
         MCP_PROTECTED_RESOURCE_METADATA => get(mcp::protected_resource_metadata);
-        CLI_DEVICE_LOGIN_COMPLETE => post(device_login::complete_cli_device_login);
+        CLI_DEVICE_LOGIN_COMPLETE => post(cli_auth::complete_cli_device_login);
         CLI_BROWSER_LOGIN_COMPLETE => post(cli_auth::complete_cli_browser_login);
         CLI_EXCHANGE_GRANTS => post(cli_auth::create_cli_exchange_grant);
         CLI_SESSIONS => get(cli_auth::list_cli_sessions);
         CLI_SESSION_BY_ID => delete(cli_auth::revoke_cli_session);
-        CLI_SESSION => get(device_login::get_current_cli_session)
-            .delete(device_login::revoke_current_cli_session);
-        CLI_SESSION_ROTATION => post(device_login::rotate_current_cli_session);
+        CLI_SESSION => get(cli_auth::get_current_cli_session)
+            .delete(cli_auth::revoke_current_cli_session);
+        CLI_SESSION_ROTATION => post(cli_auth::rotate_current_cli_session);
         ACCOUNT => delete(account::delete_account);
         ACCOUNT_SESSION => get(account::get_account_session);
         REPOS => post(repos::create_repo);
@@ -116,7 +120,7 @@ pub fn router(state: AppState) -> Router {
         REPO_DEPENDENCY_PROJECTIONS => get(dependencies::get_repository_dependency_projections);
         REPO_VIEW_DEPENDENCY_FILE => get(dependencies::get_repository_view_dependency_file);
         REPO_REQUEST_DEPENDENCIES => get(dependencies::get_request_dependency_diff);
-        REPO_METADATA => patch(repo_metadata::update_repo_metadata);
+        REPO_METADATA => patch(repos::update_repo_metadata);
         REPO_GITHUB => get(github::get_github_connection)
             .post(github::connect_github_repository)
             .delete(github::disconnect_github_repository);
@@ -126,8 +130,8 @@ pub fn router(state: AppState) -> Router {
         REPO_GITHUB_REVIEW_BOT_PULL_REQUESTS => put(github::set_github_review_bot_pull_requests);
         REPO_GITHUB_REVIEW_REQUEST_COMMENT => put(github::set_github_review_request_comment);
         REPO_GITHUB_PUBLIC_CONFIRMATION => post(github::confirm_public_github_repository);
-        REPO_GITHUB_CONNECTION_TEST => post(github::checks::test_github_connection);
-        REPO_GITHUB_CHECKS => get(github::checks::get_github_checks);
+        REPO_GITHUB_CONNECTION_TEST => post(github::test_github_connection);
+        REPO_GITHUB_CHECKS => get(github::get_github_checks);
         REPO_GITHUB_MAIN_PUBLICATION => put(github::set_github_main_publication);
         REPO_GITHUB_WORKFLOW_RUNS => get(github::get_github_workflow_runs);
         REPO_GITHUB_WORKFLOW_NAMES => get(github::get_github_workflow_names);
@@ -155,7 +159,7 @@ pub fn router(state: AppState) -> Router {
             .delete(requests::release_request_work);
         REPO_REQUEST_CHANGE => post(requests::attach_request_change);
         REPO_REQUEST_LINKS => post(request_links::edit);
-        REPO_REQUEST_CHILDREN => get(request_children::get);
+        REPO_REQUEST_CHILDREN => get(request_state::children);
         REPO_REQUEST_STATE => get(request_state::get);
         REPO_REQUEST_SUBMIT => post(requests::submit_request);
         REPO_REQUEST_MERGE => post(requests::merge_request);
@@ -173,7 +177,7 @@ pub fn router(state: AppState) -> Router {
         REPO_REQUEST_REVISIONS => get(request_review::list_request_revisions);
         REPO_REQUEST_REVISION_CONTEXT => post(requests::retired_revision_context);
         REPO_REQUEST_REVISION_FILE_DIFF =>
-            get(request_review::comparison::get_request_revision_file_diff);
+            get(request_review::get_request_revision_file_diff);
         REPO_REQUEST_REVISION_COMMIT_FILE_DIFF =>
             get(request_review::get_request_revision_commit_file_diff);
         REPO_REQUEST_ATTACHMENTS => get(request_attachments::list);
@@ -227,7 +231,7 @@ pub fn router(state: AppState) -> Router {
         ))
         .merge(self_limited_routes())
         .with_state(state)
-        .layer(middleware::from_fn(http::cli_compatibility::enforce))
+        .layer(middleware::from_fn(enforce_cli_compatibility))
         .layer(
             CorsLayer::new()
                 .allow_origin(Any)
@@ -251,4 +255,81 @@ pub fn router(state: AppState) -> Router {
                 ]),
         )
         .layer(scope_service_runtime::request_tracing())
+}
+
+async fn enforce_cli_compatibility(request: Request, next: Next) -> Response {
+    if let Some(installed_protocol) = incompatible_cli_protocol(&request) {
+        return (
+            StatusCode::UPGRADE_REQUIRED,
+            Json(ErrorResponse::cli_upgrade_required(installed_protocol)),
+        )
+            .into_response();
+    }
+
+    next.run(request).await
+}
+
+fn incompatible_cli_protocol(request: &Request) -> Option<Option<u32>> {
+    let path = request.uri().path();
+    if !path.starts_with("/v1/") || path.starts_with("/v1/cli/") {
+        return None;
+    }
+    let is_cli_session = bearer_token(request.headers())
+        .ok()
+        .flatten()
+        .is_some_and(|token| token.starts_with(CLI_SESSION_TOKEN_PREFIX));
+    if !is_cli_session {
+        return None;
+    }
+
+    let installed = request
+        .headers()
+        .get(CLI_PROTOCOL_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u32>().ok());
+    (installed != Some(CLI_PROTOCOL_VERSION)).then_some(installed)
+}
+
+fn maintenance_router() -> Router {
+    Router::new()
+        .route("/readyz", get(|| async { "maintenance ready" }))
+        .fallback(unavailable)
+}
+
+async fn unavailable(headers: HeaderMap) -> Response {
+    let browser = headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(',')
+                .any(|part| part.trim().starts_with("text/html"))
+        });
+    let mut response = if browser {
+        Html("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Scope maintenance</title><style>html{color-scheme:light dark}body{font:18px/1.6 system-ui,sans-serif;margin:0;padding:clamp(24px,8vw,96px)}main{max-width:42rem;margin:12vh auto}h1{font-size:clamp(28px,5vw,44px);line-height:1.15}p{opacity:.75}</style><body><main><h1>Scope is updating</h1><p>Scheduled maintenance is in progress. Please try again shortly.</p></main></body></html>").into_response()
+    } else {
+        axum::Json(serde_json::json!({"error":"maintenance","message":"Scope is updating. Please try again shortly."})).into_response()
+    };
+    *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+pub async fn serve_maintenance() -> anyhow::Result<()> {
+    let port: u16 = std::env::var("PORT")
+        .unwrap_or_else(|_| "8080".into())
+        .parse()?;
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, port)).await?;
+    axum::serve(listener, maintenance_router())
+        .with_graceful_shutdown(async {
+            if let Err(error) = tokio::signal::ctrl_c().await {
+                tracing::error!(%error, "failed to listen for the maintenance shutdown signal");
+            }
+        })
+        .await?;
+    Ok(())
 }
