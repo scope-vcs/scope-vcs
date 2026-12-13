@@ -9,7 +9,6 @@ type RequestWorkspaceContextValue = {
   selected: RequestQueueItemResponse | null
   act: (command: RequestAttentionCommand) => void
   pending: boolean
-  customSnooze: () => void
 }
 
 const RequestWorkspaceContext = createContext<RequestWorkspaceContextValue | null>(null)

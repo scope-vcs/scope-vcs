@@ -79,7 +79,8 @@ export function RequestRevisionStepper({
 }
 
 function revisionSearch(revision: Revision) {
-  return (current: { comparison?: RequestComparisonMode }) => ({
+  return (current: { view?: string; comparison?: RequestComparisonMode }) => ({
+    view: current.view,
     revision: revision.id,
     comparison: current.comparison,
     commit: current.comparison === 'commit' ? revision.commits.at(-1)?.oid : undefined,

@@ -9,13 +9,14 @@ import { TextSkeleton } from '@/components/ui/skeleton'
 import {
   type DiffStat,
   diffStatFilesLabel,
+  diffStatLabel,
   diffStatWithChanges,
 } from '@/lib/diff-stat'
 import { shortOid } from '@/lib/short-oid'
 import { useHydrated } from '@/lib/use-hydrated'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { Link } from '@tanstack/react-router'
-import { ChevronDown, CodeXml, GitCommit, Search } from 'lucide-react'
+import { ChevronDown, GitCommit, Search } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
 import {
   requestActivityResource,
@@ -51,9 +52,14 @@ export function RequestChangesMenu({
   return (
     <>
       <div className="inline-flex items-center">
-        <Button asChild className="max-sm:gap-1 max-sm:px-1.5" size="sm" variant="ghost">
-          <Link params={params} search={(current) => ({ view: current.view })} to="/$owner/$repo/requests/$requestId/changes">
-            <CodeXml /> View code
+        <Button asChild size="sm" variant="secondary">
+          <Link aria-label={changes ? `Changes: ${diffStatLabel(changes)}` : undefined} params={params} search={(current) => ({ view: current.view })} to="/$owner/$repo/requests/$requestId/changes">
+            {changes ? (
+              <>
+                <DiffStatSummary className="request-changes-stat-exact font-normal" detail="lines" stat={changes} />
+                <DiffStatSummary className="request-changes-stat-compact font-normal" detail="compact" stat={changes} />
+              </>
+            ) : <><GitCommit /> Changes</>}
           </Link>
         </Button>
         {activity.identity && (

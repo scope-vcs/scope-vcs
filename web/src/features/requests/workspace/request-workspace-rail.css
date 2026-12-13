@@ -31,7 +31,7 @@
   }
 
   .request-workspace-sidebar[data-closing] .request-workspace-row {
-    --row-surface: var(--background);
+    --row-surface: var(--request-sidebar);
   }
 
   .request-workspace-sidebar[data-state="closed"] {
@@ -155,12 +155,12 @@
 
   .request-workspace-sidebar[data-state="closed"] .request-workspace-row {
     --stack-indent: 0px;
-    --row-surface: var(--background);
+    --row-surface: var(--request-sidebar);
   }
 
   .request-workspace-sidebar[data-state="closed"] .request-workspace-row[data-stack-edge] {
     --request-workspace-stack-edge: color-mix(in srgb, var(--foreground) 16%, transparent);
-    --row-surface: color-mix(in srgb, var(--foreground) 5%, var(--background));
+    --row-surface: color-mix(in srgb, var(--foreground) 5%, var(--request-sidebar));
     background: none;
   }
 

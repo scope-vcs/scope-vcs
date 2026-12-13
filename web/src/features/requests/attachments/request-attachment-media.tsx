@@ -446,12 +446,12 @@ function frameStyle(
   if (width && width > 0 && height && height > 0) {
     return {
       aspectRatio: `${width} / ${height}`,
-      width: `min(100%, ${width}px, calc(var(--request-media-height, 38rem) * ${width} / ${height}))`,
+      width: `min(100%, ${width}px, calc(38rem * ${width} / ${height}))`,
     }
   }
   return {
     aspectRatio: `${fallback.width} / ${fallback.height}`,
-    width: `min(100%, calc(var(--request-media-height, 38rem) * ${fallback.width} / ${fallback.height}))`,
+    width: `min(100%, calc(38rem * ${fallback.width} / ${fallback.height}))`,
   }
 }
 
