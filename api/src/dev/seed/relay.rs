@@ -16,6 +16,30 @@ use scope_postgres::db::{ApplyRequestAttentionCommand, CatalogFixture};
 
 const CLIENT: &SeedFiles<'_> = &[
     (
+        "/.github/workflows/relay.yml",
+        r#"name: Relay
+on:
+  push:
+    branches: [main, 'scope/**']
+permissions:
+  contents: read
+jobs:
+  test:
+    name: Delivery tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: node --test tests/*.test.ts
+"#,
+    ),
+    (
         "/package.json",
         r#"{
   "name": "@relay/webhooks",

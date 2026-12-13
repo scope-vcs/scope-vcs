@@ -3,7 +3,7 @@ import type { RequestBacklogPageResponse, RequestQueueItemResponse, RequestQueue
 import { Button } from '@/components/ui/button'
 import { isTypingTarget, overlayIsOpen } from '@/lib/keyboard-target'
 import { useNavigate, useRouterState } from '@tanstack/react-router'
-import { ArrowDown, ArrowLeft, ArrowRight, ChevronDown, ChevronRight, ListFilter } from 'lucide-react'
+import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, ListFilter } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { requestAskerName, requestAskOriginLabel } from '../detail/request-detail-model'
 import { REQUEST_QUEUE_SECTION_ORDER, type RequestQueuePages } from './request-list-model'
@@ -122,11 +122,9 @@ export function RequestReviewQueue({ pages, asks, params, maintainer, selectedId
       setPage({ ...page, [group]: n })
       if (index >= 0) open()
     }
-    const skip = needsYou && rows.length > 1 && index >= 0
-    if (!rows.length || last || skip) output.push(
+    if (!rows.length || last > 0) output.push(
       <div className="review-pager" key={`pager-${group}`}>
         {!rows.length && <button onClick={() => setFilter('')} type="button">No matches · Show all actions</button>}
-        {skip && <button onClick={() => open(rows[(index + 1) % rows.length]?.request.id)} type="button">Next request <ArrowDown aria-hidden="true" /></button>}
         {last > 0 && <>
           <span aria-live="polite" className="ml-auto">{start + 1}–{start + slice.length} of {rows.length}{more ? '+' : ''}</span>
           <button aria-label={`Previous page of ${label}`} disabled={!current} onClick={() => changePage(current - 1)} type="button"><ArrowLeft /></button>
