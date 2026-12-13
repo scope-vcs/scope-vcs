@@ -3,13 +3,15 @@ import type { RequestDetailResponse, RequestStackNodeResponse, RequestStackStatu
 import { Badge, type BadgeVariant } from '@/components/ui/badge'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useNavigate, useSearch } from '@tanstack/react-router'
-import { CircleAlert, GitPullRequest, Layers } from 'lucide-react'
-import { useState, type CSSProperties } from 'react'
+import { ChevronDown, CircleAlert, GitPullRequest } from 'lucide-react'
+import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { useAuth } from '@clerk/tanstack-react-start'
 import { loadRequestChildrenForViewer } from '@/routes/-request-state-actions'
 import { useRepoLayout, useRepoScope } from '../../repo-detail/repo-layout-context'
 import { loadMoreRequestChildren, requestStateIdentity } from './request-state-resource'
-import type { reviewStack } from '../workspace/review-stack'
+import { useRequestWorkspace } from '../workspace/request-workspace-context'
+import { useRevealSelection } from '../workspace/use-reveal-selection'
+import { reviewStack } from '../workspace/review-stack'
 import { requestMergeabilityLabel } from './request-labels'
 import { LinkedRequestLink } from './request-fact-link'
 import '../checks/request-checks.css'
@@ -27,37 +29,48 @@ export function RequestDependency({ detail, params }: { detail: RequestDetailRes
   const { request, stack_navigation: navigation } = detail
   const open = useSearch({ strict: false, select: (search) => search.stack })
   const navigate = useNavigate()
+  const workspace = useRequestWorkspace()
   if (!request.change) return null
   const parent = navigation.parent
+  const waiting = parent?.kind === 'available' && parent.request.state === 'Open' && request.state === 'Open'
   const alert = ALERTS[request.change.stack_status]
   const warning = alert && alert.label !== requestMergeabilityLabel(request) ? alert : null
   if (!parent && !navigation.children.requests.length && !navigation.children.next_cursor) return null
   return (
-    <div className="review-dependency mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] leading-5">
+    <>
       {parent && (
-        <span className="min-w-0 font-medium text-warning-strong [overflow-wrap:anywhere]">
+        <span className="font-medium text-warning-strong">
           {parent.kind === 'available'
-            ? <>{parent.request.state === 'Open' ? 'Blocked by' : 'Based on'} <LinkedRequestLink params={params} request={parent.request} stack /></>
+            ? <>{waiting ? 'Waiting for' : 'Based on'} <LinkedRequestLink params={params} request={parent.request} stack />{waiting && ' to merge'}</>
             : 'Earlier request unavailable'}
         </span>
       )}
       {warning && <Badge variant={warning.variant}>{warning.label}</Badge>}
-      <button aria-expanded={Boolean(open)} className="review-mobile-stack items-center gap-1" onClick={() => void navigate({
-        to: '.', search: (current) => ({ ...current, stack: !open }), replace: true,
+      <button aria-expanded={Boolean(open)} className="inline-flex items-center gap-1 py-1 text-[13px] text-muted-foreground hover:text-foreground" onClick={() => void navigate({
+        to: '.', search: (current) => ({ ...current, stack: open ? undefined : true }), replace: true, resetScroll: false,
       })} type="button">
-        <Layers aria-hidden className="size-4" />{open ? 'Hide stack' : 'Show stack'}
+        Merge order <ChevronDown aria-hidden className={open ? 'size-3.5 rotate-180' : 'size-3.5'} />
       </button>
-    </div>
+      {open && <RequestStackTree detail={detail} error={workspace?.childrenError} params={params} />}
+    </>
   )
 }
 
-export function RequestStackTree({ rows, detail, params, error }: {
-  rows: ReturnType<typeof reviewStack>
+function RequestStackTree({ detail, params, error }: {
   detail: RequestDetailResponse
   params: RepoParams
   error?: string | null
 }) {
   const { request, stack_navigation: navigation } = detail
+  const rows = reviewStack(detail, useRequestWorkspace()?.pages)
+  const panel = useRef<HTMLElement>(null)
+  useRevealSelection(panel, rows.map(({ node }) => node.id).join('|'), request.id)
+  useLayoutEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      panel.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest' })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [request.id])
   const { userId } = useAuth()
   const scope = useRepoScope(useRepoLayout().repo)
   const [loading, setLoading] = useState(false)
@@ -73,8 +86,7 @@ export function RequestStackTree({ rows, detail, params, error }: {
     }
   }
   return (
-    <nav aria-label="Merge order" className="review-tree">
-      <h2>Merge order</h2>
+    <nav aria-label="Merge order" className="review-tree" ref={panel}>
       {navigation.ancestors_unavailable && <p className="text-sm text-muted-foreground">Earlier requests unavailable</p>}
       <ol>
         {rows.map(({ node, placement: { depth, guides, elbow, children } }) => {

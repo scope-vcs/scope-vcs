@@ -1,11 +1,11 @@
-import { PageContent } from '@/components/page-header'
+import { PageRail } from '@/components/page-header'
 import type { RepoParams } from '@/api/types'
 import type { RequestQueueItemResponse, RequestQueueSection } from '@/api/types.generated'
 import { PendingSurface } from '@/components/pending-surface'
 import { Button } from '@/components/ui/button'
 import { useAuth } from '@clerk/tanstack-react-start'
 import { useLocation, useNavigate, useParams } from '@tanstack/react-router'
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useStableCallback } from '@/lib/use-stable-callback'
 import { Search } from 'lucide-react'
 import { isTypingTarget, overlayIsOpen } from '@/lib/keyboard-target'
@@ -94,11 +94,20 @@ function RequestWorkspaceContent({
     const timer = window.setTimeout(() => setTerm(query.trim()), 220)
     return () => window.clearTimeout(timer)
   }, [query])
+  const focusSearch = useEffectEvent(() => {
+    if (selectedId && window.matchMedia('(max-width: 780px)').matches) {
+      void navigate({ to: '/$owner/$repo/requests', params, search: (current) => ({ view: current.view }) })
+        .then(() => input.current?.focus())
+    } else {
+      if (collapsed) changeCollapsed(false)
+      requestAnimationFrame(() => input.current?.focus())
+    }
+  })
   useEffect(() => {
     function search(event: KeyboardEvent) {
       if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented || !input.current || isTypingTarget(event.target) || overlayIsOpen()) return
       event.preventDefault()
-      input.current.focus()
+      focusSearch()
     }
     document.addEventListener('keydown', search, true)
     return () => document.removeEventListener('keydown', search, true)
@@ -117,7 +126,11 @@ function RequestWorkspaceContent({
     () => requestQueueLoaders({ owner: params.owner, repo: params.repo }, view, search || null),
     [params.owner, params.repo, view, search],
   )
-  const queue = useRequestQueue(scope, identity, version, load)
+  const baseLoad = useMemo(() => requestQueueLoaders({ owner: params.owner, repo: params.repo }, view, null),
+    [params.owner, params.repo, view])
+  const base = useRequestQueue(scope, scope && requestQueueIdentity(scope, view), version, baseLoad)
+  const filtered = useRequestQueue(scope, search ? identity : null, version, load, Boolean(search))
+  const queue = search ? filtered : base
   const asksQuery = useMemo(() => ({ ...REQUEST_ASKS_SIDEBAR_QUERY, search }), [search])
   const loadAsks = useMemo(
     () => requestBacklogPageLoader({ owner: params.owner, repo: params.repo }, view, asksQuery, REQUEST_ASKS_SIDEBAR_PAGE_SIZE),
@@ -134,17 +147,23 @@ function RequestWorkspaceContent({
     setLoadingMoreAsks(true)
     void loadMoreRequestBacklog(asksIdentity, loadAsks).finally(() => setLoadingMoreAsks(false))
   }, [asksIdentity, loadAsks])
-  const loadedPages = queue.value?.pages
+  const loadedPages = base.value?.pages
+  const searchPages = filtered.value?.pages
   const { act, error, moves, pendingId } = useRequestAttentionActions(
     scope,
     identity,
     params,
     loadedPages,
+    searchPages,
     selectedId,
   )
-  const pages = useMemo(
+  const readerPages = useMemo(
     () => loadedPages && applyAttentionMoves(loadedPages, moves),
     [loadedPages, moves],
+  )
+  const pages = useMemo(
+    () => search ? searchPages && applyAttentionMoves(searchPages, moves) : readerPages,
+    [search, searchPages, moves, readerPages],
   )
   const initialSelection = useRef(!selectedId)
   useEffect(() => {
@@ -169,12 +188,14 @@ function RequestWorkspaceContent({
     })
   }, [changes, isSignedIn, maintainer, navigate, pages, params, query, scope, selectedId])
 
-  const { selected, detail, childrenError } = useSelectedQueueItem(pages, selectedId, scope, params, view, version, maintainer)
+  const { selected, childrenError } = useSelectedQueueItem(readerPages, selectedId, scope, params, view, version, maintainer, pages)
 
   const onAction = useStableCallback((item: RequestQueueItemResponse, command: RequestAttentionCommand) => {
     void act(item, command)
   })
   const workspace = {
+    pages: readerPages,
+    childrenError,
     selected,
     pending: pendingId !== null,
     act: (command: RequestAttentionCommand) => { if (selected) onAction(selected, command) },
@@ -222,59 +243,58 @@ function RequestWorkspaceContent({
   }
 
   if (!changes) return (
-    <PageContent className="request-review">
-      <header className="review-tools">
-        <h1 className="page-title">Requests</h1>
-        <label className="review-search">
-          <Search aria-hidden="true" className="size-4 shrink-0" />
-          <input
-            aria-label="Search requests"
-            className="min-w-0 flex-1 text-foreground outline-none"
-            onChange={(event) => {
-              setQuery(event.target.value)
-              if (selectedId) void navigate({ to: '/$owner/$repo/requests', params, search: (current) => ({ view: current.view }), resetScroll: false })
-            }}
-            maxLength={QUEUE_SEARCH_LIMIT}
-            placeholder="Search requests"
-            ref={input}
-            type="search"
-            value={query}
-          />
-          {!query && <kbd>/</kbd>}
-        </label>
-        {options.length > 1 && <RepoViewingAsPicker />}
-        {scope && isSignedIn && repo.lifecycle_state === 'Ready' && (
-          <RequestCreateDialog kind={maintainer ? 'ask' : 'draft'} params={params} scope={scope} view={view} />
-        )}
-      </header>
-      {error && <p className="text-sm text-danger-strong" role="alert">{error}</p>}
-      {[queue, asks].map((resource) => resource.error && (
-        <p className="text-sm text-danger-strong" key={resource.identity} role="alert">
+    <PageRail as="section" className="request-review">
+      {(search ? [base, filtered, asks] : [base, asks]).map((resource) => resource.error && (
+        <p className="py-2 text-sm text-danger-strong" key={resource.identity} role="alert">
           {resource.error} <Button onClick={resource.retry} size="sm" variant="secondary">Try again</Button>
         </p>
       ))}
-      {!pages && !selectedId && !queue.error && <PendingSurface label="Loading requests" />}
       <RequestWorkspaceProvider value={workspace}>
         <RequestReviewQueue
           acknowledge={(item) => onAction(item, { action: 'acknowledge' })}
           asks={asks.value}
-          detail={detail}
-          childrenError={childrenError}
-          searching={Boolean(query.trim())}
-          key={identity}
+          collapsed={collapsed}
+          onCollapsedChange={changeCollapsed}
+          footer={!pages && !queue.error ? <PendingSurface label="Loading requests" /> : feedbackAction}
+          searching={Boolean(search)}
           loading={queue.refreshing || asks.refreshing || loadingMoreAsks}
           loadMore={(source) => source === 'asks' ? loadMoreAsks() : loadMore(source)}
           maintainer={maintainer}
           pages={pages}
           params={params}
           selectedId={selectedId}
+          tools={(
+            <>
+              <h1 className="mr-auto text-lg font-semibold tracking-tight">Requests</h1>
+              {scope && isSignedIn && repo.lifecycle_state === 'Ready' && (
+                <RequestCreateDialog kind={maintainer ? 'ask' : 'draft'} params={params} scope={scope} view={view} />
+              )}
+              <div className="flex w-full items-center gap-2">
+                <label className="review-search">
+                  <Search aria-hidden className="size-4 shrink-0" />
+                  <input
+                    aria-label="Search requests"
+                    className="min-w-0 flex-1 text-foreground outline-none"
+                    onChange={(event) => setQuery(event.target.value)}
+                    maxLength={QUEUE_SEARCH_LIMIT}
+                    placeholder="Search"
+                    ref={input}
+                    type="search"
+                    value={query}
+                  />
+                  {!query && <kbd>/</kbd>}
+                </label>
+                {options.length > 1 && <RepoViewingAsPicker />}
+              </div>
+            </>
+          )}
         >
+          {error && <p className="text-sm text-danger-strong" role="alert">{error}</p>}
           {children}
         </RequestReviewQueue>
       </RequestWorkspaceProvider>
       {snooze}
-      {feedbackAction && <footer className="mt-8">{feedbackAction}</footer>}
-    </PageContent>
+    </PageRail>
   )
 
   return (

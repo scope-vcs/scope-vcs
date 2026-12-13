@@ -45,19 +45,17 @@ function byQueueOrder(a: RequestQueueItemResponse, b: RequestQueueItemResponse) 
   return b.attention_at_unix - a.attention_at_unix || (a.request.id < b.request.id ? -1 : 1)
 }
 
-export function queueReflectsMove(pages: RequestQueuePages, move: RequestAttentionMove) {
-  if (!move.confirmed) return false
-  const loaded = REQUEST_QUEUE_SECTION_ORDER.flatMap((section) => pages[section].requests).find(
-    (item) => item.request.id === move.item.request.id,
-  )
-  return !loaded || loaded.attention.revision >= move.confirmed.attention.revision
+export function queueNeedsMove(pages: RequestQueuePages, move: RequestAttentionMove) {
+  return REQUEST_QUEUE_SECTION_ORDER.some(section => pages[section].requests.some(row =>
+    row.request.id === move.item.request.id && (!move.confirmed || row.attention.revision < move.confirmed.attention.revision),
+  ))
 }
 
 export function applyAttentionMoves(
   pages: RequestQueuePages,
   allMoves: readonly RequestAttentionMove[],
 ): RequestQueuePages {
-  const moves = allMoves.filter((move) => !queueReflectsMove(pages, move))
+  const moves = allMoves.filter((move) => queueNeedsMove(pages, move))
   if (!moves.length) return pages
   const moved = new Map(moves.map((move) => [move.item.request.id, movedRow(move)]))
   return Object.fromEntries(

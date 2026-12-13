@@ -6,10 +6,11 @@ import type {
   RequestQueuePageResponse,
   RequestQueueSection,
 } from '../../../api/types.generated'
+import { applyAttentionMoves } from './request-attention-moves'
 import { refreshRequestQueue, requestQueueResource, type RequestQueueLoaders } from './request-queue-cache'
 
 function item(id: string) {
-  return { request: { id }, attention: { revision: 1 } } as unknown as RequestQueueItemResponse
+  return { request: { id }, attention_at_unix: 1, attention: { revision: 1 } } as unknown as RequestQueueItemResponse
 }
 
 function page(ids: string[], nextCursor: string | null = null): RequestQueuePageResponse {
@@ -75,4 +76,26 @@ test('queue refresh loads all four sections with one bootstrap call and uses pag
   assert.deepEqual(pageCalls, [])
   assert.deepEqual(state.pages.active.requests.map((row) => row.request.id), ['req_active'])
   assert.deepEqual(state.pages.unclaimed.requests.map((row) => row.request.id), ['req_1'])
+})
+
+test('attention moves affect matching search rows only, even while a refresh is behind', () => {
+  const results = { active: page(['match']), unclaimed: page([]), done: page([]), set_aside: page([]) }
+  const move = { item: item('match'), atUnix: 12, command: { action: 'settle' }, confirmed: null } as const
+  const other = { ...move, item: item('not-in-search') }
+  assert.equal(applyAttentionMoves(results, [other]), results)
+  const hidden = applyAttentionMoves(results, [move, other])
+  assert.deepEqual(hidden.active.requests, [])
+  assert.deepEqual(hidden.set_aside.requests.map(row => row.request.id), ['match'])
+  const snoozed = applyAttentionMoves(results, [{ ...move, command: { action: 'snooze', until_unix: 100 } }])
+  assert.equal(snoozed.set_aside.requests[0]?.attention.reason, 'snoozed')
+  const restored = applyAttentionMoves(hidden, [{ ...move, command: { action: 'restore' } }])
+  assert.equal(restored.active.requests[0]?.attention.reason, 'restored')
+  assert.deepEqual(restored.set_aside.requests, [])
+
+  const settled = hidden.set_aside.requests[0]
+  assert.ok(settled)
+  const confirmed = { ...move, confirmed: { attention: { ...settled.attention, revision: 2 }, claimer: null, next_step: 'wait' } } as const
+  const caughtUp = applyAttentionMoves(results, [confirmed])
+  assert.equal(applyAttentionMoves(caughtUp, [confirmed]), caughtUp)
+  assert.equal(caughtUp.set_aside.requests[0]?.attention.revision, 2)
 })
