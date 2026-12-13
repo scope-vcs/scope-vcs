@@ -48,9 +48,11 @@ export type GitHubJobLog = {
   stepLines: ReadonlyMap<number, LogLine[]>
 }
 
+type LogStep = Pick<GitHubWorkflowStepResponse, 'number' | 'name' | 'started_at_unix' | 'conclusion'>
+
 export function githubJobLog(
   text: string,
-  steps: readonly Pick<GitHubWorkflowStepResponse, 'number' | 'started_at_unix'>[],
+  steps: readonly LogStep[],
 ): GitHubJobLog {
   const lines = readLogLines(text, (stamps) => githubLineSteps(stamps, steps))
   const stepLines = new Map<number, LogLine[]>(steps.map((step) => [step.number, []]))
@@ -58,43 +60,45 @@ export function githubJobLog(
   return { lines, stepLines }
 }
 
-function githubLineSteps(
-  stamps: readonly LogStamp[],
-  steps: readonly Pick<GitHubWorkflowStepResponse, 'number' | 'started_at_unix'>[],
-) {
-  const started = steps.flatMap(({ number, started_at_unix: second }) =>
-    second === null ? [] : [{ number, second }])
-  const initialOwner = (started[0] ?? steps[0])?.number ?? 0
-  const owners = Array.from({ length: stamps.length }, () => initialOwner)
-  let previous = -1
-  for (const [order, { number, second }] of started.entries()) {
-    const stepsInSecond = started.slice(order).filter((later) => later.second === second).length
-    const groups = unclaimedGroups(stamps, second, previous)
-    const [firstGroup] = groups
-    const boundary = firstGroup !== undefined && groups.length >= stepsInSecond
-      ? firstGroup
-      : firstLineFrom(stamps, second, previous)
-    if (boundary === -1) break
-    owners.fill(number, boundary)
-    previous = boundary
+function githubLineSteps(stamps: readonly LogStamp[], steps: readonly LogStep[]) {
+  const started = steps.flatMap(({ conclusion, started_at_unix, number, name }) =>
+    conclusion === 'skipped' || started_at_unix === null ? [] : [{ number, name, second: started_at_unix }])
+  const owners: number[] = []
+  let owner = (started[0] ?? steps[0])?.number ?? 0
+  let cursor = 0
+  let previousSecond: number | null = null
+  for (const { second, name, number } of started) {
+    while (cursor < stamps.length && (stamps[cursor]?.second ?? -1) < second) cursor++
+    if (cursor >= stamps.length) break
+    const marker = runnerBoundary(stamps, cursor, second, name)
+    const startsBeforeLog = stamps[cursor]?.second !== second
+    if (marker === null && !startsBeforeLog && second === previousSecond) continue
+    const boundary = marker ?? cursor
+    while (owners.length < boundary) owners.push(owner)
+    owner = number
+    previousSecond = second
+    cursor = startsBeforeLog ? boundary : boundary + 1
   }
+  while (owners.length < stamps.length) owners.push(owner)
   return owners
 }
 
-function unclaimedGroups(stamps: readonly LogStamp[], second: number, previous: number) {
-  const groups: number[] = []
-  for (let index = previous + 1; index < stamps.length; index++) {
+function runnerBoundary(stamps: readonly LogStamp[], start: number, second: number, name: string) {
+  for (let index = start; index < stamps.length; index++) {
     const stamp = stamps[index]
-    if (stamp === undefined || (stamp.second !== null && stamp.second > second)) break
-    if (stamp.group && stamp.second === second) groups.push(index)
+    if (!stamp || stamp.second !== second) break
+    if (startsStep(stamp.content, name)) return index
   }
-  return groups
+  return null
 }
 
-function firstLineFrom(stamps: readonly LogStamp[], second: number, previous: number) {
-  const start = Math.max(previous, 0)
-  return stamps.findIndex((stamp, index) =>
-    index >= start && stamp.second !== null && stamp.second >= second)
+function startsStep(content: string, name: string) {
+  if (name === 'Set up job') return true
+  if (name === 'Complete job') return content.startsWith('Cleaning up orphan processes')
+  if (name === 'Initialize containers' && content.startsWith('##[group]Checking docker version')) return true
+  if (name === 'Stop containers' && /^(?:##\[group\])?(?:Stop and remove container|Remove container network)/.test(content)) return true
+  if (name.startsWith('Post ') && content.startsWith('Post job cleanup.')) return true
+  return content.startsWith('##[group]Run ')
 }
 
 export function githubOpeningStep(job: GitHubWorkflowJobResponse): number | null {

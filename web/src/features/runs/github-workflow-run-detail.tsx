@@ -8,7 +8,7 @@ import { WorkbenchPane } from '@/components/page-header'
 import { RouteErrorContent } from '@/components/route-error-page'
 import { SeparatedMetaItem } from '@/components/separated-meta'
 import { RelativeTimestamp } from '@/components/timestamp'
-import { buttonVariants } from '@/components/ui/button'
+import { ExternalLink } from 'lucide-react'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { Link } from '@tanstack/react-router'
 import { useMemo, useState, useLayoutEffect, useRef } from 'react'
@@ -16,7 +16,6 @@ import { useRepoLayout, useRepoScope } from '../repo-detail/repo-layout-context'
 import { githubRunResult } from './github-run-status'
 import { GitHubWorkflowJobPane } from './github-workflow-job-pane'
 import {
-  githubJobFailedStep,
   githubJobKey,
   githubRunCanChange,
   githubRunEnd,
@@ -32,7 +31,7 @@ import { RunDuration } from './run-duration'
 import { startRunJobTiming, useRunLogAbsence, useRunLogTimingPage } from './run-log-timing'
 import { runJobLinkForHash, runJobPanelId, type RunJobLink } from './run-job-ids'
 import { RunJobTree } from './run-job-tree'
-import { RUN_BODY_CLASS } from './run-layout'
+import { RUN_PANE_CLASS, RUN_BODY_CLASS } from './run-layout'
 import { runDurationLead } from './run-status'
 import { RunDetailPagePending } from './run-detail-pending'
 import { RunHeaderStatus, RunPageHeader } from './run-detail-header'
@@ -105,7 +104,7 @@ function GitHubWorkflowRunView({
   })
   const selectedJob = detail.jobs.find((job) => githubJobKey(job) === chosenKey)
     ?? detail.jobs.find((job) => job.id === detail.opening_job_id)
-    ?? null
+    ?? detail.jobs[0] ?? null
   useRunLogAbsence(params.run_id, selectedJob === null && !detail.jobs_not_read_yet)
   const runEnd = githubRunEnd(detail.run)
   const summaries = useMemo(() => detail.jobs.map((job) => {
@@ -113,8 +112,8 @@ function GitHubWorkflowRunView({
     return { key: githubJobKey(job), name: job.name, state, startedAt: job.started_at_unix, completedAt }
   }), [detail.jobs, runEnd])
 
-  const failedJob = detail.jobs.find((job) => githubRunResult(job.status, job.conclusion).state === 'failed')
-  const failedStep = failedJob && githubJobFailedStep(failedJob)
+  const multiple = summaries.length > 1
+  const failure = summaries.find((job) => job.state === 'failed')
 
   function pickJob(key: string) {
     const job = detail.jobs.find((listed) => githubJobKey(listed) === key)
@@ -125,35 +124,27 @@ function GitHubWorkflowRunView({
   }
 
   return (
-    <WorkbenchPane className="flex flex-col lg:h-[calc(100dvh-var(--app-topbar))]">
+    <WorkbenchPane className={RUN_PANE_CLASS}>
       <GitHubWorkflowRunHeader
         error={error}
         jobStates={summaries.map((job) => job.state)}
+        onFailure={failure && failure.key !== String(selectedJob?.id) ? () => pickJob(failure.key) : undefined}
         onRetry={onRetry}
         params={params}
         run={detail.run}
       />
-      {failedJob && (
-        <button
-          className="flex flex-wrap items-baseline gap-x-2 border-t border-border px-4 py-3 text-left text-sm hover:bg-muted"
-          onClick={() => pickJob(githubJobKey(failedJob))}
-          type="button"
-        >
-          <span className="font-medium text-danger-strong">Failed job</span>
-          <span className="wrap-anywhere">{failedJob.name}{failedStep && ' · ' + failedStep.name}</span>
-          <span className="ml-auto text-xs underline underline-offset-2">View log</span>
-        </button>
-      )}
       {detail.jobs.length === 0 ? (
-        <p aria-busy={detail.jobs_not_read_yet} className="border-t border-border px-4 py-6 text-sm text-muted-foreground">
+        <p aria-busy={detail.jobs_not_read_yet} className="py-6 text-sm text-muted-foreground">
           {detail.jobs_not_read_yet ? 'Loading jobs…' : 'Jobs appear here once the run starts.'}
         </p>
       ) : (
-        <div className={RUN_BODY_CLASS}>
-          <RunJobTree jobs={summaries} onSelect={pickJob} selectedKey={selectedJob ? githubJobKey(selectedJob) : null} />
+        <div className={multiple ? RUN_BODY_CLASS : 'flex min-h-0 flex-1 flex-col'}>
+          {multiple && (
+            <RunJobTree jobs={summaries} onSelect={pickJob} selectedKey={selectedJob ? githubJobKey(selectedJob) : null} />
+          )}
           {selectedJob ? (
             <div
-              className="flex min-w-0 flex-col lg:min-h-0"
+              className="flex min-w-0 flex-1 flex-col lg:min-h-0"
               id={runJobPanelId(githubJobKey(selectedJob))}
             >
               <GitHubWorkflowJobPane
@@ -162,6 +153,7 @@ function GitHubWorkflowRunView({
                 key={githubJobKey(selectedJob)}
                 link={link?.key === githubJobKey(selectedJob) ? link : null}
                 loadLog={loadLog}
+                multiple={multiple}
                 runEnd={runEnd}
                 runId={params.run_id}
                 scope={scope}
@@ -177,12 +169,14 @@ function GitHubWorkflowRunView({
 function GitHubWorkflowRunHeader({
   error,
   jobStates,
+  onFailure,
   onRetry,
   params,
   run,
 }: {
   error: string | null
   jobStates: readonly string[]
+  onFailure: (() => void) | undefined
   onRetry: () => void
   params: RunActionInput
   run: GitHubWorkflowRunResponse
@@ -194,20 +188,20 @@ function GitHubWorkflowRunHeader({
     <RunPageHeader
       action={(
         <a
-          className={buttonVariants({ size: 'sm', variant: 'secondary' })}
+          className="inline-flex items-center gap-1.5 hover:text-foreground"
           href={run.html_url}
           rel="noopener noreferrer"
           target="_blank"
         >
-          Open on GitHub
+          Open on GitHub <ExternalLink aria-hidden="true" className="size-3.5" />
         </a>
       )}
       error={error}
       jobStates={jobStates}
       name={run.workflow_name}
+      onFailure={onFailure}
       onRetry={onRetry}
       params={params}
-      state={result.state}
     >
       <SeparatedMetaItem>
         <RunHeaderStatus state={result.state}>

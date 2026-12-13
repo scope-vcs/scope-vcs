@@ -94,11 +94,11 @@ function MemberList({
       onRemove={(member) => deleteMember(member.user_id)}
       renderRow={(member, actions) => (
         <>
-          <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-            <div className="min-w-0">
-              <span className="font-medium">@{member.handle}</span>{' '}
-              <span className="text-muted-foreground">{member.email}</span>
-              <p className="text-muted-foreground">{permissionSummaryText(member.permissions, views)}</p>
+          <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 text-sm sm:grid-cols-[var(--settings-label)_minmax(0,1fr)_auto]">
+            <span className="font-medium">@{member.handle}</span>
+            <div className="col-span-full row-start-2 min-w-0 text-muted-foreground sm:col-span-1 sm:col-start-2 sm:row-start-1">
+              <p>{permissionSummaryText(member.permissions, views)}</p>
+              <p className="text-xs leading-5">{member.email}</p>
             </div>
             <Button
               aria-expanded={editing === member.user_id}
@@ -125,7 +125,7 @@ function MemberList({
           )}
         </>
       )}
-      rowClassName="space-y-3 py-3 first:mt-3 first:border-t first:border-border last:pb-0"
+      rowClassName="space-y-3 pt-4"
     />
   )
 }

@@ -23,15 +23,15 @@ export function RepositoryCodePending() {
 
 function RepositoryHomePending() {
   return (
-    <>
-      <PageRail className="flex h-14 items-center justify-between">
+    <PageRail className="max-[360px]:px-1.5">
+      <div className="flex h-14 items-center justify-between">
         <BlockSkeleton className="h-6 w-20" />
         <BlockSkeleton className="h-8 w-44" />
-      </PageRail>
-      <PendingSurface className="min-h-[220px] border-t border-border" label="Loading repository README">
+      </div>
+      <PendingSurface className="min-h-[220px]" label="Loading repository README">
         <ReadmeSkeleton />
       </PendingSurface>
-    </>
+    </PageRail>
   )
 }
 

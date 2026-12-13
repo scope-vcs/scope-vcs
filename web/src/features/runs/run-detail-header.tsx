@@ -2,9 +2,10 @@ import type { RunActionInput } from '@/api/types'
 import { SeparatedMeta } from '@/components/separated-meta'
 import { cn } from '@/lib/utils'
 import { Link } from '@tanstack/react-router'
+import { ArrowLeft } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { runJobTallies } from './run-job-tree-model'
-import { RUN_TONE_TEXT_CLASS, RunStatusIcon } from './run-status-icon'
+import { RUN_TONE_TEXT_CLASS } from './run-status-icon'
 import { runStatus } from './run-status'
 
 export function RunPageHeader({
@@ -13,62 +14,49 @@ export function RunPageHeader({
   error,
   jobStates,
   name,
+  onFailure,
   onRetry,
   params,
-  state,
 }: {
   action: ReactNode
   children: ReactNode
   error: string | null
   jobStates: readonly string[]
   name: string
+  onFailure: (() => void) | undefined
   onRetry: () => void
   params: RunActionInput
-  state: string
 }) {
   const tallies = runJobTallies(jobStates.map((jobState) => ({ state: jobState })))
   return (
-    <header className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
-      <div className="min-w-0 flex-[1_1_20rem]">
-        <p className="text-xs text-muted-foreground">
-          <Link
-            className="hover:text-foreground hover:underline hover:underline-offset-2"
-            params={{ owner: params.owner, repo: params.repo }}
-            to="/$owner/$repo/runs"
-          >
-            Runs
-          </Link>
-          <span aria-hidden="true" className="px-1 text-muted-foreground/60">/</span>
-          <span>{name}</span>
-        </p>
-        <div className="mt-0.5 flex min-w-0 items-center gap-2">
-          <RunStatusIcon state={state} />
-          <h1 className="min-w-0 break-words text-base font-semibold leading-6 tracking-[-0.01em]">{name}</h1>
-        </div>
-        <SeparatedMeta className="mt-0.5 text-xs text-muted-foreground">{children}</SeparatedMeta>
+    <header className="pb-5 pt-5 lg:pt-7">
+      <div className="flex items-center justify-between gap-3 text-sm text-muted-foreground">
+        <Link
+          className="inline-flex items-center gap-1.5 hover:text-foreground"
+          params={{ owner: params.owner, repo: params.repo }}
+          to="/$owner/$repo/runs"
+        >
+          <ArrowLeft aria-hidden="true" className="size-3.5" /> Runs
+        </Link>
+        {action}
       </div>
-      {tallies.length > 0 || action ? (
-        <div className="flex flex-wrap items-center gap-2">
-          {tallies.length > 0 ? (
-            <ul aria-label="Jobs by status" className="flex flex-wrap items-center gap-1.5">
-              {tallies.map((tally) => (
-                <li
-                  className={cn(
-                    'inline-flex h-6 items-center rounded-full border px-2.5 text-xs font-medium tabular-nums',
-                    tally.tone === 'danger'
-                      ? 'border-danger-border bg-danger-soft text-danger-strong'
-                      : 'border-border bg-card text-foreground',
-                  )}
-                  key={tally.tone}
-                >
-                  {tally.count} {tally.label}
-                </li>
-              ))}
-            </ul>
-          ) : null}
-          {action}
-        </div>
-      ) : null}
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+        <h1 className="page-title wrap-anywhere">{name}</h1>
+        {jobStates.length > 1 && tallies.length > 0 && (
+          <ul aria-label="Jobs by status" className="flex flex-wrap gap-x-3 text-sm tabular-nums">
+            {tallies.map((tally) => (
+              <li className={RUN_TONE_TEXT_CLASS[tally.tone]} key={tally.tone}>
+                {tally.tone === 'danger' && onFailure ? (
+                  <button className="underline underline-offset-2" onClick={onFailure} title="View first failed job" type="button">
+                    {tally.count} {tally.label}
+                  </button>
+                ) : `${tally.count} ${tally.label}`}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <SeparatedMeta className="mt-1.5 text-[13px] text-muted-foreground">{children}</SeparatedMeta>
       <LiveUpdatesPaused error={error} onRetry={onRetry} />
     </header>
   )

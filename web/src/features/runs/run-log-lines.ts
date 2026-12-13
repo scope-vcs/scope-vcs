@@ -14,7 +14,7 @@ export type LogLine = {
   step: number
 }
 
-export type LogStamp = { second: number | null; group: boolean }
+export type LogStamp = { second: number | null; content: string }
 
 const MARKER = /^##\[(group|endgroup|error|warning|command)\]/
 const TIMESTAMP = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z) ?/
@@ -29,7 +29,7 @@ export function readLogLines(text: string, stepsOf?: (stamps: readonly LogStamp[
     return stepsOf ? stampedSource(content, seconds) : { content, time: null, second: null }
   })
   const steps = stepsOf
-    ? stepsOf(sources.map(({ content, second }) => ({ second, group: content.startsWith('##[group]') })))
+    ? stepsOf(sources)
     : null
   const lines: LogLine[] = []
   let header: LogLine | null = null

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { githubJobLog } from './github-workflow-run-detail-model'
 import { readLogLines, visibleLogLines } from './run-log-lines'
 import { findLogMatches, logLinePieces } from './run-log-search'
 
@@ -60,4 +61,44 @@ test('log search matches case-insensitively and highlights across color spans', 
   assert.deepEqual(findLogMatches(lines, ''), [])
   assert.deepEqual(findLogMatches(readLogLines('\u0130ERROR then error\n'), 'error'), [{ line: 1, start: 1, end: 6 }, { line: 1, start: 12, end: 17 }])
   assert.deepEqual(findLogMatches(readLogLines('axb) (a.b)\n'), 'a.b)'), [{ line: 1, start: 6, end: 10 }])
+})
+
+test('a failed step keeps its output when skipped steps and cleanup start in the same second', () => {
+  const text = [
+    'Complete job name: CI',
+    '##[group]Checking docker version',
+    '##[group]Run actions/checkout',
+    '##[group]Fetching the repository',
+    '##[endgroup]',
+    '##[group]Run node test.js',
+    '##[endgroup]',
+    'AssertionError: missing header',
+    '##[error]Process completed with exit code 1.',
+    'Post job cleanup.',
+    'Cleaning up orphan processes',
+  ].map((line) => `2026-12-13T12:00:00.100Z ${line}`).join('\n')
+  const started_at_unix = Date.parse('2026-12-13T12:00:00Z') / 1000
+  const { lines } = githubJobLog(text, [
+    { number: 1, name: 'Set up job', conclusion: 'success', started_at_unix },
+    { number: 2, name: 'Initialize containers', conclusion: 'success', started_at_unix },
+    { number: 3, name: 'Checkout', conclusion: 'success', started_at_unix },
+    { number: 4, name: 'Post coverage report', conclusion: 'failure', started_at_unix },
+    { number: 5, name: 'Package', conclusion: 'skipped', started_at_unix },
+    { number: 7, name: 'Post Run actions/checkout', conclusion: 'success', started_at_unix },
+    { number: 8, name: 'Complete job', conclusion: 'success', started_at_unix },
+  ])
+  assert.deepEqual(lines.map(({ number, step }) => [number, step]), [
+    [1, 1], [2, 2], [3, 3], [4, 3], [6, 4], [8, 4], [9, 4], [10, 7], [11, 8],
+  ])
+})
+
+test('a retained log starting mid-step still attributes the first line to the active step', () => {
+  const text = '2026-12-13T12:00:08Z ##[error]Process exited\n2026-12-13T12:00:08Z Post job cleanup.'
+  const start = Date.parse('2026-12-13T12:00:00Z') / 1000
+  const { lines } = githubJobLog(text, [
+    { number: 1, name: 'Set up job', conclusion: 'success', started_at_unix: start },
+    { number: 2, name: 'Tests', conclusion: 'failure', started_at_unix: start + 1 },
+    { number: 3, name: 'Post Run actions/checkout', conclusion: 'success', started_at_unix: start + 8 },
+  ])
+  assert.deepEqual(lines.map((line) => line.step), [2, 3])
 })

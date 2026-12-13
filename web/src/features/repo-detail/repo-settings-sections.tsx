@@ -17,9 +17,9 @@ export function SettingsSection({
 }) {
   return (
     <section className="mt-8 scroll-mt-20 text-sm" id={id}>
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
-          <h2 className="text-base font-semibold tracking-tight">{title}</h2>
+          <h2 className="text-lg font-semibold tracking-tight">{title}</h2>
           {description && <p className="mt-1 text-muted-foreground">{description}</p>}
         </div>
         {action}
@@ -70,7 +70,7 @@ export function CiSection({ children }: { children: ReactNode }) {
 
 export function DangerZoneSection({ onDelete }: { onDelete: () => void }) {
   return (
-    <details className="mt-8 border-t border-border pt-4 text-sm">
+    <details className="mt-10 text-sm">
       <summary className="cursor-pointer font-medium text-danger-strong">Delete repository</summary>
       <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
         <p className="text-muted-foreground">Permanently remove repository details and Git history from Scope.</p>
@@ -86,7 +86,7 @@ export function DangerZoneSection({ onDelete }: { onDelete: () => void }) {
 export function AccessSection({ children, ownerHandle }: { children?: ReactNode; ownerHandle: string }) {
   return (
     <SettingsSection title="Members">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="grid min-h-8 items-center gap-x-3 gap-y-1 sm:grid-cols-[var(--settings-label)_minmax(0,1fr)]">
         <span className="font-medium">@{ownerHandle}</span>
         <span className="text-muted-foreground">Owner · Every file</span>
       </div>

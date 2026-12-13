@@ -21,7 +21,7 @@ export function MemberAccessSummary({
 }) {
   const view = views?.get(permissions.view)
   return (
-    <dl className="divide-y divide-border border-y border-border text-sm">
+    <dl className="text-sm">
       <div className="grid gap-1 py-3 sm:grid-cols-[9rem_minmax(0,1fr)]">
         <dt className="font-medium">Read access</dt>
         <dd>
@@ -64,7 +64,7 @@ export function PermissionEditor({
   return (
     <fieldset className="min-w-0 text-sm" disabled={disabled}>
       <legend className="mb-2 font-medium">Which view can they read?</legend>
-      <div className="divide-y divide-border border-y border-border">
+      <div>
         {views.definitions.map((view) => (
           <label className="flex cursor-pointer items-start gap-3 py-2.5 hover:text-primary" key={view.id}>
             <input

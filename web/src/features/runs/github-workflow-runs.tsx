@@ -10,7 +10,7 @@ import { WorkbenchBar, WorkbenchBody, WorkbenchPane } from '@/components/page-he
 import { RelativeTimestamp } from '@/components/timestamp'
 import { Button } from '@/components/ui/button'
 import { Select } from '@/components/ui/select'
-import { TextSkeleton } from '@/components/ui/skeleton'
+import { RunsSkeleton } from './runs-page-pending'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { cn } from '@/lib/utils'
 import { Link } from '@tanstack/react-router'
@@ -32,7 +32,7 @@ import {
 import { runStatus } from './run-status'
 import { RunStatusIcon, RUN_TONE_TEXT_CLASS } from './run-status-icon'
 import { githubWorkflowNamesResource } from './github-workflow-names-resource'
-import { RUN_LINK_CLASS, RUN_ROW_CLASS, RUN_ROW_TIMESTAMP_CLASS } from './run-layout'
+import { RUN_LINK_CLASS, RUN_REFERENCE_CLASS, RUN_ROW_CLASS, RUN_ROW_TIMESTAMP_CLASS } from './run-layout'
 import { RunsRefreshAlert } from './runs-page-error'
 import { startRunListTiming } from './run-log-timing'
 
@@ -141,7 +141,7 @@ export function GitHubWorkflowRunsPage({
         ) : null}
         <div className="pt-3">
           {!runs ? (
-            resource.error ? null : <GitHubWorkflowRunsSkeleton />
+            resource.error ? null : <RunsSkeleton />
           ) : rows.length === 0 ? (
             workflow === null ? (
               <EmptyState
@@ -166,7 +166,7 @@ export function GitHubWorkflowRunsPage({
             )
           ) : (
             <>
-              <ul className="divide-y divide-border">
+              <ul>
                 {rows.map((row, index) => <GitHubWorkflowRunItem
                   key={row.key}
                   params={params}
@@ -201,65 +201,51 @@ export function GitHubWorkflowRunsPage({
   )
 }
 
-function GitHubWorkflowRunsSkeleton() {
-  return (
-    <ul aria-busy="true" aria-label="Loading runs" className="divide-y divide-border">
-      {Array.from({ length: 4 }, (_, index) => (
-        <li className={RUN_ROW_CLASS} key={index}>
-          <TextSkeleton length="tiny" />
-          <TextSkeleton className="flex-1" length="long" />
-          <TextSkeleton length="short" />
-        </li>
-      ))}
-    </ul>
-  )
-}
-
 function GitHubWorkflowRunItem({ params, row, onOpen }: {
   params: RepoParams; row: GitHubWorkflowRunRow; onOpen: () => void
 }) {
   return (
-    <li className={cn(RUN_ROW_CLASS, row.state === 'running' && 'bg-info-soft/40')}>
+    <li className={cn(
+      RUN_ROW_CLASS,
+      'relative -mx-2 rounded-md px-2 hover:bg-muted/60 focus-within:bg-muted/60',
+      row.state === 'running' && 'bg-info-soft/40',
+    )}>
       <span aria-hidden="true"><RunStatusIcon state={row.state} /></span>
-      <span className="flex min-w-0 flex-1 flex-col sm:flex-row sm:items-baseline sm:gap-2">
-        <Link
-          className={cn('min-w-0 text-sm font-medium wrap-anywhere', RUN_LINK_CLASS)}
-          onClick={(event) => {
-            startRunListTiming(event, row.key)
-            onOpen()
-          }}
-          onFocus={onOpen}
-          onPointerEnter={onOpen}
-          params={{ ...params, runId: row.key }}
-          to="/$owner/$repo/runs/$runId"
-        >
-          {row.name}
-        </Link>
-        <span className="min-w-0 truncate text-xs text-muted-foreground">
-          <span className="font-mono">#{row.commit}</span>
-          {row.branch ? (
-            <>
-              <span className="text-muted-foreground/70"> · </span>
-              {row.requestId ? (
-                <Link
-                  className={RUN_LINK_CLASS}
-                  params={{ ...params, requestId: row.requestId }}
-                  title="Open the request"
-                  to="/$owner/$repo/requests/$requestId"
-                >
-                  <span className="font-mono">{row.branch}</span>
-                </Link>
-              ) : <span className="font-mono">{row.branch}</span>}
-            </>
-          ) : null}
-          <span className="text-muted-foreground/70"> · {row.event}</span>
-        </span>
+      <Link
+        className={cn('min-w-0 text-sm font-medium wrap-anywhere after:absolute after:inset-0', RUN_LINK_CLASS)}
+        onClick={(event) => {
+          startRunListTiming(event, row.key)
+          onOpen()
+        }}
+        onFocus={onOpen}
+        onPointerEnter={onOpen}
+        params={{ ...params, runId: row.key }}
+        to="/$owner/$repo/runs/$runId"
+      >
+        {row.name}
+      </Link>
+      <span className={cn(RUN_REFERENCE_CLASS, 'relative w-fit max-w-full text-xs text-muted-foreground wrap-anywhere md:truncate')}>
+        <span className="font-mono">#{row.commit}</span>
+        {row.branch ? (
+          <>
+            <span className="text-muted-foreground/70"> · </span>
+            {row.requestId ? (
+              <Link
+                className={RUN_LINK_CLASS}
+                params={{ ...params, requestId: row.requestId }}
+                title="Open the request"
+                to="/$owner/$repo/requests/$requestId"
+              >
+                <span className="font-mono">{row.branch}</span>
+              </Link>
+            ) : <span className="font-mono">{row.branch}</span>}
+          </>
+        ) : null}
+        <span className="text-muted-foreground/70"> · {row.event}</span>
       </span>
-      <span className="flex shrink-0 flex-col items-end text-xs sm:flex-row sm:items-center sm:gap-3">
-        <span className={cn('font-medium first-letter:uppercase', RUN_TONE_TEXT_CLASS[runStatus(row.state).tone])}>{row.label}</span>
-        <span className={`${RUN_ROW_TIMESTAMP_CLASS} text-right tabular-nums text-muted-foreground`}>
-          <RelativeTimestamp value={row.at} />
-        </span>
+      <span className={cn('text-right text-xs font-medium first-letter:uppercase', RUN_TONE_TEXT_CLASS[runStatus(row.state).tone])}>{row.label}</span>
+      <span className={cn(RUN_ROW_TIMESTAMP_CLASS, 'relative text-xs text-muted-foreground tabular-nums')}>
+        <RelativeTimestamp value={row.at} />
       </span>
     </li>
   )
