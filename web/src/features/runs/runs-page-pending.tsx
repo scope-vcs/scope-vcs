@@ -38,7 +38,6 @@ export function RunsSkeleton() {
           <BlockSkeleton className="size-3.5 rounded-full" />
           <TextSkeleton length="short" />
           <TextSkeleton className={RUN_REFERENCE_CLASS} length={run.length} size="meta" />
-          <TextSkeleton className="ml-auto" length="tiny" size="meta" />
           <span className={RUN_ROW_TIMESTAMP_CLASS}>
             <TextSkeleton className="ml-auto" length="short" size="meta" />
           </span>
