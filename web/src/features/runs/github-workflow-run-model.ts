@@ -1,5 +1,6 @@
 import type { GitHubWorkflowRunListResponse, GitHubWorkflowRunResponse } from '@/api/types.generated'
 import { githubRunResult } from './github-run-status'
+import { githubRunEnd } from './github-workflow-run-detail-model'
 
 export type GitHubWorkflowRunPages = {
   list: GitHubWorkflowRunListResponse
@@ -48,6 +49,8 @@ export type GitHubWorkflowRunRow = {
   event: string
   commit: string
   requestId: string | null
+  startedAt: number | null
+  completedAt: number | null
   at: number
 }
 
@@ -62,6 +65,8 @@ export function githubWorkflowRunRow(run: GitHubWorkflowRunResponse): GitHubWork
     event: run.event,
     commit: run.head_oid.slice(0, 7),
     requestId: run.request_id,
+    startedAt: run.run_started_at_unix,
+    completedAt: githubRunEnd(run),
     at: run.run_started_at_unix ?? run.updated_at_unix,
   }
 }

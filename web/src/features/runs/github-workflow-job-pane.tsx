@@ -3,6 +3,7 @@ import { Button } from '@/components/ui/button'
 import { useCachedResource, useRetryOnReconnect } from '@/lib/use-cached-resource'
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import {
+  githubFailureFocus,
   githubJobFailedStep,
   githubJobKey,
   githubJobLog,
@@ -29,7 +30,7 @@ const LINK_CLASS = 'underline underline-offset-2 hover:text-foreground'
 const NO_LINES: readonly LogLine[] = []
 const NO_STEPS: ReadonlySet<number> = new Set()
 
-type FocusRequest = { kind: 'anchor'; anchor: string } | { kind: 'first-error' } | null
+type FocusRequest = { kind: 'anchor' | 'first-error' } | null
 
 export function GitHubWorkflowJobPane({
   includedLog,
@@ -82,14 +83,14 @@ export function GitHubWorkflowJobPane({
   const [openSteps, setOpenSteps] = useState<ReadonlySet<number> | null>(() => openingSteps(job, linkedStep))
   const [markedAnchor, setMarkedAnchor] = useState(link?.line ?? null)
   const [focusRequest, setFocusRequest] = useState<FocusRequest>(
-    anchorFocus(link) ?? (failedStep ? { kind: 'first-error' } : null),
+    openingFocus(link, failedStep !== null),
   )
   if (link !== seenLink || linkedStep !== seenStep) {
     setSeenLink(link)
     setSeenStep(linkedStep)
     if (linkedStep !== null) setOpenSteps((current) => new Set([...current ?? [], linkedStep]))
     setMarkedAnchor(link?.line ?? null)
-    setFocusRequest(anchorFocus(link))
+    setFocusRequest(openingFocus(link, failedStep !== null))
   }
   if (openSteps === null) {
     const opening = githubOpeningStep(job)
@@ -98,22 +99,20 @@ export function GitHubWorkflowJobPane({
       if (failedStep && focusRequest === null) setFocusRequest({ kind: 'first-error' })
     }
   }
-  if (search.query && focusRequest !== null) setFocusRequest(null)
+  if (search.focus && focusRequest !== null) setFocusRequest(null)
 
   const markedLine = useMemo(
     () => (parsed ? lineByAnchor(parsed.lines, markedAnchor)?.number ?? null : null),
     [markedAnchor, parsed],
   )
+  const failureLine = useMemo(() => failedStep && parsed
+    ? githubFailureFocus(parsed.stepLines.get(failedStep.number) ?? NO_LINES)
+    : null, [failedStep, parsed])
   const focus = useMemo<RunLogFocus | null>(() => {
-    if (!parsed || focusRequest === null) return null
-    if (focusRequest.kind === 'anchor') {
-      const line = lineByAnchor(parsed.lines, focusRequest.anchor)
-      return line ? { line: line.number } : null
-    }
-    const failedLines = failedStep ? parsed.stepLines.get(failedStep.number) ?? [] : []
-    const firstError = failedLines.find((line) => line.kind === 'error')
-    return firstError ? { line: firstError.number } : null
-  }, [failedStep, focusRequest, parsed])
+    if (!focusRequest) return null
+    const line = focusRequest.kind === 'anchor' ? markedLine : failureLine?.number
+    return line ? { line } : null
+  }, [failureLine, focusRequest, markedLine])
   const activeFocus = search.focus ?? focus
   const matchStep = search.current && parsed ? lineByNumber(parsed.lines, search.current.line)?.step ?? null : null
   const openedSteps = openSteps ?? NO_STEPS
@@ -135,6 +134,7 @@ export function GitHubWorkflowJobPane({
   function linkLine(step: number, line: LogLine) {
     window.history.replaceState(window.history.state, '', `#${runLogLineId(key, step, line.anchor)}`)
     setMarkedAnchor(line.anchor)
+    setFocusRequest(null)
   }
 
   function toggleStep(step: number) {
@@ -164,10 +164,9 @@ export function GitHubWorkflowJobPane({
         currentMatch={search.current}
         empty="No output."
         focus={activeFocus}
-        followTail={false}
         lineId={(line) => runLogLineId(key, step, line.anchor)}
         lines={lines}
-        markedLine={markedLine}
+        markedLine={focus?.line ?? markedLine}
         matches={search.byLine}
         onLinkLine={(line) => linkLine(step, line)}
         times={times}
@@ -181,10 +180,30 @@ export function GitHubWorkflowJobPane({
       <RunJobHeading
         detail={(
           <>
-            {(multiple || (result.state === 'failed' && result.label !== 'failed')) && (
+            {result.label !== 'failed' && result.label !== 'succeeded' && (
               <span className={cn('mr-2 capitalize', result.state === 'failed' && 'text-danger-strong')}>{result.label}</span>
             )}
-            {job.started_at_unix !== null && <RunDuration end={result.completedAt} start={job.started_at_unix} />}
+            {job.started_at_unix !== null && (
+              <>
+                <span className={multiple ? 'lg:sr-only' : 'sr-only'}>Job duration </span>
+                <RunDuration end={result.completedAt} start={job.started_at_unix} />
+              </>
+            )}
+            {failedStep && failureLine ? (
+              <button
+                className={cn(LINK_CLASS, 'ml-3')}
+                onClick={() => {
+                  search.release()
+                  linkLine(failedStep.number, failureLine)
+                  setOpenSteps((current) => new Set([...current ?? [], failedStep.number]))
+                  setFocusRequest({ kind: 'anchor' })
+                }}
+                title={`${failedStep.name}, line ${failureLine.number}`}
+                type="button"
+              >
+                Jump to failure
+              </button>
+            ) : null}
           </>
         )}
         multiple={multiple}
@@ -201,7 +220,7 @@ export function GitHubWorkflowJobPane({
           />
         ) : null}
       />
-      <div className="-mx-2 pb-6 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
+      <div className={cn('-mx-2 pb-6 lg:min-h-0 lg:flex-1 lg:overflow-y-auto', parsed && 'max-lg:[--log-tools:3.5rem]')}>
         {log.value?.state === 'kept' && log.value.truncated ? (
           <p className="px-2 py-2 text-xs text-muted-foreground">
             Showing the end of a long log.{' '}
@@ -248,9 +267,9 @@ function LogNote({ children }: { children: ReactNode }) {
   return <p className="px-4 py-2.5 text-sm text-muted-foreground">{children}</p>
 }
 
-function anchorFocus(link: RunJobLink | null): FocusRequest {
-  const anchor = link?.line ?? null
-  return anchor === null ? null : { kind: 'anchor', anchor }
+function openingFocus(link: RunJobLink | null, failed: boolean): FocusRequest {
+  if (link?.line) return { kind: 'anchor' }
+  return failed ? { kind: 'first-error' } : null
 }
 
 function RunJobHeading({
@@ -267,13 +286,15 @@ function RunJobHeading({
   tools: ReactNode
 }) {
   return (
-    <div className="flex min-h-12 flex-none flex-wrap items-center gap-x-3 gap-y-2 py-2">
-      <span className={cn('flex min-w-0 items-center gap-2', multiple && 'max-lg:sr-only')}>
-        <RunStatusIcon state={state} />
-        <h2 className="min-w-0 wrap-anywhere text-base font-semibold leading-5" title={name}>{multiple ? runJobShortName(name) : name}</h2>
-      </span>
-      <span className="text-xs text-muted-foreground">{detail}</span>
-      {tools ? <div className="ml-auto flex min-w-0 items-center gap-1 max-sm:w-full">{tools}</div> : null}
+    <div className="contents lg:flex lg:flex-wrap lg:items-center lg:gap-x-3 lg:py-2">
+      <div className="flex min-h-8 min-w-0 flex-wrap items-center gap-x-3">
+        <div className={cn('flex min-w-0 items-center gap-2', multiple && 'max-lg:sr-only')}>
+          <RunStatusIcon state={state} />
+          <h2 className="min-w-0 wrap-anywhere text-base font-semibold leading-5" title={name}>{multiple ? runJobShortName(name) : name}</h2>
+        </div>
+        <span className="text-xs text-muted-foreground">{detail}</span>
+      </div>
+      {tools}
     </div>
   )
 }
@@ -303,7 +324,7 @@ function RunStepRow({
         aria-controls={panelId}
         aria-expanded={open}
         className={cn(
-          'sticky top-0 z-10 grid min-h-10 w-full grid-cols-[0.875rem_0.875rem_minmax(0,1fr)_auto] items-center gap-2.5 rounded-md bg-background px-2 py-2 text-left outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
+          'sticky top-[var(--log-tools,0px)] z-10 grid min-h-10 w-full grid-cols-[0.875rem_0.875rem_minmax(0,1fr)_auto] items-center gap-2.5 rounded-md bg-background px-2 py-2 text-left outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
           open && 'rounded-b-none bg-card',
           state === 'failed' && 'text-danger-strong',
         )}

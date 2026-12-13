@@ -29,8 +29,7 @@ function InvitePending() {
     >
       <div className="mx-auto max-w-2xl py-8 lg:py-10">
         <PageHeader title="Repository invite" />
-        <TextSkeleton className="mt-3" length="medium" />
-        <div className="my-6 divide-y divide-border border-y border-border">
+        <div className="my-6">
           {['view', 'changes', 'visibility'].map((key) => (
             <div className="py-3" key={key}>
               <TextSkeleton length="medium" />

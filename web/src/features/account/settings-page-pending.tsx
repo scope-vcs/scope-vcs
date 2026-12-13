@@ -1,7 +1,5 @@
 import { TextSkeleton } from '@/components/ui/skeleton'
 import { ApplicationPendingShell } from '@/components/application-pending-shell'
-import { Button } from '@/components/ui/button'
-import { Plus } from 'lucide-react'
 import { ThemeSection } from './theme-section'
 import {
   CliAccessSection,
@@ -14,14 +12,7 @@ export function SettingsPagePending() {
     <ApplicationPendingShell contextLabel="Settings" label="Loading settings">
       <div className="py-8 lg:py-10">
         <SettingsLayout>
-          <CliAccessSection
-            action={(
-              <Button disabled size="sm" type="button" variant="secondary">
-                <Plus />
-                <span>New login command</span>
-              </Button>
-            )}
-          >
+          <CliAccessSection>
             <TextSkeleton length="medium" />
           </CliAccessSection>
           <ThemeSection />

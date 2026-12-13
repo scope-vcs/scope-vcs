@@ -7,10 +7,10 @@ const folders = ['docs/', 'sdk/', 'web/', 'api/', 'jobs/']
 export function RepositoryViewsDemo() {
   const [selected, setSelected] = useState(examples[0])
   return (
-    <section aria-label="Example repository views">
-      <div className="flex flex-wrap items-center justify-between gap-x-6 border-t border-border py-3">
-        <h2 className="text-sm font-semibold">Example views</h2>
-        <div aria-label="Example views" className="flex flex-wrap gap-x-5 text-sm" role="group">
+    <section aria-labelledby="example-views-title" className="grid gap-6 border-t border-border py-7 md:grid-cols-2 md:gap-8">
+      <div>
+        <h2 className="text-lg font-semibold tracking-tight" id="example-views-title">One Git repository, three views</h2>
+        <div aria-label="Example views" className="mt-1 flex flex-wrap gap-x-5 text-sm" role="group">
           {examples.map(view => (
             <button
               aria-controls="example-folders example-request"
@@ -24,25 +24,25 @@ export function RepositoryViewsDemo() {
             </button>
           ))}
         </div>
+        <div className="mt-4 grid grid-cols-2 gap-5" id="example-folders">
+          {[true, false].map(shared => {
+            const Icon = shared ? Folder : LockKeyhole
+            return (
+              <div key={String(shared)}>
+                <h3 className="mb-2 text-sm font-medium">{shared ? 'Shared' : 'Hidden'}</h3>
+                <ul className={shared ? 'text-success-strong' : 'text-muted-foreground'}>
+                  {folders.filter(folder => selected.folders.includes(folder) === shared).map(folder => (
+                    <li className="flex items-center gap-2 py-1 font-mono text-sm" key={folder}>
+                      <Icon aria-hidden className="size-4" />{folder}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )
+          })}
+        </div>
       </div>
-      <div className="grid grid-cols-2 gap-5 pb-6 sm:gap-8" id="example-folders">
-        {[true, false].map(shared => {
-          const Icon = shared ? Folder : LockKeyhole
-          return (
-            <div key={String(shared)}>
-              <h3 className="mb-2 text-sm font-medium">{shared ? 'Shared' : 'Hidden'}</h3>
-              <ul className={shared ? 'text-success-strong' : 'text-muted-foreground'}>
-                {folders.filter(folder => selected.folders.includes(folder) === shared).map(folder => (
-                  <li className="flex items-center gap-2 py-1 font-mono text-sm" key={folder}>
-                    <Icon aria-hidden className="size-4" />{folder}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )
-        })}
-      </div>
-      <div aria-live="polite" aria-atomic>
+      <div aria-live="polite" aria-atomic className="min-w-0">
         <ExampleRequest example={selected} key={selected.id} />
       </div>
     </section>

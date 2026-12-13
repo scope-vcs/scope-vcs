@@ -352,9 +352,13 @@ function SearchRow({
     )
   }
   if (row.kind === 'file') {
+    const start = row.path.lastIndexOf('/') + 1
     return (
       <Link {...shared} params={params} search={{ ...version, file: row.path }} to="/$owner/$repo/code">
-        <RowBody icon={<File />} mono title={row.path} />
+        <File aria-hidden="true" className="mt-0.5 size-3.5 text-muted-foreground" />
+        <span className="col-span-2 font-mono text-xs wrap-anywhere">
+          <span className="text-muted-foreground">{row.path.slice(0, start)}</span>{row.path.slice(start)}
+        </span>
       </Link>
     )
   }
@@ -383,19 +387,17 @@ function RowBody({
   children,
   icon,
   meta,
-  mono,
   title,
 }: {
   children?: ReactNode
   icon: ReactNode
   meta?: ReactNode
-  mono?: boolean
   title: string
 }) {
   return (
     <>
       <span aria-hidden="true" className="mt-0.5 text-muted-foreground [&_svg]:size-3.5">{icon}</span>
-      <span className={cn('min-w-0 truncate font-medium', mono && 'font-mono text-xs font-normal')}>{title}</span>
+      <span className="min-w-0 truncate font-medium" title={title}>{title}</span>
       {meta ? <span className="text-xs">{meta}</span> : <span />}
       {children && <span className="col-start-2 col-end-4 min-w-0 truncate text-xs text-muted-foreground">{children}</span>}
     </>

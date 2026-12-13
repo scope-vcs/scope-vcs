@@ -11,8 +11,6 @@ import { CopyableCodeBlock } from '@/components/copyable-code-block'
 import { PageContent } from '@/components/page-header'
 import { RouteErrorPage } from '@/components/route-error-page'
 import { PageErrorAlert } from '@/components/page-error-alert'
-import { Button } from '@/components/ui/button'
-import { TerminalPermissions } from '@/features/account/terminal-permissions'
 import { ThemeSection } from '@/features/account/theme-section'
 import { CliAccessSection, SettingsLayout } from '@/features/account/settings-sections'
 import { SettingsPagePending } from '@/features/account/settings-page-pending'
@@ -27,10 +25,8 @@ import { useAuth } from '@clerk/tanstack-react-start'
 import { AbsoluteTimestamp } from '@/components/timestamp'
 import { createFileRoute, redirect } from '@tanstack/react-router'
 import { createServerFn } from '@tanstack/react-start'
-import { LoaderCircle, Plus } from 'lucide-react'
-import { useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
-import type { CliExchangeGrantResponse } from '@/api/types.generated'
 import { usePendingActions } from '@/lib/use-pending-actions'
 
 const hasSettingsAuth = createServerFn({ method: 'GET' }).handler(async () => {
@@ -46,9 +42,10 @@ const loadCliSessions = createServerFn({ method: 'GET' }).handler(async () => {
 
 const loadSessionsForResource = async () => (await loadCliSessions()).sessions
 
-const createCliExchangeGrant = createServerFn({ method: 'POST' }).handler(
-  createCliExchangeGrantForRequest,
-)
+const createCliExchangeGrant = createServerFn({ method: 'POST' }).handler(async () => {
+  const grant = await createCliExchangeGrantForRequest()
+  return { ...grant, remainingMs: grant.expires_at_unix * 1000 - Date.now() }
+})
 
 const deleteAccount = createServerFn({ method: 'POST' }).handler(deleteAccountForRequest)
 
@@ -83,9 +80,21 @@ function AccountSettings({ userId }: { userId: string }) {
     handoff: loaded,
     load: loadSessionsForResource,
   })
-  const [grant, setGrant] = useState<CliExchangeGrantResponse | null>(null)
+  const [grant, setGrant] = useState<Awaited<ReturnType<typeof createCliExchangeGrant>> | null>(null)
   const { pending, run } = usePendingActions()
   const [error, setError] = useState<string | null>(null)
+
+  const refreshSessions = resource.retry
+  const hideCommand = useCallback(() => {
+    setGrant(null)
+    refreshSessions()
+  }, [refreshSessions])
+
+  useEffect(() => {
+    if (!grant) return
+    const timeout = window.setTimeout(hideCommand, grant.remainingMs)
+    return () => window.clearTimeout(timeout)
+  }, [grant, hideCommand])
 
   async function createGrant() {
     await run('grant', async () => {
@@ -105,9 +114,9 @@ function AccountSettings({ userId }: { userId: string }) {
       try {
         await revokeCliSession({ data: { sessionId } })
         retainRevokedCliSession(userId, sessionId)
-        toast.success('CLI session revoked')
+        toast.success('Terminal session revoked')
       } catch (error) {
-        setError(error instanceof Error ? error.message : 'Could not revoke CLI session')
+        setError(error instanceof Error ? error.message : 'Could not revoke terminal session')
       }
     })
   }
@@ -117,32 +126,21 @@ function AccountSettings({ userId }: { userId: string }) {
       <PageContent>
         <SettingsLayout>
           <CliAccessSection
-            action={(
-              <Button
-                disabled={pending.has('grant') || Boolean(grant)}
-                onClick={() => void createGrant()}
-                size="sm"
-                type="button"
-                variant="secondary"
-              >
-                {pending.has('grant') ? <LoaderCircle className="animate-spin" /> : <Plus />}
-                <span>New login command</span>
-              </Button>
-            )}
+            creating={pending.has('grant')}
+            onCreate={() => void createGrant()}
+            onHide={grant ? hideCommand : undefined}
           >
             {error && (
-              <PageErrorAlert className="mt-0 mb-4" title="CLI session update failed">
+              <PageErrorAlert className="mt-0 mb-4" title="Terminal session update failed">
                 {error}
               </PageErrorAlert>
             )}
             {grant && (
               <div className="mb-4 space-y-2">
-                <TerminalPermissions />
                 <p className="text-sm font-medium">Keep this command private. Anyone who runs it first gets access.</p>
-                <CopyableCodeBlock value={`scope login --exchange ${grant.exchange_token}`} />
+                <CopyableCodeBlock copyLabel="Copy login command" value={`scope login --exchange ${grant.exchange_token}`} />
                 <p className="text-xs leading-4 text-muted-foreground">
-                  <AbsoluteTimestamp prefix="Expires " value={grant.expires_at_unix} />.{' '}
-                  <button className="underline" onClick={() => setGrant(null)} type="button">Hide command</button>
+                  <AbsoluteTimestamp prefix="Expires " value={grant.expires_at_unix} />. Hiding the command doesn’t revoke it.
                 </p>
               </div>
             )}

@@ -1,7 +1,7 @@
 import { Button } from '@/components/ui/button'
-import { BlockSkeleton, TextSkeleton } from '@/components/ui/skeleton'
+import { TextSkeleton } from '@/components/ui/skeleton'
 import { useAuth, useClerk, useUser } from '@clerk/tanstack-react-start'
-import { Check, ChevronRight, LogOut } from 'lucide-react'
+import { ArrowRight, Check, LogOut } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useAccountSession } from './use-account-session'
@@ -22,19 +22,19 @@ export function ProfileSection() {
     <section id="profile">
       <h1 className="page-title mb-5">Account settings</h1>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
-        {clerkUser ? (
-          <img alt="" className="size-11 shrink-0 rounded-full bg-muted" src={clerkUser.imageUrl} />
-        ) : (
-          <BlockSkeleton className="size-11 shrink-0 rounded-full" />
-        )}
         <div className="min-w-0 flex-[1_1_12rem]">
           {user ? (
             <>
-              <div className="font-semibold leading-6">@{user.handle}</div>
-              <div className="flex flex-wrap items-center gap-x-2 text-sm leading-5 text-muted-foreground">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                <span className="font-semibold leading-6">@{user.handle}</span>
+                <Link className="inline-flex items-center gap-1 text-sm text-success-strong hover:underline" params={{ owner: user.handle }} to="/$owner">
+                  Your repositories <ArrowRight aria-hidden className="size-3.5" />
+                </Link>
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-x-2 text-sm leading-5 text-muted-foreground">
                 <span>{user.email}</span>
                 {user.email_verified ? (
-                  <span className="inline-flex items-center gap-1 text-xs text-success">
+                  <span className="inline-flex items-center gap-1 text-xs text-success-strong">
                     <Check aria-hidden className="size-3" />
                     Verified
                   </span>
@@ -69,18 +69,6 @@ export function ProfileSection() {
           </Button>
         </div>
       </div>
-      {user && (
-        <Link
-          className="mt-5 flex items-center justify-between gap-3 border-y border-border py-4 hover:bg-muted"
-          params={{ owner: user.handle }}
-          to="/$owner"
-        >
-          <span className="text-sm font-medium">
-            Your repositories
-          </span>
-          <ChevronRight aria-hidden className="size-4 shrink-0" />
-        </Link>
-      )}
     </section>
   )
 }

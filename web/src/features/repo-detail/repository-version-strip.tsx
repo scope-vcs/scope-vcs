@@ -7,6 +7,7 @@ import { historyEntryCacheKey, historyEntryResource } from '@/features/history/h
 import { reloadRequestStateValue, requestStateIdentity, requestStateResource } from '@/features/requests/detail/request-state-resource'
 import { requestMergeabilityLabel, requestMergeabilityTone } from '@/features/requests/detail/request-labels'
 import { diffStatWithChanges } from '@/lib/diff-stat'
+import { selectedRouteFilePath } from '@/lib/route-file'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { cn } from '@/lib/utils'
 import { loadHistoryEntry } from '@/routes/-repo-history-actions'
@@ -101,18 +102,18 @@ export function RepositoryUpdateStrip({
     resource: historyEntryResource,
   })
   const entry = current.value
+  const changedPath = selectedRouteFilePath(entry?.files ?? [], selectedPath ?? undefined)
   return (
     <VersionStrip
       className="border-warning-border bg-warning-soft text-warning-strong"
       title={pastUpdateTitle(entry?.message ?? '')}
     >
-      <span className="shrink-0 rounded-full border border-warning-border bg-card px-2">Past update</span>
       {entry?.author && <span className="min-w-0 max-w-40 truncate">{entry.author}</span>}
       {entry && entry.occurred_at_unix !== null && <RelativeTimestamp className="shrink-0" value={entry.occurred_at_unix} />}
       <Link
         className={LINK}
         params={{ ...params, entryId }}
-        search={viewingAsSearch(view, reader)}
+        search={{ ...viewingAsSearch(view, reader), path: changedPath ?? undefined }}
         to="/$owner/$repo/updates/$entryId"
       >
         View changes

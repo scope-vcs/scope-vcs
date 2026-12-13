@@ -20,6 +20,7 @@ export function MemberAccessSummary({
   views?: RepoViews
 }) {
   const view = views?.get(permissions.view)
+  const autoMerge = permissions.can_push && view && view.id !== views?.full
   return (
     <dl className="text-sm">
       <div className="grid gap-1 py-3 sm:grid-cols-[9rem_minmax(0,1fr)]">
@@ -37,7 +38,7 @@ export function MemberAccessSummary({
       </div>
       <div className="grid gap-1 py-3 sm:grid-cols-[9rem_minmax(0,1fr)]">
         <dt className="font-medium">Changes</dt>
-        <dd>{permissions.can_push
+        <dd className={autoMerge ? 'font-medium text-warning-strong' : undefined}>{permissions.can_push
           ? pushImpact(permissions.view, views)
           : 'Propose changes for review. Direct pushes are off.'}</dd>
       </div>
@@ -96,11 +97,11 @@ export function PermissionEditor({
             />
             <span>
               <span className="font-medium">Allow direct pushes</span>
-              <span className="block text-muted-foreground">
-                {permissions.view === views.full
-                  ? 'If enabled, they can push directly to this repository.'
-                  : 'If enabled, pushes to main merge automatically without review.'}
-              </span>
+              {permissions.view !== views.full && (
+                <span className={permissions.can_push ? 'block text-warning-strong' : 'block text-muted-foreground'}>
+                  Pushes to main merge automatically without review.
+                </span>
+              )}
             </span>
           </label>
           {permissions.view === views.full && (
@@ -111,10 +112,7 @@ export function PermissionEditor({
                 onChange={(event) => onChange({ ...permissions, can_change_file_visibility: event.target.checked })}
                 type="checkbox"
               />
-              <span>
-                <span className="font-medium">Allow changes to file visibility</span>
-                <span className="block text-muted-foreground">If enabled, they can change who can read files.</span>
-              </span>
+              <span className="font-medium">Allow changes to who can read files</span>
             </label>
           )}
         </div>

@@ -29,21 +29,21 @@ export function MarketingLandingPage(props: CliInstallState) {
           <section className="landing-hero text-center">
             <h1>Share part of a repository.<br /><span className="text-success-strong">Keep the rest private.</span></h1>
             <div className="mt-7 flex flex-wrap items-center justify-center gap-2">
-              <Button asChild className="h-11 sm:px-5">
+              <Button asChild className="h-11 px-2 sm:px-5">
                 <a
                   href="#install"
                   onClick={() => captureMarketingCtaClick({ action: 'scroll_install', platform })}
                 >
-                  <Terminal aria-hidden /> Get started
+                  <Terminal aria-hidden /> Set up Scope
                 </a>
               </Button>
-              <Button asChild className="h-11 sm:px-5" variant="ghost">
-                <a href={sourceUrl}>Scope source code <ArrowUpRight aria-hidden /></a>
+              <Button asChild className="h-11 px-2 sm:px-5" variant="ghost">
+                <a href={sourceUrl}>Source code <ArrowUpRight aria-hidden /></a>
               </Button>
             </div>
           </section>
           <RepositoryViewsDemo />
-          <div className="border-y border-border py-8">
+          <div className="border-t border-border pt-8">
             <FirstRepositoryWalkthrough {...props} initialCliPlatform={platform} onPlatformChange={setPlatform} />
           </div>
         </main>

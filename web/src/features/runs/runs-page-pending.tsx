@@ -1,7 +1,7 @@
 import { WorkbenchBar, WorkbenchBody, WorkbenchPane } from '@/components/page-header'
 import { PendingSurface } from '@/components/pending-surface'
 import { BlockSkeleton, TextSkeleton, type TextSkeletonLength } from '@/components/ui/skeleton'
-import { RUN_REFERENCE_CLASS, RUN_ROW_CLASS, RUN_ROW_TIMESTAMP_CLASS } from './run-layout'
+import { RUN_REFERENCE_CLASS, RUN_REVISION_CLASS, RUN_ROW_CLASS, RUN_ROW_TIMESTAMP_CLASS } from './run-layout'
 
 const RUN_LENGTHS: TextSkeletonLength[] = ['medium', 'short', 'long', 'medium', 'medium']
 const PENDING_RUNS = Array.from({ length: 16 }, (_, row) => ({
@@ -11,7 +11,7 @@ const PENDING_RUNS = Array.from({ length: 16 }, (_, row) => ({
 const PENDING_ACTIONS = (
   <div className="flex flex-wrap items-center gap-2">
     <BlockSkeleton className="h-8 w-36" />
-    <BlockSkeleton className="h-8 w-28" />
+    <BlockSkeleton className="h-8 w-16" />
   </div>
 )
 
@@ -38,6 +38,8 @@ export function RunsSkeleton() {
           <BlockSkeleton className="size-3.5 rounded-full" />
           <TextSkeleton length="short" />
           <TextSkeleton className={RUN_REFERENCE_CLASS} length={run.length} size="meta" />
+          <TextSkeleton className={RUN_REVISION_CLASS} length="short" size="meta" />
+          <TextSkeleton className="ml-auto" length="tiny" size="meta" />
           <span className={RUN_ROW_TIMESTAMP_CLASS}>
             <TextSkeleton className="ml-auto" length="short" size="meta" />
           </span>

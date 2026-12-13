@@ -7,8 +7,8 @@ const quickstart = {
   outcome: 'The example ran with a new account.',
   evidence: 'New account → key created → example completed',
   folders: ['docs/', 'sdk/'],
-  ask: 'Can someone run the first example?',
-  reply: 'The guide now creates an API key before the first command.',
+  ask: 'Can a new user run the first example?',
+  reply: 'The guide now explains how to create an API key before running the example.',
   changes: [
     { file: 'docs/quickstart.md', lines: [
       '+Create an API key in [Settings](/settings/keys).',
@@ -26,7 +26,7 @@ const checkout = {
   evidence: 'Order 1842 → connection lost → retry → 1 charge',
   folders: ['sdk/', 'web/', 'api/'],
   ask: 'Can a retry charge someone twice?',
-  reply: 'Eli made retries reuse the same payment key.',
+  reply: 'Retries now reuse the original payment key.',
   changes: [
     { file: 'api/checkout.ts', lines: [
       '-await charge(order)',
@@ -51,7 +51,7 @@ const webhooks = {
   evidence: 'Attempt 1 → HTTP 503 → retry → HTTP 200',
   folders: ['sdk/', 'api/', 'jobs/'],
   ask: 'Will a webhook retry after a server error?',
-  reply: 'Eli added retries after a server error.',
+  reply: 'The worker now retries on 5xx responses as well as timeouts.',
   changes: [
     { file: 'jobs/webhooks.ts', lines: [
       '-if (timedOut) scheduleRetry(job)',
@@ -83,34 +83,31 @@ function changeSummary({ changes }: Example) {
 export function ExampleRequest({ example }: { example: Example }) {
   const { ask, reply, changes } = example
   return (
-    <section className="grid gap-4 border-t border-border py-6 sm:grid-cols-2 sm:gap-8" id="example-request" aria-label="Example request">
-      <div>
-        <h2 className="max-w-[23ch] text-2xl leading-tight font-semibold tracking-tight">{ask}</h2>
-      </div>
-      <div className="min-w-0">
-        <p className="text-[15px] leading-6">{reply}</p>
-        <p className="mt-2 flex items-center gap-1.5 text-sm font-medium text-success-strong">
-          <CircleCheck aria-hidden className="size-4 shrink-0" />{example.outcome}
-        </p>
-        <details className="group">
-          <summary className="flex min-h-11 cursor-pointer flex-wrap items-center gap-x-3 text-sm hover:underline">
-            View example diff
-            <ChevronDown aria-hidden className="size-4 group-open:rotate-180" />
-          </summary>
-          <p className="mb-3 font-mono text-xs leading-5">{example.evidence}</p>
+    <section aria-label="Example request" id="example-request">
+      <p className="mb-2 text-sm font-medium text-muted-foreground">Example request</p>
+      <h3 className="mb-3 text-2xl leading-tight font-semibold tracking-tight text-balance">{ask}</h3>
+      <p className="text-[15px] leading-6">{reply}</p>
+      <p className="mt-2 flex items-center gap-1.5 text-sm font-medium text-success-strong">
+        <CircleCheck aria-hidden className="size-4 shrink-0" />{example.outcome}
+      </p>
+      <details className="group">
+        <summary className="flex min-h-11 cursor-pointer flex-wrap items-center gap-x-3 text-sm hover:underline">
+          View diff
           <DiffStatSummary detail="exact" stat={changeSummary(example)} />
-          {changes.map(({ file, lines }) => (
-            <div key={file} className="mt-3 font-mono text-xs leading-5">
-              <div className="bg-muted px-3 py-1.5">{file}</div>
-              <pre className="whitespace-pre-wrap [overflow-wrap:anywhere]">
-                {Object.entries(lines).map(([lineNumber, line]) => (
-                  <span className="block px-3" data-sign={line[0]} key={lineNumber}>{line}</span>
-                ))}
-              </pre>
-            </div>
-          ))}
-        </details>
-      </div>
+          <ChevronDown aria-hidden className="size-4 group-open:rotate-180" />
+        </summary>
+        <p className="mb-3 font-mono text-xs leading-5">{example.evidence}</p>
+        {changes.map(({ file, lines }) => (
+          <div key={file} className="mt-3 font-mono text-xs leading-5">
+            <div className="bg-muted px-3 py-1.5">{file}</div>
+            <pre className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+              {Object.entries(lines).map(([lineNumber, line]) => (
+                <span className="block px-3" data-sign={line[0]} key={lineNumber}>{line}</span>
+              ))}
+            </pre>
+          </div>
+        ))}
+      </details>
     </section>
   )
 }

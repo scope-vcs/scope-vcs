@@ -47,7 +47,7 @@ export function ChangedPathsToolbar({
   query,
   visibility,
 }: {
-  allOpen: boolean
+  allOpen: boolean | null
   counts: { filter: ChangedPathFilter; count: number }[]
   filter: ChangedPathFilter
   onFilterChange: (filter: ChangedPathFilter) => void
@@ -84,7 +84,7 @@ export function ChangedPathsToolbar({
           placeholder="Filter paths…"
           value={query}
         />
-        {!query.trim() && (
+        {allOpen !== null && !query.trim() && (
           <Button onClick={onToggleAll} size="sm" type="button" variant="secondary">
             {allOpen ? 'Collapse all' : 'Expand all'}
           </Button>
@@ -102,6 +102,7 @@ export function ChangedPathsList({
   paths,
   query,
   selectedPath,
+  single,
   view,
 }: {
   countVisibility: boolean
@@ -111,10 +112,11 @@ export function ChangedPathsList({
   paths: ChangedPath[]
   query: string
   selectedPath: string | null
+  single: boolean
   view: ViewId
 }) {
   const needle = query.trim().toLowerCase()
-  const { root, groups } = groupChangedPaths(paths)
+  const { root, groups } = single ? { root: paths, groups: [] } : groupChangedPaths(paths)
   const rows = (items: ChangedPath[], nested: boolean) => items.map((path, index) => (
     <li key={path.path}>
       {nested && path.directory && path.directory !== items[index - 1]?.directory && (
@@ -128,6 +130,7 @@ export function ChangedPathsList({
         onSelect={onSelect}
         path={path}
         selected={path.path === selectedPath}
+        single={single}
         view={view}
       />
     </li>
@@ -213,6 +216,7 @@ function ChangedPathRow({
   onSelect,
   path,
   selected,
+  single,
   view,
 }: {
   needle: string
@@ -220,21 +224,25 @@ function ChangedPathRow({
   onSelect: (path: ChangedPath) => void
   path: ChangedPath
   selected: boolean
+  single: boolean
   view: ViewId
 }) {
   const kind = path.file?.kind
+  const label = kind ?? 'Visibility'
   const openable = canOpenChangedPath(path)
   const latest = openable ? path.visibility.at(-1) : undefined
   const content: ReactNode = (
     <>
       <span
-        aria-hidden
-        className={cn('w-3 shrink-0 text-center font-mono text-[11px] font-semibold', kind ? KIND_CLASS[kind] : 'text-muted-foreground')}
+        className={cn(
+          single ? 'shrink-0 font-medium' : 'w-3 shrink-0 text-center font-mono text-[11px] font-semibold',
+          kind ? KIND_CLASS[kind] : 'text-muted-foreground',
+        )}
       >
-        {kind ? kind[0] : 'V'}
+        {single ? label : <><span aria-hidden>{label[0]}</span><span className="sr-only">{label}</span></>}
       </span>
       <span className={cn('min-w-0 flex-1 break-all font-mono', kind === 'Deleted' && 'text-muted-foreground line-through')}>
-        <Highlight needle={needle} text={path.name} />
+        <Highlight needle={needle} text={single ? path.path : path.name} />
       </span>
       {latest && <VisibilityBadge compact visibility={latest.new_label} />}
     </>
