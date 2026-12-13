@@ -48,7 +48,7 @@ export function RepositoryMembersSection({
 
   return (
     <>
-      <AccessSection ownerHandle={repo.owner_handle}>
+      <AccessSection ownerHandle={repo.owner_handle} ready={ready}>
         {collaboration.members.length > 0 && <MemberList actions={actions} members={collaboration.members} />}
       </AccessSection>
       {invitations.length > 0 && (

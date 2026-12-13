@@ -44,15 +44,21 @@ export function insertRequestAttachmentReferences(
 
 type MarkdownNode = {
   type: string
+  alt?: string | null
+  value?: string
   url?: string
   identifier?: string
   children?: MarkdownNode[]
 }
 
 export function requestAttachmentIdsInMarkdown(text: string): string[] {
+  return requestAttachmentReferences(text).map(({ id }) => id)
+}
+
+export function requestAttachmentReferences(text: string) {
   const root = fromMarkdown(text)
   const definitions = new Map<string, string>()
-  const ids: string[] = []
+  const references: { id: string; label: string }[] = []
   const seen = new Set<string>()
   function visit(node: MarkdownNode, read: (node: MarkdownNode) => void) {
     read(node)
@@ -72,10 +78,12 @@ export function requestAttachmentIdsInMarkdown(text: string): string[] {
     const id = requestAttachmentIdFromUrl(url)
     if (id && !seen.has(id)) {
       seen.add(id)
-      ids.push(id)
+      let label = node.alt ?? ''
+      if (!label) visit(node, (part) => { label += part.value ?? '' })
+      references.push({ id, label })
     }
   })
-  return ids
+  return references
 }
 
 export function requestAttachmentContentCount(

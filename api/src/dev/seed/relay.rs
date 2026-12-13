@@ -1,7 +1,7 @@
 use super::{
     BOUNDED_RETRY_REVISIONS, CONTRIBUTOR_ID, MAINTAINER_ID, SeedRequest, SeedRequestOutcome,
-    UPDATE_DEMO_RETRY_HELPER, add_maintainer, asked_requests, full_view, native, open_view, repo,
-    request_discussion_gallery, save_requests, seed_request,
+    UPDATE_DEMO_RETRY_HELPER, add_maintainer, asked_requests, full_view, native, open_view,
+    relay_media, repo, request_discussion_gallery, save_requests, seed_request,
 };
 use crate::{
     error::ApiError,
@@ -307,6 +307,8 @@ pub(super) async fn already_seeded(
         tracing::warn!(
             "Relay is missing or incomplete. Opening the existing data unchanged. For a complete showcase, start SCOPE_DEV_SHOWCASE=1 ./dev/scope-dev up --isolated."
         );
+    } else if let Err(error) = relay_media::seed(state, owner).await {
+        tracing::warn!(error = %error.into_operator_diagnostic(), "Could not add Relay evidence. Will retry on the next startup.");
     }
     Ok(true)
 }
@@ -531,7 +533,7 @@ pub(super) async fn seed(
             "redeliver",
             "Retry server errors up to three times",
             &[("/src/deliver.ts", DELIVERY)] as &SeedFiles,
-            "Retry only 5xx responses. The same event ID travels with every attempt.\n\n## Test notes\n\nInject a transport returning 503 then 204. Check that both requests carry the same key. A 400 should stop immediately.",
+            relay_media::DELIVERY_NOTES,
             CONTRIBUTOR_ID,
             36,
         ),

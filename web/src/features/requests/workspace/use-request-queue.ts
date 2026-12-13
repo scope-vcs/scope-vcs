@@ -48,19 +48,23 @@ export function useSelectedQueueItem(
   params: RepoParams,
   view: ViewId,
   version: string,
+  maintainer: boolean,
 ) {
   const item = findItem(pages, selectedId)
-  const key = !item && selectedId && scope && pages && (
-    pages.active.next_cursor || pages.unclaimed.next_cursor || pages.set_aside.next_cursor
-  ) ? requestStateIdentity(scope, selectedId) : null
-  const request = useSyncExternalStore(
+  const key = selectedId && scope ? requestStateIdentity(scope, selectedId) : null
+  const current = useSyncExternalStore(
     useCallback((notify) => key ? requestStateResource.subscribe(key, notify) : () => {}, [key]),
-    () => key ? requestStateResource.peek(key)?.state?.detail.request : null,
+    () => key ? requestStateResource.peek(key) : null,
     () => null,
   )
-  const search = request?.state === 'Open' ? Array.from(request.title).slice(0, QUEUE_SEARCH_LIMIT).join('') : null
+  const detail = current?.state?.detail
+  const request = detail?.request
+  const missing = maintainer && !item && pages && (
+    pages.active.next_cursor ?? pages.unclaimed.next_cursor ?? pages.set_aside.next_cursor
+  )
+  const search = missing && request?.state === 'Open' ? Array.from(request.title).slice(0, QUEUE_SEARCH_LIMIT).join('') : null
   const identity = scope && search ? requestQueueIdentity(scope, view, search) : null
   const load = useMemo(() => requestQueueLoaders(params, view, search), [params, view, search])
   const narrowed = useRequestQueue(scope, identity, version, load)
-  return item ?? findItem(narrowed.value?.pages, selectedId)
+  return { selected: item ?? findItem(narrowed.value?.pages, selectedId), detail, childrenError: current?.childrenError }
 }

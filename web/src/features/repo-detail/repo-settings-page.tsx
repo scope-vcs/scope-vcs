@@ -13,43 +13,50 @@ import { storeHomeFlash } from '@/lib/home-flash'
 import { resourceErrorMessage, type CachedResource } from '@/lib/use-cached-resource'
 import { useAuth } from '@clerk/tanstack-react-start'
 import { Link, useLocation, useNavigate, useRouter } from '@tanstack/react-router'
-import { useReducer, useState, type ReactNode } from 'react'
+import { useEffect, useEffectEvent, useReducer, useState } from 'react'
 import { RepositoryMembersSection, type RepoCollaborationActions } from './repo-members-section'
 import { MemberAccessSummary } from './repo-member-permissions'
 import { RepoCiSection, type RepoCiActions } from './repo-ci-section'
 import { RepositoryMetadataForm } from './repository-metadata-form'
 import { AccessSection, DangerZoneSection, SettingsSection } from './repo-settings-sections'
 import { useRepoLayout, useRepoSummaryRetention, useRepoViews } from './repo-layout-context'
-import { RepositoryViewsSection } from './repo-views-section'
+import { RepositoryVisibilitySection, useRepositoryDependencyClosure } from './repository-dependency-check'
+import { useRepositorySearch } from '@/features/repo-search/repository-search-context'
+import { cn } from '@/lib/utils'
+
+const settingsSections = [
+  ['views', 'File visibility'],
+  ['people', 'People'],
+  ['github', 'GitHub'],
+  ['general', 'General'],
+] as const
+
+export type SettingsSectionId = typeof settingsSections[number][0] | 'invite' | 'history'
 
 export function RepoSettingsPage({
   ciActions,
   closeInvite,
-  inviting,
+  section,
   collaboration,
   collaborationActions,
   collaborationLoading,
-  dependencyCheck,
   deleteRepo,
   github,
   githubChecks,
   params,
   updateMetadata,
-  visibilityLog,
 }: {
   ciActions: RepoCiActions
   closeInvite: () => void
-  inviting: boolean
+  section: SettingsSectionId
   collaboration: RepositoryCollaborationResponse | null
   collaborationActions: RepoCollaborationActions
   collaborationLoading: boolean
-  dependencyCheck?: ReactNode
   deleteRepo: (params: RepoParams) => Promise<DeleteRepoResponse>
   github: GitHubConnectionResponse | null
   githubChecks: CachedResource<GitHubChecksResponse>
   params: RepoParams
   updateMetadata: (input: Omit<UpdateRepoMetadataInput, keyof RepoParams>) => Promise<RepoSummaryResponse>
-  visibilityLog?: ReactNode
 }) {
   const navigate = useNavigate()
   const router = useRouter()
@@ -57,6 +64,13 @@ export function RepoSettingsPage({
   const summary = useRepoSummaryRetention()
   const views = useRepoViews()
   const readsFullView = views.full !== null && views.mayRead(repo.access.view, views.full)
+  const closure = useRepositoryDependencyClosure({ params, repo })
+  const search = useRepositorySearch()
+  const openHistory = useEffectEvent(() => search.open('visibility'))
+  const historyRequested = section === 'history' && readsFullView && repo.access.actor !== 'Public'
+  useEffect(() => {
+    if (historyRequested) openHistory()
+  }, [historyRequested])
   const [state, dispatch] = useReducer(
     repoSettingsPageReducer,
     initialRepoSettingsPageState,
@@ -108,6 +122,10 @@ export function RepoSettingsPage({
   if (repo.access.actor === 'Public') return <SettingsAccessNotice params={params} />
 
   const owner = repo.access.actor === 'Owner'
+  const showGitHub = readsFullView && (github !== null || collaborationLoading)
+  const active = section === 'invite' ? 'people'
+    : section === 'history' || (section === 'github' && !showGitHub) ? 'views' : section
+  const broken = closure.presentation?.kind === 'ready' ? closure.presentation.summary.crossingCount : 0
   return (
     <>
       {refreshError && (
@@ -121,39 +139,68 @@ export function RepoSettingsPage({
         </PageErrorAlert>
       )}
 
-      <RepositoryViewsSection members={owner ? collaboration?.members : undefined} params={params} />
+      <h1 className="page-title">Settings</h1>
+      <nav
+        aria-label="Settings sections"
+        className="mt-6 grid grid-cols-[auto_auto] gap-1.5 text-[13px] font-medium sm:flex sm:gap-9 sm:border-b sm:border-border sm:text-sm"
+      >
+        {settingsSections.map(([id, label]) => id === 'github' && !showGitHub ? null : (
+          <Link
+            aria-current={active === id ? 'page' : undefined}
+            className={cn(
+              'flex min-h-10 items-center gap-2 rounded-md px-2.5 py-2 transition-colors hover:text-success-strong focus-visible:outline-2 focus-visible:outline-ring sm:-mb-px sm:rounded-none sm:border-b-2 sm:bg-transparent sm:px-0 sm:pb-3.5 sm:pt-1',
+              active === id ? 'bg-success/15 text-success-strong sm:border-success-strong'
+                : 'bg-muted/60 text-muted-foreground sm:border-transparent',
+            )}
+            key={id}
+            params={params}
+            search={{ section: id }}
+            to="/$owner/$repo/settings"
+          >
+            {label}
+            {id === 'views' && active !== id && broken > 0 && (
+              <span aria-label={`${broken} broken imports`} className="text-danger-strong">{broken}</span>
+            )}
+          </Link>
+        ))}
+      </nav>
 
-      {owner && !collaboration && collaborationLoading && <AccessSection ownerHandle={repo.owner_handle} />}
-      {owner && collaboration && (
-        <RepositoryMembersSection
-          actions={memberActions}
-          closeInvite={closeInvite}
-          collaboration={collaboration}
-          inviting={inviting}
+      <div hidden={active !== 'views'}>
+        <RepositoryVisibilitySection
+          closure={closure}
+          key={repo.content_version}
+          members={owner ? collaboration?.members : undefined}
+          params={params}
           repo={repo}
         />
-      )}
-      {!owner && (
+      </div>
+      {active === 'people' && (owner ? (
+        collaboration ? (
+          <RepositoryMembersSection
+            actions={memberActions}
+            closeInvite={closeInvite}
+            collaboration={collaboration}
+            inviting={section === 'invite'}
+            repo={repo}
+          />
+        ) : <AccessSection ownerHandle={repo.owner_handle} />
+      ) : (
         <SettingsSection title="Your access">
           <MemberAccessSummary permissions={repo.access} views={views} />
         </SettingsSection>
-      )}
+      ))}
+      {active === 'github' && <RepoCiSection {...ciActions} checks={githubChecks} github={github} />}
 
-      {readsFullView && visibilityLog}
-      {dependencyCheck}
-      {readsFullView && (
-        <RepoCiSection {...ciActions} checks={githubChecks} github={github} />
-      )}
-
-      <RepositoryMetadataForm
-        key={repo.id}
-        repo={repo}
-        save={(metadata) => mutateAndRefresh(updateMetadata(metadata))}
-      />
-
-      {owner && (
-        <DangerZoneSection onDelete={() => dispatch({ repo, type: 'deleteTargetChanged' })} />
-      )}
+      <div hidden={active !== 'general'} id="general">
+        <RepositoryMetadataForm
+          key={repo.id}
+          repo={repo}
+          save={(metadata) => mutateAndRefresh(updateMetadata(metadata))}
+        />
+        {owner && (
+          <DangerZoneSection onDelete={() => dispatch({ repo, type: 'deleteTargetChanged' })} />
+        )}
+      </div>
 
       {deleteTarget && (
         <TypedConfirmationDialog

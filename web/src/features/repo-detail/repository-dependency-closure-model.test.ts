@@ -4,6 +4,7 @@ import type {
   RepositoryViewClosureCellResponse,
   RepositoryViewClosureMatrixResponse,
 } from '../../api/types.generated'
+import { previewBoundarySummary } from './repository-dependency-what-if-model'
 import { repoViews } from '../../api/repo-views'
 import {
   closurePresentation,
@@ -146,6 +147,10 @@ test('orders views broken-first including inherited crossings and computes direc
   assert.deepEqual(contractors.dependsOn, [
     { broken: true, edgeCount: 3, id: 'internal', name: 'Internal', tone: 'assigned' },
   ])
+  assert.deepEqual(
+    [...summary.importsBySource].map(([source, edges]) => [source, edges.map((edge) => edge.target_path)]),
+    [['public/app.ts', ['internal/secret.ts']], ['partners/app.ts', ['internal/secret.ts']]],
+  )
   assert.deepEqual(summary.brokenTargetPaths, ['internal/secret.ts'])
   assert.deepEqual(summary.candidatePaths, ['internal/secret.ts', 'partners/app.ts', 'public/app.ts'])
 })
@@ -194,3 +199,12 @@ test('renders domain-computed inherited safe flows in both directions for views 
   ])
 })
 
+test('a completed visibility preview cannot hide broken imports on a newer commit', () => {
+  const current = summaryOf(present({}))
+  const resolved = summaryOf(present({
+    matrix: { ...detail, cells: [], total_crossings: 0, views: detail.views.map((view) => ({ ...view, broken_edge_count: 0 })) },
+  }))
+  assert.equal(previewBoundarySummary(current, resolved).importsBySource.size, 0)
+  const updated = summaryOf(present({ matrix: { ...detail, commit_oid: '08fea14a' } }))
+  assert.equal(previewBoundarySummary(updated, resolved).importsBySource.has('public/app.ts'), true)
+})

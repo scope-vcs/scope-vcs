@@ -3,8 +3,14 @@ import type { RequestDetailResponse, RequestStackNodeResponse, RequestStackStatu
 import { Badge, type BadgeVariant } from '@/components/ui/badge'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useNavigate, useSearch } from '@tanstack/react-router'
-import { ChevronDown, CornerDownRight, Layers } from 'lucide-react'
-import { useId } from 'react'
+import { CircleAlert, GitPullRequest, Layers } from 'lucide-react'
+import { useState, type CSSProperties } from 'react'
+import { useAuth } from '@clerk/tanstack-react-start'
+import { loadRequestChildrenForViewer } from '@/routes/-request-state-actions'
+import { useRepoLayout, useRepoScope } from '../../repo-detail/repo-layout-context'
+import { loadMoreRequestChildren, requestStateIdentity } from './request-state-resource'
+import type { reviewStack } from '../workspace/review-stack'
+import { requestMergeabilityLabel } from './request-labels'
 import { LinkedRequestLink } from './request-fact-link'
 import '../checks/request-checks.css'
 
@@ -17,86 +23,84 @@ const ALERTS: Partial<Record<RequestStackStatus, { label: string; variant: Badge
   needs_main_update: { label: 'Update from main required', variant: 'warning' },
 }
 
-export function RequestStackContext({ detail, params, childrenLoading = false, childrenError = null, onLoadChildren }: {
-  detail: RequestDetailResponse
-  params: RepoParams
-  childrenLoading?: boolean
-  childrenError?: string | null
-  onLoadChildren?: () => void
-}) {
-  const open = useSearch({ strict: false, select: (search) => Boolean(search.stack) })
-  const navigate = useNavigate()
-  const panelId = useId()
+export function RequestDependency({ detail, params }: { detail: RequestDetailResponse; params: RepoParams }) {
   const { request, stack_navigation: navigation } = detail
-  const change = request.change
-  if (!change) return null
-  const { requests, next_cursor: more } = navigation.children
-  const hasFollowing = requests.length > 0 || more !== null
-  const alert = ALERTS[change.stack_status]
-  if (change.base.kind === 'main' && !hasFollowing) return null
-  const parent = navigation.parent?.kind === 'available' ? navigation.parent.request : null
+  const open = useSearch({ strict: false, select: (search) => search.stack })
+  const navigate = useNavigate()
+  if (!request.change) return null
+  const parent = navigation.parent
+  const alert = ALERTS[request.change.stack_status]
+  const warning = alert && alert.label !== requestMergeabilityLabel(request) ? alert : null
+  if (!parent && !navigation.children.requests.length && !navigation.children.next_cursor) return null
   return (
-    <section aria-label="Request dependency" className="min-w-0 py-2 text-xs leading-5">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <button aria-controls={panelId} aria-expanded={open} className="request-check-toggle text-[13px] leading-5" onClick={() => void navigate({
-          to: '.',
-          search: (current) => ({ ...current, stack: open ? undefined : true }),
-          replace: true,
-          resetScroll: false,
-        })} type="button">
-          <Layers aria-hidden="true" />
-          <span className="truncate">{parent ? `After ${parent.handle}` : 'In stack'}</span>
-          <ChevronDown aria-hidden="true" />
-        </button>
-        {alert && <Badge variant={alert.variant}>{alert.label}</Badge>}
-      </div>
-      {open && (
-        <nav aria-label="Merge order" className="mt-2 max-h-72 overflow-y-auto text-muted-foreground [overflow-wrap:anywhere]" id={panelId}>
-          <p className="font-medium">Merge order</p>
-          <ol className="ml-1.5 border-l border-border pl-3">
-            {navigation.ancestors_unavailable && <li>Earlier requests unavailable</li>}
-            {navigation.ancestors.map((node) => (
-              <li className="relative py-0.5" key={node.id}>
-                <span aria-hidden="true" className="absolute top-[9px] -left-4 size-1.5 rounded-full bg-muted-foreground" />
-                <StackLink node={node} params={params} />
-              </li>
-            ))}
-            <li aria-current="page" className="relative py-0.5 font-medium text-foreground" ref={centerInList}>
-              <span aria-hidden="true" className="absolute top-2 -left-[17px] size-2 rounded-full bg-foreground" />
-              {request.handle} · {request.title}
-            </li>
-          </ol>
-          {hasFollowing && (
-            <>
-              <p className="mt-1 font-medium">After this request</p>
-              <ul aria-label="After this request">
-                {requests.map((node) => (
-                  <li className="flex items-start gap-1.5 py-0.5" key={node.id}>
-                    <CornerDownRight aria-hidden="true" className="mt-1 size-3 shrink-0" />
-                    <span><StackLink node={node} params={params} /></span>
-                  </li>
-                ))}
-              </ul>
-              {more && onLoadChildren && (
-                <button className="py-1 underline-offset-4 hover:text-foreground hover:underline disabled:opacity-50" disabled={childrenLoading} onClick={onLoadChildren} type="button">
-                  {childrenLoading ? 'Loading…' : childrenError ? 'Try again' : 'Show more requests'}
-                </button>
-              )}
-            </>
-          )}
-          {childrenError && <p className="text-danger-strong" role="alert">{childrenError}</p>}
-        </nav>
+    <div className="review-dependency mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] leading-5">
+      {parent && (
+        <span className="min-w-0 font-medium text-warning-strong [overflow-wrap:anywhere]">
+          {parent.kind === 'available'
+            ? <>{parent.request.state === 'Open' ? 'Blocked by' : 'Based on'} <LinkedRequestLink params={params} request={parent.request} stack /></>
+            : 'Earlier request unavailable'}
+        </span>
       )}
-    </section>
+      {warning && <Badge variant={warning.variant}>{warning.label}</Badge>}
+      <button aria-expanded={Boolean(open)} className="review-mobile-stack items-center gap-1" onClick={() => void navigate({
+        to: '.', search: (current) => ({ ...current, stack: !open }), replace: true,
+      })} type="button">
+        <Layers aria-hidden className="size-4" />{open ? 'Hide stack' : 'Show stack'}
+      </button>
+    </div>
   )
 }
 
-function centerInList(node: HTMLElement | null) {
-  const list = node?.closest('nav')
-  if (!node || !list || list.scrollHeight <= list.clientHeight) return
-  const nodeRect = node.getBoundingClientRect()
-  const listRect = list.getBoundingClientRect()
-  list.scrollTop += nodeRect.top - listRect.top - (list.clientHeight - nodeRect.height) / 2
+export function RequestStackTree({ rows, detail, params, error }: {
+  rows: ReturnType<typeof reviewStack>
+  detail: RequestDetailResponse
+  params: RepoParams
+  error?: string | null
+}) {
+  const { request, stack_navigation: navigation } = detail
+  const { userId } = useAuth()
+  const scope = useRepoScope(useRepoLayout().repo)
+  const [loading, setLoading] = useState(false)
+  async function more() {
+    if (!scope || loading) return
+    setLoading(true)
+    try {
+      const identity = requestStateIdentity(scope, request.id)
+      await loadMoreRequestChildren(identity, (cursor, signal) =>
+        loadRequestChildrenForViewer({ ...params, request_id: request.id, cursor }, userId ?? null, signal))
+    } finally {
+      setLoading(false)
+    }
+  }
+  return (
+    <nav aria-label="Merge order" className="review-tree">
+      <h2>Merge order</h2>
+      {navigation.ancestors_unavailable && <p className="text-sm text-muted-foreground">Earlier requests unavailable</p>}
+      <ol>
+        {rows.map(({ node, placement: { depth, guides, elbow, children } }) => {
+          const active = node.id === request.id
+          const failed = node.mergeability?.status === 'ChecksFailed'
+          const Icon = failed ? CircleAlert : GitPullRequest
+          return (
+            <li key={node.id} data-branch={children || undefined} aria-current={active ? 'page' : undefined} style={{ '--level': depth } as CSSProperties}>
+              {guides.map(({ column }) => <span aria-hidden className="review-guide" key={column} style={{ '--column': column } as CSSProperties} />)}
+              {elbow && <span aria-hidden className="review-elbow" data-kind={elbow} />}
+              <Icon aria-hidden className={failed ? 'text-danger-strong' : undefined} />
+              {failed && <span className="sr-only">Checks failed</span>}
+              {active ? <span>{node.title}</span> : <LinkedRequestLink params={params} request={node} stack />}
+              {node.state !== 'Open' && <span className="text-xs text-muted-foreground">{node.state}</span>}
+            </li>
+          )
+        })}
+      </ol>
+      {navigation.children.next_cursor && (
+        <button className="py-2 text-sm hover:underline" disabled={loading} onClick={() => void more()} type="button">
+          {loading ? 'Loading…' : error ? 'Try again' : 'Show more requests'}
+        </button>
+      )}
+      {error && <p className="text-danger-strong" role="alert">{error}</p>}
+    </nav>
+  )
 }
 
 function StackLink({ node, params }: { node: RequestStackNodeResponse; params: RepoParams }) {

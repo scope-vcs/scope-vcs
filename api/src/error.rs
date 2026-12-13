@@ -12,7 +12,7 @@ pub(crate) struct ApiError {
     pub(crate) kind: ErrorKind,
     public_message: String,
     operator_diagnostic: Option<String>,
-    code: ErrorCode,
+    pub(crate) code: ErrorCode,
     fields: Box<ErrorFields>,
     instruction: Option<String>,
     retry_at_unix: Option<u64>,

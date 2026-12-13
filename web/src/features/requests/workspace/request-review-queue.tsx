@@ -1,22 +1,27 @@
 import type { RepoParams } from '@/api/types'
-import type { RequestBacklogPageResponse, RequestQueueItemResponse, RequestQueueNextStep } from '@/api/types.generated'
+import type { RequestBacklogPageResponse, RequestDetailResponse, RequestQueueItemResponse, RequestQueueNextStep } from '@/api/types.generated'
 import { Button } from '@/components/ui/button'
 import { isTypingTarget, overlayIsOpen } from '@/lib/keyboard-target'
-import { useNavigate, useRouterState } from '@tanstack/react-router'
+import { useNavigate, useRouterState, useSearch } from '@tanstack/react-router'
 import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, ListFilter } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { requestAskerName, requestAskOriginLabel } from '../detail/request-detail-model'
 import { REQUEST_QUEUE_SECTION_ORDER, type RequestQueuePages } from './request-list-model'
 import { groupReviews, nextSteps, reviewGroups, reviewPage, stackMembers, type ReviewGroup, type ReviewSource } from './request-review-model'
 import { useRequestWorkspace } from './request-workspace-context'
+import { RequestStackTree } from '../detail/request-stack-context'
+import { reviewStack } from './review-stack'
 import { RequestSummary } from './request-summary'
 
-export function RequestReviewQueue({ pages, asks, params, maintainer, selectedId, children, loading, loadMore, acknowledge }: {
+export function RequestReviewQueue({ pages, asks, params, maintainer, selectedId, children, loading, loadMore, acknowledge, detail, childrenError, searching }: {
   pages?: RequestQueuePages
   asks: RequestBacklogPageResponse | null
   params: RepoParams
   maintainer: boolean
   selectedId?: string
+  detail?: RequestDetailResponse
+  childrenError?: string | null
+  searching: boolean
   children: ReactNode
   loading: boolean
   loadMore: (source: ReviewSource) => void
@@ -35,20 +40,28 @@ export function RequestReviewQueue({ pages, asks, params, maintainer, selectedId
   const stacked = stackMembers(groups)
   const order = Object.keys(reviewGroups) as ReviewGroup[]
   const output: ReactNode[] = []
-  const navigable: string[] = []
-  let placed = false
+  const queueIds: string[] = []
+  const stack = useSearch({ strict: false, select: (search) => search.stack })
+  const tree = detail ? reviewStack(detail, pages) : []
+  const hasStack = Boolean(detail && (tree.length > 1 || detail.stack_navigation.parent !== null || detail.stack_navigation.children.next_cursor))
+  const showStack = Boolean(hasStack && (stack ?? !searching))
+  const sidebar = useRef<HTMLElement>(null)
+
+  function switchStack(value: boolean) {
+    void navigate({ to: '.', search: (current) => ({ ...current, stack: value }), replace: true, resetScroll: false })
+  }
 
   function open(requestId?: string) {
-    const search = (current: { view?: string }) => ({ view: current.view })
+    const search = (current: { view?: string }) => ({ view: current.view, stack: requestId ? stack : undefined })
     if (requestId) void navigate({ to: '/$owner/$repo/requests/$requestId', params: { ...params, requestId }, search, resetScroll: false })
     else void navigate({ to: '/$owner/$repo/requests', params, search, resetScroll: false })
   }
 
-  const selected = selectedId && (
+  const selected = selectedId ? (
     <article className="request-workspace-detail review-entry" inert={leaving} key={selectedId} ref={active}>
       {children}
     </article>
-  )
+  ) : null
   for (const group of order) {
     const all = groups.get(group)
     if (!all) continue
@@ -92,13 +105,8 @@ export function RequestReviewQueue({ pages, asks, params, maintainer, selectedId
       </div>,
     )
     if (!expanded) continue
-    navigable.push(...rows.map((row) => row.request.id))
+    queueIds.push(...rows.map((row) => row.request.id))
     for (const row of slice) {
-      if (row.request.id === selectedId) {
-        placed = true
-        output.push(selected)
-        continue
-      }
       const actor = row.item ? row.item.author?.handle : row.request.asker ? requestAskerName(row.request.asker) : requestAskOriginLabel(row.request.origin)
       output.push(
         <article className="review-entry" key={row.request.id}>
@@ -107,8 +115,10 @@ export function RequestReviewQueue({ pages, asks, params, maintainer, selectedId
             at={row.item ? row.item.attention_at_unix : row.request.asked_at_unix}
             item={row.item}
             stacked={stacked.has(row.request.id)}
+            selected={selectedId === row.request.id}
             onOpen={() => {
               if (row.item?.attention.reason === 'snooze_expired') acknowledge(row.item)
+              setPage({ ...page, [group]: current })
               setFold({ ...fold, [group]: false })
             }}
             params={params}
@@ -135,14 +145,31 @@ export function RequestReviewQueue({ pages, asks, params, maintainer, selectedId
   }
 
   useLayoutEffect(() => {
+    const panel = sidebar.current
+    const current = panel?.querySelector<HTMLElement>('[aria-current="page"]')
+    if (!current || !panel) return
+    const revealSelection = () => {
+      if (panel.scrollHeight <= panel.clientHeight) return
+      const row = current.getBoundingClientRect()
+      const bounds = panel.getBoundingClientRect()
+      if (row.top < bounds.top || row.bottom > bounds.bottom) {
+        panel.scrollTop += row.top - bounds.top - (bounds.height - row.height) / 2
+      }
+    }
+    revealSelection()
+    const observer = new ResizeObserver(revealSelection)
+    observer.observe(panel)
+    return () => observer.disconnect()
+  }, [selectedId, showStack, stack, tree.length])
+
+  useLayoutEffect(() => {
     const node = active.current
-    if (!node || !selectedId) return
-    const bounds = node.getBoundingClientRect()
-    const top = node.closest('main')?.getBoundingClientRect().top ?? 0
-    if (bounds.top < top || bounds.top > top + (window.innerHeight - top) / 2 || bounds.bottom > window.innerHeight) {
+    if (node && node.getBoundingClientRect().top < (node.closest('main')?.getBoundingClientRect().top ?? 0)) {
       node.scrollIntoView({ block: 'start' })
     }
-  }, [selectedId, placed])
+  }, [selectedId, showStack])
+
+  const navigable = showStack ? tree.map(({ node }) => node.id) : queueIds
 
   useEffect(() => {
     function step(event: KeyboardEvent) {
@@ -163,19 +190,33 @@ export function RequestReviewQueue({ pages, asks, params, maintainer, selectedId
     return () => document.removeEventListener('keydown', step)
   })
 
-  if (selected && !placed) output.unshift(selected)
   const cursors = [...REQUEST_QUEUE_SECTION_ORDER, 'asks'] as const
   return (
-    <div aria-busy={loading}>
-      {output}
-      {!output.length && pages && asks && <p className="py-12 text-center text-sm text-muted-foreground">No matching requests.</p>}
-      <div className="mt-4 flex flex-wrap gap-2">
-        {cursors.map((source) => (source === 'asks' ? asks : pages?.[source])?.next_cursor && (
-          <Button disabled={loading} key={source} onClick={() => loadMore(source)} size="sm" variant="secondary">
-            {source === 'asks' ? 'Load more asks' : source === 'set_aside' ? 'Load more waiting and set aside' : `Load more ${source} requests`}
-          </Button>
-        ))}
-      </div>
+    <div className="review-split" data-selected={selectedId ? '' : undefined} data-stack={stack && showStack ? '' : undefined}>
+      <aside aria-label="Request queue" aria-busy={loading} className="review-sidebar" ref={sidebar}>
+        {hasStack && (
+          <div className="review-switch">
+            <button aria-pressed={showStack} onClick={() => switchStack(true)} type="button">Stack</button>
+            <button aria-pressed={!showStack} onClick={() => switchStack(false)} type="button">All requests</button>
+          </div>
+        )}
+        {showStack && detail ? (
+          <RequestStackTree detail={detail} error={childrenError} key={detail.request.id} params={params} rows={tree} />
+        ) : (
+          <>
+            {output}
+            {!output.length && pages && asks && <p className="py-8 text-sm text-muted-foreground">No matching requests.</p>}
+            <div className="mt-4 flex flex-wrap gap-2 empty:hidden">
+              {cursors.map((source) => (source === 'asks' ? asks : pages?.[source])?.next_cursor && (
+                <Button disabled={loading} key={source} onClick={() => loadMore(source)} size="sm" variant="secondary">
+                  {source === 'asks' ? 'Load more asks' : source === 'set_aside' ? 'Load more waiting and set aside' : `Load more ${source} requests`}
+                </Button>
+              ))}
+            </div>
+          </>
+        )}
+      </aside>
+      {selected ?? <div className="review-empty">Select a request to review it.</div>}
     </div>
   )
 }

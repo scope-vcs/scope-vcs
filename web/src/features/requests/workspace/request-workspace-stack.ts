@@ -1,5 +1,3 @@
-import type { RequestQueueItemResponse } from '../../../api/types.generated'
-
 const REQUEST_STACK_MAX_INDENT = 4
 const REQUEST_RAIL_ROWS = 6
 
@@ -12,7 +10,14 @@ export type RequestStackPlacement = {
   children: boolean
 }
 
-type StackRow = { item: RequestQueueItemResponse }
+type StackRow = {
+  item: {
+    request: {
+      id: string
+      stack_parent: { kind: 'available'; request: { id: string } } | { kind: 'unavailable' } | null
+    }
+  }
+}
 
 export type StackedRequestRow<T> = { row: T; placement: RequestStackPlacement; descendants: T[]; stack: number }
 

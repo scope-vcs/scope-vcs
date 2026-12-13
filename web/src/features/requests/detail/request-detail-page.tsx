@@ -26,9 +26,8 @@ import type {
   AuthorizeRequestAutoMergeInput,
   CancelRequestAutoMergeInput,
 } from '../checks/request-auto-merge-api'
-import { loadRequestChildrenForViewer } from '@/routes/-request-state-actions'
-import { currentRequestChecks, loadMoreRequestChildren } from './request-state-resource'
-import { RequestStackContext } from './request-stack-context'
+import { currentRequestChecks } from './request-state-resource'
+import { RequestDependency } from './request-stack-context'
 import { RequestChecksSection } from '../checks/request-checks-section'
 import { isOwnerAsk } from '../public-request-model'
 import { PublicAskActions } from '../public-requests'
@@ -41,6 +40,7 @@ import {
 import { RequestDetailsMenu } from './request-details'
 import type { RequestActivityPage } from '../discussion/request-discussion-types'
 import { RequestActivityTimeline } from './request-activity-timeline'
+import { RequestCodePreview } from './request-code-preview'
 import { RequestDescription } from './request-description'
 import type { UpdateDescriptionInput } from '../discussion/request-discussion-api'
 import { RequestContribution } from './request-contribution'
@@ -94,7 +94,6 @@ export function RequestUnavailablePage({ params }: { params: RepoParams }) {
 
 type RequestDetailPageProps = {
   discussionOpen: boolean
-  childrenError: string | null
   approveChecks: (expectedHeadOid: string) => Promise<RequestChecksResponse>
   authorizeAutoMerge: (input: Pick<
     AuthorizeRequestAutoMergeInput,
@@ -126,7 +125,6 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
     authorizeAutoMerge,
     cancelAutoMerge,
     children,
-    childrenError,
     discussionOpen,
     attachmentActions,
     state,
@@ -142,16 +140,6 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
     updateDescription,
     viewerId,
   } = props
-  const [childrenLoading, setChildrenLoading] = useState(false)
-  const loadChildren = async () => {
-    if (childrenLoading) return
-    setChildrenLoading(true)
-    try {
-      await loadMoreRequestChildren(identity, (cursor, signal) => loadRequestChildrenForViewer({ ...params, request_id: state.detail.request.id, cursor }, viewerId, signal))
-    } finally {
-      setChildrenLoading(false)
-    }
-  }
   const { asker, request } = state.detail
   const sections = requestDetailSections(state.detail)
   const publicAsk = viewerId === null && live.repo.access.actor === 'Public' &&
@@ -274,8 +262,8 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
               {requestActions.error ?? autoMerge.error ?? stateError}
             </p>
           ) : null}
+          <RequestDependency detail={state.detail} params={params} />
           <RequestResolvedBy params={params} progress={sections.resolution} requests={state.detail.links.resolved_by} />
-          <RequestStackContext key={request.id} detail={state.detail} params={params} childrenLoading={childrenLoading} childrenError={childrenError} onLoadChildren={() => { void loadChildren() }} />
           <div className="min-w-0 pt-4">
             <RequestDescription
               ask={request.ask ? { asker: asker && requestAskerName(asker), text: request.ask.text_markdown } : null}
@@ -285,6 +273,7 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
             />
             {publicAsk && <PublicAskActions cloneUrl={live.repo.git_remote_url} key={identity} params={params} request={request} />}
           </div>
+          {sections.changes && <RequestCodePreview params={params} scope={scope} state={state} viewerId={viewerId} />}
           {sections.checks && !matchingChecks && (
             <p className="py-2 text-xs text-warning-strong">No CI results for this head.</p>
           )}
@@ -337,7 +326,7 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
               />
             </div>
           </div>
-          {discussionOpen && <div className="mt-3 min-w-0 border-t border-border">{children}</div>}
+          {discussionOpen && <div className="mt-3 min-w-0">{children}</div>}
         </div>
       </div>
     </RequestAttachmentProvider>

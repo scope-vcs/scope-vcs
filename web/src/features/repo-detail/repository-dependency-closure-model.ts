@@ -61,6 +61,7 @@ export type DependencyClosureSummary = {
   views: ViewBoundaryRow[]
   brokenViews: ViewBoundaryRow[]
   healthyViewCount: number
+  importsBySource: Map<string, RepositoryDependencyFindingResponse[]>
   brokenTargetPaths: string[]
   candidatePaths: string[]
 }
@@ -136,7 +137,7 @@ export function closurePresentation({
   const crossingsByExposed = new Map<ViewId, RepositoryViewClosureCellResponse[]>()
   let anyoneCrossingCount = 0
   const brokenTargets = new Set<string>()
-  const brokenSources = new Set<string>()
+  const importsBySource = new Map<string, RepositoryDependencyFindingResponse[]>()
 
   for (const cell of detail.cells) {
     if (cell.edge_count === 0) continue
@@ -148,7 +149,7 @@ export function closurePresentation({
       }
       for (const sample of cell.sample_edges) {
         brokenTargets.add(sample.target_path)
-        brokenSources.add(sample.source_path)
+        pushGroup(importsBySource, sample.source_path, sample)
       }
     }
   }
@@ -256,7 +257,7 @@ export function closurePresentation({
   const brokenTargetPaths = [...brokenTargets].sort((left, right) => left.localeCompare(right))
   const candidatePaths = [
     ...brokenTargetPaths,
-    ...[...brokenSources].filter((path) => !brokenTargets.has(path)).sort((left, right) => left.localeCompare(right)),
+    ...[...importsBySource.keys()].filter((path) => !brokenTargets.has(path)).sort((left, right) => left.localeCompare(right)),
   ]
 
   return {
@@ -271,6 +272,7 @@ export function closurePresentation({
       crossingCount: detail.total_crossings,
       edgeCount: detail.total_confirmed_edges,
       gaps: detail.gaps,
+      importsBySource,
       healthyViewCount: orderedViews.length - brokenViews.length,
       languages: formatLanguages(detail.languages),
       meta: `${failed ? 'Update failed; showing' : updating ? 'Updating; showing' : 'Checked'} main at ${shortCommit}`,

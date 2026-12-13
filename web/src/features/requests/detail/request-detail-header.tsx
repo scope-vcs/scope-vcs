@@ -24,7 +24,7 @@ export function RequestDetailHeader({
   actions,
   activity,
   checks,
-  detail: { asker, author, claimer, closer, links, request },
+  detail,
   params,
   ownerInvitation,
 }: {
@@ -35,6 +35,8 @@ export function RequestDetailHeader({
   params: RepoParams
   ownerInvitation?: boolean
 }) {
+  const { asker, author, claimer, closer, links, request } = detail
+  const waitingForParent = request.mergeability.status === 'WaitingForParent' && detail.stack_navigation.parent
   const closed = request.closed_at_unix !== null
   const publicNote = checks && request.permissions.can_read_change && !closed ? requestPublicChecksNote(checks) : null
 
@@ -48,7 +50,7 @@ export function RequestDetailHeader({
         mark={requestStateMark(request)}
         params={params}
         request={request}
-        status={requestMergeabilityLabel(request)}
+        status={waitingForParent ? undefined : requestMergeabilityLabel(request)}
       />
       <div className="request-detail-header-facts mt-2 ml-(--review-indent)">
         <div className="request-detail-header-meta min-w-0 text-[13px] leading-5 text-muted-foreground">

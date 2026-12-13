@@ -38,16 +38,14 @@ import {
   parseSetRepoGitHubRunImportCountInput,
   parseStartRepoGitHubIssueImportInput,
 } from '@/api/github-inputs'
-import { RepoSettingsPage } from '@/features/repo-detail/repo-settings-page'
-import { VisibilityLogSection } from '@/features/repo-detail/visibility-log-section'
-import { RepositoryDependencySection } from '@/features/repo-detail/repository-dependency-check'
+import { RepoSettingsPage, type SettingsSectionId } from '@/features/repo-detail/repo-settings-page'
 import { RepoSettingsPending } from '@/features/repo-detail/repo-settings-pending'
 import { RepoContentError } from '@/components/repo-content-error'
 import { PageContent } from '@/components/page-header'
 import { PageErrorAlert } from '@/components/page-error-alert'
 import { Button } from '@/components/ui/button'
 import { useCallback, useEffect } from 'react'
-import { useRepoLayout, useRepoViews, useRepoScope } from '@/features/repo-detail/repo-layout-context'
+import { useRepoLayout, useRepoScope } from '@/features/repo-detail/repo-layout-context'
 import {
   refreshWhenNextInviteExpires,
   repoSettingsResource,
@@ -61,7 +59,8 @@ import type { GitHubConnectionResponse, RepositoryInviteResponse } from '@/api/t
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { githubChecksVersion } from '@/features/repo-detail/repo-github-checks-model'
 import { repoGitHubChecksResource } from '@/features/repo-detail/repo-github-checks-resource'
-import { createFileRoute } from '@tanstack/react-router'
+import { useHydrated } from '@/lib/use-hydrated'
+import { createFileRoute, useLocation } from '@tanstack/react-router'
 import { createServerFn } from '@tanstack/react-start'
 import { loadRepoGitHubChecks, loadRepoSettingsData, startRepoGitHubAuthorization } from './-repo-settings-actions'
 
@@ -142,19 +141,36 @@ const deleteRepoInvite = createServerFn({ method: 'POST' })
   .handler(({ data }) => deleteRepoInviteForRequest(data))
 
 export const Route = createFileRoute('/$owner/$repo/settings')({
-  validateSearch: (search: Record<string, unknown>): { section?: 'views' | 'invite' } =>
-    search.section === 'invite' || search.section === 'views' ? { section: search.section } : {},
+  validateSearch: (search: Record<string, unknown>): { section?: SettingsSectionId } => {
+    const section = settingsSection(search.section)
+    return section ? { section } : {}
+  },
   errorComponent: RepoContentError,
   pendingComponent: RepoSettingsPending,
   component: RepoSettingsRoute,
 })
+
+function settingsSection(value: unknown): SettingsSectionId | undefined {
+  switch (value) {
+    case 'ci': return 'github'
+    case 'views':
+    case 'history':
+    case 'people':
+    case 'invite':
+    case 'github':
+    case 'general':
+      return value
+    default: return undefined
+  }
+}
 
 function RepoSettingsRoute() {
   const params = Route.useParams()
   const { section } = Route.useSearch()
   const navigate = Route.useNavigate()
   const { repo } = useRepoLayout()
-  const views = useRepoViews()
+  const hash = useLocation({ select: (location) => location.hash })
+  const hydrated = useHydrated()
   const scope = useRepoScope(repo)
   const { owner, repo: repoName } = params
   const load = useCallback(
@@ -249,10 +265,8 @@ function RepoSettingsRoute() {
       {!resource.error || settings ? (
         <RepoSettingsPage
           key={scope}
-          inviting={section === 'invite'}
-          closeInvite={() => void navigate({ search: { section: 'views' }, replace: true, resetScroll: false })}
-          dependencyCheck={<RepositoryDependencySection params={params} repo={repo} />}
-          visibilityLog={views.full && <VisibilityLogSection params={params} view={views.full} />}
+          section={section ?? (hydrated ? settingsSection(hash) : undefined) ?? 'views'}
+          closeInvite={() => void navigate({ search: { section: 'people' }, replace: true, resetScroll: false })}
           ciActions={ciActions}
           collaboration={collaboration}
           collaborationActions={collaborationActions}

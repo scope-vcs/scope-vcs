@@ -10,6 +10,7 @@ import { cn } from '../../lib/utils'
 import { ArrowLeft, ChevronRight } from 'lucide-react'
 import { useState } from 'react'
 import { CiPill } from './repo-ci-ledger'
+import type { VisibilityPreview } from './repository-dependency-what-if-model'
 import { FlowColumn } from './repository-dependency-flow-column'
 import { DependencyFilePathButton, DependencyImportEdge } from './repository-file-reachability'
 import {
@@ -26,9 +27,8 @@ import type {
   ProjectionViewRow,
 } from './repository-dependency-projections-model'
 
-export type ActiveDependencySimulation = {
-  path: string
-  targetZone: ZoneId
+export type ActiveDependencySimulation = VisibilityPreview & {
+  label: string
   pending: boolean
   refreshing: boolean
   stale: boolean
@@ -515,18 +515,18 @@ function SimulationNotice({
         {activeSimulation.pending || activeSimulation.refreshing ? (
           <span>
             {activeSimulation.refreshing ? 'Refreshing simulation' : 'Simulating'}{' '}
-            <code className="font-mono">{activeSimulation.path}</code> → <strong>{targetName}</strong>…
+            <code className="font-mono">{activeSimulation.label}</code> → <strong>{targetName}</strong>…
           </span>
         ) : activeSimulation.error ? (
           <span className="text-danger-strong">{activeSimulation.error}</span>
         ) : activeSimulation.stale ? (
           <span className="text-warning-strong">
-            Preview for <code className="font-mono">{activeSimulation.path}</code> is out of date after repository changes; showing current boundaries.
+            Preview for <code className="font-mono">{activeSimulation.label}</code> is out of date after repository changes; showing current boundaries.
           </span>
         ) : (
           <span>
             <strong className="text-success-strong">Previewing:</strong>{' '}
-            <code className="font-mono [overflow-wrap:anywhere]">{activeSimulation.path}</code> → <strong>{targetName}</strong>
+            <code className="font-mono [overflow-wrap:anywhere]">{activeSimulation.label}</code> → <strong>{targetName}</strong>
             {activeSimulation.beforeCrossings !== null && activeSimulation.afterCrossings !== null && (
               <> ({activeSimulation.beforeCrossings} → {activeSimulation.afterCrossings} broken across repo)</>
             )}

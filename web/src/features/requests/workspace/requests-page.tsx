@@ -149,7 +149,7 @@ function RequestWorkspaceContent({
   const initialSelection = useRef(!selectedId)
   useEffect(() => {
     if (!initialSelection.current || !scope) return
-    if (selectedId || query || changes || !isSignedIn || document.activeElement?.id === REPOSITORY_SEARCH_INPUT_ID) {
+    if (selectedId || query || changes || window.matchMedia('(max-width: 780px)').matches || !isSignedIn || document.activeElement?.id === REPOSITORY_SEARCH_INPUT_ID) {
       initialSelection.current = false
       return
     }
@@ -169,7 +169,7 @@ function RequestWorkspaceContent({
     })
   }, [changes, isSignedIn, maintainer, navigate, pages, params, query, scope, selectedId])
 
-  const selected = useSelectedQueueItem(pages, selectedId, maintainer ? scope : null, params, view, version)
+  const { selected, detail, childrenError } = useSelectedQueueItem(pages, selectedId, scope, params, view, version, maintainer)
 
   const onAction = useStableCallback((item: RequestQueueItemResponse, command: RequestAttentionCommand) => {
     void act(item, command)
@@ -258,6 +258,9 @@ function RequestWorkspaceContent({
         <RequestReviewQueue
           acknowledge={(item) => onAction(item, { action: 'acknowledge' })}
           asks={asks.value}
+          detail={detail}
+          childrenError={childrenError}
+          searching={Boolean(query.trim())}
           key={identity}
           loading={queue.refreshing || asks.refreshing || loadingMoreAsks}
           loadMore={(source) => source === 'asks' ? loadMoreAsks() : loadMore(source)}

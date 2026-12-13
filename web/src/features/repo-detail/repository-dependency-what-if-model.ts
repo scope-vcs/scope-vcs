@@ -27,6 +27,11 @@ export type WhatIfPresentation =
     summary: string
   }
 
+export type VisibilityPreview = {
+  sources: DependencyClosureSummary['importsBySource']
+  targetZone: ZoneId
+}
+
 export type WhatIfDraft = { path: string; targetZone: ZoneId | null }
 
 export function whatIfCandidatePaths(summary: DependencyClosureSummary) {
@@ -41,7 +46,7 @@ export function previewBoundarySummary(
   base: DependencyClosureSummary,
   simulated: DependencyClosureSummary | null,
 ): DependencyClosureSummary {
-  return simulated ? { ...simulated, meta: base.meta } : base
+  return simulated?.commitOid === base.commitOid ? { ...simulated, meta: base.meta } : base
 }
 
 export function whatIfDraftMove({ path, targetZone }: WhatIfDraft) {
@@ -57,9 +62,9 @@ export function whatIfPresentation(
   if (response.status === 'Unsupported') {
     return { kind: 'status', label: 'This repository has no analyzed files to simulate.', tone: 'muted' }
   }
+  if (response.status === 'Failed') return { kind: 'status', label: response.error ?? 'Simulation failed', tone: 'error' }
   const detail = response.what_if
-  if (!detail) {
-    if (response.status === 'Failed') return { kind: 'status', label: response.error ?? 'Simulation failed', tone: 'error' }
+  if (!detail || response.status !== 'Ready') {
     return { kind: 'status', label: 'The dependency map is still being built. Try again shortly.', tone: 'muted' }
   }
   const crossings = whatIfCount(detail.before_crossing_count, detail.after_crossing_count)

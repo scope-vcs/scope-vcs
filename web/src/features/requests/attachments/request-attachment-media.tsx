@@ -150,20 +150,20 @@ function PhotoAttachment({
             <Dialog.Overlay className="fixed inset-0 z-50 bg-black/75" />
             <Dialog.Content
               aria-describedby={undefined}
-              className="fixed inset-4 z-50 grid grid-rows-[auto_minmax(0,1fr)] overflow-hidden rounded-md border border-border bg-background shadow-[var(--shadow-pop)] outline-none sm:inset-8"
+              className="fixed inset-4 z-50 grid grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] overflow-hidden rounded-md border border-border bg-background shadow-[var(--shadow-pop)] outline-none sm:inset-8"
             >
-              <div className="flex items-center gap-3 border-b border-border px-4 py-3">
-                <Dialog.Title className="min-w-0 flex-1 truncate text-sm font-semibold">
+              <div className="flex items-center gap-3 border-b border-border px-4 py-3 max-sm:flex-wrap max-sm:gap-1 max-sm:px-2">
+                <Dialog.Title className="min-w-0 flex-1 truncate text-sm font-semibold max-sm:pl-2">
                   {attachment.filename}
                 </Dialog.Title>
-                <OriginalDownload attachment={attachment} />
+                <div className="max-sm:order-last max-sm:basis-full"><OriginalDownload attachment={attachment} /></div>
                 <Dialog.Close asChild>
                   <Button aria-label="Close photo viewer" size="icon-sm" type="button" variant="ghost">
                     <X />
                   </Button>
                 </Dialog.Close>
               </div>
-              <div className="grid min-h-0 place-items-center overflow-auto bg-muted/30 p-3">
+              <div className="grid min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] place-items-center overflow-auto bg-muted/30 p-3">
                 <img
                   alt={alt}
                   className="max-h-full max-w-full object-contain"
@@ -446,12 +446,12 @@ function frameStyle(
   if (width && width > 0 && height && height > 0) {
     return {
       aspectRatio: `${width} / ${height}`,
-      width: `min(100%, ${width}px, calc(38rem * ${width} / ${height}))`,
+      width: `min(100%, ${width}px, calc(var(--request-media-height, 38rem) * ${width} / ${height}))`,
     }
   }
   return {
     aspectRatio: `${fallback.width} / ${fallback.height}`,
-    width: `min(100%, calc(38rem * ${fallback.width} / ${fallback.height}))`,
+    width: `min(100%, calc(var(--request-media-height, 38rem) * ${fallback.width} / ${fallback.height}))`,
   }
 }
 
