@@ -17,7 +17,7 @@ const PENDING_RUNS = Array.from({ length: 16 }, (_, row) => ({
   length: RUN_LENGTHS[row % RUN_LENGTHS.length],
 }))
 const PENDING_ACTIONS = (
-  <div className="flex items-center gap-2">
+  <div className="flex flex-wrap items-center gap-2">
     <BlockSkeleton className="h-8 w-36" />
     <BlockSkeleton className="h-8 w-28" />
   </div>
@@ -27,7 +27,7 @@ export function RunsPagePending() {
   return (
     <PendingSurface label="Loading runs">
       <WorkbenchPane>
-        <WorkbenchBar actions={PENDING_ACTIONS} title="Runs" />
+        <WorkbenchBar page actions={PENDING_ACTIONS} title="Runs" />
         <WorkbenchBody>
           <div className="divide-y divide-border pt-7">
             {PENDING_RUNS.map((run) => (

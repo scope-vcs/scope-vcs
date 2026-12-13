@@ -27,11 +27,11 @@ export function RequestDescription({
   const editing = editorMinHeight !== null
 
   return (
-    <section className="relative min-w-0 max-w-[calc(52rem+2*var(--app-inset))] pb-1">
+    <section className="relative min-w-0 pb-1">
       {canEdit && !editing ? (
         <Button
           aria-label="Edit description"
-          className="absolute top-0 right-0 text-muted-foreground"
+          className="absolute -top-1 right-0 text-muted-foreground"
           onClick={() => {
             setError(null)
             setEditorMinHeight(renderedRef.current?.offsetHeight ?? 0)
@@ -73,7 +73,7 @@ export function RequestDescription({
           target="description"
         />
       ) : (
-        <div className={canEdit ? 'pr-9' : undefined} ref={renderedRef}>
+        <div className={cn('max-w-[52rem]', canEdit && 'pr-9')} ref={renderedRef}>
           {long && !full ? (
             <p className="text-[14.5px] leading-relaxed text-foreground [overflow-wrap:anywhere]">
               {preview.length > 175 ? preview.slice(0, 175).trimEnd() + '…' : preview}

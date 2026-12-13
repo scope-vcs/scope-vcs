@@ -6,7 +6,7 @@ import { ProfileSection } from './profile-section'
 
 export function SettingsLayout({ children }: { children: ReactNode }) {
   return (
-    <div className="mx-auto max-w-[700px] space-y-8 [overflow-wrap:anywhere]">
+    <div className="space-y-8 [overflow-wrap:anywhere]">
       <ProfileSection />
       {children}
     </div>
@@ -17,7 +17,7 @@ export function CliAccessSection({ action, children }: { action: ReactNode; chil
   return (
     <section aria-labelledby="cli-access-title" className="scroll-mt-8" id="cli-access">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-lg font-semibold tracking-tight" id="cli-access-title">Terminal sessions</h2>
+        <h2 className="text-base font-semibold tracking-tight" id="cli-access-title">Terminal sessions</h2>
         {action}
       </div>
       {children}
@@ -28,7 +28,7 @@ export function CliAccessSection({ action, children }: { action: ReactNode; chil
 export function AccountDataSection({ onDelete }: { onDelete?: () => void }) {
   return (
     <section aria-labelledby="data-title">
-      <h2 className="mb-3 text-lg font-semibold tracking-tight" id="data-title">Account data</h2>
+      <h2 className="mb-3 text-base font-semibold tracking-tight" id="data-title">Account data</h2>
       <Link className="flex items-center justify-between gap-3 border-y border-border py-4 hover:bg-muted" hash="how-long-it-is-kept" to="/privacy">
         <span className="text-sm font-medium">
           Privacy and retention

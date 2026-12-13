@@ -70,7 +70,7 @@ export function RequestReviewQueue({ pages, asks, params, maintainer, selectedId
             if (index >= 0) open()
             setFold({ ...fold, [group]: expanded })
           }} type="button">
-            {label}<span>{rows.length}{more ? '+' : ''}</span><Chevron className="size-3.5" aria-hidden="true" />
+            <span>{label}</span><span className="font-normal text-muted-foreground tabular-nums">{rows.length}{more ? '+' : ''}</span><Chevron className="size-3.5" aria-hidden="true" />
           </button>
         </h2>
         {needsYou && expanded && (steps.size > 1 || filter) && (

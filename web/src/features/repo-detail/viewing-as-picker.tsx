@@ -64,9 +64,9 @@ export function ViewingAsPicker({
 export function ViewingAsStatus({ name }: { name: string }) {
   return (
     <ViewingAsTooltip name={name}>
-      <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
-        <Eye aria-hidden="true" className="size-3.5" />
-        <span><span className="sr-only">Viewing as </span>{name}</span>
+      <span className="inline-flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground">
+        <Eye aria-hidden="true" className="size-3.5 shrink-0" />
+        <span className="truncate"><span className="sr-only">Viewing as </span>{name}</span>
       </span>
     </ViewingAsTooltip>
   )

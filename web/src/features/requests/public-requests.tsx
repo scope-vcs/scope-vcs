@@ -44,7 +44,6 @@ export function FeedbackLabel() {
   )
 }
 
-const titleClass = 'text-2xl font-semibold tracking-tight [overflow-wrap:anywhere]'
 const rowClass = 'flex items-baseline justify-between gap-4 py-2 text-sm hover:underline [overflow-wrap:anywhere]'
 
 export function PublicRequests({
@@ -69,22 +68,22 @@ export function PublicRequests({
         {page.requests.map(({ request }) => (
           <Link className={rowClass} key={request.id} params={{ ...params, requestId: request.id }} to="/$owner/$repo/requests/$requestId">
             {request.title}
-            {request.state !== 'Open' && <span className="shrink-0 text-xs text-muted-foreground">{request.state}</span>}
+            {request.state !== 'Open' && <span className="max-w-[42%] shrink-0 text-right text-xs text-muted-foreground">{request.state}</span>}
           </Link>
         ))}
         {page.next_cursor && (
-          <Button disabled={loading} onClick={() => onLoadMore(section)} size="sm" variant="ghost">Show more</Button>
+          <Button className="-ml-[11px]" disabled={loading} onClick={() => onLoadMore(section)} size="sm" variant="ghost">Show more</Button>
         )}
       </>
     )
   }
   return (
     <PageContent>
-      <div className="mx-auto max-w-2xl space-y-6">
+      <div className="space-y-6">
         {featured ? (
           <div>
             <FeedbackLabel />
-            <h1 className={titleClass}>{featured.title}</h1>
+            <h1 className="page-title">{featured.title}</h1>
             <div className="mt-4 flex flex-wrap items-center gap-3">
               <Button asChild>
                 <Link params={{ ...params, requestId: featured.id }} to="/$owner/$repo/requests/$requestId">View instructions</Link>
@@ -94,25 +93,25 @@ export function PublicRequests({
           </div>
         ) : !open && !remaining.length ? (
           <div>
-            <h1 className={titleClass}>No open public requests</h1>
+            <h1 className="page-title">No open public requests</h1>
             <div className="mt-4 flex flex-wrap items-center gap-2">
               <CopyAction label="Copy Git clone command" value={`git clone ${cloneUrl}`} />
               <Button asChild variant="ghost"><Link params={params} to="/$owner/$repo/code">Browse code</Link></Button>
             </div>
           </div>
-        ) : <h1 className={titleClass}>Requests</h1>}
+        ) : <h1 className="page-title">Requests</h1>}
         {(remaining.length > 0 || asks.next_cursor) && (
           <section aria-labelledby="public-asks">
             <h2 className="mb-1 text-sm font-semibold" id="public-asks">{featured ? 'Other asks' : 'Asks'}</h2>
             {(showAllAsks ? remaining : remaining.slice(0, 4)).map(ask => (
               <Link className={rowClass} key={ask.id} params={{ ...params, requestId: ask.id }} to="/$owner/$repo/requests/$requestId">
                 {ask.title}
-                <span className="shrink-0 text-xs text-muted-foreground">{ask.worker ? `@${ask.worker.handle}` : ask.handle}</span>
+                <span className="max-w-[42%] shrink-0 text-right text-xs text-muted-foreground">{ask.worker ? `@${ask.worker.handle}` : ask.handle}</span>
               </Link>
             ))}
             {!showAllAsks && remaining.length > 4
-              ? <Button onClick={() => setShowAllAsks(true)} size="sm" variant="ghost">Show {remaining.length - 4} more asks</Button>
-              : asks.next_cursor && <Button disabled={loadingAsks} onClick={onLoadMoreAsks} size="sm" variant="ghost">Show more asks</Button>}
+              ? <Button className="-ml-[11px]" onClick={() => setShowAllAsks(true)} size="sm" variant="ghost">Show {remaining.length - 4} more asks</Button>
+              : asks.next_cursor && <Button className="-ml-[11px]" disabled={loadingAsks} onClick={onLoadMoreAsks} size="sm" variant="ghost">Show more asks</Button>}
           </section>
         )}
         {open && (

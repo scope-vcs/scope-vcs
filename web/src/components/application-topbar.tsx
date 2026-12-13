@@ -37,7 +37,7 @@ export function ApplicationTopbar({
 }) {
   return (
     <header className="application-topbar sticky top-0 z-40 border-b border-border bg-card">
-      <PageRail className="flex min-h-14 flex-wrap items-center gap-x-3 md:flex-nowrap md:gap-x-6">
+      <PageRail className="flex min-h-14 flex-wrap items-center gap-x-3 md:flex-nowrap md:gap-x-4 lg:gap-x-6">
         <Link
           aria-label="Scope home"
           className="flex size-6 shrink-0 items-center justify-center rounded-md text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
@@ -60,7 +60,7 @@ export function ApplicationTopbar({
         ) : null}
 
         {search && (
-          <div className="order-5 mb-2 min-w-0 basis-full md:order-none md:mx-auto md:mb-0 md:max-w-[32rem] md:flex-1 md:basis-auto">
+          <div className="order-5 mb-2 min-w-0 basis-full md:order-none md:mb-0 md:max-w-[32rem] md:flex-1 md:basis-0">
             {search}
           </div>
         )}
@@ -68,7 +68,7 @@ export function ApplicationTopbar({
         {items.length > 0 && (
           <nav
             aria-label="Primary"
-            className="scrollbar-none order-last -mx-(--app-inset) flex h-11 w-[calc(100%+2*var(--app-inset))] items-center gap-5 overflow-x-auto border-t border-border px-(--app-inset) text-[13px] font-medium md:order-none md:mx-0 md:ml-auto md:h-auto md:w-auto md:gap-1 md:overflow-visible md:border-t-0 md:px-0"
+            className="scrollbar-none order-last -mx-(--app-inset) flex h-11 w-[calc(100%+2*var(--app-inset))] items-center gap-4 overflow-x-auto border-t border-border px-(--app-inset) text-[13px] font-medium md:order-none md:mx-0 md:ml-auto md:h-auto md:w-auto md:gap-1 md:overflow-visible md:border-t-0 md:px-0"
           >
             {items.map((item) => (
               <div
@@ -86,7 +86,7 @@ export function ApplicationTopbar({
           </nav>
         )}
 
-        <div className={cn('ml-auto flex shrink-0 items-center', items.length > 0 && 'md:ml-3')}>
+        <div className={cn('ml-auto flex shrink-0 items-center', items.length > 0 && 'min-h-12 md:ml-0')}>
           <AccountControl />
         </div>
       </PageRail>
@@ -106,8 +106,8 @@ function RepositoryIdentity({
   repo: string
 }) {
   return (
-    <div className={cn('flex min-w-0 flex-1 items-center gap-2 text-sm', compact && 'md:flex-none')}>
-      <div className="flex min-w-0 items-baseline gap-1.5">
+    <div className={cn('flex min-w-0 flex-1 items-center gap-2 text-sm', compact && 'md:flex-none md:max-w-[27%]')}>
+      <div className="flex min-w-0 items-center gap-1.5">
         <Link
           className="max-w-[90px] truncate text-[13px] text-muted-foreground transition-colors hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring sm:max-w-[130px]"
           params={{ owner }}
@@ -120,7 +120,7 @@ function RepositoryIdentity({
           /
         </span>
         <Link
-          className="min-w-0 truncate text-[14px] font-semibold tracking-[-0.01em] text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          className="min-w-0 truncate text-[13px] font-semibold tracking-[-0.01em] text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
           params={{ owner, repo }}
           title={`${owner}/${repo}`}
           to="/$owner/$repo"

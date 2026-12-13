@@ -18,7 +18,7 @@ import {
 } from './request-labels'
 import { FeedbackLabel } from '../public-requests'
 
-const DETAIL_CLASS = 'text-sm leading-6 text-muted-foreground'
+const DETAIL_CLASS = 'text-[13px] leading-5 text-muted-foreground'
 
 export function RequestDetailHeader({
   actions,
@@ -51,7 +51,7 @@ export function RequestDetailHeader({
         status={requestMergeabilityLabel(request)}
       />
       <div className="request-detail-header-facts mt-2 ml-(--review-indent)">
-        <div className="request-detail-header-meta min-w-0 text-xs leading-5 text-muted-foreground">
+        <div className="request-detail-header-meta min-w-0 text-[13px] leading-5 text-muted-foreground">
           {request.closed_at_unix !== null ? (
             <span className={`${DETAIL_CLASS} min-w-0 [overflow-wrap:anywhere]`}>
               {closer ? <>by <span className="text-foreground">{closer.handle}</span>{' '}</> : null}
@@ -82,7 +82,7 @@ export function RequestDetailHeader({
           )}
           {links.resolves.map((resolved) => (
             <span className="flex min-w-0 max-w-full gap-x-1.5" key={resolved.id}>
-              {REQUEST_LINK_WORDS.resolves}
+              <span className="shrink-0">{REQUEST_LINK_WORDS.resolves}</span>
               <LinkedRequestLink className="request-detail-header-branch truncate" params={params} request={resolved} />
             </span>
           ))}

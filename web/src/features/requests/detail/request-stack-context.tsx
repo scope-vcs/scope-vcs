@@ -38,7 +38,7 @@ export function RequestStackContext({ detail, params, childrenLoading = false, c
   return (
     <section aria-label="Request dependency" className="min-w-0 border-b border-border py-2 text-xs leading-5">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <button aria-controls={panelId} aria-expanded={open} className="request-check-toggle text-[13px]" onClick={() => void navigate({
+        <button aria-controls={panelId} aria-expanded={open} className="request-check-toggle text-[13px] leading-5" onClick={() => void navigate({
           to: '.',
           search: (current) => ({ ...current, stack: open ? undefined : true }),
           replace: true,

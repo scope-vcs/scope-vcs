@@ -15,7 +15,8 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0 1.125rem;
+  gap: 4px 16px;
+  overflow-wrap: anywhere;
 }
 
 .request-detail-header-branch {
@@ -37,7 +38,7 @@
 .request-detail-header-actions [data-size="sm"]:not(dialog *) {
   height: 1.75rem;
   padding-inline: 0.5rem;
-  font-size: 0.75rem;
+  font-size: 13px;
 }
 
 .request-detail-header-actions [data-size="icon-sm"]:not(dialog *) {

@@ -78,7 +78,7 @@ export function PageHeader({
   return (
     <header className="flex flex-col gap-5 sm:flex-row sm:items-start sm:justify-between">
       <div className="min-w-0">
-        <h1 className="break-words text-[26px] font-semibold leading-[1.15] tracking-[-0.02em] sm:text-[32px]">
+        <h1 className="page-title">
           {title}
         </h1>
         {description && (
@@ -97,24 +97,27 @@ export function WorkbenchBar({
   summary,
   title,
   titleHidden = false,
+  page = false,
 }: {
   actions?: ReactNode
   className?: string
   summary?: ReactNode
   title: ReactNode
   titleHidden?: boolean
+  page?: boolean
 }) {
   return (
     <div
       className={cn(
-        'flex min-h-14 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-(--app-inset) py-3',
+        'flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-(--app-inset)',
+        page ? 'pt-8 pb-5 max-sm:flex-col max-sm:items-start lg:pt-10' : 'min-h-14 py-3',
         className,
       )}
     >
-      <h1 className={summary || titleHidden ? 'sr-only' : 'text-sm font-semibold'}>{title}</h1>
-      {summary && <div className="min-w-0 flex-[1_1_20rem] text-sm text-muted-foreground">{summary}</div>}
+      <h1 className={summary || titleHidden ? 'sr-only' : page ? 'page-title' : 'text-sm font-semibold'}>{title}</h1>
+      {summary && <div className="min-w-0 flex-[1_1_auto] text-sm text-muted-foreground">{summary}</div>}
       {actions && (
-        <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
+        <div className={cn('ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2', page && 'max-sm:ml-0 max-sm:max-w-full max-sm:justify-start')}>
           {actions}
         </div>
       )}

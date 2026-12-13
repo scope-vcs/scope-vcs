@@ -23,7 +23,7 @@ export function RepositoryViewsSection({
     <section className="scroll-mt-20" id="views">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Views and access</h1>
+          <h1 className="page-title">Views and access</h1>
           {owner && !ready && <p className="mt-1 text-sm">Invitations open after the first push.</p>}
         </div>
         {owner && ready && members && (
@@ -42,25 +42,25 @@ export function RepositoryViewsSection({
           return (
             <li key={view.id}>
               <Link
-                className="group flex items-center gap-3 py-3 wrap-anywhere hover:bg-muted/60"
+                className="group grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-3 py-3 wrap-anywhere hover:bg-muted/60 sm:grid-cols-[auto_calc(var(--settings-label)-1.75rem)_minmax(0,1fr)_minmax(0,0.8fr)_auto] sm:items-center"
                 params={params}
                 search={viewingAsSearch(view.id, repo.access.view)}
                 to="/$owner/$repo/code"
               >
-                <Icon className="size-4 shrink-0 text-muted-foreground" />
-                <div className="grid min-w-0 flex-1 gap-1 sm:grid-cols-[1fr_1.6fr_1.2fr] sm:items-center sm:gap-4">
+                <Icon className="mt-0.5 size-4 text-muted-foreground sm:mt-0" />
+                <div className="grid min-w-0 gap-1 sm:contents">
                   <div className="min-w-0">
                     <ViewLabel view={view} />
                   </div>
                   <span>{viewFiles(view, views)}</span>
-                  <span className="text-[13px] sm:text-right">
+                  <span className="text-muted-foreground sm:text-right">
                     {publicView ? 'Anyone' : readers
                       ? readers.length > 2 ? `@${repo.owner_handle} and ${readers.length} members`
                         : ['@' + repo.owner_handle, ...readers.map((member) => '@' + member.handle)].join(', ')
                       : 'Assigned members'}
                   </span>
                 </div>
-                <ArrowUpRight className="size-4 shrink-0 text-muted-foreground group-hover:text-primary" />
+                <ArrowUpRight className="mt-0.5 size-4 text-muted-foreground sm:mt-0 group-hover:text-primary" />
               </Link>
             </li>
           )

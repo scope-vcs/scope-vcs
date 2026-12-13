@@ -5,7 +5,7 @@ import { TextSkeleton } from '@/components/ui/skeleton'
 export function OwnerProfilePending({ owner }: { owner: string }) {
   return (
     <ApplicationPendingShell label={`Loading @${owner}`}>
-      <div className="mx-auto max-w-[700px] py-8 lg:py-10">
+      <div className="py-8 lg:py-10">
         <PageHeader title={`@${owner}`} />
         <div className="mt-6 divide-y divide-border">
           {(['medium', 'short', 'long'] as const).map(length => (
