@@ -4,9 +4,11 @@ import type { ReviewDiffAnnotations } from '@/features/review/review-file-diff-d
 import { renderedDiffLines, reviewDiffSlotName } from '@/features/review/review-file-diff-lines'
 import { resourceErrorMessage } from '@/lib/use-cached-resource'
 import { Link } from '@tanstack/react-router'
-import { MessageSquare } from 'lucide-react'
+import { ArrowRight } from 'lucide-react'
 import { type ReactNode, useCallback, useMemo, useState } from 'react'
-import { compactDiscussionSummary } from '../discussion/discussion-preview-text'
+import { markDiscussionRead } from '@/routes/-request-discussion-actions'
+import { useRequestState } from '../detail/request-state-context'
+import { RequestDiscussionThread } from '../discussion/request-discussion-thread'
 import { runRequestContentSubmission } from '../attachments/request-attachment-drafts'
 import {
   canStartLineDiscussion,
@@ -105,18 +107,19 @@ export function useLineDiscussionAnnotations({
       ),
     } : null
     return {
-      fileNotes: fileLevel.length ? <FileLineDiscussions discussions={fileLevel} params={params} /> : null,
-      lines: lineSlots(placed, composer, params),
+      fileNotes: fileLevel.length ? <FileLineDiscussions discussions={fileLevel} onChanged={onCreated} params={params} /> : null,
+      lines: lineSlots(placed, composer, params, onCreated),
       onSelectLine: selectable ? onSelectLine : undefined,
       selection: selection && selectable ? selection.lines : null,
     }
-  }, [comparison, fileLevel, onSelectLine, params, placed, selectable, selection, submit])
+  }, [comparison, fileLevel, onCreated, onSelectLine, params, placed, selectable, selection, submit])
 }
 
 function lineSlots(
   placed: PlacedLineDiscussion[],
   composer: { lines: RequestDiscussionLineRange; node: ReactNode } | null,
   params: RequestParams,
+  onChanged: () => void,
 ): ReviewDiffAnnotations['lines'] {
   const slots = new Map<string, { side: RequestDiscussionLineRange['side']; line: number; discussions: PlacedLineDiscussion[]; composer: ReactNode }>()
   const slotFor = (lines: RequestDiscussionLineRange) => {
@@ -132,12 +135,12 @@ function lineSlots(
     content: (
       <div className="space-y-2">
         {discussions.length ? (
-          <ul aria-label={`Discussions on ${side} line ${line}`} className="space-y-1">
+          <ul aria-label={`Discussions on ${side} line ${line}`} className="divide-y divide-border">
             {discussions.map(({ discussion, lines }) => (
               <li key={discussion.id}>
-                <LineDiscussionLink discussion={discussion} params={params}>
+                <LineDiscussionThread discussion={discussion} onChanged={onChanged} params={params}>
                   {lines.start_line === lines.end_line ? null : lineRangeLabel(lines)}
-                </LineDiscussionLink>
+                </LineDiscussionThread>
               </li>
             ))}
           </ul>
@@ -152,50 +155,82 @@ function lineSlots(
 
 function FileLineDiscussions({
   discussions,
+  onChanged,
   params,
 }: {
+  onChanged: () => void
   discussions: FileLineDiscussion[]
   params: RequestParams
 }) {
   return (
-    <ul aria-label="File discussions" className="space-y-1 border-b border-border px-3 py-2 text-xs">
+    <ul aria-label="File discussions" className="divide-y divide-border border-b border-border px-3 py-2 text-xs">
       {discussions.map(({ discussion, lines }) => (
         <li key={discussion.id}>
-          <LineDiscussionLink discussion={discussion} params={params}>
+          <LineDiscussionThread discussion={discussion} onChanged={onChanged} params={params}>
             {lines ? `${lineRangeLabel(lines)} not shown` : 'Outdated'}
-          </LineDiscussionLink>
+          </LineDiscussionThread>
         </li>
       ))}
     </ul>
   )
 }
 
-function LineDiscussionLink({
+function LineDiscussionThread({
   children,
   discussion,
+  onChanged,
   params,
 }: {
   children: ReactNode
   discussion: RequestDiscussion
+  onChanged: () => void
   params: RequestParams
 }) {
-  const summary = compactDiscussionSummary(discussion.body_markdown)
+  const { state } = useRequestState()
+  const [patched, setPatched] = useState<RequestDiscussion | null>(null)
+  const latest = patched && patched.last_activity_position > discussion.last_activity_position ? patched : discussion
+  const [expanded, setExpanded] = useState<boolean>()
+  const [composerOpen, setComposerOpen] = useState(false)
+  if (!state) return null
+
   return (
-    <Link
-      className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-foreground underline-offset-4 hover:underline"
-      hash={`discussion-${discussion.id}`}
-      params={{ owner: params.owner, repo: params.repo, requestId: params.request_id }}
-      search={{ discussion: discussion.id }}
-      to="/$owner/$repo/requests/$requestId"
-    >
-      <span className="flex min-w-32 flex-1 items-center gap-2">
-        <MessageSquare aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="truncate" title={summary}>{summary}</span>
-      </span>
-      <span className="ml-auto flex shrink-0 gap-2 text-muted-foreground">
-        {children ? <span>{children}</span> : null}
-        <span>{discussion.status === 'Resolved' ? 'Resolved' : 'Open'}</span>
-      </span>
-    </Link>
+    <RequestDiscussionThread
+      actor={state.viewer ?? { handle: 'Anonymous', id: 'anonymous' }}
+      composerOpen={composerOpen}
+      discussion={{ ...latest, expanded, initiallyResolved: latest.status === 'Resolved' }}
+      onCloseComposer={() => setComposerOpen(false)}
+      onExpandedChange={(_, next) => setExpanded(next)}
+      onOpenComposer={() => setComposerOpen(true)}
+      onMarkRead={state.viewer ? async (item) => {
+        try {
+          await markDiscussionRead({ data: {
+            ...params,
+            discussion_id: item.id,
+            through_position: item.last_activity_position,
+          } })
+          onChanged()
+        } catch {
+          return
+        }
+      } : undefined}
+      onPatch={(next) => {
+        setPatched(next)
+        onChanged()
+      }}
+      params={params}
+      reference={(
+        <Link
+          className="inline-flex min-h-8 flex-wrap items-center gap-x-2 text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+          hash={`discussion-${discussion.id}`}
+          params={{ owner: params.owner, repo: params.repo, requestId: params.request_id }}
+          search={(current) => ({ discussion: discussion.id, view: current.view })}
+          to="/$owner/$repo/requests/$requestId"
+        >
+          {children}
+          Discussion <ArrowRight className="size-3.5" />
+        </Link>
+      )}
+      request={state.detail.request}
+    />
   )
 }

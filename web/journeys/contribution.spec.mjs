@@ -65,10 +65,9 @@ async function submitRequest(name, path, content) {
 
 async function warmColdDevServer(page) {
   await openRequest(page, 'req_demo_ready')
-  await page.waitForFunction(() => {
-    const start = [...document.querySelectorAll('button')].find((button) => button.textContent.startsWith('Start a discussion'))
-    return start && Object.keys(start).some((key) => key.startsWith('__reactProps$'))
-  }, null, { timeout: 120_000 })
+  const composer = page.getByRole('textbox', { name: 'Start a new discussion' })
+  await composer.waitFor({ timeout: 120_000 })
+  await waitForClientHydration(composer)
 }
 
 function openRequest(page, id) {
@@ -108,7 +107,7 @@ test('a CLI contribution is discussed and merged in the browser', async () => {
   await maintainer.page.getByRole('heading', { name, exact: true }).waitFor()
 
   const question = `Why this file? (${runId})`
-  await clickAfterHydration(maintainer.page.getByRole('button', { name: /^Start a discussion/ }))
+  await waitForClientHydration(maintainer.page.getByRole('textbox', { name: 'Start a new discussion' }))
   await maintainer.page.getByRole('textbox', { name: 'Start a new discussion' }).fill(question)
   await maintainer.page.getByRole('button', { name: 'Start discussion' }).click()
   await thread(maintainer.page, question).getByText(collaborators.maintainer.handle).waitFor()

@@ -13,6 +13,7 @@ import {
   registerRequestAttachmentDraftUploadCanceller,
   resetRequestAttachmentDraftManager,
   setRequestAttachmentDraftText,
+  subscribeRequestAttachmentDraft,
 } from './request-attachment-drafts'
 
 test.beforeEach(resetRequestAttachmentDraftManager)
@@ -27,6 +28,12 @@ test('drafts survive reopen and remain isolated by viewer, access, request, and 
   }
   const key = requestAttachmentDraftKey(base)
   setRequestAttachmentDraftText(key, 'kept across route mounts')
+
+  for (let i = 0; i < 20; i++) {
+    const other = requestAttachmentDraftKey({ ...base, requestId: `other-${i}` })
+    const leave = subscribeRequestAttachmentDraft(other, () => {})
+    leave()
+  }
 
   assert.equal(readRequestAttachmentDraft(requestAttachmentDraftKey({ ...base })).text, 'kept across route mounts')
   assert.equal(readRequestAttachmentDraft(requestAttachmentDraftKey({ ...base, viewerId: 'alex' })).text, '')

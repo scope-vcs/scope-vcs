@@ -1,4 +1,3 @@
-import { EmptyState, PanelState } from '@/components/empty-state'
 import { FileWorkbench } from '@/components/file-workbench'
 import { useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { ReviewFileDiffDrawer, type ReviewDiffAnnotations } from '../review/review-file-diff-drawer'
@@ -17,36 +16,34 @@ export type ChangedFilesProps = {
   selectedFilePath: string | null
 }
 
-export function useChangedFileNavigation(onCloseDiff: () => void, initiallyOpen = false) {
+export function useChangedFileNavigation(onCloseDiff?: () => void, initiallyOpen = false) {
   const [open, setOpen] = useState(initiallyOpen)
   const ref = useRef<HTMLDivElement>(null)
   function closeDiff() {
-    onCloseDiff()
+    onCloseDiff?.()
     setOpen(true)
     requestAnimationFrame(() => ref.current?.focus())
   }
-  return { open, setOpen, ref, closeDiff }
+  return { open, setOpen, ref, closeDiff: onCloseDiff && closeDiff }
 }
 
 const DIFF_PANE_CLASS = 'h-[70vh] min-h-[340px] max-h-[720px] min-w-0 overflow-hidden'
 
 export function ChangedFilesWorkbench({
   diffAnnotations, diffIdentity, diffScrollTop, fileDiffState, onDiffScroll, onRetryDiff,
-  selectedFilePath, selectedFileLines = null, navigation, navigationLabel, navigator, toolbar,
-  diffActions, diffContext, emptyFilesMessage, emptyPreviewMessage,
+  selectedFilePath, selectedFileLines = null, navigation, navigationLabel, mobileLabel, navigator, toolbar,
+  diffActions, diffContext,
 }: Omit<ChangedFilesProps, 'onCloseDiff' | 'onSelectFile'> & {
   selectedFileLines?: FileLineChangesResponse | null
   navigation: ReturnType<typeof useChangedFileNavigation>
   navigationLabel: string
+  mobileLabel?: string
   navigator: ReactElement | null
   toolbar?: ReactNode
   diffActions?: ReactNode
   diffContext?: ReactNode
-  emptyFilesMessage?: string
-  emptyPreviewMessage?: string
 }) {
   const { closeDiff, open, setOpen, ref } = navigation
-  const placeholder = <PanelState><span>{emptyPreviewMessage ?? 'Select a changed file'}</span></PanelState>
   const diff = selectedFilePath ? (
     <div className={DIFF_PANE_CLASS}>
       <ReviewFileDiffDrawer
@@ -67,8 +64,8 @@ export function ChangedFilesWorkbench({
       />
     </div>
   ) : null
-  if (navigator === null && emptyFilesMessage === undefined) return diff
-  if (!diff && emptyFilesMessage === undefined) {
+  if (navigator === null) return diff
+  if (!diff) {
     return (
       <>
         {toolbar}
@@ -78,11 +75,11 @@ export function ChangedFilesWorkbench({
       </>
     )
   }
-  const desktopPlaceholder = <div className={DIFF_PANE_CLASS}>{placeholder}</div>
   return (
     <>
       {toolbar}
       <FileWorkbench
+        mobileLabel={mobileLabel}
         navigationOpen={open}
         onNavigationOpenChange={setOpen}
         selectedPath={selectedFilePath}
@@ -93,9 +90,9 @@ export function ChangedFilesWorkbench({
           ref={ref}
           tabIndex={-1}
         >
-          {navigator ?? <EmptyState inline className="py-8" title={emptyFilesMessage ?? ''} />}
+          {navigator}
         </div>
-        {diff ?? <div className="hidden lg:contents">{desktopPlaceholder}</div>}
+        {diff}
       </FileWorkbench>
     </>
   )

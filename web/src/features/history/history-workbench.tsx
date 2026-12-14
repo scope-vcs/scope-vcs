@@ -22,7 +22,6 @@ export function HistoryWorkbench({
   emptyTitle,
   fileDiffState,
   header,
-  onCloseDiff,
   onRetryDiff,
   onSelectCommit,
   onSelectFile,
@@ -38,7 +37,6 @@ export function HistoryWorkbench({
   emptyTitle: string
   fileDiffState: CommitFileDiffState
   header?: ReactNode
-  onCloseDiff: () => void
   onRetryDiff?: () => void
   onSelectCommit: (commit: CommitSummary) => void
   onSelectFile: (path: string) => void
@@ -57,18 +55,11 @@ export function HistoryWorkbench({
       ) : (
         <div>
           {commits.length > 1 ? (
-            <div className="border-b border-border">
-              <h2 className="px-(--app-inset) pt-3 pb-1 text-xs font-medium text-muted-foreground">
-                {commits.length} commits in this revision
-              </h2>
-              <div className="max-h-72 overflow-y-auto">
-                <CommitList
-                  commits={commits}
-                  onSelectCommit={onSelectCommit}
-                  selectedCommitId={selectedCommitId}
-                />
-              </div>
-            </div>
+            <CommitList
+              commits={commits}
+              onSelectCommit={onSelectCommit}
+              selectedCommitId={selectedCommitId}
+            />
           ) : null}
           <CommitDetailPanel
             commitContext={commitContext}
@@ -77,7 +68,6 @@ export function HistoryWorkbench({
             diffIdentity={diffIdentity}
             diffScrollTop={readHistoryDiffScroll(diffIdentity)}
             fileDiffState={fileDiffState}
-            onCloseDiff={onCloseDiff}
             onDiffScroll={(scrollTop) => writeHistoryDiffScroll(diffIdentity, scrollTop)}
             onRetryDiff={onRetryDiff}
             onSelectFile={onSelectFile}
@@ -99,41 +89,29 @@ function CommitList({
   selectedCommitId: string | null
 }) {
   return (
-    <div className="py-2">
+    <nav aria-label="Commits in this revision" className="mt-2 flex max-h-40 flex-wrap gap-1 overflow-y-auto px-(--app-inset)">
       {commits.map((commit) => {
         const labels = historyRowLabels(commit)
         const selected = selectedCommitId === commit.projected_id
         return (
           <button
+            aria-current={selected ? 'true' : undefined}
             aria-label={labels.ariaLabel}
             className={cn(
-              'grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 px-(--app-inset) py-2.5 text-left text-sm transition-colors',
-              selected
-                ? 'bg-accent shadow-[inset_2px_0_0_0_var(--foreground)]'
-                : 'hover:bg-accent/50',
+              'flex min-h-8 min-w-0 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring pointer-coarse:min-h-10',
+              selected ? 'bg-muted' : 'text-muted-foreground',
             )}
             key={commit.projected_id}
             onClick={() => onSelectCommit(commit)}
             title={commit.logical_commit_id}
             type="button"
           >
-            <span className="flex min-w-0 items-center gap-2">
-              <GitCommit className="size-3.5 shrink-0 text-muted-foreground" />
-              <span className="min-w-0">
-                <span className="block truncate text-[13px] font-medium">
-                  {labels.title}
-                </span>
-                <span className="mt-0.5 block truncate font-mono text-xs leading-4 text-muted-foreground">
-                  {labels.compactId}
-                </span>
-              </span>
-            </span>
-            <span className="text-xs tabular-nums text-muted-foreground">
-              {commit.change_count}
-            </span>
+            <GitCommit aria-hidden="true" className="size-3.5 shrink-0" />
+            <span className="truncate">{labels.title}</span>
+            <code className="text-muted-foreground">{labels.compactId}</code>
           </button>
         )
       })}
-    </div>
+    </nav>
   )
 }

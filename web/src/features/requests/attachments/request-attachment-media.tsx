@@ -5,10 +5,8 @@ import type {
 import { Button } from '@/components/ui/button'
 import { formatBytes } from '@/lib/format-bytes'
 import { resourceErrorMessage } from '@/lib/use-cached-resource'
-import { cn } from '@/lib/utils'
 import { useClerk } from '@clerk/tanstack-react-start'
-import * as Dialog from '@radix-ui/react-dialog'
-import { CircleAlert, Download, Expand, LoaderCircle, RotateCcw, X } from 'lucide-react'
+import { CircleAlert, Download, ImageIcon, LoaderCircle, Play, RotateCcw, X } from 'lucide-react'
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { repoResourceKey } from '../../repo-detail/repo-resource'
 import { useRequestAttachments } from './request-attachment-context'
@@ -18,8 +16,6 @@ import {
 } from './request-attachment-resource'
 import type { RequestParams } from '@/api/types'
 
-const PHOTO_FALLBACK_DIMENSIONS = { height: 3, width: 4 }
-const VIDEO_FALLBACK_DIMENSIONS = { height: 9, width: 16 }
 const SESSION_REFRESH_COOLDOWN_MS = 60_000
 
 export function RequestAttachmentMedia({
@@ -46,12 +42,10 @@ export function RequestAttachmentMedia({
     return <AttachmentNotReady attachment={attachment} />
   }
   const mediaKey = repoResourceKey(environment.accessScope, attachment.id)
-  return attachment.kind === 'Photo'
-    ? <PhotoAttachment attachment={attachment} key={mediaKey} label={label} priority={priority} />
-    : <VideoAttachment attachment={attachment} key={mediaKey} label={label} />
+  return <ReadyAttachment attachment={attachment} key={mediaKey} label={label} priority={priority} />
 }
 
-function PhotoAttachment({
+function ReadyAttachment({
   attachment,
   label,
   priority,
@@ -61,133 +55,94 @@ function PhotoAttachment({
   priority: boolean
 }) {
   const [open, setOpen] = useState(false)
-  const [loadState, setLoadState] = useState<'loading' | 'loaded' | 'failed'>('loading')
-  const [instant, setInstant] = useState(false)
-  const { attempt, attemptRef, handleError, mountedRef, retry } = useMediaSessionRetry(() => {
-    setInstant(false)
-    setLoadState('loading')
-  }, () => {
-    setLoadState('failed')
-  })
-
-  const { derivative, url: source } = useAttachmentDerivative(attachment, 'ImagePreview')
+  const [failed, setFailed] = useState(false)
+  const { attempt, handleError, retry } = useMediaSessionRetry(() => setFailed(false), () => setFailed(true))
+  const video = attachment.kind === 'Video'
+  const { derivative, url: preview } = useAttachmentDerivative(attachment, video ? 'VideoPoster' : 'ImagePreview')
+  const toggle = useRef<HTMLButtonElement>(null)
   const alt = label || attachment.filename
+  const duration = attachment.video?.duration_millis
+  const summary = duration ? `${Math.max(1, Math.round(duration / 1000))}s video` : attachment.filename
 
-  const imgRef = useCallback((node: HTMLImageElement | null) => {
-    if (!node) return
-    if (node.complete && node.naturalWidth > 0) {
-      setInstant(true)
-      setLoadState('loaded')
-    }
-  }, [])
-
-  const handleLoad = useCallback((event: React.SyntheticEvent<HTMLImageElement>) => {
-    const img = event.currentTarget
-    const currentAttempt = attemptRef.current
-    const reveal = () => {
-      if (!mountedRef.current || attemptRef.current !== currentAttempt) return
-      setLoadState('loaded')
-    }
-    if (typeof img.decode === 'function') {
-      void img.decode().catch(() => {}).then(reveal)
-    } else {
-      reveal()
-    }
-  }, [attemptRef, mountedRef])
-
-  if (!derivative) return <MissingDerivative attachment={attachment} label="Photo preview" />
+  function close() {
+    setOpen(false)
+    toggle.current?.focus()
+  }
 
   return (
-    <>
-      <MediaFrame
-        attachment={attachment}
-        className="group bg-muted/30"
-        fallback={PHOTO_FALLBACK_DIMENSIONS}
-        height={derivative.height ?? attachment.image?.height}
-        width={derivative.width ?? attachment.image?.width}
+    <div className="request-attachment my-1 inline-block max-w-full pr-2 align-middle has-[figure]:block has-[figure]:pr-0">
+      <button
+        aria-expanded={open}
+        aria-label={`${open ? 'Collapse' : 'Expand'} ${video ? 'video' : 'photo'} ${alt}`}
+        className="flex max-w-full items-center gap-2 rounded-md bg-muted/60 p-1.5 pr-2.5 text-xs font-medium hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
+        onClick={() => setOpen(!open)}
+        ref={toggle}
+        title={attachment.filename}
+        type="button"
       >
-        {loadState === 'failed' ? (
-          <MediaErrorOverlay message="Couldn’t load image." onRetry={retry} />
-        ) : (
-          <button
-            aria-label={`Enlarge ${alt}`}
-            className="block size-full focus-visible:outline-2 focus-visible:outline-ring"
-            disabled={!source || loadState !== 'loaded'}
-            onClick={() => setOpen(true)}
-            type="button"
-          >
-            {source ? (
-              <img
-                alt={alt}
-                className={cn(
-                  'absolute inset-0 size-full object-contain transition-opacity duration-200 motion-reduce:transition-none data-[instant=true]:transition-none',
-                  loadState === 'loaded' ? 'opacity-100' : 'opacity-0',
-                )}
-                data-instant={instant ? 'true' : undefined}
-                decoding="async"
-                fetchPriority={priority ? 'high' : undefined}
-                height={derivative.height ?? undefined}
-                key={attempt}
-                loading={priority ? 'eager' : 'lazy'}
-                onError={handleError}
-                onLoad={handleLoad}
-                ref={imgRef}
-                src={source}
-                width={derivative.width ?? undefined}
-              />
-            ) : null}
-            {loadState === 'loaded' ? (
-              <span className="absolute bottom-2 right-2 rounded bg-background/90 p-1.5 opacity-0 shadow transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
-                <Expand className="size-4" />
-              </span>
-            ) : null}
-          </button>
-        )}
-      </MediaFrame>
-      {source ? (
-        <Dialog.Root onOpenChange={setOpen} open={open}>
-          <Dialog.Portal>
-            <Dialog.Overlay className="fixed inset-0 z-50 bg-black/75" />
-            <Dialog.Content
-              aria-describedby={undefined}
-              className="fixed inset-4 z-50 grid grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] overflow-hidden rounded-md border border-border bg-background shadow-[var(--shadow-pop)] outline-none sm:inset-8"
-            >
-              <div className="flex items-center gap-3 border-b border-border px-4 py-3 max-sm:flex-wrap max-sm:gap-1 max-sm:px-2">
-                <Dialog.Title className="min-w-0 flex-1 truncate text-sm font-semibold max-sm:pl-2">
-                  {attachment.filename}
-                </Dialog.Title>
-                <div className="max-sm:order-last max-sm:basis-full"><OriginalDownload attachment={attachment} /></div>
-                <Dialog.Close asChild>
-                  <Button aria-label="Close photo viewer" size="icon-sm" type="button" variant="ghost">
-                    <X />
-                  </Button>
-                </Dialog.Close>
-              </div>
-              <div className="grid min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] place-items-center overflow-auto bg-muted/30 p-3">
-                <img
-                  alt={alt}
-                  className="max-h-full max-w-full object-contain"
-                  decoding="async"
-                  src={source}
-                />
-              </div>
-            </Dialog.Content>
-          </Dialog.Portal>
-        </Dialog.Root>
-      ) : null}
-    </>
+        <span className="relative grid h-9 w-13 shrink-0 place-items-center overflow-hidden rounded-sm bg-background sm:h-10.5 sm:w-17">
+          {preview && !failed ? (
+            <img
+              alt=""
+              className="absolute inset-0 size-full object-cover"
+              decoding="async"
+              fetchPriority={priority ? 'high' : undefined}
+              key={attempt}
+              loading={priority ? 'eager' : 'lazy'}
+              onError={handleError}
+              src={preview}
+            />
+          ) : !video ? <ImageIcon className="size-4" /> : null}
+          {video && <Play className="relative size-4 fill-black/50 text-white drop-shadow" />}
+        </span>
+        <span className="truncate">{summary}</span>
+      </button>
+      {open && (
+        <figure className="mt-2 min-w-0 rounded-md bg-muted/40 p-3">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="min-w-0 text-sm font-semibold [overflow-wrap:anywhere]">{attachment.filename}</span>
+            <Button aria-label={`Close ${attachment.filename}`} onClick={close} size="icon-sm" type="button" variant="ghost">
+              <X />
+            </Button>
+          </div>
+          {video ? (
+            <VideoAttachment attachment={attachment} label={alt} poster={preview} />
+          ) : !derivative || !preview ? (
+            <AttachmentStatus icon={<CircleAlert />}>Photo preview is unavailable.</AttachmentStatus>
+          ) : failed ? (
+            <AttachmentStatus icon={<CircleAlert />}>
+              Couldn’t load image.
+              <Button onClick={retry} size="sm" type="button" variant="secondary">Retry</Button>
+            </AttachmentStatus>
+          ) : (
+            <img
+              alt={alt}
+              className="mx-auto max-h-[75dvh] max-w-full object-contain"
+              decoding="async"
+              height={derivative.height ?? undefined}
+              key={attempt}
+              onError={handleError}
+              src={preview}
+              width={derivative.width ?? undefined}
+            />
+          )}
+          <AttachmentCaption attachment={attachment} />
+        </figure>
+      )}
+    </div>
   )
 }
 
 function VideoAttachment({
   attachment,
   label,
+  poster,
 }: {
   attachment: RequestAttachmentResponse
   label: string
+  poster: string | null
 }) {
   const { derivative: playback, url: source } = useAttachmentDerivative(attachment, 'VideoPlayback')
-  const poster = useAttachmentDerivative(attachment, 'VideoPoster')
   const [failed, setFailed] = useState(false)
   const videoRef = useRef<HTMLVideoElement>(null)
   const positionRef = useRef(0)
@@ -210,21 +165,18 @@ function VideoAttachment({
     return () => video.removeEventListener('loadedmetadata', restore)
   }, [retryControl.attempt, source])
 
-  if (!playback) return <MissingDerivative attachment={attachment} label="Video playback" />
+  if (!playback || !source) return <AttachmentStatus icon={<CircleAlert />}>Video playback is unavailable.</AttachmentStatus>
 
   return (
-    <MediaFrame
-      attachment={attachment}
-      className="bg-black"
-      fallback={VIDEO_FALLBACK_DIMENSIONS}
-      height={playback.height ?? attachment.video?.height}
-      width={playback.width ?? attachment.video?.width}
+    <div
+      className="relative mx-auto max-w-full overflow-hidden rounded bg-black"
+      style={frameStyle(playback.width ?? attachment.video?.width, playback.height ?? attachment.video?.height)}
     >
       {failed ? (
         <MediaErrorOverlay message="Couldn’t load video." onRetry={retryControl.retry} />
-      ) : source ? (
+      ) : (
         <video
-          aria-label={label || attachment.filename}
+          aria-label={label}
           className="absolute inset-0 size-full bg-black object-contain"
           controls
           key={retryControl.attempt}
@@ -233,13 +185,13 @@ function VideoAttachment({
           onPlay={() => { playingRef.current = true }}
           onTimeUpdate={(event) => { positionRef.current = event.currentTarget.currentTime }}
           playsInline
-          poster={poster.url ?? undefined}
+          poster={poster ?? undefined}
           preload="metadata"
           ref={videoRef}
           src={source}
         />
-      ) : null}
-    </MediaFrame>
+      )}
+    </div>
   )
 }
 
@@ -250,34 +202,6 @@ function useAttachmentDerivative(attachment: RequestAttachmentResponse, kind: Re
     ? `${attachmentMediaBase(params, attachment.id)}/derivatives/${encodeURIComponent(derivative.id)}?k=${encodeURIComponent(mediaCacheKey)}`
     : null
   return { derivative, url }
-}
-
-function MediaFrame({
-  attachment,
-  children,
-  className,
-  fallback,
-  height,
-  width,
-}: {
-  attachment: RequestAttachmentResponse
-  children: ReactNode
-  className: string
-  fallback: { height: number; width: number }
-  height: number | null | undefined
-  width: number | null | undefined
-}) {
-  return (
-    <figure className="my-3 min-w-0">
-      <div
-        className={cn('relative max-w-full overflow-hidden rounded-md border border-border', className)}
-        style={frameStyle(width, height, fallback)}
-      >
-        {children}
-      </div>
-      <AttachmentCaption attachment={attachment} />
-    </figure>
-  )
 }
 
 function useMediaSessionRetry(onRetry: () => void, onFail: () => void) {
@@ -319,7 +243,7 @@ function useMediaSessionRetry(onRetry: () => void, onFail: () => void) {
     onFail()
   }, [clerk.session, onFail, retry])
 
-  return { attempt, attemptRef, handleError, mountedRef, retry: manualRetry }
+  return { attempt, handleError, retry: manualRetry }
 }
 
 function MediaErrorOverlay({
@@ -392,7 +316,7 @@ function AttachmentCaption({ attachment }: { attachment: RequestAttachmentRespon
   const isGif = attachment.detected_media_type === 'image/gif'
   return (
     <figcaption className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-      <span className="min-w-0 truncate">{attachment.filename} · {formatBytes(attachment.size_bytes)}{isGif ? ' · Still preview' : ''}</span>
+      <span className="min-w-0 truncate">{formatBytes(attachment.size_bytes)}{isGif ? ' · Still preview' : ''}</span>
       {attachment.original_download_available ? <OriginalDownload attachment={attachment} /> : null}
       {attachment.original_download_available ? (
         <span className="basis-full text-xs">Original downloads may retain location and camera metadata.</span>
@@ -423,25 +347,9 @@ function AttachmentStatus({ children, icon }: { children: ReactNode; icon: React
   return <div className="my-3 flex flex-wrap items-center gap-2 border-y border-border py-3 text-sm text-muted-foreground">{icon}<span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">{children}</span></div>
 }
 
-function MissingDerivative({
-  attachment,
-  label,
-}: {
-  attachment: RequestAttachmentResponse
-  label: string
-}) {
-  return (
-    <AttachmentStatus icon={<CircleAlert />}>
-      <span>{label} is unavailable for {attachment.filename}.</span>
-      {attachment.original_download_available ? <OriginalDownload attachment={attachment} /> : null}
-    </AttachmentStatus>
-  )
-}
-
 function frameStyle(
   width: number | null | undefined,
   height: number | null | undefined,
-  fallback: { height: number; width: number },
 ): CSSProperties {
   if (width && width > 0 && height && height > 0) {
     return {
@@ -450,8 +358,7 @@ function frameStyle(
     }
   }
   return {
-    aspectRatio: `${fallback.width} / ${fallback.height}`,
-    width: `min(100%, calc(38rem * ${fallback.width} / ${fallback.height}))`,
+    aspectRatio: '16 / 9',
   }
 }
 

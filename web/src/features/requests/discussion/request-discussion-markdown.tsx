@@ -40,7 +40,7 @@ function createRequestMarkdownComponents(priorityIds: ReadonlySet<string>) {
       )
     },
     p: ({ className, ...props }: ComponentProps<'p'>) => (
-      <div className={cn('my-2 text-pretty [&>:first-child]:mt-0 [&>:last-child]:mb-0', className)} {...props} />
+      <div className={cn('my-2 text-pretty has-[>.request-attachment:only-child]:inline', className)} {...props} />
     ),
   }
 }
@@ -69,7 +69,7 @@ export function RequestDiscussionMarkdown({
   return (
     <SafeMarkdown
       className={cn(
-        'min-w-0 break-words text-base leading-[26px] [&>:first-child]:mt-0 [&>:last-child]:mb-0',
+        'min-w-0 text-base leading-6 [overflow-wrap:anywhere] [&>:first-child]:mt-0 [&>:last-child]:mb-0',
         className,
       )}
       components={components}

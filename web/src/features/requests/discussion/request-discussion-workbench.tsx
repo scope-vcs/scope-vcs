@@ -1,9 +1,8 @@
 import type { RequestParams } from '@/api/types'
 import type { RequestActorSummaryResponse, RequestSummaryResponse } from '@/api/types.generated'
-import { EmptyState } from '@/components/empty-state'
 import { mainScrollContainer } from '@/components/main-content'
 import { Button } from '@/components/ui/button'
-import { CircleAlert, LoaderCircle, MessageSquare } from 'lucide-react'
+import { CircleAlert, LoaderCircle } from 'lucide-react'
 import { useSearch } from '@tanstack/react-router'
 import { useCallback, useEffect, useEffectEvent, useState, type ReactNode } from 'react'
 import {
@@ -16,27 +15,16 @@ import { RequestDiscussionComposer } from './request-discussion-composer'
 import type { RequestDiscussionActions } from './request-discussion-store'
 import { useRequestDiscussionState, useRequestDiscussionStore } from './request-discussion-store'
 import { RequestDiscussionThread } from './request-discussion-thread'
-import type { RequestDiscussion } from './request-discussion-types'
-import type {
-  RequestDiscussionThreadActions,
-} from './use-request-discussion-replies'
 
 type RequestDiscussionWorkbenchProps = {
   actions: RequestDiscussionActions
   actor: RequestActorSummaryResponse
-  canResolve: (discussion: RequestDiscussion) => boolean
   focusedDiscussionId?: string
   params: RequestParams
   pending: ReactNode
-  permissions: {
-    canOpenDiscussion: boolean
-    canReply: boolean
-    canWaitAfterReply: boolean
-  }
   repoId: string
   viewerId: string
   request: RequestSummaryResponse
-  threadActions: RequestDiscussionThreadActions
   unavailable: ReactNode
 }
 
@@ -60,13 +48,10 @@ function RetainedRequestDiscussion({
   actions,
   actor,
   cacheKey,
-  canResolve,
   focusedDiscussionId,
   params,
-  permissions,
   request,
   state,
-  threadActions,
 }: RequestDiscussionWorkbenchProps & { cacheKey: string; state: RequestDiscussionState }) {
   const store = useRequestDiscussionStore({
     actions,
@@ -77,7 +62,9 @@ function RetainedRequestDiscussion({
     state,
   })
   const [activeComposer, setActiveComposer] = useState<string | null>(null)
-  const closeComposer = useCallback(() => setActiveComposer(null), [])
+  const closeComposer = useCallback((id: string) => {
+    setActiveComposer((current) => current === id ? null : current)
+  }, [])
 
   const stackOpen = useSearch({ strict: false, select: (search) => search.stack })
   const shouldRestore = useEffectEvent(() => !stackOpen && !focusedDiscussionId)
@@ -101,14 +88,15 @@ function RetainedRequestDiscussion({
   }, [focusedDiscussionId, store.cacheKey])
 
   const canStartDiscussion =
-    permissions.canOpenDiscussion &&
+    request.permissions.can_open_discussion &&
     !['Closed', 'Merged'].includes(request.state)
 
   return (
-    <section aria-label="Request discussion">
+    <section aria-label="Request discussion" className="mx-(--app-inset) min-w-0 border-t border-border pt-4 pb-6">
+      <h2 className="text-lg font-semibold">Discussion</h2>
       {store.error ? (
         <div
-          className="flex items-center gap-2 border-b border-border px-(--app-inset) py-3 text-sm text-destructive"
+          className="flex items-center gap-2 border-b border-border py-3 text-sm text-destructive"
           role="alert"
         >
           <CircleAlert className="size-4" />
@@ -117,7 +105,7 @@ function RetainedRequestDiscussion({
       ) : null}
 
       {store.collection.nextCursor ? (
-        <div className="border-b border-border px-(--app-inset) py-4 text-center">
+        <div className="border-b border-border py-4 text-center">
           <Button
             aria-busy={store.loadingMore}
             disabled={store.loadingMore}
@@ -136,11 +124,7 @@ function RetainedRequestDiscussion({
         <div>
           {store.discussions.map((discussion) => (
             <RequestDiscussionThread
-              actions={threadActions}
               actor={actor}
-              canReply={permissions.canReply}
-              canResolve={canResolve(discussion)}
-              canWaitAfterReply={permissions.canWaitAfterReply}
               composerOpen={activeComposer === discussion.id}
               discussion={discussion}
               key={`${store.cacheKey}\0${discussion.id}`}
@@ -150,21 +134,17 @@ function RetainedRequestDiscussion({
               onOpenComposer={setActiveComposer}
               onPatch={store.patch}
               onRetryRoot={store.retry}
-              onResolve={store.resolve}
               params={params}
+              request={request}
             />
           ))}
         </div>
       ) : (
-        <EmptyState
-          description={canStartDiscussion ? 'Open one to ask a question or leave review notes.' : undefined}
-          icon={<MessageSquare />}
-          title="No discussions yet"
-        />
+        !canStartDiscussion && <p className="mt-3 text-sm text-muted-foreground">No discussions yet.</p>
       )}
 
       {canStartDiscussion ? (
-        <div className="border-t border-border px-(--app-inset) py-4">
+        <div className="mt-3">
           <RequestDiscussionComposer onSubmit={store.create} />
         </div>
       ) : null}

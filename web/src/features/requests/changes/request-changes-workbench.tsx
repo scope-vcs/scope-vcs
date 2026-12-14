@@ -1,10 +1,14 @@
-import type { CommitSummary, ReviewDiffRenderBudget, ReviewFileDiff } from '@/api/types'
+import type { CommitDetail, CommitSummary, ReviewDiffRenderBudget, ReviewFileDiff } from '@/api/types'
 import type {
   ViewId,
   RequestRevisionListResponse,
+  RequestRevisionCommitResponse,
 } from '@/api/types.generated'
 import type { LoadRequestRevisionDiffInput } from '@/api/requests'
-import { SeparatedMeta, SeparatedMetaItem } from '@/components/separated-meta'
+import { DiffStatSummary } from '@/components/diff-stat'
+import { historyCommitTitle } from '@/features/history/history-row-labels'
+import { diffStatOfFiles } from '@/lib/diff-stat'
+import { copyText } from '@/lib/clipboard'
 import {
   historyDiffCacheKey,
   historyDiffResource,
@@ -20,14 +24,14 @@ import { useReviewFileDiffResource } from '@/features/review/review-file-diff-re
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { AbsoluteTimestamp } from '@/components/timestamp'
 import { RequestChangesBodyPending } from './request-changes-body-pending'
-import { commitCount } from './request-revision-stepper'
 import { Link } from '@tanstack/react-router'
-import { MessageSquare } from 'lucide-react'
-import { useCallback, useMemo } from 'react'
+import { Copy, MessageSquare } from 'lucide-react'
+import { useCallback, useMemo, type ReactNode } from 'react'
 import { compactDiscussionSummary } from '../discussion/discussion-preview-text'
 import {
   comparisonDiscussionReferenceQuery,
   loadMoreRequestDiscussionReferences,
+  reloadDiscussionReferences,
   refreshRequestDiscussionReferences,
   requestDiscussionReferenceIdentity,
   requestDiscussionReferenceResource,
@@ -74,6 +78,7 @@ export function RequestChangesWorkbench({
   onSearchChange,
   params,
   repoId,
+  reviewAction,
   revisions,
   search,
 }: {
@@ -89,6 +94,7 @@ export function RequestChangesWorkbench({
   onSearchChange: (search: RequestChangesSearch) => void
   params: { owner: string; repo: string; request_id: string }
   repoId: string
+  reviewAction?: ReactNode
   revisions: RequestRevisionListResponse
   search: RequestChangesSearch
 }) {
@@ -167,19 +173,26 @@ export function RequestChangesWorkbench({
 
   return (
     <>
-      <nav aria-label="Comparison" className="flex flex-wrap gap-2 border-b border-border px-5 py-2 text-xs sm:px-6 lg:px-8">
-        {(['request', 'push', 'commit'] as const).map((mode) => (
-          <button
-            aria-current={model.mode === mode ? 'page' : undefined}
-            className="rounded px-2 py-1 text-muted-foreground hover:bg-muted hover:text-foreground aria-[current]:bg-muted aria-[current]:text-foreground"
-            disabled={mode === 'commit' && !model.selectedRevision?.commits.length}
-            key={mode}
-            onClick={() => onSearchChange({ revision: model.selectedRevision?.id, comparison: mode, commit: mode === 'commit' ? model.selectedRevision?.commits.at(-1)?.oid : undefined })}
-            type="button"
-          >
-            {mode === 'request' ? 'Request layer' : mode === 'push' ? 'Push changes' : 'Commits'}
-          </button>
-        ))}
+      <nav aria-label="Comparison" className="my-4 flex flex-wrap items-center justify-between gap-2 px-(--app-inset) text-xs">
+        <div className="flex flex-wrap gap-1">
+          {(['request', 'push', 'commit'] as const).map((mode) => (
+            <button
+              aria-current={model.mode === mode ? 'page' : undefined}
+              className="min-h-8 rounded-md px-1.5 font-medium text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 aria-[current]:bg-muted aria-[current]:text-foreground pointer-coarse:min-h-10 @[24rem]:px-2.5"
+              disabled={mode === 'commit' && !model.selectedRevision?.commits.length}
+              key={mode}
+              onClick={() => onSearchChange({
+                comparison: mode,
+                commit: mode === 'commit' ? model.selectedRevision?.commits.at(-1)?.oid : undefined,
+                revision: model.selectedRevision?.id,
+              })}
+              type="button"
+            >
+              {mode === 'request' ? 'Request layer' : mode === 'push' ? 'Push changes' : 'Commits'}
+            </button>
+          ))}
+        </div>
+        {reviewAction}
       </nav>
       {discussionReferences.settling ? (
         <RequestChangesBodyPending />
@@ -195,15 +208,19 @@ export function RequestChangesWorkbench({
           fileDiffState={model.fileDiffState}
           header={model.selectedRevision ? (
             <>
-              <RequestRevisionHeader revision={model.selectedRevision} />
+              <RequestRevisionHeader
+                commit={model.commitState.commit}
+                push={model.mode === 'push'}
+                revision={model.selectedRevision}
+                summary={model.commitState.commit && model.selectedCommitSummary}
+              />
               {revisions.comparison?.inspection === 'Incomplete' ? (
-                <p role="status" className="border-b border-border px-5 py-2 text-xs text-muted-foreground sm:px-6 lg:px-8">
+                <p role="status" className="px-(--app-inset) py-2 text-xs text-muted-foreground">
                   This comparison’s file inspection is incomplete. Showing the available files.
                 </p>
               ) : null}
             </>
           ) : undefined}
-          onCloseDiff={model.closeDiff}
           onRetryDiff={model.retryDiff}
           onSelectCommit={model.selectCommit}
           onSelectFile={model.selectFile}
@@ -239,14 +256,14 @@ function useRequestDiscussionReferences({
     ? requestDiscussionReferenceIdentity(accessScope, params.request_id, query.key)
     : null
   const input = query?.input
-  const loadFirstPage = useCallback(() => {
-    if (!input) throw new Error('Select a request revision.')
-    return loadDiscussions(input)
-  }, [input, loadDiscussions])
+  const reload = useCallback(() => {
+    if (!identity || !input) throw new Error('Select a request revision.')
+    return reloadDiscussionReferences(identity, (cursor) => loadDiscussions({ ...input, cursor }))
+  }, [identity, input, loadDiscussions])
   const page = useCachedResource({
     fallbackError: 'Discussion references are unavailable.',
     identity,
-    load: loadFirstPage,
+    load: reload,
     resource: requestDiscussionReferenceResource,
   })
   const loadMore = useCallback(() => {
@@ -303,6 +320,8 @@ function useRequestChangesModel({
     selectedCommitId,
     selectedCommitOid,
     selectedCommitSummary,
+    selectedFile,
+    selectedFilePath,
     selectedRevision,
   } = useMemo(
     () => requestChangesPresentation(revisions, search, view, repoId),
@@ -311,10 +330,6 @@ function useRequestChangesModel({
   const selectedRevisionId = selectedRevision?.id ?? null
   const generation = selectedCommitOid ? `${selectedRevision?.position ?? 0}` : `${aggregate?.base_oid ?? ''}:${aggregate?.head_oid ?? ''}`
   const revisionKey = `request:${params.request_id}:${selectedRevision?.id ?? 'none'}:${mode}`
-  const selectedFilePath = search.path ?? null
-  const selectedFile = selectedCommit?.files.find(
-    ({ path }) => path === selectedFilePath,
-  ) ?? null
   const diffIdentity = accessScope && selectedCommit && selectedFile && selectedRevision
     ? historyDiffCacheKey({
         scope: accessScope,
@@ -361,26 +376,12 @@ function useRequestChangesModel({
           diff: null,
           error: selectedCommitSummary
             ? missingRequestCommitFileError(selectedCommitSummary)
-            : 'This file is not part of the selected commit.',
+            : 'This file is not part of the selected comparison.',
           status: 'failed',
         }
       : resourceToDiffState(diffResource)
 
-  function replaceSelection(
-    revision: typeof selectedRevision,
-    commitOid: string | null,
-    path: string | null,
-  ) {
-    onSearchChange({
-      comparison: mode,
-      commit: commitOid ?? undefined,
-      path: path ?? undefined,
-      revision: revision?.id,
-    })
-  }
-
   return {
-    closeDiff: () => onSearchChange({ ...search, path: undefined, revision: selectedRevision?.id }),
     commits,
     commitState,
     mode,
@@ -391,7 +392,7 @@ function useRequestChangesModel({
       : diffResource.retry,
     selectCommit: (commit: CommitSummary) => {
       const selected = requestCommitForListId(orderedRevisions, commit.projected_id)
-      replaceSelection(selected?.revision ?? null, selected?.commitOid ?? null, null)
+      if (selected) onSearchChange({ comparison: mode, commit: selected.commitOid, revision: selected.revision.id })
     },
     selectFile: (path: string) =>
       onSearchChange({ ...search, path, revision: selectedRevision?.id }),
@@ -403,21 +404,43 @@ function useRequestChangesModel({
   }
 }
 
-function RequestRevisionHeader({ revision }: { revision: RequestRevisionListResponse['revisions'][number] }) {
+function RequestRevisionHeader({
+  commit,
+  push,
+  revision,
+  summary,
+}: {
+  commit: CommitDetail | null
+  push: boolean
+  revision: RequestRevisionListResponse['revisions'][number]
+  summary: RequestRevisionCommitResponse | null
+}) {
+  const oid = commit?.logical_commit_id
+  const stat = commit && diffStatOfFiles(commit)
+  const title = push && revision.commits.length === 1 && revision.commits[0]?.oid === oid
+    ? revision.commits[0] : summary
   return (
-    <header className="border-b border-border px-(--app-inset) py-4">
-      <h1 className="text-lg font-semibold leading-6 tracking-[-0.01em]">Revision {revision.position}</h1>
-      <SeparatedMeta className="mt-1.5 text-xs text-muted-foreground">
-        <SeparatedMetaItem>{actorHandle(revision.actor)} pushed {commitCount(revision)}</SeparatedMetaItem>
-        <SeparatedMetaItem>
-          <AbsoluteTimestamp value={revision.created_at_unix} />
-        </SeparatedMetaItem>
-        {revision.old_head_oid && revision.new_head_oid ? (
-          <SeparatedMetaItem className="font-mono">
-            {shortOid(revision.old_head_oid)} → {shortOid(revision.new_head_oid)}
-          </SeparatedMetaItem>
-        ) : null}
-      </SeparatedMeta>
+    <header className="px-(--app-inset)">
+      {title && <h2 className="mb-1.5 text-base font-semibold wrap-anywhere">{historyCommitTitle(title)}</h2>}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+        <span className="wrap-anywhere">
+          {summary?.author ?? actorHandle(revision.actor)}
+          {' · '}<AbsoluteTimestamp value={summary?.authored_at_unix ?? revision.created_at_unix} />
+        </span>
+        {oid && (
+          <button
+            aria-label="Copy commit ID"
+            className="flex min-h-7 items-center gap-1.5 rounded font-mono hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            onClick={() => void copyText(oid)}
+            title={oid}
+            type="button"
+          >
+            {shortOid(oid)}
+            <Copy aria-hidden="true" className="size-3.5" />
+          </button>
+        )}
+        {stat && <DiffStatSummary detail="exact" stat={stat} />}
+      </div>
     </header>
   )
 }
