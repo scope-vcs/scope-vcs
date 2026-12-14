@@ -33,6 +33,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
+      defer_api: ${{ steps.protocol.outputs.defer_api }}
       backend_selected: ${{ steps.plan.outputs.backend_selected }}
       web: ${{ steps.plan.outputs.web }}
       cli: ${{ steps.plan.outputs.cli }}
@@ -75,6 +76,14 @@ jobs:
           --head "$GITHUB_SHA"
           --scope "$REQUESTED_SCOPE"
           --deployed-revisions "$DEPLOYED_REVISIONS"
+
+      - name: Check for a CLI protocol transition
+        id: protocol
+        if: steps.plan.outputs.api == 'true' || steps.plan.outputs.cli == 'true'
+        env:
+          SCOPE_RELEASE_COMPONENTS: ${{ steps.plan.outputs.selected }}
+          DEPLOYED_REVISIONS: ${{ steps.progress.outputs.revisions }}
+        run: node deploy/scripts/cli-protocol.mjs >> "$GITHUB_OUTPUT"
 
   cli-tag:
     name: Pin the CLI revision before builds start
@@ -312,6 +321,7 @@ jobs:
       - name: Checkout exact revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Install Node
@@ -340,6 +350,11 @@ jobs:
 
       - uses: ./.github/actions/install-railway-cli
 
+      - name: Reject outdated releases before migration or service activation
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node deploy/scripts/production-deployment-progress.mjs check-ancestry
+
       - name: Migrate and deploy production images
         env:
           RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
@@ -348,6 +363,7 @@ jobs:
           SCOPE_RAILWAY_REGISTRY_PASSWORD: ${{ secrets.RAILWAY_REGISTRY_PASSWORD }}
           SCOPE_PREPARED_RELEASE_PATH: artifacts/prepared-release.json
           SCOPE_RELEASE_COMPONENTS: ${{ needs.plan.outputs.selected }}
+          SCOPE_DEFER_API: ${{ needs.plan.outputs.defer_api }}
           SCOPE_MAINTENANCE_BINARY: artifacts/backend/scope-maintenance
           SCOPE_DEPLOYMENT_SOURCE_SHA: ${{ github.sha }}
           SCOPE_DEPLOYMENT_EVIDENCE_PATH: production-deployments.ndjson
@@ -374,6 +390,8 @@ jobs:
       contents: write
       deployments: write
     uses: ./.github/workflows/publish-cli.yml
+    with:
+      defer_api: ${{ needs.plan.outputs.defer_api == 'true' }}
     secrets: inherit
 
   scheduled-failure-report:

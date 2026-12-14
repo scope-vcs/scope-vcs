@@ -7,6 +7,7 @@ import test from 'node:test';
 import manifest from '../../.github/deployment-services.json' with { type: 'json' };
 import distribution from '../../cli/distribution/targets.json' with { type: 'json' };
 import { posixInstallScript, windowsInstallScript } from '../../web/src/server/cli-installer-scripts.ts';
+import { candidateProtocol, deferForProtocol } from './cli-protocol.mjs';
 import { cliReleaseManifest, cliReleaseTag } from './cli-release-manifest.mjs';
 
 test('a missing release can be published only against its original tag commit', (t) => {
@@ -50,8 +51,8 @@ test('CLI deployment is recorded only after the pinned web rollout serves both i
   `, { mode: 0o755 });
   writeFileSync(join(root, 'deploy/scripts/deploy-railway.sh'), `
     echo "deploy $SCOPE_DEPLOYMENT_COMPONENT $1" >> events
-    [[ "$FAIL" != deploy ]] || exit 1
-    echo '{"component":"web"}' >> evidence
+    [[ "$FAIL" != "$SCOPE_DEPLOYMENT_COMPONENT" ]] || exit 1
+    echo '{"component":"'"$SCOPE_DEPLOYMENT_COMPONENT"'"}' >> evidence
   `);
   writeFileSync(join(root, 'curl'), `#!/bin/bash
     url="\${!#}"
@@ -60,22 +61,34 @@ test('CLI deployment is recorded only after the pinned web rollout serves both i
   `, { mode: 0o755 });
 
   const steps = [
-    `SCOPE_CLI_RELEASE=${JSON.stringify({ tag, artifacts })}`, `deploy web ${manifest.services.web.id}`,
+    `SCOPE_CLI_RELEASE_${candidateProtocol}=${JSON.stringify({ tag, artifacts })}`,
+    `deploy web ${manifest.services.web.id}`, `deploy api ${manifest.services.api.id}`,
     `${origin}/install.sh`, `${origin}/install.ps1`,
   ];
-  for (const [failure, count] of [['pin', 1], ['deploy', 2], ['install.sh', 3], ['install.ps1', 4], ['', 4]]) {
+  for (const [failure, count, deferred = true] of [['pin', 1], ['web', 2], ['api', 3], ['install.sh', 4], ['install.ps1', 5], ['', 5], ['', 4, false]]) {
     writeFileSync(join(root, 'evidence'), '');
     writeFileSync(join(root, 'events'), '');
     const result = spawnSync(process.execPath, [new URL('./activate-cli-release.mjs', import.meta.url).pathname], {
       cwd: root, encoding: 'utf8',
-      env: { PATH: `${root}:/usr/bin`, FAIL: failure, GITHUB_SHA: sourceSha, SCOPE_DEPLOYMENT_EVIDENCE_PATH: 'evidence' },
+      env: { PATH: `${root}:/usr/bin`, FAIL: failure, SCOPE_DEFER_API: String(deferred), GITHUB_SHA: sourceSha, SCOPE_DEPLOYMENT_EVIDENCE_PATH: 'evidence' },
     });
     const events = readFileSync(join(root, 'events'), 'utf8').trim().split('\n');
     const evidence = readFileSync(join(root, 'evidence'), 'utf8').split('\n').filter(Boolean).map(JSON.parse);
-    assert.deepEqual(events, steps.slice(0, count), result.stderr);
+    assert.deepEqual(events, deferred ? steps.slice(0, count) : steps.toSpliced(2, 1), result.stderr);
     assert.equal(result.status, failure ? 1 : 0, result.stderr);
-    const expected = failure === 'pin' || failure === 'deploy' ? [] : [{ component: 'web' }];
+    const expected = failure === 'pin' || failure === 'web' ? [] : [{ component: 'web' }];
+    if (deferred && count > 3) expected.push({ component: 'api' });
     if (!failure) expected.push({ component: 'cli-release', sourceSha, provider: 'github-release', evidenceId: tag });
     assert.deepEqual(evidence, expected, failure);
+  }
+});
+
+test('only a coordinated release can change an unknown or different deployed protocol', () => {
+  for (const current of [null, candidateProtocol - 1, candidateProtocol + 1]) {
+    assert.equal(deferForProtocol(['api', 'web', 'cli-release'], current), true);
+    for (const selected of [['api'], ['web', 'cli-release'], ['api', 'web']]) {
+      assert.throws(() => deferForProtocol(selected, current), /scope all/);
+      assert.equal(deferForProtocol(selected, candidateProtocol), false);
+    }
   }
 });

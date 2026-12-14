@@ -46,6 +46,9 @@ handover="$(mktemp -d)"
 trap 'rm -rf -- "$handover"' EXIT
 
 for component in "${components[@]}"; do
+  if [[ "${SCOPE_DEFER_API:-}" == true && ( "$component" == api || "$component" == web ) ]]; then
+    continue
+  fi
   service="$(jq -er --arg component "$component" '.services[$component].id' "$manifest_path")"
   artifact_kind="$(jq -er --arg component "$component" '.services[$component].deployment.artifact.kind' "$manifest_path")"
   export SCOPE_DEPLOYMENT_COMPONENT="$component"
