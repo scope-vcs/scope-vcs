@@ -26,7 +26,7 @@ const legalMarkdown: Components = {
     return <p className="my-4 text-pretty">{children}</p>
   },
   table: ({ children }) => (
-    <table className="my-6 w-full table-fixed border-collapse border-t border-border text-[13px] leading-5">
+    <table className="my-6 w-full table-fixed border-collapse border-t border-border text-[13px] leading-5 [&_td]:align-top max-sm:[&_td]:px-1.5 max-sm:[&_th]:px-1.5">
       {children}
     </table>
   ),
@@ -38,14 +38,22 @@ export function LegalDocumentPage({ source }: { source: string }) {
   return (
     <AppShell header={<ApplicationTopbar />}>
       <PageContent>
-        <article className="mx-auto max-w-[680px] text-[15px] leading-7 [overflow-wrap:anywhere]">
-          <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">{heading?.replace(/^# /, '')}</h1>
-          <nav aria-label="On this page" className="my-6 flex flex-wrap gap-x-5 gap-y-2 border-y border-border py-4 text-[13px] leading-5">
-            {sections.map(section => (
-              <a className="text-success-strong hover:underline" href={`#${slug(section)}`} key={section}>{section}</a>
-            ))}
-          </nav>
-          <SafeMarkdown components={legalMarkdown} rehypePlugins={[rehypeSlug]}>{body.join('\n')}</SafeMarkdown>
+        <article className="grid max-w-[680px] items-start gap-6 [overflow-wrap:anywhere] lg:max-w-none lg:grid-cols-[1fr_minmax(0,680px)] lg:gap-16">
+          <header className="lg:top-6 lg:[@media(min-height:30rem)]:sticky">
+            <h1 className="page-title">{heading?.replace(/^# /, '')}</h1>
+            <nav aria-label="On this page" className="mt-5 flex flex-wrap gap-x-5 gap-y-2 text-[13px] leading-5 text-muted-foreground lg:flex-col lg:items-start">
+              {sections.map(section => (
+                <a className="hover:text-success-strong hover:underline" href={`#${slug(section)}`} key={section}>{section}</a>
+              ))}
+            </nav>
+          </header>
+          <SafeMarkdown
+            className="min-w-0 text-[15px] leading-7 [&>p:first-child]:mt-0"
+            components={legalMarkdown}
+            rehypePlugins={[rehypeSlug]}
+          >
+            {body.join('\n')}
+          </SafeMarkdown>
         </article>
       </PageContent>
     </AppShell>

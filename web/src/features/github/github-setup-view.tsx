@@ -4,9 +4,8 @@ import type {
   GitHubConnectionResponse,
   GitHubSetupResponse,
 } from '@/api/types.generated'
-import { ApplicationTopbar } from '@/components/application-topbar'
-import { AppShell } from '@/components/app-shell'
-import { PageContent, PageHeader } from '@/components/page-header'
+import { PageHeader } from '@/components/page-header'
+import { AccessLayout } from '@/features/auth/access-layout'
 import { PageErrorAlert } from '@/components/page-error-alert'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -41,11 +40,9 @@ type SetupActions = {
 
 export function GitHubSetupView({ search, ...actions }: SetupActions & { search: GitHubSetupSearch }) {
   return (
-    <AppShell header={<ApplicationTopbar contextLabel="GitHub" />}>
-      <PageContent className="max-w-2xl [overflow-wrap:anywhere]">
-        <GitHubSetup actions={actions} search={search} />
-      </PageContent>
-    </AppShell>
+    <AccessLayout contextLabel="GitHub">
+      <GitHubSetup actions={actions} search={search} />
+    </AccessLayout>
   )
 }
 
@@ -99,22 +96,26 @@ function GitHubSetup({ actions, search }: { actions: SetupActions; search: GitHu
 
   return (
     <>
-      <PageHeader
-        description={
-          setup
+      <div>
+        <PageHeader
+          description={setup
             ? 'Choose where Scope sends requests for GitHub Actions checks.'
-            : 'Finishing the connection with GitHub.'
-        }
-        title="Connect GitHub"
-      />
-
-      {state.kind === 'error' && (
-        <PageErrorAlert title={setup ? 'Repository not connected' : 'GitHub setup failed'}>
-          {state.message}
-        </PageErrorAlert>
-      )}
-
-      <div className="mt-6 space-y-6 text-sm">
+            : 'Finishing the connection with GitHub.'}
+          title="Connect GitHub"
+        />
+        {setup && (
+          <dl className="mt-6 text-sm">
+            <dt className="text-muted-foreground">Scope repository</dt>
+            <dd className="mt-1 font-mono">{setup.owner_handle}/{setup.repo_name}</dd>
+          </dl>
+        )}
+      </div>
+      <div className="space-y-6 text-sm">
+        {state.kind === 'error' && (
+          <PageErrorAlert className="mt-0" title={setup ? 'Repository not connected' : 'GitHub setup failed'}>
+            {state.message}
+          </PageErrorAlert>
+        )}
         {isLoaded && !isSignedIn && (
           <div className="space-y-3">
             <p className="leading-5 text-muted-foreground">Sign in to Scope to finish connecting.</p>
@@ -128,19 +129,12 @@ function GitHubSetup({ actions, search }: { actions: SetupActions; search: GitHu
         )}
 
         {!setup && isSignedIn && state.kind !== 'error' && (
-          <div className="flex items-center gap-2 text-muted-foreground">
+          <div className="flex items-center gap-2 text-muted-foreground" role="status">
             <LoaderCircle className="size-3.5 animate-spin" />
             <span>Checking which repositories you can connect</span>
           </div>
         )}
         {!isLoaded && <BlockSkeleton className="h-8 w-24" />}
-
-        {setup && (
-          <div className="flex flex-wrap items-baseline justify-between gap-2 border-y border-border py-3">
-            <span className="text-muted-foreground">Scope repository</span>
-            <code>{setup.owner_handle}/{setup.repo_name}</code>
-          </div>
-        )}
 
         {setup && setup.repositories.length > 0 && (
           <RepositoryChoice
@@ -214,19 +208,19 @@ function RepositoryChoice({
   const choice = githubConnectionInput(setup, chosen, approvedPublicId, runImportCount)
   return (
     <form
-      className="space-y-4"
+      className="space-y-5"
       onSubmit={(event) => {
         event.preventDefault()
         if (!pending && choice) onConnect(choice)
       }}
     >
-      <fieldset className="min-w-0 divide-y divide-border border-b border-border">
-        <legend className="mb-1 font-semibold">GitHub destination</legend>
+      <fieldset className="min-w-0">
+        <legend className="mb-2 text-base font-semibold tracking-tight">GitHub destination</legend>
         {setup.repositories.map((repository) => (
-          <label className="flex cursor-pointer items-center gap-3 py-3 hover:text-primary" key={repository.id}>
+          <label className="flex min-h-11 cursor-pointer items-center gap-3 px-2 py-2 hover:bg-muted has-checked:bg-success-soft" key={repository.id}>
             <input
               checked={selected === repository.id}
-              className="accent-primary"
+              className="size-4 shrink-0 accent-success"
               disabled={pending}
               name="github-repository"
               onChange={() => {
@@ -236,7 +230,7 @@ function RepositoryChoice({
               type="radio"
             />
             <span className="min-w-0 flex-1 font-mono text-[13px]">{repository.full_name}</span>
-            <span className="text-muted-foreground">{repository.private ? 'Private' : 'Public'}</span>
+            <span className="text-[13px] text-muted-foreground">{repository.private ? 'Private' : 'Public'}</span>
           </label>
         ))}
       </fieldset>
@@ -249,14 +243,14 @@ function RepositoryChoice({
             </p>
           ) : (
             <>
-              <p className="text-warning-strong">
+              <p className="border-l-2 border-warning pl-3 font-medium text-warning-strong">
                 Anyone can read everything Scope sends to {chosen.full_name}, including private requests
                 and files from restricted views. Copies may remain public after you disconnect.
               </p>
               <label className="flex cursor-pointer items-start gap-3">
                 <input
                   checked={approvedPublicId === chosen.id}
-                  className="mt-1 accent-primary"
+                  className="mt-0.5 size-4 shrink-0 accent-success"
                   disabled={pending}
                   onChange={(event) => setApprovedPublicId(event.target.checked ? chosen.id : null)}
                   required
@@ -269,9 +263,9 @@ function RepositoryChoice({
           <p className="text-muted-foreground">Publishing <code>main</code> is off by default. It requires separate approval in settings.</p>
         </div>
       )}
-      <div className="space-y-2">
-        <div className="flex flex-wrap items-center gap-3">
-          <label className="leading-5" htmlFor="github-run-import-count">Recent runs to import</label>
+      <div className="space-y-2 border-t border-border pt-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <label className="font-medium leading-5" htmlFor="github-run-import-count">Recent runs to import</label>
           <Input
             aria-describedby="github-run-import-count-help"
             aria-invalid={runImportCount === null}
@@ -359,13 +353,13 @@ function InstallPrompt({
 
 function Closed({ description, title }: { description: string; title: string }) {
   return (
-    <>
+    <div className="col-span-full max-w-xl">
       <PageHeader description={description} title={title} />
       <div className="mt-6">
         <Button asChild variant="secondary">
           <Link to="/">Go to your repositories</Link>
         </Button>
       </div>
-    </>
+    </div>
   )
 }

@@ -6,14 +6,16 @@
   html:has(.landing) { scroll-behavior: smooth; }
 }
 
-.landing-hero { padding: clamp(24px, 5vw, 72px) 0 clamp(35px, 5vw, 50px); }
-
-.landing-hero h1 {
-  font-size: clamp(34px, 6vw, 72px);
-  font-weight: 530;
-  line-height: 1.05;
-  letter-spacing: -.06em;
+.landing h1 {
+  font-size: clamp(2rem, 7.6vw, 3.875rem);
+  font-weight: 600;
+  line-height: 1.06;
+  letter-spacing: -.055em;
   text-wrap: balance;
+}
+
+@media (min-width: 64rem) {
+  .landing h1 { font-size: min(4.9vw, 3.875rem); }
 }
 
 .landing summary:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }

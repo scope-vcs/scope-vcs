@@ -9,8 +9,9 @@ import { BlockSkeleton } from '@/components/ui/skeleton'
 const authFormAppearance = {
   options: { elevation: 'flush' },
   elements: {
-    rootBox: 'w-full [&_.cl-signIn-start_.cl-header]:hidden [&_.cl-signUp-start_.cl-header]:hidden',
-    cardBox: 'w-full',
+    rootBox: 'w-full max-w-full [&_.cl-signIn-start_.cl-header]:hidden [&_.cl-signUp-start_.cl-header]:hidden',
+    footerAction: 'hidden',
+    cardBox: 'w-full max-w-full',
     socialButtonsBlockButton: 'h-11',
     lastAuthenticationStrategyBadge: 'end-2.5 [transform:translateY(calc(-50%_-_2px))]',
     formFieldInput: 'h-11 max-h-none',

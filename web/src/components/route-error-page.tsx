@@ -35,7 +35,7 @@ export function RouteErrorContent({
 
   return (
     <PageRail className="py-14">
-      <div className="mx-auto max-w-[490px] [overflow-wrap:anywhere]">
+      <div className="max-w-[490px] [overflow-wrap:anywhere]">
         <PageErrorAlert className="mt-0" title={title}>
           {message}
         </PageErrorAlert>

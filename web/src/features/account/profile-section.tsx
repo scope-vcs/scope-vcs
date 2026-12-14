@@ -4,6 +4,7 @@ import { useAuth, useClerk, useUser } from '@clerk/tanstack-react-start'
 import { ArrowRight, Check, LogOut } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import { Link } from '@tanstack/react-router'
+import { SettingsSection } from './settings-sections'
 import { useAccountSession } from './use-account-session'
 
 export function ProfileSection() {
@@ -12,6 +13,8 @@ export function ProfileSection() {
   const { user: clerkUser } = useUser()
   const session = useAccountSession(userId ?? null)
   const user = session.value?.account?.user ?? null
+  const email = user?.email ?? ''
+  const domain = email.lastIndexOf('@') + 1
   const clerkEmail = clerkUser?.primaryEmailAddress
   useRefreshWhenChanged(
     clerkEmail ? `${clerkEmail.emailAddress}\0${clerkEmail.verification.status}` : null,
@@ -19,20 +22,22 @@ export function ProfileSection() {
   )
 
   return (
-    <section id="profile">
-      <h1 className="page-title mb-5">Account settings</h1>
+    <SettingsSection
+      description={user && (
+        <Link className="inline-flex items-center gap-1 text-success-strong hover:underline" params={{ owner: user.handle }} to="/$owner">
+          Your repositories <ArrowRight aria-hidden className="size-3.5" />
+        </Link>
+      )}
+      id="profile"
+      title="Profile"
+    >
       <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
         <div className="min-w-0 flex-[1_1_12rem]">
           {user ? (
             <>
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-                <span className="font-semibold leading-6">@{user.handle}</span>
-                <Link className="inline-flex items-center gap-1 text-sm text-success-strong hover:underline" params={{ owner: user.handle }} to="/$owner">
-                  Your repositories <ArrowRight aria-hidden className="size-3.5" />
-                </Link>
-              </div>
+              <span className="font-semibold leading-6">@{user.handle}</span>
               <div className="mt-1 flex flex-wrap items-center gap-x-2 text-sm leading-5 text-muted-foreground">
-                <span>{user.email}</span>
+                <span>{email.slice(0, domain)}<wbr />{email.slice(domain)}</span>
                 {user.email_verified ? (
                   <span className="inline-flex items-center gap-1 text-xs text-success-strong">
                     <Check aria-hidden className="size-3" />
@@ -62,14 +67,14 @@ export function ProfileSection() {
             onClick={() => void clerk.signOut({ redirectUrl: '/' })}
             size="sm"
             type="button"
-            variant="secondary"
+            variant="ghost"
           >
             <LogOut />
             Sign out
           </Button>
         </div>
       </div>
-    </section>
+    </SettingsSection>
   )
 }
 

@@ -10,7 +10,7 @@ export function RouteNotFoundPage() {
   return (
     <AppShell header={<ApplicationTopbar />}>
       <PageContent>
-        <div className="mx-auto max-w-[490px] sm:pt-6">
+        <div className="max-w-[490px] sm:pt-6">
           <p className="mb-3 font-mono text-xs tracking-wider text-muted-foreground uppercase">404 · Page unavailable</p>
           <PageHeader
             title="We couldn’t open this page"

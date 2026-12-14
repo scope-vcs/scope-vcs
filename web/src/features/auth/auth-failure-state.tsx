@@ -15,14 +15,14 @@ export function AuthFailureState({ action }: { action: AuthAction }) {
   return (
     <>
       <div role="alert">
-        <h2 className="text-sm font-semibold">{label} unavailable</h2>
+        <h2 className="text-base font-semibold tracking-tight">{label} unavailable</h2>
         <p className="mt-2 text-sm leading-6 text-muted-foreground">
           {forceSignedOut
             ? `${label} is disabled in this preview. You can still browse public repositories.`
             : `The ${label.toLowerCase()} form could not load. Try again to continue.`}
         </p>
       </div>
-      <div className="mt-4 flex flex-wrap gap-3">
+      <div className="mt-5 flex flex-wrap gap-2">
         {!forceSignedOut && (
           <Button onClick={() => window.location.reload()}>Try again</Button>
         )}

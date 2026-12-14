@@ -1,6 +1,5 @@
-import { PublicFooter, PublicHeader, publicColumn } from '@/components/public-page'
+import { PublicPage } from '@/components/public-page'
 import { Button } from '@/components/ui/button'
-import { cn } from '@/lib/utils'
 import { Link, useLocation } from '@tanstack/react-router'
 import { useState, type ReactNode } from 'react'
 import type { AuthAction } from './auth-failure-state'
@@ -23,42 +22,41 @@ export function AuthLayout({
 }) {
   const creating = action === 'sign-up'
   return (
-    <div className="flex min-h-dvh flex-col bg-background text-foreground">
-      <div className={publicColumn}>
-        <PublicHeader>
-          <Button asChild variant="secondary">
-            <Link
-              params={{ _splat: '' }}
-              search={{ redirect_url: returnPath }}
-              to={creating ? '/sign-in/$' : '/sign-up/$'}
-            >
-              {creating ? 'Sign in' : 'Create account'}
-            </Link>
-          </Button>
-        </PublicHeader>
-      </div>
-      <main className={cn(publicColumn, 'flex-1 pt-9 pb-16 sm:pt-16')}>
-        <section aria-labelledby="auth-title" className="mx-auto w-full max-w-[420px] [overflow-wrap:anywhere]">
-          <h1 className="text-3xl leading-tight font-semibold tracking-[-.045em] sm:text-4xl" id="auth-title">
+    <PublicPage actions={(
+      <Button asChild size="sm" variant="secondary">
+        <Link
+          params={{ _splat: '' }}
+          search={{ redirect_url: returnPath }}
+          to={creating ? '/sign-in/$' : '/sign-up/$'}
+        >
+          {creating ? 'Sign in' : 'Create account'}
+        </Link>
+      </Button>
+    )}>
+      <section
+        aria-labelledby="auth-title"
+        className="grid max-w-[420px] items-start gap-7 py-10 [overflow-wrap:anywhere] md:max-w-[900px] md:grid-cols-[1fr_minmax(0,420px)] md:gap-12 md:py-[12vh]"
+      >
+        <header>
+          <h1 className="text-3xl leading-tight font-semibold tracking-[-.045em] text-balance lg:text-4xl" id="auth-title">
             {creating ? 'Create your account' : 'Sign in to Scope'}
           </h1>
-          <p className="mt-2 mb-7 text-[15px] leading-6 text-muted-foreground">
+          <p className="mt-3 max-w-[35ch] text-[15px] leading-6 text-pretty text-muted-foreground">
             {creating && 'Your first repository starts private. You choose what to share. '}
             {(!creating || returnPath !== '/') && `Continue to ${authDestination(returnPath)}.`}
           </p>
+        </header>
+        <div className="min-w-0">
           {children}
           {creating && (
-            <p className="mt-5 border-t border-border pt-4 text-[13px] leading-5 text-muted-foreground">
+            <p className="mt-5 text-[13px] leading-5 text-pretty text-muted-foreground">
               By creating an account, you agree to the{' '}
               <Link className="text-success-strong hover:underline" to="/terms">Terms of service</Link> and{' '}
               <Link className="text-success-strong hover:underline" to="/privacy">Privacy policy</Link>.
             </p>
           )}
-        </section>
-      </main>
-      <div className={publicColumn}>
-        <PublicFooter />
-      </div>
-    </div>
+        </div>
+      </section>
+    </PublicPage>
   )
 }
