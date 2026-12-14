@@ -203,6 +203,7 @@ function GitHubWorkflowRunHeader({
       name={run.workflow_name}
       onFailure={onFailure}
       onRetry={onRetry}
+      runId={params.run_id}
     >
       <SeparatedMetaItem>
         <RunHeaderStatus state={result.state}>
