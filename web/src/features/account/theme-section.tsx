@@ -4,10 +4,7 @@ export function ThemeSection() {
   const preference = useThemePreference()
   return (
     <section aria-labelledby="theme-title" className="flex flex-wrap items-center justify-between gap-3" id="theme">
-      <div>
-        <h2 className="text-lg font-semibold tracking-tight" id="theme-title">Theme</h2>
-        <p className="text-[13px] text-muted-foreground">Saved in this browser.</p>
-      </div>
+      <h2 className="text-lg font-semibold tracking-tight" id="theme-title">Browser theme</h2>
       <div aria-label="Theme" className="flex gap-5 border-b border-border" role="group">
         {THEME_PREFERENCES.map(({ label, value }) => (
           <button

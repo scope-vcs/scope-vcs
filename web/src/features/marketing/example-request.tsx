@@ -4,7 +4,6 @@ import { ChevronDown, CircleCheck } from 'lucide-react'
 const quickstart = {
   id: 'quickstart',
   name: 'Quickstart',
-  topic: 'Setup guide',
   outcome: 'The example ran with a new account.',
   evidence: 'New account → key created → example completed',
   folders: ['docs/', 'sdk/'],
@@ -23,7 +22,6 @@ const quickstart = {
 const checkout = {
   id: 'checkout',
   name: 'Checkout',
-  topic: 'Payment retries',
   outcome: 'Two attempts. One charge.',
   evidence: 'Order 1842 → connection lost → retry → 1 charge',
   folders: ['sdk/', 'web/', 'api/'],
@@ -49,7 +47,6 @@ const checkout = {
 const webhooks = {
   id: 'webhooks',
   name: 'Webhooks',
-  topic: 'Failed deliveries',
   outcome: 'A 503 triggered a second delivery.',
   evidence: 'Attempt 1 → HTTP 503 → retry → HTTP 200',
   folders: ['sdk/', 'api/', 'jobs/'],
@@ -84,12 +81,11 @@ function changeSummary({ changes }: Example) {
 }
 
 export function ExampleRequest({ example }: { example: Example }) {
-  const { name, folders, ask, reply, changes } = example
+  const { ask, reply, changes } = example
   return (
-    <section className="grid gap-5 py-8 sm:grid-cols-2 sm:gap-8" id="example-request" aria-label="Example request">
+    <section className="grid gap-4 border-t border-border py-6 sm:grid-cols-2 sm:gap-8" id="example-request" aria-label="Example request">
       <div>
-        <div className="view-label">{name} · {folders.length} folders</div>
-        <h2 className="mt-3 max-w-[23ch] text-2xl leading-tight font-semibold tracking-tight">{ask}</h2>
+        <h2 className="max-w-[23ch] text-2xl leading-tight font-semibold tracking-tight">{ask}</h2>
       </div>
       <div className="min-w-0">
         <p className="text-[15px] leading-6">{reply}</p>
@@ -98,7 +94,7 @@ export function ExampleRequest({ example }: { example: Example }) {
         </p>
         <details className="group">
           <summary className="flex min-h-11 cursor-pointer flex-wrap items-center gap-x-3 text-sm hover:underline">
-            Inspect example evidence
+            View example diff
             <ChevronDown aria-hidden className="size-4 group-open:rotate-180" />
           </summary>
           <p className="mb-3 font-mono text-xs leading-5">{example.evidence}</p>

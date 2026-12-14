@@ -1,5 +1,5 @@
 import { FileWorkbench } from '@/components/file-workbench'
-import { WorkbenchBar, WorkbenchPane } from '@/components/page-header'
+import { PageRail, WorkbenchBar, WorkbenchPane } from '@/components/page-header'
 import { PendingSurface } from '@/components/pending-surface'
 import { BlockSkeleton } from '@/components/ui/skeleton'
 import { CloneButton } from './repo-clone-dropdown'
@@ -12,8 +12,6 @@ import {
   SourceTabStripSkeleton,
 } from './repository-code-skeletons'
 import { useLoadedRepoLayout } from './repo-layout-context'
-import { hasRepositoryAbout, RepositoryAbout } from './repository-about'
-import { RepositoryLanguageBar } from './repository-language-bar'
 import { RepositoryLatestActivityPending } from './repository-latest-activity'
 
 export function RepositoryCodePending() {
@@ -24,28 +22,16 @@ export function RepositoryCodePending() {
 }
 
 function RepositoryHomePending() {
-  const repo = useLoadedRepoLayout()?.repo ?? null
   return (
-    <WorkbenchPane>
-      <WorkbenchBar
-        actions={(
-          <>
-            <BlockSkeleton className="h-8 w-16" />
-            <CloneButton disabled />
-            <BlockSkeleton className="h-8 w-32" />
-          </>
-        )}
-        summary={repo && hasRepositoryAbout(repo) ? <RepositoryAbout repo={repo} /> : undefined}
-        title="Home"
-        titleHidden
-      />
-      <RepositoryLanguageBar languages={null} />
-      <section aria-label="Repository README">
-        <PendingSurface className="min-h-[220px]" label="Loading repository README">
-          <ReadmeSkeleton />
-        </PendingSurface>
-      </section>
-    </WorkbenchPane>
+    <>
+      <PageRail className="flex h-14 items-center justify-between">
+        <BlockSkeleton className="h-6 w-20" />
+        <BlockSkeleton className="h-8 w-44" />
+      </PageRail>
+      <PendingSurface className="min-h-[220px] border-t border-border" label="Loading repository README">
+        <ReadmeSkeleton />
+      </PendingSurface>
+    </>
   )
 }
 

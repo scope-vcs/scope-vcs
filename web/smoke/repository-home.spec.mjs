@@ -4,15 +4,16 @@ import { assertMobileFilesCollapsed, baseUrl, repoPath, requestRepoPath, waitFor
 
 const viewport = { width: 1280, height: 900 }
 
-test('Home shows visible updates and the README before opening the file tree', async () => {
+test('Home opens the visible README before the file tree and keeps updates accessible', async () => {
   await withPage(requestRepoPath, async (page) => {
     const readme = page.getByRole('region', { name: 'Repository README' })
     await readme.locator('article h1').waitFor()
-    await page.getByRole('button', { name: 'Languages: Markdown 100.0%', exact: true }).waitFor()
     assert.equal(await page.getByLabel('Repository file navigator').count(), 0)
-    const updates = page.getByRole('region', { name: 'Latest updates' })
-    await updates.getByRole('link').first().waitFor()
-    assert.match(await updates.getByRole('link').first().getAttribute('href'), /\/updates\//)
+    const updates = page.getByRole('button', { name: 'Updates', exact: true })
+    await waitForClientHydration(updates)
+    await updates.click()
+    await page.getByRole('option', { name: /Document release flow/ }).waitFor()
+    await page.keyboard.press('Escape')
     assert.equal(await page.getByRole('link', { name: 'Manage access' }).count(), 0)
     assert.equal(await page.getByRole('alert').count(), 0)
     assert.equal(await page.getByRole('button', { name: 'Request public feedback' }).count(), 0)
@@ -22,10 +23,28 @@ test('Home shows visible updates and the README before opening the file tree', a
     await page.waitForURL((url) => url.pathname === `${requestRepoPath}/code`)
     await page.getByRole('tab', { name: 'README.md', exact: true }).waitFor()
     await page.getByLabel('Repository file navigator').waitFor()
+    await page.getByRole('button', { name: 'Languages: Markdown 100.0%', exact: true }).waitFor()
     await page.goto(`${baseUrl}${repoPath}/code?file=src%2Fapp.ts`)
     await page.getByRole('tab', { name: 'src/app.ts', exact: true }).waitFor()
     await page.locator('pre code').filter({ hasText: 'export function greet' }).waitFor()
   }, { viewport })
+})
+
+test('the repository HTML leads Home and its clone popover stays on a narrow screen', async () => {
+  await withPage(repoPath, async (page) => {
+    const preview = page.locator('iframe[title="README.html preview"]')
+    await preview.waitFor()
+    const bounds = await preview.boundingBox()
+    assert.ok(bounds.y < 220)
+    assert.equal(bounds.width, await page.getByRole('main').evaluate(element => element.clientWidth))
+    const clone = page.getByRole('button', { name: 'Clone', exact: true })
+    await waitForClientHydration(clone)
+    await clone.click()
+    const panel = page.getByRole('dialog', { name: 'Clone the Public view' })
+    await panel.waitFor()
+    const box = await panel.boundingBox()
+    assert.ok(box.x >= 0 && box.x + box.width <= 320)
+  }, { viewport: { width: 320, height: 740 } })
 })
 
 test('central search opens files, keeps the open file, and honors keyboard rules', async () => {

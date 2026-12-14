@@ -11,7 +11,7 @@ type HistoryRowCommit = Pick<
   'change_count' | 'logical_commit_id' | 'message'
 >
 
-const REVIEWED_PUSH_ID = /^rv_push_([0-9a-f]{40})$/
+const COMMIT_ID = /^(?:rv_push_)?([0-9a-f]{32,64})$/
 
 export function historyRowLabels(commit: HistoryRowCommit) {
   const title = historyCommitTitle(commit)
@@ -45,7 +45,7 @@ export function historyEntryKindLabel(kind: HistoryEntryKind) {
 }
 
 export function compactHistorySourceId(sourceId: string) {
-  const sha = REVIEWED_PUSH_ID.exec(sourceId)?.[1]
+  const sha = COMMIT_ID.exec(sourceId)?.[1]
   return sha === undefined ? sourceId : sha.slice(0, 12)
 }
 

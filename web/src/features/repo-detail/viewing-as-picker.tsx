@@ -8,13 +8,11 @@ import type { ReactElement } from 'react'
 
 export function ViewingAsPicker({
   compact = false,
-  heading = false,
   onChange,
   options,
   value,
 }: {
   compact?: boolean
-  heading?: boolean
   onChange: (view: ViewId) => void
   options: readonly ViewDefinition[]
   value: ViewId
@@ -27,16 +25,16 @@ export function ViewingAsPicker({
       <ViewingAsTooltip name={current.name}>
         <Button
           {...menu.triggerProps}
-          className={cn('max-w-48', compact && 'h-7 gap-1 px-2 text-xs', heading && '-ml-2 h-auto max-w-full px-2 text-3xl font-semibold tracking-tight')}
+          className={cn('max-w-48', compact && 'h-7 gap-1 px-2 text-xs')}
           size="sm"
           type="button"
-          variant={heading ? 'ghost' : 'secondary'}
+          variant="secondary"
         >
-          {!heading && <Eye aria-hidden="true" className="size-3.5 text-muted-foreground" />}
+          <Eye aria-hidden="true" className="size-3.5 text-muted-foreground" />
           <span className="truncate"><span className="sr-only">Viewing as </span>{current.name}</span>
           <ChevronDown
             aria-hidden="true"
-            className={cn('size-3.5 text-muted-foreground transition-transform', heading && 'size-5', menu.open && 'rotate-180')}
+            className={cn('size-3.5 text-muted-foreground transition-transform', menu.open && 'rotate-180')}
           />
         </Button>
       </ViewingAsTooltip>

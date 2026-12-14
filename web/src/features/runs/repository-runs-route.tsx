@@ -149,11 +149,9 @@ function RunsCiEmptyState({
             <span>Connect GitHub</span>
           </Button>
         ) : undefined}
-        description={offer.kind === 'connect' ? RUNS_COME_FROM_GITHUB
-          : github.configured ? 'GitHub Actions runs will appear here when a workflow starts.'
-            : 'GitHub Actions is unavailable on this server.'}
         icon={<TerminalSquare />}
-        title="No runs yet"
+        title={offer.kind === 'connect' ? 'GitHub Actions isn’t connected'
+          : github.configured ? 'No workflow runs yet' : 'GitHub Actions is unavailable on this server'}
       />
       {error && <PageErrorAlert title="GitHub could not be opened">{error}</PageErrorAlert>}
     </div>
@@ -163,8 +161,6 @@ function RunsCiEmptyState({
 type RunsCiOffer =
   | { kind: 'none' }
   | { kind: 'connect'; canConnect: boolean }
-
-const RUNS_COME_FROM_GITHUB = 'Runs come from this project’s GitHub Actions workflows once GitHub is connected.'
 
 function runsCiOffer({
   configured,

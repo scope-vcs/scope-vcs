@@ -15,6 +15,9 @@ import {
   RepositoryFileDependenciesToggle,
   useRepositoryFileDependencies,
 } from './repository-file-dependencies-panel'
+import { RepositoryLanguageBar } from './repository-language-bar'
+import { useRepoLanguages } from './use-repo-languages'
+import { viewingAsSearch } from './viewing-as'
 import { RepositoryLatestActivity } from './repository-latest-activity'
 import { RepositoryRequestStrip, RepositoryUpdateStrip } from './repository-version-strip'
 import type { RepositoryVersion } from './repository-version'
@@ -39,7 +42,7 @@ export function RepoCodePage({
   version: RepositoryVersion
 }) {
   const workspaceTabs = useWorkspaceTabs({ activeId: selectedPath })
-  const { options, view } = useViewingAs()
+  const { options, view, reader } = useViewingAs()
   const views = useRepoViews()
   const dependencies = useRepositoryFileDependencies({ params, repo, selectedPath, version })
 
@@ -64,7 +67,7 @@ export function RepoCodePage({
             <Link
               className="flex shrink-0 items-center gap-1 rounded text-[13px] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
               params={params}
-              search={{}}
+              search={viewingAsSearch(view, reader)}
               to="/$owner/$repo"
             >
               <ArrowLeft aria-hidden="true" className="size-3.5" />
@@ -75,7 +78,7 @@ export function RepoCodePage({
         )}
         title="Code"
       />
-      {version.kind === 'main' && <RepositoryLatestActivity params={params} repo={repo} />}
+      {version.kind === 'main' && <MainActivity params={params} repo={repo} />}
       {version.kind === 'request' && <RepositoryRequestStrip params={params} repo={repo} requestId={version.id} />}
       {version.kind === 'update' && <RepositoryUpdateStrip entryId={version.id} params={params} repo={repo} selectedPath={selectedPath} />}
       <RepositoryCodeView
@@ -92,6 +95,16 @@ export function RepoCodePage({
         workspaceTabs={workspaceTabs}
       />
     </WorkbenchPane>
+  )
+}
+
+function MainActivity({ params, repo }: { params: RepoParams; repo: ReadableRepoSummary }) {
+  const languages = useRepoLanguages({ params, repo })
+  return (
+    <>
+      <RepositoryLatestActivity params={params} repo={repo} />
+      <RepositoryLanguageBar languages={languages.value} />
+    </>
   )
 }
 
