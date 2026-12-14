@@ -1,4 +1,4 @@
-import { Popover } from '@/components/ui/popover'
+import { RequestDisclosure } from '../detail/request-disclosure'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { ChevronDown, GitPullRequest } from 'lucide-react'
@@ -19,9 +19,7 @@ export function RequestReviewBots({
   const summary = requestReviewSummary(bots)
   if (!summary) return null
   return (
-    <Popover
-      align="auto"
-      className="max-h-[min(26rem,60vh)] w-[min(26rem,calc(100vw-2rem))] overflow-y-auto p-1"
+    <RequestDisclosure
       label="Review bots"
       renderPanel={() => (
         <>

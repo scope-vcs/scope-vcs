@@ -11,6 +11,7 @@ import { diffStatWithChanges } from '@/lib/diff-stat'
 import { resourceErrorMessage, useCachedResource } from '@/lib/use-cached-resource'
 import { cn } from '@/lib/utils'
 import { loadRepoContent } from '@/routes/-repo-code-actions'
+import { useAuth } from '@clerk/tanstack-react-start'
 import { Link, useLocation, useSearch } from '@tanstack/react-router'
 import { Eye, File, GitBranch, GitPullRequest, History, MessageCircleQuestion } from 'lucide-react'
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
@@ -54,7 +55,8 @@ export function RepositorySearch({ params, repo }: { params: RepoParams; repo: R
   const routeSearch = useSearch({ strict: false })
   const [, , section, requestId] = pathname.split('/').filter(Boolean)
   const browsingCode = section === 'code'
-  const hasRequestFilter = section === 'requests' && (requestId !== undefined || repo.access.actor !== 'Public')
+  const { isSignedIn } = useAuth()
+  const hasRequestFilter = section === 'requests' && (requestId !== undefined || isSignedIn === true || repo.access.actor !== 'Public' || repo.lifecycle_state !== 'Ready')
   const version = useMemo(
     () => repositoryVersion(parseRepositoryVersionSearch(routeSearch)),
     [routeSearch],

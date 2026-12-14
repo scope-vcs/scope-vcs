@@ -1,3 +1,4 @@
+import { reviewRevisionFor } from '../changes/request-review-checkpoint'
 import type { RepoLiveState, RepoParams } from '@/api/types'
 import type {
   RequestChecksResponse,
@@ -13,17 +14,13 @@ import { EmptyState } from '@/components/empty-state'
 import { PageContent } from '@/components/page-header'
 import { Button } from '@/components/ui/button'
 import { Link } from '@tanstack/react-router'
-import { ArrowLeft, ShieldQuestion, UserRound, UserRoundMinus, CirclePlay } from 'lucide-react'
+import { ArrowLeft, ShieldQuestion, CirclePlay } from 'lucide-react'
 import {
   type ReactNode,
-  useLayoutEffect,
   useMemo,
   useState,
   useId,
-  useCallback,
-  useSyncExternalStore,
 } from 'react'
-import { mainScrollContainer } from '@/components/main-content'
 import type { RequestActionCommand, RequestActionResult } from './request-actions-api'
 import type {
   AuthorizeRequestAutoMergeInput,
@@ -189,30 +186,14 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
     repo: params.repo,
     request_id: request.id,
   }), [params.owner, params.repo, request.id])
-  const [lifecycleBar, setLifecycleBar] = useState<HTMLDivElement | null>(null)
-  const actionClearance = useElementHeight(lifecycleBar)
-  useLayoutEffect(() => {
-    const main = mainScrollContainer()
-    if (!main) return
-    main.style.setProperty('--request-action-clearance', `${actionClearance}px`)
-    return () => {
-      main.style.removeProperty('--request-action-clearance')
-    }
-  }, [actionClearance])
   const dependencyDiff = useRepositoryRequestDependencyDiff({
     params,
     repo: live.repo,
     request,
     viewerId,
   })
-  const attention = workspace?.selected?.attention
-  const head = request.change?.head_oid
   const matchingChecks = currentRequestChecks(state)
-  const revision = state.auto_merge
-  const reviewRevision = head && state.viewer && live.repo.access.actor !== 'Public' &&
-    revision.request_id === request.id && revision.head_oid === head && revision.revision_id
-    ? { head, id: revision.revision_id, storageKey: `scope.review:${identity}` }
-    : null
+  const reviewRevision = reviewRevisionFor(state, identity, live.repo.access.actor === 'Public')
 
   async function saveDescription(nextDescription: string, expectedDescription: string) {
     await updateDescription({
@@ -235,6 +216,26 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
         <RequestDetailHeader
           actions={
             <>
+              <RequestDetailsMenu
+                actions={requestActions}
+                key={identity}
+                loadRatings={loadRatings}
+                onRate={rateRequest}
+                params={requestParams}
+                ratingsIdentity={identity}
+                detail={state.detail}
+              >
+                {activity.identity && <RequestActivityTimeline activity={activity} params={{ ...params, requestId: request.id }} />}
+                <RequestMoreMenu
+                  actions={requestActions}
+                  changeCommands={publicAsk ? null : sections.changeCommands}
+                  disabled={requestActions.pending !== null || autoMerge.pending !== null}
+                  key={request.id}
+                  params={params}
+                  request={request}
+                  resolvedBy={state.detail.links.resolved_by}
+                />
+              </RequestDetailsMenu>
               {sections.changes ? (
                 <RequestChangesMenu
                   activity={activity}
@@ -244,44 +245,8 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
                   params={{ ...params, requestId: request.id }}
                 />
               ) : null}
-              <RequestDetailsMenu
-                actions={requestActions}
-                key={identity}
-                loadRatings={loadRatings}
-                onRate={rateRequest}
-                params={requestParams}
-                ratingsIdentity={identity}
-                detail={state.detail}
-              />
-              {workspace && attention?.can_claim ? (
-                <Button disabled={workspace.pending} onClick={() => workspace.act({ action: 'claim' })} size="sm" type="button" variant="secondary">
-                  <UserRound />
-                  I’ll review this
-                </Button>
-              ) : null}
-              {workspace && attention?.can_release ? (
-                <Button disabled={workspace.pending} onClick={() => workspace.act({ action: 'release' })} size="sm" type="button" variant="secondary">
-                  <UserRoundMinus />
-                  Release
-                </Button>
-              ) : null}
-              <RequestMoreMenu
-                actions={requestActions}
-                changeCommands={publicAsk ? null : sections.changeCommands}
-                disabled={requestActions.pending !== null || autoMerge.pending !== null}
-                key={request.id}
-                params={params}
-                request={request}
-                resolvedBy={state.detail.links.resolved_by}
-              />
             </>
           }
-          activity={activity.identity ? (
-            <RequestActivityTimeline
-              activity={activity}
-              params={{ ...params, requestId: request.id }}
-            />
-          ) : null}
           backLink={(
             <Link
               className="flex w-fit items-center gap-1.5 rounded py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
@@ -301,12 +266,21 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
               {state.viewer && (live.repo.access.actor === 'Public' || request.author_user_id === state.viewer.id) && (
                 <RequestContribution detail={state.detail} params={params} scope={scope} viewer={state.viewer.id} />
               )}
+              <RequestStackContext key={request.id} detail={state.detail} params={params} childrenLoading={childrenLoading} childrenError={workspace?.childrenError} onLoadChildren={() => { void loadChildren() }} />
+              {sections.checks && !matchingChecks && (
+                <p className="text-xs text-warning-strong">No CI results for this head.</p>
+              )}
+              <RequestChecksSection
+                checks={sections.checks ? matchingChecks : null}
+                error={sections.checks ? checks.error : null}
+                extraItem={dependencyDiff ? <RepositoryRequestDependencyDiffTrigger diff={dependencyDiff} /> : null}
+                extraPanel={dependencyDiff ? <RepositoryRequestDependencyDiffPanel diff={dependencyDiff} /> : null}
+                params={params}
+              />
               {sections.checks && matchingChecks ? <RequestCiApproval controller={checks} key={identity} /> : null}
               <RequestLifecycleActions
                 actions={requestActions}
                 autoMerge={autoMerge}
-                className="fixed inset-x-0 bottom-0 z-30 justify-end border-t border-border bg-background px-(--app-inset) py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] min-[701px]:static min-[701px]:border-0 min-[701px]:bg-transparent min-[701px]:p-0"
-                ref={setLifecycleBar}
                 request={request}
                 viewerId={state.viewer?.id ?? 'anonymous'}
               />
@@ -322,17 +296,6 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
           </p>
         ) : null}
         <RequestResolvedBy params={params} progress={sections.resolution} requests={state.detail.links.resolved_by} />
-        <RequestStackContext key={request.id} detail={state.detail} params={params} childrenLoading={childrenLoading} childrenError={workspace?.childrenError} onLoadChildren={() => { void loadChildren() }} />
-        {sections.checks && !matchingChecks && (
-          <p className="px-(--app-inset) py-2 text-xs text-warning-strong">No CI results for this head.</p>
-        )}
-        <RequestChecksSection
-          checks={sections.checks ? matchingChecks : null}
-          error={sections.checks ? checks.error : null}
-          extraItem={dependencyDiff ? <RepositoryRequestDependencyDiffTrigger diff={dependencyDiff} /> : null}
-          extraPanel={dependencyDiff ? <RepositoryRequestDependencyDiffPanel diff={dependencyDiff} /> : null}
-          params={params}
-        />
         <div className="min-w-0 pt-4">
           <RequestDescription
             ask={request.ask ? { asker: asker && requestAskerName(asker), text: request.ask.text_markdown } : null}
@@ -441,17 +404,4 @@ function ResolutionProgress({ progress }: { progress: RequestResolutionProgress 
       <span className="tabular-nums">{progress.label}</span>
     </p>
   )
-}
-
-function useElementHeight(element: HTMLElement | null) {
-  const subscribe = useCallback(
-    (notify: () => void) => {
-      if (!element) return () => {}
-      const observer = new ResizeObserver(notify)
-      observer.observe(element)
-      return () => observer.disconnect()
-    },
-    [element],
-  )
-  return useSyncExternalStore(subscribe, () => element?.getBoundingClientRect().height ?? 0, () => 0)
 }

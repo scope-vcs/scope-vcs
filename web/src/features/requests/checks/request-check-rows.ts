@@ -29,11 +29,9 @@ export type RequestChecksSummary = {
   startError: { text: string; failed: boolean } | null
   attention: RequestCheckRow[]
   all: RequestCheckRow[]
-  track: RequestCheckRow[]
 }
 
 const ATTENTION_ORDER: Partial<Record<RunTone, number>> = { danger: 0, running: 1, waiting: 2 }
-const TRACK_ORDER: Record<RunTone, number> = { danger: 0, success: 1, running: 2, waiting: 3, inert: 4 }
 
 function requestCheckRow(check: RequestCheckResponse): RequestCheckRow {
   const result = check.status
@@ -93,9 +91,8 @@ export function requestChecksSummary(checks: RequestChecksResponse): RequestChec
       : { text: `The last attempt failed: ${push.error}`, failed: false }
     : null
 
-  const track = [...all].sort((a, b) => TRACK_ORDER[a.tone] - TRACK_ORDER[b.tone])
 
-  return { status, counts: counts.length ? counts.join(' · ') : null, startError, attention, all, track }
+  return { status, counts: counts.length ? counts.join(' · ') : null, startError, attention, all }
 }
 
 export function requestListedChecks({ attention, all }: Pick<RequestChecksSummary, 'attention' | 'all'>) {

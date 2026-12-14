@@ -10,7 +10,7 @@ import type { RateRequestInput } from '@/api/requests'
 import { AbsoluteTimestamp } from '@/components/timestamp'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Popover } from '@/components/ui/popover'
+import { RequestDisclosure } from './request-disclosure'
 import { shortOid } from '@/lib/short-oid'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { ChevronDown, Copy } from 'lucide-react'
@@ -18,6 +18,7 @@ import { useState, type ReactNode } from 'react'
 import { copyText } from '@/lib/clipboard'
 import { useViewingAs } from '../../repo-detail/use-viewing-as'
 import { useRepoViews } from '../../repo-detail/repo-layout-context'
+import { authorRecordSummary } from './request-author-record-model'
 import { requestAuthorRoleLabel, requestViewLabel } from './request-labels'
 import { useRequestWorkspace } from '../workspace/request-workspace-context'
 import { DetailsRow, detailsRowClass } from './request-details-layout'
@@ -28,6 +29,7 @@ import { requestRatingsResource } from './request-ratings-resource'
 import type { RequestActionController } from './use-request-actions'
 
 type RequestDetailsProps = {
+  children: ReactNode
   actions: RequestActionController
   loadRatings: (signal: AbortSignal) => Promise<RequestRatingsResponse>
   onRate: (input: RateRequestInput) => Promise<RequestRatingResponse>
@@ -39,9 +41,7 @@ type RequestDetailsProps = {
 export function RequestDetailsMenu(props: RequestDetailsProps) {
   const ratingDraft = useRatingDraft()
   return (
-    <Popover
-      align="auto"
-      className="max-h-[calc(100dvh-8rem)] w-[min(22rem,calc(100vw-2rem))] overflow-y-auto p-0"
+    <RequestDisclosure
       label="Request details"
       renderPanel={() => <RequestDetails {...props} ratingDraft={ratingDraft} />}
       renderTrigger={(trigger) => (
@@ -54,10 +54,11 @@ export function RequestDetailsMenu(props: RequestDetailsProps) {
   )
 }
 
-function RequestDetails({ actions, loadRatings, onRate, params, ratingDraft, ratingsIdentity, detail }: RequestDetailsProps & { ratingDraft: RatingDraft }) {
+function RequestDetails({ actions, children, loadRatings, onRate, params, ratingDraft, ratingsIdentity, detail }: RequestDetailsProps & { ratingDraft: RatingDraft }) {
   const { request } = detail
   const workspace = useRequestWorkspace()
   const attention = workspace?.selected?.request.id === request.id ? workspace.selected.attention : null
+  const claimAction = attention?.can_claim ? 'claim' : attention?.can_release ? 'release' : null
   const views = useRepoViews()
   const { view, options, select } = useViewingAs()
   const ratings = useCachedResource({
@@ -67,50 +68,61 @@ function RequestDetails({ actions, loadRatings, onRate, params, ratingDraft, rat
     resource: requestRatingsResource,
   })
   return (
-    <div className="text-xs">
-      <DetailsGroup>
-        {request.permissions.can_edit_identity && <EditTitle actions={actions} key={request.title} request={request} />}
-        {!request.ask || request.author_user_id ? (
-          <DetailsRow label="Author">{requestAuthorRoleLabel(request)}</DetailsRow>
-        ) : null}
-        <DetailsRow label="Handle">{request.handle}</DetailsRow>
-        <DetailsRow label="View">{view !== request.view && options.some(option => option.id === request.view)
-          ? <button className="text-left underline" onClick={() => select(request.view)} type="button">Switch page to {views.name(request.view)} view</button>
-          : requestViewLabel(request, views)}</DetailsRow>
-        <DetailsRow label="Submitted"><AbsoluteTimestamp value={request.submitted_at_unix} /></DetailsRow>
-      </DetailsGroup>
-
-      {workspace && attention && (attention.can_restore || attention.can_set_aside) && (
-        <div className="flex flex-wrap gap-x-5 gap-y-2 px-3 py-2">
-          {attention.can_restore && <Button disabled={workspace.pending} onClick={() => workspace.act({ action: 'restore' })} size="sm" type="button" variant="ghost">Restore</Button>}
-          {attention.can_set_aside && <Button className="-mx-1.5 px-1.5 text-xs" disabled={workspace.pending} onClick={() => workspace.act({ action: 'settle' })} size="sm" type="button" variant="ghost">Set aside</Button>}
-        </div>
-      )}
-
-      {requestShowsInvitees(request, views) ? (
-        <DetailsGroup>
-          <RequestInvitees actions={actions} request={request} />
-        </DetailsGroup>
-      ) : null}
-
-      {request.change && request.permissions.can_read_change && (
-        <ChangeDetails change={request.change} detail={detail} />
-      )}
-
-      <DetailsGroup>
-        {ratings.value ? (
-          <RequestRatingsSection draft={ratingDraft} initial={ratings.value} onRate={onRate} params={params} />
-        ) : (
-          <DetailsRow
-            action={ratings.error ? <Button className="h-6 px-1.5 text-xs" onClick={ratings.retry} size="sm" type="button" variant="ghost">Try again</Button> : null}
-            label="Ratings"
-          >
-            <span className="text-muted-foreground" role={ratings.error ? 'alert' : 'status'}>
-              {ratings.error ?? 'Loading…'}
-            </span>
+    <div className="text-[13px]">
+      <details open>
+        <summary>Request</summary>
+        <div className="py-1 sm:pl-4">
+          {request.permissions.can_edit_identity && <EditTitle actions={actions} key={request.title} request={request} />}
+          {!request.ask || request.author_user_id ? (
+            <DetailsRow label="Author">{requestAuthorRoleLabel(request)}</DetailsRow>
+          ) : null}
+          {detail.author_record && (
+            <DetailsRow label="Track record">
+              {authorRecordSummary(detail.author_record)}
+            </DetailsRow>
+          )}
+          <DetailsRow action={<CopyButton label="handle" value={request.handle} />} label="Handle">{request.handle}</DetailsRow>
+          <DetailsRow label="View">{view !== request.view && options.some(option => option.id === request.view)
+            ? <button className="text-left underline" onClick={() => select(request.view)} type="button">Switch page to {views.name(request.view)} view</button>
+            : requestViewLabel(request, views)}</DetailsRow>
+          <DetailsRow label={request.submitted_at_unix ? 'Submitted' : 'Created'}>
+            <AbsoluteTimestamp value={request.submitted_at_unix ?? request.created_at_unix} />
           </DetailsRow>
-        )}
-      </DetailsGroup>
+          {(detail.claimer ?? claimAction) && (
+            <DetailsRow label="Reviewer" action={workspace && claimAction && (
+              <Button disabled={workspace.pending} onClick={() => workspace.act({ action: claimAction })} size="sm" type="button" variant="ghost">
+                {claimAction === 'claim' ? 'I’ll review this' : 'Release'}
+              </Button>
+            )}>
+              {detail.claimer?.handle ?? 'Unclaimed'}
+            </DetailsRow>
+          )}
+          {requestShowsInvitees(request, views) && <RequestInvitees actions={actions} request={request} />}
+          {ratings.value ? (
+            <RequestRatingsSection draft={ratingDraft} initial={ratings.value} onRate={onRate} params={params} />
+          ) : (
+            <DetailsRow
+              action={ratings.error ? <Button className="h-6 px-1.5 text-xs" onClick={ratings.retry} size="sm" type="button" variant="ghost">Try again</Button> : null}
+              label="Ratings"
+            >
+              <span className="text-muted-foreground" role={ratings.error ? 'alert' : 'status'}>
+                {ratings.error ?? 'Loading…'}
+              </span>
+            </DetailsRow>
+          )}
+        </div>
+      </details>
+      {request.change && request.permissions.can_read_change && (
+        <details>
+          <summary>Git and checkout</summary>
+          <ChangeDetails change={request.change} detail={detail} />
+        </details>
+      )}
+      <div className="mt-2 flex flex-wrap items-center gap-1">
+        {workspace && attention?.can_restore && <Button disabled={workspace.pending} onClick={() => workspace.act({ action: 'restore' })} size="sm" type="button" variant="ghost">Restore</Button>}
+        {workspace && attention?.can_set_aside && <Button disabled={workspace.pending} onClick={() => workspace.act({ action: 'settle' })} size="sm" type="button" variant="ghost">Set aside</Button>}
+        {children}
+      </div>
     </div>
   )
 }
@@ -119,7 +131,7 @@ function ChangeDetails({ change, detail }: { change: RequestChangeResponse; deta
   const { request, stack_navigation: { parent } } = detail
   const reviewBase = change.base.kind === 'main' ? change.base.review_base_oid : change.base.head_oid
   return (
-    <DetailsGroup>
+    <div className="py-1 sm:pl-4">
       <DetailsRow action={<CopyButton label="branch" value={change.branch_name} />} label="Branch">
         <code title={change.branch_name}>{change.branch_name}</code>
       </DetailsRow>
@@ -134,7 +146,7 @@ function ChangeDetails({ change, detail }: { change: RequestChangeResponse; deta
           <code title={parent.request.handle}>{shortOid(parent.request.head_oid)}</code>
         </DetailsRow>
       )}
-      <DetailsRow label="Main ancestor">
+      <DetailsRow action={<CopyButton label="main ancestor" value={change.main_ancestor_oid} />} label="Main ancestor">
         <code className="font-mono">{shortOid(change.main_ancestor_oid)}</code>
         {change.main_ancestor_oid === reviewBase ? <span className="ml-1.5 text-muted-foreground">same as base</span> : null}
       </DetailsRow>
@@ -150,12 +162,8 @@ function ChangeDetails({ change, detail }: { change: RequestChangeResponse; deta
           <Copy aria-hidden="true" className="mx-1.5 size-3" />
         </button>
       )}
-    </DetailsGroup>
+    </div>
   )
-}
-
-function DetailsGroup({ children }: { children: ReactNode }) {
-  return <section className="px-3 py-2">{children}</section>
 }
 
 function CopyButton({ label, value }: { label: string; value: string }) {

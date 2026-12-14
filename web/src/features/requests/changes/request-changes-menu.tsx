@@ -4,13 +4,14 @@ import { PanelState } from '@/components/empty-state'
 import { PendingSurface } from '@/components/pending-surface'
 import { RelativeTimestamp } from '@/components/timestamp'
 import { Button } from '@/components/ui/button'
-import { Popover } from '@/components/ui/popover'
+import { RequestDisclosure } from '../detail/request-disclosure'
 import { TextSkeleton } from '@/components/ui/skeleton'
 import {
   type DiffStat,
   diffStatFilesLabel,
   diffStatLabel,
   diffStatWithChanges,
+  exactCount,
 } from '@/lib/diff-stat'
 import { shortOid } from '@/lib/short-oid'
 import { useHydrated } from '@/lib/use-hydrated'
@@ -25,7 +26,7 @@ import {
 import { REQUEST_ACTIVITY_PAGE_SIZE } from '../discussion/request-discussion-api'
 import { actorHandle } from '../detail/request-actor'
 
-type ReviewRevision = { id: string; head: string; storageKey: string }
+import { readReview, ReviewCheckpoint, type ReviewRevision } from './request-review-checkpoint'
 
 type RequestRouteParams = { owner: string; repo: string; requestId: string }
 
@@ -40,52 +41,48 @@ export function RequestChangesMenu({
   revision: ReviewRevision | null
   params: RequestRouteParams
 }) {
-  const [reviewed, setReviewed] = useState(() => {
-    try {
-      return revision ? localStorage.getItem(revision.storageKey) : null
-    } catch {
-      return null
-    }
-  })
+  const [reviewed, setReviewed] = useState(() => readReview(revision))
   const changed = useHydrated() && reviewed && revision && reviewed !== revision.id
   const changes = diffStatWithChanges(diffStat)
+  const link = (
+    <Button asChild className={activity.identity ? 'rounded-r-none' : undefined} size="sm" variant="secondary">
+      <Link aria-label={changes ? `Changes: ${diffStatLabel(changes)}` : undefined} params={params} search={(current) => ({ view: current.view })} to="/$owner/$repo/requests/$requestId/changes">
+        <GitCommit className="request-changes-icon" /> Changes
+        {changes && (
+          <span aria-hidden className="request-changes-stat-exact font-mono font-normal">
+            {changes.additions > 0 && <span className="text-success">+{exactCount(changes.additions)}</span>}
+            {changes.deletions > 0 && <span className="ml-1 text-danger">−{exactCount(changes.deletions)}</span>}
+          </span>
+        )}
+      </Link>
+    </Button>
+  )
   return (
     <>
-      <div className="inline-flex items-center">
-        <Button asChild size="sm" variant="secondary">
-          <Link aria-label={changes ? `Changes: ${diffStatLabel(changes)}` : undefined} params={params} search={(current) => ({ view: current.view })} to="/$owner/$repo/requests/$requestId/changes">
-            {changes ? (
-              <>
-                <DiffStatSummary className="request-changes-stat-exact font-normal" detail="lines" stat={changes} />
-                <DiffStatSummary className="request-changes-stat-compact font-normal" detail="compact" stat={changes} />
-              </>
-            ) : <><GitCommit /> Changes</>}
-          </Link>
-        </Button>
-        {activity.identity && (
-          <Popover
-            align="auto"
-            className="w-[min(30rem,calc(100vw-2rem))] p-0"
-            label="Request changes"
-            renderPanel={(close) => (
-              <RequestChangesMenuPanel
-                activity={activity}
-                changes={changes}
-                onNavigate={close}
-                onReview={setReviewed}
-                params={params}
-                reviewed={reviewed}
-                revision={revision}
-              />
-            )}
-            renderTrigger={(props) => (
-              <Button aria-label="Revisions" className="border-l border-border" size="icon-sm" title="Revisions" type="button" variant="ghost" {...props}>
+      {activity.identity ? (
+        <RequestDisclosure
+          label="Request changes"
+          renderPanel={(close) => (
+            <RequestChangesMenuPanel
+              activity={activity}
+              changes={changes}
+              onNavigate={close}
+              onReview={setReviewed}
+              params={params}
+              reviewed={reviewed}
+              revision={revision}
+            />
+          )}
+          renderTrigger={(props) => (
+            <span className="inline-flex items-center">
+              {link}
+              <Button aria-label="Revisions" className="rounded-l-none" size="icon-sm" title="Revisions" type="button" variant="secondary" {...props}>
                 <ChevronDown />
               </Button>
-            )}
-          />
-        )}
-      </div>
+            </span>
+          )}
+        />
+      ) : link}
       {changed && <span className="text-xs font-medium text-warning-strong" role="status">Updated since your review</span>}
     </>
   )
@@ -118,7 +115,6 @@ function RequestChangesMenuPanel({
   })
   const pushes = useMemo(() => requestRevisionPushes(resource.value?.events ?? []), [resource.value])
   const matches = useMemo(() => searchRequestRevisionPushes(pushes, query), [pushes, query])
-  const [saveError, setSaveError] = useState(false)
   const latestId = pushes[0]?.id
   const current = revision && latestId === revision.id && pushes[0]?.newHeadOid === revision.head && !resource.error && !resource.refreshing
   const lastReviewed = pushes.find((push) => push.id === reviewed)
@@ -160,22 +156,9 @@ function RequestChangesMenuPanel({
       {revision && current && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
           <span className="text-muted-foreground">
-            {saveError ? 'Could not save your review on this device.'
-              : reviewed === revision.id ? 'Reviewed on this device'
-                : reviewed && !lastReviewed ? 'Your last review is outside this history.'
-                  : 'Saved in this browser only.'}
+            {reviewed && !lastReviewed ? 'Your last review is outside this history.' : 'Saved in this browser only.'}
           </span>
-          {reviewed !== revision.id && (
-            <Button onClick={() => {
-              try {
-                localStorage.setItem(revision.storageKey, revision.id)
-                onReview(revision.id)
-                setSaveError(false)
-              } catch {
-                setSaveError(true)
-              }
-            }} size="sm" type="button" variant="secondary">Mark reviewed · {shortOid(revision.head)}</Button>
-          )}
+          <ReviewCheckpoint revision={revision} onReview={onReview} />
         </div>
       )}
       {resource.status === 'failed' ? (

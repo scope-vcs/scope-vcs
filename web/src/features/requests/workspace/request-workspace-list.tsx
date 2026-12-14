@@ -6,20 +6,16 @@ import type {
 } from '@/api/types.generated'
 import { Button } from '@/components/ui/button'
 import { BlockSkeleton, TextSkeleton } from '@/components/ui/skeleton'
-import { DiffStatSummary } from '@/components/diff-stat'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { diffStatWithChanges } from '@/lib/diff-stat'
 import { useHydrated } from '@/lib/use-hydrated'
 import { deepEqual } from '@/lib/structural-sharing'
 import { useStableCallback } from '@/lib/use-stable-callback'
 import { useUnixClock } from '@/lib/use-unix-clock'
 import { cn } from '@/lib/utils'
 import { Link } from '@tanstack/react-router'
-import { Check, Layers, LoaderCircle, Undo2, UserRound, UserRoundMinus } from 'lucide-react'
+import { Check, ChevronRight, LoaderCircle, Undo2, UserRound, UserRoundMinus } from 'lucide-react'
 import { memo, useRef, useState, type CSSProperties } from 'react'
 import type { RequestAttentionCommand } from './request-attention-api'
-import { RequestAuthorRecord } from '../detail/request-author-record'
-import { authorRecordTokens } from '../detail/request-author-record-model'
 import { RequestStatusGlyph } from '../detail/request-status-glyph'
 import { RequestTitleTooltip } from './request-title-tooltip'
 import {
@@ -43,7 +39,6 @@ import './request-workspace-stack.css'
 import { RequestSnoozeMenu } from './request-snooze-menu'
 
 const REQUEST_STACK_FOLD_MS = 100
-const REQUEST_STACK_DOTS = 5
 const REVIEW_REASONS: ReadonlySet<RequestAttentionReason> = new Set(['invited', 'claimed', 'unclaimed', 'claimed_elsewhere'])
 
 export type QueueRow = { item: RequestQueueItemResponse; section: RequestQueueSection }
@@ -219,9 +214,7 @@ const RequestWorkspaceRow = memo(function RequestWorkspaceRow({
   const status = requestStatusLabel(item, hydrated)
   const action = attention.reason === 'authored' ? undefined : REQUEST_NEXT_STEP_ACTIONS[item.next_step]
   const handle = REVIEW_REASONS.has(attention.reason) ? actorHandle(author) : null
-  const recordTokens = handle && item.author_record ? authorRecordTokens(item.author_record) : []
   const stackParent = requestStackParentLabel(item)
-  const diffStat = diffStatWithChanges(request.diff_stat)
   const canSetAside = section === 'active' && attention.can_set_aside
   const actions = [
     { action: 'settle', label: 'Settle', icon: Check, visible: canSetAside },
@@ -303,7 +296,7 @@ const RequestWorkspaceRow = memo(function RequestWorkspaceRow({
                   {request.title}
                 </span>
                 <span className="sr-only" suppressHydrationWarning>
-                  {[handle, ...recordTokens.map(({ tip }) => tip), status, action, stackParent].filter(Boolean).map((detail) => `, ${detail}`)}
+                  {[handle, status, action, stackParent].filter(Boolean).map((detail) => `, ${detail}`)}
                 </span>
               </Link>
             )}
@@ -343,7 +336,6 @@ const RequestWorkspaceRow = memo(function RequestWorkspaceRow({
           {handle && (
             <span className="request-workspace-row-author">
               <span aria-hidden="true">{handle}</span>
-              <RequestAuthorRecord tokens={recordTokens} />
             </span>
           )}
           {descendants.length > 0 && (
@@ -372,22 +364,14 @@ const RequestWorkspaceRow = memo(function RequestWorkspaceRow({
                   }}
                   type="button"
                 >
-                  <Layers aria-hidden="true" />
-                  <span aria-hidden="true">{descendants.length}</span>
-                  <span aria-hidden="true" className="request-workspace-stack-dots">
-                    {descendants.slice(0, REQUEST_STACK_DOTS).map(({ request, next_step }) => (
-                      <i data-step={next_step} key={request.id} />
-                    ))}
-                  </span>
+                  <ChevronRight aria-hidden className={stackOpen ? 'rotate-90' : undefined} />
+                  {descendants.length} following
                 </button>
               </TooltipTrigger>
               <TooltipContent>
                 {descendants.length} stacked {descendants.length === 1 ? 'request' : 'requests'}
               </TooltipContent>
             </Tooltip>
-          )}
-          {diffStat && (
-            <DiffStatSummary className="request-workspace-row-diff-stat" detail="compact" stat={diffStat} />
           )}
         </div>
       </div>

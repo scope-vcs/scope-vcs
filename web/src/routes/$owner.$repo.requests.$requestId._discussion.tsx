@@ -196,8 +196,8 @@ function RequestDiscussionLayout() {
   )
   return (
     <>
-      {detail}
       {choices && <RequestStackChoices requests={choices.open} more={choices.more} params={repoParams} onClose={() => setChoices(null)} />}
+      {detail}
     </>
   )
 }

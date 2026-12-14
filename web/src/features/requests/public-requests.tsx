@@ -67,7 +67,16 @@ export function PublicRequests({
       <>
         {page.requests.map(({ request }) => (
           <Link className={rowClass} key={request.id} params={{ ...params, requestId: request.id }} to="/$owner/$repo/requests/$requestId">
-            {request.title}
+            <span>
+              {request.title}
+              {request.stack_parent && (
+                <span className="block text-xs text-muted-foreground">
+                  {request.stack_parent.kind === 'available'
+                    ? `Follows ${request.stack_parent.request.title}`
+                    : 'Earlier request unavailable'}
+                </span>
+              )}
+            </span>
             {request.state !== 'Open' && <span className="max-w-[42%] shrink-0 text-right text-xs text-muted-foreground">{request.state}</span>}
           </Link>
         ))}

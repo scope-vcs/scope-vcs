@@ -1,16 +1,14 @@
 import type { RepoParams } from '@/api/types'
 import type { RequestChecksResponse, RequestDetailResponse } from '@/api/types.generated'
 import { RelativeTimestamp } from '@/components/timestamp'
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import { Globe, LockKeyhole } from 'lucide-react'
+import type { ReactNode } from 'react'
+import { useRepoViews } from '../../repo-detail/repo-layout-context'
+import { requestAskerName, requestAskOriginLabel } from './request-detail-model'
 import { Link } from '@tanstack/react-router'
-import { Globe } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
 import { requestChecksSummary, requestFailedCheck } from '../checks/request-check-rows'
 import { actorHandle } from './request-actor'
-import { authorRecordSummary } from './request-author-record-model'
-import { requestAskerName, requestAskOriginLabel } from './request-detail-model'
 import { FACT_LINK_CLASS, LinkedRequestLink } from './request-fact-link'
-import { RequestAuthorRecordSummary } from './request-author-record'
 import {
   REQUEST_LINK_WORDS,
   requestCloseReasonLabel,
@@ -21,146 +19,89 @@ import {
 import { FeedbackLabel } from '../public-requests'
 import { RequestStateMark } from './request-state-mark'
 
-const DETAIL_CLASS = 'text-sm leading-6 text-muted-foreground'
+const DETAIL_CLASS = 'min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]'
 
 export function RequestDetailHeader({
-  actions,
-  activity,
-  backLink,
-  checks,
-  detail: { asker, author, author_record: authorRecord, claimer, closer, links, request },
-  params,
-  ownerInvitation,
-  stateActions,
+  actions, backLink, checks, detail, params, ownerInvitation, stateActions,
 }: {
   actions: ReactNode
-  activity: ReactNode
   backLink: ReactNode
   checks: RequestChecksResponse | null
   detail: RequestDetailResponse
   params: RepoParams
-  ownerInvitation?: boolean
+  ownerInvitation: boolean
   stateActions: ReactNode
 }) {
-  const closed = request.closed_at_unix !== null
-  const publicNote = checks && request.permissions.can_read_change && !closed ? requestPublicChecksNote(checks) : null
+  const { asker, author, closer, links, request, stack_navigation: navigation } = detail
+  const views = useRepoViews()
+  const privateDraft = request.state === 'Draft' && request.author_role === 'Public' && !request.ask
+  const publicNote = checks && request.permissions.can_read_change && !request.closed_at_unix ? requestPublicChecksNote(checks) : null
+  const parent = navigation.parent?.kind === 'available' ? navigation.parent.request : null
+  const waiting = request.change?.stack_status === 'waiting_for_parent' &&
+    (request.mergeability.status === 'WaitingForParent' || request.mergeability.status === 'NotMaintainer')
+  const Visibility = request.view === views.anyone && !privateDraft ? Globe : LockKeyhole
 
   return (
-    <header className="request-detail-header px-(--app-inset) pb-2 pt-3 min-[701px]:pt-6">
-      <nav aria-label="Request navigation" className="mb-3 min-[701px]:hidden">{backLink}</nav>
+    <header className="request-detail-header px-(--app-inset) pt-3 min-[701px]:pt-5">
+      <nav aria-label="Request navigation" className="mb-2 min-[701px]:hidden">{backLink}</nav>
       {ownerInvitation && <FeedbackLabel />}
-      <h1 className="min-w-0 break-words text-[28px] font-semibold leading-[1.15] tracking-[-0.025em] sm:text-[30px]">
+      <h1 className="text-[24px] leading-[1.2] font-semibold tracking-[-0.035em] [overflow-wrap:anywhere] sm:text-[30px]">
         {request.title}
       </h1>
-      {!ownerInvitation && <div className="request-detail-header-state mt-4">
-        <div className="flex min-w-0 items-center gap-2">
-          <RequestStateMark mark={requestStateMark(request)} />
-          <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5">
-            <span className="text-[17px] font-semibold leading-6 tracking-[-0.012em]">
+      <div className="request-detail-header-facts">
+        <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground [overflow-wrap:anywhere]">
+          <span className="font-medium text-foreground">{request.ask && asker ? requestAskerName(asker) : actorHandle(author)}</span>
+          {request.ask ? 'asked' : null}
+          <RelativeTimestamp value={request.ask?.asked_at_unix ?? request.submitted_at_unix ?? request.created_at_unix} />
+          <span className="inline-flex items-center gap-1">
+            <Visibility aria-hidden className="size-3.5 shrink-0" />
+            {privateDraft ? 'Author and invitees only' : views.name(request.view)}
+          </span>
+        </span>
+        {actions}
+      </div>
+      {request.ask?.origin.kind === 'github_issue' && (
+        <a className={`${FACT_LINK_CLASS} text-xs`} href={request.ask.origin.source_url} rel="noreferrer" target="_blank">
+          {requestAskOriginLabel(request.ask.origin)}
+        </a>
+      )}
+      {links.resolves.map((resolved) => (
+        <p className="mt-1 text-sm [overflow-wrap:anywhere]" key={resolved.id}>
+          {REQUEST_LINK_WORDS.resolves} <LinkedRequestLink params={params} request={resolved} />
+        </p>
+      ))}
+      {!ownerInvitation && (
+        <div className="request-decision">
+          {waiting ? (
+            <span className="text-warning-strong [overflow-wrap:anywhere]">
+              {parent ? <>Merge “<LinkedRequestLink params={params} request={parent} />” first</> : 'Waiting for an earlier request'}
+            </span>
+          ) : (
+            <span className="inline-flex min-w-0 items-center gap-2 font-medium">
+              <RequestStateMark mark={requestStateMark(request)} />
               {requestMergeabilityLabel(request)}
             </span>
-            {request.closed_at_unix !== null ? (
-              <span className={`${DETAIL_CLASS} min-w-0 [overflow-wrap:anywhere]`}>
-                {closer ? <>by <span className="text-foreground">{closer.handle}</span>{' '}</> : null}
-                <RelativeTimestamp value={request.closed_at_unix} />
-                {links.close_named ? (
-                  <>
-                    , {request.close_reason === 'duplicate' ? REQUEST_LINK_WORDS.duplicateOf : REQUEST_LINK_WORDS.fixedBy}{' '}
-                    <LinkedRequestLink params={params} request={links.close_named} />
-                  </>
-                ) : request.close_reason ? `, ${requestCloseReasonLabel(request.close_reason)}` : null}
-              </span>
-            ) : request.merged_at_unix !== null
-              ? <RelativeTimestamp className={DETAIL_CLASS} value={request.merged_at_unix} />
-              : checks && request.mergeability.status === 'ChecksFailed'
-                ? <FailedCheckLink checks={checks} params={params} />
-                : null}
-            {activity}
-          </div>
-        </div>
-        <div className="request-detail-header-actions">{stateActions}</div>
-      </div>}
-      <div className="request-detail-header-facts mt-2">
-        <div className="request-detail-header-meta min-w-0 text-xs leading-5 text-muted-foreground">
-          {request.ask ? (
-            <>
-              <span className="flex flex-wrap items-baseline gap-x-1.5">
-                <span className="font-mono text-foreground">{request.handle}</span>
-                {asker ? <span className="font-medium text-foreground">{requestAskerName(asker)}</span> : null}
-                <span>asked</span>
-                <RelativeTimestamp value={request.ask.asked_at_unix} />
-              </span>
-              {request.ask.origin.kind === 'github_issue' ? (
-                <span>
-                  from{' '}
-                  <a className={FACT_LINK_CLASS} href={request.ask.origin.source_url} rel="noreferrer" target="_blank">
-                    {requestAskOriginLabel(request.ask.origin)}
-                  </a>
-                </span>
-              ) : null}
-              {author ? <span>working on it: <span className="text-foreground">{author.handle}</span></span> : null}
-              {claimer ? <span>reviewing: <span className="text-foreground">{claimer.handle}</span></span> : null}
-            </>
-          ) : (
-            <span className="flex flex-wrap items-baseline gap-x-1.5">
-              <span className="font-medium text-foreground">{actorHandle(author)}</span>
-              {authorRecord ? <RequestAuthorRecordSummary handle={actorHandle(author)} summary={authorRecordSummary(authorRecord)} /> : null}
-              {closed ? null : (
-                <>
-                  <span>opened</span>
-                  <RelativeTimestamp value={request.submitted_at_unix ?? request.created_at_unix} />
-                </>
-              )}
-              {claimer ? (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span>reviewing:</span>
-                  <span className="text-foreground">{claimer.handle}</span>
-                </>
-              ) : null}
-            </span>
           )}
-          {request.state === 'Draft' && request.author_role === 'Public' && !request.ask && (
-            <span>Private draft · Author and invitees only</span>
-          )}
-          {links.resolves.map((resolved) => (
-            <span className="flex min-w-0 max-w-full gap-x-1.5" key={resolved.id}>
-              {REQUEST_LINK_WORDS.resolves}
-              <LinkedRequestLink className="request-detail-header-branch truncate" params={params} request={resolved} />
+          {request.closed_at_unix !== null ? (
+            <span className={DETAIL_CLASS}>
+              {closer && <>by {closer.handle} </>}
+              <RelativeTimestamp value={request.closed_at_unix} />
+              {links.close_named ? (
+                <>, {request.close_reason === 'duplicate' ? REQUEST_LINK_WORDS.duplicateOf : REQUEST_LINK_WORDS.fixedBy}{' '}
+                  <LinkedRequestLink params={params} request={links.close_named} /></>
+              ) : request.close_reason ? `, ${requestCloseReasonLabel(request.close_reason)}` : null}
             </span>
-          ))}
-          {request.change && !closed ? (
-            <span className="request-detail-header-branch truncate font-mono" title={request.change.branch_name}>{request.change.branch_name}</span>
-          ) : null}
-          {ownerInvitation && activity}
-          {publicNote ? <PublicChecksLabel note={publicNote} /> : null}
+          ) : request.merged_at_unix !== null
+            ? <RelativeTimestamp className={DETAIL_CLASS} value={request.merged_at_unix} />
+            : checks && request.mergeability.status === 'ChecksFailed'
+              ? <FailedCheckLink checks={checks} params={params} />
+              : null}
+          {request.ask && author && <span>In progress by {author.handle}</span>}
+          {stateActions}
+          {publicNote && <p className="basis-full text-warning-strong">{publicNote}</p>}
         </div>
-        <div className="request-detail-header-actions">{actions}</div>
-      </div>
+      )}
     </header>
-  )
-}
-
-function PublicChecksLabel({ note }: { note: string }) {
-  const [open, setOpen] = useState(false)
-  return (
-    <TooltipProvider delayDuration={0}>
-      <Tooltip onOpenChange={setOpen} open={open}>
-        <TooltipTrigger asChild onClick={(event) => {
-          event.preventDefault()
-          setOpen(true)
-        }}>
-          <button
-            className="inline-flex items-center gap-1 rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-            type="button"
-          >
-            <Globe aria-hidden="true" className="size-3.5" />
-            Public
-          </button>
-        </TooltipTrigger>
-        <TooltipContent>{note}</TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
   )
 }
 

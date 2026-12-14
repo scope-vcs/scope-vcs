@@ -10,6 +10,7 @@ import { Search } from 'lucide-react'
 import { isTypingTarget, overlayIsOpen } from '@/lib/keyboard-target'
 import { RequestCreateDialog } from './request-create-dialog'
 import { requestBacklogPageLoader, requestQueueLoaders } from '@/routes/-request-workspace-actions'
+import { useRepositorySearch } from '../../repo-search/repository-search-context'
 import { useRepoLayout, useRepoViews } from '../../repo-detail/repo-layout-context'
 import { repoResourceScope } from '../../repo-detail/repo-resource-scope'
 import { RepoViewingAsPicker, useViewingAs } from '../../repo-detail/use-viewing-as'
@@ -41,17 +42,19 @@ export function RequestsPage({ children, params }: { children: ReactNode; params
   const { repo } = useRepoLayout()
   const { anyone } = useRepoViews()
   const { view } = useViewingAs()
+  const publicIndex = useParams({ strict: false, select: (params) => !params.requestId })
+  const publicCloneUrl = isLoaded && !userId && repo.access.actor === 'Public' && repo.lifecycle_state === 'Ready' ? repo.git_remote_url : null
   const scope = isLoaded ? repoResourceScope(repo, userId ?? null) : null
   return (
     <RequestWorkspaceContent
-      key={JSON.stringify([scope, view])}
+      key={JSON.stringify([scope, view, Boolean(publicCloneUrl && publicIndex)])}
       feedbackAction={isSignedIn && repo.lifecycle_state === 'Ready' && repo.access.actor === 'Owner' && anyone && (
         <PublicFeedbackDialog key={anyone} publicView={anyone} repo={`${repo.owner_handle}/${repo.name}`} />
       )}
       identity={scope}
       maintainer={repo.access.actor !== 'Public'}
       params={params}
-      publicCloneUrl={isLoaded && !userId && repo.access.actor === 'Public' && repo.lifecycle_state === 'Ready' ? repo.git_remote_url : null}
+      publicCloneUrl={publicCloneUrl}
       version={String(repo.change_version)}
     >
       {children}
@@ -89,8 +92,10 @@ function RequestWorkspaceContent({
     const timer = window.setTimeout(() => setSearch(query.trim()), 220)
     return () => window.clearTimeout(timer)
   }, [query])
+  const repositorySearch = useRepositorySearch()
   const focusSearch = useEffectEvent(() => {
     if (selectedId && window.matchMedia('(max-width: 700px)').matches) {
+      if (publicCloneUrl) return repositorySearch.open('requests', query)
       void navigate({ to: '/$owner/$repo/requests', params, search: (current) => ({ view: current.view }) })
         .then(() => input.current?.focus())
     } else {
