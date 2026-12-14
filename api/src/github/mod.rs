@@ -39,6 +39,7 @@ pub(crate) struct GitHubApp {
     git_url: String,
     installation_tokens: Mutex<HashMap<u64, client::InstallationToken>>,
     rate_limit_pauses: rate_limit_pauses::RateLimitPauses,
+    review_thread_pauses: rate_limit_pauses::RateLimitPauses,
 }
 
 impl GitHubApp {
@@ -82,6 +83,9 @@ impl GitHubApp {
             oauth_authorize_url,
             git_url: git_url.trim_end_matches('/').to_string(),
             installation_tokens: Mutex::default(),
+            review_thread_pauses: rate_limit_pauses::RateLimitPauses::new(std::sync::Arc::new(
+                crate::persistence::unix_now,
+            )),
             rate_limit_pauses: rate_limit_pauses::RateLimitPauses::new(std::sync::Arc::new(
                 crate::persistence::unix_now,
             )),
@@ -90,6 +94,7 @@ impl GitHubApp {
 
     #[cfg(test)]
     pub(crate) fn with_rate_limit_clock(mut self, now_unix: rate_limit_pauses::UnixClock) -> Self {
+        self.review_thread_pauses = rate_limit_pauses::RateLimitPauses::new(now_unix.clone());
         self.rate_limit_pauses = rate_limit_pauses::RateLimitPauses::new(now_unix);
         self
     }

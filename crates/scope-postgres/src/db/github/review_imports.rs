@@ -28,7 +28,7 @@ use sea_orm::{ConnectionTrait, DatabaseTransaction, FromQueryResult, Transaction
 
 #[cfg(test)]
 mod tests;
-mod thread_resolutions;
+pub(in crate::db) mod thread_resolutions;
 
 use thread_resolutions::record_github_resolution_applied;
 

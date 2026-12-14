@@ -4,6 +4,7 @@ mod m0147_native_push_receipts;
 mod m0148_native_history;
 mod m0149_slab_replacement;
 mod m0150_request_attachment_binding_history;
+mod m0151_github_thread_resolutions;
 
 #[cfg(test)]
 pub(crate) use baseline::schema_inventory;
@@ -45,6 +46,7 @@ fn migration_registry() -> Vec<Box<dyn MigrationTrait>> {
         Box::new(m0148_native_history::Migration),
         Box::new(m0149_slab_replacement::Migration),
         Box::new(m0150_request_attachment_binding_history::Migration),
+        Box::new(m0151_github_thread_resolutions::Migration),
     ]
 }
 

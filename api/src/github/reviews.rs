@@ -76,9 +76,9 @@ const REVIEW_THREAD_QUERY: &str = "query($id: ID!) { node(id: $id) { \
 
 const PULL_REQUEST_THREADS_QUERY: &str = "query($owner: String!, $name: String!, \
     $number: Int!, $after: String) { repository(owner: $owner, name: $name) { \
-    pullRequest(number: $number) { reviewThreads(first: 100, after: $after) { \
+    databaseId pullRequest(number: $number) { state headRefOid reviewThreads(first: 100, after: $after) { \
     pageInfo { hasNextPage endCursor } \
-    nodes { id isResolved resolvedBy { databaseId } \
+    nodes { id isResolved viewerCanResolve resolvedBy { databaseId } \
     comments(first: 1) { nodes { fullDatabaseId } } } } } } }";
 
 #[derive(Deserialize)]
@@ -97,12 +97,15 @@ struct PullRequestThreadsData {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ThreadsRepository {
+    database_id: u64,
     pull_request: Option<ThreadsPullRequest>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ThreadsPullRequest {
+    state: String,
+    head_ref_oid: String,
     review_threads: ThreadsPage,
 }
 
@@ -123,6 +126,8 @@ struct PageInfo {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ListedThread {
+    #[serde(default)]
+    viewer_can_resolve: bool,
     id: String,
     is_resolved: bool,
     resolved_by: Option<ListedResolver>,
@@ -364,38 +369,54 @@ impl GitHubApp {
         }))
     }
 
+    async fn review_thread_token(&self, installation_id: u64) -> Result<Option<String>, ApiError> {
+        self.review_thread_pauses.check(installation_id)?;
+        let token = self.installation_token(installation_id).await;
+        self.review_thread_pauses.note(installation_id, token)
+    }
+
     pub(crate) async fn pull_request_review_threads(
         &self,
         installation_id: u64,
         full_name: &str,
+        repository_id: u64,
         number: u64,
-    ) -> Result<Vec<GitHubReviewThreadState>, ApiError> {
+    ) -> Result<(Option<String>, Vec<GitHubReviewThreadState>), ApiError> {
         let Some((owner, name)) = full_name.split_once('/') else {
-            return Ok(Vec::new());
+            return Ok((None, Vec::new()));
         };
-        let Some(token) = self.installation_token(installation_id).await? else {
-            return Ok(Vec::new());
+        let Some(token) = self.review_thread_token(installation_id).await? else {
+            return Ok((None, Vec::new()));
         };
         let mut threads = Vec::new();
+        let mut open_head = None;
         let mut after = None::<String>;
         loop {
             let variables = serde_json::json!({ "owner": owner, "name": name, "number": number, "after": after });
             let reading = || format!("list the review threads of {full_name}#{number}");
             let query = PULL_REQUEST_THREADS_QUERY;
             let data = self.graphql::<PullRequestThreadsData>(&token, query, variables, reading);
-            let Some(page) = data
-                .await?
+            let Some(pull) = self
+                .review_thread_pauses
+                .note(installation_id, data.await)?
                 .and_then(|data| data.repository)
+                .filter(|repository| repository.database_id == repository_id)
                 .and_then(|repository| repository.pull_request)
-                .map(|pull_request| pull_request.review_threads)
             else {
-                return Ok(threads);
+                return Ok((None, threads));
             };
+            let head = (pull.state == "OPEN").then_some(pull.head_ref_oid);
+            if after.is_some() && head != open_head {
+                return Ok((None, threads));
+            }
+            open_head = head;
+            let page = pull.review_threads;
             threads.extend(
                 page.nodes
                     .into_iter()
                     .map(|thread| GitHubReviewThreadState {
                         node_id: thread.id,
+                        viewer_can_resolve: thread.viewer_can_resolve,
                         root_comment_id: thread.comments.and_then(ThreadComments::root_comment_id),
                         resolver_github_account_id: thread
                             .resolved_by
@@ -405,9 +426,45 @@ impl GitHubApp {
             );
             match page.page_info.end_cursor {
                 Some(cursor) if page.page_info.has_next_page => after = Some(cursor),
-                _ => return Ok(threads),
+                _ => return Ok((open_head, threads)),
             }
         }
+    }
+
+    pub(crate) async fn resolve_review_thread(
+        &self,
+        installation_id: u64,
+        node_id: &str,
+    ) -> Result<(), ApiError> {
+        const MUTATION: &str = "mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { id isResolved } } }";
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Resolution {
+            resolve_review_thread: Option<Payload>,
+        }
+        #[derive(Deserialize)]
+        struct Payload {
+            thread: Option<ListedThread>,
+        }
+        let failed = || unavailable(format!("GitHub did not confirm resolution of {node_id}"));
+        let token = self
+            .review_thread_token(installation_id)
+            .await?
+            .ok_or_else(failed)?;
+        let result = self
+            .graphql::<Resolution>(
+                &token,
+                MUTATION,
+                serde_json::json!({ "id": node_id }),
+                || format!("resolve review thread {node_id}"),
+            )
+            .await;
+        self.review_thread_pauses
+            .note(installation_id, result)?
+            .and_then(|data| data.resolve_review_thread?.thread)
+            .filter(|thread| thread.id == node_id && thread.is_resolved)
+            .map(drop)
+            .ok_or_else(failed)
     }
 
     pub(crate) async fn repository_permission(

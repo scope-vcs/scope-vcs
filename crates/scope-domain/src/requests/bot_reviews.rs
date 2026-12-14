@@ -6,8 +6,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 
 mod codex_state;
-use codex_state::CODEX_REVIEW_BOT_LOGIN;
-pub use codex_state::CodexReviewState;
+pub use codex_state::{CODEX_REVIEW_BOT_LOGIN, CodexReviewState};
 
 pub const REVIEW_BOT_START_DEADLINE_SECS: u64 = 30 * 60;
 pub const ENDED_PULL_REQUEST_BOT_WATCH_SECS: u64 = 30 * 60;

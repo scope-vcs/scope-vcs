@@ -2,7 +2,7 @@ use crate::after_commit::{AfterCommit, Wakeup};
 use crate::use_cases::request_checks::GatedHead;
 use crate::{
     error::ApiError, github::pull_requests::PullRequestCallError, persistence::unix_now,
-    state::AppState, use_cases::github::review_imports::queue_missed_thread_resolutions,
+    state::AppState, use_cases::github::review_imports::sync_thread_resolutions,
 };
 use scope_domain::{
     requests::{
@@ -33,15 +33,8 @@ pub(crate) async fn reconcile_due_review_bot_statuses(
         .await?;
     let claimed = due.len();
     for reconcile in due {
-        if let Err(error) = queue_missed_thread_resolutions(state, &reconcile).await {
-            tracing::warn!(
-                request_id = reconcile.request_id,
-                error = %error.operator_diagnostic(),
-                "reading review thread resolutions from GitHub failed"
-            );
-        }
         let next_at_unix = now_unix.saturating_add(RECONCILE_EVERY_SECS);
-        let (statuses, next_at_unix) = match read_statuses(state, &reconcile, now_unix).await {
+        let (statuses, next_at_unix) = match sync_reviews(state, &reconcile, now_unix).await {
             Ok(statuses) => (statuses, next_at_unix),
             Err(PullRequestCallError::RateLimited { retry_at_unix }) => (None, retry_at_unix),
             Err(error) => {
@@ -68,11 +61,21 @@ pub(crate) async fn reconcile_due_review_bot_statuses(
     Ok(claimed)
 }
 
-async fn read_statuses(
+async fn sync_reviews(
     state: &AppState,
     reconcile: &GitHubReviewBotReconcile,
     now_unix: u64,
 ) -> Result<Option<Vec<GitHubReviewBotStatus>>, PullRequestCallError> {
+    if let Err(error) = sync_thread_resolutions(state, reconcile).await {
+        if let Some(retry_at_unix) = error.retry_at_unix() {
+            return Err(PullRequestCallError::RateLimited { retry_at_unix });
+        }
+        tracing::warn!(
+            request_id = reconcile.request_id,
+            error = %error.operator_diagnostic(),
+            "syncing review thread resolutions with GitHub failed"
+        );
+    }
     let Some(app) = state.github.clone() else {
         return Ok(None);
     };

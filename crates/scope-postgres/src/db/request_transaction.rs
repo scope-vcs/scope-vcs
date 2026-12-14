@@ -2,6 +2,7 @@ use super::{
     RequestStore,
     github::pull_requests::{queue_carrier_for_pushed_head, requeue_carrier},
     github::pushes::latest_github_push,
+    github::review_imports::thread_resolutions::queue_scope_resolution,
     request_access::{ensure_user_exists, lock_request_repository},
     request_auto_merge::{StoredIntent, lock_active_intent_for_request, persist_auto_merge_stop},
     request_discussion_rows::{
@@ -473,7 +474,8 @@ impl RequestTransaction {
         insert_reply(&self.tx, &mutation.reply).await?;
         save_read_state(&self.tx, &mutation.read_state).await?;
         if let Some(event) = &mutation.activity_event {
-            insert_request_event_row(&self.tx, event).await?;
+            self.save_discussion_event(&mutation.discussion, event)
+                .await?;
         }
         super::request_attention::reactivate_attention_for_activity(
             &self.tx,
@@ -509,10 +511,20 @@ impl RequestTransaction {
     pub async fn save_discussion_transition(
         &self,
         mutation: &RequestDiscussionMutation,
-    ) -> Result<(), PostgresError> {
+    ) -> Result<bool, PostgresError> {
         save_request_row(&self.tx, &mutation.request).await?;
         save_discussion(&self.tx, &mutation.discussion).await?;
-        insert_request_event_row(&self.tx, &mutation.event).await
+        self.save_discussion_event(&mutation.discussion, &mutation.event)
+            .await
+    }
+
+    async fn save_discussion_event(
+        &self,
+        discussion: &RequestDiscussion,
+        event: &RequestEvent,
+    ) -> Result<bool, PostgresError> {
+        insert_request_event_row(&self.tx, event).await?;
+        queue_scope_resolution(&self.tx, discussion, self.actor().access.is_maintainer()).await
     }
 
     async fn bind_attachments(

@@ -1,4 +1,4 @@
-use crate::after_commit::AfterCommit;
+use crate::after_commit::{AfterCommit, Wakeup};
 use crate::{
     error::ApiError,
     http::extract::find_read_access,
@@ -184,7 +184,7 @@ pub(crate) async fn transition_discussion(
         DiscussionTransition::Resolve => "event_request_discussion_resolved",
         DiscussionTransition::Reopen => "event_request_discussion_reopened",
     };
-    let discussion = persist_discussion_transition(
+    let (discussion, resolution_queued) = persist_discussion_transition(
         &state.metadata.requests(),
         TransitionRequestDiscussionCommand {
             request_id: context.request.id.clone(),
@@ -196,6 +196,9 @@ pub(crate) async fn transition_discussion(
         },
     )
     .await?;
+    if resolution_queued {
+        state.after_commit([AfterCommit::Wake(Wakeup::GitHubReviewBotStatuses)]);
+    }
     if matches!(transition, DiscussionTransition::Resolve) {
         state.after_commit([AfterCommit::Analytics(
             ProductEvent::discussion_resolved(

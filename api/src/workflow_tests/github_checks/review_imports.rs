@@ -113,6 +113,23 @@ async fn deliver_review_id(owner: &OwnerRequest, review_id: u64, head_repository
     assert_eq!(delivery.status(), StatusCode::NO_CONTENT);
 }
 
+pub(super) async fn import_bot_findings(
+    owner: &OwnerRequest,
+    login: &str,
+    head: &str,
+    ids: &[u64],
+) {
+    let author = user(77, login, "Bot");
+    owner.fake.report_pull_review(
+        review(REVIEW_ID, author.clone(), head),
+        ids.iter()
+            .map(|id| authored(line_comment(*id, head, "request.txt", None, 1), &author))
+            .collect(),
+    );
+    deliver_review(owner, GITHUB_REPOSITORY_ID).await;
+    assert_eq!(import_pass(owner).await, 1);
+}
+
 async fn threads(owner: &OwnerRequest) -> Vec<serde_json::Value> {
     let route = repo_request_action(
         TEST_REPO_OWNER,
