@@ -13,7 +13,7 @@ import { Select } from '@/components/ui/select'
 import { RunsSkeleton } from './runs-page-pending'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { cn } from '@/lib/utils'
-import { Link, useLocation, useNavigate } from '@tanstack/react-router'
+import { Link, useLocation, useNavigate, useSearch } from '@tanstack/react-router'
 import { ExternalLink, FlaskConical, LoaderCircle, TerminalSquare } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 import { useRepoLayout, useRepoScope } from '../repo-detail/repo-layout-context'
@@ -37,12 +37,6 @@ import { RUN_LINK_CLASS, RUN_REFERENCE_CLASS, RUN_REVISION_CLASS, RUN_ROW_CLASS,
 import { RunsRefreshAlert } from './runs-page-error'
 import { startRunListTiming } from './run-log-timing'
 
-declare module '@tanstack/react-router' {
-  interface HistoryState {
-    runsWorkflow?: string | null
-  }
-}
-
 export function GitHubWorkflowRunsPage({
   actionsUrl,
   initialRuns,
@@ -63,8 +57,8 @@ export function GitHubWorkflowRunsPage({
   const { repo } = useRepoLayout()
   const scope = useRepoScope(repo)
   const navigate = useNavigate()
-  const { hash, state } = useLocation()
-  const workflow = state.runsWorkflow ?? null
+  const hash = useLocation({ select: (location) => location.hash })
+  const workflow = useSearch({ from: '/$owner/$repo/runs' }).workflow ?? null
   const [loadingMore, setLoadingMore] = useState(false)
   const identity = scope ? githubWorkflowRunsIdentity(scope, workflow) : null
   const { owner, repo: repoName } = params
@@ -123,10 +117,11 @@ export function GitHubWorkflowRunsPage({
                 aria-label="Filter by workflow"
                 className="max-w-40 sm:max-w-44"
                 onChange={(event) => void navigate({
-                  to: '.',
+                  to: '/$owner/$repo/runs',
+                  params,
                   replace: true,
                   resetScroll: false,
-                  state: { runsWorkflow: event.target.value || null },
+                  search: (current) => ({ ...current, workflow: event.target.value || undefined }),
                 })}
                 value={workflow ?? ''}
               >
@@ -246,7 +241,7 @@ function GitHubWorkflowRunItem({ params, returning, row, workflow, onOpen }: {
         onFocus={onOpen}
         onPointerEnter={onOpen}
         params={{ ...params, runId: row.key }}
-        state={{ runsWorkflow: workflow }}
+        search={{ workflow: workflow ?? undefined }}
         to="/$owner/$repo/runs/$runId"
       >
         {row.name}

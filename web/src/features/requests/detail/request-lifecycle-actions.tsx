@@ -1,7 +1,7 @@
 import { Button } from '@/components/ui/button'
 import { shortOid } from '@/lib/short-oid'
 import { CheckCircle2, GitBranch, RotateCcw } from 'lucide-react'
-import { useState, type Ref } from 'react'
+import { useState } from 'react'
 import { RequestConfirmDialog } from './request-confirm-dialog'
 import { stackContinuation } from './request-stack-model'
 import { useRequestState } from './request-state-context'
@@ -21,15 +21,11 @@ type Dialog = 'attach' | 'merge' | 'submit' | null
 export function RequestLifecycleActions({
   actions,
   autoMerge,
-  className,
-  ref,
   request,
   viewerId,
 }: {
   actions: RequestActionController
   autoMerge: RequestAutoMergeController
-  className: string
-  ref: Ref<HTMLDivElement>
   request: RequestSummaryResponse
   viewerId: string
 }) {
@@ -40,6 +36,7 @@ export function RequestLifecycleActions({
   const busy = actions.pending !== null || autoMerge.pending !== null
   const permissions = request.permissions
   const canMerge = canMergeRequest(request)
+  const newHead = mergeHead !== request.change?.head_oid ? request.change?.head_oid : null
   const publicRequest = requestSubmitsForReview(request)
   const submitLabel = publicRequest ? 'Request review' : 'Mark ready'
 
@@ -52,7 +49,7 @@ export function RequestLifecycleActions({
 
   return (
     <>
-      <div className={`flex min-w-0 flex-wrap items-center gap-2 ${className}`} ref={ref}>
+      <div className="contents">
         {permissions.can_start_work ? (
           <Button disabled={busy} onClick={() => void actions.run({ action: 'start_work' })} size="sm" type="button">
             <GitBranch />
@@ -130,7 +127,7 @@ export function RequestLifecycleActions({
       </RequestConfirmDialog>
       <RequestConfirmDialog
         confirmLabel="Merge request"
-        confirmDisabled={mergeHead === null}
+        confirmDisabled={mergeHead === null || Boolean(newHead) || !canMerge || busy}
         onConfirm={async () => {
           if (mergeHead === null) return false
           const merged = await actions.run({ action: 'merge', expected_head_oid: mergeHead })
@@ -145,7 +142,11 @@ export function RequestLifecycleActions({
         <div className="grid max-h-[50dvh] gap-2 overflow-y-auto [overflow-wrap:anywhere]">
           <p>This merges “{request.title}” into main.</p>
           <p className="font-mono text-xs">{mergeHead ? shortOid(mergeHead) : null} → main</p>
-          <AfterMerge />
+          {newHead ? (
+            <p className="text-warning-strong" role="alert">
+              A new push arrived ({shortOid(newHead)}). Cancel and review Changes before merging.
+            </p>
+          ) : <AfterMerge />}
         </div>
       </RequestConfirmDialog>
     </>

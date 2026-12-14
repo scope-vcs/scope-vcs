@@ -5,10 +5,8 @@ import {
   LineSkeleton,
   type LineSkeletonLength,
 } from '@/components/ui/skeleton'
-import { useAuth } from '@clerk/tanstack-react-start'
 import { useParams } from '@tanstack/react-router'
 import { REQUEST_DISCUSSION_CONTENT_CLASS } from './request-content-layout'
-import { RequestChecksPending } from '../checks/request-checks-pending'
 import { ChildRoutesPending } from '@/components/child-routes-pending'
 import { RequestChangesBodyPending } from '../changes/request-changes-body-pending'
 import { RequestChangesScreen } from '../changes/request-changes-screen'
@@ -21,27 +19,18 @@ const PENDING_THREADS: { id: string; length: LineSkeletonLength }[] = [
 ]
 
 export function RequestDetailPagePending() {
-  const { isSignedIn } = useAuth()
   return (
     <PendingSurface label="Loading request">
       <div className="w-full">
         <header className="request-detail-header px-(--app-inset) pb-2 pt-3 min-[701px]:pt-6">
           <TextSkeleton className="mb-3 py-1 min-[701px]:hidden" length="short" size="meta" />
           <TextSkeleton length="xlong" size="heading" />
-          <div className="request-detail-header-state mt-4">
-            <BlockSkeleton className="h-6 w-40 rounded-md" />
-            {isSignedIn ? <BlockSkeleton className="hidden h-7 w-20 min-[701px]:block" /> : null}
+          <div className="request-detail-header-facts">
+            <TextSkeleton className="h-5 py-1" length="medium" size="meta" />
+            <BlockSkeleton className="h-8 w-32" />
           </div>
-          <div className="request-detail-header-facts mt-2">
-            <TextSkeleton className="h-5 py-1" length="long" size="meta" />
-            <div className="request-detail-header-actions">
-              <BlockSkeleton className="h-7 w-44" />
-              <BlockSkeleton className="h-7 w-24" />
-              <BlockSkeleton className="size-7" />
-            </div>
-          </div>
+          <BlockSkeleton className="mt-3 h-11 w-full" />
         </header>
-        <RequestChecksPending />
         <div className="min-w-0 pt-4">
           <section className="min-w-0 border-b border-border px-(--app-inset) pb-5">
             <TextSkeleton className="h-6 py-1" length="xlong" />
@@ -53,11 +42,6 @@ export function RequestDetailPagePending() {
             />
           </div>
         </div>
-        {isSignedIn ? (
-          <div className="fixed inset-x-0 bottom-0 z-30 flex justify-end gap-2 border-t border-border bg-background px-(--app-inset) py-3 min-[701px]:hidden">
-            <BlockSkeleton className="h-7 w-20" />
-          </div>
-        ) : null}
       </div>
     </PendingSurface>
   )

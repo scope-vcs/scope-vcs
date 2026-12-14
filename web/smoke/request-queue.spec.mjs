@@ -23,6 +23,8 @@ test('public repository requests route is anonymously readable', async () => {
 
 test('global search finds open asks by handle and by text', async () => {
   await withPage(`${requestRepoPath}/requests`, async (page) => {
+    const firstRequest = page.locator('main a[href*="/requests/req_"]').first()
+    const originalHref = await firstRequest.getAttribute('href')
     const search = page.getByRole('combobox', { name: 'Search requests, history and files' })
     const asks = page.getByRole('group', { name: /^Asks/ })
     await search.fill('r-1')
@@ -37,5 +39,17 @@ test('global search finds open asks by handle and by text', async () => {
     await search.fill('r-61')
     await page.getByRole('group', { name: /^Requests/ }).getByRole('option', { name: /Billing settings stay light in dark mode/ }).click()
     await page.waitForURL(/\/requests\/req_demo_asked_duplicate$/)
+    const filter = page.getByRole('searchbox', { name: 'Search requests', exact: true })
+    await filter.fill('no-such-title')
+    await page.getByText('No matching requests.').waitFor()
+    await page.setViewportSize({ width: 390, height: 844 })
+    const back = page.getByRole('navigation', { name: 'Request navigation' }).getByRole('link', { name: 'Requests' })
+    await back.press('/')
+    assert.equal(await search.evaluate((element) => element === document.activeElement), true)
+    await page.keyboard.press('Escape')
+    await back.click()
+    await page.waitForURL((url) => url.pathname === `${requestRepoPath}/requests`)
+    await firstRequest.waitFor()
+    assert.equal(await firstRequest.getAttribute('href'), originalHref)
   })
 })

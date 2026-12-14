@@ -1,15 +1,6 @@
-import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { LoaderCircle } from 'lucide-react'
-import type { SubmitEvent, ReactNode, RefObject } from 'react'
+import { useId, useLayoutEffect, useRef, type SubmitEvent, type ReactNode, type RefObject } from 'react'
 
 export function RequestConfirmDialog({
   children,
@@ -39,44 +30,42 @@ export function RequestConfirmDialog({
     if (!pending && !confirmDisabled && await onConfirm()) onOpenChange(false)
   }
 
+  const titleId = useId()
+  const form = useRef<HTMLFormElement>(null)
+  useLayoutEffect(() => {
+    if (!open) return
+    const trigger = returnFocus?.current ?? document.activeElement
+    form.current?.focus({ preventScroll: true })
+    form.current?.scrollIntoView({ block: 'nearest' })
+    return () => {
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true })
+    }
+  }, [open, returnFocus])
+
+  if (!open) return null
   return (
-    <AlertDialog
-      onOpenChange={(nextOpen) => {
-        if (!pending) onOpenChange(nextOpen)
-      }}
-      open={open}
-    >
-      <AlertDialogContent
-        asChild
-        onCloseAutoFocus={(event) => {
-          if (!returnFocus?.current) return
+    <form
+      aria-labelledby={titleId}
+      className="request-inline-panel grid gap-2 text-sm [overflow-wrap:anywhere]"
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') {
           event.preventDefault()
-          returnFocus.current.focus()
-        }}
-      >
-        <form onSubmit={(event) => void confirm(event)}>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{title}</AlertDialogTitle>
-            <AlertDialogDescription asChild>
-              <div className="grid gap-2">{children}</div>
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={pending} size="sm">
-              Cancel
-            </AlertDialogCancel>
-            <Button
-              disabled={pending || confirmDisabled}
-              size="sm"
-              type="submit"
-              variant={destructive ? 'destructive' : 'default'}
-            >
-              {pending ? <LoaderCircle className="animate-spin" /> : null}
-              {confirmLabel}
-            </Button>
-          </AlertDialogFooter>
-        </form>
-      </AlertDialogContent>
-    </AlertDialog>
+          if (!pending) onOpenChange(false)
+        }
+      }}
+      onSubmit={(event) => void confirm(event)}
+      ref={form}
+      tabIndex={-1}
+    >
+      <h2 className="font-semibold" id={titleId}>{title}</h2>
+      {children}
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button disabled={pending} onClick={() => onOpenChange(false)} size="sm" type="button" variant="ghost">Cancel</Button>
+        <Button disabled={pending || confirmDisabled} size="sm" type="submit" variant={destructive ? 'destructive' : 'default'}>
+          {pending && <LoaderCircle className="animate-spin" />}
+          {confirmLabel}
+        </Button>
+      </div>
+    </form>
   )
 }

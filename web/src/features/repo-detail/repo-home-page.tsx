@@ -78,7 +78,7 @@ export function RepoHomePage({
           </Button>
         </div>
       </div>
-      <section aria-label="Repository README" className="min-w-0 [&_iframe]:rounded-md">
+      <section aria-label="Repository README" className="min-w-0 [&_iframe]:min-h-[48rem] [&_iframe]:rounded-md">
         <RepositoryReadme content={content} file={file} params={params} selectedPath={selectedPath} />
       </section>
     </PageRail>

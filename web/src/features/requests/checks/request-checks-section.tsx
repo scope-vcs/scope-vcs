@@ -14,11 +14,9 @@ import {
 } from './request-check-rows'
 import { RequestReviewBots } from './request-review-bots'
 import { requestCheckEvaluationNote, requestChecksWorkflowWarning } from '../detail/request-labels'
-import { CHECKS_SECTION_CLASS } from './request-checks-pending'
 import './request-checks.css'
-import { Popover } from '@/components/ui/popover'
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { ChevronDown, ChevronRight } from 'lucide-react'
+import { RequestDisclosure } from '../detail/request-disclosure'
+import { ChevronDown, ChevronRight, CircleCheck } from 'lucide-react'
 import { Link } from '@tanstack/react-router'
 import { RunStatusIcon } from '../../runs/run-status-icon'
 
@@ -48,9 +46,9 @@ export function RequestChecksSection({
   return (
     <section
       aria-label={activeChecks ? 'CI' : 'Dependency changes'}
-      className={CHECKS_SECTION_CLASS}
+      className="contents"
     >
-      <div className="request-checks-line pt-2.5 text-[13px] leading-5">
+      <div className="contents">
         {summary && activeChecks?.head_oid ? <RequestCheckTrack head={activeChecks.head_oid} params={params} summary={summary} /> : null}
         {activeChecks ? <RequestReviewBots bots={reviewBots} pullRequest={pullRequest} /> : null}
         {extraItem}
@@ -90,7 +88,7 @@ export function RequestChecksSection({
           {pullRequestNotice.note.text}
         </p>
       ) : null}
-      {extraPanel}
+      {extraPanel && <div className="order-1 min-w-0 basis-full empty:hidden">{extraPanel}</div>}
     </section>
   )
 }
@@ -99,11 +97,9 @@ function RequestCheckTrack({ head, params, summary }: { head: string; params: Re
   const { status } = summary
   const label = status?.text
   const labelClass = cn('shrink-0 font-medium', status?.tone === 'danger' && 'text-danger-strong')
-  if (!summary.track.length) return label ? <span className={labelClass}>{label}</span> : null
+  if (!summary.all.length) return label ? <span className={labelClass}>{label}</span> : null
   return (
-    <Popover
-      align="auto"
-      className="max-h-[min(26rem,60vh)] w-[min(22rem,calc(100vw-2rem))] overflow-y-auto"
+    <RequestDisclosure
       label="CI jobs"
       renderPanel={() => (
         <>
@@ -121,21 +117,12 @@ function RequestCheckTrack({ head, params, summary }: { head: string; params: Re
           className="request-check-toggle"
           type="button"
         >
-          <TooltipProvider delayDuration={0}>
-            <span className="request-check-track" data-few={summary.track.length <= 2 || undefined}>
-              {summary.track.map((check) => (
-                <Tooltip key={check.key}>
-                  <TooltipTrigger asChild>
-                    <span className="request-check-bar" data-tone={check.tone} />
-                  </TooltipTrigger>
-                  <TooltipContent className="request-check-tooltip">
-                    <span className="font-medium">{check.name}</span> {check.reason ?? check.state}
-                  </TooltipContent>
-                </Tooltip>
-              ))}
-            </span>
-          </TooltipProvider>
-          <span className={labelClass}>{label ?? 'CI jobs'}</span>
+          {status?.tone === 'success' && <CircleCheck aria-hidden className="text-success-strong!" />}
+          <span className={labelClass}>
+            {status?.tone === 'success' && !summary.counts
+              ? `${summary.all.length} ${summary.all.length === 1 ? 'check' : 'checks'}`
+              : label ?? 'CI jobs'}
+          </span>
           <ChevronDown aria-hidden="true" />
         </button>
       )}

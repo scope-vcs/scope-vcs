@@ -1,7 +1,7 @@
 import type { RunActionInput } from '@/api/types'
 import { SeparatedMeta } from '@/components/separated-meta'
 import { cn } from '@/lib/utils'
-import { Link, useLocation } from '@tanstack/react-router'
+import { Link, useSearch } from '@tanstack/react-router'
 import { ArrowLeft } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { runJobTallies } from './run-job-tree-model'
@@ -27,16 +27,16 @@ export function RunPageHeader({
   onRetry: () => void
   params: RunActionInput
 }) {
-  const runsWorkflow = useLocation({ select: (location) => location.state.runsWorkflow })
+  const { workflow } = useSearch({ from: '/$owner/$repo/runs' })
   const tallies = runJobTallies(jobStates.map((jobState) => ({ state: jobState })))
   return (
     <header className="pb-5 pt-5 lg:pt-7">
       <div className="flex items-center justify-between gap-3 text-sm text-muted-foreground">
         <Link
           className="inline-flex items-center gap-1.5 hover:text-foreground"
-          hash={runsWorkflow === undefined ? undefined : `run-${params.run_id}`}
+          hash={`run-${params.run_id}`}
           hashScrollIntoView={{ block: 'center' }}
-          state={{ runsWorkflow }}
+          search={{ workflow }}
           params={{ owner: params.owner, repo: params.repo }}
           to="/$owner/$repo/runs"
         >

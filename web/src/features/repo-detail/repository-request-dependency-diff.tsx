@@ -116,7 +116,7 @@ export function RepositoryRequestDependencyDiffTrigger({
           <Network className="size-3.5" viewBox={FLUSH_LEFT_ICON_VIEW_BOX} />
         </span>
         <span className="shrink-0">Dependencies</span>
-        <span className="font-mono text-xs font-normal tabular-nums text-muted-foreground">{diff.presentation.edges}</span>
+        <span className="font-mono text-xs font-normal tabular-nums text-muted-foreground max-lg:sr-only">{diff.presentation.edges}</span>
         <ChevronDown aria-hidden="true" />
       </button>
       {diff.presentation.highlights.map((item) => (

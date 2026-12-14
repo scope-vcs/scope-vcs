@@ -16,7 +16,7 @@ export function RequestTitleTooltip({
   const [open, setOpen] = useState(false)
   function openWhenTruncated(next: boolean) {
     const element = titleRef.current
-    setOpen(next && !disabled && element !== null && element.scrollWidth > element.clientWidth)
+    setOpen(next && !disabled && element !== null && (element.scrollWidth > element.clientWidth || element.scrollHeight > element.clientHeight))
   }
   return (
     <Tooltip onOpenChange={openWhenTruncated} open={open && !disabled}>

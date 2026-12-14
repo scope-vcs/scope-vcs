@@ -122,7 +122,7 @@ test('a CLI contribution is discussed and merged in the browser', async () => {
   await thread(maintainer.page, question).getByText(answer).waitFor()
 
   await maintainer.page.getByRole('button', { name: 'Revisions' }).click()
-  await maintainer.page.getByRole('dialog', { name: 'Request changes' })
+  await maintainer.page.getByRole('region', { name: 'Request changes' })
     .getByRole('link', { name: new RegExp(`latest .* ${head.slice(0, 12)}$`) }).click()
   await maintainer.page.getByText(path).first().waitFor()
   await maintainer.page.goBack()
@@ -159,26 +159,42 @@ test('a merge of a head that moved is refused and the page shows the new head', 
   const { page } = web.maintainer
   await openRequest(page, id)
   await clickAfterHydration(page.getByRole('button', { name: 'Revisions' }))
-  await page.getByRole('button', { name: /^Mark reviewed/ }).click()
+  const review = page.getByRole('button', { name: /^Mark reviewed/ })
+  await page.evaluate(() => {
+    const write = Storage.prototype.setItem
+    Storage.prototype.setItem = function (key, value) {
+      if (!key.startsWith('scope.review:')) return write.call(this, key, value)
+      Storage.prototype.setItem = write
+      throw new DOMException('Storage full', 'QuotaExceededError')
+    }
+  })
+  await review.click()
+  const warning = page.getByRole('region', { name: 'Request changes' }).getByRole('alert')
+  await warning.waitFor()
+  await review.click()
+  await page.getByRole('button', { name: 'Reviewed on this device' }).waitFor()
+  assert.equal(await warning.count(), 0)
   await page.keyboard.press('Escape')
   const merge = page.getByRole('button', { name: 'Merge', exact: true })
   await clickAfterHydration(merge)
-  const dialog = page.getByRole('alertdialog')
+  const dialog = page.getByRole('form', { name: 'Merge this request?' })
   await dialog.getByText(`${head.slice(0, 12)} → main`).waitFor()
 
   await writeFile(join(cli.contributor.repo, `${name}.txt`), 'second revision\n')
   await cli.contributor.commit('Revise while the maintainer reviews')
   const { request: { change: { head_oid: newHead } } } = await cli.contributor.scope('request', 'push')
 
-  await dialog.getByRole('button', { name: 'Merge request' }).click()
-  await page.getByRole('alert').filter({ hasText: 'request has a new revision; review it before merging' }).waitFor()
+  const confirm = dialog.getByRole('button', { name: 'Merge request' })
+  await dialog.getByRole('alert').filter({ hasText: `A new push arrived (${newHead.slice(0, 12)})` }).waitFor()
+  assert.ok(await confirm.isDisabled())
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
   const updated = page.getByText('Updated since your review', { exact: true })
   await updated.waitFor()
   const viewport = page.viewportSize()
   await page.setViewportSize({ width: 375, height: 800 })
   await updated.waitFor()
   await page.getByRole('button', { name: 'Revisions', exact: true }).click()
-  const revisions = page.getByRole('dialog', { name: 'Request changes' })
+  const revisions = page.getByRole('region', { name: 'Request changes' })
   await revisions.getByText('· Since your review').first().waitFor()
   const box = await revisions.boundingBox()
   const bounds = await page.getByRole('main').evaluate(node => ({ width: node.clientWidth, left: node.scrollLeft }))
@@ -227,7 +243,8 @@ test('signed-in private stack navigation preserves the pin across parent extensi
     const stackToggle = page.getByRole('button', { name: 'Merge order', exact: true })
     const checkPin = async (head) => {
       await page.getByRole('button', { name: 'Details', exact: true }).click()
-      const details = page.getByRole('dialog', { name: 'Request details' })
+      const details = page.getByRole('region', { name: 'Request details' })
+      await details.getByText('Git and checkout', { exact: true }).click()
       await details.getByText('Review base', { exact: true }).locator('..').getByText(pin.head_oid.slice(0, 12)).waitFor()
       await details.getByText('Base now', { exact: true }).locator('..').getByText(head.slice(0, 12)).waitFor()
       await page.keyboard.press('Escape')
@@ -314,7 +331,7 @@ test('a four-deep stack continues to the next request and lets the reviewer choo
   const order = page.getByRole('navigation', { name: 'Merge order' })
   const merge = async (...following) => {
     await clickAfterHydration(page.getByRole('button', { name: 'Merge', exact: true }))
-    const dialog = page.getByRole('alertdialog')
+    const dialog = page.getByRole('form', { name: 'Merge this request?' })
     for (const request of following) await dialog.getByText(request.title, { exact: false }).waitFor()
     await dialog.getByRole('button', { name: 'Merge request' }).click()
   }
@@ -372,7 +389,7 @@ test('a four-deep stack continues to the next request and lets the reviewer choo
     assert.equal(continued.request.state, 'Open')
     assert.equal(continued.claimer, null)
     await merge(left, right)
-    const choices = page.getByRole('dialog', { name: 'Request merged' })
+    const choices = page.getByRole('region', { name: 'Request merged' })
     await choices.getByRole('link', { name: left.title }).waitFor()
     assert.equal(page.url(), url(fork) + '&stack=true')
     await choices.getByRole('link', { name: right.title }).click()
@@ -472,7 +489,8 @@ test('the first push from a web draft publishes its branch for checkout', async 
     await page.getByText('Clean checkout', { exact: true }).waitFor()
     await page.getByText('Windows', { exact: true }).waitFor()
     await page.getByRole('button', { name: 'First push' }).click()
-    assert.deepEqual(await dialog.locator('pre code').allTextContents(), [
+    const firstPush = page.getByRole('region', { name: 'Push your first changes' })
+    assert.deepEqual(await firstPush.locator('pre code').allTextContents(), [
       `git switch -c ${branch} main`, `scope request push --request ${id}`,
     ])
     await actor.git('switch', '-c', branch, 'main')
@@ -481,7 +499,7 @@ test('the first push from a web draft publishes its branch for checkout', async 
     await actor.scope('request', 'push', '--request', id)
     await openRequest(page, id)
     await clickAfterHydration(page.getByRole('button', { name: 'New revision' }))
-    await dialog.getByText(`scope request checkout --request ${id}`, { exact: true }).waitFor()
+    await page.getByRole('region', { name: 'Push a new revision' }).getByText(`scope request checkout --request ${id}`, { exact: true }).waitFor()
     await actor.scope('request', 'checkout', '--request', id)
   } finally {
     await actor.scope('request', 'close', '--request', id, '--yes')

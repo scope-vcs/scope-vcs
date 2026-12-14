@@ -1,3 +1,4 @@
+import { reviewRevisionFor, ReviewCheckpoint } from '@/features/requests/changes/request-review-checkpoint'
 import {
   parseLoadRequestRevisionsInput,
   parseLoadRequestRevisionDiffInput,
@@ -176,6 +177,10 @@ function RequestChangesRoute() {
   }, [navigate, params, pin, requestId, revisions, scope, query.comparison])
 
   if (!page.state) return null
+  const review = reviewRevisionFor(page.state, page.identity, live.repo.access.actor === 'Public')
+  const current = review && !resource.error && !resource.refreshing && !page.error &&
+    scope === page.scope && !selection?.error && selection?.revision?.id === review.id &&
+    selection.revision.new_head_oid === review.head
   if (awaitsChange) {
     return (
       <RequestChangesScreen
@@ -227,12 +232,13 @@ function RequestChangesRoute() {
                     params,
                     replace: true,
                     resetScroll: false,
-                    search: nextSearch,
+                    search: (current) => ({ view: current.view, ...nextSearch }),
                     to: '/$owner/$repo/requests/$requestId/changes',
                   })
                 }}
                 params={requestParams}
                 repoId={live.repo.id}
+                reviewAction={current ? <ReviewCheckpoint key={review.storageKey} revision={review} /> : null}
                 revisions={revisions}
                 search={search}
               />

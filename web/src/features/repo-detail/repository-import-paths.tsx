@@ -64,8 +64,9 @@ export function ImportPaths({
           <ul className="grid gap-2">
             {sources.map(([source, edges]) => {
               const moved = selected?.has(source) ?? false
-              const resolved = moved && simulation !== null && simulation.afterCrossings !== null
-                && !summary.importsBySource.has(source)
+              const missing = moved && simulation !== null && simulation.afterCrossings !== null && !summary.importsBySource.has(source)
+              const resolved = missing && sampleCount === count
+              const uncertain = missing && !resolved
               return (
                 <li
                   className="grid min-h-16 grid-cols-[minmax(0,1fr)_auto] items-center gap-1.5 py-2.5 text-xs sm:text-sm min-[901px]:grid-cols-[34%_minmax(0,1fr)_auto]"
@@ -82,7 +83,7 @@ export function ImportPaths({
                   <ul className="col-span-full row-start-2 pl-2 min-[901px]:col-span-1 min-[901px]:col-start-2 min-[901px]:row-start-1 min-[901px]:pl-0">
                     {edges.map(({ target_path, target_label }) => (
                       <li
-                        className={cn('relative flex min-h-8 items-center gap-2.5 before:absolute before:inset-y-0 before:left-0 before:border-l before:opacity-60 first:before:top-1/2 last:before:bottom-1/2', resolved ? 'text-success-strong' : 'text-danger-strong')}
+                        className={cn('relative flex min-h-8 items-center gap-2.5 before:absolute before:inset-y-0 before:left-0 before:border-l before:opacity-60 first:before:top-1/2 last:before:bottom-1/2', resolved ? 'text-success-strong' : uncertain ? 'text-muted-foreground' : 'text-danger-strong')}
                         key={target_path}
                       >
                         <span aria-hidden="true" className="relative h-px w-10 shrink-0 bg-current opacity-60 after:absolute after:right-0 after:-top-[3px] after:size-[7px] after:rotate-45 after:border-t after:border-r" />
@@ -92,6 +93,7 @@ export function ImportPaths({
                         </button>
                       </li>
                     ))}
+                    {uncertain && <li className="pl-12 text-xs text-muted-foreground">Not in the sample. This file may still have broken imports.</li>}
                   </ul>
                   {canMove && (
                     <Button

@@ -1,4 +1,5 @@
 import { TextSkeleton, type TextSkeletonLength } from '@/components/ui/skeleton'
+import { useHydrated } from '@/lib/use-hydrated'
 import { cn } from '@/lib/utils'
 import { useRouter } from '@tanstack/react-router'
 import { createContext, use, useCallback, useEffect, useState, type ReactNode } from 'react'
@@ -36,6 +37,7 @@ export function PendingSurface({
   onRetry?: () => void
 }) {
   const nested = use(NestedSurface)
+  const hydrated = useHydrated()
   const router = useRouter()
   const [routeFallback] = useState(() => router.state.status === 'pending')
   const [since] = useState(() => routeFallback ? navigationSince(router) : Date.now())
@@ -54,7 +56,7 @@ export function PendingSurface({
         aria-busy="true"
         className={cn(
           'scope-pending-enter relative block min-h-full w-full',
-          !routeFallback && 'scope-pending-delayed',
+          hydrated && !routeFallback && 'scope-pending-delayed',
           className,
         )}
         data-slot="pending-surface"

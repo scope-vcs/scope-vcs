@@ -3,7 +3,7 @@ import { PanelState } from '@/components/empty-state'
 import { PendingSurface } from '@/components/pending-surface'
 import { RelativeTimestamp } from '@/components/timestamp'
 import { Button } from '@/components/ui/button'
-import { Popover } from '@/components/ui/popover'
+import { RequestDisclosure } from './request-disclosure'
 import { TextSkeleton } from '@/components/ui/skeleton'
 import { formatUnixDayLabel, unixCalendarDay } from '@/lib/date-format'
 import { useCachedResource } from '@/lib/use-cached-resource'
@@ -27,14 +27,12 @@ export function RequestActivityTimeline({
   params: RequestRouteParams
 }) {
   return (
-    <Popover
-      align="auto"
-      className="w-[min(22rem,calc(100vw-2rem))] p-0"
+    <RequestDisclosure
       label="Request history"
       renderPanel={(close) => <RequestActivityTimelinePanel activity={activity} onNavigate={close} params={params} />}
       renderTrigger={(trigger) => (
         <button
-          className="inline-flex h-7 items-center gap-1 self-center whitespace-nowrap rounded-md px-2 text-sm text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring aria-expanded:bg-muted aria-expanded:text-foreground"
+          className="inline-flex h-7 items-center gap-1 self-center whitespace-nowrap rounded-md px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring aria-expanded:bg-muted aria-expanded:text-foreground"
           type="button"
           {...trigger}
         >
