@@ -15,7 +15,7 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { resourceErrorMessage } from '@/lib/use-cached-resource'
 import { Plus, TriangleAlert } from 'lucide-react'
 import { useState } from 'react'
-import { CiLedgerRow, CiPill } from './repo-ci-ledger'
+import { CiLedgerRow, CiStatus } from './repo-ci-ledger'
 import { githubCheckStatus, type GitHubCheckStatus } from './repo-github-checks-model'
 
 export function RepoRequiredChecks({
@@ -51,7 +51,7 @@ export function RepoRequiredChecks({
           <DialogTrigger asChild>
             <Button size="sm" type="button" variant="secondary">Edit</Button>
           </DialogTrigger>
-          <DialogContent>
+          <DialogContent className="grid-cols-1 wrap-anywhere">
             <RequiredChecksEditor
               checks={checks}
               clearError={() => setError(null)}
@@ -67,12 +67,12 @@ export function RepoRequiredChecks({
       value={summary.first === null ? 'None' : (
         <>
           <span
-            className="inline-block max-w-full truncate rounded border border-border bg-card px-1.5 font-mono text-xs leading-5 text-secondary-foreground sm:max-w-60"
+            className="max-w-full font-mono text-xs leading-5 text-foreground"
             title={summary.first}
           >
             {summary.first}
           </span>
-          {summary.more > 0 && <CiPill className="font-mono">+{summary.more}</CiPill>}
+          {summary.more > 0 && <CiStatus className="font-mono">+{summary.more}</CiStatus>}
           {summary.warning && (
             <TriangleAlert
               aria-label="A required result may not report on requests"
@@ -162,14 +162,14 @@ function RequiredChecksEditor({
         {rows.length > 0 ? (
           <ul
             aria-label="Results required before merge"
-            className="max-h-64 divide-y divide-border overflow-y-auto overscroll-contain rounded-lg border border-border bg-background"
+            className="max-h-64 overflow-y-auto overscroll-contain"
           >
             {rows.map((row) => (
               <li key={row.name}>
                 <label className="flex min-h-11 cursor-pointer flex-wrap items-center gap-x-3 gap-y-0.5 px-3 py-2 hover:bg-muted/50">
                   <input
                     checked={row.selected}
-                    className="size-4 shrink-0 accent-primary"
+                    className="size-4 shrink-0 accent-success"
                     disabled={pending}
                     onChange={(event) => select(event.target.checked
                       ? [...selection.names, row.name]
@@ -187,7 +187,7 @@ function RequiredChecksEditor({
             ))}
           </ul>
         ) : (
-          <p className="rounded-lg border border-border bg-background px-3 py-2.5 leading-5 text-muted-foreground">
+          <p className="py-2.5 leading-5 text-muted-foreground">
             {total > 0
               ? 'No results match.'
               : checks
@@ -209,7 +209,7 @@ function RequiredChecksEditor({
             className="h-8 min-w-0 font-mono"
             disabled={pending}
             onChange={(event) => setDraft(event.target.value)}
-            placeholder="Exact result name, like ci / test"
+            placeholder="Result name"
             value={draft}
           />
           <Button disabled={!canAdd} size="sm" type="submit" variant="secondary">

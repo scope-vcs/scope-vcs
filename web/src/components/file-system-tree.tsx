@@ -1,9 +1,8 @@
 import { type ReactNode, useMemo, useState } from 'react'
-import { Button } from '@/components/ui/button'
 import { BlockSkeleton, TextSkeleton, type TextSkeletonLength } from '@/components/ui/skeleton'
 import { VisibilityBadge, VisibilityLegend } from '@/components/visibility-badge'
 import { cn } from '@/lib/utils'
-import { ChevronDown, ChevronRight, File, Folder, FolderOpen } from 'lucide-react'
+import { ChevronRight, File, Folder, FolderOpen } from 'lucide-react'
 import {
   buildFileSystemTree,
   ancestorFolderKeys,
@@ -23,7 +22,9 @@ function treeColumnsClassName(showVisibility: boolean) {
 const TREE_HEADER_CLASS =
   'hidden gap-3 px-3 pb-1.5 pt-1 text-xs font-medium text-muted-foreground sm:grid sm:items-center'
 const TREE_ROW_CLASS =
-  'grid min-h-9 items-center gap-2 rounded-md border border-transparent px-3 py-1.5 text-sm pointer-coarse:py-0'
+  'grid min-h-8 items-center gap-1.5 rounded-sm px-2 text-[13px] transition-colors hover:bg-accent/70'
+const TREE_ITEM_CLASS =
+  'flex min-w-0 items-center gap-1.5 self-stretch rounded-sm text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring'
 const PENDING_TREE_ROWS: { id: string, length: TextSkeletonLength }[] = [
   { id: 'first', length: 'medium' },
   { id: 'second', length: 'long' },
@@ -50,7 +51,7 @@ export function FileSystemTreeSkeleton({
           {showVisibility && <div />}
         </div>
       )}
-      <ul className="space-y-0.5">
+      <ul className="px-1">
         {PENDING_TREE_ROWS.map(({ id, length }) => (
           <li className={cn(TREE_ROW_CLASS, columnsClassName)} key={id}>
             <div className="flex min-w-0 items-center gap-2">
@@ -174,7 +175,7 @@ function FileSystemTreeRows<TFile extends FileSystemTreeFileBase>({
           )}
         </div>
       )}
-      <ul className="space-y-0.5">
+      <ul className="px-1">
         {root.children.map((node) => (
           <FileSystemTreeNodeRow
             folderState={folderState}
@@ -222,50 +223,36 @@ function FileSystemTreeNodeRow<TFile extends FileSystemTreeFileBase>({
   selectedFilePath: string | null
   showVisibility: boolean
 }) {
+  const indent = depth * 1.25
+  const style = { paddingInlineStart: `${0.5 + indent}rem`, minWidth: `${6.75 + indent}rem` }
   if (node.type === 'file') {
     const selected =
       selectedFilePath !== null &&
       normalizeFilePath(selectedFilePath) === normalizeFilePath(node.file.path)
+    const label = <FilePathLabel name={node.name} path={node.path} />
     return (
       <li
-        className={cn(
-          'relative transition-[background-color,border-color] hover:bg-accent/50',
-          TREE_ROW_CLASS,
-          selected &&
-            'bg-muted shadow-[inset_2px_0_0_0_var(--foreground)] hover:bg-muted lg:border-[var(--border-strong)]',
-          columnsClassName,
-        )}
+        className={cn(TREE_ROW_CLASS, columnsClassName, selected && 'bg-accent font-medium hover:bg-accent')}
+        style={style}
       >
-        <div
-          className="flex min-w-0 items-center gap-2"
-          style={{ paddingLeft: `${depth * 18}px` }}
-        >
-          {onSelectFile ? (
-            <button
-              aria-current={selected ? 'true' : undefined}
-              className="flex min-w-0 flex-1 items-center gap-2 rounded text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-              onClick={() => onSelectFile(node.file)}
-              onDoubleClick={
-                onActivateFile ? () => onActivateFile(node.file) : undefined
-              }
-              type="button"
-            >
-              <FilePathLabel name={node.name} path={node.path} />
-            </button>
-          ) : (
-            <div className="flex min-w-0 flex-1 items-center gap-2">
-              <FilePathLabel name={node.name} path={node.path} />
-            </div>
-          )}
-        </div>
+        {onSelectFile ? (
+          <button
+            aria-current={selected ? 'true' : undefined}
+            className={TREE_ITEM_CLASS}
+            onClick={() => onSelectFile(node.file)}
+            onDoubleClick={onActivateFile ? () => onActivateFile(node.file) : undefined}
+            title={node.path}
+            type="button"
+          >
+            {label}
+          </button>
+        ) : (
+          <div className="flex min-w-0 items-center gap-1.5">{label}</div>
+        )}
         <div className="flex items-center gap-1.5 text-xs leading-4">
           {renderFileMeta?.(node.file)}
         </div>
-        {showVisibility && (
-          <div className="flex items-center justify-end gap-1.5 sm:justify-center">
-            <VisibilityBadge compact visibility={node.file.label} />
-          </div>
-        )}
+        {showVisibility && <VisibilityBadge compact visibility={node.file.label} />}
       </li>
     )
   }
@@ -276,53 +263,28 @@ function FileSystemTreeNodeRow<TFile extends FileSystemTreeFileBase>({
     selectedAncestorKeys,
     normalizeFilePath(selectedFilePath ?? ''),
   )
-  const visibility = folderVisibility(node.files)
+  const Icon = isCollapsed ? Folder : FolderOpen
 
   return (
     <>
-      <li
-        className={cn(
-          TREE_ROW_CLASS,
-          'relative transition-colors hover:bg-accent/50',
-          columnsClassName,
-        )}
-      >
-        <div
-          className="flex min-w-0 items-center gap-2"
-          style={{ paddingLeft: `${depth * 18}px` }}
+      <li className={cn(TREE_ROW_CLASS, columnsClassName)} style={style}>
+        <button
+          aria-description={`${node.files.length} ${node.files.length === 1 ? 'file' : 'files'}`}
+          aria-expanded={!isCollapsed}
+          aria-label={`${isCollapsed ? 'Expand' : 'Collapse'} ${node.name}`}
+          className={cn(TREE_ITEM_CLASS, 'col-span-2')}
+          onClick={() => onToggleFolder(node.key)}
+          title={node.path}
+          type="button"
         >
-          <Button
-            aria-expanded={!isCollapsed}
-            aria-label={`${isCollapsed ? 'Expand' : 'Collapse'} ${node.name}`}
-            className="aria-expanded:bg-transparent pointer-coarse:after:absolute pointer-coarse:after:inset-0 pointer-coarse:after:content-['']"
-            onClick={() => onToggleFolder(node.key)}
-            size="icon-xs"
-            type="button"
-            variant="ghost"
-          >
-            {isCollapsed ? (
-              <ChevronRight className="size-3" />
-            ) : (
-              <ChevronDown className="size-3" />
-            )}
-          </Button>
-          {isCollapsed ? (
-            <Folder className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.7} />
-          ) : (
-            <FolderOpen className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.7} />
-          )}
-          <span className="min-w-0 truncate font-mono text-xs" title={node.path}>
-            {node.name}
+          <Icon className="size-3.5 shrink-0 text-muted-foreground" strokeWidth={1.7} />
+          <span className="truncate">{node.name}</span>
+          <span className="ml-auto flex shrink-0 items-center gap-1.5 text-xs tabular-nums text-muted-foreground">
+            {node.files.length}
+            <ChevronRight aria-hidden className={cn('size-3.5 transition-transform', !isCollapsed && 'rotate-90')} />
           </span>
-        </div>
-        <div className="flex items-center gap-1.5 text-xs leading-4 text-muted-foreground">
-          {node.files.length} {node.files.length === 1 ? 'file' : 'files'}
-        </div>
-        {showVisibility && (
-          <div className="flex items-center justify-end gap-1.5 sm:justify-center">
-            <VisibilityBadge compact visibility={visibility} />
-          </div>
-        )}
+        </button>
+        {showVisibility && <VisibilityBadge compact visibility={folderVisibility(node.files)} />}
       </li>
       {!isCollapsed &&
         node.children.map((child) => (
@@ -372,8 +334,8 @@ function folderIsCollapsed(
 function FilePathLabel({ name, path }: { name: string; path: string }) {
   return (
     <>
-      <File className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.7} />
-      <span className="min-w-0 truncate font-mono text-xs" title={normalizeFilePath(path)}>
+      <File className="size-3.5 shrink-0 text-muted-foreground" strokeWidth={1.7} />
+      <span className="truncate" title={normalizeFilePath(path)}>
         {name}
       </span>
     </>

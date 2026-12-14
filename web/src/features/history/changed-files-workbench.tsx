@@ -69,7 +69,7 @@ export function ChangedFilesWorkbench({
     return (
       <>
         {toolbar}
-        <div aria-label={navigationLabel} className="px-(--app-inset)" ref={ref} tabIndex={-1}>
+        <div aria-label={navigationLabel} className="min-w-0" ref={ref} tabIndex={-1}>
           {navigator}
         </div>
       </>

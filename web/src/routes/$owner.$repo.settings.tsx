@@ -255,7 +255,7 @@ function RepoSettingsRoute() {
   }
 
   return (
-    <PageContent className="[--settings-label:clamp(9rem,20vw,13rem)] [overflow-wrap:anywhere]">
+    <PageContent className="[--settings-label:clamp(10rem,19vw,12rem)] wrap-anywhere">
       {resource.error && (
         <>
           <PageErrorAlert title="Settings refresh failed">{resource.error}</PageErrorAlert>

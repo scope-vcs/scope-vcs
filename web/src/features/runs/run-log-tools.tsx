@@ -100,7 +100,7 @@ function RunLogSearchBox({ search }: { search: RunLogSearch }) {
       <Search aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
       <input
         aria-label="Search log"
-        className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground"
+        className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground pointer-coarse:text-base"
         onChange={(event) => search.search(event.target.value)}
         onKeyDown={(event) => {
           if (event.key !== 'Enter') return

@@ -94,12 +94,14 @@ function MemberList({
       onRemove={(member) => deleteMember(member.user_id)}
       renderRow={(member, actions) => (
         <>
-          <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 text-sm sm:grid-cols-[var(--settings-label)_minmax(0,1fr)_auto]">
-            <span className="font-medium">@{member.handle}</span>
-            <div className="col-span-full row-start-2 min-w-0 text-muted-foreground sm:col-span-1 sm:col-start-2 sm:row-start-1">
-              <p>{permissionSummaryText(member.permissions, views)}</p>
-              <p className="text-xs leading-5">{member.email}</p>
+          <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 text-sm sm:grid-cols-[var(--settings-label)_minmax(0,1fr)_auto]">
+            <div className="contents sm:block">
+              <p className="font-medium">@{member.handle}</p>
+              <p className="col-span-full row-start-2 text-xs leading-5 text-muted-foreground">{member.email}</p>
             </div>
+            <p className="col-span-full row-start-3 text-muted-foreground sm:col-span-1 sm:col-start-2 sm:row-start-1">
+              {permissionSummaryText(member.permissions, views)}
+            </p>
             <Button
               aria-expanded={editing === member.user_id}
               disabled={actions.pending}
@@ -125,7 +127,7 @@ function MemberList({
           )}
         </>
       )}
-      rowClassName="space-y-3 pt-4"
+      rowClassName="space-y-3 py-2.5"
     />
   )
 }
@@ -144,7 +146,7 @@ function EditMember({
   const views = useRepoViews()
   const [draft, setDraft] = useState(permissions)
   return (
-    <>
+    <div className="grid max-w-2xl gap-5 py-3 sm:ml-[calc(var(--settings-label)+1rem)]">
       <PermissionEditor disabled={pending} onChange={setDraft} permissions={draft} views={views} />
       <div className="flex flex-wrap justify-between gap-2">
         <RemoveButton label="Remove" onClick={onRemove} pending={pending} />
@@ -152,6 +154,6 @@ function EditMember({
           Save access
         </Button>
       </div>
-    </>
+    </div>
   )
 }

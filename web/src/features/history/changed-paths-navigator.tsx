@@ -4,7 +4,7 @@ import { BlockSkeleton, TextSkeleton } from '@/components/ui/skeleton'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { VisibilityBadge } from '@/components/visibility-badge'
 import { cn } from '@/lib/utils'
-import { ChevronRight } from 'lucide-react'
+import { ChevronRight, ChevronsDownUp, ChevronsUpDown } from 'lucide-react'
 import type { ViewId } from '@/api/types.generated'
 import { VisibilityTransitions } from './changed-path-context'
 import type { ReactNode } from 'react'
@@ -33,8 +33,8 @@ const KIND_CLASS = {
 } as const
 
 const LIST_CLASS = 'lg:max-h-[min(70vh,720px)] lg:overflow-y-auto'
-const TOOLBAR_CLASS = 'grid gap-2.5 border-b border-border px-(--app-inset) py-3'
-const TOOLBAR_HEADING = <h2 className="text-sm font-medium">Changes</h2>
+const TOOLBAR_CLASS = 'flex flex-wrap items-center justify-between gap-x-2 gap-y-2 border-b border-border py-2 sm:gap-x-4 sm:py-3'
+const TOOLBAR_HEADING = <h2 className="sr-only">Changes</h2>
 
 export function ChangedPathsToolbar({
   allOpen,
@@ -60,22 +60,32 @@ export function ChangedPathsToolbar({
   return (
     <div className={TOOLBAR_CLASS}>
       {TOOLBAR_HEADING}
+      <select
+        aria-label="Show changes"
+        className="h-11 max-w-full rounded-md border border-input bg-background px-2 text-base sm:hidden"
+        onChange={(event) => onFilterChange(event.target.value as ChangedPathFilter)}
+        value={filter}
+      >
+        {counts.map(({ filter, count }) => (
+          <option key={filter} value={filter}>{FILTER_LABELS[filter]} ({count})</option>
+        ))}
+      </select>
       <ToggleGroup
         aria-label="Show changes"
-        className="flex-wrap"
+        className="max-w-full flex-wrap gap-1 rounded-none border-0 bg-transparent p-0 max-sm:hidden"
         onValueChange={(value) => value && onFilterChange(value as ChangedPathFilter)}
         type="single"
         value={filter}
       >
         {counts.map(({ filter, count }) => (
-          <ToggleGroupItem className="gap-1.5 text-xs" key={filter} value={filter}>
+          <ToggleGroupItem className="gap-1.5 rounded px-2 text-xs data-[state=on]:bg-muted data-[state=on]:shadow-none" key={filter} value={filter}>
             {filter === 'visibility' && visibility && <VisibilityBadge compact visibility={visibility.label} />}
             {FILTER_LABELS[filter]}
             <span className="tabular-nums text-muted-foreground">{count}</span>
           </ToggleGroupItem>
         ))}
       </ToggleGroup>
-      <div className="flex items-center gap-2">
+      <div className="flex min-w-0 flex-1 items-center gap-2 max-[26rem]:basis-full sm:max-w-sm sm:basis-72">
         <NavigationSearch
           clearLabel="Clear path filter"
           label="Filter changed paths"
@@ -85,8 +95,16 @@ export function ChangedPathsToolbar({
           value={query}
         />
         {allOpen !== null && !query.trim() && (
-          <Button onClick={onToggleAll} size="sm" type="button" variant="secondary">
-            {allOpen ? 'Collapse all' : 'Expand all'}
+          <Button
+            className="px-2 text-xs"
+            onClick={onToggleAll}
+            size="sm"
+            title={allOpen ? 'Collapse all' : 'Expand all'}
+            type="button"
+            variant="ghost"
+          >
+            <span className="sm:hidden">{allOpen ? <ChevronsDownUp /> : <ChevronsUpDown />}</span>
+            <span className="max-sm:sr-only">{allOpen ? 'Collapse all' : 'Expand all'}</span>
           </Button>
         )}
       </div>
@@ -120,7 +138,7 @@ export function ChangedPathsList({
   const rows = (items: ChangedPath[], nested: boolean) => items.map((path, index) => (
     <li key={path.path}>
       {nested && path.directory && path.directory !== items[index - 1]?.directory && (
-        <div className="break-all px-2 pt-2 pb-0.5 pl-8 font-mono text-[11px] text-muted-foreground">
+        <div className="break-all px-2 pt-2 pb-0.5 pl-7 font-mono text-xs text-muted-foreground">
           <Highlight needle={needle} text={`${path.directory}/`} />
         </div>
       )}
@@ -140,7 +158,7 @@ export function ChangedPathsList({
     return <p className="px-2 py-4 text-xs text-muted-foreground">No changed paths match.</p>
   }
   return (
-    <ul aria-label="Changed paths" className={cn('py-1', LIST_CLASS)}>
+    <ul aria-label="Changed paths" className={cn('p-1', LIST_CLASS)}>
       {rows(root, false)}
       {groups.map((group) => {
         const open = Boolean(needle) || openGroups.has(group.name)
@@ -154,7 +172,7 @@ export function ChangedPathsList({
                 `${group.paths.length} ${group.paths.length === 1 ? 'file' : 'files'}`,
                 ...(visibility ? [`${visibility.count} visibility ${visibility.count === 1 ? 'change' : 'changes'}`] : []),
               ].join(', ')}
-              className="flex min-h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs hover:bg-accent/50 disabled:cursor-default"
+              className="flex min-h-9 w-full items-center gap-1.5 rounded-sm px-2 text-left text-[13px] hover:bg-accent/70 focus-visible:outline-offset-[-2px] disabled:cursor-default"
               disabled={Boolean(needle)}
               onClick={() => onToggleGroup(group.name)}
               type="button"
@@ -163,7 +181,7 @@ export function ChangedPathsList({
                 aria-hidden
                 className={cn('size-3.5 shrink-0 text-muted-foreground transition-transform', open && 'rotate-90')}
               />
-              <span className="min-w-0 flex-1 truncate font-mono">
+              <span className="min-w-0 flex-1 truncate font-medium">
                 <Highlight needle={needle} text={`${group.name}/`} />
               </span>
               {visibility && (
@@ -186,8 +204,8 @@ export function ChangedPathsToolbarSkeleton() {
   return (
     <div className={TOOLBAR_CLASS}>
       {TOOLBAR_HEADING}
-      <BlockSkeleton className="h-[38px] w-48 rounded-lg" />
-      <BlockSkeleton className="h-8 w-full" />
+      <BlockSkeleton className="h-8 w-48" />
+      <BlockSkeleton className="h-8 w-full max-w-sm" />
     </div>
   )
 }
@@ -241,15 +259,15 @@ function ChangedPathRow({
       >
         {single ? label : <><span aria-hidden>{label[0]}</span><span className="sr-only">{label}</span></>}
       </span>
-      <span className={cn('min-w-0 flex-1 break-all font-mono', kind === 'Deleted' && 'text-muted-foreground line-through')}>
+      <span className={cn('min-w-0 flex-1 wrap-anywhere', kind === 'Deleted' && 'text-muted-foreground line-through')}>
         <Highlight needle={needle} text={single ? path.path : path.name} />
       </span>
       {latest && <VisibilityBadge compact visibility={latest.new_label} />}
     </>
   )
   const rowClass = cn(
-    'flex min-h-7 w-full items-center gap-2 rounded-md py-1 pr-2 text-left text-xs',
-    nested ? 'pl-8' : 'pl-2',
+    'flex min-h-8 w-full items-center gap-2 rounded-sm py-1.5 pr-2 text-left text-[13px]',
+    nested ? 'pl-7' : 'pl-2',
   )
   if (!openable) {
     return (
@@ -264,8 +282,8 @@ function ChangedPathRow({
       aria-current={selected ? 'true' : undefined}
       className={cn(
         rowClass,
-        'hover:bg-accent/50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring',
-        selected && 'bg-muted shadow-[inset_2px_0_0_0_var(--foreground)] hover:bg-muted',
+        'hover:bg-accent/70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring',
+        selected && 'bg-accent font-medium hover:bg-accent',
       )}
       onClick={() => onSelect(path)}
       title={`${path.path} · ${kind ?? 'Visibility only'}`}

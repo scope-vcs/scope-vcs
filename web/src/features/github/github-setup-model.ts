@@ -51,7 +51,7 @@ export function githubReturnPath(stored: string | null, connected: RepoParams) {
   const samePage = rest !== null
     && /^(\/[A-Za-z0-9._~%-]+)+$/.test(rest)
     && !rest.split('/').some((segment) => segment === '.' || segment === '..')
-  return samePage && rest !== '/settings' ? `${base}${rest}` : `${base}/settings#ci`
+  return samePage && rest !== '/settings' ? `${base}${rest}` : `${base}/settings?section=github`
 }
 
 export function githubConnectionInput(

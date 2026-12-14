@@ -71,7 +71,7 @@ export function RequestDetailHeader({
       {!ownerInvitation && (
         <div className="request-decision">
           {waiting ? (
-            <span className="text-warning-strong [overflow-wrap:anywhere]">
+            <span className="request-waiting text-warning-strong [overflow-wrap:anywhere]">
               {parent ? <>Merge “<LinkedRequestLink params={params} request={parent} />” first</> : 'Waiting for an earlier request'}
             </span>
           ) : (

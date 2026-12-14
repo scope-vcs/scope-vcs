@@ -6,6 +6,7 @@ import {
   requestRepoPath,
   withPage,
 } from './browser-smoke.mjs'
+import { serverFunctionName } from './server-functions-smoke.mjs'
 
 test('public repository requests route is anonymously readable', async () => {
   await withPage(`${repoPath}/requests`, async (page) => {
@@ -18,6 +19,29 @@ test('public repository requests route is anonymously readable', async () => {
     assert.equal(await page.getByRole('button', { name: /Set aside/ }).count(), 0)
     assert.equal(await page.getByRole('button', { name: /Unclaimed/ }).count(), 0)
     assert.equal(await page.getByRole('button', { name: /Done/ }).count(), 0)
+  })
+})
+
+test('a failed filter can be retried from the collapsed Requests sidebar', async () => {
+  await withPage(`${requestRepoPath}/requests/req_demo_ready`, async (page) => {
+    const sidebar = page.getByRole('complementary', { name: 'Requests workspace' })
+    const filter = sidebar.getByRole('searchbox', { name: 'Search requests' })
+    const retry = sidebar.getByRole('button', { name: 'Try again' })
+    const interrupt = (route) => serverFunctionName(route.request()).startsWith('loadRequestQueueBootstrap')
+      ? route.abort()
+      : route.continue()
+    await page.route('**/_serverFn/**', interrupt)
+    await filter.fill('no-such-title')
+    await retry.waitFor()
+    await page.unroute('**/_serverFn/**', interrupt)
+    await sidebar.getByRole('button', { name: 'Collapse requests sidebar' }).click()
+    const alert = sidebar.getByRole('button', { name: 'Show request error' })
+    await alert.waitFor()
+    assert.equal(await retry.isVisible(), false)
+    await alert.press('Enter')
+    await retry.click()
+    await sidebar.getByText('No matching requests.').waitFor()
+    assert.equal(await filter.inputValue(), 'no-such-title')
   })
 })
 
@@ -42,6 +66,12 @@ test('global search finds open asks by handle and by text', async () => {
     const filter = page.getByRole('searchbox', { name: 'Search requests', exact: true })
     await filter.fill('no-such-title')
     await page.getByText('No matching requests.').waitFor()
+    await page.getByRole('button', { name: 'Collapse requests sidebar' }).click()
+    await page.getByRole('button', { name: 'Show request filter' }).click()
+    await filter.waitFor()
+    assert.equal(await filter.inputValue(), 'no-such-title')
+    await page.keyboard.press('Escape')
+    await page.getByRole('button', { name: 'Expand requests sidebar' }).click()
     await page.setViewportSize({ width: 390, height: 844 })
     const back = page.getByRole('navigation', { name: 'Request navigation' }).getByRole('link', { name: 'Requests' })
     await back.press('/')

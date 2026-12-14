@@ -1,8 +1,5 @@
-import type { RunActionInput } from '@/api/types'
 import { SeparatedMeta } from '@/components/separated-meta'
 import { cn } from '@/lib/utils'
-import { Link, useSearch } from '@tanstack/react-router'
-import { ArrowLeft } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { runJobTallies } from './run-job-tree-model'
 import { RUN_TONE_TEXT_CLASS } from './run-status-icon'
@@ -16,7 +13,6 @@ export function RunPageHeader({
   name,
   onFailure,
   onRetry,
-  params,
 }: {
   action: ReactNode
   children: ReactNode
@@ -25,29 +21,18 @@ export function RunPageHeader({
   name: string
   onFailure: (() => void) | undefined
   onRetry: () => void
-  params: RunActionInput
 }) {
-  const { workflow } = useSearch({ from: '/$owner/$repo/runs' })
   const tallies = runJobTallies(jobStates.map((jobState) => ({ state: jobState })))
   return (
-    <header className="pb-5 pt-5 lg:pt-7">
-      <div className="flex items-center justify-between gap-3 text-sm text-muted-foreground">
-        <Link
-          className="inline-flex items-center gap-1.5 hover:text-foreground"
-          hash={`run-${params.run_id}`}
-          hashScrollIntoView={{ block: 'center' }}
-          search={{ workflow }}
-          params={{ owner: params.owner, repo: params.repo }}
-          to="/$owner/$repo/runs"
-        >
-          <ArrowLeft aria-hidden="true" className="size-3.5" /> Runs
-        </Link>
+    <header className="mb-4 border-b border-border pt-5 pb-4 lg:pt-7">
+      <div className="flex items-center justify-between gap-3 text-[13px] text-muted-foreground">
+        <h1 className="page-title min-w-0 text-foreground">{name}</h1>
         {action}
       </div>
-      <div className="mt-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-        <h1 className="page-title wrap-anywhere">{name}</h1>
+      <div className="mt-2 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-[13px]">
+        <SeparatedMeta className="text-muted-foreground">{children}</SeparatedMeta>
         {jobStates.length > 1 && tallies.length > 0 && (
-          <ul aria-label="Jobs by status" className="flex flex-wrap items-center gap-x-3 text-sm tabular-nums">
+          <ul aria-label="Jobs by status" className="flex flex-wrap items-center gap-x-3 tabular-nums">
             {tallies.map((tally) => (
               <li className={RUN_TONE_TEXT_CLASS[tally.tone]} key={tally.tone}>
                 {tally.tone === 'danger' && onFailure ? (
@@ -60,7 +45,6 @@ export function RunPageHeader({
           </ul>
         )}
       </div>
-      <SeparatedMeta className="mt-1.5 text-[13px] text-muted-foreground">{children}</SeparatedMeta>
       <LiveUpdatesPaused error={error} onRetry={onRetry} />
     </header>
   )

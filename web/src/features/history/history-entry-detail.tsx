@@ -1,5 +1,6 @@
 import { PanelState } from '@/components/empty-state'
 import { PendingSurface } from '@/components/pending-surface'
+import { SeparatedMeta, SeparatedMetaItem } from '@/components/separated-meta'
 import { AbsoluteTimestamp } from '@/components/timestamp'
 import type { CachedResource } from '@/lib/use-cached-resource'
 import { useChangedFileNavigation, type ChangedFilesProps } from './changed-files-workbench'
@@ -48,21 +49,18 @@ export function HistoryEntryDetailPanel(props: ChangedFilesProps & {
   const body = detail.message.split('\n').slice(1).join('\n').trim()
   return (
     <Entrance className="min-w-0">
-      <header className="border-b border-border px-(--app-inset) py-5">
-        <h1 className="wrap-anywhere text-2xl font-semibold leading-8 tracking-tight">
+      <header className="border-b border-border pt-2 pb-5 sm:pt-4 sm:pb-6">
+        <h1 className="page-title">
           {historyCommitTitle(detail)}
         </h1>
         {body && (
-          <p className="mt-2 max-w-prose text-sm whitespace-pre-wrap wrap-anywhere">{body}</p>
+          <p className="mt-3 max-w-prose text-sm leading-6 whitespace-pre-wrap wrap-anywhere">{body}</p>
         )}
-        <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-          {metadataItems(detail, views).map(({ key, node }, index) => (
-            <span className="flex min-w-0 items-center gap-2 wrap-anywhere" key={key}>
-              {index > 0 ? <span aria-hidden="true">·</span> : null}
-              {node}
-            </span>
+        <SeparatedMeta className="mt-3 text-xs text-muted-foreground sm:text-[13px]">
+          {metadataItems(detail, views).map(({ key, node }) => (
+            <SeparatedMetaItem className="[&>span]:whitespace-normal [&>span]:wrap-anywhere" key={key}>{node}</SeparatedMetaItem>
           ))}
-        </p>
+        </SeparatedMeta>
       </header>
       <ViewsChanges transition={detail.views} />
       <NativeCommits detail={detail} />
@@ -101,16 +99,16 @@ function NativeCommits({ detail }: { detail: HistoryEntryDetailResponse }) {
   const heading = historyNativeCommitsHeading(detail, views)
   return (
     <details className="border-b border-border">
-      <summary className="cursor-pointer px-(--app-inset) py-3 text-sm font-medium">{heading} ({rows.length})</summary>
+      <summary className="cursor-pointer py-3 wrap-anywhere text-[13px] font-medium">{heading} ({rows.length})</summary>
       <ol className="divide-y divide-border">
         {rows.map((row) => (
-          <li className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 px-(--app-inset) py-2 text-xs" key={row.oid}>
+          <li className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 py-2 text-xs" key={row.oid}>
             <span className="select-all font-mono text-xs text-muted-foreground" title={row.oid}>
               {row.shortOid}
             </span>
             <span className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
-              <span className="min-w-0 break-words text-foreground">{row.title}</span>
-              <span className="min-w-0 break-words text-muted-foreground">
+              <span className="min-w-0 wrap-anywhere text-foreground">{row.title}</span>
+              <span className="min-w-0 wrap-anywhere text-muted-foreground">
                 {row.author} · {row.fileCount}
               </span>
             </span>
@@ -155,10 +153,10 @@ function ViewsChanges({ transition }: { transition: ViewsTransition | null }) {
   if (changes.length === 0) return null
   return (
     <section aria-label="Views changes" className="border-b border-border">
-      <h2 className="px-(--app-inset) pt-3 pb-1 text-sm font-medium">Views changes</h2>
+      <h2 className="pt-3 pb-1 text-sm font-medium">Views changes</h2>
       <ul className="divide-y divide-border">
         {changes.map((change) => (
-          <li className="px-(--app-inset) py-2 text-xs" key={change}>{change}</li>
+          <li className="py-2 text-xs wrap-anywhere" key={change}>{change}</li>
         ))}
       </ul>
     </section>

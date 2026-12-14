@@ -14,7 +14,7 @@ import { repositoryActivityIdentity, repositoryActivityResource } from './reposi
 import { useViewingAs } from './use-viewing-as'
 import { viewingAsSearch } from './viewing-as'
 
-const STRIP = 'flex min-h-11 items-center border-t border-border bg-card px-(--app-inset) py-2 text-xs'
+const STRIP = 'flex min-w-0 flex-1 items-center text-xs'
 
 export function RepositoryLatestActivity({ params, repo }: { params: RepoParams; repo: RepoSummaryResponse }) {
   const { isLoaded, userId } = useAuth()
@@ -62,10 +62,10 @@ export function RepositoryLatestActivity({ params, repo }: { params: RepoParams;
     <div
       aria-label="Latest repository change"
       data-repo-activity
-      className={cn(STRIP, 'flex-wrap gap-x-6 gap-y-0.5 sm:flex-nowrap')}
+      className={cn(STRIP, 'flex-wrap gap-x-3 gap-y-0.5 lg:flex-nowrap')}
     >
       <Link
-        className="min-w-0 basis-full truncate rounded text-sm font-medium text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring sm:flex-1 sm:basis-auto"
+        className="min-w-0 basis-full truncate rounded text-[13px] font-medium hover:underline focus-visible:outline-2 focus-visible:outline-ring lg:flex-1"
         params={{ ...params, entryId: entry.source_id }}
         search={viewingAsSearch(selectedView, reader)}
         title={message}
@@ -75,7 +75,7 @@ export function RepositoryLatestActivity({ params, repo }: { params: RepoParams;
       </Link>
       {current.error && (
         <button
-          className="order-last basis-full rounded text-left text-warning-strong underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-ring sm:order-none sm:basis-auto sm:shrink-0"
+          className="order-last basis-full rounded text-left text-warning-strong underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-ring lg:order-none lg:basis-auto lg:shrink-0"
           onClick={current.retry}
           title="Could not refresh latest change."
           type="button"
@@ -83,8 +83,8 @@ export function RepositoryLatestActivity({ params, repo }: { params: RepoParams;
           Refresh failed. Retry
         </button>
       )}
-      <div className="flex min-w-0 flex-1 items-center gap-x-3 whitespace-nowrap text-muted-foreground sm:flex-none sm:gap-x-4">
-        {entry.author && <span className="min-w-0 max-w-40 truncate" title={entry.author}>{entry.author}</span>}
+      <div className="flex min-w-0 flex-1 items-center gap-x-2 whitespace-nowrap text-muted-foreground lg:flex-none lg:gap-x-3">
+        {entry.author && <span className="min-w-0 max-w-28 truncate" title={entry.author}>{entry.author}</span>}
         {entry.occurred_at_unix !== null && <RelativeTimestamp className="shrink-0" value={entry.occurred_at_unix} />}
         {headOid && (
           <span className="shrink-0 font-mono text-xs" title={`Current revision: ${headOid}`}>
@@ -100,8 +100,8 @@ export function RepositoryLatestActivityPending({ onRetry }: { onRetry?: () => v
   return (
     <div className={STRIP} data-repo-activity>
       <PendingSurface label="Loading latest repository change" onRetry={onRetry}>
-        <div className="flex flex-wrap items-center gap-x-6 gap-y-0.5 sm:flex-nowrap">
-          <span className="flex h-5 min-w-0 basis-full items-center sm:flex-1 sm:basis-auto">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 lg:flex-nowrap">
+          <span className="flex h-5 min-w-0 basis-full items-center lg:flex-1">
             <TextSkeleton length="long" size="meta" />
           </span>
           <span className="flex h-4 items-center">

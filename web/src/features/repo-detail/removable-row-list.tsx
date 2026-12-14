@@ -2,7 +2,7 @@ import { DestructiveActionDialog } from '@/components/destructive-action-dialog'
 import { Button } from '@/components/ui/button'
 import { resourceErrorMessage } from '@/lib/use-cached-resource'
 import { usePendingActions } from '@/lib/use-pending-actions'
-import { LoaderCircle, Trash2 } from 'lucide-react'
+import { LoaderCircle } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 
 export type RowActions = {
@@ -107,13 +107,9 @@ export function RemoveButton({
       onClick={onClick}
       size="sm"
       type="button"
-      variant="secondary"
+      variant="ghost"
     >
-      {pending ? (
-        <LoaderCircle className="size-3.5 animate-spin" />
-      ) : (
-        <Trash2 className="size-3.5" />
-      )}
+      {pending && <LoaderCircle className="size-3.5 animate-spin" />}
       <span>{label}</span>
     </Button>
   )

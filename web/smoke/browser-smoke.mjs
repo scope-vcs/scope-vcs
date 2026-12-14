@@ -198,8 +198,8 @@ export async function assertNoHorizontalOverflow(page) {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
 }
 
-export async function assertMobileFilesCollapsed(page, selectedFile) {
-  const toggle = page.getByRole('button', { name: `files ${selectedFile}`, exact: true })
+export async function assertMobileFilesCollapsed(page, fileCount) {
+  const toggle = page.getByRole('button', { name: `Files (${fileCount})`, exact: true })
   assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
   await assertNoHorizontalOverflow(page)
 }

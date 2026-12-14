@@ -1,5 +1,5 @@
 import { FileWorkbench } from '@/components/file-workbench'
-import { PageRail, WorkbenchBar, WorkbenchPane } from '@/components/page-header'
+import { PageRail, WorkbenchPane } from '@/components/page-header'
 import { PendingSurface } from '@/components/pending-surface'
 import { BlockSkeleton } from '@/components/ui/skeleton'
 import { CloneButton } from './repo-clone-dropdown'
@@ -23,8 +23,8 @@ export function RepositoryCodePending() {
 
 function RepositoryHomePending() {
   return (
-    <PageRail className="max-[360px]:px-1.5">
-      <div className="flex h-14 items-center justify-between">
+    <PageRail>
+      <div className="flex h-16 items-center justify-between">
         <BlockSkeleton className="h-6 w-20" />
         <BlockSkeleton className="h-8 w-44" />
       </div>
@@ -39,20 +39,24 @@ function RepositoryBrowserPending() {
   const [navigationOpen, setNavigationOpen] = useState(false)
   const repo = useLoadedRepoLayout()?.repo ?? null
   return (
-    <WorkbenchPane>
-      <WorkbenchBar
-        actions={<CloneButton disabled />}
-        summary={<BlockSkeleton className="h-8 w-40" />}
-        title="Code"
-      />
-      {repo?.lifecycle_state !== 'AwaitingFirstPush' && <RepositoryLatestActivityPending />}
+    <WorkbenchPane className="flex h-[calc(100dvh-var(--app-topbar))] min-h-[30rem] flex-col px-(--app-inset)">
+      <h1 className="sr-only">Code</h1>
+      <div className="flex min-h-16 flex-wrap items-center gap-x-4 gap-y-2 py-3">
+        <BlockSkeleton className="mr-auto h-8 w-24" />
+        {repo?.lifecycle_state !== 'AwaitingFirstPush' && (
+          <div className="order-last min-w-0 basis-full md:order-none md:flex-1">
+            <RepositoryLatestActivityPending />
+          </div>
+        )}
+        <CloneButton disabled />
+      </div>
       <FileWorkbench
-        className="border-t border-border lg:min-h-[calc(100dvh-var(--app-chrome))]"
+        className="flex-1 border-t border-border"
         navigationOpen={navigationOpen}
         onNavigationOpenChange={setNavigationOpen}
         selectedPath={null}
       >
-        <div className="min-w-0 py-3">
+        <div className="min-h-full min-w-0 bg-muted/40 py-3">
           <PendingSurface className="min-h-[220px]" label="Loading repository files">
             <FileNavigatorSkeleton />
           </PendingSurface>

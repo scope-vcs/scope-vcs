@@ -84,16 +84,15 @@ export function ReviewFileDiffDrawer({
       className="h-full min-h-[340px] bg-background"
     >
       <div className="flex h-full min-h-0 flex-col">
-        <div className="flex min-h-14 items-center gap-3 border-b border-border px-3 py-2.5">
-          <FileText className="size-4 shrink-0 text-muted-foreground" />
-          <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-3 py-2">
+          <div className="flex min-w-0 flex-[1_1_12rem] flex-wrap items-baseline gap-x-3">
             <div
-              className="truncate font-mono text-xs font-medium leading-5"
+              className="line-clamp-2 min-w-0 font-mono text-[13px] leading-5 font-medium wrap-anywhere"
               title={displayName}
             >
               {displayName || 'Diff'}
             </div>
-            <div className="break-words text-xs leading-4 text-muted-foreground">
+            <div className="min-w-0 text-xs leading-5 wrap-anywhere text-muted-foreground">
               {loading
                 ? null
                 : error
@@ -106,7 +105,7 @@ export function ReviewFileDiffDrawer({
                   )}
             </div>
           </div>
-          {actions}
+          {actions && <div className="ml-auto">{actions}</div>}
           {onClose && (
             <Button
               aria-label="Close diff viewer"
@@ -343,7 +342,7 @@ function OmittedDiffState({
 
 function DiffSubtitle({ lines, notes }: { lines: FileLineChangesResponse | null; notes: (string | null)[] }) {
   const prefix = notes.filter((note) => note !== null).join(' · ')
-  if (!lines) return prefix || 'Diff'
+  if (!lines) return prefix || null
   return (
     <>
       {prefix && `${prefix} · `}

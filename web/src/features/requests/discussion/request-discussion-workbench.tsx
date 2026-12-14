@@ -2,7 +2,7 @@ import type { RequestParams } from '@/api/types'
 import type { RequestActorSummaryResponse, RequestSummaryResponse } from '@/api/types.generated'
 import { mainScrollContainer } from '@/components/main-content'
 import { Button } from '@/components/ui/button'
-import { CircleAlert, LoaderCircle } from 'lucide-react'
+import { CircleAlert, LoaderCircle, MessagesSquare } from 'lucide-react'
 import { useSearch } from '@tanstack/react-router'
 import { useCallback, useEffect, useEffectEvent, useState, type ReactNode } from 'react'
 import {
@@ -92,8 +92,11 @@ function RetainedRequestDiscussion({
     !['Closed', 'Merged'].includes(request.state)
 
   return (
-    <section aria-label="Request discussion" className="mx-(--app-inset) min-w-0 pt-5 pb-8 shadow-[inset_0_1px_var(--border)]">
-      <h2 className="text-base font-semibold tracking-tight">Discussion</h2>
+    <section aria-label="Request discussion" className="request-section pb-8 shadow-[inset_0_1px_var(--border)]">
+      <h2 className={`request-section-mark ${!store.discussions.length && canStartDiscussion ? 'top-8' : 'top-4'}`} title="Discussion">
+        <MessagesSquare aria-hidden className="size-[18px]" />
+        <span className="sr-only">Discussion</span>
+      </h2>
       {store.error ? (
         <div
           className="flex items-center gap-2 border-b border-border py-3 text-sm text-destructive"

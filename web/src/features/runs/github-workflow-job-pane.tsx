@@ -181,17 +181,17 @@ export function GitHubWorkflowJobPane({
         detail={(
           <>
             {result.label !== 'failed' && result.label !== 'succeeded' && (
-              <span className={cn('mr-2 capitalize', result.state === 'failed' && 'text-danger-strong')}>{result.label}</span>
+              <span className={cn('capitalize', result.state === 'failed' && 'text-danger-strong')}>{result.label}</span>
             )}
             {job.started_at_unix !== null && (
-              <>
-                <span className={multiple ? 'lg:sr-only' : 'sr-only'}>Job duration </span>
+              <span className={multiple ? 'lg:sr-only' : undefined}>
+                <span className="sr-only">Job duration </span>
                 <RunDuration end={result.completedAt} start={job.started_at_unix} />
-              </>
+              </span>
             )}
             {failedStep && failureLine ? (
               <button
-                className={cn(LINK_CLASS, 'ml-3')}
+                className="font-medium text-danger-strong underline-offset-4 hover:underline"
                 onClick={() => {
                   search.release()
                   linkLine(failedStep.number, failureLine)
@@ -287,12 +287,12 @@ function RunJobHeading({
 }) {
   return (
     <div className="contents lg:flex lg:flex-wrap lg:items-center lg:gap-x-3 lg:py-2">
-      <div className="flex min-h-8 min-w-0 flex-wrap items-center gap-x-3">
+      <div className="flex min-h-8 min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
         <div className={cn('flex min-w-0 items-center gap-2', multiple && 'max-lg:sr-only')}>
           <RunStatusIcon state={state} />
           <h2 className="min-w-0 wrap-anywhere text-base font-semibold leading-5" title={name}>{multiple ? runJobShortName(name) : name}</h2>
         </div>
-        <span className="text-xs text-muted-foreground">{detail}</span>
+        <span className="inline-flex flex-wrap items-center gap-x-3 text-[13px] text-muted-foreground">{detail}</span>
       </div>
       {tools}
     </div>
@@ -324,8 +324,8 @@ function RunStepRow({
         aria-controls={panelId}
         aria-expanded={open}
         className={cn(
-          'sticky top-[var(--log-tools,0px)] z-10 grid min-h-10 w-full grid-cols-[0.875rem_0.875rem_minmax(0,1fr)_auto] items-center gap-2.5 rounded-md bg-background px-2 py-2 text-left outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
-          open && 'rounded-b-none bg-card',
+          'sticky top-[var(--log-tools,0px)] z-10 grid min-h-10 w-full grid-cols-[0.875rem_0.875rem_minmax(0,1fr)_auto] items-center gap-2.5 rounded-sm bg-background px-2 py-2 text-left outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
+          open && 'rounded-b-none bg-muted/60',
           state === 'failed' && 'text-danger-strong',
         )}
         onClick={onToggle}
@@ -344,7 +344,7 @@ function RunStepRow({
         </span>
       </button>
       {open ? (
-        <section aria-label={`${name} output`} className="mb-2 scroll-mt-10 rounded-b-md bg-card pb-1" id={panelId}>
+        <section aria-label={`${name} output`} className="mb-2 scroll-mt-10 bg-card pb-1" id={panelId}>
           {children}
         </section>
       ) : null}

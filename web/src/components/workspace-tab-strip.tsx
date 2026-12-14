@@ -1,7 +1,7 @@
 import { cn } from '@/lib/utils'
+import { ANCHORED_MENU_CLASS, useAnchoredMenu } from './ui/use-anchored-menu'
 import { X } from 'lucide-react'
 import {
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -93,7 +93,7 @@ export function WorkspaceTabStrip({
   }
 
   return (
-    <div className="flex min-h-10 items-stretch gap-1 pr-3">
+    <div className="flex min-h-11 items-stretch gap-1 pr-2">
       <div
         aria-label={ariaLabel}
         className="scrollbar-none flex min-w-0 flex-1 items-stretch overflow-x-auto"
@@ -106,7 +106,7 @@ export function WorkspaceTabStrip({
           const domIds = workspaceTabDomIds(tabSetId, tab.id)
           return (
             <div
-              className="group/tab relative flex shrink-0 items-center"
+              className="group/tab relative flex max-w-full shrink-0 items-center transition-colors hover:bg-muted/50"
               key={tab.id}
               onAuxClick={(event) => {
                 if (event.button !== 1) return
@@ -121,8 +121,8 @@ export function WorkspaceTabStrip({
                 aria-label={accessibleLabel}
                 aria-selected={active}
                 className={cn(
-                  'flex h-10 min-w-0 max-w-[200px] items-center gap-2 py-2 pl-3 text-left font-mono text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring',
-                  active && 'text-foreground',
+                  'flex h-full min-w-0 max-w-[200px] items-center py-2 pl-2 text-left text-[13px] sm:pl-3 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring',
+                  active && 'font-medium text-foreground',
                 )}
                 id={domIds.tabId}
                 onClick={(event) => {
@@ -143,7 +143,7 @@ export function WorkspaceTabStrip({
               <button
                 aria-hidden
                 className={cn(
-                  'ml-0.5 mr-1.5 flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-[color,background-color,opacity] hover:bg-muted hover:text-foreground sm:opacity-0 sm:group-hover/tab:opacity-100 [@media(hover:none)]:min-w-11 [@media(hover:none)]:!opacity-100 [@media(pointer:coarse)]:min-w-11 [@media(pointer:coarse)]:!opacity-100',
+                  'sm:ml-0.5 sm:mr-1.5 flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-[color,background-color,opacity] hover:bg-muted hover:text-foreground sm:opacity-0 sm:group-hover/tab:opacity-100 [@media(hover:none)]:min-w-11 [@media(hover:none)]:!opacity-100 [@media(pointer:coarse)]:min-w-11 [@media(pointer:coarse)]:!opacity-100',
                   active && 'sm:opacity-60',
                 )}
                 onClick={() => closeTab(tab.id)}
@@ -156,7 +156,7 @@ export function WorkspaceTabStrip({
               {active && (
                 <span
                   aria-hidden
-                  className="absolute inset-x-1.5 bottom-0 h-0.5 bg-foreground"
+                  className="absolute inset-x-0 bottom-0 h-0.5 bg-success"
                 />
               )}
             </div>
@@ -165,7 +165,7 @@ export function WorkspaceTabStrip({
       </div>
       {activeTab && (
         <button
-          className="sr-only shrink-0 self-center rounded px-2 py-1 font-mono text-xs text-muted-foreground focus-visible:not-sr-only focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+          className="sr-only max-w-1/2 truncate self-center rounded px-2 py-1 text-xs text-muted-foreground focus-visible:not-sr-only focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
           onClick={() => closeTab(activeTab.id)}
           type="button"
         >
@@ -197,60 +197,34 @@ function OverflowMenu({
   tabs: WorkspaceTabItem[]
   visibleLabels: Map<string, string>
 }) {
-  const [open, setOpen] = useState(false)
-  const rootRef = useRef<HTMLDivElement>(null)
-  const triggerRef = useRef<HTMLButtonElement>(null)
-
-  useEffect(() => {
-    if (!open) return
-    function closeOnOutsidePointer(event: MouseEvent) {
-      if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
-        setOpen(false)
-      }
-    }
-    document.addEventListener('mousedown', closeOnOutsidePointer)
-    return () =>
-      document.removeEventListener('mousedown', closeOnOutsidePointer)
-  }, [open])
-
-  function closeOnEscape(event: React.KeyboardEvent) {
-    if (event.key !== 'Escape') return
-    setOpen(false)
-    triggerRef.current?.focus()
-  }
-
+  const menu = useAnchoredMenu({ align: 'end' })
   return (
-    <div className="relative flex shrink-0 items-center" ref={rootRef}>
+    <div className="flex shrink-0 items-center">
       <button
-        aria-expanded={open}
+        {...menu.triggerProps}
         aria-label={`${tabs.length} more open ${tabs.length === 1 ? 'file' : 'files'}`}
-        className="rounded border border-border px-2 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
-        onClick={() => setOpen(!open)}
-        onKeyDown={closeOnEscape}
-        ref={triggerRef}
+        className="min-h-8 rounded px-2 text-xs tabular-nums text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
         type="button"
       >
         +{tabs.length}
       </button>
-      {open && (
-        <div className="absolute right-0 top-full z-20 mt-1 min-w-[200px] max-w-[320px] border border-border bg-popover py-1 shadow-[var(--shadow-pop)]">
-          {tabs.map((tab) => (
-            <button
-              className="flex w-full items-center px-3 py-1.5 text-left font-mono text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
-              key={tab.id}
-              onClick={() => {
-                setOpen(false)
-                onActivate(tab.id)
-              }}
-              onKeyDown={closeOnEscape}
-              title={tab.title ?? tab.label}
-              type="button"
-            >
-              <span className="truncate">{visibleLabels.get(tab.id) ?? tab.label}</span>
-            </button>
-          ))}
-        </div>
-      )}
+      <div {...menu.menuProps} aria-label="More open files" className={cn(ANCHORED_MENU_CLASS, 'w-72')}>
+        {tabs.map((tab) => (
+          <button
+            className="block w-full truncate rounded-sm px-3 py-2 text-left text-[13px] hover:bg-muted focus-visible:bg-muted focus-visible:outline-offset-[-2px]"
+            key={tab.id}
+            onClick={() => {
+              menu.hide()
+              onActivate(tab.id)
+            }}
+            role="menuitem"
+            title={tab.title ?? tab.label}
+            type="button"
+          >
+            {visibleLabels.get(tab.id) ?? tab.label}
+          </button>
+        ))}
+      </div>
     </div>
   )
 }

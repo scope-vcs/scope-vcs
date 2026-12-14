@@ -139,67 +139,75 @@ export function RepoSettingsPage({
         </PageErrorAlert>
       )}
 
-      <h1 className="page-title">Settings</h1>
-      <nav
-        aria-label="Settings sections"
-        className="mt-6 grid grid-cols-[auto_auto] gap-1.5 text-[13px] font-medium sm:flex sm:gap-9 sm:border-b sm:border-border sm:text-sm"
-      >
-        {settingsSections.map(([id, label]) => id === 'github' && !showGitHub ? null : (
-          <Link
-            aria-current={active === id ? 'page' : undefined}
-            className={cn(
-              'flex min-h-10 items-center gap-2 rounded-md px-2.5 py-2 transition-colors hover:text-success-strong focus-visible:outline-2 focus-visible:outline-ring sm:-mb-px sm:rounded-none sm:border-b-2 sm:bg-transparent sm:px-0 sm:pb-3.5 sm:pt-1',
-              active === id ? 'bg-success/15 text-success-strong sm:border-success-strong'
-                : 'bg-muted/60 text-muted-foreground sm:border-transparent',
-            )}
-            key={id}
-            params={params}
-            search={{ section: id }}
-            to="/$owner/$repo/settings"
+      <div className="grid grid-cols-1 gap-y-6 lg:grid-cols-[10rem_minmax(0,1fr)] lg:gap-x-14">
+        <header>
+          <h1 className="page-title">Settings</h1>
+          <nav
+            aria-label="Settings sections"
+            className="mt-3 flex flex-wrap gap-x-3 border-b border-border text-xs font-medium min-[360px]:gap-x-5 min-[360px]:text-[13px] sm:gap-x-7 sm:text-sm lg:mt-5 lg:flex-col lg:gap-1 lg:border-0"
           >
-            {label}
-            {id === 'views' && broken > 0 && (
-              <span aria-label={`${broken} broken imports`} className="text-danger-strong">{broken}</span>
+            {settingsSections.map(([id, label]) => id === 'github' && !showGitHub ? null : (
+              <Link
+                aria-current={active === id ? 'page' : undefined}
+                className={cn(
+                  'flex min-h-10 items-center gap-1.5 transition-colors hover:text-foreground max-lg:-mb-px max-lg:border-b-2 lg:-mx-2 lg:justify-between lg:rounded-sm lg:px-2',
+                  active === id ? 'border-success font-semibold text-foreground lg:bg-muted'
+                    : 'border-transparent text-muted-foreground lg:hover:bg-muted/60',
+                )}
+                key={id}
+                params={params}
+                search={{ section: id }}
+                to="/$owner/$repo/settings"
+              >
+                {label}
+                {id === 'views' && broken > 0 && (
+                  <span className="font-medium text-danger-strong tabular-nums">
+                    {broken.toLocaleString()}<span className="sr-only"> broken {broken === 1 ? 'import' : 'imports'}</span>
+                  </span>
+                )}
+              </Link>
+            ))}
+          </nav>
+        </header>
+
+        <div className="min-w-0">
+          <div hidden={active !== 'views'}>
+            <RepositoryVisibilitySection
+              closure={closure}
+              key={repo.content_version}
+              members={owner ? collaboration?.members : undefined}
+              params={params}
+              repo={repo}
+            />
+          </div>
+          {active === 'people' && (owner ? (
+            collaboration ? (
+              <RepositoryMembersSection
+                actions={memberActions}
+                closeInvite={closeInvite}
+                collaboration={collaboration}
+                inviting={section === 'invite'}
+                repo={repo}
+              />
+            ) : <AccessSection ownerHandle={repo.owner_handle} />
+          ) : (
+            <SettingsSection title="Your access">
+              <MemberAccessSummary permissions={repo.access} views={views} />
+            </SettingsSection>
+          ))}
+          {active === 'github' && <RepoCiSection {...ciActions} checks={githubChecks} github={github} />}
+
+          <div hidden={active !== 'general'} id="general">
+            <RepositoryMetadataForm
+              key={repo.id}
+              repo={repo}
+              save={(metadata) => mutateAndRefresh(updateMetadata(metadata))}
+            />
+            {owner && (
+              <DangerZoneSection onDelete={() => dispatch({ repo, type: 'deleteTargetChanged' })} />
             )}
-          </Link>
-        ))}
-      </nav>
-
-      <div hidden={active !== 'views'}>
-        <RepositoryVisibilitySection
-          closure={closure}
-          key={repo.content_version}
-          members={owner ? collaboration?.members : undefined}
-          params={params}
-          repo={repo}
-        />
-      </div>
-      {active === 'people' && (owner ? (
-        collaboration ? (
-          <RepositoryMembersSection
-            actions={memberActions}
-            closeInvite={closeInvite}
-            collaboration={collaboration}
-            inviting={section === 'invite'}
-            repo={repo}
-          />
-        ) : <AccessSection ownerHandle={repo.owner_handle} />
-      ) : (
-        <SettingsSection title="Your access">
-          <MemberAccessSummary permissions={repo.access} views={views} />
-        </SettingsSection>
-      ))}
-      {active === 'github' && <RepoCiSection {...ciActions} checks={githubChecks} github={github} />}
-
-      <div hidden={active !== 'general'} id="general">
-        <RepositoryMetadataForm
-          key={repo.id}
-          repo={repo}
-          save={(metadata) => mutateAndRefresh(updateMetadata(metadata))}
-        />
-        {owner && (
-          <DangerZoneSection onDelete={() => dispatch({ repo, type: 'deleteTargetChanged' })} />
-        )}
+          </div>
+        </div>
       </div>
 
       {deleteTarget && (
@@ -265,11 +273,9 @@ function SettingsAccessNotice({ params }: { params: RepoParams }) {
   const href = useLocation({ select: (location) => location.href })
   return (
     <section className="space-y-4">
-      <h1 className="text-2xl font-semibold tracking-tight">
-        {isSignedIn ? 'Repository settings are restricted' : 'Sign in to view settings'}
-      </h1>
-      <p className="text-sm text-muted-foreground">Only the owner and members can open settings for {params.owner}/{params.repo}.</p>
-      <Button asChild>
+      <h1 className="page-title">Settings</h1>
+      <p className="text-sm text-muted-foreground">Settings are available to the owner and members of {params.owner}/{params.repo}.</p>
+      <Button asChild size="sm" variant="secondary">
         {isSignedIn
           ? <Link params={params} to="/$owner/$repo">Back to repository</Link>
           : <Link params={{ _splat: '' }} search={{ redirect_url: href }} to="/sign-in/$">Sign in and return</Link>}

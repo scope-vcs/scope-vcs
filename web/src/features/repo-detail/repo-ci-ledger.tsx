@@ -1,4 +1,3 @@
-import { Badge, type BadgeVariant } from '@/components/ui/badge'
 import { cn } from '@/lib/utils'
 import type { ComponentProps, ReactNode } from 'react'
 
@@ -14,9 +13,9 @@ export function CiLedgerRow({
   value: ReactNode
 }) {
   return (
-    <div className="grid min-h-8 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 sm:grid-cols-[var(--settings-label,150px)_minmax(0,1fr)_auto]">
+    <div className="grid min-h-11 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 py-1.5 sm:grid-cols-[var(--settings-label,150px)_minmax(0,1fr)_auto]">
       <span className="col-start-1 row-start-1 font-medium leading-5">{label}</span>
-      <div className="col-span-full row-start-2 flex min-w-0 flex-wrap items-center gap-1.5 leading-5 text-muted-foreground sm:col-span-1 sm:col-start-2 sm:row-start-1">
+      <div className="col-span-full row-start-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[13px] leading-5 text-muted-foreground sm:col-span-1 sm:col-start-2 sm:row-start-1">
         {value}
       </div>
       <div className="col-start-2 row-start-1 flex items-center justify-end sm:col-start-3">{action}</div>
@@ -54,6 +53,13 @@ export function CiStrip({ className, ...props }: ComponentProps<'div'>) {
   )
 }
 
-export function CiPill({ className, variant = 'neutral', ...props }: ComponentProps<'span'> & { variant?: BadgeVariant }) {
-  return <Badge className={cn('rounded-full px-2 tabular-nums', className)} variant={variant} {...props} />
+const statusTone = {
+  neutral: 'text-muted-foreground',
+  success: 'text-success-strong',
+  warning: 'text-warning-strong',
+  danger: 'text-danger-strong',
+}
+
+export function CiStatus({ className, variant = 'neutral', ...props }: ComponentProps<'span'> & { variant?: keyof typeof statusTone }) {
+  return <span className={cn('font-medium tabular-nums', statusTone[variant], className)} {...props} />
 }

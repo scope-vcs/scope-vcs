@@ -13,7 +13,7 @@ import {
 
 export function FileWorkbench({
   children,
-  mobileLabel,
+  mobileLabel = 'Files',
   selectedPath,
   navigationOpen,
   onNavigationOpenChange,
@@ -32,7 +32,7 @@ export function FileWorkbench({
   return (
     <div
       className={cn(
-        'min-w-0 lg:grid lg:grid-cols-[var(--file-pane-width)_1px_minmax(0,1fr)]',
+        'flex min-h-0 min-w-0 flex-col lg:grid lg:grid-cols-[var(--file-pane-width)_1px_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]',
         className,
       )}
       style={{ '--file-pane-width': `${width}px` } as CSSProperties}
@@ -40,25 +40,19 @@ export function FileWorkbench({
       <button
         aria-controls={navigatorId}
         aria-expanded={navigationOpen}
-        className="flex w-full min-w-0 items-center gap-2 border-b border-border px-(--app-inset) py-3 text-left text-xs lg:hidden"
+        className="flex min-h-10 w-full min-w-0 shrink-0 items-center gap-2 bg-muted/50 px-3 text-left text-xs hover:bg-muted focus-visible:outline-offset-[-2px] lg:hidden"
         onClick={() => onNavigationOpenChange(!navigationOpen)}
+        title={selectedPath ? displayRouteFilePath(selectedPath) : undefined}
         type="button"
       >
+        <span className="font-medium">{mobileLabel}</span>
         <ChevronDown
-          className={cn('size-4 shrink-0 transition-transform', navigationOpen && 'rotate-180')}
+          className={cn('ml-auto size-4 shrink-0 text-muted-foreground transition-transform', navigationOpen && 'rotate-180')}
         />
-        {mobileLabel ?? (
-          <>
-            <span className="shrink-0">files</span>
-            <span className="min-w-0 break-all font-mono text-muted-foreground">
-              {selectedPath ? displayRouteFilePath(selectedPath) : 'select a file'}
-            </span>
-          </>
-        )}
       </button>
       <div
         className={cn(
-          'min-w-0 overflow-x-auto border-b border-border px-(--app-inset) lg:block lg:border-b-0 lg:pr-2',
+          'min-h-0 min-w-0 flex-1 overflow-auto lg:block',
           !navigationOpen && 'hidden',
         )}
         id={navigatorId}
@@ -80,7 +74,7 @@ export function FileWorkbench({
         }}
         width={width}
       />
-      <div className="min-w-0">{content}</div>
+      <div className={cn('min-h-0 min-w-0 flex-1', navigationOpen && 'max-lg:hidden')}>{content}</div>
     </div>
   )
 }

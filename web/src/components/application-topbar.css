@@ -2,7 +2,7 @@
   position: relative;
   display: grid;
   align-items: center;
-  grid-template-columns: auto minmax(0, max-content) auto minmax(10rem, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) max-content minmax(0, 1fr);
   column-gap: 14px;
   grid-template-rows: 56px;
 }
@@ -19,30 +19,30 @@
 
 .repository-bar nav > div:is([data-active="true"], :hover) { color: var(--foreground); }
 .repository-bar nav > div[data-active="true"] { box-shadow: inset 0 -2px var(--success); }
-.repository-bar nav a:focus-visible { outline-offset: -2px; }
 
 .repository-search {
-  justify-self: end;
-  width: min(100%, 15rem);
+  min-width: 0;
+  width: 15rem;
 }
 
 @media (width < 56rem) {
   .repository-bar {
-    grid-template-columns: auto minmax(0, 1fr) 44px auto;
+    grid-template-columns: minmax(0, 1fr) auto;
     grid-template-rows: 52px 44px;
     column-gap: 8px;
   }
 
   .repository-bar nav {
     grid-area: 2 / 1 / 3 / -1;
-    padding: 0;
+    margin-inline: -4px;
+    padding-inline: 4px;
     gap: clamp(12px, 3.5vw, 24px);
     overflow-x: auto;
     scrollbar-width: none;
   }
 
-  .repository-search { width: 100%; }
-  .repository-bar > :last-child { grid-column: -2; grid-row: 1; }
+  .repository-bar > :last-child { grid-column: -2; grid-row: 1; gap: 8px; }
+  .repository-search { width: 44px; }
   .repository-search:focus-within {
     position: absolute;
     z-index: 1;

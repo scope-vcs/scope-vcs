@@ -14,7 +14,7 @@ import { TextSkeleton } from '@/components/ui/skeleton'
 import type { CachedResource } from '@/lib/use-cached-resource'
 import { CircleCheck, ChevronRight, CircleHelp, ExternalLink, RefreshCw, TriangleAlert } from 'lucide-react'
 import { useState } from 'react'
-import { CiLedgerRow, CiPill } from './repo-ci-ledger'
+import { CiLedgerRow, CiStatus } from './repo-ci-ledger'
 import {
   GITHUB_TRIGGER_SNIPPET,
   githubWorkflowsView,
@@ -46,7 +46,7 @@ export function RepoGitHubWorkflows({
             <Button disabled={!view} size="sm" type="button" variant="secondary">Inspect</Button>
           </DialogTrigger>
           {view && (
-            <DialogContent>
+            <DialogContent className="grid-cols-1 wrap-anywhere">
               <WorkflowsDialogBody checks={checks} repositoryUrl={repositoryUrl} view={view} />
             </DialogContent>
           )}
@@ -61,9 +61,9 @@ export function RepoGitHubWorkflows({
       ) : view ? (
         <>
           {view.counts.total === 0
-            ? <CiPill variant="warning">No workflows</CiPill>
-            : <CiPill variant={view.counts.run > 0 ? 'success' : 'neutral'}>{view.counts.run} / {view.counts.total} run</CiPill>}
-          {view.counts.skipped > 0 && <CiPill variant="warning">{view.counts.skipped} skipped</CiPill>}
+            ? <CiStatus variant="warning">No workflows</CiStatus>
+            : <CiStatus variant={view.counts.run > 0 ? 'success' : 'neutral'}>{view.counts.run} / {view.counts.total} run</CiStatus>}
+          {view.counts.skipped > 0 && <CiStatus variant="warning">{view.counts.skipped} skipped</CiStatus>}
         </>
       ) : <TextSkeleton length="short" />}
     />
@@ -106,7 +106,7 @@ function WorkflowsDialogBody({
                 clearLabel="Clear workflow search"
                 label="Find a workflow"
                 onChange={setQuery}
-                placeholder="Find a workflow by name or trigger"
+                placeholder="Name or trigger"
                 shortcut={false}
                 value={query}
               />
@@ -127,7 +127,7 @@ function WorkflowsDialogBody({
               </ul>
             </div>
           )}
-          <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-background" hidden={matches !== null}>
+          <div className="divide-y divide-border" hidden={matches !== null}>
             {view.groups.map((group) => (
               <WorkflowGroup group={group} key={`${group.verdict}:${group.reason}`} repositoryUrl={repositoryUrl} />
             ))}

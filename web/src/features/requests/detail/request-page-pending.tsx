@@ -32,7 +32,7 @@ export function RequestDetailPagePending() {
           <BlockSkeleton className="mt-3 h-11 w-full" />
         </header>
         <div className="min-w-0 pt-4">
-          <section className="min-w-0 border-b border-border px-(--app-inset) pb-5">
+          <section className="request-section pb-6">
             <TextSkeleton className="h-6 py-1" length="xlong" />
           </section>
           <div className="min-w-0">
@@ -71,7 +71,7 @@ export function RequestChangesPending() {
 
 function DiscussionSkeleton() {
   return (
-    <section className="px-(--app-inset)">
+    <section className="request-section shadow-[inset_0_1px_var(--border)]">
       {PENDING_THREADS.map((thread) => (
         <article className="py-5" key={thread.id}>
           <div className="flex items-center gap-2">

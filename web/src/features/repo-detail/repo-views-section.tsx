@@ -24,8 +24,8 @@ export function RepositoryViewsSection({
   const { repo } = useRepoLayout()
   const views = useRepoViews()
   return (
-    <section className="mt-8 scroll-mt-20 text-sm" id="views">
-      <h2 className="mb-3 text-lg font-semibold tracking-tight sm:text-[22px]">Check a view</h2>
+    <section className="scroll-mt-(--app-topbar) text-sm not-first:mt-8" id="views">
+      <h2 className="mb-2 text-lg leading-9 font-semibold tracking-tight">Who can read each view</h2>
       <ul aria-label="Repository views">
         {views.readableBy(repo.access.view).map((view) => {
           const publicView = view.readers === 'anyone'
@@ -42,15 +42,18 @@ export function RepositoryViewsSection({
                 to="/$owner/$repo/code"
               >
                 <SettingsLabel icon={Icon}><ViewLabel view={view} /></SettingsLabel>
-                <span className="text-[13px] text-muted-foreground sm:text-sm">
-                  {count === undefined ? viewFiles(view, views) : `${count.toLocaleString()} ${count === 1 ? 'file' : 'files'}`}
-                  {' · '}
-                  {publicView ? 'Anyone' : readers
-                    ? readers.length > 2 ? `@${repo.owner_handle} and ${readers.length} members`
-                      : ['@' + repo.owner_handle, ...readers.map((member) => '@' + member.handle)].join(', ')
-                    : 'Assigned members'}
+                <span className="grid gap-x-4 gap-y-0.5 text-[13px] text-muted-foreground max-sm:pl-[26px] sm:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)]">
+                  <span className="tabular-nums">
+                    {count === undefined ? viewFiles(view, views) : `${count.toLocaleString()} ${count === 1 ? 'file' : 'files'}`}
+                  </span>
+                  <span>
+                    {publicView ? 'Anyone' : readers
+                      ? readers.length > 2 ? `@${repo.owner_handle} and ${readers.length} members`
+                        : ['@' + repo.owner_handle, ...readers.map((member) => '@' + member.handle)].join(', ')
+                      : 'Assigned members'}
+                  </span>
                 </span>
-                <span className={settingsAction}>{preview ? 'Open current' : 'Preview'}</span>
+                <span className={`${settingsAction} text-right sm:min-w-24`}>{preview ? 'Open current' : 'Preview'}</span>
               </Link>
             </li>
           )

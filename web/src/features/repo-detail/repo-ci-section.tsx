@@ -8,7 +8,6 @@ import type {
   ViewId,
   GitHubDisconnectReasonResponse,
 } from '@/api/types.generated'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { TextSkeleton } from '@/components/ui/skeleton'
 import type { CachedResource } from '@/lib/use-cached-resource'
@@ -17,7 +16,7 @@ import { LoaderCircle, Plug, CircleCheck, CircleX } from 'lucide-react'
 import { Link } from '@tanstack/react-router'
 import { useState, type ReactNode, useId } from 'react'
 import { openGitHubAuthorization } from '../github/github-authorization'
-import { CiStrip, CiLedgerNote, CiLedgerRow } from './repo-ci-ledger'
+import { CiStatus, CiStrip, CiLedgerNote, CiLedgerRow } from './repo-ci-ledger'
 import { RepoGitHubImports } from './repo-github-imports'
 import { RepoGitHubWorkflows } from './repo-github-workflows'
 import { useRepoViews } from './repo-layout-context'
@@ -124,7 +123,7 @@ function RepoCiSettings({
             actions={(
               <>
                 <Link
-                  className="px-2 py-1.5 font-medium text-success-strong underline-offset-4 hover:underline"
+                  className="py-1.5 text-[13px] font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
                   from="/$owner/$repo/settings"
                   to="/$owner/$repo/runs"
                 >
@@ -139,14 +138,14 @@ function RepoCiSettings({
                   variant="secondary"
                 >
                   {pending === 'test' && spinner}
-                  <span>Test connection</span>
+                  <span>Test<span className="max-[360px]:hidden"> connection</span></span>
                 </Button>
                 <Button
                   disabled={pending !== null}
                   onClick={() => setDisconnecting(true)}
                   size="sm"
                   type="button"
-                  variant="secondary"
+                  variant="ghost"
                 >
                   {pending === 'disconnect' && spinner}
                   <span>Disconnect</span>
@@ -157,9 +156,9 @@ function RepoCiSettings({
           >
             <span className="sr-only">Connected to</span>
             {repositoryLink(view.name, view.url)}
-            <Badge variant={connection?.public_on_github ? 'warning' : 'neutral'}>
+            <CiStatus variant={connection?.public_on_github ? 'warning' : 'neutral'}>
               {connection?.public_on_github ? 'Public' : 'Private'}
-            </Badge>
+            </CiStatus>
             {view.handle && <span className="text-muted-foreground" title={view.detail}>@{view.handle}</span>}
           </CiHeader>
         )}
@@ -168,7 +167,7 @@ function RepoCiSettings({
           <CiHeader actions={connectButton('Reconnect')} dot="warning">
             <span className="sr-only">Disconnected from</span>
             {repositoryLink(view.name, view.url)}
-            <Badge variant="warning">Disconnected</Badge>
+            <CiStatus variant="warning">Disconnected</CiStatus>
             <span className="basis-full leading-5 text-muted-foreground">{view.reason}</span>
           </CiHeader>
         )}
@@ -205,7 +204,7 @@ function RepoCiSettings({
         {errorAlert}
 
         {linked && (
-          <div className="space-y-2.5 border-t border-border pt-4">
+          <div className="space-y-1 border-t border-border pt-3">
             {view.kind === 'connected' && (
               <RepoGitHubMainPublication github={github} setEnabled={setMainPublication} />
             )}
@@ -259,7 +258,7 @@ function CiHeader({
         <span aria-hidden="true" className={cn('mt-1.5 size-2 shrink-0 rounded-full', DOT_TONE[dot])} />
         <div className="flex min-w-0 flex-wrap items-center gap-2">{children}</div>
       </div>
-      {actions && <div className="flex flex-wrap items-center gap-1.5">{actions}</div>}
+      {actions && <div className="flex flex-wrap items-center gap-x-2 gap-y-1 sm:gap-x-3">{actions}</div>}
     </div>
   )
 }

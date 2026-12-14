@@ -72,9 +72,9 @@ export function RepositoryMetadataForm({
       <form
         onSubmit={(event) => void submit(event)}
       >
-        <fieldset className="max-w-xl space-y-4" disabled={state.status === 'saving'}>
-          <div>
-            <label className="mb-1.5 block text-sm font-medium" htmlFor="repo-description">
+        <fieldset className="max-w-2xl space-y-4" disabled={state.status === 'saving'}>
+          <div className="grid items-center gap-x-4 gap-y-1.5 sm:grid-cols-[var(--settings-label)_minmax(0,1fr)]">
+            <label className="text-sm font-medium" htmlFor="repo-description">
               {REPOSITORY_DETAIL_FIELDS.description}
             </label>
             <Input
@@ -86,8 +86,8 @@ export function RepositoryMetadataForm({
               placeholder="A short description of this project"
             />
           </div>
-          <div>
-            <label className="mb-1.5 block text-sm font-medium" htmlFor="repo-website">
+          <div className="grid items-center gap-x-4 gap-y-1.5 sm:grid-cols-[var(--settings-label)_minmax(0,1fr)]">
+            <label className="text-sm font-medium" htmlFor="repo-website">
               {REPOSITORY_DETAIL_FIELDS.website_url}
             </label>
             <Input
@@ -109,7 +109,7 @@ export function RepositoryMetadataForm({
               }}>Use updated details</button>
             </p>
           )}
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3 sm:ml-[calc(var(--settings-label)+1rem)]">
             <Button size="sm" type="submit">
               {state.status === 'saving' ? 'Saving…' : 'Save details'}
             </Button>

@@ -163,13 +163,13 @@ function TimelineEntryDetail({
     <div className="grid gap-0.5 border-t border-border pt-2.5 text-xs text-muted-foreground">
       <div className="flex items-baseline gap-1.5">
         {latest && <span className="shrink-0 rounded border border-border px-1 text-[11px]">Latest</span>}
-        <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground">{historyCommitTitle(entry)}</span>
+        <span className="min-w-0 flex-1 text-[13px] font-medium text-foreground wrap-anywhere">{historyCommitTitle(entry)}</span>
         {entry.occurred_at_unix !== null && (
           <span className="ml-1.5 shrink-0 tabular-nums">{formatUnixMonthDay(entry.occurred_at_unix, hydrated)}</span>
         )}
       </div>
-      <span className="truncate">{[historyEntryKindLabel(entry.kind), entry.author].filter(Boolean).join(' · ')}</span>
-      <span className="truncate tabular-nums">{historyEntryCountLabel(entry, view, views)}</span>
+      <span className="wrap-anywhere">{[historyEntryKindLabel(entry.kind), entry.author].filter(Boolean).join(' · ')}</span>
+      <span className="wrap-anywhere tabular-nums">{historyEntryCountLabel(entry, view, views)}</span>
     </div>
   )
 }

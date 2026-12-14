@@ -8,7 +8,7 @@ export function UpdateDetailSkeleton() {
   const [navigationOpen, setNavigationOpen] = useState(true)
   return (
     <div className="min-w-0">
-      <div className="border-b border-border px-(--app-inset) py-5">
+      <div className="border-b border-border pt-2 pb-5 sm:pt-4 sm:pb-6">
         <TextSkeleton length="long" size="title" />
         <TextSkeleton className="mt-1.5" length="medium" size="meta" />
       </div>

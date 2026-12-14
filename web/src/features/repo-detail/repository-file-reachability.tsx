@@ -90,7 +90,7 @@ export function FileReachabilityHeader({ reachability }: { reachability: Reposit
       {presentation.kind !== 'loading' && (
         <ToggleGroup
           aria-label="Reachability roots"
-          className="ml-auto rounded-md"
+          className="max-w-full flex-wrap rounded-md sm:ml-auto"
           onValueChange={(value) => {
             const selected = reachabilityProfiles.find((profile) => profile.value === value)
             if (selected) reachability.selectProfile(selected.value)

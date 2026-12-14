@@ -33,7 +33,7 @@ const KIND_ROW_CLASS: Record<LogLine['kind'], string> = {
   command: 'text-info-strong',
   error: 'bg-danger-soft text-danger-strong shadow-[inset_2px_0_0_var(--color-danger)]',
   warning: 'bg-warning-soft text-warning-strong shadow-[inset_2px_0_0_var(--color-warning)]',
-  group: 'text-muted-foreground',
+  group: 'text-muted-foreground pointer-coarse:[&>*]:py-3',
 }
 
 export type RunLogFocus = { line: number }

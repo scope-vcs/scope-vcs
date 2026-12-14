@@ -188,12 +188,14 @@ function GitHubWorkflowRunHeader({
     <RunPageHeader
       action={(
         <a
-          className="inline-flex items-center gap-1.5 hover:text-foreground"
+          className="inline-flex shrink-0 items-center gap-1.5 hover:text-foreground pointer-coarse:min-h-11 max-sm:size-11 max-sm:justify-center"
           href={run.html_url}
           rel="noopener noreferrer"
           target="_blank"
+          title="Open on GitHub"
         >
-          Open on GitHub <ExternalLink aria-hidden="true" className="size-3.5" />
+          <span className="max-sm:sr-only">Open on GitHub</span>
+          <ExternalLink aria-hidden="true" className="size-3.5 max-sm:size-4" />
         </a>
       )}
       error={error}
@@ -201,7 +203,6 @@ function GitHubWorkflowRunHeader({
       name={run.workflow_name}
       onFailure={onFailure}
       onRetry={onRetry}
-      params={params}
     >
       <SeparatedMetaItem>
         <RunHeaderStatus state={result.state}>

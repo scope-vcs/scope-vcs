@@ -17,7 +17,7 @@ test('Home opens the visible README before the file tree and keeps updates acces
     assert.equal(await page.getByRole('link', { name: 'Manage access' }).count(), 0)
     assert.equal(await page.getByRole('alert').count(), 0)
     assert.equal(await page.getByRole('button', { name: 'Request public feedback' }).count(), 0)
-    const browse = page.getByRole('link', { name: 'Browse code', exact: true })
+    const browse = page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: 'Code', exact: true })
     await waitForClientHydration(browse)
     await browse.click()
     await page.waitForURL((url) => url.pathname === `${requestRepoPath}/code`)
@@ -34,12 +34,12 @@ test('the repository HTML leads Home and its clone popover stays on a narrow scr
   await withPage(repoPath, async (page) => {
     const preview = page.locator('iframe[title="README.html preview"]')
     await preview.waitFor()
-    const code = page.getByRole('link', { name: 'Browse code', exact: true })
+    const clone = page.getByRole('button', { name: 'Clone', exact: true })
     const desktopWidth = (await preview.boundingBox()).width
     for (const width of [2000, 320]) {
       await page.setViewportSize({ width, height: 740 })
       const bounds = await preview.boundingBox()
-      const toolbarEnd = await code.boundingBox()
+      const toolbarEnd = await clone.boundingBox()
       assert.ok(bounds.y < 220)
       assert.ok(bounds.x > 0)
       assert.equal(bounds.x + bounds.width, toolbarEnd.x + toolbarEnd.width)
@@ -47,7 +47,6 @@ test('the repository HTML leads Home and its clone popover stays on a narrow scr
       assert.equal(bounds.x + bounds.width / 2, center)
       if (width === 2000) assert.equal(bounds.width, desktopWidth)
     }
-    const clone = page.getByRole('button', { name: 'Clone', exact: true })
     await waitForClientHydration(clone)
     await clone.click()
     const panel = page.getByRole('dialog', { name: 'Clone the Public view' })
@@ -97,7 +96,9 @@ test('central search opens files, keeps the open file, and honors keyboard rules
     await search.focus()
     await page.keyboard.press('Enter')
     await page.getByRole('tab', { name: 'README.html', exact: true }).waitFor()
-    await assertMobileFilesCollapsed(page, 'README.html')
+    assert.equal(await search.evaluate((input) => input.matches(':focus')), false)
+    await page.waitForURL((url) => url.searchParams.get('file') === 'README.html')
+    await assertMobileFilesCollapsed(page, 2)
   }, { viewport })
 })
 
