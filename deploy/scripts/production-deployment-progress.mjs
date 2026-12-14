@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
@@ -163,8 +164,24 @@ export async function recordEvidenceFile(path, logUrl = "", fetchImpl = fetch) {
   return deploymentIds;
 }
 
+export function checkAncestry(deployments, revision) {
+  if (!SOURCE_SHA_PATTERN.test(revision)) throw new Error("A full release revision is required.");
+  for (const [component, deployment] of Object.entries(deployments)) {
+    if (!deployment) continue;
+    try {
+      execFileSync("git", ["merge-base", "--is-ancestor", deployment.sourceSha, revision]);
+    } catch {
+      throw new Error(`Refusing to replace a newer or unrelated ${component} revision (${deployment.sourceSha}).`);
+    }
+  }
+}
+
 async function main() {
   const command = process.argv[2];
+  if (command === "check-ancestry") {
+    checkAncestry(await latestSuccessfulDeployments(), process.env.GITHUB_SHA);
+    return;
+  }
   if (command === "read") {
     const deployments = await latestSuccessfulDeployments();
     const revisions = Object.fromEntries(COMPONENTS.map((component) => [
@@ -187,7 +204,7 @@ async function main() {
     process.stdout.write(`Recorded ${deploymentIds.length} GitHub deployment(s).\n`);
     return;
   }
-  throw new Error("usage: production-deployment-progress.mjs <read|record-file> [options]");
+  throw new Error("usage: production-deployment-progress.mjs <read|check-ancestry|record-file> [options]");
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {

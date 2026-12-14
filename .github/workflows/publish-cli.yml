@@ -2,6 +2,10 @@ name: Publish CLI
 
 on:
   workflow_call:
+    inputs:
+      defer_api:
+        type: boolean
+        required: true
 
 permissions:
   actions: read
@@ -16,7 +20,7 @@ jobs:
   publish:
     name: Publish CLI release
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 75
     environment: production
     env:
       SCOPE_PREPARED_RELEASE_PATH: artifacts/prepared-release.json
@@ -26,6 +30,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Install Node
@@ -56,7 +61,17 @@ jobs:
           name: prepared-release-${{ github.sha }}
           path: artifacts
 
+      - name: Validate the prepared pair before publishing a protocol change
+        if: inputs.defer_api
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          node deploy/scripts/railway-artifact.mjs validate "$SCOPE_PREPARED_RELEASE_PATH" "$GITHUB_SHA" api web >/dev/null
+          node deploy/scripts/production-deployment-progress.mjs check-ancestry
+
       - name: Require this revision to be the latest verified web deployment
+        if: ${{ !inputs.defer_api }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -80,14 +95,15 @@ jobs:
 
       - uses: ./.github/actions/install-railway-cli
 
-      - name: Activate and verify both web installers
+      - name: Stage the CLI, switch any deferred API and verify both installers
         env:
+          SCOPE_DEFER_API: ${{ inputs.defer_api }}
           RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
           SCOPE_RAILWAY_REGISTRY_USERNAME: ${{ secrets.RAILWAY_REGISTRY_USERNAME }}
           SCOPE_RAILWAY_REGISTRY_PASSWORD: ${{ secrets.RAILWAY_REGISTRY_PASSWORD }}
         run: node deploy/scripts/activate-cli-release.mjs
 
-      - name: Record verified web and installer deployments
+      - name: Record verified service and installer deployments
         if: always()
         env:
           GITHUB_TOKEN: ${{ github.token }}

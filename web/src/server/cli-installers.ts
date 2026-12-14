@@ -1,3 +1,4 @@
+import { liveCliProtocol } from './cli-protocol'
 import { serverLog } from './log'
 import {
   posixInstallScript,
@@ -7,6 +8,7 @@ import {
 } from './cli-installer-scripts'
 
 const releaseEnv = 'SCOPE_CLI_RELEASE'
+const legacyPinProtocol = 5
 const publicApiUrlEnv = 'SCOPE_API_PUBLIC_URL'
 const localApiOrigin = 'http://localhost:8080'
 
@@ -22,7 +24,7 @@ const installers = {
 } as const
 
 export function configuredCliRelease(
-  configured = process.env[releaseEnv],
+  configured: string | undefined,
 ): CliRelease | null {
   if (!configured) return null
   const release: unknown = JSON.parse(configured)
@@ -40,21 +42,31 @@ export function configuredCliRelease(
   return { tag, artifacts: artifacts as Record<string, string> }
 }
 
-export function cliInstallerResponse(
+async function activeCliRelease(apiOrigin: string) {
+  const protocol = await liveCliProtocol(apiOrigin)
+  const pin = process.env[`${releaseEnv}_${protocol}`]
+  return configuredCliRelease(pin ?? (protocol === legacyPinProtocol ? process.env[releaseEnv] : undefined))
+}
+
+export async function cliInstallerResponse(
   request: Request,
   targets: readonly CliDistributionTarget[],
-  readRelease: () => CliRelease | null = configuredCliRelease,
-): Response | null {
+  readRelease: (origin: string) => CliRelease | null | Promise<CliRelease | null> = activeCliRelease,
+): Promise<Response | null> {
   const pathname = new URL(request.url).pathname
   if (pathname !== '/install.sh' && pathname !== '/install.ps1') return null
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return new Response(null, { status: 405, headers: { allow: 'GET, HEAD' } })
   }
+  const apiOrigin = (process.env[publicApiUrlEnv] ?? localApiOrigin).replace(
+    /\/$/,
+    '',
+  )
   let release: CliRelease | null
   try {
-    release = readRelease()
+    release = await readRelease(apiOrigin)
   } catch (error) {
-    serverLog('error', 'The CLI release setting is malformed', {
+    serverLog('error', 'Unable to select a compatible CLI release', {
       error: error instanceof Error ? error.message : String(error),
     })
     release = null
@@ -72,10 +84,6 @@ export function cliInstallerResponse(
     })
   }
   const installer = installers[pathname]
-  const apiOrigin = (process.env[publicApiUrlEnv] ?? localApiOrigin).replace(
-    /\/$/,
-    '',
-  )
   const script = installer.script(apiOrigin, release, published)
   return new Response(request.method === 'HEAD' ? null : script, {
     headers: {

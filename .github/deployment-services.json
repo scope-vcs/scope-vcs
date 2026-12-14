@@ -116,6 +116,7 @@
         ".github/workflows/warm-ci-caches.yml",
         "deploy/scripts/plan-production-deployment.mjs",
         "deploy/scripts/activate-cli-release.mjs",
+        "deploy/scripts/cli-protocol.mjs",
         "deploy/scripts/reuse-cli-release.sh"
       ],
       "prefixes": []

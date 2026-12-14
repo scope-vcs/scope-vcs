@@ -17,7 +17,7 @@ export default definePlugin((nitroApp) => {
     : clerkFrontendOrigin(process.env.VITE_CLERK_PUBLISHABLE_KEY ?? process.env.CLERK_PUBLISHABLE_KEY)
 
   const route = async (request: Request) =>
-    cliInstallerResponse(request, distribution.targets)
+    (await cliInstallerResponse(request, distribution.targets))
       ?? (await analyticsEndpointResponse(request))
       ?? (request.method === 'GET' && new URL(request.url).pathname === '/readyz'
         ? readinessResponse()
