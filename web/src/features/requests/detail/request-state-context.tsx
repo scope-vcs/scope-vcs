@@ -9,7 +9,6 @@ import { createContext, use, useCallback, useMemo, type ReactNode } from 'react'
 import { reloadRequestStateValue, requestStateIdentity, requestStateResource } from './request-state-resource'
 
 type RequestStateContextValue = {
-  childrenError: string | null
   error: string | null
   identity: string
   retry: () => void
@@ -41,7 +40,6 @@ export function RequestStateProvider({ children, loadedViewerId, params }: {
   useRetryOnReconnect(resource)
   const { error, retry, value } = resource
   const context = useMemo<RequestStateContextValue>(() => ({
-    childrenError: value?.childrenError ?? null,
     error,
     identity,
     retry,

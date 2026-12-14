@@ -6,7 +6,7 @@ export function RepoSettingsPending() {
   return (
     <PendingSurface label="Loading repository settings">
       <PageContent>
-        <h1 className="page-title">Views and access</h1>
+        <h1 className="page-title">Settings</h1>
         <div className="mt-4">
           {['first', 'second'].map((row) => (
             <div className="space-y-2 py-3" key={row}>

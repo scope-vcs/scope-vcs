@@ -8,12 +8,21 @@ export function RequestsPagePending() {
     <PendingSurface label="Loading requests">
       <PageContent className="request-review">
         <div className="review-tools"><h1 className="page-title">Requests</h1></div>
-        {[0, 1, 2, 3].map((row) => (
-          <div className="grid gap-2 py-4" key={row}>
+        <div className="review-split">
+          <div>
+            {[0, 1, 2, 3].map((row) => (
+              <div className="grid gap-2 py-4" key={row}>
+                <TextSkeleton length="long" />
+                <TextSkeleton length="medium" size="meta" />
+              </div>
+            ))}
+          </div>
+          <div className="grid gap-4 py-4 max-[780px]:hidden">
             <TextSkeleton length="long" />
             <TextSkeleton length="medium" size="meta" />
+            <TextSkeleton length="long" />
           </div>
-        ))}
+        </div>
       </PageContent>
     </PendingSurface>
   )

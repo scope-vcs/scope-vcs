@@ -157,7 +157,6 @@ function RequestDiscussionLayout() {
     <RequestDetailPage
       key={page.identity}
       discussionOpen={Boolean(search.talk ?? search.discussion)}
-      childrenError={page.childrenError}
       approveChecks={(expectedHeadOid) =>
         approveChecks({ data: { ...requestParams, expected_head_oid: expectedHeadOid } })}
       authorizeAutoMerge={(input) =>

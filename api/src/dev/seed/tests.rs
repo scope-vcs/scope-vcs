@@ -183,3 +183,129 @@ async fn showcase_keeps_edits_and_pins_the_complete_parent_tree_on_restart() {
     assert!(repos.repository("dev", "relay").await.unwrap().is_none());
     assert!(seed(&state, seed_user(), false).await.is_err());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn existing_showcase_publishes_readable_sources_once_and_keeps_removals() {
+    use crate::{persistence::unix_now, use_cases::request_lifecycle::persist_identity_edit};
+    use scope_domain::requests::attachments::{
+        RequestAttachmentProcessingLane, RequestAttachmentTarget, request_attachment_references,
+    };
+    use sha2::{Digest, Sha256};
+
+    let state = AppState::test_state();
+    let owner = seed_user_account(seed_user());
+    relay::seed(&state, seed_catalog(&owner), &owner)
+        .await
+        .unwrap();
+    let requests = state.metadata.requests();
+    let media = state.metadata.media();
+    let id = "req_relay_delivery";
+    let bytes = include_bytes!("relay-media/retry-delivery.png");
+    let filename = "retry-delivery.png";
+    let prepare =
+        |operation_id: String, now_unix| scope_postgres::db::PrepareRequestAttachmentCommand {
+            attachment_id: format!("attachment_{operation_id}"),
+            upload_id: format!("upload_{operation_id}"),
+            operation_id,
+            request_id: id.into(),
+            actor_user_id: CONTRIBUTOR_ID.into(),
+            target: RequestAttachmentTarget::Description,
+            filename: filename.into(),
+            declared_media_type: "image/png".into(),
+            size_bytes: bytes.len() as u64,
+            sha256: hex::encode(Sha256::digest(bytes)),
+            now_unix,
+        };
+    let now = unix_now().unwrap();
+    let expired = media
+        .prepare_request_attachment(prepare(format!("seed_relay_{filename}"), now - 172_800))
+        .await
+        .unwrap();
+    assert!(expired.attachment.upload_expires_at_unix < now);
+    let resumed = media
+        .prepare_request_attachment(prepare(format!("seed_relay_{filename}_1"), now))
+        .await
+        .unwrap();
+    let original = requests
+        .request_by_id(id)
+        .await
+        .unwrap()
+        .unwrap()
+        .description_markdown;
+    seed(&state, seed_user(), true).await.unwrap();
+    let published = requests.request_by_id(id).await.unwrap().unwrap();
+    let references = request_attachment_references(&published.description_markdown).unwrap();
+    let visible = media
+        .list_request_attachments_for_viewer(id, None)
+        .await
+        .unwrap();
+    assert_eq!(visible.len(), 3);
+    assert_eq!(references.len(), 2);
+    assert!(references.contains(&resumed.attachment.id));
+    assert!(
+        references
+            .iter()
+            .all(|id| visible.iter().any(|file| &file.id == id))
+    );
+
+    seed(&state, seed_user(), true).await.unwrap();
+    assert_eq!(
+        requests.request_by_id(id).await.unwrap().unwrap(),
+        published
+    );
+    let mut uploads = media
+        .list_request_attachments_for_viewer(id, Some(CONTRIBUTOR_ID))
+        .await
+        .unwrap();
+    uploads.retain(|file| file.id != expired.attachment.id);
+    assert_eq!(uploads, visible);
+    let now = unix_now().unwrap();
+    for index in 0..visible.len() {
+        let (lease, _) = media
+            .claim_processing_job(
+                RequestAttachmentProcessingLane::General,
+                &format!("relay-test-{index}"),
+                now,
+                now + 60,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let source = media
+            .processing_source_manifest(&lease, now)
+            .await
+            .unwrap()
+            .unwrap();
+        state
+            .media_storage
+            .download_to_writer(&source, &mut tokio::io::sink())
+            .await
+            .unwrap();
+    }
+
+    persist_identity_edit(
+        &requests,
+        EditRequestIdentityInput {
+            request_id: id.into(),
+            actor_user_id: CONTRIBUTOR_ID.into(),
+            event_id: "remove_relay_evidence".into(),
+            title: None,
+            description_markdown: Some(original.clone()),
+            expected_description_markdown: Some(published.description_markdown),
+            now_unix: now,
+        },
+    )
+    .await
+    .unwrap();
+    seed(&state, seed_user(), true).await.unwrap();
+    let edited = requests.request_by_id(id).await.unwrap().unwrap();
+    assert_eq!(edited.description_markdown, original);
+    assert_eq!(
+        media
+            .list_request_attachments_for_viewer(id, None)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}

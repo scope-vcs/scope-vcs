@@ -68,7 +68,7 @@ export function RepositoryMetadataForm({
   }
 
   return (
-    <RepositoryDetailsSection>
+    <RepositoryDetailsSection website={repo.website_url}>
       <form
         onSubmit={(event) => void submit(event)}
       >

@@ -4,6 +4,8 @@ mod asked_requests;
 mod dependency_repositories;
 #[path = "seed/relay.rs"]
 mod relay;
+#[path = "seed/relay_media.rs"]
+mod relay_media;
 #[path = "seed/request_discussion_gallery.rs"]
 mod request_discussion_gallery;
 #[path = "seed/request_revisions.rs"]
@@ -226,12 +228,10 @@ pub(crate) async fn seed(
     if relay::already_seeded(state, &owner, showcase).await? {
         return Ok(());
     }
-    let mut catalog = CatalogFixture::default();
-    for user in std::iter::once(owner.clone()).chain(collaborators()) {
-        catalog.users.insert(user.id.clone(), user);
-    }
+    let mut catalog = seed_catalog(&owner);
     if showcase {
-        return relay::seed(state, catalog, &owner).await;
+        relay::seed(state, catalog, &owner).await?;
+        return relay_media::seed(state, &owner).await;
     }
     let public_demo = repo(&owner, "public-demo")?;
     let mut update_demo = repo(&owner, "update-demo")?;
@@ -297,6 +297,14 @@ pub(crate) fn actor_account(seed_user: DevSeedUser, handle: &str) -> Option<User
     collaborators()
         .into_iter()
         .find(|actor| actor.handle == handle)
+}
+
+fn seed_catalog(owner: &UserAccount) -> CatalogFixture {
+    let mut catalog = CatalogFixture::default();
+    for user in std::iter::once(owner.clone()).chain(collaborators()) {
+        catalog.users.insert(user.id.clone(), user);
+    }
+    catalog
 }
 
 fn collaborators() -> [UserAccount; 2] {

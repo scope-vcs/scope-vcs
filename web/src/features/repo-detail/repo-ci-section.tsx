@@ -14,6 +14,7 @@ import { TextSkeleton } from '@/components/ui/skeleton'
 import type { CachedResource } from '@/lib/use-cached-resource'
 import { cn } from '@/lib/utils'
 import { LoaderCircle, Plug, CircleCheck, CircleX } from 'lucide-react'
+import { Link } from '@tanstack/react-router'
 import { useState, type ReactNode, useId } from 'react'
 import { openGitHubAuthorization } from '../github/github-authorization'
 import { CiStrip, CiLedgerNote, CiLedgerRow } from './repo-ci-ledger'
@@ -122,6 +123,13 @@ function RepoCiSettings({
           <CiHeader
             actions={(
               <>
+                <Link
+                  className="px-2 py-1.5 font-medium text-success-strong underline-offset-4 hover:underline"
+                  from="/$owner/$repo/settings"
+                  to="/$owner/$repo/runs"
+                >
+                  View runs
+                </Link>
                 <Button
                   aria-label="Test connection"
                   disabled={pending !== null}

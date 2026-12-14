@@ -31,7 +31,7 @@ import { useMemo } from 'react'
 
 export const Route = createFileRoute('/$owner/$repo/requests/$requestId')({
   validateSearch: (search: Record<string, unknown>): { discussion?: string; talk?: boolean; stack?: boolean } => ({
-    stack: search.stack === true || undefined,
+    stack: typeof search.stack === 'boolean' ? search.stack : undefined,
     talk: search.talk === true || undefined,
     discussion: typeof search.discussion === 'string' && search.discussion.trim()
       ? search.discussion.trim()

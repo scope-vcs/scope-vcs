@@ -6,14 +6,14 @@ import { copyText } from '@/lib/clipboard'
 import { useHydrated } from '@/lib/use-hydrated'
 import { useUnixClock } from '@/lib/use-unix-clock'
 import { Link, useRouter } from '@tanstack/react-router'
-import { ChevronDown, ChevronRight, Layers, Link2 } from 'lucide-react'
+import { ArrowLeft, Layers, Link2 } from 'lucide-react'
 import { requestMergeabilityLabel, type RequestStateMark as Mark } from '../detail/request-labels'
 import { RequestStateMark } from '../detail/request-state-mark'
 import { RequestStatusGlyph } from '../detail/request-status-glyph'
 import { requestAgeLabel, requestStatusLabel } from './request-workspace-model'
 import { nextSteps } from './request-review-model'
 
-export function RequestSummary({ request, actor, params, item, mark, status, expanded = false, stacked, at, onOpen }: {
+export function RequestSummary({ request, actor, params, item, mark, status, expanded = false, selected, stacked, at, onOpen }: {
   request: Pick<RequestSummaryResponse, 'id' | 'handle' | 'title' | 'view'>
   actor?: string | null
   params: RepoParams
@@ -21,6 +21,7 @@ export function RequestSummary({ request, actor, params, item, mark, status, exp
   mark?: Mark
   status?: string
   expanded?: boolean
+  selected?: boolean
   stacked?: boolean
   at: number
   onOpen?: () => void
@@ -35,23 +36,36 @@ export function RequestSummary({ request, actor, params, item, mark, status, exp
     ? item.attention.group === 'unclaimed' ? requestMergeabilityLabel(item.request)
       : item.attention.group === 'needs_you' ? nextSteps[item.next_step] : requestStatusLabel(item, hydrated)
     : null)
-  const Chevron = expanded ? ChevronDown : ChevronRight
   const { view } = request
   return (
-    <div className="review-summary" data-expanded={expanded || undefined}>
-      <Link
-        {...(expanded ? { to: '/$owner/$repo/requests', params } as const : target)}
-        aria-current={expanded ? 'page' : undefined}
-        aria-expanded={expanded}
-        className="review-title"
-        onClick={onOpen}
-        resetScroll={false}
-        search={(current) => ({ view: current.view })}
-        title={`${request.handle} · ${request.title}`}
-      >
-        <Chevron aria-hidden="true" className="size-4 text-muted-foreground" />
-        <span>{request.title}</span>
-      </Link>
+    <div className="review-summary" data-expanded={expanded || undefined} data-selected={selected ? true : undefined}>
+      {expanded ? (
+        <>
+          <h2 className="review-title">{request.title}</h2>
+          <Link
+            aria-label="Back to queue"
+            className="review-back"
+            params={params}
+            search={(current) => ({ view: current.view })}
+            title="Back to queue"
+            to="/$owner/$repo/requests"
+          >
+            <ArrowLeft aria-hidden className="size-4" />
+          </Link>
+        </>
+      ) : (
+        <Link
+          {...target}
+          aria-current={selected ? 'page' : undefined}
+          className="review-title"
+          onClick={onOpen}
+          resetScroll={false}
+          search={(current) => ({ view: current.view, stack: current.stack === false ? false : undefined })}
+          title={`${request.handle} · ${request.title}`}
+        >
+          {request.title}
+        </Link>
+      )}
       <div className="review-meta">
         {expanded ? (
           <button
