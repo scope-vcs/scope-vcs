@@ -1,13 +1,12 @@
-import { type CSSProperties, type ReactNode, useId, useState } from 'react'
+import { type CSSProperties, type ReactNode, useId, useRef, useState } from 'react'
 import { PaneResizeHandle } from '@/components/pane-resize-handle'
 import { WorkbenchPane } from '@/components/page-header'
-import {
-  FILE_PANE_MAX_WIDTH,
-  clampFilePaneWidth,
-  filePaneKeyboardWidth,
-  FILE_PANE_MIN_WIDTH,
-} from '@/components/file-workbench-width'
 import './request-workspace-sidebar.css'
+
+const SIDEBAR_MIN_WIDTH = 240
+const SIDEBAR_MAX_WIDTH = 400
+const SIDEBAR_DEFAULT_WIDTH = 312
+const SIDEBAR_KEY_STEP = 16
 
 type RequestWorkspaceShellProps = {
   children: ReactNode
@@ -26,30 +25,39 @@ export function RequestWorkspaceShell({
   onCollapsedChange,
   sidebar,
 }: RequestWorkspaceShellProps) {
-  const [width, setWidth] = useState(FILE_PANE_MAX_WIDTH)
+  const [chosenWidth, setWidth] = useState<number | null>(null)
+  const container = useRef<HTMLDivElement>(null)
+  const measured = useRef<number | null>(null)
   const sidebarId = useId()
+  const width = chosenWidth ?? SIDEBAR_DEFAULT_WIDTH
+
+  function currentWidth() {
+    if (chosenWidth !== null) return chosenWidth
+    if (!collapsed && container.current) measured.current ??= clampSidebarWidth(container.current.offsetWidth)
+    return measured.current ?? SIDEBAR_DEFAULT_WIDTH
+  }
 
   return (
-    <WorkbenchPane>
+    <WorkbenchPane className="request-workspace-pane">
       <div
         className="request-workspace-shell"
         data-collapsed={collapsed || undefined}
         data-detail-open={detailOpenOnMobile || undefined}
         data-focus={focus || undefined}
-        style={{ '--request-workspace-sidebar-width': `${width}px` } as CSSProperties}
+        style={chosenWidth === null ? undefined : ({ '--request-workspace-sidebar-width': `${chosenWidth}px` } as CSSProperties)}
       >
-        <div className="request-workspace-sidebar-container" id={sidebarId}>
+        <div className="request-workspace-sidebar-container" id={sidebarId} ref={container}>
           {sidebar}
         </div>
         <PaneResizeHandle
           className="request-workspace-resize-handle"
           controls={sidebarId}
           label="Requests sidebar width"
-          max={FILE_PANE_MAX_WIDTH}
+          max={SIDEBAR_MAX_WIDTH}
           min={0}
           onDrag={(distance) => {
             const next = requestWorkspaceWidthFromDrag(
-              { startedCollapsed: collapsed, width },
+              { startedCollapsed: collapsed, width: currentWidth() },
               distance,
             )
             if (!next) return
@@ -57,7 +65,7 @@ export function RequestWorkspaceShell({
             onCollapsedChange(next.collapsed)
           }}
           onKey={(key) => {
-            const next = requestWorkspaceWidthFromKey({ collapsed, width }, key)
+            const next = requestWorkspaceWidthFromKey({ collapsed, width: currentWidth() }, key)
             if (!next) return false
             setWidth(next.width)
             onCollapsedChange(next.collapsed)
@@ -96,7 +104,7 @@ function requestWorkspaceWidthFromDrag(
     if (movement < REOPEN_DRAG_DISTANCE) return null
     return {
       collapsed: false,
-      width: clampFilePaneWidth(FILE_PANE_MIN_WIDTH + movement - REOPEN_DRAG_DISTANCE),
+      width: clampSidebarWidth(SIDEBAR_MIN_WIDTH + movement - REOPEN_DRAG_DISTANCE),
     }
   }
 
@@ -104,8 +112,8 @@ function requestWorkspaceWidthFromDrag(
   if (nextWidth < COLLAPSE_DRAG_THRESHOLD) {
     return { collapsed: true, width: start.width }
   }
-  if (nextWidth < FILE_PANE_MIN_WIDTH) return null
-  return { collapsed: false, width: clampFilePaneWidth(nextWidth) }
+  if (nextWidth < SIDEBAR_MIN_WIDTH) return null
+  return { collapsed: false, width: clampSidebarWidth(nextWidth) }
 }
 
 function requestWorkspaceWidthFromKey(
@@ -113,13 +121,25 @@ function requestWorkspaceWidthFromKey(
   key: string,
 ): RequestWorkspaceWidthState | null {
   if (state.collapsed) {
-    if (key === 'ArrowRight') return { collapsed: false, width: FILE_PANE_MIN_WIDTH }
-    if (key === 'End') return { collapsed: false, width: FILE_PANE_MAX_WIDTH }
+    if (key === 'ArrowRight') return { collapsed: false, width: SIDEBAR_MIN_WIDTH }
+    if (key === 'End') return { collapsed: false, width: SIDEBAR_MAX_WIDTH }
     return null
   }
-  if (key === 'ArrowLeft' && state.width === FILE_PANE_MIN_WIDTH) {
+  if (key === 'ArrowLeft' && state.width === SIDEBAR_MIN_WIDTH) {
     return { collapsed: true, width: state.width }
   }
-  const width = filePaneKeyboardWidth(state.width, key)
+  const width = sidebarKeyboardWidth(state.width, key)
   return width === null ? null : { collapsed: false, width }
+}
+
+function clampSidebarWidth(width: number) {
+  return Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, Math.round(width)))
+}
+
+function sidebarKeyboardWidth(width: number, key: string) {
+  if (key === 'ArrowLeft') return clampSidebarWidth(width - SIDEBAR_KEY_STEP)
+  if (key === 'ArrowRight') return clampSidebarWidth(width + SIDEBAR_KEY_STEP)
+  if (key === 'Home') return SIDEBAR_MIN_WIDTH
+  if (key === 'End') return SIDEBAR_MAX_WIDTH
+  return null
 }

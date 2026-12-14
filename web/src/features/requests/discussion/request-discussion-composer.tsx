@@ -75,7 +75,7 @@ export function RequestReplyComposer({
       placeholder={
         reopen
           ? 'Explain why this discussion needs to continue…'
-          : `Reply to ${quote?.author ?? recipient}…`
+          : quote ? 'Write a reply…' : `Reply to ${recipient}…`
       }
       quote={quote}
       onCancelQuote={onCancelQuote}

@@ -36,7 +36,7 @@ export function PaneResizeHandle({
       aria-valuenow={width}
       aria-valuetext={valueText}
       className={cn(
-        'relative z-10 m-0 h-auto w-px self-stretch border-0 bg-border cursor-col-resize touch-none before:absolute before:inset-y-0 before:-left-1 before:w-2 hover:bg-foreground focus-visible:bg-foreground focus-visible:outline-2 focus-visible:outline-ring',
+        'relative z-10 m-0 h-auto w-px self-stretch border-0 bg-border cursor-col-resize touch-none before:absolute before:inset-y-0 before:-left-1 before:w-2 hover:bg-border-strong focus-visible:bg-ring focus-visible:outline-none',
         className,
       )}
       onKeyDown={(event) => {
@@ -48,7 +48,6 @@ export function PaneResizeHandle({
       onPointerDown={(event) => {
         if (event.button !== 0) return
         event.preventDefault()
-        event.currentTarget.focus()
         event.currentTarget.setPointerCapture(event.pointerId)
         drag.current = { x: event.clientX, resize: onDrag }
       }}

@@ -11,7 +11,8 @@ import { Link, useNavigate } from '@tanstack/react-router'
 import { Plus, Reply } from 'lucide-react'
 import { useState, type SubmitEvent } from 'react'
 
-export function RequestCreateDialog({ params, view, scope, ask, kind }: {
+export function RequestCreateDialog({ params, view, scope, ask, kind, compact = false }: {
+  compact?: boolean
   params: RepoParams
   view: ViewId
   scope: string
@@ -69,7 +70,13 @@ export function RequestCreateDialog({ params, view, scope, ask, kind }: {
       }
     }}>
       <DialogTrigger asChild>
-        <Button size="sm">{ask ? <Reply /> : <Plus />}{label}</Button>
+        {compact ? (
+          <Button aria-label={label} size="icon-sm" title={label} variant="secondary">
+            <Plus aria-hidden="true" />
+          </Button>
+        ) : (
+          <Button size="sm">{ask ? <Reply /> : <Plus />}{label}</Button>
+        )}
       </DialogTrigger>
       <DialogContent className="grid-cols-1 max-w-md">
         <DialogHeader>

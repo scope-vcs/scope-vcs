@@ -28,7 +28,7 @@ export function EmptyState({
   return (
     <div
       className={cn(
-        'flex flex-col items-center justify-center gap-3 px-6 py-16 text-center',
+        'flex flex-col items-center justify-center gap-4 px-4 py-12 text-center',
         className,
       )}
     >
@@ -36,9 +36,9 @@ export function EmptyState({
         <span className="text-muted-foreground [&_svg]:size-5">{icon}</span>
       )}
       <div>
-        <p className="text-sm font-semibold leading-5">{title}</p>
+        <p className="text-base font-semibold tracking-tight">{title}</p>
         {description && (
-          <p className="mt-1 max-w-[46ch] text-sm leading-5 text-muted-foreground">
+          <p className="mt-1 max-w-[46ch] text-sm leading-6 text-muted-foreground">
             {description}
           </p>
         )}

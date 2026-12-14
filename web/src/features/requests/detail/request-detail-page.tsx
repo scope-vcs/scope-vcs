@@ -212,7 +212,7 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
       requestId={request.id}
       viewerId={viewerId ?? 'anonymous'}
     >
-      <Entrance className="w-full">
+      <Entrance className="mx-auto w-full max-w-[54rem]">
         <RequestDetailHeader
           actions={
             <>
@@ -249,12 +249,12 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
           }
           backLink={(
             <Link
-              className="flex w-fit items-center gap-1.5 rounded py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              className="flex w-fit min-w-8 items-center gap-1.5 rounded py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
               params={params}
               search={(current) => ({ view: current.view })}
               to="/$owner/$repo/requests"
             >
-              <ArrowLeft aria-hidden="true" className="size-3.5" /> Requests
+              <ArrowLeft aria-hidden="true" className="size-4" /> <span className="max-[380px]:sr-only">Requests</span>
             </Link>
           )}
           checks={matchingChecks}
@@ -296,7 +296,7 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
           </p>
         ) : null}
         <RequestResolvedBy params={params} progress={sections.resolution} requests={state.detail.links.resolved_by} />
-        <div className="min-w-0 pt-4">
+        <div className="min-w-0 pt-5">
           <RequestDescription
             ask={request.ask ? { asker: asker && requestAskerName(asker), text: request.ask.text_markdown } : null}
             canEdit={request.permissions.can_edit_identity}
@@ -365,7 +365,7 @@ function RequestResolvedBy({
   return (
     <section
       aria-labelledby={headingId}
-      className="mt-2 -mb-px border-y border-border px-(--app-inset) py-2.5 text-xs leading-5"
+      className="mt-2 px-(--app-inset) py-2.5 text-xs leading-5"
     >
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
         <h2 className="text-muted-foreground" id={headingId}>{REQUEST_LINK_WORDS.resolvedBy}</h2>

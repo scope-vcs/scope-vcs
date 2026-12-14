@@ -10,7 +10,7 @@ import { actorHandle } from '../detail/request-actor'
 type RequestRouteParams = { owner: string; repo: string; requestId: string }
 type Revision = RequestRevisionListResponse['revisions'][number]
 
-const STEP_CLASS = 'flex min-h-8 min-w-7 items-center justify-center gap-1 rounded-md px-1 pointer-coarse:min-h-10 pointer-coarse:min-w-8'
+const STEP_CLASS = 'flex h-8 min-w-8 items-center justify-center gap-1.5 rounded-md px-1.5 pointer-coarse:h-11 pointer-coarse:min-w-11'
 
 export function RequestRevisionStepper({
   params,
@@ -32,7 +32,7 @@ export function RequestRevisionStepper({
 
   return (
     <>
-      <div className="ml-auto flex items-center gap-0.5">
+      <div className="ml-auto flex items-stretch rounded-md bg-secondary ring-1 ring-inset ring-border">
         <StepLink params={params} revision={older}>
           <ChevronLeft aria-hidden="true" className="size-3.5" />
           <span className="sr-only @[40rem]:not-sr-only">Older</span>
@@ -40,12 +40,12 @@ export function RequestRevisionStepper({
         <button
           aria-controls={listId}
           aria-expanded={open}
-          className={cn(STEP_CLASS, 'bg-muted px-2 font-medium hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring')}
+          className={cn(STEP_CLASS, 'px-2 font-semibold hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring')}
           onClick={() => setOpen(!open)}
           type="button"
         >
           Revision {selected.position}
-          <ChevronDown aria-hidden="true" className={cn('size-3.5', open && 'rotate-180')} />
+          <ChevronDown aria-hidden="true" className={cn('size-3.5 text-muted-foreground', open && 'rotate-180')} />
         </button>
         <StepLink params={params} revision={newer}>
           <span className="sr-only @[40rem]:not-sr-only">Newer</span>
@@ -54,7 +54,7 @@ export function RequestRevisionStepper({
       </div>
       <ul
         aria-label="Request revisions"
-        className="order-2 max-h-[min(20rem,45dvh)] min-w-0 basis-full overflow-y-auto border-y border-border py-1"
+        className="order-2 max-h-[min(20rem,45dvh)] min-w-0 basis-full overflow-y-auto rounded-md bg-secondary p-1"
         hidden={!open}
         id={listId}
       >
@@ -62,7 +62,7 @@ export function RequestRevisionStepper({
           <li key={revision.id}>
             <Link
               aria-current={revision.id === selected.id ? 'true' : undefined}
-              className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md px-2 py-2 hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-[current]:bg-muted"
+              className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 rounded-md p-2 hover:bg-card @[34rem]:grid-cols-[6rem_minmax(0,1fr)_auto] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-[current]:bg-muted"
               onClick={() => setOpen(false)}
               params={params}
               search={revisionSearch(revision)}
@@ -70,13 +70,13 @@ export function RequestRevisionStepper({
             >
               <span className="font-medium">
                 Revision {revision.position}
+              </span>
+              <span className="col-span-full text-muted-foreground wrap-anywhere @[34rem]:col-span-1">
+                {actorHandle(revision.actor)} · <RelativeTimestamp value={revision.created_at_unix} /> · {revision.commits.length} {revision.commits.length === 1 ? 'commit' : 'commits'}
                 {revision.id === list.at(-1)?.id ? ' · latest' : null}
               </span>
-              <span className="text-muted-foreground wrap-anywhere">
-                {actorHandle(revision.actor)} · <RelativeTimestamp value={revision.created_at_unix} /> · {revision.commits.length} {revision.commits.length === 1 ? 'commit' : 'commits'}
-              </span>
               {revision.new_head_oid && (
-                <code className="ml-auto text-muted-foreground" title={revision.new_head_oid}>
+                <code className="col-start-2 row-start-1 text-muted-foreground @[34rem]:col-start-3" title={revision.new_head_oid}>
                   {shortOid(revision.new_head_oid)}
                 </code>
               )}

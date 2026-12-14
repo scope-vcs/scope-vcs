@@ -42,22 +42,20 @@ export function RequestDetailHeader({
   const Visibility = request.view === views.anyone && !privateDraft ? Globe : LockKeyhole
 
   return (
-    <header className="request-detail-header px-(--app-inset) pt-3 min-[701px]:pt-5">
-      <nav aria-label="Request navigation" className="mb-2 min-[701px]:hidden">{backLink}</nav>
+    <header className="request-detail-header px-(--app-inset) pt-2 min-[701px]:pt-6">
       {ownerInvitation && <FeedbackLabel />}
-      <h1 className="text-[24px] leading-[1.2] font-semibold tracking-[-0.035em] [overflow-wrap:anywhere] sm:text-[30px]">
-        {request.title}
-      </h1>
-      <div className="request-detail-header-facts">
-        <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground [overflow-wrap:anywhere]">
-          <span className="font-medium text-foreground">{request.ask && asker ? requestAskerName(asker) : actorHandle(author)}</span>
+      <div className="request-heading">
+        <nav aria-label="Request navigation" className="mr-auto min-[701px]:hidden [&_a]:pointer-coarse:min-h-11">{backLink}</nav>
+        <h1 className="page-title">{request.title}</h1>
+        <div className="request-byline">
+          <span className="font-medium">{request.ask && asker ? requestAskerName(asker) : actorHandle(author)}</span>
           {request.ask ? 'asked' : null}
           <RelativeTimestamp value={request.ask?.asked_at_unix ?? request.submitted_at_unix ?? request.created_at_unix} />
           <span className="inline-flex items-center gap-1">
             <Visibility aria-hidden className="size-3.5 shrink-0" />
             {privateDraft ? 'Author and invitees only' : views.name(request.view)}
           </span>
-        </span>
+        </div>
         {actions}
       </div>
       {request.ask?.origin.kind === 'github_issue' && (
@@ -66,7 +64,7 @@ export function RequestDetailHeader({
         </a>
       )}
       {links.resolves.map((resolved) => (
-        <p className="mt-1 text-sm [overflow-wrap:anywhere]" key={resolved.id}>
+        <p className="mt-2 text-[13px] text-muted-foreground [overflow-wrap:anywhere]" key={resolved.id}>
           {REQUEST_LINK_WORDS.resolves} <LinkedRequestLink params={params} request={resolved} />
         </p>
       ))}
@@ -78,7 +76,7 @@ export function RequestDetailHeader({
             </span>
           ) : (
             <span className="inline-flex min-w-0 items-center gap-2 font-medium">
-              <RequestStateMark mark={requestStateMark(request)} />
+              <RequestStateMark className="size-4" mark={requestStateMark(request)} />
               {requestMergeabilityLabel(request)}
             </span>
           )}

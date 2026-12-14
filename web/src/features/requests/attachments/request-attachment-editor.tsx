@@ -98,26 +98,25 @@ export function RequestAttachmentEditor({
   const [pendingAction, setPendingAction] = useState<'primary' | 'secondary' | null>(null)
   const [dragging, setDragging] = useState(false)
   const [validationError, setValidationError] = useState<string | null>(null)
-  const draftKey = requestAttachmentDraftKey({
-    accessScope: environment.accessScope,
-    repoId: environment.repoId,
-    requestId: environment.requestId,
-    target,
-    viewerId: environment.viewerId,
-  })
+  const draftKey = requestAttachmentDraftKey({ ...environment, target })
   const subscribe = useCallback(
     (listener: () => void) => subscribeRequestAttachmentDraft(draftKey, listener),
     [draftKey],
   )
   const read = useCallback(() => readRequestAttachmentDraft(draftKey), [draftKey])
   const draft = useSyncExternalStore(subscribe, read, read)
+  const pending = pendingAction !== null || draft.pending
+  const sendingReply = pending && target.startsWith('reply:')
+  const wasSendingReply = useRef(false)
 
   useEffect(() => {
-    if (!autoFocus) return
+    const restoring = wasSendingReply.current
+    wasSendingReply.current = sendingReply
+    if (!autoFocus || sendingReply || (restoring && document.activeElement !== document.body)) return
     const textarea = textareaRef.current
     textarea?.focus()
     if (target !== 'description') textarea?.form?.scrollIntoView({ block: 'nearest' })
-  }, [autoFocus, target])
+  }, [autoFocus, target, quote?.id, sendingReply])
   const editsDescription = target === 'description'
   const staleDescription = editsDescription && draft.initialized && draft.baseText !== initialText
   const limits = environment.limits
@@ -144,7 +143,6 @@ export function RequestAttachmentEditor({
     (attachment) => attachment.status === 'failed',
   )
   const attachmentCount = requestAttachmentContentCount(draft.text, draft.attachments)
-  const pending = pendingAction !== null || draft.pending
   const overLimit = limits !== null && attachmentCount > limits.max_attachments_per_content
   const canSubmit = !pending && !staleDescription && transfersReady && !overLimit && (
     editsDescription || Boolean(draft.text.trim()) || readyAttachments.length > 0
@@ -267,7 +265,7 @@ export function RequestAttachmentEditor({
   const attach = (
     <Button
       aria-label="Attach files"
-      className={editsDescription ? undefined : 'absolute top-2 right-2 text-muted-foreground'}
+      className={editsDescription ? undefined : 'absolute top-[7px] right-1.5 text-muted-foreground pointer-coarse:top-px pointer-coarse:right-px pointer-coarse:size-11'}
       disabled={!limits || pending}
       onClick={() => fileInputRef.current?.click()}
       size="icon-sm"
@@ -301,7 +299,12 @@ export function RequestAttachmentEditor({
   )
 
   return (
-    <form className="min-w-0 scroll-my-4" id={formId} onSubmit={(event) => void submit(event)}>
+    <form
+      className="min-w-0 scroll-my-4"
+      hidden={sendingReply}
+      id={formId}
+      onSubmit={(event) => void submit(event)}
+    >
       <label className="sr-only" htmlFor={editorId}>{label}</label>
       {quote ? <QuotedReply disabled={pending} onCancel={onCancelQuote} quote={quote} /> : null}
       <div
@@ -309,7 +312,8 @@ export function RequestAttachmentEditor({
           'transition-colors',
           editsDescription
             ? '-mx-2 bg-muted/40 px-2 shadow-[inset_2px_0_0_var(--color-ring)]'
-            : 'relative rounded-lg border border-input bg-muted/40 focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/60',
+            : 'relative rounded-md border border-input bg-secondary focus-within:border-ring focus-within:bg-card',
+          quote && 'rounded-t-none',
           dragging && 'ring-3 ring-ring/30',
         )}
         onDragEnter={(event) => { event.preventDefault(); setDragging(true) }}
@@ -322,8 +326,8 @@ export function RequestAttachmentEditor({
         <textarea
           className={cn(
             'block w-full resize-none bg-transparent outline-none placeholder:text-muted-foreground disabled:cursor-wait disabled:opacity-70',
-            editsDescription ? 'text-base leading-[26px]' : 'py-3 pr-12 pl-3.5 text-base leading-[22px]',
-            !editsDescription && target !== 'discussion' && 'min-h-20',
+            editsDescription ? 'text-base leading-[26px]' : 'py-3 pr-12 pl-3.5 text-base leading-[22px] pointer-fine:text-sm',
+            target.startsWith('line-discussion:') && 'min-h-20',
           )}
           disabled={pending}
           id={editorId}
@@ -419,7 +423,7 @@ function EditorActions({
     <div className="mt-2 flex flex-wrap items-center gap-2">
       {attach ?? <DiscussionAudience />}
       {status && <p aria-live="polite" className="min-w-0 text-xs text-muted-foreground">{status}</p>}
-      <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 max-sm:[&_button]:min-h-9.5">
+      <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
         {onDiscardDraft ? (
           <Button
             disabled={pending}
@@ -499,12 +503,11 @@ function QuotedReply({
   quote: { author: string; body: string }
 }) {
   return (
-    <div className="mb-2 flex min-w-0 items-start gap-2 border-l-2 border-border-strong pl-3 text-xs leading-5 text-muted-foreground">
-      <div className="min-w-0 flex-1">
-        <span className="font-medium text-foreground">{quote.author}</span>
-        <span className="ml-1 line-clamp-1">{quote.body}</span>
-      </div>
-      <button aria-label="Cancel quoted reply" className="shrink-0 p-1 hover:text-foreground" disabled={disabled} onClick={onCancel} type="button">
+    <div className="@container flex min-w-0 items-center gap-2 rounded-t-md bg-muted px-3 py-1 text-xs text-muted-foreground">
+      <span className="shrink-0">Replying to</span>
+      <span className="min-w-0 truncate font-medium text-foreground @sm:max-w-[45%]">{quote.author}</span>
+      <span className="hidden min-w-0 flex-1 truncate @sm:block">{quote.body}</span>
+      <button aria-label="Cancel quoted reply" className="ml-auto shrink-0 p-1 hover:text-foreground pointer-coarse:p-2" disabled={disabled} onClick={onCancel} type="button">
         <X className="size-3.5" />
       </button>
     </div>

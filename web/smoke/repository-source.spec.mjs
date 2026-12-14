@@ -13,7 +13,7 @@ import { controlRepositoryEvents } from './repo-refresh-smoke.mjs'
 
 test('public repository exposes only its projected source', async () => {
   await withPage(`${repoPath}/code`, async (page) => {
-    await assertCurrentRepoSection(page, 'Home')
+    await assertCurrentRepoSection(page, 'Code')
     await assertPageHeading(page, 'Code')
     const fileList = page.getByLabel('Repository file navigator')
     await fileList.getByRole('heading', { name: 'Files', exact: true }).waitFor()

@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { after, afterEach, before, test } from 'node:test'
 import { chromium } from 'playwright'
 import { assertNoHorizontalOverflow, baseUrl, waitForClientHydration } from '../smoke/browser-smoke.mjs'
+import { serverFunctionName } from '../smoke/server-functions-smoke.mjs'
 import {
   apiFetch, cliActor, closeSession, collaborators, provisionClerkUsers, signIn, signInThroughForm,
 } from './actors.mjs'
@@ -119,11 +120,43 @@ test('a CLI contribution is discussed and merged in the browser', async () => {
   await contributorThread.getByRole('textbox', { name: 'Reply' }).fill(answer)
   await contributorThread.getByRole('button', { name: 'Reply', exact: true }).last().click()
   await thread(contributor.page, answer).getByText(collaborators.contributor.handle).first().waitFor()
-  await thread(maintainer.page, question).getByText(answer).waitFor()
+  const conversation = thread(maintainer.page, question)
+  await conversation.getByText(answer).waitFor()
+  const followUp = 'Thanks, that covers the case.'
+  const quote = conversation.getByRole('button', { name: `Reply to ${collaborators.contributor.handle}` })
+  await quote.click()
+  const reply = conversation.getByRole('textbox', { name: 'Reply' })
+  const draft = 'Thanks, that covers the test.'
+  await reply.fill(draft)
+  await quote.click()
+  assert.ok(await reply.evaluate((input) => document.activeElement === input))
+  await reply.press('Escape')
+  await conversation.getByRole('button', { name: 'Cancel quoted reply' }).waitFor({ state: 'hidden' })
+  await quote.click()
+  assert.equal(await reply.inputValue(), draft)
+  const interruptReply = (route) => serverFunctionName(route.request()).startsWith('createReply')
+    ? route.abort()
+    : route.fallback()
+  await maintainer.page.route('**/_serverFn/**', interruptReply)
+  try {
+    await reply.press('Enter')
+    await conversation.getByRole('alert').waitFor()
+    await reply.waitFor()
+    assert.ok(await reply.evaluate((input) => document.activeElement === input))
+    assert.equal(await reply.inputValue(), draft)
+    assert.equal(await conversation.getByText(draft).filter({ visible: true }).count(), 1)
+  } finally {
+    await maintainer.page.unroute('**/_serverFn/**', interruptReply)
+  }
+  await reply.fill(followUp)
+  assert.equal(await conversation.getByText(draft).filter({ visible: true }).count(), 0)
+  await reply.press('Enter')
+  await thread(contributor.page, question).getByText(followUp).waitFor()
+  assert.equal(await conversation.getByRole('button', { name: 'Retry reply' }).count(), 0)
 
   await maintainer.page.getByRole('button', { name: 'Revisions' }).click()
   await maintainer.page.getByRole('region', { name: 'Request changes' })
-    .getByRole('link', { name: new RegExp(`latest .* ${head.slice(0, 12)}$`) }).click()
+    .getByRole('link', { name: new RegExp(`latest ${head.slice(0, 12)}$`) }).click()
   await maintainer.page.getByText(path).first().waitFor()
   await maintainer.page.goBack()
   await clickAfterHydration(maintainer.page.getByRole('button', { name: 'Merge', exact: true }))
@@ -140,8 +173,14 @@ test('a CLI contribution is discussed and merged in the browser', async () => {
       body: body_markdown,
       replies: latest_replies.map((reply) => [reply.author.handle, reply.body_markdown]),
     })),
-    [{ author: collaborators.maintainer.handle, body: question, replies: [[collaborators.contributor.handle, answer]] }],
+    [{
+      author: collaborators.maintainer.handle,
+      body: question,
+      replies: [[collaborators.contributor.handle, answer], [collaborators.maintainer.handle, followUp]],
+    }],
   )
+  const [first, second] = discussions[0].latest_replies
+  assert.equal(second.reply_to?.id, first.id)
   for (const actor of [cli.maintainer, cli.contributor]) {
     await syncMain(actor)
     assert.equal(await readFile(join(actor.repo, path), 'utf8'), 'contributed from the CLI\n')
@@ -442,6 +481,7 @@ test('starting work keeps one selected queue row while other viewers still see t
     assert.equal(await sidebar.getByRole('heading', { name: /^Asks/ }).count(), 0)
     await page.setViewportSize({ width: 320, height: 640 })
     await page.getByRole('navigation', { name: 'Request navigation' }).getByRole('link', { name: 'Requests' }).click()
+    await sidebar.getByRole('button', { name: `Actions for ${title}` }).click()
     const actions = sidebar.getByRole('button', { name: 'Settle request req_demo_asked', exact: true })
     await actions.waitFor()
     const link = await selected.boundingBox()

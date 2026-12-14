@@ -63,13 +63,14 @@ export function NavigationSearch({
         {...input}
         aria-label={label}
         autoComplete="off"
-        className="h-8 w-full min-w-0 text-ellipsis rounded border border-border bg-background pr-8 pl-7 text-xs placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-search-cancel-button]:hidden"
+        className="h-8 w-full min-w-0 text-ellipsis rounded-md border border-transparent bg-muted/70 pr-8 pl-7 text-[13px] hover:border-input focus:bg-background placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-search-cancel-button]:hidden"
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => {
           if (event.key === 'Escape') {
             event.preventDefault()
             clear()
             onEscape?.()
+            event.currentTarget.blur()
           } else onKeyDown?.(event)
         }}
         placeholder={placeholder}
@@ -89,7 +90,7 @@ export function NavigationSearch({
       ) : shortcut && (
         <kbd
           aria-hidden="true"
-          className="pointer-events-none absolute right-2 text-xs text-muted-foreground"
+          className="pointer-events-none absolute right-2 rounded-sm bg-background px-1.5 text-xs text-muted-foreground"
         >
           /
         </kbd>

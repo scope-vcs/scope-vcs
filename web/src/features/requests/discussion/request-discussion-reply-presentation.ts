@@ -32,6 +32,8 @@ export function shouldGroupReplies(
     !boundary.unread &&
     !previous.pending &&
     !current.pending &&
+    !current.reply_to &&
+    !current.optimistic_reply_to_reply_id &&
     current.author?.kind !== 'github' &&
     isSameDiscussionAuthor(previous.author, current.author) &&
     current.created_at_unix >= previous.created_at_unix &&

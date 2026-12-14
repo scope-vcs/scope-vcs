@@ -92,8 +92,8 @@ function RetainedRequestDiscussion({
     !['Closed', 'Merged'].includes(request.state)
 
   return (
-    <section aria-label="Request discussion" className="mx-(--app-inset) min-w-0 border-t border-border pt-4 pb-6">
-      <h2 className="text-lg font-semibold">Discussion</h2>
+    <section aria-label="Request discussion" className="mx-(--app-inset) min-w-0 pt-5 pb-8 shadow-[inset_0_1px_var(--border)]">
+      <h2 className="text-base font-semibold tracking-tight">Discussion</h2>
       {store.error ? (
         <div
           className="flex items-center gap-2 border-b border-border py-3 text-sm text-destructive"
@@ -144,7 +144,7 @@ function RetainedRequestDiscussion({
       )}
 
       {canStartDiscussion ? (
-        <div className="mt-3">
+        <div className="mt-5">
           <RequestDiscussionComposer onSubmit={store.create} />
         </div>
       ) : null}

@@ -7,7 +7,7 @@ import { repoResourceScope } from '@/features/repo-detail/repo-resource-scope'
 import { RepositorySearch } from '@/features/repo-search/repository-search'
 import { RepositorySearchProvider } from '@/features/repo-search/repository-search-context'
 import { useAuth } from '@clerk/tanstack-react-start'
-import { Link, useLocation, useRouter } from '@tanstack/react-router'
+import { Link, useLocation, useRouter, useSearch } from '@tanstack/react-router'
 import { type ReactNode, useState } from 'react'
 
 export function RepoShell({
@@ -26,6 +26,7 @@ export function RepoShell({
     router.buildLocation({ params, to: '/$owner/$repo/requests' }).pathname,
   )
   const pathname = useLocation({ select: (location) => location.pathname })
+  const view = useSearch({ strict: false, select: (search) => search.view })
   const sections = repo
     ? repoSectionsForActor(repo.access.actor)
     : pendingRepoSections(Boolean(userId))
@@ -45,10 +46,10 @@ export function RepoShell({
             activeOptions={{ exact: section.key === 'home' }}
             aria-current={active === section.key ? 'page' : undefined}
             aria-describedby={section.key === 'requests' && openRequestCount > 0 ? 'repo-open-requests' : undefined}
-            className="flex h-full items-center gap-1.5 px-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring md:px-3"
+            className="flex h-full items-center gap-1.5 px-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
             params={params}
             to={section.key === 'requests' && returnToRequest ? returnToRequest.pathname : section.to}
-            search={section.key === 'requests' && returnToRequest ? returnToRequest.search : {}}
+            search={section.key === 'requests' && returnToRequest ? returnToRequest.search : { view }}
             hash={section.key === 'requests' && returnToRequest ? returnToRequest.hash : ''}
           >
             {section.label}
@@ -90,10 +91,11 @@ export function RepoShell({
   )
 }
 
-type RepoSection = 'home' | 'requests' | 'runs' | 'settings'
+type RepoSection = (typeof REPO_SECTIONS)[number]['key']
 
 const REPO_SECTIONS = [
   { key: 'home', label: 'Home', to: '/$owner/$repo' },
+  { key: 'code', label: 'Code', to: '/$owner/$repo/code' },
   { key: 'requests', label: 'Requests', to: '/$owner/$repo/requests' },
   { key: 'runs', label: 'Runs', to: '/$owner/$repo/runs' },
   { key: 'settings', label: 'Settings', to: '/$owner/$repo/settings' },
@@ -117,6 +119,7 @@ function activeRepoSection(
   if (matches('/$owner/$repo/settings')) return 'settings'
   if (matches('/$owner/$repo/runs')) return 'runs'
   if (matches('/$owner/$repo/requests')) return 'requests'
+  if (matches('/$owner/$repo/code')) return 'code'
   return 'home'
 }
 

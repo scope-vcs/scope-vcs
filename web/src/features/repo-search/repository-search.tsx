@@ -199,18 +199,18 @@ export function RepositorySearch({ params, repo }: { params: RepoParams; repo: R
         onEscape={close}
         onKeyDown={onKeyDown}
         onOpen={() => setOpen(true)}
-        placeholder="Search requests, history and files…"
+        placeholder="Search repository"
         shortcut={!hasRequestFilter && !PAGE_SEARCH_ROUTE.test(pathname)}
         value={query}
       />
       {open && (
-        <div className="absolute inset-x-0 top-full z-50 mt-1.5 overflow-hidden rounded-lg border border-border bg-popover text-popover-foreground shadow-[var(--shadow-pop)]">
+        <div className="absolute right-0 top-full z-50 mt-1.5 w-full min-[896px]:w-[34rem] overflow-hidden rounded-lg border border-border bg-popover text-popover-foreground shadow-[var(--shadow-pop)]">
           <div className="@container p-2">
             <Select aria-label="Search filter" className="w-full @[29rem]:hidden" onChange={(event) => changeFilter(event.target.value)} value={filter}>
               {FILTERS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
             </Select>
             <ToggleGroup
-              className="hidden @[29rem]:inline-flex"
+              className="hidden w-full justify-between @[29rem]:inline-flex [&_button]:grow [&_button]:px-2"
               aria-label="Search filter"
               onValueChange={changeFilter}
               type="single"

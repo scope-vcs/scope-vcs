@@ -1,8 +1,7 @@
 import { Badge } from '@/components/ui/badge'
 import { cn } from '@/lib/utils'
-import type { ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
-import { CornerLeftUp, MessageSquare, RotateCcw } from 'lucide-react'
+import { Reply, RotateCcw } from 'lucide-react'
 import { compactDiscussionSummary } from './discussion-preview-text'
 import { RequestDiscussionByline } from './request-discussion-byline'
 import { RequestDiscussionMarkdown } from './request-discussion-markdown'
@@ -20,7 +19,6 @@ import { discussionAuthorName } from './request-discussion-author'
 
 export function RequestDiscussionReplyList({
   canReply,
-  composer,
   quoteId,
   discussionCreatedAtUnix,
   onQuote,
@@ -30,7 +28,6 @@ export function RequestDiscussionReplyList({
   showUnreadBoundary,
 }: {
   canReply: boolean
-  composer: ReactNode
   quoteId?: string
   discussionCreatedAtUnix: number
   onQuote: (reply: RequestDiscussionReplyView) => void
@@ -68,13 +65,14 @@ export function RequestDiscussionReplyList({
             ) : null}
             {startsUnread ? <DiscussionBoundary label="New" unread /> : null}
             <DiscussionReply
-              canReply={canReply && quoteId !== reply.id}
+              canReply={canReply}
+              adjacent={previousReply !== null && previousReply.id === (reply.reply_to?.id ?? reply.optimistic_reply_to_reply_id)}
+              selected={quoteId === reply.id}
               grouped={grouped}
               onQuote={onQuote}
               onRetry={onRetry}
               reply={reply}
             />
-            {quoteId === reply.id && composer}
           </div>
         )
       })}
@@ -87,24 +85,39 @@ export function RequestDiscussionUnreadBoundary() {
 }
 
 function DiscussionReply({
+  adjacent,
   canReply,
+  selected,
   grouped,
   onQuote,
   onRetry,
   reply,
 }: {
   canReply: boolean
+  adjacent: boolean
+  selected: boolean
   grouped: boolean
   onQuote: (reply: RequestDiscussionReplyView) => void
   onRetry: (reply: RequestDiscussionReplyView) => void
   reply: RequestDiscussionReplyView
 }) {
+  const replyLabel = `Reply to ${discussionAuthorName(reply.author)}`
   return (
     <div
-      className={cn('min-w-0 scroll-mt-32', !grouped && 'pt-1')}
+      className={cn(
+        'group/reply relative -ml-2 min-w-0 scroll-mt-32 rounded-md py-1 pl-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring',
+        !grouped && 'mt-2',
+        canReply && !reply.pending && 'min-h-8 pr-9 pointer-coarse:pr-11 pointer-coarse:min-h-11 hover:bg-muted/40 focus-within:bg-muted/40',
+        selected && 'bg-muted/60',
+      )}
       id={`reply-${reply.id}`}
       tabIndex={-1}
     >
+      {adjacent ? (
+        <span className="sr-only">
+          Replying to {reply.reply_to ? discussionAuthorName(reply.reply_to.author) : 'the previous message'}
+        </span>
+      ) : <ReplyReference reply={reply} />}
       {grouped ? (
         <span className="sr-only">
           {discussionAuthorName(reply.author)}, <RelativeTimestamp value={reply.created_at_unix} />
@@ -115,22 +128,21 @@ function DiscussionReply({
           {reply.pending === 'failed' ? <Badge variant="danger">Failed</Badge> : null}
         </RequestDiscussionByline>
       )}
-      <ReplyReference reply={reply} />
       <RequestDiscussionMarkdown
-        className={cn(REQUEST_DISCUSSION_CONTENT_CLASS, 'text-[15px] leading-[1.52]', !grouped && 'mt-1')}
+        className={cn(REQUEST_DISCUSSION_CONTENT_CLASS, 'text-[15px] leading-6', !grouped && 'mt-1')}
         source={reply.body_markdown}
       />
       {canReply && !reply.pending ? (
         <Button
-          aria-label={`Reply to ${discussionAuthorName(reply.author)}`}
-          className="-ml-2 px-2 text-[13px] text-success max-sm:h-9.5"
+          aria-label={replyLabel}
+          className="absolute top-0 right-0 text-muted-foreground pointer-fine:opacity-0 group-hover/reply:opacity-100 group-focus-within/reply:opacity-100 focus-visible:-outline-offset-2 pointer-coarse:size-11"
+          title={replyLabel}
           onClick={() => onQuote(reply)}
-          size="sm"
+          size="icon-sm"
           type="button"
           variant="ghost"
         >
-          <MessageSquare />
-          Reply
+          <Reply />
         </Button>
       ) : null}
       {reply.pending === 'failed' ? (
@@ -151,28 +163,23 @@ function DiscussionReply({
 }
 
 function ReplyReference({ reply }: { reply: RequestDiscussionReplyView }) {
-  if (reply.reply_to) {
-    return (
-      <a
-        className="my-2 flex min-w-0 items-center gap-1.5 border-l-2 border-border pl-3 text-[13px] text-muted-foreground hover:text-foreground"
-        href={replyFragment(reply.discussion_id, reply.reply_to.id)}
-      >
-        <CornerLeftUp className="size-3 shrink-0" />
-        <span className="max-w-[45%] shrink-0 truncate font-medium text-foreground">
-          {discussionAuthorName(reply.reply_to.author)}
-        </span>
-        <span className="truncate">
-          {compactDiscussionSummary(reply.reply_to.body_markdown)}
-        </span>
-      </a>
-    )
-  }
-  if (!reply.optimistic_reply_to_reply_id) return null
+  const target = reply.reply_to
+  if (!target && !reply.optimistic_reply_to_reply_id) return null
   return (
-    <span className="my-2 flex items-center gap-1.5 border-l-2 border-border pl-3 text-[13px] text-muted-foreground">
-      <CornerLeftUp className="size-3 shrink-0" />
-      Replying to an earlier message
-    </span>
+    <div className="mb-1 flex max-w-[68ch] min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+      <span aria-hidden className="mt-2 ml-1 h-2 w-3 shrink-0 rounded-tl border-t border-l border-border-strong" />
+      {target ? (
+        <a
+          className="flex min-w-0 items-center gap-1.5 hover:text-foreground"
+          href={replyFragment(reply.discussion_id, target.id)}
+        >
+          <span className="max-w-[45%] shrink-0 truncate font-medium">
+            {discussionAuthorName(target.author)}
+          </span>
+          <span className="truncate">{compactDiscussionSummary(target.body_markdown)}</span>
+        </a>
+      ) : 'Replying to an earlier message'}
+    </div>
   )
 }
 

@@ -44,7 +44,7 @@ export function useCachedResource<T extends object>({
   useEffect(() => {
     if (!enabled || !identity) return
     void resource.ensure(identity, version, load)
-  }, [enabled, identity, load, resource, snapshot.pending, snapshot.stale, version])
+  }, [enabled, identity, load, resource, snapshot, version])
 
   const retry = useCallback(() => {
     if (!identity) return
