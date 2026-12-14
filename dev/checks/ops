@@ -5,6 +5,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 bash -n deploy/scripts/deploy-preview-railway.sh deploy/scripts/deploy-production-railway.sh deploy/scripts/preview-comment.sh
 node --check deploy/scripts/deploy-railway-image.mjs
 node --check deploy/scripts/trigger-release.mjs
+python3 -m unittest deploy/scripts/test_release_schedule.py
 bash -n dev/release
 bash -n deploy/scripts/railway-private-command.sh deploy/scripts/railway-private-maintenance.sh
 bash -n deploy/scripts/publish-maintenance-runtime.sh deploy/scripts/verify-maintenance-runtime.sh

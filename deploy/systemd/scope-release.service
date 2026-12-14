@@ -1,0 +1,7 @@
+[Unit]
+Description=Dispatch a missing Scope release on main
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.local/lib/scope-release/release_schedule.py --dispatch
+TimeoutStartSec=90
