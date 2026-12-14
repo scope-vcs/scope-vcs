@@ -16,6 +16,7 @@ import { useRepoLayout, useRepoScope } from '../repo-detail/repo-layout-context'
 import { githubRunResult } from './github-run-status'
 import { GitHubWorkflowJobPane } from './github-workflow-job-pane'
 import {
+  githubJobFailedStep,
   githubJobKey,
   githubRunCanChange,
   githubRunEnd,
@@ -112,6 +113,9 @@ function GitHubWorkflowRunView({
     return { key: githubJobKey(job), name: job.name, state, startedAt: job.started_at_unix, completedAt }
   }), [detail.jobs, runEnd])
 
+  const failedJob = detail.jobs.find((job) => githubRunResult(job.status, job.conclusion).state === 'failed')
+  const failedStep = failedJob && githubJobFailedStep(failedJob)
+
   function pickJob(key: string) {
     const job = detail.jobs.find((listed) => githubJobKey(listed) === key)
     if (!job) return
@@ -129,6 +133,17 @@ function GitHubWorkflowRunView({
         params={params}
         run={detail.run}
       />
+      {failedJob && (
+        <button
+          className="flex flex-wrap items-baseline gap-x-2 border-t border-border px-4 py-3 text-left text-sm hover:bg-muted"
+          onClick={() => pickJob(githubJobKey(failedJob))}
+          type="button"
+        >
+          <span className="font-medium text-danger-strong">Failed job</span>
+          <span className="wrap-anywhere">{failedJob.name}{failedStep && ' · ' + failedStep.name}</span>
+          <span className="ml-auto text-xs underline underline-offset-2">View log</span>
+        </button>
+      )}
       {detail.jobs.length === 0 ? (
         <p aria-busy={detail.jobs_not_read_yet} className="border-t border-border px-4 py-6 text-sm text-muted-foreground">
           {detail.jobs_not_read_yet ? 'Loading jobs…' : 'Jobs appear here once the run starts.'}

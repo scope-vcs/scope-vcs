@@ -5,22 +5,28 @@ export const REPOSITORY_SEARCH_INPUT_ID = 'repository-search-input'
 
 type RepositorySearchContextValue = {
   filter: RepositorySearchFilter
-  open: (filter?: RepositorySearchFilter) => void
+  query: string
+  setQuery: (query: string) => void
+  open: (filter?: RepositorySearchFilter, query?: string) => void
   setFilter: (filter: RepositorySearchFilter) => void
 }
 
 const RepositorySearchContext = createContext<RepositorySearchContextValue | null>(null)
 
 export function RepositorySearchProvider({ children }: { children: ReactNode }) {
+  const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<RepositorySearchFilter>('all')
   const value = useMemo(() => ({
     filter,
-    open: (next: RepositorySearchFilter = 'all') => {
+    query,
+    setQuery,
+    open: (next: RepositorySearchFilter = 'all', text = '') => {
+      setQuery(text)
       setFilter(next)
       document.getElementById(REPOSITORY_SEARCH_INPUT_ID)?.focus()
     },
     setFilter,
-  }), [filter])
+  }), [filter, query])
   return <RepositorySearchContext value={value}>{children}</RepositorySearchContext>
 }
 

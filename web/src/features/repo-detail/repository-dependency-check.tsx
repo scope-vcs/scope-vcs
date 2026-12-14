@@ -1,5 +1,5 @@
 import type { ReadableRepoSummary, RepoParams } from '@/api/types'
-import type { ZoneId } from '@/api/types.generated'
+import type { ViewId, ZoneId } from '@/api/types.generated'
 import { SectionRow, SectionRows } from '@/components/section-rows'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogTrigger } from '@/components/ui/dialog'
@@ -12,7 +12,7 @@ import {
   loadRepositoryDependencyWhatIf,
 } from '@/routes/-repo-dependency-actions'
 import { useAuth } from '@clerk/tanstack-react-start'
-import { useNavigate } from '@tanstack/react-router'
+import { Link, useNavigate } from '@tanstack/react-router'
 import { Network } from 'lucide-react'
 import { useCallback, useState, type ReactNode } from 'react'
 import { CiLedgerNote, CiLedgerRow, CiPill, CiStrip } from './repo-ci-ledger'
@@ -485,4 +485,27 @@ function useRepositoryDependencyWhatIf({
     refreshing: resource.refreshing,
     result: resource.value ? whatIfPresentation(resource.value, views) : null,
   }
+}
+
+export function RepositoryViewDependencies({ params, repo, view }: {
+  params: RepoParams
+  repo: ReadableRepoSummary
+  view: ViewId
+}) {
+  const reader = useDependencyReaderIdentity(repo)
+  const { presentation } = useRepositoryDependencyClosure({ params, reader, repo })
+  if (presentation?.kind !== 'ready') return null
+  const { views, gaps, meta, unsupportedFileCount } = presentation.summary
+  const row = views.find((candidate) => candidate.viewId === view)
+  if (!row) return null
+  return (
+    <Link className="inline-flex flex-wrap items-center gap-1.5 text-xs hover:underline" hash="dependency-check" params={params} to="/$owner/$repo/settings">
+      <Network className="size-3.5" />
+      <span>{meta}</span>
+      <span aria-hidden="true">·</span>
+      {row.brokenCount > 0
+        ? `${row.brokenCount} blocked ${row.brokenCount === 1 ? 'import' : 'imports'}`
+        : gaps.length || unsupportedFileCount ? 'Partial dependency coverage' : 'No missing internal imports detected'}
+    </Link>
+  )
 }

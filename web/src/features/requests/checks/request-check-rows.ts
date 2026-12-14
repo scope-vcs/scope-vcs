@@ -43,7 +43,7 @@ function requestCheckRow(check: RequestCheckResponse): RequestCheckRow {
     check.name,
     check.run ? { id: check.run.run_id, name: check.run.workflow_name } : null,
     check.name,
-    result.state,
+    result.state === 'cancelled' || result.state === 'stale' ? 'failed' : result.state,
     result.label,
     check.run ? { id: check.run.run_id, hash: runJobPanelId(check.run.job_id) } : null,
   )
@@ -64,14 +64,18 @@ export function requestChecksSummary(checks: RequestChecksResponse): RequestChec
   const failed = count('danger')
   const left = count('running') + count('waiting')
   const passed = count('success')
-  const skipped = count('inert')
+  const inactive = all.filter((check) => check.tone === 'inert')
+  const conclusions = new Set(inactive.map((check) => check.state))
 
   const part = (total: number, tone: RunTone, text: string): RequestChecksStatus[] => total ? [{ tone, text }] : []
   const tally = [
     ...part(failed, 'danger', `${failed} failed`),
-    ...part(left, 'running', failed ? `${left} left` : `${left} of ${all.length - skipped} left`),
+    ...part(left, 'running', failed ? `${left} left` : `${left} of ${all.length - inactive.length} left`),
+    ...Array.from(conclusions, (state) => ({
+      tone: 'inert' as const,
+      text: `${inactive.filter((check) => check.state === state).length} ${state}`,
+    })),
     ...part(passed, 'success', `${passed} passed`),
-    ...part(skipped, 'inert', `${skipped} skipped`),
   ]
 
   const push = checks.github_push

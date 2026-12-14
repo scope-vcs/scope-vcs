@@ -45,15 +45,19 @@ export function HistoryEntryDetailPanel(props: ChangedFilesProps & {
   }
   if (!resource.value) return null
   const detail = resource.value
+  const body = detail.message.split('\n').slice(1).join('\n').trim()
   return (
     <Entrance className="min-w-0">
       <header className="border-b border-border px-(--app-inset) py-5">
-        <h1 className="break-words text-lg font-semibold leading-6 tracking-[-0.01em]">
+        <h1 className="wrap-anywhere text-2xl font-semibold leading-8 tracking-tight">
           {historyCommitTitle(detail)}
         </h1>
-        <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+        {body && (
+          <p className="mt-2 max-w-prose text-sm whitespace-pre-wrap wrap-anywhere">{body}</p>
+        )}
+        <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
           {metadataItems(detail, views).map(({ key, node }, index) => (
-            <span className="flex items-center gap-2" key={key}>
+            <span className="flex min-w-0 items-center gap-2 wrap-anywhere" key={key}>
               {index > 0 ? <span aria-hidden="true">·</span> : null}
               {node}
             </span>
@@ -73,8 +77,8 @@ function metadataItems(
 ): { key: string; node: ReactNode }[] {
   const count = historyEntryCountLabel(detail, detail.view, views)
   return [
-    detail.kind === 'push' ? null : { key: 'kind', node: historyEntryKindLabel(detail.kind) },
-    { key: 'author', node: detail.author },
+    { key: 'kind', node: historyEntryKindLabel(detail.kind) },
+    detail.author ? { key: 'author', node: detail.author } : null,
     detail.occurred_at_unix === null
       ? null
       : { key: 'occurred', node: <AbsoluteTimestamp value={detail.occurred_at_unix} /> },
@@ -96,8 +100,8 @@ function NativeCommits({ detail }: { detail: HistoryEntryDetailResponse }) {
   if (rows.length === 0) return null
   const heading = historyNativeCommitsHeading(detail, views)
   return (
-    <section aria-label={heading} className="border-b border-border">
-      <h2 className="px-(--app-inset) pt-3 pb-1 text-sm font-medium">{heading}</h2>
+    <details className="border-b border-border">
+      <summary className="cursor-pointer px-(--app-inset) py-3 text-sm font-medium">{heading} ({rows.length})</summary>
       <ol className="divide-y divide-border">
         {rows.map((row) => (
           <li className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 px-(--app-inset) py-2 text-xs" key={row.oid}>
@@ -113,7 +117,7 @@ function NativeCommits({ detail }: { detail: HistoryEntryDetailResponse }) {
           </li>
         ))}
       </ol>
-    </section>
+    </details>
   )
 }
 

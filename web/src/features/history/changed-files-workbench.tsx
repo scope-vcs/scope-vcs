@@ -68,9 +68,17 @@ export function ChangedFilesWorkbench({
     </div>
   ) : null
   if (navigator === null && emptyFilesMessage === undefined) return diff
-  const desktopPlaceholder = emptyFilesMessage === undefined
-    ? placeholder
-    : <div className={DIFF_PANE_CLASS}>{placeholder}</div>
+  if (!diff && emptyFilesMessage === undefined) {
+    return (
+      <>
+        {toolbar}
+        <div aria-label={navigationLabel} className="px-(--app-inset)" ref={ref} tabIndex={-1}>
+          {navigator}
+        </div>
+      </>
+    )
+  }
+  const desktopPlaceholder = <div className={DIFF_PANE_CLASS}>{placeholder}</div>
   return (
     <>
       {toolbar}

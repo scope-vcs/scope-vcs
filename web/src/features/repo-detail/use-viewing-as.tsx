@@ -29,7 +29,7 @@ export function useViewingAs() {
   }
 }
 
-export function RepoViewingAsPicker({ compact }: { compact?: boolean }) {
+export function RepoViewingAsPicker({ compact, heading }: { compact?: boolean; heading?: boolean }) {
   const { options, select, view } = useViewingAs()
-  return <ViewingAsPicker compact={compact} onChange={select} options={options} value={view} />
+  return <ViewingAsPicker compact={compact} heading={heading} onChange={select} options={options} value={view} />
 }

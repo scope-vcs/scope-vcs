@@ -29,7 +29,8 @@ import {
   githubWorkflowRunsResource,
   loadMoreGitHubWorkflowRuns,
 } from './github-workflow-runs-resource'
-import { RunStatusIcon } from './run-status-icon'
+import { runStatus } from './run-status'
+import { RunStatusIcon, RUN_TONE_TEXT_CLASS } from './run-status-icon'
 import { githubWorkflowNamesResource } from './github-workflow-names-resource'
 import { RUN_LINK_CLASS, RUN_ROW_CLASS, RUN_ROW_TIMESTAMP_CLASS } from './run-layout'
 import { RunsRefreshAlert } from './runs-page-error'
@@ -129,7 +130,7 @@ export function GitHubWorkflowRunsPage({
             ) : null}
           </div>
         )}
-        summary="Workflow runs from GitHub Actions"
+        summary={<span className="text-base font-semibold text-foreground">GitHub Actions runs</span>}
         title="Runs"
       />
       <WorkbenchBody>
@@ -138,13 +139,13 @@ export function GitHubWorkflowRunsPage({
         ) : names.error ? (
           <RunsRefreshAlert error={names.error} onRetry={names.retry} title="Workflow filter could not refresh" />
         ) : null}
-        <div className="pt-7">
+        <div className="pt-3">
           {!runs ? (
             resource.error ? null : <GitHubWorkflowRunsSkeleton />
           ) : rows.length === 0 ? (
             workflow === null ? (
               <EmptyState
-                action={repo.access.actor !== 'Public' ? (
+                action={repo.access.actor === 'Owner' ? (
                   <Button asChild size="sm" variant="secondary">
                     <Link hash="ci" params={params} to="/$owner/$repo/settings">
                       <FlaskConical className="size-3.5" />
@@ -219,10 +220,10 @@ function GitHubWorkflowRunItem({ params, row, onOpen }: {
 }) {
   return (
     <li className={cn(RUN_ROW_CLASS, row.state === 'running' && 'bg-info-soft/40')}>
-      <RunStatusIcon state={row.state} />
+      <span aria-hidden="true"><RunStatusIcon state={row.state} /></span>
       <span className="flex min-w-0 flex-1 flex-col sm:flex-row sm:items-baseline sm:gap-2">
         <Link
-          className={cn('truncate text-sm font-medium', RUN_LINK_CLASS)}
+          className={cn('min-w-0 text-sm font-medium wrap-anywhere', RUN_LINK_CLASS)}
           onClick={(event) => {
             startRunListTiming(event, row.key)
             onOpen()
@@ -234,7 +235,7 @@ function GitHubWorkflowRunItem({ params, row, onOpen }: {
         >
           {row.name}
         </Link>
-        <span className="truncate text-xs text-muted-foreground">
+        <span className="min-w-0 truncate text-xs text-muted-foreground">
           <span className="font-mono">#{row.commit}</span>
           {row.branch ? (
             <>
@@ -254,9 +255,11 @@ function GitHubWorkflowRunItem({ params, row, onOpen }: {
           <span className="text-muted-foreground/70"> · {row.event}</span>
         </span>
       </span>
-      <span className="hidden shrink-0 text-xs text-muted-foreground sm:inline">{row.label}</span>
-      <span className={`${RUN_ROW_TIMESTAMP_CLASS} text-right text-xs tabular-nums text-muted-foreground`}>
-        <RelativeTimestamp value={row.at} />
+      <span className="flex shrink-0 flex-col items-end text-xs sm:flex-row sm:items-center sm:gap-3">
+        <span className={cn('font-medium first-letter:uppercase', RUN_TONE_TEXT_CLASS[runStatus(row.state).tone])}>{row.label}</span>
+        <span className={`${RUN_ROW_TIMESTAMP_CLASS} text-right tabular-nums text-muted-foreground`}>
+          <RelativeTimestamp value={row.at} />
+        </span>
       </span>
     </li>
   )
