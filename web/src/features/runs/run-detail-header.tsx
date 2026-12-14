@@ -1,5 +1,6 @@
 import { SeparatedMeta } from '@/components/separated-meta'
 import { cn } from '@/lib/utils'
+import { Link } from '@tanstack/react-router'
 import type { ReactNode } from 'react'
 import { runJobTallies } from './run-job-tree-model'
 import { RUN_TONE_TEXT_CLASS } from './run-status-icon'
@@ -13,6 +14,7 @@ export function RunPageHeader({
   name,
   onFailure,
   onRetry,
+  runId,
 }: {
   action: ReactNode
   children: ReactNode
@@ -21,12 +23,27 @@ export function RunPageHeader({
   name: string
   onFailure: (() => void) | undefined
   onRetry: () => void
+  runId: string
 }) {
   const tallies = runJobTallies(jobStates.map((jobState) => ({ state: jobState })))
   return (
     <header className="mb-4 border-b border-border pt-5 pb-4 lg:pt-7">
       <div className="flex items-center justify-between gap-3 text-[13px] text-muted-foreground">
-        <h1 className="page-title min-w-0 text-foreground">{name}</h1>
+        <div className="page-title min-w-0">
+          <Link
+            activeOptions={{ exact: true }}
+            className="inline-flex items-center font-medium underline-offset-4 hover:text-foreground hover:underline pointer-coarse:min-h-11"
+            from="/$owner/$repo/runs/$runId"
+            hash={`run-${runId}`}
+            hashScrollIntoView={false}
+            search={({ view, workflow }) => ({ view, workflow })}
+            to="/$owner/$repo/runs"
+          >
+            Runs
+          </Link>
+          <span aria-hidden className="mx-2 font-normal text-border-strong sm:mx-3">/</span>
+          <h1 className="inline text-foreground">{name}</h1>
+        </div>
         {action}
       </div>
       <div className="mt-2 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-[13px]">
