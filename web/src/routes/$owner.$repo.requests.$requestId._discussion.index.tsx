@@ -25,7 +25,7 @@ import { useRequestState } from '@/features/requests/detail/request-state-contex
 import { loadRequestDiscussionChanges, loadRequestDiscussionPage } from '@/routes/-request-discussion-actions'
 import { MessageSquare } from 'lucide-react'
 
-const discussionRoute = getRouteApi('/$owner/$repo/requests/$requestId/_discussion')
+const discussionRoute = getRouteApi('/$owner/$repo/requests/$requestId')
 
 const loadDiscussions = createServerFn({ method: 'GET' })
   .validator(parseLoadDiscussionsInput)
@@ -67,7 +67,7 @@ function RequestDiscussionRoute() {
   const search = Route.useSearch()
   const live = useRepoLayout()
 
-  if (!page.state) return null
+  if (!page.state || discussionAvailable === undefined) return null
   const detail = page.state.detail
   const viewer = page.state.viewer
   if (scope !== page.scope) return <RequestDiscussionPending />

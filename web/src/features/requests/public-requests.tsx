@@ -59,6 +59,7 @@ export function PublicRequests({
   pages: RequestQueuePages
   params: RepoParams
 }) {
+  const [showAllAsks, setShowAllAsks] = useState(false)
   const featured = featuredAsk(params.owner, asks.requests)
   const remaining = asks.requests.filter(ask => ask !== featured)
   const open = pages.active.requests.length > 0
@@ -68,7 +69,7 @@ export function PublicRequests({
         {page.requests.map(({ request }) => (
           <Link className={rowClass} key={request.id} params={{ ...params, requestId: request.id }} to="/$owner/$repo/requests/$requestId">
             {request.title}
-            <span className="shrink-0 text-xs text-muted-foreground">{request.state}</span>
+            {request.state !== 'Open' && <span className="shrink-0 text-xs text-muted-foreground">{request.state}</span>}
           </Link>
         ))}
         {page.next_cursor && (
@@ -88,38 +89,35 @@ export function PublicRequests({
               <Button asChild>
                 <Link params={{ ...params, requestId: featured.id }} to="/$owner/$repo/requests/$requestId">View instructions</Link>
               </Button>
-              <span className="text-sm text-muted-foreground">
-                {featured.worker ? `@${featured.worker.handle} is working on this.` : 'Nobody is assigned yet.'}
-              </span>
+              {featured.worker && <span className="text-sm">@{featured.worker.handle}</span>}
             </div>
           </div>
         ) : !open && !remaining.length ? (
           <div>
             <h1 className={titleClass}>No open public requests</h1>
-            <p className="mt-2 text-sm leading-6 text-muted-foreground">
-              You can try the public code without signing in. Sign in when you’re ready to report a problem.
-            </p>
             <div className="mt-4 flex flex-wrap items-center gap-2">
               <CopyAction label="Copy Git clone command" value={`git clone ${cloneUrl}`} />
               <Button asChild variant="ghost"><Link params={params} to="/$owner/$repo/code">Browse code</Link></Button>
             </div>
           </div>
-        ) : <h1 className={titleClass}>Open public requests</h1>}
+        ) : <h1 className={titleClass}>Requests</h1>}
         {(remaining.length > 0 || asks.next_cursor) && (
           <section aria-labelledby="public-asks">
             <h2 className="mb-1 text-sm font-semibold" id="public-asks">{featured ? 'Other asks' : 'Asks'}</h2>
-            {remaining.map(ask => (
+            {(showAllAsks ? remaining : remaining.slice(0, 4)).map(ask => (
               <Link className={rowClass} key={ask.id} params={{ ...params, requestId: ask.id }} to="/$owner/$repo/requests/$requestId">
                 {ask.title}
                 <span className="shrink-0 text-xs text-muted-foreground">{ask.worker ? `@${ask.worker.handle}` : ask.handle}</span>
               </Link>
             ))}
-            {asks.next_cursor && <Button disabled={loadingAsks} onClick={onLoadMoreAsks} size="sm" variant="ghost">Show more asks</Button>}
+            {!showAllAsks && remaining.length > 4
+              ? <Button onClick={() => setShowAllAsks(true)} size="sm" variant="ghost">Show {remaining.length - 4} more asks</Button>
+              : asks.next_cursor && <Button disabled={loadingAsks} onClick={onLoadMoreAsks} size="sm" variant="ghost">Show more asks</Button>}
           </section>
         )}
         {open && (
           <section>
-            {(asks.requests.length > 0) && <h2 className="mb-1 text-sm font-semibold">Open requests</h2>}
+            <h2 className="mb-1 text-sm font-semibold">Open requests</h2>
             {list(pages.active, 'active')}
           </section>
         )}

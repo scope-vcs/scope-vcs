@@ -1,3 +1,4 @@
+import { createRequestForRequest, parseCreateRequest } from '@/features/requests/workspace/request-create-api'
 import {
   parseRequestAttentionInput,
   parseLoadRequestBacklogInput,
@@ -15,10 +16,6 @@ import {
 } from '@/api/requests'
 import type { RepoParams } from '@/api/types'
 import type { ViewId } from '@/api/types.generated'
-import {
-  REQUEST_ASKS_SIDEBAR_PAGE_SIZE,
-  REQUEST_ASKS_SIDEBAR_QUERY,
-} from '@/features/requests/backlog/request-backlog-model'
 import type { LoadRequestBacklogPage } from '@/features/requests/backlog/request-backlog-resource'
 import type { RequestQueueLoaders } from '@/features/requests/workspace/request-queue-cache'
 import { createServerFn } from '@tanstack/react-start'
@@ -61,6 +58,6 @@ export function requestBacklogPageLoader(
   })
 }
 
-export function requestAsksSidebarLoader(params: RepoParams, view: ViewId) {
-  return requestBacklogPageLoader(params, view, REQUEST_ASKS_SIDEBAR_QUERY, REQUEST_ASKS_SIDEBAR_PAGE_SIZE)
-}
+export const createRequest = createServerFn({ method: 'POST' })
+  .validator(parseCreateRequest)
+  .handler(({ data }) => createRequestForRequest(data))

@@ -1,9 +1,10 @@
 import { Button } from '@/components/ui/button'
 import { shortOid } from '@/lib/short-oid'
-import { cn } from '@/lib/utils'
 import { CheckCircle2, GitBranch, RotateCcw } from 'lucide-react'
-import { type Ref, useState } from 'react'
+import { useState } from 'react'
 import { RequestConfirmDialog } from './request-confirm-dialog'
+import { stackContinuation } from './request-stack-model'
+import { useRequestState } from './request-state-context'
 import { RequestAutoMergeActions } from '../checks/request-auto-merge-actions'
 import {
   canMergeRequest,
@@ -16,24 +17,21 @@ import type { RequestActionController } from './use-request-actions'
 import type { RequestAutoMergeController } from '../checks/use-request-auto-merge'
 import type { RequestSummaryResponse } from '@/api/types.generated'
 
-type Dialog = 'merge' | 'submit' | null
+type Dialog = 'attach' | 'merge' | 'submit' | null
 
 export function RequestLifecycleActions({
   actions,
   autoMerge,
-  className,
-  ref,
   request,
   viewerId,
 }: {
   actions: RequestActionController
   autoMerge: RequestAutoMergeController
-  className?: string
-  ref?: Ref<HTMLDivElement>
   request: RequestSummaryResponse
   viewerId: string
 }) {
   const [dialog, setDialog] = useState<Dialog>(null)
+  const [branch, setBranch] = useState(request.ask?.suggested_branch_name ?? '')
   const [mergeHead, setMergeHead] = useState(request.change?.head_oid ?? null)
   const [autoMergeDialogOpen, setAutoMergeDialogOpen] = useState(false)
   const busy = actions.pending !== null || autoMerge.pending !== null
@@ -52,13 +50,18 @@ export function RequestLifecycleActions({
 
   return (
     <>
-      <div className={cn('flex flex-wrap items-center gap-2', className)} ref={ref}>
+      <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
         {permissions.can_start_work ? (
           <Button disabled={busy} onClick={() => void actions.run({ action: 'start_work' })} size="sm" type="button">
             <GitBranch />
             I’ll make the change
           </Button>
         ) : null}
+        {permissions.can_attach_change && (
+          <Button disabled={busy} onClick={() => setDialog('attach')} size="sm" type="button" variant="secondary">
+            <GitBranch /> Add branch
+          </Button>
+        )}
         {permissions.can_release_work ? (
           <Button disabled={busy} onClick={() => void actions.run({ action: 'release_work' })} size="sm" type="button" variant="secondary">
             Release
@@ -100,6 +103,22 @@ export function RequestLifecycleActions({
       </div>
 
       <RequestConfirmDialog
+        confirmDisabled={!branch.trim() || !permissions.can_attach_change}
+        confirmLabel="Add branch"
+        onConfirm={() => actions.run({ action: 'attach_change', name: branch.trim() })}
+        onOpenChange={(open) => setDialog(open ? 'attach' : null)}
+        open={dialog === 'attach'}
+        pending={actions.pending === 'attach_change'}
+        title="Add a branch to this ask?"
+      >
+        <p>This starts a change on the existing ask. Its title and discussion stay visible to readers of the ask.</p>
+        <label className="grid gap-1">
+          Branch name
+          <input className="min-w-0 rounded border border-input bg-secondary p-2 text-foreground" maxLength={48} onChange={(event) => setBranch(event.target.value)} required value={branch} />
+        </label>
+        {actions.error && <span role="alert">{actions.error}</span>}
+      </RequestConfirmDialog>
+      <RequestConfirmDialog
         confirmLabel={submitLabel}
         onConfirm={() => actions.run({ action: 'submit' })}
         onOpenChange={(open) => setDialog(open ? 'submit' : null)}
@@ -127,11 +146,33 @@ export function RequestLifecycleActions({
         pending={actions.pending === 'merge'}
         title="Merge this request?"
       >
-        <p>This completes “{request.title}” and merges its current head into main.</p>
-        <p className="font-mono text-xs">
-          {mergeHead ? shortOid(mergeHead) : null} → main
-        </p>
+        <div className="grid max-h-[50dvh] gap-2 overflow-y-auto [overflow-wrap:anywhere]">
+          <p>This merges “{request.title}” into main.</p>
+          <p className="font-mono text-xs">{mergeHead ? shortOid(mergeHead) : null} → main</p>
+          <AfterMerge />
+        </div>
       </RequestConfirmDialog>
     </>
+  )
+}
+
+function AfterMerge() {
+  const { state } = useRequestState()
+  if (!state) return null
+  const { next, open, more } = stackContinuation(state.detail.stack_navigation.children)
+  if (next) return <p>After merging, you’ll go to {next.handle} · {next.title} for review.</p>
+  if (!open.length && !more) return null
+  return (
+    <div>
+      {open.length > 0 && (
+        <>
+          <p>After merging, choose what to review next.</p>
+          <ul className="list-inside list-disc">
+            {open.map((node) => <li key={node.id}>{node.handle} · {node.title}</li>)}
+          </ul>
+        </>
+      )}
+      {more && <p>More requests are available. Cancel to load them in the stack before merging.</p>}
+    </div>
   )
 }

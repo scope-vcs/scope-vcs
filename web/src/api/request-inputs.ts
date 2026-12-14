@@ -270,6 +270,10 @@ export function parseRequestActionInput(input: unknown): RequestActionInput {
   const data = object(input)
   const params = parseRequestParams(data)
   switch (data.action) {
+    case 'attach_change':
+      return { ...params, action: data.action, name: id(data.name, 'Branch') }
+    case 'rename':
+      return { ...params, action: data.action, title: text(data.title, 'Title', 256).trim() }
     case 'add_invitee':
     case 'remove_invitee':
       return { ...params, action: data.action, handle: id(data.handle, 'handle') }

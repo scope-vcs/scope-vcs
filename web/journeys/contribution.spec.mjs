@@ -66,7 +66,7 @@ async function submitRequest(name, path, content) {
 async function warmColdDevServer(page) {
   await openRequest(page, 'req_demo_ready')
   await page.waitForFunction(() => {
-    const start = [...document.querySelectorAll('button')].find((button) => button.textContent.startsWith('Start a discussion'))
+    const start = [...document.querySelectorAll('button')].find((button) => button.textContent.trim() === 'Discussion')
     return start && Object.keys(start).some((key) => key.startsWith('__reactProps$'))
   }, null, { timeout: 120_000 })
 }
@@ -105,7 +105,9 @@ test('a CLI contribution is discussed and merged in the browser', async () => {
   await search.fill(name)
   await maintainer.page.getByRole('option', { name: new RegExp(name) }).click()
   await maintainer.page.waitForURL(`**${repoPath}/requests/${id}`)
+  await maintainer.page.getByRole('link', { name, expanded: true, exact: true }).waitFor()
 
+  await clickAfterHydration(maintainer.page.getByRole('button', { name: 'Discussion', exact: true }))
   const question = `Why this file? (${runId})`
   await clickAfterHydration(maintainer.page.getByRole('button', { name: /^Start a discussion/ }))
   await maintainer.page.getByRole('textbox', { name: 'Start a new discussion' }).fill(question)
@@ -114,6 +116,7 @@ test('a CLI contribution is discussed and merged in the browser', async () => {
 
   const answer = `It exercises the journey. (${runId})`
   await openRequest(contributor.page, id)
+  await clickAfterHydration(contributor.page.getByRole('button', { name: 'Discussion', exact: true }))
   const contributorThread = thread(contributor.page, question)
   await clickAfterHydration(contributorThread.getByRole('button', { name: 'Reply' }))
   await contributorThread.getByRole('textbox', { name: 'Reply' }).fill(answer)
@@ -121,7 +124,7 @@ test('a CLI contribution is discussed and merged in the browser', async () => {
   await thread(contributor.page, answer).getByText(collaborators.contributor.handle).first().waitFor()
   await thread(maintainer.page, question).getByText(answer).waitFor()
 
-  await maintainer.page.getByRole('button', { name: /^Changes/ }).click()
+  await maintainer.page.getByRole('button', { name: 'Revisions' }).click()
   await maintainer.page.getByRole('dialog', { name: 'Request changes' })
     .getByRole('link', { name: new RegExp(`latest .* ${head.slice(0, 12)}$`) }).click()
   await maintainer.page.getByText(path).first().waitFor()
@@ -158,6 +161,9 @@ test('a merge of a head that moved is refused and the page shows the new head', 
   const { id, head } = await submitRequest(name, `${name}.txt`, 'first revision\n')
   const { page } = web.maintainer
   await openRequest(page, id)
+  await clickAfterHydration(page.getByRole('button', { name: 'Revisions' }))
+  await page.getByRole('button', { name: /^Mark reviewed/ }).click()
+  await page.keyboard.press('Escape')
   const merge = page.getByRole('button', { name: 'Merge', exact: true })
   await clickAfterHydration(merge)
   const dialog = page.getByRole('alertdialog')
@@ -169,6 +175,21 @@ test('a merge of a head that moved is refused and the page shows the new head', 
 
   await dialog.getByRole('button', { name: 'Merge request' }).click()
   await page.getByRole('alert').filter({ hasText: 'request has a new revision; review it before merging' }).waitFor()
+  const updated = page.getByText('Updated since your review', { exact: true })
+  await updated.waitFor()
+  const viewport = page.viewportSize()
+  await page.setViewportSize({ width: 375, height: 800 })
+  await updated.waitFor()
+  await page.getByRole('button', { name: 'Revisions', exact: true }).click()
+  const revisions = page.getByRole('dialog', { name: 'Request changes' })
+  await revisions.getByText('· Since your review').first().waitFor()
+  const box = await revisions.boundingBox()
+  const bounds = await page.getByRole('main').evaluate(node => ({ width: node.clientWidth, left: node.scrollLeft }))
+  assert.equal(bounds.left, 0)
+  assert.ok(box.x >= 0 && box.x + box.width <= bounds.width)
+  assert.ok(box.y >= 0 && box.y + box.height <= 800)
+  await page.keyboard.press('Escape')
+  if (viewport) await page.setViewportSize(viewport)
   await merge.click()
   await dialog.getByText(`${newHead.slice(0, 12)} → main`).waitFor()
   await dialog.getByRole('button', { name: 'Cancel' }).click()
@@ -205,35 +226,43 @@ test('signed-in private stack navigation preserves the pin across parent extensi
 
     await openRequest(page, childId)
     const dependency = page.getByRole('region', { name: 'Request dependency' })
-    const adjacent = dependency.getByRole('navigation', { name: 'Adjacent requests' })
-    const parentLink = adjacent.getByRole('link', { name: parentTitle, exact: true })
-    const stackToggle = dependency.getByRole('button', { name: 'Stack 2 of 2', exact: true })
-    const pinned = (head) => dependency.getByText(`Pinned at ${pin.head_oid.slice(0, 12)} · parent now at ${head.slice(0, 12)}`, { exact: true })
+    const parentLink = dependency.getByRole('link', { name: parentTitle, exact: true })
+    const stackToggle = dependency.getByRole('button', { name: `After ${parent.request.handle}`, exact: true })
+    const checkPin = async (head) => {
+      await page.getByRole('button', { name: 'Details', exact: true }).click()
+      const details = page.getByRole('dialog', { name: 'Request details' })
+      await details.getByText('Review base', { exact: true }).locator('..').getByText(pin.head_oid.slice(0, 12)).waitFor()
+      await details.getByText('Base now', { exact: true }).locator('..').getByText(head.slice(0, 12)).waitFor()
+      await page.keyboard.press('Escape')
+    }
+    const returnToChild = async () => {
+      await page.waitForURL(`**${repoPath}/requests/${parentId}?stack=true`)
+      await dependency.getByRole('link', { name: childTitle, exact: true }).click()
+      await page.waitForURL(`**${repoPath}/requests/${childId}?stack=true`)
+    }
+    await stackToggle.waitFor()
+    assert.equal(await parentLink.count(), 0)
     await clickAfterHydration(stackToggle)
-    await pinned(pin.head_oid).waitFor()
+    await checkPin(pin.head_oid)
     await actor.git('switch', parentName)
     await writeFile(join(actor.repo, parentPath), 'private foundation extended\n')
     await actor.commit('Extend private stack foundation')
     const extended = await actor.scope('request', 'push')
-    await pinned(extended.request.change.head_oid).waitFor()
+    await dependency.getByText('Earlier request updated').waitFor()
+    await checkPin(extended.request.change.head_oid)
     await clickAfterHydration(parentLink)
-    await page.waitForURL(`**${repoPath}/requests/${parentId}`)
-    await clickAfterHydration(adjacent.getByRole('link', { name: childTitle, exact: true }))
-    await page.waitForURL(`**${repoPath}/requests/${childId}`)
+    await returnToChild()
     const primary = page.getByRole('navigation', { name: 'Primary' })
     await primary.getByRole('link', { name: 'Runs', exact: true }).click()
     await page.getByRole('heading', { name: 'Runs', exact: true }).waitFor()
     await primary.getByRole('link', { name: 'Requests', exact: true }).click()
-    await page.waitForURL(`**${repoPath}/requests/${childId}`)
-    await clickAfterHydration(stackToggle)
-    await pinned(extended.request.change.head_oid).waitFor()
+    await page.waitForURL(`**${repoPath}/requests/${childId}?stack=true`)
+    await dependency.getByText('Earlier request updated').waitFor()
+    await checkPin(extended.request.change.head_oid)
 
     await page.setViewportSize({ width: 390, height: 844 })
     await clickAfterHydration(parentLink)
-    await page.waitForURL(`**${repoPath}/requests/${parentId}`)
-    await clickAfterHydration(adjacent.getByRole('link', { name: childTitle, exact: true }))
-    await page.waitForURL(`**${repoPath}/requests/${childId}`)
-    await clickAfterHydration(stackToggle)
+    await returnToChild()
     await dependency.locator('[aria-current="page"]').filter({ hasText: childTitle }).waitFor()
     await assertNoHorizontalOverflow(page)
 
@@ -262,6 +291,73 @@ test('signed-in private stack navigation preserves the pin across parent extensi
   }
 })
 
+test('a four-deep stack continues to the next request and lets the reviewer choose at a fork', async () => {
+  const actor = cli.maintainer
+  const { page } = web.maintainer
+  const created = []
+  async function layer(label, base) {
+    const name = `journey-${label}-${runId}`
+    const args = base ? ['--base', base.id] : ['--view', 'private']
+    const { request } = await actor.scope('request', 'start', name, ...args, '--title', name)
+    created.push(request.id)
+    await writeFile(join(actor.repo, 'internal', `${name}.txt`), `${label}\n`)
+    await actor.commit(name)
+    await actor.scope('request', 'push')
+    await actor.scope('request', 'submit', '--yes')
+    return request
+  }
+  const url = (request) => `${baseUrl}${repoPath}/requests/${request.id}?view=private`
+  const dependency = page.getByRole('region', { name: 'Request dependency' })
+  const order = dependency.getByRole('navigation', { name: 'Merge order' })
+  const merge = async (...following) => {
+    await clickAfterHydration(page.getByRole('button', { name: 'Merge', exact: true }))
+    const dialog = page.getByRole('alertdialog')
+    for (const request of following) await dialog.getByText(request.title, { exact: false }).waitFor()
+    await dialog.getByRole('button', { name: 'Merge request' }).click()
+  }
+
+  await syncMain(actor)
+  try {
+    const root = await layer('foundation')
+    const fork = await layer('shared', root)
+    const left = await layer('left', fork)
+    const tip = await layer('tip', left)
+    const right = await layer('right', fork)
+    await page.goto(url(tip))
+    await clickAfterHydration(dependency.getByRole('button', { name: `After ${left.handle}` }))
+    await order.waitFor()
+    assert.deepEqual(await order.getByRole('link').allTextContents(), [root.title, fork.title, left.title])
+    await order.getByRole('link', { name: root.title }).click()
+    await page.waitForURL(url(root) + '&stack=true')
+    assert.doesNotMatch(await dependency.innerText(), /Stack \d+ of \d+/i)
+    await order.getByRole('link', { name: fork.title }).waitFor()
+    await merge(fork)
+    await page.waitForURL(url(fork))
+    await clickAfterHydration(dependency.getByRole('button', { name: 'In stack' }))
+    const branches = order.getByRole('list', { name: 'After this request' })
+    await branches.waitFor()
+    assert.deepEqual((await branches.getByRole('link').allTextContents()).sort(), [left.title, right.title])
+    const continued = await apiFetch(actor.token, requestApi(fork.id))
+    assert.equal(continued.request.state, 'Open')
+    assert.equal(continued.claimer, null)
+    await merge(left, right)
+    const choices = page.getByRole('dialog', { name: 'Request merged' })
+    await choices.getByRole('link', { name: left.title }).waitFor()
+    assert.equal(page.url(), url(fork) + '&stack=true')
+    await choices.getByRole('link', { name: right.title }).click()
+    await page.waitForURL(url(right) + '&stack=true')
+    const detail = await apiFetch(actor.token, requestApi(right.id))
+    assert.equal(detail.request.state, 'Open')
+    assert.equal(detail.claimer, null)
+  } finally {
+    for (const id of created.reverse()) {
+      const { request } = await apiFetch(actor.token, requestApi(id))
+      if (request.state !== 'Merged') await actor.scope('request', 'close', '--request', id, '--yes')
+    }
+    await syncMain(actor)
+  }
+})
+
 test('Clerk sign-in returns a collaborator to the account settings they requested', async () => {
   const session = await signInThroughForm(browser, collaborators.contributor, '/settings')
   try {
@@ -273,3 +369,44 @@ test('Clerk sign-in returns a collaborator to the account settings they requeste
   }
 })
 
+test('the first push from a web draft publishes its branch for checkout', async () => {
+  const { page } = web.contributor
+  const actor = cli.contributor
+  const branch = `draft-${runId}`
+  await syncMain(actor)
+  await page.goto(`${baseUrl}${repoPath}/requests`)
+  await clickAfterHydration(page.getByRole('button', { name: 'New draft' }))
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel('Title').fill('Document the public example')
+  await dialog.getByLabel('Branch name').fill(branch)
+  await dialog.getByRole('button', { name: 'Create draft' }).click()
+  await page.getByRole('link', { name: 'Document the public example', expanded: true }).waitFor()
+  const id = new URL(page.url()).pathname.split('/').at(-1)
+  try {
+    await page.getByRole('button', { name: 'Edit description' }).click()
+    const description = page.getByRole('textbox', { name: 'Request description' })
+    await description.fill('Add the example.')
+    await page.getByRole('button', { name: '+ What I tested' }).click()
+    await page.keyboard.insertText('Clean checkout')
+    await page.getByRole('button', { name: '+ Not tested' }).click()
+    await page.keyboard.insertText('Windows')
+    assert.equal(await description.inputValue(), 'Add the example.\n\n## What I tested\n\nClean checkout\n\n## Not tested\n\nWindows')
+    await page.getByRole('button', { name: 'Save', exact: true }).click()
+    await page.getByRole('button', { name: 'Read more' }).waitFor()
+    await page.getByRole('button', { name: 'First push' }).click()
+    assert.deepEqual(await dialog.locator('pre code').allTextContents(), [
+      `git switch -c ${branch} main`, `scope request push --request ${id}`,
+    ])
+    await actor.git('switch', '-c', branch, 'main')
+    await writeFile(join(actor.repo, `${branch}.md`), 'Public example\n')
+    await actor.commit('Document the public example')
+    await actor.scope('request', 'push', '--request', id)
+    await openRequest(page, id)
+    await clickAfterHydration(page.getByRole('button', { name: 'New revision' }))
+    await dialog.getByText(`scope request checkout --request ${id}`, { exact: true }).waitFor()
+    await actor.scope('request', 'checkout', '--request', id)
+  } finally {
+    await actor.scope('request', 'close', '--request', id, '--yes')
+    await syncMain(actor)
+  }
+})

@@ -4,7 +4,7 @@ import type { RepoChangeEvent, RequestLinksResponse, RequestStackNavigationRespo
 import { invalidateRepoResources, topicsOf } from '../../repo-detail/repo-resource'
 import { resetViewerState } from '../../../lib/viewer-state'
 import { deferred } from '../discussion/request-discussion-test-fixtures'
-import { loadRequestStateValue, requestStateIdentity, requestStateResource } from './request-state-resource'
+import { currentRequestChecks, loadRequestStateValue, requestStateIdentity, requestStateResource } from './request-state-resource'
 
 const identity = requestStateIdentity('viewer-access', 'request')
 const event = (kind: RepoChangeEvent['kind']): RepoChangeEvent => ({ repo_id: 'repo', incarnation_id: 'incarnation', kind, version: 2 })
@@ -115,3 +115,12 @@ test('related stack events refresh retained navigation without crossing viewer a
 function stackNode(id: string) {
   return { id, handle: id, title: id, state: 'Open' as const, stack_status: 'main' as const, stack_depth: 1, head_oid: 'head', current_revision_id: 'revision' }
 }
+
+test('a passing check from another request or the previous head cannot appear as current evidence', () => {
+  const current = state('updated')
+  const passing = { ...current.checks, outcome: 'clear' as const }
+  assert.equal(currentRequestChecks({ ...current, checks: passing }), passing)
+  assert.equal(currentRequestChecks({ ...current, checks: { ...passing, head_oid: 'previous' } }), null)
+  assert.equal(currentRequestChecks({ ...current, checks: { ...passing, request_id: 'other' } }), null)
+  assert.equal(currentRequestChecks(state(null)), null)
+})

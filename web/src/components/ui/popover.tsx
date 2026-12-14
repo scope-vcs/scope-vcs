@@ -37,7 +37,6 @@ export function Popover({
   renderTrigger: (props: PopoverTriggerProps) => ReactNode
 }) {
   const [open, setOpen] = useState(false)
-  const [autoOffset, setAutoOffset] = useState(0)
   const panelRef = useRef<HTMLDialogElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -70,12 +69,21 @@ export function Popover({
     if (!open || align !== 'auto' || !panel || !root) return
     const updateOffset = () => {
       const anchor = root.getBoundingClientRect()
-      setAutoOffset(autoPopoverOffset({
+      const main = root.closest('main')
+      const below = window.innerHeight - anchor.bottom - VIEWPORT_GUTTER
+      const above = anchor.top - (main?.getBoundingClientRect().top ?? 0) - VIEWPORT_GUTTER
+      const flip = below < panel.scrollHeight && above > below
+      panel.style.top = flip ? 'auto' : '100%'
+      panel.style.bottom = flip ? 'calc(100% + 4px)' : 'auto'
+      panel.style.maxHeight = `${Math.max(0, flip ? above : below)}px`
+      panel.style.overflowY = 'auto'
+      const left = autoPopoverOffset({
         anchorLeft: anchor.left,
         anchorWidth: anchor.width,
         panelWidth: panel.offsetWidth,
-        viewportWidth: document.documentElement.clientWidth,
-      }))
+        viewportWidth: main?.clientWidth ?? document.documentElement.clientWidth,
+      })
+      panel.style.left = `${left}px`
     }
     updateOffset()
     const observer = new ResizeObserver(updateOffset)
@@ -119,7 +127,6 @@ export function Popover({
           id={panelId}
           open
           ref={panelRef}
-          style={align === 'auto' ? { left: autoOffset } : undefined}
         >
           {renderPanel(close)}
         </dialog>

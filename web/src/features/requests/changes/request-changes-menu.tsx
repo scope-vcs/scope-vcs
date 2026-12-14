@@ -5,19 +5,18 @@ import { PendingSurface } from '@/components/pending-surface'
 import { RelativeTimestamp } from '@/components/timestamp'
 import { Button } from '@/components/ui/button'
 import { Popover } from '@/components/ui/popover'
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { TextSkeleton } from '@/components/ui/skeleton'
 import {
   type DiffStat,
   diffStatFilesLabel,
-  diffStatLabel,
   diffStatWithChanges,
 } from '@/lib/diff-stat'
 import { shortOid } from '@/lib/short-oid'
+import { useHydrated } from '@/lib/use-hydrated'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { Link } from '@tanstack/react-router'
-import { ChevronDown, GitCommit, Search } from 'lucide-react'
-import { type ReactElement, useMemo, useState, type ReactNode } from 'react'
+import { ChevronDown, CodeXml, GitCommit, Search } from 'lucide-react'
+import { useMemo, useState, type ReactNode } from 'react'
 import {
   requestActivityResource,
   type RequestActivitySource,
@@ -25,70 +24,64 @@ import {
 import { REQUEST_ACTIVITY_PAGE_SIZE } from '../discussion/request-discussion-api'
 import { actorHandle } from '../detail/request-actor'
 
+type ReviewRevision = { id: string; head: string; storageKey: string }
+
 type RequestRouteParams = { owner: string; repo: string; requestId: string }
 
 export function RequestChangesMenu({
   activity,
   diffStat,
   params,
+  revision,
 }: {
   activity: RequestActivitySource
   diffStat: RequestDiffStatResponse | null
+  revision: ReviewRevision | null
   params: RequestRouteParams
 }) {
+  const [reviewed, setReviewed] = useState(() => {
+    try {
+      return revision ? localStorage.getItem(revision.storageKey) : null
+    } catch {
+      return null
+    }
+  })
+  const changed = useHydrated() && reviewed && revision && reviewed !== revision.id
   const changes = diffStatWithChanges(diffStat)
-  const name = changes ? `Changes: ${diffStatLabel(changes)}` : undefined
-  const label = changes ? (
+  return (
     <>
-      <DiffStatSummary className="request-changes-stat-exact pointer-events-none font-normal" detail="lines" stat={changes} />
-      <DiffStatSummary className="request-changes-stat-compact pointer-events-none font-normal" detail="compact" stat={changes} />
-    </>
-  ) : (
-    <>
-      <GitCommit />
-      Changes
-    </>
-  )
-  if (!activity.identity) {
-    return (
-      <ChangesHint changes={changes}>
-        <Button asChild size="sm" variant="secondary">
-          <Link aria-label={name} params={params} to="/$owner/$repo/requests/$requestId/changes">
-            {label}
+      <div className="inline-flex items-center">
+        <Button asChild size="sm" variant="ghost">
+          <Link params={params} search={(current) => ({ view: current.view })} to="/$owner/$repo/requests/$requestId/changes">
+            <CodeXml /> View code
           </Link>
         </Button>
-      </ChangesHint>
-    )
-  }
-  return (
-    <Popover
-      align="auto"
-      className="w-[min(30rem,calc(100vw-2rem))] p-0"
-      label="Request changes"
-      renderPanel={(close) => (
-        <RequestChangesMenuPanel activity={activity} changes={changes} onNavigate={close} params={params} />
-      )}
-      renderTrigger={(props) => (
-        <ChangesHint changes={changes}>
-          <Button aria-label={name} size="sm" type="button" variant="secondary" {...props}>
-            {label}
-            <ChevronDown />
-          </Button>
-        </ChangesHint>
-      )}
-    />
-  )
-}
-
-function ChangesHint({ changes, children }: { changes: DiffStat | null; children: ReactElement }) {
-  if (!changes) return children
-  return (
-    <TooltipProvider delayDuration={0}>
-      <Tooltip>
-        <TooltipTrigger asChild>{children}</TooltipTrigger>
-        <TooltipContent>Changes · {diffStatFilesLabel(changes.changed_files)}</TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
+        {activity.identity && (
+          <Popover
+            align="auto"
+            className="w-[min(30rem,calc(100vw-2rem))] p-0"
+            label="Request changes"
+            renderPanel={(close) => (
+              <RequestChangesMenuPanel
+                activity={activity}
+                changes={changes}
+                onNavigate={close}
+                onReview={setReviewed}
+                params={params}
+                reviewed={reviewed}
+                revision={revision}
+              />
+            )}
+            renderTrigger={(props) => (
+              <Button aria-label="Revisions" className="border-l border-border" size="icon-sm" title="Revisions" type="button" variant="ghost" {...props}>
+                <ChevronDown />
+              </Button>
+            )}
+          />
+        )}
+      </div>
+      {changed && <span className="text-xs font-medium text-warning-strong" role="status">Updated since your review</span>}
+    </>
   )
 }
 
@@ -96,11 +89,17 @@ function RequestChangesMenuPanel({
   activity: { identity, load, version },
   changes,
   onNavigate,
+  onReview,
+  reviewed,
+  revision,
   params,
 }: {
   activity: RequestActivitySource
   changes: DiffStat | null
   onNavigate: () => void
+  onReview: (revision: string) => void
+  reviewed: string | null
+  revision: ReviewRevision | null
   params: RequestRouteParams
 }) {
   const [query, setQuery] = useState('')
@@ -113,7 +112,10 @@ function RequestChangesMenuPanel({
   })
   const pushes = useMemo(() => requestRevisionPushes(resource.value?.events ?? []), [resource.value])
   const matches = useMemo(() => searchRequestRevisionPushes(pushes, query), [pushes, query])
+  const [saveError, setSaveError] = useState(false)
   const latestId = pushes[0]?.id
+  const current = revision && latestId === revision.id && pushes[0]?.newHeadOid === revision.head && !resource.error && !resource.refreshing
+  const lastReviewed = pushes.find((push) => push.id === reviewed)
   const partial = resource.status === 'loaded' &&
     (pushes.length === 0 || resource.value.events.length >= REQUEST_ACTIVITY_PAGE_SIZE)
 
@@ -125,7 +127,6 @@ function RequestChangesMenuPanel({
           <input
             aria-label="Search revisions"
             autoComplete="off"
-            autoFocus
             className="h-8 w-full min-w-0 rounded border border-border bg-background pr-2 pl-7 text-xs placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring"
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Search by note, author, revision or commit"
@@ -136,15 +137,41 @@ function RequestChangesMenuPanel({
       )}
     >
       <Link
-        className="flex items-center gap-2 border-b border-border px-3 py-2.5 text-xs font-medium hover:bg-muted"
+        className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2.5 text-xs font-medium hover:bg-muted"
         onClick={onNavigate}
         params={params}
-        search={{}}
+        search={(current) => ({ view: current.view })}
         to="/$owner/$repo/requests/$requestId/changes"
       >
         <GitCommit className="size-3.5" /> Current changes
-        {changes ? <span className="ml-auto font-normal text-muted-foreground">{diffStatFilesLabel(changes.changed_files)}</span> : null}
+        {changes && (
+          <span className="ml-auto inline-flex items-center gap-2 font-normal text-muted-foreground">
+            {diffStatFilesLabel(changes.changed_files)}
+            <DiffStatSummary detail="lines" stat={changes} />
+          </span>
+        )}
       </Link>
+      {revision && current && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
+          <span className="text-muted-foreground">
+            {saveError ? 'Could not save your review on this device.'
+              : reviewed === revision.id ? 'Reviewed on this device'
+                : reviewed && !lastReviewed ? 'Your last review is outside this history.'
+                  : 'Saved in this browser only.'}
+          </span>
+          {reviewed !== revision.id && (
+            <Button onClick={() => {
+              try {
+                localStorage.setItem(revision.storageKey, revision.id)
+                onReview(revision.id)
+                setSaveError(false)
+              } catch {
+                setSaveError(true)
+              }
+            }} size="sm" type="button" variant="secondary">Mark reviewed · {shortOid(revision.head)}</Button>
+          )}
+        </div>
+      )}
       {resource.status === 'failed' ? (
         <PanelState onRetry={resource.retry} tone="error">
           <span>{resource.error}</span>
@@ -169,7 +196,7 @@ function RequestChangesMenuPanel({
                 className={MENU_LIST_ROW_CLASS}
                 onClick={onNavigate}
                 params={params}
-                search={{ revision: push.id, comparison: 'push' }}
+                search={(current) => ({ view: current.view, revision: push.id, comparison: 'push' })}
                 title={push.note ?? undefined}
                 to="/$owner/$repo/requests/$requestId/changes"
               >
@@ -177,7 +204,9 @@ function RequestChangesMenuPanel({
                   <span className="block truncate text-[13px] font-medium">{push.note ?? `Revision ${push.position}`}</span>
                   <span className="mt-0.5 flex min-w-0 items-center gap-1.5 truncate text-xs text-muted-foreground">
                     <span className="shrink-0 font-medium text-foreground/80">Revision {push.position}</span>
-                    {push.id === latestId ? <span className="shrink-0">· latest</span> : null}
+                    {push.id === latestId && (!revision || current) && <span className="shrink-0">· latest</span>}
+                    {push.id === reviewed && <span>· Last reviewed</span>}
+                    {current && lastReviewed && push.position > lastReviewed.position && <span className="text-success-strong">· Since your review</span>}
                     <span aria-hidden="true">·</span>
                     <span className="truncate">{actorHandle(push.actor)}</span>
                     <span aria-hidden="true">·</span>
@@ -195,9 +224,10 @@ function RequestChangesMenuPanel({
           className="flex items-center justify-center gap-1 border-t border-border px-3 py-2.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
           onClick={onNavigate}
           params={params}
+          search={(current) => ({ view: current.view })}
           to="/$owner/$repo/requests/$requestId/changes"
         >
-          {pushes.length === 0 ? 'Open changes' : 'Older revisions are on the changes screen'}
+          {pushes.length === 0 ? 'Open changes' : 'View older revisions'}
         </Link>
       ) : null}
     </MenuListPanel>
