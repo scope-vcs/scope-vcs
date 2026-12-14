@@ -5,7 +5,9 @@ import { LoaderCircle } from 'lucide-react'
 import { useState } from 'react'
 import type { CliSessionResponse } from '@/api/types.generated'
 
-const SESSION_ROW_CLASS = 'flex flex-col gap-3 py-3 sm:flex-row sm:items-center sm:justify-between'
+function sessionName(session: CliSessionResponse) {
+  return `${session.label} · ${session.id.slice(-8)}`
+}
 
 export function CliSessionList({
   pending,
@@ -19,28 +21,28 @@ export function CliSessionList({
   const [confirmSession, setConfirmSession] = useState<CliSessionResponse | null>(null)
 
   if (sessions.length === 0) {
-    return <p className="text-sm leading-5 text-muted-foreground">No active CLI sessions.</p>
+    return <p className="border-y border-border py-4 text-sm text-muted-foreground">No active terminal sessions.</p>
   }
 
   return (
     <>
-      <ul className="divide-y divide-border border-t border-border">
+      <ul className="divide-y divide-border border-y border-border">
         {sessions.map((session) => (
-          <li className={SESSION_ROW_CLASS} key={session.id}>
-            <div className="min-w-0">
-              <div className="truncate text-sm font-medium leading-5">
-                {session.label}
+          <li className="flex flex-wrap items-center justify-between gap-3 py-4" key={session.id}>
+            <div className="min-w-0 flex-[1_1_12rem]">
+              <div className="text-sm font-semibold leading-5">
+                {sessionName(session)}
               </div>
               <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs leading-4 text-muted-foreground">
                 <AbsoluteTimestamp prefix="Created " value={session.created_at_unix} />
                 {session.last_used_at_unix ? (
-                  <AbsoluteTimestamp prefix="Used " value={session.last_used_at_unix} />
-                ) : null}
+                  <AbsoluteTimestamp prefix="Last used " value={session.last_used_at_unix} />
+                ) : <span>Never used</span>}
                 <AbsoluteTimestamp prefix="Expires " value={session.expires_at_unix} />
               </div>
             </div>
             <Button
-              aria-label={`Revoke ${session.label}`}
+              aria-label={`Revoke ${sessionName(session)}`}
               disabled={pending.has(session.id)}
               onClick={() => setConfirmSession(session)}
               size="sm"
@@ -67,7 +69,7 @@ export function CliSessionList({
         }}
         open={Boolean(confirmSession)}
         pending={Boolean(confirmSession && pending.has(confirmSession.id))}
-        subject={confirmSession?.label ?? ''}
+        subject={confirmSession ? sessionName(confirmSession) : ''}
         title="Revoke CLI session?"
       />
     </>

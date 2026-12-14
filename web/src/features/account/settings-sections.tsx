@@ -1,98 +1,56 @@
 import { Button } from '@/components/ui/button'
-import { TextSkeleton } from '@/components/ui/skeleton'
 import { Link } from '@tanstack/react-router'
+import { ChevronDown, ChevronRight } from 'lucide-react'
 import type { ReactNode } from 'react'
-
-const SETTINGS_SECTIONS = [
-  { id: 'profile', label: 'Profile' },
-  { id: 'theme', label: 'Theme' },
-  { id: 'cli-access', label: 'CLI access' },
-  { id: 'delete-account', label: 'Delete account' },
-] as const
-
-type SettingsSectionId = (typeof SETTINGS_SECTIONS)[number]['id']
+import { ProfileSection } from './profile-section'
 
 export function SettingsLayout({ children }: { children: ReactNode }) {
   return (
-    <div className="grid gap-8 md:grid-cols-[180px_minmax(0,1fr)] md:gap-12">
-      <nav aria-label="Settings sections" className="md:sticky md:top-10 md:self-start">
-        <h1 className="text-xl font-semibold tracking-[-0.015em]">Settings</h1>
-        <ul className="scrollbar-none -mx-2 mt-4 flex overflow-x-auto text-sm md:mx-0 md:flex-col md:gap-0.5 md:overflow-visible">
-          {SETTINGS_SECTIONS.map((section) => (
-            <li className={section.id === 'delete-account' ? 'shrink-0 md:mt-3' : 'shrink-0'} key={section.id}>
-              <Link
-                className="block whitespace-nowrap rounded-md px-2 py-1.5 md:px-2.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-                hash={section.id}
-                to="/settings"
-              >
-                {section.label}
-              </Link>
-            </li>
-          ))}
-        </ul>
-      </nav>
-      <div className="min-w-0 divide-y divide-border">{children}</div>
+    <div className="mx-auto max-w-[700px] space-y-8 [overflow-wrap:anywhere]">
+      <ProfileSection />
+      {children}
     </div>
-  )
-}
-
-export function SettingsSection({
-  action,
-  children,
-  description,
-  id,
-  title,
-}: {
-  action?: ReactNode
-  children?: ReactNode
-  description?: ReactNode
-  id: SettingsSectionId
-  title: string
-}) {
-  return (
-    <section aria-labelledby={`${id}-title`} className="scroll-mt-10 py-7 first:pt-0 last:pb-0" id={id}>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="text-[15px] font-semibold leading-6" id={`${id}-title`}>{title}</h2>
-          {description && (
-            <p className="mt-0.5 max-w-[60ch] text-sm leading-5 text-muted-foreground">{description}</p>
-          )}
-        </div>
-        {action}
-      </div>
-      {children && <div className="mt-4">{children}</div>}
-    </section>
   )
 }
 
 export function CliAccessSection({ action, children }: { action: ReactNode; children: ReactNode }) {
   return (
-    <SettingsSection
-      action={action}
-      description="Sessions from scope login and scope init. A login command signs in an agent, remote shell, or another terminal once."
-      id="cli-access"
-      title="CLI access"
-    >
+    <section aria-labelledby="cli-access-title" className="scroll-mt-8" id="cli-access">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-lg font-semibold tracking-tight" id="cli-access-title">Terminal sessions</h2>
+        {action}
+      </div>
+      <p className="mb-4 text-[13px] leading-5 text-muted-foreground">
+        Run <code>scope login</code> in a terminal or create a one-time login command for a trusted agent or remote shell.
+      </p>
       {children}
-    </SettingsSection>
+    </section>
   )
 }
 
-export function DeleteAccountRow({ onDelete }: { onDelete?: () => void }) {
+export function AccountDataSection({ onDelete }: { onDelete?: () => void }) {
   return (
-    <SettingsSection
-      action={(
-        <Button disabled={!onDelete} onClick={onDelete} size="sm" type="button" variant="destructive">
+    <section aria-labelledby="data-title">
+      <h2 className="mb-3 text-lg font-semibold tracking-tight" id="data-title">Account data</h2>
+      <Link className="flex items-center justify-between gap-3 border-y border-border py-4 hover:bg-muted" hash="how-long-it-is-kept" to="/privacy">
+        <span className="text-sm font-medium">
+          Privacy and retention
+          <span className="mt-1 block text-[13px] font-normal text-muted-foreground">See how long Scope keeps your data.</span>
+        </span>
+        <ChevronRight aria-hidden className="size-4 shrink-0" />
+      </Link>
+      <details className="group scroll-mt-8 border-b border-border" id="delete-account">
+        <summary className="flex cursor-pointer items-center gap-2 py-4 text-sm font-medium text-danger">
+          Delete account <ChevronDown aria-hidden className="size-4 group-open:rotate-180" />
+        </summary>
+        <p className="mb-3 text-sm leading-6 text-muted-foreground">
+          Deleting your account permanently removes your terminal sessions and repositories.
+          Requests and discussions in other repositories stay under “Deleted user”.
+        </p>
+        <Button className="mb-4" disabled={!onDelete} onClick={onDelete} size="sm" type="button" variant="destructive">
           Delete account…
         </Button>
-      )}
-      description="Permanently deletes your account, CLI sessions, and the repositories you own. Your requests and discussions in other repositories stay and show as a deleted user."
-      id="delete-account"
-      title="Delete account"
-    />
+      </details>
+    </section>
   )
-}
-
-export function CliSessionListSkeleton() {
-  return <TextSkeleton length="medium" />
 }

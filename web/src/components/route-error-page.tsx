@@ -1,9 +1,8 @@
 import { PageErrorAlert } from '@/components/page-error-alert'
 import { PageRail } from '@/components/page-header'
-import { Button } from '@/components/ui/button'
-import { cn } from '@/lib/utils'
-import { Link } from '@tanstack/react-router'
-import { ArrowLeft } from 'lucide-react'
+import { AppShell } from '@/components/app-shell'
+import { ApplicationTopbar } from '@/components/application-topbar'
+import { RecoveryActions } from '@/components/route-not-found-page'
 import { useEffect } from 'react'
 import { reportFrontendError } from '@/analytics/diagnostics'
 
@@ -13,19 +12,17 @@ export function RouteErrorPage({
   title,
 }: RouteErrorProps) {
   return (
-    <main className="min-h-screen bg-background py-8 text-foreground">
+    <AppShell header={<ApplicationTopbar />}>
       <RouteErrorContent
-        className="py-6"
         error={error}
         fallbackMessage={fallbackMessage}
         title={title}
       />
-    </main>
+    </AppShell>
   )
 }
 
 export function RouteErrorContent({
-  className,
   error,
   fallbackMessage,
   title,
@@ -37,24 +34,18 @@ export function RouteErrorContent({
   }, [error])
 
   return (
-    <PageRail className={cn('py-14', className)}>
-      <div className="mx-auto max-w-[760px]">
+    <PageRail className="py-14">
+      <div className="mx-auto max-w-[490px] [overflow-wrap:anywhere]">
         <PageErrorAlert className="mt-0" title={title}>
           {message}
         </PageErrorAlert>
-        <Button asChild className="mt-5" size="sm" variant="secondary">
-          <Link to="/">
-            <ArrowLeft className="size-3.5" />
-            <span>Home</span>
-          </Link>
-        </Button>
+        <RecoveryActions retry />
       </div>
     </PageRail>
   )
 }
 
 type RouteErrorProps = {
-  className?: string
   error: unknown
   fallbackMessage: string
   title: string

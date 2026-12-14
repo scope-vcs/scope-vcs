@@ -8,13 +8,13 @@ import {
   OwnerProfileResponseValidator,
 } from './validators.generated'
 
-export async function loadOwnerProfileForRequest(handle: string): Promise<ProfileState> {
+export async function loadOwnerProfileForRequest(handle: string, preview: boolean): Promise<ProfileState> {
   const [account, profile, cliInstall] = await Promise.all([
     loadAccountSession('optional'),
     createApiClient().get(
       apiPath(ApiRouteTemplates.ownerRepositories, { handle }),
       OwnerProfileResponseValidator,
-      { auth: 'optional' },
+      { auth: preview ? 'none' : 'optional' },
     ),
     loadCliInstallStateForRequest(),
   ])

@@ -1,13 +1,15 @@
 import { DiffStatSummary } from '@/components/diff-stat'
-import { ChevronDown } from 'lucide-react'
+import { ChevronDown, CircleCheck } from 'lucide-react'
 
 const quickstart = {
   id: 'quickstart',
   name: 'Quickstart',
-  question: 'Is setup clear?',
+  topic: 'Setup guide',
+  outcome: 'The example ran with a new account.',
+  evidence: 'New account → key created → example completed',
   folders: ['docs/', 'sdk/'],
-  ask: 'Where did you get stuck setting up the SDK?',
-  reply: 'The first example needs an API key. I moved that step above the example and linked to the dashboard.',
+  ask: 'Can someone run the first example?',
+  reply: 'The guide now creates an API key before the first command.',
   changes: [
     { file: 'docs/quickstart.md', lines: [
       '+Create an API key in [Settings](/settings/keys).',
@@ -18,13 +20,15 @@ const quickstart = {
   ],
 }
 
-export const checkout = {
+const checkout = {
   id: 'checkout',
   name: 'Checkout',
-  question: 'Can you pay twice?',
+  topic: 'Payment retries',
+  outcome: 'Two attempts. One charge.',
+  evidence: 'Order 1842 → connection lost → retry → 1 charge',
   folders: ['sdk/', 'web/', 'api/'],
   ask: 'Can a retry charge someone twice?',
-  reply: 'I got charged twice when the connection dropped. I fixed it so retries use the same payment key.',
+  reply: 'Eli made retries reuse the same payment key.',
   changes: [
     { file: 'api/checkout.ts', lines: [
       '-await charge(order)',
@@ -45,10 +49,12 @@ export const checkout = {
 const webhooks = {
   id: 'webhooks',
   name: 'Webhooks',
-  question: 'Do retries work?',
+  topic: 'Failed deliveries',
+  outcome: 'A 503 triggered a second delivery.',
+  evidence: 'Attempt 1 → HTTP 503 → retry → HTTP 200',
   folders: ['sdk/', 'api/', 'jobs/'],
   ask: 'Will a webhook retry after a server error?',
-  reply: 'It retried after a timeout but stopped after a 503. I added retries for server errors and a test for that case.',
+  reply: 'Eli added retries after a server error.',
   changes: [
     { file: 'jobs/webhooks.ts', lines: [
       '-if (timedOut) scheduleRetry(job)',
@@ -65,10 +71,10 @@ const webhooks = {
   ],
 }
 
-export const examples = [quickstart, checkout, webhooks]
-export type Example = (typeof examples)[number]
+export const examples = [quickstart, checkout, webhooks] as const
+type Example = (typeof examples)[number]
 
-export function changeSummary({ changes }: Example) {
+function changeSummary({ changes }: Example) {
   const lines = changes.flatMap(change => change.lines)
   return {
     changed_files: changes.length,
@@ -80,29 +86,23 @@ export function changeSummary({ changes }: Example) {
 export function ExampleRequest({ example }: { example: Example }) {
   const { name, folders, ask, reply, changes } = example
   return (
-    <section className="example-request" id="example-request" aria-label="Example request">
+    <section className="grid gap-5 py-8 sm:grid-cols-2 sm:gap-8" id="example-request" aria-label="Example request">
       <div>
-        <div className="view-label">Example request</div>
-        <h2>{ask}</h2>
-        <p className="text-sm text-muted-foreground">{name} view · {folders.length} folders shared</p>
+        <div className="view-label">{name} · {folders.length} folders</div>
+        <h2 className="mt-3 max-w-[23ch] text-2xl leading-tight font-semibold tracking-tight">{ask}</h2>
       </div>
-      <div>
-        <div className="view-label">Contributor reply</div>
-        <p className="example-reply">{reply}</p>
-        <details
-          className="group"
-          onToggle={event => {
-            if (event.currentTarget.open) event.currentTarget.scrollIntoView({ block: 'nearest' })
-          }}
-        >
-          <summary className="group/summary flex min-h-11 cursor-pointer flex-wrap items-center gap-x-6 text-sm">
-            <DiffStatSummary detail="exact" stat={changeSummary(example)} />
-            <span className="inline-flex items-center gap-1.5 font-medium text-success-strong group-hover/summary:underline">
-              <span className="group-open:hidden">Review changes</span>
-              <span className="hidden group-open:inline">Hide changes</span>
-              <ChevronDown aria-hidden className="size-4 group-open:rotate-180" />
-            </span>
+      <div className="min-w-0">
+        <p className="text-[15px] leading-6">{reply}</p>
+        <p className="mt-2 flex items-center gap-1.5 text-sm font-medium text-success-strong">
+          <CircleCheck aria-hidden className="size-4 shrink-0" />{example.outcome}
+        </p>
+        <details className="group">
+          <summary className="flex min-h-11 cursor-pointer flex-wrap items-center gap-x-3 text-sm hover:underline">
+            Inspect example evidence
+            <ChevronDown aria-hidden className="size-4 group-open:rotate-180" />
           </summary>
+          <p className="mb-3 font-mono text-xs leading-5">{example.evidence}</p>
+          <DiffStatSummary detail="exact" stat={changeSummary(example)} />
           {changes.map(({ file, lines }) => (
             <div key={file} className="mt-3 font-mono text-xs leading-5">
               <div className="bg-muted px-3 py-1.5">{file}</div>

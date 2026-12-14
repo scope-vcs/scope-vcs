@@ -1,22 +1,19 @@
+import { TextSkeleton } from '@/components/ui/skeleton'
 import { ApplicationPendingShell } from '@/components/application-pending-shell'
 import { Button } from '@/components/ui/button'
 import { Plus } from 'lucide-react'
-import { ProfileSection } from './profile-section'
+import { ThemeSection } from './theme-section'
 import {
   CliAccessSection,
-  CliSessionListSkeleton,
-  DeleteAccountRow,
+  AccountDataSection,
   SettingsLayout,
 } from './settings-sections'
-import { ThemeSection } from './theme-section'
 
 export function SettingsPagePending() {
   return (
     <ApplicationPendingShell contextLabel="Settings" label="Loading settings">
       <div className="py-8 lg:py-10">
         <SettingsLayout>
-          <ProfileSection />
-          <ThemeSection />
           <CliAccessSection
             action={(
               <Button disabled size="sm" type="button" variant="secondary">
@@ -25,9 +22,10 @@ export function SettingsPagePending() {
               </Button>
             )}
           >
-            <CliSessionListSkeleton />
+            <TextSkeleton length="medium" />
           </CliAccessSection>
-          <DeleteAccountRow />
+          <ThemeSection />
+          <AccountDataSection />
         </SettingsLayout>
       </div>
     </ApplicationPendingShell>

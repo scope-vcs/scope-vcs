@@ -1,7 +1,7 @@
 import { forceSignedOut } from '@/auth-mode'
 import { Button } from '@/components/ui/button'
 import { Link } from '@tanstack/react-router'
-import { AuthLayout } from './auth-layout'
+import { AuthLayout, useAuthReturnPath } from './auth-layout'
 
 export type AuthAction = 'sign-in' | 'sign-up'
 
@@ -35,8 +35,9 @@ export function AuthFailureState({ action }: { action: AuthAction }) {
 }
 
 export function AuthRouteError({ action }: { action: AuthAction }) {
+  const returnPath = useAuthReturnPath()
   return (
-    <AuthLayout action={action}>
+    <AuthLayout action={action} returnPath={returnPath}>
       <AuthFailureState action={action} />
     </AuthLayout>
   )

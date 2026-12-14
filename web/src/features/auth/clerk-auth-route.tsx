@@ -1,7 +1,7 @@
 import { forceSignedOut } from '@/auth-mode'
 import { ClerkFailed, ClerkLoaded, ClerkLoading, SignIn, SignUp } from '@clerk/tanstack-react-start'
 import { AuthFailureState, type AuthAction } from './auth-failure-state'
-import { AuthLayout } from './auth-layout'
+import { AuthLayout, useAuthReturnPath } from './auth-layout'
 import { Entrance } from '@/components/entrance'
 import { PendingSurface } from '@/components/pending-surface'
 import { BlockSkeleton } from '@/components/ui/skeleton'
@@ -24,9 +24,10 @@ const AUTH_FORMS = {
 } as const
 
 export function ClerkAuthRoute({ action }: { action: AuthAction }) {
+  const returnPath = useAuthReturnPath()
   const { loading, Form } = AUTH_FORMS[action]
   return (
-    <AuthLayout action={action}>
+    <AuthLayout action={action} returnPath={returnPath}>
       {forceSignedOut ? (
         <AuthFailureState action={action} />
       ) : (
@@ -39,7 +40,12 @@ export function ClerkAuthRoute({ action }: { action: AuthAction }) {
           </ClerkFailed>
           <ClerkLoaded>
             <Entrance>
-              <Form appearance={authFormAppearance} />
+              <Form
+                appearance={authFormAppearance}
+                forceRedirectUrl={returnPath}
+                signInForceRedirectUrl={returnPath}
+                signUpForceRedirectUrl={returnPath}
+              />
             </Entrance>
           </ClerkLoaded>
         </>

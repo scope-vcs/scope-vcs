@@ -1,16 +1,17 @@
 import { isNotFoundError } from '@/api/http'
 import { loadOwnerProfileForRequest } from '@/api/profile'
 import { RouteErrorPage } from '@/components/route-error-page'
+import { RouteNotFoundPage } from '@/components/route-not-found-page'
 import { OwnerProfilePage } from '@/features/home/owner-profile-page'
 import { OwnerProfilePending } from '@/features/home/owner-profile-pending'
 import { createFileRoute, notFound } from '@tanstack/react-router'
 import { createServerFn } from '@tanstack/react-start'
 
 const loadOwnerProfile = createServerFn({ method: 'GET' })
-  .validator((input: { owner: string }) => input)
+  .validator((input: { owner: string; preview: boolean }) => input)
   .handler(async ({ data }) => {
     try {
-      return await loadOwnerProfileForRequest(data.owner)
+      return await loadOwnerProfileForRequest(data.owner, data.preview)
     } catch (error) {
       if (isNotFoundError(error)) notFound({ throw: true })
       throw error
@@ -18,7 +19,9 @@ const loadOwnerProfile = createServerFn({ method: 'GET' })
   })
 
 export const Route = createFileRoute('/$owner/')({
-  loader: ({ params }) => loadOwnerProfile({ data: params }),
+  validateSearch: (search): { preview?: 'public' } => search.preview === 'public' ? { preview: 'public' } : {},
+  loaderDeps: ({ search }) => ({ preview: search.preview === 'public' }),
+  loader: ({ params, deps }) => loadOwnerProfile({ data: { ...params, ...deps } }),
   errorComponent: ({ error }) => (
     <RouteErrorPage
       error={error}
@@ -26,13 +29,7 @@ export const Route = createFileRoute('/$owner/')({
       title="Profile unavailable"
     />
   ),
-  notFoundComponent: () => (
-    <RouteErrorPage
-      error={new Error('No user exists with that handle.')}
-      fallbackMessage="User not found"
-      title="Profile not found"
-    />
-  ),
+  notFoundComponent: RouteNotFoundPage,
   pendingComponent: OwnerProfileRoutePending,
   component: OwnerProfileRoute,
 })
@@ -43,5 +40,6 @@ function OwnerProfileRoutePending() {
 }
 
 function OwnerProfileRoute() {
-  return <OwnerProfilePage state={Route.useLoaderData()} />
+  const { preview } = Route.useSearch()
+  return <OwnerProfilePage preview={preview === 'public'} state={Route.useLoaderData()} />
 }

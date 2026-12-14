@@ -9,12 +9,13 @@ import { ApplicationTopbar } from '@/components/application-topbar'
 import { AppShell } from '@/components/app-shell'
 import { CopyableCodeBlock } from '@/components/copyable-code-block'
 import { PageContent } from '@/components/page-header'
+import { RouteErrorPage } from '@/components/route-error-page'
 import { PageErrorAlert } from '@/components/page-error-alert'
 import { Button } from '@/components/ui/button'
-import { ProfileSection } from '@/features/account/profile-section'
+import { TerminalPermissions } from '@/features/account/terminal-permissions'
+import { ThemeSection } from '@/features/account/theme-section'
 import { CliAccessSection, SettingsLayout } from '@/features/account/settings-sections'
 import { SettingsPagePending } from '@/features/account/settings-page-pending'
-import { ThemeSection } from '@/features/account/theme-section'
 import { CliSessionList } from '@/features/account/cli-session-list'
 import {
   loadCliSessionsHandoff,
@@ -32,12 +33,9 @@ import { toast } from 'sonner'
 import type { CliExchangeGrantResponse } from '@/api/types.generated'
 import { usePendingActions } from '@/lib/use-pending-actions'
 
-const requireSettingsAuth = createServerFn({ method: 'GET' }).handler(async () => {
+const hasSettingsAuth = createServerFn({ method: 'GET' }).handler(async () => {
   const { auth } = await import('@clerk/tanstack-react-start/server')
-  const { isAuthenticated } = await auth()
-  if (!isAuthenticated) {
-    redirect({ params: { _splat: '' }, throw: true, to: '/sign-in/$' })
-  }
+  return (await auth()).isAuthenticated
 })
 
 const loadCliSessions = createServerFn({ method: 'GET' }).handler(async () => {
@@ -59,17 +57,29 @@ const revokeCliSession = createServerFn({ method: 'POST' })
   .handler(({ data }) => revokeCliSessionForRequest(data))
 
 export const Route = createFileRoute('/settings')({
-  beforeLoad: () => requireSettingsAuth(),
+  beforeLoad: async ({ location }) => {
+    if (!await hasSettingsAuth()) {
+      redirect({ params: { _splat: '' }, search: { redirect_url: location.href }, throw: true, to: '/sign-in/$' })
+    }
+  },
   loader: () => loadCliSessionsHandoff(loadCliSessions),
+  errorComponent: ({ error }) => (
+    <RouteErrorPage error={error} fallbackMessage="Could not load terminal sessions." title="Account settings unavailable" />
+  ),
   pendingComponent: SettingsPagePending,
   component: SettingsRoute,
 })
 
 function SettingsRoute() {
-  const loaded = Route.useLoaderData()
   const { userId } = useAuth()
-  const { sessions } = useCliSessionsResource({
-    viewerId: userId ?? null,
+  if (!userId) return <SettingsPagePending />
+  return <AccountSettings key={userId} userId={userId} />
+}
+
+function AccountSettings({ userId }: { userId: string }) {
+  const loaded = Route.useLoaderData()
+  const { sessions, resource } = useCliSessionsResource({
+    viewerId: userId,
     handoff: loaded,
     load: loadSessionsForResource,
   })
@@ -94,7 +104,7 @@ function SettingsRoute() {
       setError(null)
       try {
         await revokeCliSession({ data: { sessionId } })
-        if (userId) retainRevokedCliSession(userId, sessionId)
+        retainRevokedCliSession(userId, sessionId)
         toast.success('CLI session revoked')
       } catch (error) {
         setError(error instanceof Error ? error.message : 'Could not revoke CLI session')
@@ -106,19 +116,17 @@ function SettingsRoute() {
     <AppShell header={<ApplicationTopbar contextLabel="Settings" />}>
       <PageContent>
         <SettingsLayout>
-          <ProfileSection />
-          <ThemeSection />
           <CliAccessSection
             action={(
               <Button
-                disabled={pending.has('grant')}
+                disabled={pending.has('grant') || Boolean(grant)}
                 onClick={() => void createGrant()}
                 size="sm"
                 type="button"
                 variant="secondary"
               >
                 {pending.has('grant') ? <LoaderCircle className="animate-spin" /> : <Plus />}
-                <span>{grant ? 'Create another' : 'New login command'}</span>
+                <span>New login command</span>
               </Button>
             )}
           >
@@ -129,18 +137,31 @@ function SettingsRoute() {
             )}
             {grant && (
               <div className="mb-4 space-y-2">
+                <TerminalPermissions />
+                <p className="text-sm font-medium">Keep this command private. Anyone who runs it first gets access.</p>
                 <CopyableCodeBlock value={`scope login --exchange ${grant.exchange_token}`} />
                 <p className="text-xs leading-4 text-muted-foreground">
-                  <AbsoluteTimestamp prefix="Expires " value={grant.expires_at_unix} />.
+                  <AbsoluteTimestamp prefix="Expires " value={grant.expires_at_unix} />.{' '}
+                  <button className="underline" onClick={() => setGrant(null)} type="button">Hide command</button>
                 </p>
               </div>
             )}
-            <CliSessionList
-              pending={pending}
-              revokeSession={(sessionId) => void revokeSession(sessionId)}
-              sessions={sessions}
-            />
+            {resource.error && (
+              <PageErrorAlert title="Could not refresh terminal sessions">
+                {resource.error} <button className="underline" onClick={resource.retry} type="button">Try again</button>
+              </PageErrorAlert>
+            )}
+            {resource.status === 'loading' ? (
+              <p className="text-sm text-muted-foreground" role="status">Loading terminal sessions…</p>
+            ) : (!resource.error || sessions.length > 0) && (
+              <CliSessionList
+                pending={pending}
+                revokeSession={(sessionId) => void revokeSession(sessionId)}
+                sessions={sessions}
+              />
+            )}
           </CliAccessSection>
+          <ThemeSection />
           <DeleteAccountSection deleteAccount={() => deleteAccount()} />
         </SettingsLayout>
       </PageContent>
