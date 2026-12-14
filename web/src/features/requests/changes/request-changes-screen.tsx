@@ -26,7 +26,7 @@ export function RequestChangesScreen({
         <Link
           className="flex shrink-0 items-center gap-1.5 rounded py-1 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
           params={params}
-          search={(current) => ({ view: current.view, talk: true })}
+          search={(current) => ({ view: current.view })}
           to="/$owner/$repo/requests/$requestId"
         >
           <ArrowLeft aria-hidden="true" className="size-3.5" /> Discussion

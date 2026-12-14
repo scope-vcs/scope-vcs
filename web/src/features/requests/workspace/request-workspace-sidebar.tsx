@@ -44,6 +44,7 @@ import {
   requestStackMembers,
   stackRequestRows,
 } from './request-workspace-stack'
+import { useRevealSelection } from './use-reveal-selection'
 import { useRequestKeyboard } from '../detail/use-request-keyboard'
 import './request-workspace-sidebar.css'
 import './request-workspace-rail.css'
@@ -86,12 +87,14 @@ export function RequestWorkspaceSidebar({
   focus,
   onFocusToggle,
   onRailOpen,
+  search,
+  searching = false,
   footer,
 }: Pick<
   RequestWorkspaceListProps,
-  'loading' | 'skeleton' | 'error' | 'onRetry' | 'onAction' | 'onCustomSnooze' | 'pendingId' | 'selectedId'
+  'loading' | 'skeleton' | 'onAction' | 'onCustomSnooze' | 'pendingId' | 'selectedId'
 > & {
-  asks?: Omit<ComponentProps<typeof RequestWorkspaceAsks>, 'params' | 'selectedId'>
+  asks?: Omit<ComponentProps<typeof RequestWorkspaceAsks>, 'params' | 'selectedId' | 'queued'>
   asksPending?: boolean
   focus: boolean
   onFocusToggle: () => void
@@ -99,10 +102,14 @@ export function RequestWorkspaceSidebar({
   pages: RequestQueuePages | undefined
   collapsed: boolean
   onCollapsedChange: (collapsed: boolean) => void
+  error: string | null
+  onRetry: () => void
   actionError: string | null
   maintainer: boolean | null
   onLoadMore: (section: RequestQueueSection) => void
   params: RepoParams
+  search?: ReactNode
+  searching?: boolean
   footer?: ReactNode
 }) {
   const aside = useRef<HTMLElement>(null)
@@ -220,8 +227,6 @@ export function RequestWorkspaceSidebar({
   const common = {
     loading,
     skeleton,
-    error,
-    onRetry,
     onAction,
     onCustomSnooze,
     params,
@@ -240,20 +245,25 @@ export function RequestWorkspaceSidebar({
   const rows = (section: RequestQueueSection): QueueRow[] =>
     pages?.[section].requests.map((item) => ({ item, section })) ?? []
   const allRows = REQUEST_QUEUE_SECTION_ORDER.flatMap(rows)
+  const queued = new Map(allRows.map((row) => [row.item.request.id, row]))
   const grouped = groupRows(allRows)
+  const scroll = useRef<HTMLDivElement>(null)
+  const ready = pages && !asksPending
+  useRevealSelection(scroll, state, ready ? selectedId : undefined)
+  const emptySearch = searching && pages && !allRows.length && !asksPending && !asks?.page?.total && !asks?.error && !error
   useRequestKeyboard({
     focus,
     onAction,
     onCollapseToggle: toggle,
     onFocusToggle: toggleFocus,
-    rows: new Map(allRows.map((row) => [row.item.request.id, row])),
+    rows: queued,
     selectedId,
   })
   const activeHasMore = Boolean(pages?.active.next_cursor)
   const activeCount = (value: number) => pages ? `${value}${activeHasMore ? '+' : ''}` : null
   const needsYou = grouped.needs_you
   const needsYouCount = needsYou.filter(({ item }) => item.attention.group === 'needs_you').length
-  const caughtUp = Boolean(pages) && !skeleton && needsYou.length === 0 && !activeHasMore
+  const caughtUp = !searching && Boolean(pages) && !skeleton && needsYou.length === 0 && !activeHasMore
   const current = state === 'closed' || closing
     ? allRows.find((row) => row.item.request.id === selectedId && !needsYou.includes(row))
     : undefined
@@ -340,6 +350,7 @@ export function RequestWorkspaceSidebar({
     >
       <div className="request-workspace-sidebar-inner">
         <div className="request-workspace-sidebar-tools">
+          {search}
           <Button
             aria-label={state === 'closed' ? 'Expand requests sidebar' : 'Collapse requests sidebar'}
             className="request-workspace-sidebar-toggle text-muted-foreground"
@@ -352,6 +363,11 @@ export function RequestWorkspaceSidebar({
             {state === 'closed' ? <PanelLeftOpen aria-hidden="true" /> : <PanelLeftClose aria-hidden="true" />}
           </Button>
         </div>
+        {error && (
+          <p className="px-(--app-inset) py-2 text-xs text-danger-strong" role="alert">
+            {error} <Button onClick={onRetry} size="sm" type="button" variant="ghost">Try again</Button>
+          </p>
+        )}
         {actionError && (
           <p className="py-2 pr-12 pl-(--request-workspace-row-inset) text-xs text-danger-strong" role="alert">
             {actionError}
@@ -361,8 +377,8 @@ export function RequestWorkspaceSidebar({
           {hint && hinted && (
             <RequestRailHint hint={hinted} key={hint.key} left={hint.left} params={params} top={hint.top} />
           )}
-          <div aria-busy={loading} className="request-workspace-scroll">
-            {maintainer === null ? (
+          <div aria-busy={loading} className="request-workspace-scroll" ref={scroll}>
+            {error && !pages ? null : maintainer === null ? (
               <section className="request-workspace-needs-you">
                 <h2 aria-hidden="true" className="request-workspace-group-label">
                   <span>
@@ -374,7 +390,8 @@ export function RequestWorkspaceSidebar({
               </section>
             ) : (
               <>
-                {(maintainer || needsYou.length > 0) && (
+                {emptySearch && <p className="px-(--app-inset) py-3 text-sm text-muted-foreground">No matching requests.</p>}
+                {((maintainer && !searching) || needsYou.length > 0) && (
                   <section className="request-workspace-needs-you">
                     <h2 className="request-workspace-group-label text-foreground" data-rail-hint="needs-you">
                       <span>{REQUEST_ATTENTION_GROUP_LABELS.needs_you}</span>
@@ -420,7 +437,7 @@ export function RequestWorkspaceSidebar({
                     </button>
                   </>
                 )}
-                {!maintainer && (waiting.length > 0 || needsYou.length === 0) && (
+                {!maintainer && (waiting.length > 0 || (!searching && needsYou.length === 0)) && (
                   <section className="request-workspace-open">
                     <h2 className="request-workspace-group-label text-muted-foreground">
                       <span>Open</span>
@@ -435,12 +452,17 @@ export function RequestWorkspaceSidebar({
                     />
                   </section>
                 )}
-                {asks && (asks.page === null || asks.page.total > 0) && !skeleton && (
-                  <RequestWorkspaceAsks {...asks} params={params} selectedId={selectedId} />
+                {asks && !skeleton && (
+                  <RequestWorkspaceAsks {...asks} params={params} queued={queued} selectedId={selectedId} />
                 )}
                 <div className="request-workspace-disclosures" hidden={asksPending}>
                   {disclosures.filter(({ count }) => count !== null && count !== '0').map(({ group, section, label, count, emptyLabel }) => (
-                    <RequestWorkspaceDisclosure count={count} key={group} label={label}>
+                    <RequestWorkspaceDisclosure
+                      count={count}
+                      key={group}
+                      label={label}
+                      reveal={grouped[group].some(({ item }) => searching || item.request.id === selectedId)}
+                    >
                       <RequestWorkspaceList
                         {...common}
                         emptyLabel={emptyLabel}
@@ -474,12 +496,19 @@ function RequestWorkspaceDisclosure({
   children,
   count,
   label,
+  reveal,
 }: {
+  reveal: boolean
   children: ReactNode
   count: string | null
   label: string
 }) {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(reveal)
+  const [lastReveal, setLastReveal] = useState(reveal)
+  if (lastReveal !== reveal) {
+    setLastReveal(reveal)
+    if (reveal) setOpen(true)
+  }
   const id = useId()
   return (
     <section>

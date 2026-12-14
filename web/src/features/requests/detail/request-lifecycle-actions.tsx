@@ -1,7 +1,7 @@
 import { Button } from '@/components/ui/button'
 import { shortOid } from '@/lib/short-oid'
 import { CheckCircle2, GitBranch, RotateCcw } from 'lucide-react'
-import { useState } from 'react'
+import { useState, type Ref } from 'react'
 import { RequestConfirmDialog } from './request-confirm-dialog'
 import { stackContinuation } from './request-stack-model'
 import { useRequestState } from './request-state-context'
@@ -21,11 +21,15 @@ type Dialog = 'attach' | 'merge' | 'submit' | null
 export function RequestLifecycleActions({
   actions,
   autoMerge,
+  className,
+  ref,
   request,
   viewerId,
 }: {
   actions: RequestActionController
   autoMerge: RequestAutoMergeController
+  className: string
+  ref: Ref<HTMLDivElement>
   request: RequestSummaryResponse
   viewerId: string
 }) {
@@ -48,7 +52,7 @@ export function RequestLifecycleActions({
 
   return (
     <>
-      <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+      <div className={`flex min-w-0 flex-wrap items-center gap-2 ${className}`} ref={ref}>
         {permissions.can_start_work ? (
           <Button disabled={busy} onClick={() => void actions.run({ action: 'start_work' })} size="sm" type="button">
             <GitBranch />

@@ -1,10 +1,6 @@
 import { Button } from '@/components/ui/button'
-import { compactDiscussionSummary } from '../discussion/discussion-preview-text'
-import { Check, Image, Pencil, Video } from 'lucide-react'
-import { useMemo, useRef, useState, useId, useLayoutEffect } from 'react'
-import { requestAttachmentReferences } from '../attachments/request-attachment-reference'
-import { useRequestAttachments } from '../attachments/request-attachment-context'
-import { RequestAttachmentMedia } from '../attachments/request-attachment-media'
+import { Check, Pencil } from 'lucide-react'
+import { useRef, useState, useId, useLayoutEffect } from 'react'
 import { RequestAttachmentEditor } from '../attachments/request-attachment-editor'
 import { RequestDiscussionMarkdown } from '../discussion/request-discussion-markdown'
 import { cn } from '@/lib/utils'
@@ -23,20 +19,14 @@ export function RequestDescription({
   const [editorMinHeight, setEditorMinHeight] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
   const renderedRef = useRef<HTMLDivElement>(null)
-  const [full, setFull] = useState(false)
-  const body = description || (ask?.text ?? '')
-  const long = body.length > 420 || body.split('\n').length > 10 || (body.length > 175 && body.includes('/request-attachments/'))
-  const media = useMemo(() => long && body.includes('/request-attachments/') ? requestAttachmentReferences(body) : [], [body, long])
-  const preview = compactDiscussionSummary(body)
-  const mediaOnly = media.length > 0 && (preview === 'Untitled discussion' || media.some((entry) => entry.label === preview))
   const editing = editorMinHeight !== null
 
   return (
-    <section className="relative min-w-0 pb-1">
+    <section className="relative min-w-0 max-w-[calc(52rem+2*var(--app-inset))] px-(--app-inset) pb-6">
       {canEdit && !editing ? (
         <Button
           aria-label="Edit description"
-          className="absolute -top-1 right-0 text-muted-foreground"
+          className="absolute top-0 right-3 text-muted-foreground lg:right-5"
           onClick={() => {
             setError(null)
             setEditorMinHeight(renderedRef.current?.offsetHeight ?? 0)
@@ -72,19 +62,17 @@ export function RequestDescription({
             }
             return false
           }}
-          placeholder="What changed?"
+          placeholder="Explain the intent, approach, and how this request was tested."
           submitIcon={<Check className="size-3.5" />}
           submitLabel="Save"
           target="description"
         />
       ) : (
-        <div className={cn('max-w-[52rem]', canEdit && 'pr-9')} ref={renderedRef}>
-          {long && !full ? (
-            !mediaOnly && <p className="text-[14.5px] leading-relaxed text-foreground [overflow-wrap:anywhere]">
-              {preview.length > 175 ? preview.slice(0, 175).trimEnd() + '…' : preview}
-            </p>
-          ) : body ? (
-            <RequestDiscussionMarkdown priorityAttachments={2} source={body} />
+        <div className={canEdit ? 'pr-9' : undefined} ref={renderedRef}>
+          {description ? (
+            <RequestDiscussionMarkdown priorityAttachments={2} source={description} />
+          ) : ask ? (
+            <RequestDiscussionMarkdown priorityAttachments={2} source={ask.text} />
           ) : (
             <p className="text-sm leading-6 text-muted-foreground">
               No description yet.
@@ -92,46 +80,8 @@ export function RequestDescription({
           )}
         </div>
       )}
-      {!editing && long && (
-        <button aria-expanded={full} className="mt-1 inline-flex items-center gap-1 rounded py-1 text-[13px] font-medium hover:underline" onClick={() => setFull(!full)} type="button">
-          {full ? 'Show less' : 'Read more'}
-        </button>
-      )}
-      {!editing && !full && media.length > 0 && <DescriptionMedia media={media} />}
       {ask && (description || editing) ? <RequestOriginalAsk asker={ask.asker} text={ask.text} /> : null}
     </section>
-  )
-}
-
-function DescriptionMedia({ media }: { media: ReturnType<typeof requestAttachmentReferences> }) {
-  const { attachments } = useRequestAttachments()
-  const [selected, select] = useState<string>()
-  const current = media.find(({ id }) => id === selected) ?? media[0]
-  if (!current) return null
-  return (
-    <div className="mt-3 min-w-0 [--request-media-height:18rem]">
-      {media.length > 1 && (
-        <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Attachments">
-          {media.map(({ id, label }, index) => {
-            const file = attachments.get(id)
-            const Icon = file?.kind === 'Video' ? Video : Image
-            return (
-              <button
-                aria-pressed={id === current.id}
-                className="inline-flex min-w-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-[13px] text-muted-foreground hover:text-foreground aria-pressed:bg-secondary aria-pressed:text-foreground"
-                key={id}
-                onClick={() => select(id)}
-                type="button"
-              >
-                <Icon aria-hidden className="size-4 shrink-0" />
-                <span className="truncate">{label || (file?.filename ?? `Attachment ${index + 1}`)}</span>
-              </button>
-            )
-          })}
-        </div>
-      )}
-      <RequestAttachmentMedia attachmentId={current.id} label={current.label} priority />
-    </div>
   )
 }
 

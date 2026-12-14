@@ -73,7 +73,6 @@ export const Route = createFileRoute('/$owner/$repo/requests/$requestId/_discuss
 })
 
 function RequestDiscussionLayout() {
-  const search = Route.useSearch()
   const params = Route.useParams()
   const page = useRequestState()
   const live = useRepoLayout()
@@ -156,7 +155,6 @@ function RequestDiscussionLayout() {
   const detail = (
     <RequestDetailPage
       key={page.identity}
-      discussionOpen={Boolean(search.talk ?? search.discussion)}
       approveChecks={(expectedHeadOid) =>
         approveChecks({ data: { ...requestParams, expected_head_oid: expectedHeadOid } })}
       authorizeAutoMerge={(input) =>

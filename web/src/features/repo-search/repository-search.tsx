@@ -52,7 +52,9 @@ export function RepositorySearch({ params, repo }: { params: RepoParams; repo: R
   const { view } = useViewingAs()
   const pathname = useLocation({ select: (location) => location.pathname })
   const routeSearch = useSearch({ strict: false })
-  const browsingCode = pathname.split('/').filter(Boolean)[2] === 'code'
+  const [, , section, requestId] = pathname.split('/').filter(Boolean)
+  const browsingCode = section === 'code'
+  const hasRequestFilter = section === 'requests' && (requestId !== undefined || repo.access.actor !== 'Public')
   const version = useMemo(
     () => repositoryVersion(parseRepositoryVersionSearch(routeSearch)),
     [routeSearch],
@@ -196,7 +198,7 @@ export function RepositorySearch({ params, repo }: { params: RepoParams; repo: R
         onKeyDown={onKeyDown}
         onOpen={() => setOpen(true)}
         placeholder="Search requests, history and files…"
-        shortcut={!PAGE_SEARCH_ROUTE.test(pathname)}
+        shortcut={!hasRequestFilter && !PAGE_SEARCH_ROUTE.test(pathname)}
         value={query}
       />
       {open && (

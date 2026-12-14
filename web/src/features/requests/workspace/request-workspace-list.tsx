@@ -53,9 +53,7 @@ export type RequestWorkspaceListProps = {
   emptyLabel: string
   loading: boolean
   skeleton: boolean
-  error: string | null
   hasMore: boolean
-  onRetry: () => void
   onLoadMore: () => void
   onAction: (item: RequestQueueItemResponse, command: RequestAttentionCommand) => void
   onCustomSnooze: (item: RequestQueueItemResponse) => void
@@ -73,9 +71,7 @@ export function RequestWorkspaceList({
   emptyLabel,
   loading,
   skeleton,
-  error,
   hasMore,
-  onRetry,
   onLoadMore,
   foldedStacks,
   onFoldStack,
@@ -146,19 +142,8 @@ export function RequestWorkspaceList({
   return (
     <div className="request-workspace-rows">
       {rows}
-      {!items.length && !error && (
+      {!items.length && (
         <p className="py-2 pr-4 pl-(--request-workspace-row-inset) text-[13px] text-muted-foreground">{emptyLabel}</p>
-      )}
-      {error && (
-        <div
-          className="flex items-center gap-2 py-3 pr-4 pl-(--request-workspace-row-inset) text-xs text-danger-strong"
-          role="alert"
-        >
-          <p className="min-w-0 flex-1">{error}</p>
-          <Button onClick={onRetry} size="sm" type="button" variant="ghost">
-            Try again
-          </Button>
-        </div>
       )}
       {hasMore && (
         <Button

@@ -19,6 +19,7 @@ export function RequestWorkspaceAsks({
   onRetry,
   page,
   params,
+  queued,
   selectedId,
 }: {
   error: boolean
@@ -26,18 +27,22 @@ export function RequestWorkspaceAsks({
   onLoadMore: () => void
   onRetry: () => void
   page: RequestBacklogPageResponse | null
+  queued: ReadonlyMap<string, unknown>
   params: RepoParams
   selectedId: string | undefined
 }) {
   const [expanded, setExpanded] = useState(false)
-  const loaded = page?.requests ?? []
+  const items = page?.requests ?? []
+  const loaded = items.filter((item) => !queued.has(item.id))
+  const total = (page?.total ?? 0) - (items.length - loaded.length)
+  if (!total && !error) return null
   const shown = requestAsksShown(loaded, expanded, selectedId)
-  const hidden = (page?.total ?? 0) - shown
+  const hidden = total - shown
   return (
     <section aria-labelledby="request-workspace-asks-label" className="request-workspace-asks">
       <h2 className="request-workspace-group-label text-muted-foreground" id="request-workspace-asks-label">
         <span>Asks</span>
-        {page ? <span className="tabular-nums">{page.total}</span> : null}
+        {page ? <span className="tabular-nums">{total}</span> : null}
       </h2>
       <div className="request-workspace-rows">
         {loaded.slice(0, shown).map((item) => (

@@ -30,19 +30,18 @@ import { createFileRoute, Outlet } from '@tanstack/react-router'
 import { useMemo } from 'react'
 
 export const Route = createFileRoute('/$owner/$repo/requests/$requestId')({
-  validateSearch: (search: Record<string, unknown>): { discussion?: string; talk?: boolean; stack?: boolean } => ({
+  validateSearch: (search: Record<string, unknown>): { discussion?: string; stack?: boolean } => ({
     stack: typeof search.stack === 'boolean' ? search.stack : undefined,
-    talk: search.talk === true || undefined,
     discussion: typeof search.discussion === 'string' && search.discussion.trim()
       ? search.discussion.trim()
       : undefined,
   }),
-  loaderDeps: ({ search }) => ({ discussion: search.discussion, talk: search.talk }),
+  loaderDeps: ({ search }) => ({ discussion: search.discussion }),
   loader: async ({ deps, params, location }) => {
     const data = requestParamsForRoute(params)
     const repoParams = { owner: params.owner, repo: params.repo }
     const summaryIdentity = repoSummaryIdentity(repoParams)
-    const showsDiscussion = Boolean(deps.talk ?? deps.discussion) && !location.pathname.endsWith('/changes')
+    const showsDiscussion = !location.pathname.endsWith('/changes')
     const activeViewerId = getCurrentViewerId()
     const generation = repoChangeGeneration()
     const unchanged = () => repoChangeGeneration() === generation

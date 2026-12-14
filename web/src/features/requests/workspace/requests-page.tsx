@@ -1,4 +1,3 @@
-import { PageRail } from '@/components/page-header'
 import type { RepoParams } from '@/api/types'
 import type { RequestQueueItemResponse, RequestQueueSection } from '@/api/types.generated'
 import { PendingSurface } from '@/components/pending-surface'
@@ -9,11 +8,7 @@ import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type
 import { useStableCallback } from '@/lib/use-stable-callback'
 import { Search } from 'lucide-react'
 import { isTypingTarget, overlayIsOpen } from '@/lib/keyboard-target'
-import { REPOSITORY_SEARCH_INPUT_ID } from '../../repo-search/repository-search-context'
 import { RequestCreateDialog } from './request-create-dialog'
-import { groupReviews } from './request-review-model'
-import { RequestReviewQueue } from './request-review-queue'
-import './request-review.css'
 import { requestBacklogPageLoader, requestQueueLoaders } from '@/routes/-request-workspace-actions'
 import { useRepoLayout, useRepoViews } from '../../repo-detail/repo-layout-context'
 import { repoResourceScope } from '../../repo-detail/repo-resource-scope'
@@ -85,25 +80,26 @@ function RequestWorkspaceContent({
   const { options, view } = useViewingAs()
   const { isSignedIn } = useAuth()
   const { repo } = useRepoLayout()
-  const changes = useLocation({ select: (location) => location.pathname.endsWith('/changes') })
   const navigate = useNavigate()
+  const changes = useLocation({ select: (location) => location.pathname.endsWith('/changes') })
   const input = useRef<HTMLInputElement>(null)
   const [query, setQuery] = useState('')
-  const [term, setTerm] = useState('')
+  const [search, setSearch] = useState('')
   useEffect(() => {
-    const timer = window.setTimeout(() => setTerm(query.trim()), 220)
+    const timer = window.setTimeout(() => setSearch(query.trim()), 220)
     return () => window.clearTimeout(timer)
   }, [query])
   const focusSearch = useEffectEvent(() => {
-    if (selectedId && window.matchMedia('(max-width: 780px)').matches) {
+    if (selectedId && window.matchMedia('(max-width: 700px)').matches) {
       void navigate({ to: '/$owner/$repo/requests', params, search: (current) => ({ view: current.view }) })
         .then(() => input.current?.focus())
     } else {
-      if (collapsed) changeCollapsed(false)
+      if (collapsed || focus) changeCollapsed(false)
       requestAnimationFrame(() => input.current?.focus())
     }
   })
   useEffect(() => {
+    if (changes) return
     function search(event: KeyboardEvent) {
       if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented || !input.current || isTypingTarget(event.target) || overlayIsOpen()) return
       event.preventDefault()
@@ -111,16 +107,15 @@ function RequestWorkspaceContent({
     }
     document.addEventListener('keydown', search, true)
     return () => document.removeEventListener('keydown', search, true)
-  }, [])
-  const search = changes ? '' : term
+  }, [changes])
   const identity = scope && requestQueueIdentity(scope, view, search || null)
   const [collapsed, setCollapsed] = useState(readRequestWorkspaceCollapsed)
   const [focus, setFocus] = useState(false)
   const [customSnoozeItem, setCustomSnoozeItem] = useState<RequestQueueItemResponse | null>(null)
   useEffect(() => {
-    document.documentElement.toggleAttribute('data-focus', changes && focus)
+    document.documentElement.toggleAttribute('data-focus', focus)
     return () => document.documentElement.removeAttribute('data-focus')
-  }, [changes, focus])
+  }, [focus])
   const toggleFocus = useCallback(() => setFocus((value) => !value), [])
   const load = useMemo(
     () => requestQueueLoaders({ owner: params.owner, repo: params.repo }, view, search || null),
@@ -138,7 +133,7 @@ function RequestWorkspaceContent({
   )
   const [railOpened, setRailOpened] = useState(false)
   const openedRail = useCallback(() => setRailOpened(true), [])
-  const asksEnabled = !changes || !requestWorkspaceAsksDeferred({ collapsed, focus, railOpened, selectedId })
+  const asksEnabled = Boolean(publicCloneUrl) || !requestWorkspaceAsksDeferred({ collapsed, focus, railOpened, selectedId })
   const asksIdentity = scope && requestBacklogIdentity(scope, view, asksQuery)
   const asks = useRequestBacklog(asksIdentity, version, loadAsks, asksEnabled)
   const [loadingMoreAsks, setLoadingMoreAsks] = useState(false)
@@ -165,29 +160,6 @@ function RequestWorkspaceContent({
     () => search ? searchPages && applyAttentionMoves(searchPages, moves) : readerPages,
     [search, searchPages, moves, readerPages],
   )
-  const initialSelection = useRef(!selectedId)
-  useEffect(() => {
-    if (!initialSelection.current || !scope) return
-    if (selectedId || query || changes || window.matchMedia('(max-width: 780px)').matches || !isSignedIn || document.activeElement?.id === REPOSITORY_SEARCH_INPUT_ID) {
-      initialSelection.current = false
-      return
-    }
-    if (!pages) return
-    initialSelection.current = false
-    const groups = groupReviews(pages, [], maintainer)
-    const first = maintainer
-      ? groups.get('needs_you') ?? groups.get('unclaimed')
-      : groups.get('drafts') ?? groups.get('mine')
-    const requestId = first?.[0]?.request.id
-    if (requestId) void navigate({
-      to: '/$owner/$repo/requests/$requestId',
-      params: { ...params, requestId },
-      search: (current) => ({ view: current.view }),
-      replace: true,
-      resetScroll: false,
-    })
-  }, [changes, isSignedIn, maintainer, navigate, pages, params, query, scope, selectedId])
-
   const { selected, childrenError } = useSelectedQueueItem(readerPages, selectedId, scope, params, view, version, maintainer, pages)
 
   const onAction = useStableCallback((item: RequestQueueItemResponse, command: RequestAttentionCommand) => {
@@ -199,7 +171,6 @@ function RequestWorkspaceContent({
     selected,
     pending: pendingId !== null,
     act: (command: RequestAttentionCommand) => { if (selected) onAction(selected, command) },
-    customSnooze: () => setCustomSnoozeItem(selected),
   }
   const snooze = customSnoozeItem && (
     <RequestCustomSnoozeDialog
@@ -242,61 +213,6 @@ function RequestWorkspaceContent({
     )
   }
 
-  if (!changes) return (
-    <PageRail as="section" className="request-review">
-      {(search ? [base, filtered, asks] : [base, asks]).map((resource) => resource.error && (
-        <p className="py-2 text-sm text-danger-strong" key={resource.identity} role="alert">
-          {resource.error} <Button onClick={resource.retry} size="sm" variant="secondary">Try again</Button>
-        </p>
-      ))}
-      <RequestWorkspaceProvider value={workspace}>
-        <RequestReviewQueue
-          acknowledge={(item) => onAction(item, { action: 'acknowledge' })}
-          asks={asks.value}
-          collapsed={collapsed}
-          onCollapsedChange={changeCollapsed}
-          footer={!pages && !queue.error ? <PendingSurface label="Loading requests" /> : feedbackAction}
-          searching={Boolean(search)}
-          loading={queue.refreshing || asks.refreshing || loadingMoreAsks}
-          loadMore={(source) => source === 'asks' ? loadMoreAsks() : loadMore(source)}
-          maintainer={maintainer}
-          pages={pages}
-          params={params}
-          selectedId={selectedId}
-          tools={(
-            <>
-              <h1 className="mr-auto text-lg font-semibold tracking-tight">Requests</h1>
-              {scope && isSignedIn && repo.lifecycle_state === 'Ready' && (
-                <RequestCreateDialog kind={maintainer ? 'ask' : 'draft'} params={params} scope={scope} view={view} />
-              )}
-              <div className="flex w-full items-center gap-2">
-                <label className="review-search">
-                  <Search aria-hidden className="size-4 shrink-0" />
-                  <input
-                    aria-label="Search requests"
-                    className="min-w-0 flex-1 text-foreground outline-none"
-                    onChange={(event) => setQuery(event.target.value)}
-                    maxLength={QUEUE_SEARCH_LIMIT}
-                    placeholder="Search"
-                    ref={input}
-                    type="search"
-                    value={query}
-                  />
-                  {!query && <kbd>/</kbd>}
-                </label>
-                {options.length > 1 && <RepoViewingAsPicker />}
-              </div>
-            </>
-          )}
-        >
-          {error && <p className="text-sm text-danger-strong" role="alert">{error}</p>}
-          {children}
-        </RequestReviewQueue>
-      </RequestWorkspaceProvider>
-      {snooze}
-    </PageRail>
-  )
-
   return (
     <RequestWorkspaceShell
       collapsed={collapsed || focus}
@@ -305,6 +221,23 @@ function RequestWorkspaceContent({
       onCollapsedChange={changeCollapsed}
       sidebar={
         <RequestWorkspaceSidebar
+          search={(
+            <label className="request-workspace-search">
+              <Search aria-hidden className="size-4 shrink-0" />
+              <input
+                aria-label="Search requests"
+                className="min-w-0 flex-1 text-foreground outline-none"
+                onChange={(event) => setQuery(event.target.value)}
+                maxLength={QUEUE_SEARCH_LIMIT}
+                placeholder="Filter requests"
+                ref={input}
+                type="search"
+                value={query}
+              />
+              {!changes && !query && <kbd>/</kbd>}
+            </label>
+          )}
+          searching={Boolean(search)}
           actionError={error}
           asksPending={asksEnabled && asks.status === 'loading'}
           asks={asks.value || asks.error ? {
@@ -316,7 +249,7 @@ function RequestWorkspaceContent({
           } : undefined}
           collapsed={collapsed || focus}
           focus={focus}
-          error={queue.error ? 'Could not load requests. Try again.' : null}
+          error={queue.error ?? base.error}
           loading={queue.refreshing}
           skeleton={!queue.value}
           maintainer={maintainer}
@@ -326,21 +259,24 @@ function RequestWorkspaceContent({
           onFocusToggle={toggleFocus}
           onRailOpen={openedRail}
           onLoadMore={loadMore}
-          onRetry={queue.retry}
+          onRetry={queue.error ? queue.retry : base.retry}
           pages={pages}
           params={params}
           pendingId={pendingId}
           selectedId={selectedId}
-          footer={feedbackAction || options.length > 1 ? (
+          footer={feedbackAction || options.length > 1 || isSignedIn ? (
             <>
               {options.length > 1 && <RepoViewingAsPicker compact />}
+              {scope && isSignedIn && repo.lifecycle_state === 'Ready' && (
+                <RequestCreateDialog kind={maintainer ? 'ask' : 'draft'} params={params} scope={scope} view={view} />
+              )}
               {feedbackAction}
             </>
           ) : null}
         />
       }
     >
-      {children}
+      <RequestWorkspaceProvider value={workspace}>{children}</RequestWorkspaceProvider>
       {snooze}
     </RequestWorkspaceShell>
   )

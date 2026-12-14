@@ -10,7 +10,7 @@ import { useCachedResource } from '@/lib/use-cached-resource'
 import { useHydrated } from '@/lib/use-hydrated'
 import { cn } from '@/lib/utils'
 import { Link } from '@tanstack/react-router'
-import { History, ChevronRight } from 'lucide-react'
+import { ChevronDown, ChevronRight } from 'lucide-react'
 import { useCallback, useRef } from 'react'
 import { REQUEST_ACTIVITY_PAGE_SIZE } from '../discussion/request-discussion-api'
 import { actorHandle } from './request-actor'
@@ -33,9 +33,14 @@ export function RequestActivityTimeline({
       label="Request history"
       renderPanel={(close) => <RequestActivityTimelinePanel activity={activity} onNavigate={close} params={params} />}
       renderTrigger={(trigger) => (
-        <Button aria-label="History" size="icon-sm" title="History" variant="ghost" {...trigger}>
-          <History aria-hidden />
-        </Button>
+        <button
+          className="inline-flex h-7 items-center gap-1 self-center whitespace-nowrap rounded-md px-2 text-sm text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring aria-expanded:bg-muted aria-expanded:text-foreground"
+          type="button"
+          {...trigger}
+        >
+          History
+          <ChevronDown aria-hidden="true" className="size-3.5" />
+        </button>
       )}
     />
   )
@@ -167,7 +172,7 @@ function TimelineEvent({
       className="-mx-1.5 -my-0.5 block rounded px-1.5 py-0.5 hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
       onClick={onNavigate}
       params={params}
-      search={{ revision: event.id, comparison: 'push' }}
+      search={(current) => ({ view: current.view, revision: event.id, comparison: 'push' })}
       title="View changes"
       to="/$owner/$repo/requests/$requestId/changes"
     >

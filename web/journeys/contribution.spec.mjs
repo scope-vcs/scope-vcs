@@ -66,7 +66,7 @@ async function submitRequest(name, path, content) {
 async function warmColdDevServer(page) {
   await openRequest(page, 'req_demo_ready')
   await page.waitForFunction(() => {
-    const start = [...document.querySelectorAll('button')].find((button) => button.textContent.trim() === 'Discussion')
+    const start = [...document.querySelectorAll('button')].find((button) => button.textContent.startsWith('Start a discussion'))
     return start && Object.keys(start).some((key) => key.startsWith('__reactProps$'))
   }, null, { timeout: 120_000 })
 }
@@ -107,7 +107,6 @@ test('a CLI contribution is discussed and merged in the browser', async () => {
   await maintainer.page.waitForURL(`**${repoPath}/requests/${id}`)
   await maintainer.page.getByRole('heading', { name, exact: true }).waitFor()
 
-  await clickAfterHydration(maintainer.page.getByRole('button', { name: 'Discussion', exact: true }))
   const question = `Why this file? (${runId})`
   await clickAfterHydration(maintainer.page.getByRole('button', { name: /^Start a discussion/ }))
   await maintainer.page.getByRole('textbox', { name: 'Start a new discussion' }).fill(question)
@@ -116,7 +115,6 @@ test('a CLI contribution is discussed and merged in the browser', async () => {
 
   const answer = `It exercises the journey. (${runId})`
   await openRequest(contributor.page, id)
-  await clickAfterHydration(contributor.page.getByRole('button', { name: 'Discussion', exact: true }))
   const contributorThread = thread(contributor.page, question)
   await clickAfterHydration(contributorThread.getByRole('button', { name: 'Reply' }))
   await contributorThread.getByRole('textbox', { name: 'Reply' }).fill(answer)
@@ -240,7 +238,7 @@ test('signed-in private stack navigation preserves the pin across parent extensi
       await dependency.getByRole('link', { name: childTitle, exact: true }).click()
       await page.waitForURL(`**${repoPath}/requests/${childId}?stack=true`)
     }
-    const queue = page.getByRole('complementary', { name: 'Request queue' })
+    const queue = page.getByRole('complementary', { name: 'Requests workspace' })
     const selected = queue.locator('[aria-current="page"]')
     await selected.filter({ hasText: childTitle }).waitFor()
     await clickAfterHydration(stackToggle)
@@ -331,6 +329,10 @@ test('a four-deep stack continues to the next request and lets the reviewer choo
     const right = await layer('right', fork)
     await page.goto(url(tip))
     const toggle = page.getByRole('button', { name: 'Merge order', exact: true })
+    await clickAfterHydration(page.getByRole('link', { name: /^Changes:/ }))
+    await page.waitForURL(`${baseUrl}${repoPath}/requests/${tip.id}/changes?view=private`)
+    await page.getByRole('navigation', { name: 'Request changes navigation' }).getByRole('link', { name: 'Discussion' }).click()
+    await page.waitForURL(url(tip))
     await clickAfterHydration(toggle)
     await order.getByRole('link', { name: right.title }).waitFor()
     const titles = await order.getByRole('link').allTextContents()
@@ -399,6 +401,44 @@ test('Clerk sign-in returns a collaborator to the account settings they requeste
   }
 })
 
+test('starting work keeps one selected queue row while other viewers still see the ask', async () => {
+  const { page } = web.maintainer
+  const title = 'Login times out after 30 seconds on slow connections'
+  const filterAsk = async (viewer) => {
+    await openRequest(viewer, 'req_demo_asked')
+    const sidebar = viewer.getByRole('complementary', { name: 'Requests workspace' })
+    const filter = sidebar.getByRole('searchbox', { name: 'Search requests' })
+    await waitForClientHydration(filter)
+    await filter.fill(title)
+    await sidebar.getByRole('heading', { name: /^Asks 1$/ }).waitFor()
+    return sidebar
+  }
+  const sidebar = await filterAsk(page)
+  const start = page.getByRole('button', { name: 'I’ll make the change' })
+  await start.click()
+  const release = page.getByRole('button', { name: 'Release', exact: true })
+  await release.waitFor()
+  try {
+    await sidebar.getByRole('heading', { name: /^Needs you 1$/ }).waitFor()
+    const selected = sidebar.getByRole('link', { name: new RegExp(title) })
+    assert.equal(await selected.count(), 1)
+    assert.equal(await selected.getAttribute('aria-current'), 'page')
+    assert.equal(await sidebar.getByRole('heading', { name: /^Asks/ }).count(), 0)
+    await page.setViewportSize({ width: 320, height: 640 })
+    await page.getByRole('navigation', { name: 'Request navigation' }).getByRole('link', { name: 'Requests' }).click()
+    const actions = sidebar.getByRole('button', { name: 'Settle request req_demo_asked', exact: true })
+    await actions.waitFor()
+    const link = await selected.boundingBox()
+    assert.ok((await actions.boundingBox()).y > link.y + link.height, 'Touch actions must clear the title')
+    await selected.click()
+    const other = await filterAsk(web.contributor.page)
+    await other.getByRole('link', { name: new RegExp(`${collaborators.maintainer.handle} is making the change`) }).waitFor()
+  } finally {
+    await release.click()
+    await start.waitFor()
+  }
+})
+
 test('the first push from a web draft publishes its branch for checkout', async () => {
   const { page } = web.contributor
   const actor = cli.contributor
@@ -419,12 +459,10 @@ test('the first push from a web draft publishes its branch for checkout', async 
     const search = page.getByRole('searchbox', { name: 'Search requests', exact: true })
     await search.fill('no-match-' + runId)
     await page.getByText('No matching requests.').waitFor()
-    await page.getByRole('button', { name: 'Hide request list' }).click()
+    await page.getByRole('button', { name: 'Collapse requests sidebar' }).click()
     await page.keyboard.press('/')
     await search.waitFor()
     await search.clear()
-    await page.getByRole('button', { name: 'Discussion', exact: true }).click()
-    await page.getByRole('button', { name: 'Overview', exact: true }).click()
     assert.equal(await description.inputValue(), 'Add the example.')
     await page.getByRole('button', { name: '+ What I tested' }).click()
     await page.keyboard.insertText('Clean checkout')

@@ -1,9 +1,11 @@
 import { useLayoutEffect, type RefObject } from 'react'
 
-export function useRevealSelection(container: RefObject<HTMLElement | null>, visibleIds: string, selectedId?: string) {
+export function useRevealSelection(container: RefObject<HTMLElement | null>, layout: string, selectedId?: string) {
   useLayoutEffect(() => {
+    if (!selectedId) return
     const panel = container.current
-    const current = panel?.querySelector<HTMLElement>('[aria-current="page"]')
+    const active = panel?.querySelector<HTMLElement>('[aria-current="page"]')
+    const current = active?.closest<HTMLElement>('.request-workspace-row') ?? active
     if (!current || !panel) return
     const revealSelection = () => {
       if (panel.scrollHeight <= panel.clientHeight) return
@@ -16,6 +18,7 @@ export function useRevealSelection(container: RefObject<HTMLElement | null>, vis
     revealSelection()
     const observer = new ResizeObserver(revealSelection)
     observer.observe(panel)
+    observer.observe(current)
     return () => observer.disconnect()
-  }, [container, selectedId, visibleIds])
+  }, [container, selectedId, layout])
 }

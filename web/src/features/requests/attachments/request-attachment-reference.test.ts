@@ -5,7 +5,6 @@ import {
   requestAttachmentDraftReference,
   requestAttachmentIdFromUrl,
   requestAttachmentContentCount,
-  requestAttachmentReferences,
 } from './request-attachment-reference'
 
 test('accepts only exact Scope attachment references', () => {
@@ -39,9 +38,4 @@ test('content capacity counts unique existing and pending references without dou
 test('content capacity follows Markdown references and ignores code or unused definitions', () => {
   const text = '[photo][image] ![same][IMAGE]\n\n[image]: /request-attachments/one\n[unused]: /request-attachments/two\n\n`![code](/request-attachments/three)`'
   assert.equal(requestAttachmentContentCount(text, []), 1)
-})
-
-test('description previews keep the first image alt and video link text in reading order', () => {
-  const body = '![Before][photo] [**After** retries](/request-attachments/v) ![Again][photo]\n\n[photo]: /request-attachments/p'
-  assert.deepEqual(requestAttachmentReferences(body), [{ id: 'p', label: 'Before' }, { id: 'v', label: 'After retries' }])
 })

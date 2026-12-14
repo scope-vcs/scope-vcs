@@ -14,6 +14,7 @@ import {
 } from './request-check-rows'
 import { RequestReviewBots } from './request-review-bots'
 import { requestCheckEvaluationNote, requestChecksWorkflowWarning } from '../detail/request-labels'
+import { CHECKS_SECTION_CLASS } from './request-checks-pending'
 import './request-checks.css'
 import { Popover } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
@@ -47,7 +48,7 @@ export function RequestChecksSection({
   return (
     <section
       aria-label={activeChecks ? 'CI' : 'Dependency changes'}
-      className="request-checks py-2"
+      className={CHECKS_SECTION_CLASS}
     >
       <div className="request-checks-line pt-2.5 text-[13px] leading-5">
         {summary && activeChecks?.head_oid ? <RequestCheckTrack head={activeChecks.head_oid} params={params} summary={summary} /> : null}
