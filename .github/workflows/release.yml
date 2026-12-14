@@ -2,7 +2,7 @@ name: Release
 
 on:
   schedule:
-    - cron: '0 10,16 * * 1-5'
+    - cron: '11,41 10,16 * * 1-5'
       timezone: America/Chicago
   workflow_dispatch:
     inputs:
@@ -13,10 +13,14 @@ on:
         options:
           - changed
           - all
+      scheduled:
+        description: Only run if this weekday release is still due
+        type: boolean
+        default: false
 
 concurrency:
   group: scope-release
-  cancel-in-progress: false
+  queue: max
 
 permissions:
   actions: read
@@ -34,7 +38,7 @@ jobs:
       cli: ${{ steps.plan.outputs.cli }}
       media_worker: ${{ steps.plan.outputs.media_worker }}
       cli_validation: ${{ steps.plan.outputs.cli == 'true' || steps.plan.outputs.api == 'true' }}
-      selected: ${{ steps.plan.outputs.selected }}
+      selected: ${{ steps.plan.outputs.selected || '[]' }}
     steps:
       - name: Require main for releases
         run: test "$GITHUB_REF" = refs/heads/main
@@ -44,13 +48,22 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Check whether the weekday release already started
+        if: github.event_name == 'schedule' || inputs.scheduled
+        id: schedule
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 deploy/scripts/release_schedule.py --check-schedule
+
       - name: Read successful production revisions
+        if: steps.schedule.outputs.due != 'false'
         id: progress
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node deploy/scripts/production-deployment-progress.mjs read
 
       - name: Select affected components
+        if: steps.schedule.outputs.due != 'false'
         id: plan
         shell: bash
         env:
@@ -346,7 +359,7 @@ jobs:
   scheduled-failure-report:
     name: Report a failed scheduled release
     needs: [plan, policy, ops, dependency-advisories, backend, media-worker, web, cli, integration, cli-preparation, release-preparation, production-deploy, cli-release]
-    if: ${{ failure() && github.event_name == 'schedule' }}
+    if: ${{ failure() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.scheduled) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
