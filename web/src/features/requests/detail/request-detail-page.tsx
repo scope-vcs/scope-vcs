@@ -13,7 +13,7 @@ import { EmptyState } from '@/components/empty-state'
 import { PageContent } from '@/components/page-header'
 import { Button } from '@/components/ui/button'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { ShieldQuestion, Eye, MessageSquare, CirclePlay } from 'lucide-react'
+import { ShieldQuestion, CirclePlay } from 'lucide-react'
 import {
   type ReactNode,
   useMemo,
@@ -27,7 +27,6 @@ import type {
   CancelRequestAutoMergeInput,
 } from '../checks/request-auto-merge-api'
 import { currentRequestChecks } from './request-state-resource'
-import { RequestDependency } from './request-stack-context'
 import { RequestChecksSection } from '../checks/request-checks-section'
 import { isOwnerAsk } from '../public-request-model'
 import { PublicAskActions } from '../public-requests'
@@ -222,6 +221,12 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
         <RequestDetailHeader
           actions={
             <>
+              {activity.identity ? (
+                <RequestActivityTimeline
+                  activity={activity}
+                  params={routeParams}
+                />
+              ) : null}
               <RequestDetailsMenu
                 actions={requestActions}
                 key={identity}
@@ -242,12 +247,34 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
               />
             </>
           }
-          activity={activity.identity ? (
-            <RequestActivityTimeline
-              activity={activity}
-              params={routeParams}
-            />
-          ) : null}
+          decision={(
+            <>
+              {workspace && selected?.attention.can_set_aside && (
+                <RequestSnoozeMenu
+                  disabled={workspace.pending}
+                  onCustomSnooze={workspace.customSnooze}
+                  onSnooze={(until_unix) => workspace.act({ action: 'snooze', until_unix })}
+                  requestId={request.id}
+                />
+              )}
+              {workspace && selected?.attention.can_restore && (
+                <Button disabled={workspace.pending} onClick={() => workspace.act({ action: 'restore' })} size="sm">Restore</Button>
+              )}
+              {workspace && selected?.attention.can_claim && (
+                <Button disabled={workspace.pending} onClick={() => workspace.act({ action: 'claim' })} size="sm" variant="secondary">Claim review</Button>
+              )}
+              {state.viewer && (live.repo.access.actor === 'Public' || request.author_user_id === state.viewer.id) && (
+                <RequestContribution detail={state.detail} params={params} scope={scope} viewer={state.viewer.id} />
+              )}
+              {sections.checks && matchingChecks && <RequestCiApproval controller={checks} />}
+              <RequestLifecycleActions
+                actions={requestActions}
+                autoMerge={autoMerge}
+                request={request}
+                viewerId={state.viewer?.id ?? 'anonymous'}
+              />
+            </>
+          )}
           checks={matchingChecks}
           detail={state.detail}
           params={params}
@@ -262,69 +289,48 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
               {requestActions.error ?? autoMerge.error ?? stateError}
             </p>
           ) : null}
-          <RequestDependency detail={state.detail} params={params} />
-          <RequestResolvedBy params={params} progress={sections.resolution} requests={state.detail.links.resolved_by} />
-          <div className="min-w-0 pt-4">
-            <RequestDescription
-              ask={request.ask ? { asker: asker && requestAskerName(asker), text: request.ask.text_markdown } : null}
-              canEdit={request.permissions.can_edit_identity}
-              description={description}
-              onSave={saveDescription}
-            />
-            {publicAsk && <PublicAskActions cloneUrl={live.repo.git_remote_url} key={identity} params={params} request={request} />}
-          </div>
-          {sections.changes && <RequestCodePreview params={params} scope={scope} state={state} viewerId={viewerId} />}
-          {sections.checks && !matchingChecks && (
-            <p className="py-2 text-xs text-warning-strong">No CI results for this head.</p>
-          )}
-          <RequestChecksSection
-            checks={sections.checks ? matchingChecks : null}
-            error={sections.checks ? checks.error : null}
-            extraItem={dependencyDiff ? <RepositoryRequestDependencyDiffTrigger diff={dependencyDiff} /> : null}
-            extraPanel={dependencyDiff ? <RepositoryRequestDependencyDiffPanel diff={dependencyDiff} /> : null}
-            params={params}
-          />
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-            <div className="-ml-[11px] flex flex-wrap items-center gap-1 max-sm:-ml-[7px]">
-              <Button aria-expanded={discussionOpen} className="max-sm:gap-1 max-sm:px-1.5" onClick={toggleDiscussion} size="sm" variant="ghost">
-                <MessageSquare /> Discussion
-              </Button>
-              {sections.changes && (
-                <RequestChangesMenu
-                  activity={activity}
-                  key={reviewRevision?.storageKey}
-                  revision={reviewRevision}
-                  diffStat={state.detail.diff_stat}
-                  params={routeParams}
-                />
-              )}
+          <div className="review-tabs">
+            <div className="flex gap-1">
+              <button aria-pressed={!discussionOpen} onClick={() => { if (discussionOpen) toggleDiscussion() }} type="button">Overview</button>
+              <button aria-pressed={discussionOpen} onClick={() => { if (!discussionOpen) toggleDiscussion() }} type="button">Discussion</button>
             </div>
-            <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
-              {workspace && selected?.attention.can_set_aside && (
-                <RequestSnoozeMenu
-                  disabled={workspace.pending}
-                  onCustomSnooze={workspace.customSnooze}
-                  onSnooze={(until_unix) => workspace.act({ action: 'snooze', until_unix })}
-                  requestId={request.id}
-                />
-              )}
-              {workspace && selected?.attention.can_restore && (
-                <Button disabled={workspace.pending} onClick={() => workspace.act({ action: 'restore' })} size="sm">Restore</Button>
-              )}
-              {workspace && selected?.attention.can_claim && (
-                <Button disabled={workspace.pending} onClick={() => workspace.act({ action: 'claim' })} size="sm"><Eye /> Claim review</Button>
-              )}
-              {state.viewer && (live.repo.access.actor === 'Public' || request.author_user_id === state.viewer.id) && (
-                <RequestContribution detail={state.detail} params={params} scope={scope} viewer={state.viewer.id} />
-              )}
-              {sections.checks && matchingChecks && <RequestCiApproval controller={checks} />}
-              <RequestLifecycleActions
-                actions={requestActions}
-                autoMerge={autoMerge}
-                request={request}
-                viewerId={state.viewer?.id ?? 'anonymous'}
+            {sections.changes && (
+              <RequestChangesMenu
+                activity={activity}
+                key={reviewRevision?.storageKey}
+                revision={reviewRevision}
+                diffStat={state.detail.diff_stat}
+                params={routeParams}
               />
+            )}
+          </div>
+          <div hidden={discussionOpen}>
+            <div className="min-w-0 pt-4">
+              <RequestDescription
+                ask={request.ask ? { asker: asker && requestAskerName(asker), text: request.ask.text_markdown } : null}
+                canEdit={request.permissions.can_edit_identity}
+                description={description}
+                onSave={saveDescription}
+              />
+              {state.detail.links.resolves.map((resolved) => (
+                <p className="mt-2 text-sm text-muted-foreground [overflow-wrap:anywhere]" key={resolved.id}>
+                  Resolves <LinkedRequestLink params={params} request={resolved} />
+                </p>
+              ))}
+              {publicAsk && <PublicAskActions cloneUrl={live.repo.git_remote_url} key={identity} params={params} request={request} />}
             </div>
+            <RequestResolvedBy params={params} progress={sections.resolution} requests={state.detail.links.resolved_by} />
+            {sections.changes && <RequestCodePreview params={params} scope={scope} state={state} viewerId={viewerId} />}
+            {sections.checks && !matchingChecks && (
+              <p className="py-2 text-xs text-warning-strong">No CI results for this head.</p>
+            )}
+            <RequestChecksSection
+              checks={sections.checks ? matchingChecks : null}
+              error={sections.checks ? checks.error : null}
+              extraItem={dependencyDiff ? <RepositoryRequestDependencyDiffTrigger diff={dependencyDiff} /> : null}
+              extraPanel={dependencyDiff ? <RepositoryRequestDependencyDiffPanel diff={dependencyDiff} /> : null}
+              params={params}
+            />
           </div>
           {discussionOpen && <div className="mt-3 min-w-0">{children}</div>}
         </div>
@@ -387,7 +393,7 @@ function RequestResolvedBy({
   return (
     <section
       aria-labelledby={headingId}
-      className="mt-2 -mb-px border-y border-border px-(--app-inset) py-2.5 text-xs leading-5"
+      className="mt-6 text-sm leading-5"
     >
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
         <h2 className="text-muted-foreground" id={headingId}>{REQUEST_LINK_WORDS.resolvedBy}</h2>

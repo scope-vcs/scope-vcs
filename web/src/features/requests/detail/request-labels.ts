@@ -70,7 +70,6 @@ const CLOSE_REASONS = {
 export const REQUEST_CLOSE_REASONS = Object.keys(CLOSE_REASONS) as RequestCloseReason[]
 
 export const REQUEST_LINK_WORDS = {
-  resolves: 'resolves',
   resolvedBy: 'Resolved by',
   fixedBy: 'fixed by',
   duplicateOf: 'duplicate of',

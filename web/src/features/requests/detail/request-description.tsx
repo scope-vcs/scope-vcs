@@ -25,7 +25,7 @@ export function RequestDescription({
   const renderedRef = useRef<HTMLDivElement>(null)
   const [full, setFull] = useState(false)
   const body = description || (ask?.text ?? '')
-  const long = body.length > 175 || body.split('\n').length > 3
+  const long = body.length > 420 || body.split('\n').length > 10 || (body.length > 175 && body.includes('/request-attachments/'))
   const media = useMemo(() => long && body.includes('/request-attachments/') ? requestAttachmentReferences(body) : [], [body, long])
   const preview = compactDiscussionSummary(body)
   const mediaOnly = media.length > 0 && (preview === 'Untitled discussion' || media.some((entry) => entry.label === preview))

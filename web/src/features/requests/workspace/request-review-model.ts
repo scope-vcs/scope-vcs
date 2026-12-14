@@ -81,12 +81,3 @@ export function stackMembers(groups: Map<ReviewGroup, ReviewRow[]>) {
   }
   return members
 }
-
-const reviewPageSize = 4
-export function reviewPage(rows: ReviewRow[], page: number, selectedId?: string) {
-  const selected = rows.findIndex(({ request }) => request.id === selectedId)
-  const last = Math.max(0, Math.ceil(rows.length / reviewPageSize) - 1)
-  const current = selected >= 0 ? Math.floor(selected / reviewPageSize) : Math.min(last, page)
-  const start = current * reviewPageSize
-  return { current, start, last, selected, visible: rows.slice(start, start + reviewPageSize) }
-}

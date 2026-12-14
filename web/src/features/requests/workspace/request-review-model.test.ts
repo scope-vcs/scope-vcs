@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { RequestBacklogItemResponse, RequestQueueItemResponse } from '../../../api/types.generated'
-import { groupReviews, reviewPage, stackMembers } from './request-review-model'
+import { groupReviews, stackMembers } from './request-review-model'
 
 function item(id: string, author: string, draft = false) {
   return {
@@ -23,12 +23,11 @@ test('a contributor never sees an invited draft classified as their own', () => 
   assert.equal(groups.get('needs_you')?.[0]?.request.id, 'invitation')
 })
 
-test('a linked request on the next page keeps its actionable queue row when the same ask arrives in the backlog', () => {
+test('a linked request keeps its actionable queue row when the same ask arrives in the backlog', () => {
   const items = ['a', 'b', 'c', 'd', 'target'].map(id => item(id, 'me'))
   const groups = groupReviews(pages(items), [{ id: 'target' } as RequestBacklogItemResponse], false)
   assert.equal(groups.has('asks'), false)
-  const selection = reviewPage(groups.get('mine') ?? [], 0, 'target')
-  assert.equal(selection.visible[0]?.item, items[4])
+  assert.deepEqual(groups.get('mine')?.map(row => row.item), items)
 })
 
 test('stack cues cross queue groups without exposing an unavailable dependency', () => {

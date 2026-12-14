@@ -9,7 +9,7 @@ import type { RequestAttentionCommand } from './request-attention-api'
 import {
   applyAttentionMoves,
   isInstantCommand,
-  queueReflectsMove,
+  queueNeedsMove,
   type RequestAttentionMove,
   type RequestInstantCommand,
 } from './request-attention-moves'
@@ -21,6 +21,7 @@ export function useRequestAttentionActions(
   identity: string | null,
   params: RepoParams,
   loadedPages: RequestQueuePages | undefined,
+  searchPages: RequestQueuePages | undefined,
   selectedId?: string,
 ) {
   const navigate = useNavigate()
@@ -34,8 +35,10 @@ export function useRequestAttentionActions(
     selectedRef.current = selectedId
   }, [selectedId])
 
-  if (loadedPages && moves.some((move) => queueReflectsMove(loadedPages, move))) {
-    setMoves(moves.filter((move) => !queueReflectsMove(loadedPages, move)))
+  if (loadedPages && moves.length) {
+    const remaining = moves.filter(move => !move.confirmed || queueNeedsMove(loadedPages, move) ||
+      (searchPages && queueNeedsMove(searchPages, move)))
+    if (remaining.length !== moves.length) setMoves(remaining)
   }
 
   function open(requestId?: string) {

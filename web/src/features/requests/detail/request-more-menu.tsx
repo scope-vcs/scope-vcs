@@ -2,8 +2,8 @@ import type { RepoParams } from '@/api/types'
 import type { LinkedRequestResponse, RequestSummaryResponse } from '@/api/types.generated'
 import { Button } from '@/components/ui/button'
 import { Popover } from '@/components/ui/popover'
-import { Link } from '@tanstack/react-router'
-import { Code, Copy, Ellipsis } from 'lucide-react'
+import { Link, useRouter } from '@tanstack/react-router'
+import { Code, Copy, Ellipsis, Link2 } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { RequestConfirmDialog } from './request-confirm-dialog'
 import { requestCloseCommand, requestCloseDraft } from './request-close-model'
@@ -43,7 +43,7 @@ export function RequestMoreMenu({
   } = request.permissions
   const needsReason = Boolean(request.ask)
   const command = requestCloseCommand(draft, resolvedBy)
-  if (!canReadChange && !canClose && !changeCommands) return null
+  const router = useRouter()
 
   return (
     <>
@@ -53,6 +53,13 @@ export function RequestMoreMenu({
         label="More request actions"
         renderPanel={(close) => (
           <>
+            <button className={ITEM_CLASS} type="button" onClick={() => {
+              const location = router.buildLocation({ to: '/$owner/$repo/requests/$requestId', params: { ...params, requestId: request.id }, search: {} })
+              void copyText(new URL(location.href, window.location.origin).href)
+              close()
+            }}>
+              <Link2 aria-hidden /> Copy request link
+            </button>
             {changeCommands?.attach ? (
               <CopyCommandItem command={changeCommands.attach} label="Copy command to add a change" onCopy={close} />
             ) : null}
@@ -64,7 +71,7 @@ export function RequestMoreMenu({
                 className={ITEM_CLASS}
                 onClick={close}
                 params={params}
-                search={{ request: request.id }}
+                search={(current) => ({ request: request.id, view: current.view })}
                 to="/$owner/$repo/code"
               >
                 <Code aria-hidden="true" />

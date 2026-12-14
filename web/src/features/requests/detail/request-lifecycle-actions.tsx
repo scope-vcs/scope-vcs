@@ -8,7 +8,6 @@ import { useRequestState } from './request-state-context'
 import { RequestAutoMergeActions } from '../checks/request-auto-merge-actions'
 import {
   canMergeRequest,
-  requestMergeHeld,
   hasRequestAutoMergeActions,
   hasRequestLifecycleActions,
   requestSubmitsForReview,
@@ -37,7 +36,6 @@ export function RequestLifecycleActions({
   const busy = actions.pending !== null || autoMerge.pending !== null
   const permissions = request.permissions
   const canMerge = canMergeRequest(request)
-  const mergeHeld = requestMergeHeld(request)
   const publicRequest = requestSubmitsForReview(request)
   const submitLabel = publicRequest ? 'Request review' : 'Mark ready'
 
@@ -94,12 +92,6 @@ export function RequestLifecycleActions({
           request={request}
           viewerId={viewerId}
         />
-        {mergeHeld && !autoMerge.status.can_enable &&
-          autoMerge.status.intent?.status !== 'Active' ? (
-          <Button disabled size="sm" title={request.mergeability.reason ?? request.mergeability.status} type="button" variant="success">
-            Merge
-          </Button>
-        ) : null}
       </div>
 
       <RequestConfirmDialog

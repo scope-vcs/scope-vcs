@@ -8,16 +8,10 @@ export function canMergeRequest(request: RequestSummaryResponse) {
   return request.permissions.can_merge && request.mergeability.status === 'Ready'
 }
 
-export function requestMergeHeld(request: RequestSummaryResponse) {
-  return request.permissions.can_merge &&
-    (request.mergeability.status.startsWith('Checks') ||
-      ['WaitingForParent', 'ParentRewritten', 'ParentClosed', 'AncestorBlocked', 'IntegrationConflict', 'NeedsMainUpdate', 'ReviewsPending', 'ReviewFindingsOpen'].includes(request.mergeability.status))
-}
-
 export function hasRequestLifecycleActions(request: RequestSummaryResponse) {
   const { can_release_work, can_reopen, can_start_work, can_submit } = request.permissions
   return request.permissions.can_attach_change || can_submit || can_start_work || can_release_work || can_reopen ||
-    canMergeRequest(request) || requestMergeHeld(request)
+    canMergeRequest(request)
 }
 
 export function hasRequestAutoMergeActions(

@@ -20,7 +20,7 @@ const PENDING_THREADS: { id: string; length: LineSkeletonLength }[] = [
 export function RequestDetailPagePending() {
   return (
     <PendingSurface label="Loading request">
-      <div className="grid min-w-0 gap-3 py-5 pl-(--review-indent)">
+      <div className="grid min-w-0 gap-3">
         <TextSkeleton length="long" size="heading" />
         <TextSkeleton length="medium" size="meta" />
         <TextSkeleton length="xlong" />

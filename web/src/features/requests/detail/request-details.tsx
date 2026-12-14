@@ -13,9 +13,10 @@ import { Input } from '@/components/ui/input'
 import { Popover } from '@/components/ui/popover'
 import { shortOid } from '@/lib/short-oid'
 import { useCachedResource } from '@/lib/use-cached-resource'
-import { ChevronDown, Copy, SlidersHorizontal } from 'lucide-react'
+import { ChevronDown, Copy } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { copyText } from '@/lib/clipboard'
+import { useViewingAs } from '../../repo-detail/use-viewing-as'
 import { useRepoViews } from '../../repo-detail/repo-layout-context'
 import { requestAuthorRoleLabel, requestViewLabel } from './request-labels'
 import { useRequestWorkspace } from '../workspace/request-workspace-context'
@@ -47,8 +48,7 @@ export function RequestDetailsMenu(props: RequestDetailsProps) {
       label="Request details"
       renderPanel={() => <RequestDetails {...props} ratingDraft={ratingDraft} />}
       renderTrigger={(trigger) => (
-        <Button size="sm" type="button" variant="secondary" {...trigger}>
-          <SlidersHorizontal />
+        <Button size="sm" type="button" variant="ghost" {...trigger}>
           Details
           <ChevronDown />
         </Button>
@@ -62,6 +62,7 @@ function RequestDetails({ actions, loadRatings, onRate, params, ratingDraft, rat
   const workspace = useRequestWorkspace()
   const attention = workspace?.selected?.request.id === request.id ? workspace.selected.attention : null
   const views = useRepoViews()
+  const { view, options, select } = useViewingAs()
   const ratings = useCachedResource({
     fallbackError: 'Participant ratings are unavailable.',
     identity: ratingsIdentity,
@@ -76,7 +77,10 @@ function RequestDetails({ actions, loadRatings, onRate, params, ratingDraft, rat
           <DetailsRow label="Author">{requestAuthorRoleLabel(request)}</DetailsRow>
         ) : null}
         {record && <DetailsRow label="Track record"><RequestAuthorRecordSummary handle={actorHandle(author)} summary={authorRecordSummary(record)} /></DetailsRow>}
-        <DetailsRow label="View">{requestViewLabel(request, views)}</DetailsRow>
+        <DetailsRow label="Handle">{request.handle}</DetailsRow>
+        <DetailsRow label="View">{view !== request.view && options.some(option => option.id === request.view)
+          ? <button className="text-left underline" onClick={() => select(request.view)} type="button">Switch page to {views.name(request.view)} view</button>
+          : requestViewLabel(request, views)}</DetailsRow>
         <DetailsRow label="Submitted"><AbsoluteTimestamp value={request.submitted_at_unix} /></DetailsRow>
       </DetailsGroup>
 

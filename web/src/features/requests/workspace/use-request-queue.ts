@@ -49,8 +49,9 @@ export function useSelectedQueueItem(
   view: ViewId,
   version: string,
   maintainer: boolean,
+  visiblePages?: RequestQueuePages,
 ) {
-  const item = findItem(pages, selectedId)
+  const item = findItem(pages, selectedId) ?? findItem(visiblePages, selectedId)
   const key = selectedId && scope ? requestStateIdentity(scope, selectedId) : null
   const current = useSyncExternalStore(
     useCallback((notify) => key ? requestStateResource.subscribe(key, notify) : () => {}, [key]),

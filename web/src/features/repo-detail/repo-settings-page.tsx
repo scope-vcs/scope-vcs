@@ -158,7 +158,7 @@ export function RepoSettingsPage({
             to="/$owner/$repo/settings"
           >
             {label}
-            {id === 'views' && active !== id && broken > 0 && (
+            {id === 'views' && broken > 0 && (
               <span aria-label={`${broken} broken imports`} className="text-danger-strong">{broken}</span>
             )}
           </Link>
