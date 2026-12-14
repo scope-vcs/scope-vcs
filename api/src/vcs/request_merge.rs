@@ -62,6 +62,20 @@ fn conflict(conflicts: &[MergeConflict]) -> RequestMergeFailure {
     )))
 }
 
+pub(super) fn validate_zone_ops(
+    config: &scope_domain::repo_config::RepoConfig,
+    view: &scope_domain::views::ViewId,
+    zone_ops: &write::ZoneOps,
+) -> Result<(), ApiError> {
+    let ops = zone_ops.values().flatten().cloned().collect::<Vec<_>>();
+    if write::zone_ops(config, view, &ops)? != *zone_ops {
+        return Err(ApiError::conflict(
+            "repository visibility changed since this revision was pushed; push a new revision",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) async fn merge_request(
     state: &AppState,
     context: &RepositoryAccessContext,
@@ -94,17 +108,8 @@ pub(crate) async fn merge_request(
         .await?;
     let repo = NativeRepo::from_record(&context.record, policy.repo_config, context.views.full());
     rebuild::ensure_current_policy(state, &repo).await?;
-    let ops = revision
-        .zone_ops
-        .values()
-        .flatten()
-        .cloned()
-        .collect::<Vec<_>>();
-    if write::zone_ops(&repo.repo_config, &request.view, &ops)? != revision.zone_ops {
-        return Err(RequestMergeFailure::Settled(ApiError::conflict(
-            "repository visibility changed since this revision was pushed; push a new revision",
-        )));
-    }
+    validate_zone_ops(&repo.repo_config, &request.view, &revision.zone_ops)
+        .map_err(RequestMergeFailure::Settled)?;
     let writer = NativeWriter {
         repo,
         author_id: command.actor_user_id.to_string(),

@@ -156,6 +156,54 @@ impl RepositoryStore {
         })
     }
 
+    pub async fn retarget_main(
+        &self,
+        context: &RepositoryAccessContext,
+        expected_main: Option<&str>,
+    ) -> Result<(scope_domain::repo_config::RepoConfig, super::NativeZoneSeqs), PostgresError> {
+        let record = &context.record;
+        let row = self
+            .db
+            .pg_one(
+                format!(
+                    "SELECT repo.repo_config, {} AS frontiers FROM scope_repositories repo
+                     WHERE repo.id = $1 AND repo.incarnation_id = $2 AND repo.change_version = $3",
+                    super::native_vcs::REPOSITORY_FRONTIERS_JSON
+                ),
+                [
+                    record.id.as_str().into(),
+                    record.incarnation_id.as_str().into(),
+                    record
+                        .change_version
+                        .to_i64("repository change version")?
+                        .into(),
+                ],
+            )
+            .await?
+            .ok_or_else(|| PostgresError::conflict("repository changed during merge check"))?;
+        let config: scope_domain::repo_config::RepoConfig =
+            super::decode_json(row.col("repo_config")?)?;
+        let reader = context.access.required_reader_view()?;
+        let frontiers = super::native_vcs::frontiers_from_json(row.col("frontiers")?)?;
+        let visible = frontiers
+            .into_iter()
+            .filter(|(zone, ..)| config.views().reads_zone(reader, zone))
+            .collect::<Vec<_>>();
+        let main = super::native_vcs::frontier_oid(&record.incarnation_id, &visible);
+        if main.as_deref() != expected_main || config.views() != &context.views {
+            return Err(PostgresError::conflict(
+                "repository main or views changed during merge check",
+            ));
+        }
+        Ok((
+            config,
+            visible
+                .into_iter()
+                .map(|(zone, seq, _)| (zone, seq))
+                .collect(),
+        ))
+    }
+
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "repository_main_oid"))]
     pub async fn repository_main_oid(
         &self,

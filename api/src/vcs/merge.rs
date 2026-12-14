@@ -7,10 +7,15 @@ use super::{
     write::{random_change_id, unix_now},
 };
 use crate::{error::ApiError, state::AppState};
-use scope_domain::{policy::ScopePath, views::ZoneId};
+use scope_domain::{
+    policy::ScopePath,
+    repo_config::RepoConfig,
+    repository::RepoRecord,
+    views::{ViewId, ZoneId},
+};
 use scope_postgres::db::{
     NativeCommit, NativeObjectWrite, NativePathState, NativeSlabWrite, NativeZoneCommit,
-    NativeZoneHead,
+    NativeZoneHead, NativeZoneSeqs,
 };
 use scope_vcs::{
     DeltaOp, FileMode, MainHistory, MergeConflict, ObjectId, VcsError, VersionSide,
@@ -266,6 +271,7 @@ async fn merge_zones(
     state: &AppState,
     input: &MergeInput<'_>,
 ) -> Result<BTreeMap<ZoneId, ZoneMerge>, ApiError> {
+    rebuild::ensure_current_policy(state, &input.writer.repo).await?;
     let sides = (input.base_zone_seqs, input.base_overlay, None);
     let uploaded = input.uploads.blobs();
     merge_at(state, &input.writer.repo, input.zone_ops, sides, uploaded).await
@@ -279,6 +285,7 @@ pub(super) async fn merge_onto(
     (zone_ops, base_zone_seqs, base_overlay): (&ZoneOps, &BTreeMap<ZoneId, u64>, Option<&ZoneOps>),
     onto: &BTreeMap<ZoneId, u64>,
 ) -> Result<MergedOnto, ApiError> {
+    rebuild::ensure_current_policy(state, repo).await?;
     let sides = (base_zone_seqs, base_overlay, Some(onto));
     let merges = merge_at(state, repo, zone_ops, sides, &BTreeMap::new()).await?;
     let conflicts = merges
@@ -298,6 +305,29 @@ pub(super) async fn merge_onto(
     Ok(Ok((ops, blobs)))
 }
 
+pub(crate) async fn retargeted_child_conflicts(
+    state: &AppState,
+    record: &RepoRecord,
+    config: &RepoConfig,
+    view: &ViewId,
+    zones: &NativeZoneSeqs,
+    (request_id, revision_id, head): (&str, &str, &str),
+) -> Result<bool, ApiError> {
+    let _permit = state.runtime_budgets.admit_native_vcs_read().await?;
+    let native = state
+        .metadata
+        .native_vcs()
+        .request_revision(request_id, revision_id)
+        .await?
+        .filter(|native| native.head_oid == head)
+        .ok_or_else(|| ApiError::conflict("request has no pushed revision to merge"))?;
+    super::request_merge::validate_zone_ops(config, view, &native.zone_ops)?;
+    let repo = NativeRepo::from_record(record, config.clone(), view);
+    let sides = (&native.base_zone_seqs, Some(&native.base_ops), Some(zones));
+    let merges = merge_at(state, &repo, &native.zone_ops, sides, &BTreeMap::new()).await?;
+    Ok(merges.values().any(|merge| !merge.conflicts.is_empty()))
+}
+
 type MergeSides<'a> = (
     &'a BTreeMap<ZoneId, u64>,
     Option<&'a ZoneOps>,
@@ -312,7 +342,6 @@ async fn merge_at(
     uploaded: &BTreeMap<ObjectId, Vec<u8>>,
 ) -> Result<BTreeMap<ZoneId, ZoneMerge>, ApiError> {
     let touched = zone_ops.keys().cloned().collect::<Vec<_>>();
-    rebuild::ensure_current_policy(state, repo).await?;
     let heads = state
         .metadata
         .native_vcs()
@@ -332,6 +361,17 @@ async fn merge_at(
             )));
         }
         read::ensure_after_floor(zone, base_seq, &current)?;
+        if onto.is_some()
+            && current.head_seq > 0
+            && current.policy_digest != repo.policy_digest
+            && !rebuild::misplaced_in_zone(state, repo, zone)
+                .await?
+                .is_empty()
+        {
+            return Err(ApiError::conflict(
+                "visibility changes require rebuilding the merge history",
+            ));
+        }
         let overlay = base_overlay
             .and_then(|overlay| overlay.get(zone))
             .map_or(&[][..], Vec::as_slice);

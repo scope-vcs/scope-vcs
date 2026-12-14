@@ -43,9 +43,9 @@ mod access;
 mod list_reads;
 pub(crate) use access::{
     current_main_oid_for_context, request_invitee_response, request_mutation_response,
-    request_viewer, visible_request, visible_request_change,
+    visible_request, visible_request_change,
 };
-use access::{current_main_oid_for_view, request_response_for_viewer, request_summary_for_user};
+use access::{current_main_oid_for_view, request_summary_for_user};
 pub(crate) use list_reads::RequestListReads;
 
 #[derive(Debug, Deserialize)]
@@ -93,8 +93,8 @@ pub(crate) async fn list_requests(
     let list_viewer = RequestViewer::new(repo.access.clone(), viewer_user_id, false);
     let requests = requests
         .into_iter()
-        .map(|request| {
-            let facts = reads.take_facts(&request.id);
+        .map(|mut request| {
+            let facts = reads.take_facts(&mut request);
             request_list_item_response(
                 request,
                 &list_viewer,
@@ -210,21 +210,12 @@ async fn merge_response(
     state: &AppState,
     result: MergeRequestResult,
 ) -> Result<Json<RequestMutationResponse>, ApiError> {
-    let current_main_oid = result.main_oid;
-    let viewer = request_viewer(
+    let request = request_summary_for_user(
         state,
-        &result.request.id,
-        result.access.clone(),
-        Some(&result.actor_user_id),
-    )
-    .await?;
-    let request = request_response_for_viewer(
-        state,
+        &result.repo,
+        &result.actor_user_id,
         result.request,
-        viewer,
-        &result.views,
-        current_main_oid,
-        scope_domain::repository::RepoLifecycleState::Ready,
+        result.main_oid,
     )
     .await?;
     Ok(Json(RequestMutationResponse { request }))

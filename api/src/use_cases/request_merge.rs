@@ -5,7 +5,7 @@ use crate::{
     vcs::request_merge::{MergeAttempts, NativeMergeCommand},
 };
 use scope_domain::{
-    repository::{RepoRecord, access::RepositoryAccess},
+    repository::{RepoRecord, access::RepositoryAccessContext},
     requests::{Request, request_actor_role},
 };
 use scope_postgres::{db::ExpectedRequestAutoMerge, error::PostgresError};
@@ -37,8 +37,7 @@ impl MergeRequestCommand {
 
 pub(crate) struct MergeRequestResult {
     pub(crate) main_oid: Option<String>,
-    pub(crate) access: RepositoryAccess,
-    pub(crate) views: scope_domain::views::Views,
+    pub(crate) repo: RepositoryAccessContext,
     pub(crate) actor_user_id: String,
     pub(crate) request: Request,
 }
@@ -176,8 +175,7 @@ async fn merged_result(
         .await?;
     Ok(MergeRequestResult {
         main_oid,
-        access: reader.access.clone(),
-        views: reader.views,
+        repo: reader,
         actor_user_id: command.actor_user_id.clone(),
         request,
     })

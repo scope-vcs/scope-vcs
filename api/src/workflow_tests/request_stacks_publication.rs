@@ -44,6 +44,6 @@ async fn merge_stack_request(state: &AppState, request_id: &str, head: &str, exp
             &bearer_header(),
             serde_json::json!({ "expected_head_oid": head }),
         )
-        .expect_status(expected)
+        .expect(expected)
         .await;
 }

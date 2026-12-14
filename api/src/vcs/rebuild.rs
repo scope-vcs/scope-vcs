@@ -103,8 +103,6 @@ pub(super) async fn ensure_current_policy(
 
 async fn misplaced_paths(state: &AppState, repo: &NativeRepo) -> Result<Misplaced, ApiError> {
     let store = state.metadata.native_vcs();
-    let config = &repo.repo_config;
-    let views = config.views();
     let configured_zones = repo.all_zones();
     let configured_set = configured_zones.iter().cloned().collect::<BTreeSet<_>>();
     let mut misplaced = Misplaced::new();
@@ -124,42 +122,7 @@ async fn misplaced_paths(state: &AppState, repo: &NativeRepo) -> Result<Misplace
                 .into_iter()
                 .collect::<BTreeSet<_>>()
         } else {
-            let mut rules = NativePolicyRules::default();
-            for rule in &config.files.rules {
-                let (base, recursive) = match rule.path.strip_suffix("/**") {
-                    Some(base) => (base.to_string(), true),
-                    None => (rule.path.clone(), false),
-                };
-                match (rule.zone == zone, recursive) {
-                    (true, true) => rules.recursive_own.push(base),
-                    (true, false) => rules.exact_own.push(base),
-                    (false, _) => rules.foreign.push(base),
-                }
-            }
-            for rewrite in &config.history.rewrites {
-                if rewrite.action.redacted_zone(views, views, &zone) != zone {
-                    let base = rewrite.path.strip_suffix("/**").unwrap_or(&rewrite.path);
-                    rules.foreign.push(base.to_string());
-                }
-            }
-            if config.files.default != zone || !rules.foreign.is_empty() {
-                store
-                    .zone_policy_candidates(
-                        &repo.repo_id,
-                        &zone,
-                        &rules,
-                        config.files.default != zone,
-                    )
-                    .await?
-                    .into_iter()
-                    .filter(|path| {
-                        config.label_for_path(path) != zone
-                            || config.history_redacted_zone(path, &zone) != zone
-                    })
-                    .collect::<BTreeSet<_>>()
-            } else {
-                BTreeSet::new()
-            }
+            misplaced_in_zone(state, repo, &zone).await?
         };
         if !paths.is_empty() {
             misplaced.insert(zone, paths);
@@ -172,6 +135,49 @@ async fn misplaced_paths(state: &AppState, repo: &NativeRepo) -> Result<Misplace
         }
     }
     Ok(misplaced)
+}
+
+pub(super) async fn misplaced_in_zone(
+    state: &AppState,
+    repo: &NativeRepo,
+    zone: &ZoneId,
+) -> Result<BTreeSet<ScopePath>, ApiError> {
+    let store = state.metadata.native_vcs();
+    let config = &repo.repo_config;
+    let views = config.views();
+    let mut rules = NativePolicyRules::default();
+    for rule in &config.files.rules {
+        let (base, recursive) = match rule.path.strip_suffix("/**") {
+            Some(base) => (base.to_string(), true),
+            None => (rule.path.clone(), false),
+        };
+        match (&rule.zone == zone, recursive) {
+            (true, true) => rules.recursive_own.push(base),
+            (true, false) => rules.exact_own.push(base),
+            (false, _) => rules.foreign.push(base),
+        }
+    }
+    for rewrite in &config.history.rewrites {
+        if rewrite.action.redacted_zone(views, views, zone) != *zone {
+            let base = rewrite.path.strip_suffix("/**").unwrap_or(&rewrite.path);
+            rules.foreign.push(base.to_string());
+        }
+    }
+    Ok(
+        if config.files.default != *zone || !rules.foreign.is_empty() {
+            store
+                .zone_policy_candidates(&repo.repo_id, zone, &rules, config.files.default != *zone)
+                .await?
+                .into_iter()
+                .filter(|path| {
+                    config.label_for_path(path) != *zone
+                        || config.history_redacted_zone(path, zone) != *zone
+                })
+                .collect::<BTreeSet<_>>()
+        } else {
+            BTreeSet::new()
+        },
+    )
 }
 
 async fn rebuild(

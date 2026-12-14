@@ -41,6 +41,7 @@ pub struct AppState {
     pub(crate) cursor_signing_key: Arc<[u8]>,
     pub(crate) git_public_url: Arc<str>,
     pub(crate) dependency_cache: Arc<DependencyCache>,
+    pub(crate) retargets: Arc<crate::http::request_state::RetargetCache>,
     pub(crate) slab_reads: Arc<crate::vcs::SlabReads>,
     pub(crate) native_rollout: Arc<crate::native_rollout::NativeRollout>,
     pub(crate) native_vcs_history: crate::config::NativeHistoryWindow,
@@ -178,6 +179,7 @@ impl AppState {
             cursor_signing_key: storage.cursor_signing_key,
             git_public_url: Arc::from(git_public_url),
             dependency_cache: Arc::default(),
+            retargets: Arc::default(),
             slab_reads: Arc::new(crate::vcs::SlabReads::new(
                 storage.native_vcs.slab_range_reads,
             )),
@@ -236,6 +238,7 @@ impl AppState {
             auth_cache: AuthCache::default(),
             repo_events: RepoChangeBus::default(),
             dependency_cache: Arc::default(),
+            retargets: Arc::default(),
             slab_reads: Arc::new(crate::vcs::SlabReads::new(true)),
             data_dir: Arc::new(data_dir),
             _test_data_dir: Some(test_data_dir),
