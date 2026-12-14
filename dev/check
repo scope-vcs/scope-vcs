@@ -7,7 +7,7 @@ source "$ROOT/dev/dotenv.sh"
 
 usage() {
   cat <<'EOF'
-usage: ./dev/check [all|guardrails|rust|contract|cli|web|ops|smoke]
+usage: ./dev/check [all|guardrails|rust|contract|cli|web|ops|smoke|request-media]
 
   all         run every non-browser check group this checkout includes (default)
   guardrails  check source rules, crate boundaries, and developer tooling
@@ -17,6 +17,7 @@ usage: ./dev/check [all|guardrails|rust|contract|cli|web|ops|smoke]
   web         test, check, and build the web application
   ops         test deployment orchestration, CI structure, and benchmark scripts; needs deploy/
   smoke       run the browser smoke suite against an already running local stack
+  request-media OWNER/REPO REQUEST_ID   verify saved Scope previews and playback with your CLI sign-in (needs web dependencies and Playwright Chromium)
 EOF
 }
 
@@ -69,6 +70,7 @@ case "$COMMAND" in
   web) web ;;
   ops) ops ;;
   smoke) smoke ;;
+  request-media) shift; node web/smoke/verify-request-media.mjs "$@" ;;
   help|-h|--help) usage ;;
   *)
     usage >&2
