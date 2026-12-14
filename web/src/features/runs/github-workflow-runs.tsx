@@ -210,7 +210,7 @@ function GitHubWorkflowRunItem({ params, row, onOpen }: {
       'relative -mx-2 rounded-md px-2 hover:bg-muted/60 focus-within:bg-muted/60',
       row.state === 'running' && 'bg-info-soft/40',
     )}>
-      <span aria-hidden="true"><RunStatusIcon state={row.state} /></span>
+      <span aria-hidden="true" title={row.label}><RunStatusIcon state={row.state} /></span>
       <Link
         className={cn('min-w-0 text-sm font-medium wrap-anywhere after:absolute after:inset-0', RUN_LINK_CLASS)}
         onClick={(event) => {
@@ -223,6 +223,11 @@ function GitHubWorkflowRunItem({ params, row, onOpen }: {
         to="/$owner/$repo/runs/$runId"
       >
         {row.name}
+        <span className={cn(
+          'ml-2 text-xs font-medium',
+          RUN_TONE_TEXT_CLASS[runStatus(row.state).tone],
+          (row.label === 'failed' || row.label === 'succeeded') && 'sr-only',
+        )}>{row.label}</span>
       </Link>
       <span className={cn(RUN_REFERENCE_CLASS, 'relative w-fit max-w-full text-xs text-muted-foreground wrap-anywhere md:truncate')}>
         <span className="font-mono">#{row.commit}</span>
@@ -243,7 +248,6 @@ function GitHubWorkflowRunItem({ params, row, onOpen }: {
         ) : null}
         <span className="text-muted-foreground/70"> · {row.event}</span>
       </span>
-      <span className={cn('text-right text-xs font-medium first-letter:uppercase', RUN_TONE_TEXT_CLASS[runStatus(row.state).tone])}>{row.label}</span>
       <span className={cn(RUN_ROW_TIMESTAMP_CLASS, 'relative text-xs text-muted-foreground tabular-nums')}>
         <RelativeTimestamp value={row.at} />
       </span>
