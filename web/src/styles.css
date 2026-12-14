@@ -42,6 +42,18 @@ body {
   animation: scope-skeleton-breathe 1.6s ease-in-out infinite;
 }
 
+.page-title {
+  font-size: 1.625rem;
+  font-weight: 600;
+  line-height: 2.25rem;
+  letter-spacing: -.035em;
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 40rem) {
+  .page-title { font-size: 1.875rem; }
+}
+
 .application-topbar {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -63,6 +75,7 @@ body {
 }
 
 @media (pointer: coarse) {
+  a[data-slot="button"],
   button:not([role="switch"]),
   input:not([type="checkbox"], [type="radio"]),
   select,
@@ -230,7 +243,7 @@ body {
 
 :root {
   --app-topbar: 57px;
-  --app-rail: 1280px;
+  --app-rail: 1152px;
   --app-inset: 20px;
   --app-chrome-base: 113px;
   --app-chrome: var(--app-chrome-base);

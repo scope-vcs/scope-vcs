@@ -247,9 +247,9 @@ function CiHeader({
 }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-2.5">
-      <div className="flex min-w-0 flex-[1_1_10rem] flex-wrap items-center gap-2 leading-5">
-        <span aria-hidden="true" className={cn('size-[7px] shrink-0 rounded-full', DOT_TONE[dot])} />
-        {children}
+      <div className="flex min-w-0 flex-[1_1_10rem] items-start gap-2 leading-5">
+        <span aria-hidden="true" className={cn('mt-1.5 size-2 shrink-0 rounded-full', DOT_TONE[dot])} />
+        <div className="flex min-w-0 flex-wrap items-center gap-2">{children}</div>
       </div>
       {actions && <div className="flex flex-wrap items-center gap-1.5">{actions}</div>}
     </div>

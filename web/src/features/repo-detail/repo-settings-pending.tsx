@@ -5,9 +5,8 @@ import { TextSkeleton } from '@/components/ui/skeleton'
 export function RepoSettingsPending() {
   return (
     <PendingSurface label="Loading repository settings">
-      <PageContent className="max-w-3xl">
-        <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Views and access</h1>
-        <TextSkeleton className="mt-2" length="medium" />
+      <PageContent>
+        <h1 className="page-title">Views and access</h1>
         <div className="mt-5 divide-y divide-border border-y border-border">
           {['first', 'second'].map((row) => (
             <div className="space-y-2 py-3" key={row}>

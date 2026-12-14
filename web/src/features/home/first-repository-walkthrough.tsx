@@ -61,7 +61,7 @@ export function FirstRepositoryWalkthrough({
   ]
 
   return (
-    <section aria-labelledby="first-repository-title" className="mx-auto max-w-[700px] scroll-mt-6 outline-none" id="install" tabIndex={-1}>
+    <section aria-labelledby="first-repository-title" className="scroll-mt-6 outline-none" id="install" tabIndex={-1}>
       <h2 className="text-2xl font-semibold tracking-tight" id="first-repository-title">Set up a repository</h2>
       <ol className="mt-5 divide-y divide-border border-y border-border">
         {steps.map(({ title, instruction, content }, index) => (

@@ -14,7 +14,7 @@ export function CiLedgerRow({
   value: ReactNode
 }) {
   return (
-    <div className="grid min-h-8 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3.5 gap-y-1 sm:grid-cols-[150px_minmax(0,1fr)_auto]">
+    <div className="grid min-h-8 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 sm:grid-cols-[var(--settings-label,150px)_minmax(0,1fr)_auto]">
       <span className="col-start-1 row-start-1 font-medium leading-5">{label}</span>
       <div className="col-span-full row-start-2 flex min-w-0 flex-wrap items-center gap-1.5 leading-5 text-muted-foreground sm:col-span-1 sm:col-start-2 sm:row-start-1">
         {value}

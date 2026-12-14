@@ -51,7 +51,7 @@ export function RequestChangesMenu({
   return (
     <>
       <div className="inline-flex items-center">
-        <Button asChild size="sm" variant="ghost">
+        <Button asChild className="max-sm:gap-1 max-sm:px-1.5" size="sm" variant="ghost">
           <Link params={params} search={(current) => ({ view: current.view })} to="/$owner/$repo/requests/$requestId/changes">
             <CodeXml /> View code
           </Link>

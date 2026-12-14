@@ -1,3 +1,4 @@
+import { PageContent } from '@/components/page-header'
 import type { RepoParams } from '@/api/types'
 import type { RequestQueueItemResponse, RequestQueueSection } from '@/api/types.generated'
 import { PendingSurface } from '@/components/pending-surface'
@@ -221,9 +222,9 @@ function RequestWorkspaceContent({
   }
 
   if (!changes) return (
-    <div className="request-review">
+    <PageContent className="request-review">
       <header className="review-tools">
-        <h1>Requests</h1>
+        <h1 className="page-title">Requests</h1>
         <label className="review-search">
           <Search aria-hidden="true" className="size-4 shrink-0" />
           <input
@@ -270,7 +271,7 @@ function RequestWorkspaceContent({
       </RequestWorkspaceProvider>
       {snooze}
       {feedbackAction && <footer className="mt-8">{feedbackAction}</footer>}
-    </div>
+    </PageContent>
   )
 
   return (

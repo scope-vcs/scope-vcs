@@ -77,7 +77,7 @@ export function RepositoryRunsRoute({ params }: { params: RepoParams }) {
 
   return (
     <WorkbenchPane>
-      <WorkbenchBar title="Runs" />
+      <WorkbenchBar page title="Runs" />
       <WorkbenchBody>
         {value.kind === 'denied' ? (
           <PageErrorAlert title="Runs unavailable">

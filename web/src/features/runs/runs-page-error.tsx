@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 export function RunsPageError({ error }: { error: unknown }) {
   return (
     <WorkbenchPane>
-      <WorkbenchBar title="Runs" />
+      <WorkbenchBar page title="Runs" />
       <RouteErrorContent
         error={error}
         fallbackMessage="Unexpected runs error"

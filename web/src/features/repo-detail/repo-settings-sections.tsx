@@ -19,7 +19,7 @@ export function SettingsSection({
     <section className="mt-8 scroll-mt-20 text-sm" id={id}>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
         <div className="min-w-0">
-          <h2 className="text-[15px] font-semibold tracking-tight">{title}</h2>
+          <h2 className="text-base font-semibold tracking-tight">{title}</h2>
           {description && <p className="mt-1 text-muted-foreground">{description}</p>}
         </div>
         {action}
@@ -47,7 +47,7 @@ export function VisibilityChangesSection({
   return (
     <SettingsSection
       action={(
-        <Button disabled={!onOpenHistory} onClick={onOpenHistory} size="sm" type="button" variant="ghost">
+        <Button className="-mx-[11px]" disabled={!onOpenHistory} onClick={onOpenHistory} size="sm" type="button" variant="ghost">
           <History />
           View history
         </Button>

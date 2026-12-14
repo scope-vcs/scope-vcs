@@ -108,7 +108,7 @@ export function GitHubWorkflowRunsPage({
     <WorkbenchPane>
       <WorkbenchBar
         actions={(
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 empty:hidden">
             {workflows.length > 0 || workflow !== null ? (
               <Select
                 aria-label="Filter by workflow"
@@ -130,7 +130,7 @@ export function GitHubWorkflowRunsPage({
             ) : null}
           </div>
         )}
-        summary={<span className="text-base font-semibold text-foreground">GitHub Actions runs</span>}
+        page
         title="Runs"
       />
       <WorkbenchBody>

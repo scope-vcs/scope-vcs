@@ -32,7 +32,7 @@
   transition: transform 140ms ease;
 }
 
-.request-check-toggle[aria-expanded="true"] > svg {
+.request-check-toggle[aria-expanded="true"] > svg:last-child {
   transform: rotate(180deg);
 }
 

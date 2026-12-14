@@ -41,8 +41,8 @@ export function RepoHomePage({
 
   if (repo.lifecycle_state !== 'Ready') {
     return (
-      <PageContent className="max-w-3xl">
-        <h1 className="text-2xl font-semibold">Waiting for the first push</h1>
+      <PageContent>
+        <h1 className="page-title">Waiting for the first push</h1>
         {repo.access.actor === 'Owner' ? (
           <div className="mt-4 space-y-4 text-sm">
             <p>Commit your changes and keep the default visibility rules for the first push.</p>
@@ -55,10 +55,10 @@ export function RepoHomePage({
   }
   return (
     <>
-      <PageRail className="flex min-h-14 flex-wrap items-center justify-between gap-1 py-2 max-sm:px-3">
+      <PageRail className="flex min-h-14 items-center justify-between gap-2 py-2 max-sm:[&_button]:gap-1 max-sm:[&_button]:px-2 max-sm:[&>button]:min-w-0 max-sm:[&>button]:shrink max-[375px]:[&>button>svg:first-child]:hidden">
         <h1 className="sr-only">{repo.name}</h1>
-        {options.length > 1 ? <RepoViewingAsPicker compact /> : <ViewingAsStatus name={name} />}
-        <div className="ml-auto flex items-center gap-1.5">
+        {options.length > 1 ? <RepoViewingAsPicker /> : <ViewingAsStatus name={name} />}
+        <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-1.5">
           <Button aria-label="Updates" onClick={() => search.open('updates')} size="sm" title="Updates" type="button" variant="ghost">
             <History /><span className="max-sm:sr-only">Updates</span>
           </Button>
@@ -66,7 +66,7 @@ export function RepoHomePage({
             <RepoCloneDropdown cloneRemoteUrl={content.value.clone_remote_url} repo={repo} view={view} viewName={name} />
           ) : content.status === 'loading' && <CloneButton disabled />}
           <Button asChild size="sm">
-            <Link aria-label="Browse code" params={params} search={viewingAsSearch(view, reader)} to="/$owner/$repo/code">
+            <Link aria-label="Browse code" className="max-sm:px-2" params={params} search={viewingAsSearch(view, reader)} to="/$owner/$repo/code">
               <Code className="max-sm:hidden" />Code
             </Link>
           </Button>

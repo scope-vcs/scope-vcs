@@ -20,14 +20,14 @@ export function ProfileSection() {
 
   return (
     <section id="profile">
-      <h1 className="mb-5 text-3xl font-semibold tracking-tight sm:text-4xl">Account settings</h1>
+      <h1 className="page-title mb-5">Account settings</h1>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
         {clerkUser ? (
           <img alt="" className="size-11 shrink-0 rounded-full bg-muted" src={clerkUser.imageUrl} />
         ) : (
           <BlockSkeleton className="size-11 shrink-0 rounded-full" />
         )}
-        <div className="min-w-0 flex-[1_1_14rem]">
+        <div className="min-w-0 flex-[1_1_12rem]">
           {user ? (
             <>
               <div className="font-semibold leading-6">@{user.handle}</div>
@@ -54,7 +54,7 @@ export function ProfileSection() {
             </>
           )}
         </div>
-        <div className="flex gap-2 sm:ml-auto">
+        <div className="flex flex-wrap gap-2 sm:ml-auto">
           <Button onClick={() => clerk.openUserProfile()} size="sm" type="button" variant="secondary">
             Manage sign-in
           </Button>

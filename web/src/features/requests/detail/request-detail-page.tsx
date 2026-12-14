@@ -296,8 +296,8 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
             params={params}
           />
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1">
-              <Button aria-expanded={discussionOpen} onClick={toggleDiscussion} size="sm" variant="ghost">
+            <div className="-ml-[11px] flex flex-wrap items-center gap-1 max-sm:-ml-[7px]">
+              <Button aria-expanded={discussionOpen} className="max-sm:gap-1 max-sm:px-1.5" onClick={toggleDiscussion} size="sm" variant="ghost">
                 <MessageSquare /> Discussion
               </Button>
               {sections.changes && (
