@@ -284,7 +284,8 @@ pub(super) async fn already_seeded(
             (public.is_none() && updates.is_none())
                 || repos.repository(&user.handle, "relay").await?.is_some()
         }
-        (None, None) => showcase,
+        (None, None) if !showcase => return Ok(false),
+        (None, None) => true,
     };
     if was_showcase != showcase || (showcase && existing.is_some_and(|user| user != owner)) {
         return Err(ApiError::internal_message(
