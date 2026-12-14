@@ -14,7 +14,7 @@ use super::{
 #[cfg(any(test, feature = "test-support"))]
 use crate::db::locks::{RepositoryLock, lock_repository};
 #[cfg(feature = "seeding")]
-use crate::db::sql::{PgConnExt, RowExt};
+use crate::db::sql::{IntColExt, PgConnExt, RowExt};
 #[cfg(any(test, feature = "test-support"))]
 use scope_domain::{
     repository::Repository,
@@ -228,6 +228,37 @@ impl AdminStore {
                 [showcase.into()],
             )
             .await
+    }
+
+    #[cfg(feature = "seeding")]
+    pub async fn next_seed_upload_operation(
+        &self,
+        request_id: &str,
+        uploader_id: &str,
+        operation_id: &str,
+        now_unix: u64,
+    ) -> Result<String, PostgresError> {
+        self.db
+            .pg_scalar(
+                "WITH expired AS (
+                    SELECT operation_id FROM scope_request_media_attachments
+                    WHERE request_id = $1 AND uploader_user_id = $2
+                      AND starts_with(operation_id, $3)
+                      AND state = 'Prepared' AND upload_expires_at_unix <= $4
+                 )
+                 SELECT $3 || attempt
+                 FROM generate_series(1, (SELECT count(*) + 1 FROM expired)) AS attempt
+                 WHERE NOT EXISTS (SELECT 1 FROM expired WHERE operation_id = $3 || attempt)
+                 ORDER BY attempt LIMIT 1",
+                [
+                    request_id.into(),
+                    uploader_id.into(),
+                    format!("{operation_id}_").into(),
+                    now_unix.to_i64("seed upload time")?.into(),
+                ],
+            )
+            .await?
+            .ok_or_else(|| PostgresError::internal_message("No available seed upload operation"))
     }
 
     #[cfg(feature = "seeding")]
@@ -455,13 +486,12 @@ async fn replace_catalog(
     catalog: CatalogFixture,
 ) -> Result<(), PostgresError> {
     let tx = db.begin().await?;
-    let tables = tx
+    let catalog_tables = tx
         .pg_one(
             "
-                SELECT string_agg(
-                    format('%I.%I', schemaname, tablename),
-                    ', ' ORDER BY tablename
-                ) AS tables
+                SELECT (SELECT showcase FROM dev_seed_profile) AS showcase,
+                       string_agg(format('%I.%I', schemaname, tablename), ', ' ORDER BY tablename) AS tables,
+                       string_agg(format('EXISTS (SELECT 1 FROM %I.%I)', schemaname, tablename), ' OR ') AS populated
                 FROM pg_tables
                 WHERE schemaname = current_schema()
                   AND left(tablename, 6) = 'scope_'
@@ -470,10 +500,28 @@ async fn replace_catalog(
             [],
         )
         .await?
-        .ok_or_else(|| PostgresError::internal_message("PostgreSQL did not list catalog tables"))?
-        .col::<String>("tables")?;
-    tx.execute_unprepared(&format!("TRUNCATE TABLE {tables} RESTART IDENTITY CASCADE"))
-        .await?;
+        .ok_or_else(|| PostgresError::internal_message("PostgreSQL did not list catalog tables"))?;
+    match catalog_tables.col::<Option<bool>>("showcase")? {
+        Some(false) => {
+            let tables = catalog_tables.col::<String>("tables")?;
+            tx.execute_unprepared(&format!("TRUNCATE TABLE {tables} RESTART IDENTITY CASCADE"))
+                .await?;
+        }
+        Some(true) => return Err(PostgresError::conflict("Cannot replace a local showcase.")),
+        None => {
+            let populated = catalog_tables.col::<String>("populated")?;
+            let has_data = tx
+                .pg_scalar::<bool>(format!("SELECT {populated}"), [])
+                .await?;
+            if has_data != Some(false) {
+                return Err(PostgresError::conflict(
+                    "Unrecognized local seed data. Use a fresh database or ./dev/scope-dev up --isolated.",
+                ));
+            }
+            tx.pg_run("INSERT INTO dev_seed_profile (showcase) VALUES (false)", [])
+                .await?;
+        }
+    }
     seed_catalog_rows(&tx, catalog, true).await?;
     Ok(tx.commit().await?)
 }

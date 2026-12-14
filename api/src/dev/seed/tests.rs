@@ -113,6 +113,8 @@ async fn showcase_keeps_edits_and_pins_the_complete_parent_tree_on_restart() {
         .insert_user_for_tests(other.clone())
         .await
         .unwrap();
+    assert!(seed(&state, seed_user(), false).await.is_err());
+    assert_eq!(metadata.admin().dev_seed_profile().await.unwrap(), None);
     seed(&state, seed_user(), true).await.unwrap();
     metadata
         .requests()
@@ -217,13 +219,16 @@ async fn existing_showcase_publishes_readable_sources_once_and_keeps_removals() 
             now_unix,
         };
     let now = unix_now().unwrap();
-    let expired = media
-        .prepare_request_attachment(prepare(format!("seed_relay_{filename}"), now - 172_800))
-        .await
-        .unwrap();
-    assert!(expired.attachment.upload_expires_at_unix < now);
+    for suffix in ["", "_1", "_3"] {
+        let operation = format!("seed_relay_{filename}{suffix}");
+        media
+            .prepare_request_attachment(prepare(operation, now - 172_800))
+            .await
+            .unwrap();
+    }
+    media.enqueue_expired_attachment_cleanup(now).await.unwrap();
     let resumed = media
-        .prepare_request_attachment(prepare(format!("seed_relay_{filename}_1"), now))
+        .prepare_request_attachment(prepare(format!("seed_relay_{filename}_2"), now))
         .await
         .unwrap();
     let original = requests
@@ -253,11 +258,10 @@ async fn existing_showcase_publishes_readable_sources_once_and_keeps_removals() 
         requests.request_by_id(id).await.unwrap().unwrap(),
         published
     );
-    let mut uploads = media
+    let uploads = media
         .list_request_attachments_for_viewer(id, Some(CONTRIBUTOR_ID))
         .await
         .unwrap();
-    uploads.retain(|file| file.id != expired.attachment.id);
     assert_eq!(uploads, visible);
     let now = unix_now().unwrap();
     for index in 0..visible.len() {

@@ -176,21 +176,23 @@ async fn upload(
         size_bytes: bytes.len() as u64,
         sha256: hex::encode(Sha256::digest(bytes)),
     };
-    let mut attempt = 0;
-    let Json(prepared) = loop {
-        match request_attachments::prepare(
+    let prepare = |input| {
+        request_attachments::prepare(
             State(state.clone()),
             Path((owner.handle.clone(), "relay".into(), DELIVERY.into())),
-            WithBody(ScopeUser(author.clone()), Json(input.clone())),
+            WithBody(ScopeUser(author.clone()), Json(input)),
         )
-        .await
-        {
-            Err(error) if error.code == scope_api_contract::ErrorCode::AttachmentUploadExpired => {
-                attempt += 1;
-                input.operation_id = format!("seed_relay_{filename}_{attempt}");
-            }
-            result => break result?,
+    };
+    let Json(prepared) = match prepare(input.clone()).await {
+        Err(error) if error.code == scope_api_contract::ErrorCode::AttachmentUploadExpired => {
+            input.operation_id = state
+                .metadata
+                .admin()
+                .next_seed_upload_operation(DELIVERY, &author.id, &input.operation_id, unix_now()?)
+                .await?;
+            prepare(input).await?
         }
+        result => result?,
     };
     if prepared.attachment.state != RequestAttachmentState::Prepared {
         return Ok(prepared.attachment.id);
