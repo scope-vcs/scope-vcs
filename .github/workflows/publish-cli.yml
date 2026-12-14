@@ -72,7 +72,7 @@ jobs:
           TAG: ${{ steps.published.outputs.tag }}
         run: |
           mapfile -t artifacts < <(jq -r '.targets[].artifact | "cli/dist/" + .' cli/distribution/targets.json)
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Scope CLI ${TAG#cli-}" \
             --notes "Scope CLI built from $GITHUB_SHA. Install with the commands at https://scopevcs.com." \
             --latest=false \

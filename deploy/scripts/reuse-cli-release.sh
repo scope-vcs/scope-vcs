@@ -11,6 +11,12 @@ refuse() {
   exit 1
 }
 
+tag_sha="$(gh api "repos/$repository/git/ref/tags/$tag" --jq '.object.sha')"
+if [[ "$tag_sha" != "$source_sha" ]]; then
+  echo "CLI tag $tag points to $tag_sha, expected $source_sha" >&2
+  exit 1
+fi
+
 if ! release="$(gh release view "$tag" --repo "$repository" --json assets,isDraft 2>/dev/null)"; then
   echo "exists=false"
   exit 0

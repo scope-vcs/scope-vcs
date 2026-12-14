@@ -7,7 +7,29 @@ import test from 'node:test';
 import manifest from '../../.github/deployment-services.json' with { type: 'json' };
 import distribution from '../../cli/distribution/targets.json' with { type: 'json' };
 import { posixInstallScript, windowsInstallScript } from '../../web/src/server/cli-installer-scripts.ts';
-import { cliReleaseManifest } from './cli-release-manifest.mjs';
+import { cliReleaseManifest, cliReleaseTag } from './cli-release-manifest.mjs';
+
+test('a missing release can be published only against its original tag commit', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'scope-cli-tag-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const sourceSha = 'a'.repeat(40);
+  const tag = cliReleaseTag(sourceSha);
+  writeFileSync(join(root, 'gh'), `#!/bin/bash
+    [[ "$1" == api && "$2" == "repos/test/scope/git/ref/tags/${tag}" && -n "$TAG_SHA" ]] || exit 1
+    echo "$TAG_SHA"
+  `, { mode: 0o755 });
+  const check = sha => spawnSync('bash', [
+    new URL('./reuse-cli-release.sh', import.meta.url).pathname, tag, join(root, 'manifest'),
+  ], {
+    encoding: 'utf8',
+    env: { PATH: `${root}:/usr/bin`, GITHUB_REPOSITORY: 'test/scope', GITHUB_SHA: sourceSha, TAG_SHA: sha },
+  });
+  assert.notEqual(check('').status, 0);
+  assert.notEqual(check('b'.repeat(40)).status, 0);
+  const matching = check(sourceSha);
+  assert.equal(matching.status, 0, matching.stderr);
+  assert.equal(matching.stdout.trim(), 'exists=false');
+});
 
 test('CLI deployment is recorded only after the pinned web rollout serves both installers', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'scope-activate-cli-'));
