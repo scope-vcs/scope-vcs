@@ -161,7 +161,7 @@ pub(super) async fn frontiers<C: ConnectionTrait>(
     Ok((incarnation, frontiers))
 }
 
-pub(super) fn frontier_oid<'a>(
+pub(in crate::db) fn frontier_oid<'a>(
     incarnation: &str,
     frontiers: impl IntoIterator<Item = &'a Frontier>,
 ) -> Option<String> {

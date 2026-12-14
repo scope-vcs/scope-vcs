@@ -105,6 +105,11 @@ impl RuntimeBudgets {
         self.admit(&self.native_vcs_write, "Native VCS write").await
     }
 
+    #[cfg(test)]
+    pub(crate) fn close_native_reads(&self) {
+        self.native_vcs_read.close();
+    }
+
     pub(crate) async fn admit_native_vcs_read(&self) -> Result<RuntimePermit, ApiError> {
         self.admit(&self.native_vcs_read, "Native VCS object read")
             .await

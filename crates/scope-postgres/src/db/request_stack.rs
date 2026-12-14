@@ -6,7 +6,7 @@ use super::{
     request_rows::{request_by_id, save_request_row},
 };
 use crate::db::sql::IntColExt;
-use crate::db::sql::PgConnExt;
+use crate::db::sql::{PgConnExt, RowExt};
 use crate::error::PostgresError;
 use scope_domain::requests::{
     REQUEST_STACK_MAX_ANCESTORS, Request, RequestBase, RequestParentGitFacts,
@@ -79,6 +79,39 @@ impl RequestStore {
         let config: scope_domain::repo_config::RepoConfig =
             super::decode_json(repository.repo_config)?;
         super::native_vcs::view_mains(self.db.as_ref(), repo_id, config.views()).await
+    }
+
+    pub async fn retarget_revisions(
+        &self,
+        repo_id: &str,
+        candidates: Vec<(String, String, u64)>,
+    ) -> Result<BTreeMap<String, Option<String>>, PostgresError> {
+        let mut ids = Vec::new();
+        let mut heads = Vec::new();
+        let mut versions = Vec::new();
+        for (id, head, version) in candidates {
+            ids.push(id);
+            heads.push(head);
+            versions.push(version.to_i64("request base version")?);
+        }
+        self.db
+            .pg_all(
+                "SELECT request.id, CASE WHEN revision.parent_request_id IS NOT NULL
+                                        THEN revision.id END AS stacked_revision
+                 FROM unnest($1::text[], $2::text[], $3::bigint[]) AS candidate(id, head, version)
+                 JOIN scope_requests request ON request.id = candidate.id AND request.repo_id = $4
+                   AND request.head_oid = candidate.head AND request.base_version = candidate.version
+                   AND request.parent_request_id IS NULL
+                 JOIN LATERAL (
+                     SELECT id, new_head_oid, parent_request_id FROM scope_request_revisions
+                      WHERE request_id = request.id ORDER BY position DESC, id DESC LIMIT 1
+                 ) revision ON revision.new_head_oid = request.head_oid",
+                [ids.into(), heads.into(), versions.into(), repo_id.into()],
+            )
+            .await?
+            .iter()
+            .map(|row| Ok((row.col("id")?, row.col("stacked_revision")?)))
+            .collect()
     }
 
     pub async fn request_stack_children(

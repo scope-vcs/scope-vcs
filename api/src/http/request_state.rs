@@ -1,9 +1,11 @@
+mod retarget;
 use crate::{auth::Viewer, error::ApiError, persistence::unix_now, state::AppState};
 use axum::{
     Json,
     extract::{Path, Query, State},
     http::HeaderMap,
 };
+pub(crate) use retarget::{Retarget, RetargetCache};
 use scope_api_contract::{
     RequestAskerResponse, RequestChildrenPageResponse, RequestDetailResponse, RequestLinksResponse,
     RequestResolutionRollupResponse, RequestStateResponse, RequestSummaryResponse,
@@ -81,12 +83,13 @@ pub(crate) async fn load(
     repo_name: &str,
     request_id: &str,
 ) -> Result<RequestStateSnapshot, ApiError> {
-    state
+    let mut snapshot = state
         .metadata
         .requests()
         .request_state_snapshot(owner, repo_name, request_id, viewer_user_id)
-        .await
-        .map_err(Into::into)
+        .await?;
+    retarget::check(state, &mut snapshot).await?;
+    Ok(snapshot)
 }
 
 pub(crate) async fn diff_stat(

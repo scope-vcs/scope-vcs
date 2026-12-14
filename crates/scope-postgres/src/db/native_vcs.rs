@@ -47,9 +47,9 @@ pub use reads::{
 pub(super) use rebuild::release_request_objects;
 pub use replacement::NativeSlabReplacement;
 pub(super) use requests::{
-    Frontier, REPOSITORY_FRONTIERS_JSON, frontiers_from_json, latest_request_revision,
-    lineage_contains, main_oid, mains_from_frontiers, record_request_revision, repin_request_head,
-    view_main_oid, view_mains,
+    Frontier, REPOSITORY_FRONTIERS_JSON, frontier_oid, frontiers_from_json,
+    latest_request_revision, lineage_contains, main_oid, mains_from_frontiers,
+    record_request_revision, repin_request_head, view_main_oid, view_mains,
 };
 pub use requests::{NativeRequestRevision, NativeRequestUpload, NativeZoneOps, compose_ops};
 pub use retention::{NativeHistoryPrune, NativeHistoryRetention, NativeMergeHistory};

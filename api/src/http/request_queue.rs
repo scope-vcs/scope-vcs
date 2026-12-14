@@ -249,7 +249,7 @@ impl<'a> QueueSectionReads<'a> {
         let viewer_user_id = self.viewer_user_id;
         let requests = rows
             .into_iter()
-            .map(|row| {
+            .map(|mut row| {
                 let author = recorded_actor_response(row.request.author_user_id.as_deref(), users)?;
                 let claimer = row
                     .claim
@@ -257,8 +257,7 @@ impl<'a> QueueSectionReads<'a> {
                     .map(|claim| request_actor_summary_response(&claim.claimer_user_id, users))
                     .transpose()?;
                 let activity_version = row.request.activity_version;
-                let request_id = row.request.id.clone();
-                let facts = reads.take_facts(&request_id);
+                let facts = reads.take_facts(&mut row.request);
                 let viewer = RequestViewer::new(repo.access.clone(), viewer_user_id, false);
                 let parent_request_id = match &facts.parent {
                     Some(RequestStackParent::Available { request }) => Some(request.id.clone()),

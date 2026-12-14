@@ -1,6 +1,8 @@
 use super::{
     extract::{ActorJson, WithBody},
+    request_state::Retarget,
     requests::referenced_request_ids,
+    responses::RequestGateOutcomes,
 };
 use crate::{
     after_commit::AfterCommit,
@@ -15,8 +17,8 @@ use scope_api_contract::{
     EditRequestLinksRequest, LinkedRequestResponse, RequestDetailResponse, RequestLinksResponse,
 };
 use scope_domain::requests::{
-    RequestChecksOutcome, RequestReviewsOutcome, RequestViewer, VisibleLinkedRequest,
-    request_mergeability,
+    RequestChecksOutcome, RequestMergeSubject, RequestReviewsOutcome, RequestViewer,
+    VisibleLinkedRequest, request_list_mergeability,
 };
 use scope_postgres::db::RequestStateSnapshot;
 
@@ -66,13 +68,51 @@ pub(crate) async fn response(
             reviews_outcomes(state, repo_id, views, &heads).await?,
         )
     };
-    let linked = |linked: &VisibleLinkedRequest| {
-        let request = &linked.request;
-        let viewer = RequestViewer::new(
+    let viewer = |linked: &VisibleLinkedRequest| {
+        RequestViewer::new(
             snapshot.repository.access.clone(),
             snapshot.viewer_user_id.as_deref(),
             linked.viewer_is_invitee,
-        );
+        )
+    };
+    let outcomes = |id: &str| RequestGateOutcomes {
+        checks: checks
+            .get(id)
+            .copied()
+            .unwrap_or(RequestChecksOutcome::NotEvaluated),
+        reviews: reviews
+            .get(id)
+            .copied()
+            .unwrap_or(RequestReviewsOutcome::Clear),
+    };
+    let candidates = links
+        .shown()
+        .filter_map(|linked| {
+            let request = linked.readable_change()?;
+            Retarget::candidate(
+                &snapshot.repository,
+                &request.id,
+                request.change.as_ref(),
+                RequestMergeSubject::new(request, &snapshot.view_mains),
+                &viewer(linked),
+                outcomes(&request.id),
+            )
+        })
+        .collect();
+    let statuses = Retarget::statuses(
+        state,
+        &snapshot.repository,
+        snapshot.current_main_oid.as_deref(),
+        candidates,
+    )
+    .await;
+    let linked = |linked: &VisibleLinkedRequest| {
+        let request = &linked.request;
+        let mut subject = RequestMergeSubject::new(request, &snapshot.view_mains);
+        if let Some(status) = statuses.get(&request.id) {
+            subject.stack_status = Some(*status);
+        }
+        let outcomes = outcomes(&request.id);
         Ok::<_, ApiError>(LinkedRequestResponse {
             id: request.id.clone(),
             handle: request.handle(),
@@ -81,19 +121,12 @@ pub(crate) async fn response(
                 request.author_user_id.as_deref(),
                 &snapshot.users,
             )?,
-            status: request_mergeability(
-                request,
-                &snapshot.view_mains,
-                &viewer,
+            status: request_list_mergeability(
+                subject,
+                &viewer(linked),
                 views,
-                checks
-                    .get(&request.id)
-                    .copied()
-                    .unwrap_or(RequestChecksOutcome::NotEvaluated),
-                reviews
-                    .get(&request.id)
-                    .copied()
-                    .unwrap_or(RequestReviewsOutcome::Clear),
+                outcomes.checks,
+                outcomes.reviews,
                 snapshot.repository.record.lifecycle_state,
             )
             .status

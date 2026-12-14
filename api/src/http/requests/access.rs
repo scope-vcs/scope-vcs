@@ -1,5 +1,6 @@
 use crate::{
     error::ApiError,
+    http::request_state::Retarget,
     http::responses::{RequestGateOutcomes, RequestMains, request_response},
     state::AppState,
 };
@@ -10,8 +11,8 @@ use scope_api_contract::{
 };
 use scope_domain::{
     repository::access::{RepositoryAccess, RepositoryAccessContext},
-    requests::{Request, RequestViewer, request_policy},
-    views::{ViewId, Views},
+    requests::{Request, RequestMergeSubject, RequestViewer, request_policy},
+    views::ViewId,
 };
 use scope_postgres::db::RepositoryReadPolicy;
 
@@ -89,7 +90,7 @@ pub(crate) fn request_invitee_response(
     }
 }
 
-pub(crate) async fn request_viewer<'a>(
+async fn request_viewer<'a>(
     state: &AppState,
     request_id: &str,
     access: RepositoryAccess,
@@ -124,7 +125,7 @@ pub(super) async fn request_summary_for_user(
     state: &AppState,
     repo: &RepositoryAccessContext,
     viewer_user_id: &str,
-    request: Request,
+    mut request: Request,
     current_main_oid: Option<String>,
 ) -> Result<RequestSummaryResponse, ApiError> {
     let viewer = request_viewer(
@@ -134,25 +135,7 @@ pub(super) async fn request_summary_for_user(
         Some(viewer_user_id),
     )
     .await?;
-    request_response_for_viewer(
-        state,
-        request,
-        viewer,
-        &repo.views,
-        current_main_oid,
-        repo.record.lifecycle_state,
-    )
-    .await
-}
-
-pub(super) async fn request_response_for_viewer(
-    state: &AppState,
-    request: Request,
-    viewer: RequestViewer<'_>,
-    views: &Views,
-    current_main_oid: Option<String>,
-    repository_lifecycle: scope_domain::repository::RepoLifecycleState,
-) -> Result<RequestSummaryResponse, ApiError> {
+    let views = &repo.views;
     let policy = request_policy(&request, viewer.clone(), views);
     let invitees = if policy.invitees_visible {
         state
@@ -179,6 +162,23 @@ pub(super) async fn request_response_for_viewer(
         .requests()
         .request_view_mains(&request.repo_id)
         .await?;
+    let outcomes = RequestGateOutcomes { checks, reviews };
+    if policy.change_visible
+        && let Some(child) = Retarget::candidate(
+            repo,
+            &request.id,
+            request.change.as_ref(),
+            RequestMergeSubject::new(&request, &view_mains),
+            &viewer,
+            outcomes,
+        )
+        && let Some(status) =
+            Retarget::statuses(state, repo, current_main_oid.as_deref(), vec![child])
+                .await
+                .remove(&request.id)
+    {
+        request.change_mut()?.stack_status = status;
+    }
     request_response(
         request,
         viewer,
@@ -188,7 +188,7 @@ pub(super) async fn request_response_for_viewer(
             view_mains: &view_mains,
         },
         invitees,
-        RequestGateOutcomes { checks, reviews },
-        repository_lifecycle,
+        outcomes,
+        repo.record.lifecycle_state,
     )
 }
