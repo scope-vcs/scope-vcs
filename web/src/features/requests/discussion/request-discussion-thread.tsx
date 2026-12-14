@@ -86,7 +86,7 @@ export const RequestDiscussionThread = memo(function RequestDiscussionThread({
     postReply,
     quotedReply,
     replyError,
-    setQuoteId,
+    setQuotedReply,
     unreadContentFullyExposed,
   } = useRequestDiscussionReplies({
     actions: requestDiscussionThreadActions,
@@ -169,8 +169,8 @@ export const RequestDiscussionThread = memo(function RequestDiscussionThread({
   }, [availableReplies, collapsed, discussion.id, loadReplyTarget, onExpandedChange])
 
   useEffect(() => {
-    if (!composerOpen) setQuoteId(null)
-  }, [composerOpen, setQuoteId])
+    if (!composerOpen) setQuotedReply(null)
+  }, [composerOpen, setQuotedReply])
 
   useEffect(() => {
     if (!collapsed || !replyRegionRef.current?.contains(document.activeElement)) return
@@ -185,6 +185,11 @@ export const RequestDiscussionThread = memo(function RequestDiscussionThread({
   }, [collapsed, composerOpen, discussion.id, onCloseComposer])
 
   function openComposer() {
+    if (composerOpen) {
+      const editor = document.getElementById(`discussion-${discussion.id}`)?.querySelector('textarea')
+      editor?.focus()
+      editor?.form?.scrollIntoView({ block: 'nearest' })
+    }
     onExpandedChange(discussion.id, true)
     onOpenComposer(discussion.id)
   }
@@ -211,7 +216,10 @@ export const RequestDiscussionThread = memo(function RequestDiscussionThread({
 
   const rootUnread =
     discussion.unread_count > 0 && discussion.opened_position > discussion.read_through_position
-  const replyCount = Math.max(discussion.reply_count, availableReplies.length)
+  const visibleReplies = composerOpen && canPostReply
+    ? availableReplies.filter((reply) => reply.pending !== 'failed')
+    : availableReplies
+  const replyCount = Math.max(discussion.reply_count, visibleReplies.length)
   const hasReplies = replyCount > 0
   const replyRegionId = `discussion-${discussion.id}-replies`
 
@@ -239,7 +247,7 @@ export const RequestDiscussionThread = memo(function RequestDiscussionThread({
         discussionId={discussion.id}
         recipient={discussionAuthorName(discussion.author)}
         onCancel={() => onCloseComposer(discussion.id)}
-        onCancelQuote={() => setQuoteId(null)}
+        onCancelQuote={() => setQuotedReply(null)}
         onSubmit={submitReply}
         quote={quotedReply ? {
           author: discussionAuthorName(quotedReply.author),
@@ -256,7 +264,7 @@ export const RequestDiscussionThread = memo(function RequestDiscussionThread({
 
   return (
     <article
-      className="request-discussion-thread min-w-0 scroll-mt-32 border-t border-border py-3 first:border-0 last:pb-1"
+      className="request-discussion-thread min-w-0 scroll-mt-4 pt-4 pb-2"
       id={`discussion-${discussion.id}`}
     >
       {rootUnread ? <RequestDiscussionUnreadBoundary /> : null}
@@ -280,36 +288,34 @@ export const RequestDiscussionThread = memo(function RequestDiscussionThread({
             <span className="text-xs text-muted-foreground">Posting…</span>
           ) : null}
           {discussion.pending === 'failed' ? <Badge variant="danger">Failed to post</Badge> : null}
+          {hasReplies ? (
+            <button
+              aria-controls={replyRegionId}
+              aria-expanded={!collapsed}
+              aria-label={`${collapsed ? 'Show' : 'Hide'} ${replyCount} ${replyCount === 1 ? 'reply' : 'replies'}`}
+              className="inline-flex min-h-6 max-w-full items-center gap-1 rounded-md px-2 text-left text-xs text-muted-foreground transition-colors hover:bg-muted/35 hover:text-foreground"
+              onClick={toggleReplies}
+              ref={disclosureRef}
+              type="button"
+            >
+              <ChevronDown
+                aria-hidden="true"
+                className={`size-3.5 shrink-0 transition-transform duration-200 ${collapsed ? '-rotate-90' : ''}`}
+              />
+              <span className="shrink-0 font-medium">
+                {replyCount} {replyCount === 1 ? 'reply' : 'replies'}
+              </span>
+            </button>
+          ) : null}
         </RequestDiscussionByline>
         {reference ?? (discussion.anchor ? (
           <RequestDiscussionAnchor anchor={discussion.anchor} discussionId={discussion.id} params={params} />
         ) : null)}
 
         <RequestDiscussionMarkdown
-          className={`mt-1 ${REQUEST_DISCUSSION_CONTENT_CLASS} ${inDiff ? 'text-sm leading-[1.55]' : 'text-[15px] leading-[1.52]'}`}
+          className={`mt-1 ${REQUEST_DISCUSSION_CONTENT_CLASS} ${inDiff ? 'text-sm leading-[1.55]' : 'text-[15px] leading-6'}`}
           source={discussion.body_markdown}
         />
-
-        {hasReplies ? (
-          <button
-            aria-controls={replyRegionId}
-            aria-expanded={!collapsed}
-            aria-label={`${collapsed ? 'Show' : 'Hide'} ${replyCount} ${replyCount === 1 ? 'reply' : 'replies'}`}
-            className="-ml-2 mt-1 flex min-h-8 max-w-full items-center gap-1 rounded-md px-2 text-left text-xs text-muted-foreground transition-colors hover:bg-muted/35 hover:text-foreground"
-            onClick={toggleReplies}
-            ref={disclosureRef}
-            type="button"
-          >
-            <ChevronDown
-              aria-hidden="true"
-              className={`size-3.5 shrink-0 transition-transform duration-200 ${collapsed ? '-rotate-90' : ''}`}
-            />
-            <span className="shrink-0 font-medium text-foreground">
-              {collapsed ? '' : 'Hide '}
-              {replyCount} {replyCount === 1 ? 'reply' : 'replies'}
-            </span>
-          </button>
-        ) : null}
 
         <div
           aria-hidden={collapsed}
@@ -319,8 +325,8 @@ export const RequestDiscussionThread = memo(function RequestDiscussionThread({
           ref={replyRegionRef}
         >
           <div className="min-h-0 overflow-hidden">
-            {availableReplies.length > 0 || hasOlderReplies ? (
-              <div className="mt-1 ml-1 border-l-2 border-border px-1 pb-1 pl-3 min-[701px]:pl-5">
+            {visibleReplies.length > 0 || hasOlderReplies ? (
+              <div className="ml-2 pb-1 pl-2 min-[701px]:pl-4">
                 {hasOlderReplies ? (
                   <button
                     className="mb-2 inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground disabled:cursor-wait disabled:opacity-70"
@@ -335,11 +341,10 @@ export const RequestDiscussionThread = memo(function RequestDiscussionThread({
                 ) : null}
                 <RequestDiscussionReplyList
                   canReply={canPostReply}
-                  composer={composer}
                   quoteId={quotedReply?.id}
                   discussionCreatedAtUnix={discussion.created_at_unix}
                   onQuote={(quoted) => {
-                    setQuoteId(quoted.id)
+                    setQuotedReply(quoted)
                     openComposer()
                   }}
                   onRetry={(failedReply) =>
@@ -351,7 +356,7 @@ export const RequestDiscussionThread = memo(function RequestDiscussionThread({
                     })
                   }
                   readThroughPosition={discussion.read_through_position}
-                  replies={availableReplies}
+                  replies={visibleReplies}
                   showUnreadBoundary={
                     discussion.unread_count > 0 && !rootUnread && unreadContentFullyExposed
                   }
@@ -368,7 +373,7 @@ export const RequestDiscussionThread = memo(function RequestDiscussionThread({
           </div>
         </div>
 
-        {!quotedReply && composer}
+        {composer}
         {!composer && (
           <div className="-ml-2 flex flex-wrap items-center gap-x-1 empty:hidden">
             {canPostReply ? (

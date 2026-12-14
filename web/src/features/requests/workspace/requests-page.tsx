@@ -228,18 +228,18 @@ function RequestWorkspaceContent({
         <RequestWorkspaceSidebar
           search={(
             <label className="request-workspace-search">
-              <Search aria-hidden className="size-4 shrink-0" />
+              <Search aria-hidden className="size-3.5 shrink-0" />
               <input
                 aria-label="Search requests"
-                className="min-w-0 flex-1 text-foreground outline-none"
+                className="min-w-0 flex-1 bg-transparent text-foreground outline-none placeholder:text-muted-foreground"
                 onChange={(event) => setQuery(event.target.value)}
                 maxLength={QUEUE_SEARCH_LIMIT}
-                placeholder="Filter requests"
+                placeholder="Filter"
                 ref={input}
                 type="search"
                 value={query}
               />
-              {!changes && !query && <kbd>/</kbd>}
+              {!changes && !query && <kbd className="request-workspace-search-key">/</kbd>}
             </label>
           )}
           searching={Boolean(search)}
@@ -269,12 +269,12 @@ function RequestWorkspaceContent({
           params={params}
           pendingId={pendingId}
           selectedId={selectedId}
-          footer={feedbackAction || options.length > 1 || isSignedIn ? (
+          create={scope && isSignedIn && repo.lifecycle_state === 'Ready' ? (
+            <RequestCreateDialog compact kind={maintainer ? 'ask' : 'draft'} params={params} scope={scope} view={view} />
+          ) : null}
+          footer={feedbackAction || options.length > 1 ? (
             <>
               {options.length > 1 && <RepoViewingAsPicker compact />}
-              {scope && isSignedIn && repo.lifecycle_state === 'Ready' && (
-                <RequestCreateDialog kind={maintainer ? 'ask' : 'draft'} params={params} scope={scope} view={view} />
-              )}
               {feedbackAction}
             </>
           ) : null}

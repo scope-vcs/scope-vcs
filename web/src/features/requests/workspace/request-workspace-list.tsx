@@ -13,7 +13,7 @@ import { useStableCallback } from '@/lib/use-stable-callback'
 import { useUnixClock } from '@/lib/use-unix-clock'
 import { cn } from '@/lib/utils'
 import { Link } from '@tanstack/react-router'
-import { Check, ChevronRight, LoaderCircle, Undo2, UserRound, UserRoundMinus } from 'lucide-react'
+import { Check, ChevronRight, Ellipsis, LoaderCircle, Undo2, UserRound, UserRoundMinus } from 'lucide-react'
 import { memo, useRef, useState, type CSSProperties } from 'react'
 import type { RequestAttentionCommand } from './request-attention-api'
 import { RequestStatusGlyph } from '../detail/request-status-glyph'
@@ -138,11 +138,11 @@ export function RequestWorkspaceList({
     <div className="request-workspace-rows">
       {rows}
       {!items.length && (
-        <p className="py-2 pr-4 pl-(--request-workspace-row-inset) text-[13px] text-muted-foreground">{emptyLabel}</p>
+        <p className="request-workspace-empty">{emptyLabel}</p>
       )}
       {hasMore && (
         <Button
-          className="mx-auto mt-2 mb-3"
+          className="request-workspace-load-more"
           aria-busy={loading}
           disabled={loading}
           onClick={onLoadMore}
@@ -205,6 +205,7 @@ const RequestWorkspaceRow = memo(function RequestWorkspaceRow({
   stackOpen: boolean
 }) {
   const hydrated = useHydrated()
+  const [showActions, setShowActions] = useState(false)
   const stackPressBounds = useRef<DOMRect | null>(null)
   const { request, attention, author } = item
   const selected = selectedId === request.id
@@ -232,7 +233,7 @@ const RequestWorkspaceRow = memo(function RequestWorkspaceRow({
     },
     { action: 'release', label: 'Release', icon: UserRoundMinus, visible: attention.can_release },
   ] as const
-  const actionCount = actions.filter(({ visible }) => visible).length + Number(canSetAside)
+  const hasActions = actions.some(({ visible }) => visible)
   const link = {
     onClick: () => {
       if (attention.reason === 'snooze_expired') onAction(item, { action: 'acknowledge' })
@@ -255,7 +256,6 @@ const RequestWorkspaceRow = memo(function RequestWorkspaceRow({
       data-stack-folded={(descendants.length > 0 && !stackOpen) || undefined}
       style={
         {
-          '--row-action-count': actionCount,
           '--stack-depth': placement.depth,
           '--reveal-order': revealOrder,
         } as CSSProperties
@@ -302,7 +302,18 @@ const RequestWorkspaceRow = memo(function RequestWorkspaceRow({
             )}
           </RequestTitleTooltip>
           <RequestRowAge attentionAtUnix={item.attention_at_unix} hot={hot} />
-          {actionCount > 0 && (
+          {hasActions && (
+            <button
+              aria-expanded={showActions}
+              aria-label={`Actions for ${request.title}`}
+              className="request-workspace-action-toggle"
+              onClick={() => setShowActions(!showActions)}
+              type="button"
+            >
+              <Ellipsis aria-hidden className="size-4" />
+            </button>
+          )}
+          {hasActions && (
             <fieldset className="request-workspace-row-actions">
               <legend className="sr-only">Request {request.id} actions</legend>
               {canSetAside && (

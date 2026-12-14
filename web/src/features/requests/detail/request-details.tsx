@@ -69,9 +69,9 @@ function RequestDetails({ actions, children, loadRatings, onRate, params, rating
   })
   return (
     <div className="text-[13px]">
-      <details open>
-        <summary>Request</summary>
-        <div className="py-1 sm:pl-4">
+      <details className="group/section" open>
+        <summary><ChevronDown aria-hidden className="size-4 shrink-0 -rotate-90 group-open/section:rotate-0" />Request</summary>
+        <div className="py-1 sm:pl-6">
           {request.permissions.can_edit_identity && <EditTitle actions={actions} key={request.title} request={request} />}
           {!request.ask || request.author_user_id ? (
             <DetailsRow label="Author">{requestAuthorRoleLabel(request)}</DetailsRow>
@@ -113,12 +113,12 @@ function RequestDetails({ actions, children, loadRatings, onRate, params, rating
         </div>
       </details>
       {request.change && request.permissions.can_read_change && (
-        <details>
-          <summary>Git and checkout</summary>
+        <details className="group/section">
+          <summary><ChevronDown aria-hidden className="size-4 shrink-0 -rotate-90 group-open/section:rotate-0" />Git and checkout</summary>
           <ChangeDetails change={request.change} detail={detail} />
         </details>
       )}
-      <div className="mt-2 flex flex-wrap items-center gap-1">
+      <div className="mt-2 flex flex-wrap items-center gap-1 sm:pl-3.5">
         {workspace && attention?.can_restore && <Button disabled={workspace.pending} onClick={() => workspace.act({ action: 'restore' })} size="sm" type="button" variant="ghost">Restore</Button>}
         {workspace && attention?.can_set_aside && <Button disabled={workspace.pending} onClick={() => workspace.act({ action: 'settle' })} size="sm" type="button" variant="ghost">Set aside</Button>}
         {children}
@@ -131,7 +131,7 @@ function ChangeDetails({ change, detail }: { change: RequestChangeResponse; deta
   const { request, stack_navigation: { parent } } = detail
   const reviewBase = change.base.kind === 'main' ? change.base.review_base_oid : change.base.head_oid
   return (
-    <div className="py-1 sm:pl-4">
+    <div className="py-1 sm:pl-6">
       <DetailsRow action={<CopyButton label="branch" value={change.branch_name} />} label="Branch">
         <code title={change.branch_name}>{change.branch_name}</code>
       </DetailsRow>

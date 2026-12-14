@@ -40,20 +40,17 @@ export function RequestWorkspaceAsks({
   const hidden = total - shown
   return (
     <section aria-labelledby="request-workspace-asks-label" className="request-workspace-asks">
-      <h2 className="request-workspace-group-label text-muted-foreground" id="request-workspace-asks-label">
-        <span>Asks</span>
-        {page ? <span className="tabular-nums">{total}</span> : null}
+      <h2 className="request-workspace-group-label" id="request-workspace-asks-label">
+        <span className="request-workspace-group-name">Asks</span>
+        {page ? <span className="request-workspace-group-count">{total}</span> : null}
       </h2>
       <div className="request-workspace-rows">
         {loaded.slice(0, shown).map((item) => (
           <RequestWorkspaceAsk item={item} key={item.id} params={params} selected={item.id === selectedId} />
         ))}
         {error && (
-          <div
-            className="flex items-center gap-2 py-3 pr-4 pl-(--request-workspace-row-inset) text-xs text-danger-strong"
-            role="alert"
-          >
-            <p className="min-w-0 flex-1">Could not load asks. Try again.</p>
+          <div className="request-workspace-notice" role="alert">
+            <p>Could not load asks.</p>
             <Button onClick={onRetry} size="sm" type="button" variant="ghost">
               Try again
             </Button>

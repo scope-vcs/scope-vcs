@@ -69,7 +69,7 @@ export function RequestDiscussionMarkdown({
   return (
     <SafeMarkdown
       className={cn(
-        'min-w-0 text-base leading-6 [overflow-wrap:anywhere] [&>:first-child]:mt-0 [&>:last-child]:mb-0',
+        'min-w-0 text-[15px] leading-6 [overflow-wrap:anywhere] [&>:first-child]:mt-0 [&>:last-child]:mb-0',
         className,
       )}
       components={components}

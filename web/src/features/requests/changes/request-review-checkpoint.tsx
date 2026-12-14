@@ -1,6 +1,6 @@
 import type { RequestStateResponse } from '@/api/types.generated'
 import { Button } from '@/components/ui/button'
-import { shortOid } from '@/lib/short-oid'
+import { useHydrated } from '@/lib/use-hydrated'
 import { useState } from 'react'
 
 export type ReviewRevision = { id: string; head: string; storageKey: string }
@@ -29,6 +29,7 @@ export function ReviewCheckpoint({ revision, onReview }: {
 }) {
   const [reviewed, setReviewed] = useState(() => readReview(revision))
   const [failed, setFailed] = useState(false)
+  const saved = useHydrated() && reviewed === revision.id
   function save() {
     try {
       localStorage.setItem(revision.storageKey, revision.id)
@@ -41,17 +42,17 @@ export function ReviewCheckpoint({ revision, onReview }: {
     onReview?.(revision.id)
   }
   return (
-    <span className="inline-flex flex-wrap items-center gap-2 text-xs">
+    <span className="ml-auto inline-flex min-w-0 flex-wrap items-center justify-end gap-2 text-xs">
       {failed && <span className="text-danger-strong" role="alert">Could not save your review on this device.</span>}
       <Button
-        aria-disabled={reviewed === revision.id}
-        onClick={reviewed === revision.id ? undefined : save}
+        aria-disabled={saved}
+        onClick={saved ? undefined : save}
         size="sm"
         title="Saved in this browser only"
         type="button"
         variant="secondary"
       >
-        {reviewed === revision.id ? 'Reviewed on this device' : `Mark reviewed · ${shortOid(revision.head)}`}
+        {saved ? <span>Reviewed<span className="max-sm:sr-only"> on this device</span></span> : 'Mark reviewed'}
       </Button>
     </span>
   )

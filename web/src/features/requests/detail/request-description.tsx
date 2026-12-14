@@ -22,24 +22,26 @@ export function RequestDescription({
   const editing = editorMinHeight !== null
 
   return (
-    <section className="relative min-w-0 max-w-[calc(52rem+2*var(--app-inset))] px-(--app-inset) pb-6">
-      {canEdit && !editing ? (
-        <Button
-          aria-label="Edit description"
-          className="absolute top-0 right-3 text-muted-foreground lg:right-5"
-          onClick={() => {
-            setError(null)
-            setEditorMinHeight(renderedRef.current?.offsetHeight ?? 0)
-          }}
-          size="icon-sm"
-          title="Edit description"
-          type="button"
-          variant="ghost"
-        >
-          <Pencil />
-        </Button>
-      ) : null}
-
+    <section className="min-w-0 px-(--app-inset) pb-7">
+      <div className="mb-2 flex items-center gap-2">
+        <h2 className="text-base font-semibold tracking-tight">{ask && !description && !editing ? 'Request' : 'Description'}</h2>
+        {canEdit && !editing ? (
+          <Button
+            aria-label="Edit description"
+            className="text-muted-foreground pointer-coarse:size-11"
+            onClick={() => {
+              setError(null)
+              setEditorMinHeight(renderedRef.current?.offsetHeight ?? 0)
+            }}
+            size="icon-sm"
+            title="Edit description"
+            type="button"
+            variant="ghost"
+          >
+            <Pencil />
+          </Button>
+        ) : null}
+      </div>
       {editing ? (
         <RequestAttachmentEditor
           autoFocus
@@ -68,7 +70,7 @@ export function RequestDescription({
           target="description"
         />
       ) : (
-        <div className={canEdit ? 'pr-9' : undefined} ref={renderedRef}>
+        <div className="max-w-[72ch] text-[15px] [&_:is(h1,h2,h3)]:text-[15px] [&_:is(h1,h2,h3)]:tracking-tight" ref={renderedRef}>
           {description ? (
             <RequestDiscussionMarkdown priorityAttachments={2} source={description} />
           ) : ask ? (

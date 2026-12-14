@@ -5,6 +5,7 @@ import type {
   RequestRevisionCommitResponse,
 } from '@/api/types.generated'
 import type { LoadRequestRevisionDiffInput } from '@/api/requests'
+import { Select } from '@/components/ui/select'
 import { DiffStatSummary } from '@/components/diff-stat'
 import { historyCommitTitle } from '@/features/history/history-row-labels'
 import { diffStatOfFiles } from '@/lib/diff-stat'
@@ -22,7 +23,7 @@ import {
 import { shortOid } from '@/lib/short-oid'
 import { useReviewFileDiffResource } from '@/features/review/review-file-diff-resource'
 import { useCachedResource } from '@/lib/use-cached-resource'
-import { AbsoluteTimestamp } from '@/components/timestamp'
+import { RelativeTimestamp } from '@/components/timestamp'
 import { RequestChangesBodyPending } from './request-changes-body-pending'
 import { Link } from '@tanstack/react-router'
 import { Copy, MessageSquare } from 'lucide-react'
@@ -58,6 +59,12 @@ export type RequestChangesSearch = {
   path?: string
   revision?: string
 }
+
+const COMPARISONS = [
+  { mode: 'request', label: 'Request diff' },
+  { mode: 'push', label: 'This push' },
+  { mode: 'commit', label: 'Commits' },
+] as const
 
 type DiscussionReferenceState = {
   discussions: RequestDiscussion[]
@@ -171,24 +178,41 @@ export function RequestChangesWorkbench({
     ? 'Request changes unavailable'
     : 'No request changes yet'
 
+  function selectComparison(mode: (typeof COMPARISONS)[number]['mode']) {
+    onSearchChange({
+      comparison: mode,
+      commit: mode === 'commit' ? model.selectedRevision?.commits.at(-1)?.oid : undefined,
+      revision: model.selectedRevision?.id,
+    })
+  }
+
   return (
     <>
-      <nav aria-label="Comparison" className="my-4 flex flex-wrap items-center justify-between gap-2 px-(--app-inset) text-xs">
-        <div className="flex flex-wrap gap-1">
-          {(['request', 'push', 'commit'] as const).map((mode) => (
+      <nav aria-label="Comparison" className="mt-3 mb-1.5 flex flex-wrap items-center gap-2 px-(--app-inset) text-xs">
+        <Select
+          aria-label="Comparison"
+          className="@[30rem]:hidden"
+          onChange={(event) => {
+            const choice = COMPARISONS[event.currentTarget.selectedIndex]
+            if (choice) selectComparison(choice.mode)
+          }}
+          value={model.mode}
+        >
+          {COMPARISONS.map(({ mode, label }) => (
+            <option disabled={mode === 'commit' && !model.selectedRevision?.commits.length} key={mode} value={mode}>{label}</option>
+          ))}
+        </Select>
+        <div className="hidden flex-wrap gap-1 rounded-md bg-secondary p-0.5 @[30rem]:flex">
+          {COMPARISONS.map(({ mode, label }) => (
             <button
               aria-current={model.mode === mode ? 'page' : undefined}
-              className="min-h-8 rounded-md px-1.5 font-medium text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 aria-[current]:bg-muted aria-[current]:text-foreground pointer-coarse:min-h-10 @[24rem]:px-2.5"
+              className="min-h-8 rounded-md px-1.5 font-medium text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 aria-[current]:bg-card aria-[current]:text-foreground aria-[current]:shadow-[var(--shadow-card)] pointer-coarse:min-h-10 @[24rem]:px-2.5"
               disabled={mode === 'commit' && !model.selectedRevision?.commits.length}
               key={mode}
-              onClick={() => onSearchChange({
-                comparison: mode,
-                commit: mode === 'commit' ? model.selectedRevision?.commits.at(-1)?.oid : undefined,
-                revision: model.selectedRevision?.id,
-              })}
+              onClick={() => selectComparison(mode)}
               type="button"
             >
-              {mode === 'request' ? 'Request layer' : mode === 'push' ? 'Push changes' : 'Commits'}
+              {label}
             </button>
           ))}
         </div>
@@ -425,7 +449,7 @@ function RequestRevisionHeader({
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
         <span className="wrap-anywhere">
           {summary?.author ?? actorHandle(revision.actor)}
-          {' · '}<AbsoluteTimestamp value={summary?.authored_at_unix ?? revision.created_at_unix} />
+          {' · '}<RelativeTimestamp value={summary?.authored_at_unix ?? revision.created_at_unix} />
         </span>
         {oid && (
           <button
@@ -461,7 +485,7 @@ function RequestRevisionContext({
   revision: RequestRevisionListResponse['revisions'][number]
 }) {
   return (
-    <div className="mt-3 border-t border-border pt-3 text-xs text-muted-foreground empty:hidden">
+    <div className="mt-1 text-xs text-muted-foreground empty:hidden">
       {revision.inspection !== 'Complete' || hasEarlierRevisions ? (
         <p>
           {[
@@ -481,7 +505,7 @@ function RequestRevisionContext({
       {discussions.length > 0 ? (
         <Entrance
           aria-label="Related discussions"
-          className="mt-3 space-y-2"
+          className="mt-2 space-y-2"
         >
           {discussions.map((discussion) => (
             <Link

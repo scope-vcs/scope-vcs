@@ -8,7 +8,6 @@ import { Button } from '@/components/ui/button'
 import { TextSkeleton } from '@/components/ui/skeleton'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { overlayIsOpen } from '@/lib/keyboard-target'
-import { cn } from '@/lib/utils'
 import { ChevronRight, CircleCheck, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
 import {
   useCallback,
@@ -89,6 +88,7 @@ export function RequestWorkspaceSidebar({
   onRailOpen,
   search,
   searching = false,
+  create,
   footer,
 }: Pick<
   RequestWorkspaceListProps,
@@ -110,9 +110,11 @@ export function RequestWorkspaceSidebar({
   params: RepoParams
   search?: ReactNode
   searching?: boolean
+  create?: ReactNode
   footer?: ReactNode
 }) {
   const aside = useRef<HTMLElement>(null)
+
   const [open, setOpen] = useState(false)
   const [closing, setClosing] = useState(false)
   const [hint, setHint] = useState<{ key: string; left: number; top: number; now: number } | null>(null)
@@ -292,6 +294,7 @@ export function RequestWorkspaceSidebar({
       }),
     ),
   ]
+  const shownDisclosures = disclosures.filter(({ count }) => count !== null && count !== '0')
   const stackedNeedsYou = stackRequestRows(needsYou)
   const visibleNeedsYou = foldStackedRequestRows(stackedNeedsYou, foldedStacks)
   const railRows = requestRailRows(visibleNeedsYou, selectedId)
@@ -351,6 +354,7 @@ export function RequestWorkspaceSidebar({
       <div className="request-workspace-sidebar-inner">
         <div className="request-workspace-sidebar-tools">
           {search}
+          {create && <div className="request-workspace-create">{create}</div>}
           <Button
             aria-label={state === 'closed' ? 'Expand requests sidebar' : 'Collapse requests sidebar'}
             className="request-workspace-sidebar-toggle text-muted-foreground"
@@ -364,14 +368,15 @@ export function RequestWorkspaceSidebar({
           </Button>
         </div>
         {error && (
-          <p className="px-(--app-inset) py-2 text-xs text-danger-strong" role="alert">
-            {error} <Button onClick={onRetry} size="sm" type="button" variant="ghost">Try again</Button>
-          </p>
+          <div className="request-workspace-notice" role="alert">
+            <p>{error}</p>
+            <Button onClick={onRetry} size="sm" type="button" variant="ghost">Try again</Button>
+          </div>
         )}
         {actionError && (
-          <p className="py-2 pr-12 pl-(--request-workspace-row-inset) text-xs text-danger-strong" role="alert">
-            {actionError}
-          </p>
+          <div className="request-workspace-notice" role="alert">
+            <p>{actionError}</p>
+          </div>
         )}
         <TooltipProvider disableHoverableContent>
           {hint && hinted && (
@@ -381,7 +386,7 @@ export function RequestWorkspaceSidebar({
             {error && !pages ? null : maintainer === null ? (
               <section className="request-workspace-needs-you">
                 <h2 aria-hidden="true" className="request-workspace-group-label">
-                  <span>
+                  <span className="request-workspace-group-name">
                     <TextSkeleton length="short" size="meta" />
                   </span>
                   <GroupCount count={null} />
@@ -390,11 +395,11 @@ export function RequestWorkspaceSidebar({
               </section>
             ) : (
               <>
-                {emptySearch && <p className="px-(--app-inset) py-3 text-sm text-muted-foreground">No matching requests.</p>}
+                {emptySearch && <p className="request-workspace-empty">No matching requests.</p>}
                 {((maintainer && !searching) || needsYou.length > 0) && (
                   <section className="request-workspace-needs-you">
-                    <h2 className="request-workspace-group-label text-foreground" data-rail-hint="needs-you">
-                      <span>{REQUEST_ATTENTION_GROUP_LABELS.needs_you}</span>
+                    <h2 className="request-workspace-group-label" data-rail-hint="needs-you">
+                      <span className="request-workspace-group-name">{REQUEST_ATTENTION_GROUP_LABELS.needs_you}</span>
                       {caughtUp && (
                         <CircleCheck aria-hidden="true" className="request-workspace-rail-caught-up" />
                       )}
@@ -439,8 +444,8 @@ export function RequestWorkspaceSidebar({
                 )}
                 {!maintainer && (waiting.length > 0 || (!searching && needsYou.length === 0)) && (
                   <section className="request-workspace-open">
-                    <h2 className="request-workspace-group-label text-muted-foreground">
-                      <span>Open</span>
+                    <h2 className="request-workspace-group-label">
+                      <span className="request-workspace-group-name">Open</span>
                       <GroupCount count={waitingCount} />
                     </h2>
                     <RequestWorkspaceList
@@ -455,8 +460,8 @@ export function RequestWorkspaceSidebar({
                 {asks && !skeleton && (
                   <RequestWorkspaceAsks {...asks} params={params} queued={queued} selectedId={selectedId} />
                 )}
-                <div className="request-workspace-disclosures" hidden={asksPending}>
-                  {disclosures.filter(({ count }) => count !== null && count !== '0').map(({ group, section, label, count, emptyLabel }) => (
+                <div className="request-workspace-disclosures" hidden={!shownDisclosures.length || asksPending}>
+                  {shownDisclosures.map(({ group, section, label, count, emptyLabel }) => (
                     <RequestWorkspaceDisclosure
                       count={count}
                       key={group}
@@ -511,26 +516,20 @@ function RequestWorkspaceDisclosure({
   }
   const id = useId()
   return (
-    <section>
-      <button
-        aria-controls={id}
-        aria-expanded={open}
-        className="request-workspace-group-label request-workspace-group-toggle"
-        onClick={() => setOpen(!open)}
-        type="button"
-      >
-        <ChevronRight
-          aria-hidden="true"
-          className={cn(
-            'transition-transform motion-reduce:transition-none',
-            open && 'rotate-90',
-          )}
-        />
-        <span>{label}</span>
-        <span className="ml-auto flex items-center">
+    <section className="request-workspace-disclosure">
+      <h2 className="m-0">
+        <button
+          aria-controls={id}
+          aria-expanded={open}
+          className="request-workspace-group-label request-workspace-group-toggle"
+          onClick={() => setOpen(!open)}
+          type="button"
+        >
+          <ChevronRight aria-hidden="true" className="request-workspace-group-chevron" />
+          <span className="request-workspace-group-name">{label}</span>
           <GroupCount count={count} />
-        </span>
-      </button>
+        </button>
+      </h2>
       <div hidden={!open} id={id}>
         {children}
       </div>
@@ -544,8 +543,8 @@ function count(page: RequestQueuePageResponse, moved: number) {
 
 function GroupCount({ count }: { count: string | null }) {
   return (
-    <span className="tabular-nums">
-      {count ?? <TextSkeleton className="mx-auto" length="tiny" size="meta" />}
+    <span className="request-workspace-group-count">
+      {count ?? <TextSkeleton length="tiny" size="meta" />}
     </span>
   )
 }

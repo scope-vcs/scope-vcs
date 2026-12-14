@@ -1,5 +1,4 @@
 import type { RequestDiffStatResponse, RequestEventResponse } from '@/api/types.generated'
-import { DiffStatSummary } from '@/components/diff-stat'
 import { PanelState } from '@/components/empty-state'
 import { PendingSurface } from '@/components/pending-surface'
 import { RelativeTimestamp } from '@/components/timestamp'
@@ -7,18 +6,16 @@ import { Button } from '@/components/ui/button'
 import { RequestDisclosure } from '../detail/request-disclosure'
 import { TextSkeleton } from '@/components/ui/skeleton'
 import {
-  type DiffStat,
-  diffStatFilesLabel,
   diffStatLabel,
   diffStatWithChanges,
-  exactCount,
+  abbreviatedCount,
 } from '@/lib/diff-stat'
 import { shortOid } from '@/lib/short-oid'
 import { useHydrated } from '@/lib/use-hydrated'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { Link } from '@tanstack/react-router'
 import { ChevronDown, GitCommit, Search } from 'lucide-react'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useState } from 'react'
 import {
   requestActivityResource,
   type RequestActivitySource,
@@ -45,13 +42,13 @@ export function RequestChangesMenu({
   const changed = useHydrated() && reviewed && revision && reviewed !== revision.id
   const changes = diffStatWithChanges(diffStat)
   const link = (
-    <Button asChild className={activity.identity ? 'rounded-r-none' : undefined} size="sm" variant="secondary">
+    <Button asChild className={activity.identity ? 'rounded-r-none border-r-0' : undefined} size="sm" variant="secondary">
       <Link aria-label={changes ? `Changes: ${diffStatLabel(changes)}` : undefined} params={params} search={(current) => ({ view: current.view })} to="/$owner/$repo/requests/$requestId/changes">
         <GitCommit className="request-changes-icon" /> Changes
         {changes && (
-          <span aria-hidden className="request-changes-stat-exact font-mono font-normal">
-            {changes.additions > 0 && <span className="text-success">+{exactCount(changes.additions)}</span>}
-            {changes.deletions > 0 && <span className="ml-1 text-danger">−{exactCount(changes.deletions)}</span>}
+          <span aria-hidden className="font-mono font-normal">
+            {changes.additions > 0 && <span className="text-success">+{abbreviatedCount(changes.additions)}</span>}
+            {changes.deletions > 0 && <span className="ml-1 text-danger">−{abbreviatedCount(changes.deletions)}</span>}
           </span>
         )}
       </Link>
@@ -65,7 +62,6 @@ export function RequestChangesMenu({
           renderPanel={(close) => (
             <RequestChangesMenuPanel
               activity={activity}
-              changes={changes}
               onNavigate={close}
               onReview={setReviewed}
               params={params}
@@ -76,7 +72,7 @@ export function RequestChangesMenu({
           renderTrigger={(props) => (
             <span className="inline-flex items-center">
               {link}
-              <Button aria-label="Revisions" className="rounded-l-none" size="icon-sm" title="Revisions" type="button" variant="secondary" {...props}>
+              <Button aria-label="Revisions" className="rounded-l-none pointer-coarse:w-11" size="icon-sm" title="Revisions" type="button" variant="secondary" {...props}>
                 <ChevronDown />
               </Button>
             </span>
@@ -90,7 +86,6 @@ export function RequestChangesMenu({
 
 function RequestChangesMenuPanel({
   activity: { identity, load, version },
-  changes,
   onNavigate,
   onReview,
   reviewed,
@@ -98,7 +93,6 @@ function RequestChangesMenuPanel({
   params,
 }: {
   activity: RequestActivitySource
-  changes: DiffStat | null
   onNavigate: () => void
   onReview: (revision: string) => void
   reviewed: string | null
@@ -122,117 +116,79 @@ function RequestChangesMenuPanel({
     (pushes.length === 0 || resource.value.events.length >= REQUEST_ACTIVITY_PAGE_SIZE)
 
   return (
-    <MenuListPanel
-      controls={(
-        <search className="relative flex min-w-0 flex-1 items-center">
+    <div className="@container text-xs">
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <search className="relative flex min-w-0 flex-[1_1_9rem] items-center">
           <Search aria-hidden="true" className="pointer-events-none absolute left-2 size-3.5 text-muted-foreground" />
           <input
             aria-label="Search revisions"
             autoComplete="off"
             className="h-8 w-full min-w-0 rounded border border-border bg-background pr-2 pl-7 text-xs placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring"
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search by note, author, revision or commit"
+            placeholder="Filter revisions"
             type="search"
             value={query}
           />
         </search>
-      )}
-    >
-      <Link
-        className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2.5 text-xs font-medium hover:bg-muted"
-        onClick={onNavigate}
-        params={params}
-        search={(current) => ({ view: current.view })}
-        to="/$owner/$repo/requests/$requestId/changes"
-      >
-        <GitCommit className="size-3.5" /> Current changes
-        {changes && (
-          <span className="ml-auto inline-flex items-center gap-2 font-normal text-muted-foreground">
-            {diffStatFilesLabel(changes.changed_files)}
-            <DiffStatSummary detail="lines" stat={changes} />
-          </span>
-        )}
-      </Link>
-      {revision && current && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
-          <span className="text-muted-foreground">
-            {reviewed && !lastReviewed ? 'Your last review is outside this history.' : 'Saved in this browser only.'}
-          </span>
-          <ReviewCheckpoint revision={revision} onReview={onReview} />
-        </div>
-      )}
-      {resource.status === 'failed' ? (
-        <PanelState onRetry={resource.retry} tone="error">
-          <span>{resource.error}</span>
-        </PanelState>
-      ) : resource.status !== 'loaded' ? (
-        <PendingSurface label="Loading request pushes" onRetry={resource.retry}>
-          <div className="grid gap-4 p-3">
-            <TextSkeleton length="long" />
-            <TextSkeleton length="medium" />
-            <TextSkeleton length="long" />
-          </div>
-        </PendingSurface>
-      ) : matches.length === 0 ? (
-        <p className="px-3 py-6 text-center text-xs text-muted-foreground">
-          {pushes.length === 0 ? 'No pushes in recent activity.' : 'No revisions match your search.'}
-        </p>
-      ) : (
-        <ul className="divide-y divide-border">
-          {matches.map((push) => (
-            <li key={push.id}>
-              <Link
-                className={MENU_LIST_ROW_CLASS}
-                onClick={onNavigate}
-                params={params}
-                search={(current) => ({ view: current.view, revision: push.id, comparison: 'push' })}
-                title={push.note ?? undefined}
-                to="/$owner/$repo/requests/$requestId/changes"
-              >
-                <span className="min-w-0">
-                  <span className="block truncate text-[13px] font-medium">{push.note ?? `Revision ${push.position}`}</span>
-                  <span className="mt-0.5 flex min-w-0 items-center gap-1.5 truncate text-xs text-muted-foreground">
-                    <span className="shrink-0 font-medium text-foreground/80">Revision {push.position}</span>
-                    {push.id === latestId && (!revision || current) && <span className="shrink-0">· latest</span>}
+        {revision && current && <ReviewCheckpoint revision={revision} onReview={onReview} />}
+      </div>
+      {reviewed && !lastReviewed && current && <p className="mb-2 text-muted-foreground">Your last review is outside this history.</p>}
+      <div className="max-h-[min(26rem,60dvh)] overflow-y-auto">
+        {resource.status === 'failed' ? (
+          <PanelState onRetry={resource.retry} tone="error">
+            <span>{resource.error}</span>
+          </PanelState>
+        ) : resource.status !== 'loaded' ? (
+          <PendingSurface label="Loading request pushes" onRetry={resource.retry}>
+            <div className="grid gap-4 p-3">
+              <TextSkeleton length="long" />
+              <TextSkeleton length="medium" />
+              <TextSkeleton length="long" />
+            </div>
+          </PendingSurface>
+        ) : matches.length === 0 ? (
+          <p className="px-3 py-6 text-center text-xs text-muted-foreground">
+            {pushes.length === 0 ? 'No pushes in recent activity.' : 'No revisions match your search.'}
+          </p>
+        ) : (
+          <ul>
+            {matches.map((push) => (
+              <li key={push.id}>
+                <Link
+                  className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-2 gap-y-1 rounded-md p-2 hover:bg-card focus-visible:-outline-offset-2 @[26rem]:grid-cols-[6rem_minmax(0,1fr)_auto]"
+                  onClick={onNavigate}
+                  params={params}
+                  search={(current) => ({ view: current.view, revision: push.id, comparison: 'push' })}
+                  title={push.note ?? undefined}
+                  to="/$owner/$repo/requests/$requestId/changes"
+                >
+                  <span className="font-semibold tabular-nums">Revision {push.position}</span>
+                  <span className="col-span-full flex min-w-0 flex-wrap gap-x-1.5 gap-y-1 text-muted-foreground @[26rem]:col-span-1">
+                    {push.note && <span className="basis-full truncate text-[13px] font-medium text-foreground">{push.note}</span>}
+                    <span className="wrap-anywhere">{actorHandle(push.actor)}</span>
+                    <RelativeTimestamp value={push.createdAtUnix} />
+                    {push.id === latestId && (!revision || current) && <span>· latest</span>}
                     {push.id === reviewed && <span>· Last reviewed</span>}
                     {current && lastReviewed && push.position > lastReviewed.position && <span className="text-success-strong">· Since your review</span>}
-                    <span aria-hidden="true">·</span>
-                    <span className="truncate">{actorHandle(push.actor)}</span>
-                    <span aria-hidden="true">·</span>
-                    <RelativeTimestamp value={push.createdAtUnix} />
                   </span>
-                </span>
-                <span className="hidden font-mono text-xs text-muted-foreground sm:inline">{shortOid(push.newHeadOid)}</span>
-              </Link>
-            </li>
-          ))}
-        </ul>
-      )}
-      {partial ? (
-        <Link
-          className="flex items-center justify-center gap-1 border-t border-border px-3 py-2.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
-          onClick={onNavigate}
-          params={params}
-          search={(current) => ({ view: current.view })}
-          to="/$owner/$repo/requests/$requestId/changes"
-        >
-          {pushes.length === 0 ? 'Open changes' : 'View older revisions'}
-        </Link>
-      ) : null}
-    </MenuListPanel>
-  )
-}
-
-const MENU_LIST_ROW_CLASS =
-  'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 px-3 py-2.5 text-left hover:bg-muted focus-visible:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring'
-
-function MenuListPanel({ children, controls }: { children: ReactNode; controls: ReactNode }) {
-  return (
-    <div className="text-xs">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border p-2">
-        {controls}
+                  <code className="col-start-2 row-start-1 text-muted-foreground @[26rem]:col-start-3">{shortOid(push.newHeadOid)}</code>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+        {partial ? (
+          <Link
+            className="flex items-center justify-center gap-1 px-3 py-2.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+            onClick={onNavigate}
+            params={params}
+            search={(current) => ({ view: current.view })}
+            to="/$owner/$repo/requests/$requestId/changes"
+          >
+            {pushes.length === 0 ? 'Open changes' : 'View older revisions'}
+          </Link>
+        ) : null}
       </div>
-      <div className="max-h-[min(26rem,60vh)] overflow-y-auto">{children}</div>
     </div>
   )
 }

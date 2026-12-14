@@ -4,7 +4,7 @@ import type {
 } from '@/api/types.generated'
 import { repoResourceScope } from '@/features/repo-detail/repo-resource-scope'
 import { useCachedResource } from '@/lib/use-cached-resource'
-import { createContext, type ReactNode, use, useCallback, useEffect, useMemo } from 'react'
+import { createContext, type ReactNode, use, useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
 import type { RepoLiveState, RequestParams } from '@/api/types'
 import type { RetryAttachmentInput } from './request-attachment-api'
 import {
@@ -15,7 +15,12 @@ import {
   type RequestAttachmentLoaders,
 } from './request-attachment-resource'
 import type { AttachmentUploadActions } from './request-attachment-upload'
-import { activateRequestAttachmentDraftScope } from './request-attachment-drafts'
+import {
+  activateRequestAttachmentDraftScope,
+  readRequestAttachmentDraft,
+  requestAttachmentDraftKey,
+  subscribeRequestAttachmentDraft,
+} from './request-attachment-drafts'
 
 export type RequestAttachmentActions = AttachmentUploadActions & RequestAttachmentLoaders & {
   retry: (input: RetryAttachmentInput) => Promise<RequestAttachmentResponse>
@@ -115,4 +120,15 @@ export function useRequestAttachments() {
   const context = use(RequestAttachmentContext)
   if (!context) throw new Error('request attachment context is unavailable')
   return context
+}
+
+export function useReplyDraftSubmission(discussionId: string | null) {
+  const context = useRequestAttachments()
+  const key = discussionId && requestAttachmentDraftKey({ ...context, target: `reply:${discussionId}` })
+  const subscribe = useCallback(
+    (listener: () => void) => key ? subscribeRequestAttachmentDraft(key, listener) : () => {},
+    [key],
+  )
+  const read = () => key ? readRequestAttachmentDraft(key).submission?.id ?? null : null
+  return useSyncExternalStore(subscribe, read, () => null)
 }

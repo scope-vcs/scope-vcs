@@ -19,7 +19,7 @@ const THEME_ICONS: Record<ThemePreference, typeof Sun> = {
 
 export function SiteFooter() {
   return (
-    <footer className="border-t border-border" data-slot="site-footer">
+    <footer data-slot="site-footer">
       <PageRail className="flex min-h-14 flex-col items-start gap-3 py-4 text-xs text-muted-foreground sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-x-6 sm:py-3">
         <SiteLinks className="flex flex-wrap gap-x-5 gap-y-1 [&_a:hover]:text-foreground" label="Site" />
         <ThemeSwitch />
@@ -44,7 +44,7 @@ export function ThemeSwitch({ className }: { className?: string }) {
   return (
     <div
       aria-label="Theme"
-      className={cn('inline-flex gap-px rounded-full border border-border p-0.5', className)}
+      className={cn('inline-flex gap-1', className)}
       role="group"
     >
       {THEME_PREFERENCES.map(({ label, value }) => {
@@ -53,7 +53,7 @@ export function ThemeSwitch({ className }: { className?: string }) {
           <button
             aria-label={label}
             aria-pressed={preference === value}
-            className="flex h-6 w-7 items-center justify-center rounded-full text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring aria-pressed:bg-muted aria-pressed:text-foreground"
+            className="flex h-7 w-7 pointer-coarse:w-11 items-center justify-center rounded-md text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring aria-pressed:bg-muted aria-pressed:text-foreground"
             key={value}
             onClick={() => setThemePreference(value)}
             title={label}

@@ -15,7 +15,7 @@ export function DetailsRow({ action, children, label }: { action?: ReactNode; ch
 
 export function DetailsToggle({ expanded, label, onToggle }: { expanded: boolean; label: string; onToggle: () => void }) {
   return (
-    <Button aria-expanded={expanded} className="h-6 px-1.5 text-xs" onClick={onToggle} size="sm" type="button" variant="ghost">
+    <Button aria-expanded={expanded} className="h-6 text-xs" onClick={onToggle} size="sm" type="button" variant="ghost">
       {expanded ? 'Hide' : label}
     </Button>
   )

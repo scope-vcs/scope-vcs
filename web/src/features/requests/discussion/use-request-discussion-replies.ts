@@ -1,11 +1,12 @@
 import { resourceErrorMessage } from '../../../lib/use-cached-resource'
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { useAuth } from '@clerk/tanstack-react-start'
 import { useRepoLayout } from '../../repo-detail/repo-layout-context'
 import { repoResourceScope } from '../../repo-detail/repo-resource-scope'
 import { requestQueueResource } from '../workspace/request-queue-cache'
 import { repoResourceKey } from '../../repo-detail/repo-resource'
 import { runRequestContentSubmission } from '../attachments/request-attachment-drafts'
+import { useReplyDraftSubmission } from '../attachments/request-attachment-context'
 import {
   createRequestDiscussionReplyReads,
   openRequestDiscussionReplies,
@@ -68,7 +69,19 @@ export function useRequestDiscussionReplies({
   const read = useCallback(() => requestDiscussionRepliesResource.peek(key) ?? session, [key, session])
   const replyState = useSyncExternalStore(subscribe, read, () => session)
   const setReplyState = session.update
-  const [quoteId, setQuoteId] = useState<string | null>(null)
+  const [quotedReply, setQuotedReply] = useState<RequestDiscussionReplyView | null>(null)
+  const failedId = replyState.replies.find((reply) => reply.pending === 'failed')?.id
+  const submissionId = useReplyDraftSubmission(failedId ? discussion.id : null)
+
+  useEffect(() => {
+    if (!failedId || submissionId === failedId) return
+    setReplyState((current) => {
+      const replies = current.replies.filter((reply) => reply.id !== failedId || reply.pending !== 'failed')
+      return replies.length === current.replies.length
+        ? current
+        : { replies, page: { ...current.page, error: null } }
+    })
+  }, [failedId, submissionId, setReplyState])
 
   const availableReplies = mergeDiscussionReplies(
     replyState.replies,
@@ -102,14 +115,10 @@ export function useRequestDiscussionReplies({
   ) {
     return runRequestContentSubmission(clientReplyId, async () => {
     const replyToReplyId = options.replyToReplyId === undefined
-      ? quoteId
+      ? quotedReply?.id ?? null
       : options.replyToReplyId
     const waitAfterReply = options.waitAfterReply ?? false
-    const replyTarget = options.retryReference ?? (
-      replyToReplyId
-        ? availableReplies.find((reply) => reply.id === replyToReplyId) ?? null
-        : null
-    )
+    const replyTarget = options.replyToReplyId === undefined ? quotedReply : options.retryReference ?? null
     const optimistic = optimisticReply({
       actor,
       body,
@@ -145,7 +154,7 @@ export function useRequestDiscussionReplies({
       )
       onPatch(result.discussion)
       onExpandedChange(discussion.id, true)
-      setQuoteId(null)
+      setQuotedReply(null)
       if (waitAfterReply) {
         requestQueueResource.invalidateFor(repoResourceScope(repo, userId ?? null), [{ topic: 'requestList' }])
       }
@@ -175,11 +184,9 @@ export function useRequestDiscussionReplies({
     loadingReplies,
     olderReplyCount,
     postReply,
-    quotedReply: quoteId
-      ? availableReplies.find((reply) => reply.id === quoteId) ?? null
-      : null,
+    quotedReply,
     replyError,
-    setQuoteId,
+    setQuotedReply,
     unreadContentFullyExposed:
       hasLoadedAllUnreadContent(
         availableReplies,
