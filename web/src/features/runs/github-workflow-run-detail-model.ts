@@ -101,6 +101,17 @@ function startsStep(content: string, name: string) {
   return content.startsWith('##[group]Run ')
 }
 
+export function githubFailureFocus(lines: readonly LogLine[]) {
+  let exception: LogLine | undefined
+  for (const line of lines) {
+    if (line.kind === 'error') {
+      return line.text.startsWith('Process completed with exit code ') ? exception ?? line : line
+    }
+    if (line.kind === 'output' && /^\s*[a-zA-Z]*Error(?: \[\w+\])?:/.test(line.text)) exception = line
+  }
+  return undefined
+}
+
 export function githubOpeningStep(job: GitHubWorkflowJobResponse): number | null {
   const failed = githubJobFailedStep(job)
   if (failed) return failed.number

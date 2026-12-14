@@ -49,6 +49,7 @@ export function RepoCodePage({
   return (
     <WorkbenchPane>
       <WorkbenchBar
+        className="max-sm:gap-x-2"
         actions={(
           <>
             {options.length > 1 ? <RepoViewingAsPicker /> : <ViewingAsStatus name={views.name(view)} />}
@@ -63,15 +64,16 @@ export function RepoCodePage({
           </>
         )}
         summary={(
-          <div className="flex min-w-0 items-center gap-3">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <Link
-              className="flex shrink-0 items-center gap-1 rounded text-[13px] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              className="flex shrink-0 items-center gap-1 rounded text-[13px] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring max-sm:size-8 max-sm:justify-center"
               params={params}
               search={viewingAsSearch(view, reader)}
+              title="Home"
               to="/$owner/$repo"
             >
-              <ArrowLeft aria-hidden="true" className="size-3.5" />
-              Home
+              <ArrowLeft aria-hidden="true" className="size-4 sm:size-3.5" />
+              <span className="max-sm:sr-only">Home</span>
             </Link>
             <VersionButton version={version} />
           </div>
@@ -120,7 +122,7 @@ function VersionButton({ version }: { version: RepositoryVersion }) {
       type="button"
       variant="secondary"
     >
-      <Icon />
+      <Icon className="max-sm:hidden" />
       <span className="truncate">
         {version.kind === 'main' ? 'main' : version.kind === 'request' ? 'Request' : 'Past update'}
       </span>

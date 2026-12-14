@@ -3,6 +3,7 @@ import { WorkbenchPane } from '@/components/page-header'
 import { useRepoLayout, useRepoScope } from '@/features/repo-detail/repo-layout-context'
 import { isCodeUpdate } from '@/features/repo-search/repository-search-model'
 import { useReviewFileDiffResource } from '@/features/review/review-file-diff-resource'
+import { displayRouteFilePath } from '@/lib/route-file'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { loadHistoryEntry, loadHistoryEntryFileDiff } from '@/routes/-repo-history-actions'
 import { useNavigate } from '@tanstack/react-router'
@@ -37,6 +38,7 @@ export function UpdatePage(props: UpdatePageProps) {
     retryDiff,
     selectFile,
     selectVisibility,
+    snapshotFile,
     selectedFilePath,
     selectedVisibilityId,
   } = useUpdatePageModel(props)
@@ -47,7 +49,7 @@ export function UpdatePage(props: UpdatePageProps) {
   return (
     <WorkbenchPane>
       <UpdateNavigation
-        snapshot={detail && isCodeUpdate(detail) ? detail.source_id : undefined}
+        snapshot={detail && isCodeUpdate(detail) ? { update: detail.source_id, file: snapshotFile } : undefined}
         viewingAs={<RepoViewingAsPicker compact />}
         newer={detail?.newer_source_id ?? null}
         older={detail?.older_source_id ?? null}
@@ -164,6 +166,7 @@ function useUpdatePageModel({ params, search }: UpdatePageProps) {
     retryDiff: missingFile ? undefined : diffResource.retry,
     selectFile,
     selectVisibility,
+    snapshotFile: selectedFile?.new_oid ? displayRouteFilePath(selectedFile.path) : undefined,
     selectedFilePath,
     selectedVisibilityId,
   }

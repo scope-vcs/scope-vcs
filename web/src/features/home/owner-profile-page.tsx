@@ -16,8 +16,11 @@ export function OwnerProfilePage({ state, preview }: { state: ProfileState; prev
   const ownProfile = account.user?.handle === handle
   const dashboard = ownProfile && !preview
   const [creating, setCreating] = useState(false)
-  const showSetup = dashboard && (!repositories.length || creating)
+  const hasRepositories = repositories.length > 0
+  const showSetup = dashboard && (!hasRepositories || creating)
   const hasMemberAccess = repositories.some(repo => repo.access.actor === 'Member')
+  const profileDescription = ownProfile ? 'Public profile preview'
+    : hasMemberAccess ? 'Repositories you can access' : 'Public repositories'
 
   return (
     <AppShell header={<ApplicationTopbar />}>
@@ -26,16 +29,20 @@ export function OwnerProfilePage({ state, preview }: { state: ProfileState; prev
           <div className="flex flex-wrap items-center justify-between gap-3">
             <PageHeader
               title={dashboard ? 'Your repositories' : `@${handle}`}
-              description={dashboard ? undefined : hasMemberAccess ? 'Repositories you can access' : 'Public repositories'}
+              description={dashboard ? (
+                <Link className="text-sm text-success-strong hover:underline" params={{ owner: handle }} search={{ preview: 'public' }} to="/$owner">
+                  Preview @{handle}’s public profile
+                </Link>
+              ) : profileDescription}
             />
-            {dashboard && repositories.length > 0 && (
-              <Button aria-expanded={creating} onClick={() => setCreating(!creating)} type="button">
+            {dashboard && hasRepositories && (
+              <Button aria-controls={creating ? 'install' : undefined} aria-expanded={creating} onClick={() => setCreating(!creating)} type="button">
                 {creating ? <><X />Close setup</> : <><Plus />New repository</>}
               </Button>
             )}
             {ownProfile && preview && (
               <Button asChild variant="secondary">
-                <Link params={{ owner: handle }} to="/$owner">Your repositories</Link>
+                <Link params={{ owner: handle }} to="/$owner">Back to your repositories</Link>
               </Button>
             )}
           </div>
@@ -47,23 +54,19 @@ export function OwnerProfilePage({ state, preview }: { state: ProfileState; prev
           {showSetup && (
             <FirstRepositoryWalkthrough
               cliInstallCommands={state.cliInstallCommands}
+              hasRepositories={hasRepositories}
               initialCliPlatform={state.initialCliPlatform}
               owner={handle}
             />
           )}
-          {repositories.length > 0 ? (
+          {hasRepositories ? (
             <ul aria-label="Repositories" className="divide-y divide-border border-y border-border">
-              {repositories.map(repo => <RepoListRow key={repo.id} repo={repo} />)}
+              {repositories.map(repo => <RepoListRow key={repo.id} repo={repo} showAccess={hasMemberAccess} />)}
             </ul>
           ) : !dashboard && (
-            <p className="border-y border-border py-5 text-sm text-muted-foreground">
-              @{handle} has no public repositories to show.
+            <p className="text-sm text-muted-foreground">
+              {ownProfile ? 'No repositories have public files yet.' : 'No public repositories to show.'}
             </p>
-          )}
-          {dashboard && (
-            <Link className="text-sm text-muted-foreground hover:underline" params={{ owner: handle }} search={{ preview: 'public' }} to="/$owner">
-              Preview your public profile
-            </Link>
           )}
         </div>
       </PageContent>
@@ -71,12 +74,16 @@ export function OwnerProfilePage({ state, preview }: { state: ProfileState; prev
   )
 }
 
-function RepoListRow({ repo }: { repo: RepoSummaryResponse }) {
+function RepoListRow({ repo, showAccess }: { repo: RepoSummaryResponse; showAccess: boolean }) {
   const params = { owner: repo.owner_handle, repo: repo.name }
   const waiting = repo.lifecycle_state === 'AwaitingFirstPush'
   const isPublic = repo.access.actor === 'Public'
+  const owner = repo.access.actor === 'Owner'
   const view = repo.views.find(candidate => candidate.id === repo.access.view)
   const search = isPublic && view ? { view: view.id } : {}
+  const access = showAccess ? repo.access.actor : null
+  const viewLabel = view && !isPublic ? `Opens in the ${view.name} view` : null
+  const detail = waiting ? 'Waiting for the first push' : [access, viewLabel].filter(Boolean).join(' · ')
   return (
     <li className="relative flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-4">
       <div className="min-w-0 flex-[1_1_14rem]">
@@ -84,22 +91,17 @@ function RepoListRow({ repo }: { repo: RepoSummaryResponse }) {
           {repo.name}
         </Link>
         {repo.description && <p className="mt-1 text-sm leading-5">{repo.description}</p>}
-        {!isPublic && (
-          <p className="mt-1 text-[13px] text-muted-foreground">
-            {waiting ? 'Waiting for the first push' : repo.access.actor}
-            {view && ` · ${view.name} view`}
-          </p>
-        )}
+        {detail && <p className="mt-1 text-[13px] text-muted-foreground">{detail}</p>}
       </div>
-      <div className="relative flex max-w-full flex-wrap items-center gap-x-4 gap-y-2">
+      <div className="relative flex max-w-full flex-wrap items-center gap-x-4 gap-y-2 empty:hidden">
         {!waiting && repo.open_request_count > 0 && (
-          <Link className="text-[13px] text-success-strong hover:underline" params={params} search={search} to="/$owner/$repo/requests">
-            {repo.open_request_count} open {repo.open_request_count === 1 ? 'request' : 'requests'}
+          <Link className="py-1 text-sm text-success-strong hover:underline" params={params} search={search} to="/$owner/$repo/requests">
+            {repo.open_request_count} open {repo.open_request_count === 1 ? 'request' : 'requests'}<span className="sr-only"> for {repo.name}</span>
           </Link>
         )}
-        {repo.access.actor === 'Owner' && (
-          <Link className="text-[13px] text-muted-foreground hover:underline" params={params} to="/$owner/$repo/settings">
-            Settings
+        {owner && (
+          <Link className="py-1 text-sm text-muted-foreground hover:text-foreground hover:underline" params={params} to="/$owner/$repo/settings">
+            Settings<span className="sr-only"> for {repo.name}</span>
           </Link>
         )}
         {waiting && (

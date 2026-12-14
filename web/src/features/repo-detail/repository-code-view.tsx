@@ -315,18 +315,26 @@ function RepositoryTabStrip({
   }
 
   return (
-    <WorkspaceTabStrip
-      activeId={selectedPath}
-      ariaLabel="Open repository files"
-      meta={meta}
-      onActivate={onActivateTab}
-      onClose={closeTab}
-      onEmptyFocus={onEmptyTabFocus}
-      onPin={onPinTab}
-      previewId={openState.previewId}
-      tabSetId={CODE_TAB_SET_ID}
-      tabs={tabs}
-    />
+    <div className="flex flex-wrap items-center">
+      <div className="min-w-0 flex-[1_1_10rem]">
+        <WorkspaceTabStrip
+          activeId={selectedPath}
+          ariaLabel="Open repository files"
+          onActivate={onActivateTab}
+          onClose={closeTab}
+          onEmptyFocus={onEmptyTabFocus}
+          onPin={onPinTab}
+          previewId={openState.previewId}
+          tabSetId={CODE_TAB_SET_ID}
+          tabs={tabs}
+        />
+      </div>
+      {meta && (
+        <div className="ml-auto flex min-h-10 items-center gap-2 pr-3 text-xs text-muted-foreground">
+          {meta}
+        </div>
+      )}
+    </div>
   )
 }
 

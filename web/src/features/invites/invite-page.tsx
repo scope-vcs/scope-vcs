@@ -78,7 +78,6 @@ function InviteLanding({ invite, ...props }: InviteProps) {
     case 'member':
       return (
         <ClosedInvite
-          description="Your access is ready."
           title={`You're a member of ${invite.owner_handle}/${invite.repo_name}`}
         >
           <Button asChild>
@@ -91,7 +90,7 @@ function InviteLanding({ invite, ...props }: InviteProps) {
     case 'expired':
       return (
         <ClosedInvite
-          description={`Ask @${invite.owner_handle} to send a new invite. This link can no longer be accepted.`}
+          description={`Ask @${invite.owner_handle} to send a new invite.`}
           title={`This invite to ${invite.owner_handle}/${invite.repo_name} has expired`}
         />
       )
@@ -109,7 +108,7 @@ function ClosedInvite({
   title,
 }: {
   children?: ReactNode
-  description: string
+  description?: string
   title: string
 }) {
   return (
@@ -130,14 +129,11 @@ function OpenInviteLanding(props: InviteProps<OpenInvite>) {
   const { invite } = props
   return (
     <>
-      <PageHeader
-        description={`Review your access to ${invite.owner_handle}/${invite.repo_name} before you join.`}
-        title={`@${invite.owner_handle} invited you to ${invite.repo_name}`}
-      />
+      <PageHeader title={`@${invite.owner_handle} invited you to ${invite.repo_name}`} />
       <div className="mt-6 space-y-5">
         <MemberAccessSummary permissions={invite.permissions} />
         <p className="text-sm text-muted-foreground">
-          Access starts when you accept. This invitation expires {formatUnixDateUtc(invite.expires_at_unix)} UTC.
+          Invitation expires {formatUnixDateUtc(invite.expires_at_unix)} UTC.
         </p>
         <InviteViewerActions {...props} />
       </div>

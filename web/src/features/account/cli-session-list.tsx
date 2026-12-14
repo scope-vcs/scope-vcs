@@ -21,23 +21,23 @@ export function CliSessionList({
   const [confirmSession, setConfirmSession] = useState<CliSessionResponse | null>(null)
 
   if (sessions.length === 0) {
-    return <p className="border-y border-border py-4 text-sm text-muted-foreground">No active terminal sessions.</p>
+    return <p className="text-sm text-muted-foreground">No active terminal sessions.</p>
   }
 
   return (
     <>
-      <ul className="divide-y divide-border border-y border-border">
+      <ul className="divide-y divide-border">
         {sessions.map((session) => (
-          <li className="flex flex-wrap items-center justify-between gap-3 py-4" key={session.id}>
+          <li className="flex flex-wrap items-center justify-between gap-3 py-4 last:pb-0" key={session.id}>
             <div className="min-w-0 flex-[1_1_12rem]">
               <div className="text-sm font-semibold leading-5">
                 {sessionName(session)}
               </div>
               <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs leading-4 text-muted-foreground">
-                <AbsoluteTimestamp prefix="Created " value={session.created_at_unix} />
                 {session.last_used_at_unix ? (
                   <AbsoluteTimestamp prefix="Last used " value={session.last_used_at_unix} />
                 ) : <span>Never used</span>}
+                <AbsoluteTimestamp prefix="Created " value={session.created_at_unix} />
                 <AbsoluteTimestamp prefix="Expires " value={session.expires_at_unix} />
               </div>
             </div>
@@ -57,7 +57,7 @@ export function CliSessionList({
       </ul>
       <DestructiveActionDialog
         confirmLabel="Revoke session"
-        description="This CLI session will lose access immediately."
+        description="This terminal will lose access to Scope immediately. Other sessions will stay signed in."
         onConfirm={() => {
           if (confirmSession) {
             revokeSession(confirmSession.id)
@@ -70,7 +70,7 @@ export function CliSessionList({
         open={Boolean(confirmSession)}
         pending={Boolean(confirmSession && pending.has(confirmSession.id))}
         subject={confirmSession ? sessionName(confirmSession) : ''}
-        title="Revoke CLI session?"
+        title="Revoke terminal session?"
       />
     </>
   )

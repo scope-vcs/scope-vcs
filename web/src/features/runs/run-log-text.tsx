@@ -42,7 +42,6 @@ type RunLogTextProps = {
   currentMatch: LogMatch | null
   empty: ReactNode
   focus: RunLogFocus | null
-  followTail: boolean
   lineId: (line: LogLine) => string
   lines: readonly LogLine[]
   markedLine: number | null
@@ -56,7 +55,6 @@ export function RunLogText({
   currentMatch,
   empty,
   focus,
-  followTail,
   lineId,
   lines,
   markedLine,
@@ -80,12 +78,13 @@ export function RunLogText({
   const focusHere = focus !== null && lineByNumber(lines, focus.line) !== null
   const gutter = String(lines.at(-1)?.number ?? 1).length + 3
 
-  const focusLine = focus?.line ?? null
   useLayoutEffect(() => {
-    if (focusLine === null) return
-    const line = containerRef.current?.querySelector<HTMLElement>(`[data-line="${focusLine}"]`)
-    if (line) centerInScroller(line)
-  }, [focusLine])
+    if (!focus) return
+    const line = containerRef.current?.querySelector<HTMLElement>(`[data-line="${focus.line}"]`)
+    if (!line) return
+    const frame = requestAnimationFrame(() => centerInScroller(line))
+    return () => cancelAnimationFrame(frame)
+  }, [focus])
 
   function toggleGroup(group: number) {
     setOpenGroups((current) => {
@@ -107,7 +106,7 @@ export function RunLogText({
       {blocks.map((block, index) => (
         <LogBlock
           currentMatch={currentMatch}
-          eager={(index === 0 && !focusHere) || (followTail && index === blocks.length - 1) || block.lines.some((line) => eagerLines.includes(line.number))}
+          eager={(index === 0 && !focusHere) || block.lines.some((line) => eagerLines.includes(line.number))}
           key={block.start}
           lineId={lineId}
           lines={block.lines}
@@ -124,7 +123,7 @@ export function RunLogText({
   )
 }
 
-type LogBlockProps = Omit<RunLogTextProps, 'empty' | 'focus' | 'followTail'> & {
+type LogBlockProps = Omit<RunLogTextProps, 'empty' | 'focus'> & {
   eager: boolean
   onToggleGroup: (group: number) => void
   openGroups: ReadonlySet<number>
@@ -188,7 +187,7 @@ function LogRow({
   return (
     <div
       className={clsx(
-        'grid scroll-mt-12 items-start',
+        'grid scroll-mt-[calc(3rem+var(--log-tools,0px))] items-start',
         times ? 'grid-cols-[var(--log-gutter)_1rem_6.5rem_minmax(0,1fr)]' : 'grid-cols-[var(--log-gutter)_1rem_minmax(0,1fr)]',
         KIND_ROW_CLASS[line.kind],
         markedLine === line.number && 'outline outline-1 -outline-offset-1 outline-border-strong',

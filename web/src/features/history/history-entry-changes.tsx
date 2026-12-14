@@ -40,13 +40,14 @@ export function HistoryEntryChanges({
     [detail.files, detail.visibility_changes],
   )
   const counts = changedPathFilterCounts(paths)
+  const single = paths.length === 1
   const [chosenFilter, setFilter] = useState<ChangedPathFilter>('all')
   const filter = counts.some((count) => count.filter === chosenFilter) ? chosenFilter : 'all'
   const [query, setQuery] = useState('')
   const [openGroups, setOpenGroups] = useState(() => initiallyOpenGroups(paths, selectedFilePath))
-  const shown = filterChangedPaths(paths, filter, query)
+  const shown = single ? paths : filterChangedPaths(paths, filter, query)
   const shownGroups = groupChangedPaths(shown).groups.map((group) => group.name)
-  const allOpen = shownGroups.every((group) => openGroups.has(group))
+  const allOpen = shownGroups.length ? shownGroups.every((group) => openGroups.has(group)) : null
   const selected = selectedFilePath === null ? undefined : findChangedPath(paths, selectedFilePath)
   const openable = openableChangedPaths(shown)
   const position = selected ? openable.indexOf(selected) : -1
@@ -138,12 +139,13 @@ export function HistoryEntryChanges({
           })}
           openGroups={openGroups}
           paths={shown}
-          query={query}
+          query={single ? '' : query}
           selectedPath={selected?.path ?? null}
+          single={single}
           view={detail.view}
         />
       ) : null}
-      toolbar={paths.length > 0 && (
+      toolbar={paths.length > 1 && (
         <ChangedPathsToolbar
           allOpen={allOpen}
           counts={counts}

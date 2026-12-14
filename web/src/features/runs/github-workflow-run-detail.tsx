@@ -216,7 +216,7 @@ function GitHubWorkflowRunHeader({
         </RunHeaderStatus>
       </SeparatedMetaItem>
       {run.branch ? (
-        <SeparatedMetaItem>
+        <SeparatedMetaItem className="[&>span]:whitespace-normal [&>span]:wrap-anywhere">
           {run.request_id ? (
             <Link
               className="underline underline-offset-2 hover:text-foreground"

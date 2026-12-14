@@ -17,7 +17,7 @@ export function pushImpact(view: ViewId, views?: RepoViews) {
   }
   return view === views.full
     ? 'Direct pushes to the repository are allowed.'
-    : 'Pushes to main create a request in this view that merges automatically without review.'
+    : 'Each push to main opens a request that merges automatically without review.'
 }
 
 export function permissionSummaryText(permissions: RepositoryMemberPermissions, views: RepoViews) {

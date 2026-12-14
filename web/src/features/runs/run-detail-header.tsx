@@ -1,7 +1,7 @@
 import type { RunActionInput } from '@/api/types'
 import { SeparatedMeta } from '@/components/separated-meta'
 import { cn } from '@/lib/utils'
-import { Link } from '@tanstack/react-router'
+import { Link, useLocation } from '@tanstack/react-router'
 import { ArrowLeft } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { runJobTallies } from './run-job-tree-model'
@@ -27,12 +27,16 @@ export function RunPageHeader({
   onRetry: () => void
   params: RunActionInput
 }) {
+  const runsWorkflow = useLocation({ select: (location) => location.state.runsWorkflow })
   const tallies = runJobTallies(jobStates.map((jobState) => ({ state: jobState })))
   return (
     <header className="pb-5 pt-5 lg:pt-7">
       <div className="flex items-center justify-between gap-3 text-sm text-muted-foreground">
         <Link
           className="inline-flex items-center gap-1.5 hover:text-foreground"
+          hash={runsWorkflow === undefined ? undefined : `run-${params.run_id}`}
+          hashScrollIntoView={{ block: 'center' }}
+          state={{ runsWorkflow }}
           params={{ owner: params.owner, repo: params.repo }}
           to="/$owner/$repo/runs"
         >
@@ -43,7 +47,7 @@ export function RunPageHeader({
       <div className="mt-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
         <h1 className="page-title wrap-anywhere">{name}</h1>
         {jobStates.length > 1 && tallies.length > 0 && (
-          <ul aria-label="Jobs by status" className="flex flex-wrap gap-x-3 text-sm tabular-nums">
+          <ul aria-label="Jobs by status" className="flex flex-wrap items-center gap-x-3 text-sm tabular-nums">
             {tallies.map((tally) => (
               <li className={RUN_TONE_TEXT_CLASS[tally.tone]} key={tally.tone}>
                 {tally.tone === 'danger' && onFailure ? (
