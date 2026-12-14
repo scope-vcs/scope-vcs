@@ -112,9 +112,15 @@ export async function createRequestDiscussionReplyForRequest(data: CreateReplyIn
   return postRequestDiscussionReply(data, ApiRouteTemplates.repoRequestDiscussionReplies)
 }
 
-export async function resolveRequestDiscussionForRequest(data: RequestDiscussionActionInput) {
+export async function transitionRequestDiscussionForRequest(
+  data: RequestDiscussionActionInput,
+  transition: 'resolve' | 'reopen',
+) {
+  const route = transition === 'resolve'
+    ? ApiRouteTemplates.repoRequestDiscussionResolve
+    : ApiRouteTemplates.repoRequestDiscussionReopen
   return createApiClient().post(
-    apiPath(ApiRouteTemplates.repoRequestDiscussionResolve, data),
+    apiPath(route, data),
     RequestDiscussionMutationResponseValidator,
     { auth: 'required' },
   )

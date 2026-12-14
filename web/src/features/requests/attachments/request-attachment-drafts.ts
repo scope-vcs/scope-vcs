@@ -78,7 +78,13 @@ export function subscribeRequestAttachmentDraft(
 ) {
   const entry = entryFor(key)
   entry.listeners.add(listener)
-  return () => entry.listeners.delete(listener)
+  return () => {
+    entry.listeners.delete(listener)
+    if (entry.listeners.size === 0 && !entry.draft.initialized && !entry.draft.attachments.length &&
+        !entry.draft.pending && entries.get(key) === entry) {
+      entries.delete(key)
+    }
+  }
 }
 
 export function setRequestAttachmentDraftText(key: string, text: string) {

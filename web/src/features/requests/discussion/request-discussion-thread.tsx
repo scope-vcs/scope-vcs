@@ -1,3 +1,7 @@
+import type { RequestSummaryResponse } from '@/api/types.generated'
+import { resourceErrorMessage } from '@/lib/use-cached-resource'
+import { reopenDiscussion, requestDiscussionThreadActions, resolveDiscussion } from '@/routes/-request-discussion-actions'
+import { useRepoLayout } from '@/features/repo-detail/repo-layout-context'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { mainScrollContainer } from '@/components/main-content'
@@ -6,13 +10,12 @@ import {
   ChevronDown,
   CircleAlert,
   LoaderCircle,
-  Reply,
+  MessageSquare,
   RotateCcw,
-  GitCommit,
+  FileCode,
 } from 'lucide-react'
-import { memo, useEffect, useRef, useEffectEvent, useState } from 'react'
+import { memo, useEffect, useRef, useEffectEvent, useState, type ReactNode } from 'react'
 import { compactDiscussionSummary } from './discussion-preview-text'
-import { RequestDiscussionAuthorAvatar } from './request-discussion-avatar'
 import { RequestDiscussionByline } from './request-discussion-byline'
 import { RequestReplyComposer } from './request-discussion-composer'
 import { RequestDiscussionMarkdown } from './request-discussion-markdown'
@@ -23,21 +26,15 @@ import {
   RequestDiscussionReplyList,
   RequestDiscussionUnreadBoundary,
 } from './request-discussion-reply-list'
-import { RelativeTimestamp } from '@/components/timestamp'
 import type {
   RequestDiscussion,
-  RequestDiscussionReplyView,
   RequestDiscussionView,
 } from './request-discussion-types'
-import {
-  useRequestDiscussionReplies,
-  type RequestDiscussionThreadActions,
-} from './use-request-discussion-replies'
+import { useRequestDiscussionReplies } from './use-request-discussion-replies'
 import {
   discussionAuthorName,
   discussionResolverName,
-  isSameDiscussionAuthor,
-  type DiscussionAuthor,
+  discussionAuthorUserId,
 } from './request-discussion-author'
 import { Link } from '@tanstack/react-router'
 import { displayRouteFilePath } from '@/lib/route-file'
@@ -45,11 +42,9 @@ import { shortOid } from '@/lib/short-oid'
 import { lineRangeLabel } from '../changes/request-changes-line-discussions'
 
 export const RequestDiscussionThread = memo(function RequestDiscussionThread({
-  actions,
   actor,
-  canReply,
-  canResolve,
-  canWaitAfterReply,
+  request,
+  reference,
   composerOpen,
   discussion,
   onExpandedChange,
@@ -58,25 +53,27 @@ export const RequestDiscussionThread = memo(function RequestDiscussionThread({
   onCloseComposer,
   onPatch,
   onRetryRoot,
-  onResolve,
   params,
 }: {
-  actions: RequestDiscussionThreadActions
   actor: { handle: string; id: string }
-  canReply: boolean
-  canResolve: boolean
-  canWaitAfterReply: boolean
+  request: RequestSummaryResponse
+  reference?: ReactNode
   composerOpen: boolean
   discussion: RequestDiscussionView
   onExpandedChange: (discussionId: string, expanded: boolean) => void
-  onMarkRead: (discussion: RequestDiscussion) => Promise<void>
+  onMarkRead?: (discussion: RequestDiscussion) => Promise<void>
   onOpenComposer: (discussionId: string) => void
-  onCloseComposer: () => void
+  onCloseComposer: (discussionId: string) => void
   onPatch: (discussion: RequestDiscussion) => void
-  onRetryRoot: (discussion: RequestDiscussionView) => Promise<boolean>
-  onResolve: (discussion: RequestDiscussion) => Promise<void>
+  onRetryRoot?: (discussion: RequestDiscussionView) => Promise<boolean>
   params: { owner: string; repo: string; request_id: string }
 }) {
+  const { repo } = useRepoLayout()
+  const canResolve = actor.id !== 'anonymous' && !discussion.pending && !['Closed', 'Merged'].includes(request.state) && (
+    repo.access.actor !== 'Public' ||
+    actor.id === discussionAuthorUserId(discussion.author) ||
+    actor.id === request.author_user_id
+  )
   const collapsed = discussionRepliesAreCollapsed(discussion)
   const {
     availableReplies,
@@ -92,9 +89,9 @@ export const RequestDiscussionThread = memo(function RequestDiscussionThread({
     setQuoteId,
     unreadContentFullyExposed,
   } = useRequestDiscussionReplies({
-    actions,
+    actions: requestDiscussionThreadActions,
     actor,
-    canReply,
+    canReply: request.permissions.can_reply_to_discussion && !discussion.pending,
     canResolve,
     discussion,
     onExpandedChange,
@@ -104,7 +101,7 @@ export const RequestDiscussionThread = memo(function RequestDiscussionThread({
 
   async function submitReply(body: string, submissionId: string, waitAfterReply = false) {
     const posted = await postReply(body, submissionId, { waitAfterReply })
-    if (posted) onCloseComposer()
+    if (posted) onCloseComposer(discussion.id)
     return posted
   }
 
@@ -114,6 +111,15 @@ export const RequestDiscussionThread = memo(function RequestDiscussionThread({
     discussion,
     onMarkRead,
   })
+  const inDiff = Boolean(reference)
+  useEffect(() => {
+    if (!inDiff || window.location.hash !== `#discussion-${discussion.id}`) return
+    const frame = requestAnimationFrame(() => {
+      document.getElementById(`discussion-${discussion.id}`)?.scrollIntoView({ block: 'center' })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [discussion.id, inDiff])
+
   const observedReplyHashRef = useRef<string | null>(null)
   const attemptedReplyHashRef = useRef<string | null>(null)
   const handledReplyHashRef = useRef<string | null>(null)
@@ -174,9 +180,9 @@ export const RequestDiscussionThread = memo(function RequestDiscussionThread({
   useEffect(() => {
     if (!collapsed || !composerOpen) return
     const delay = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 180
-    const timer = window.setTimeout(onCloseComposer, delay)
+    const timer = window.setTimeout(() => onCloseComposer(discussion.id), delay)
     return () => window.clearTimeout(timer)
-  }, [collapsed, composerOpen, onCloseComposer])
+  }, [collapsed, composerOpen, discussion.id, onCloseComposer])
 
   function openComposer() {
     onExpandedChange(discussion.id, true)
@@ -207,96 +213,89 @@ export const RequestDiscussionThread = memo(function RequestDiscussionThread({
     discussion.unread_count > 0 && discussion.opened_position > discussion.read_through_position
   const replyCount = Math.max(discussion.reply_count, availableReplies.length)
   const hasReplies = replyCount > 0
-  const latestReply = availableReplies.at(-1)
-  const participants = latestParticipants(availableReplies)
   const replyRegionId = `discussion-${discussion.id}-replies`
+
+  const resolved = discussion.status === 'Resolved'
+  const [changingStatus, setChangingStatus] = useState(false)
+  const [statusError, setStatusError] = useState<string | null>(null)
+
+  async function changeStatus() {
+    setChangingStatus(true)
+    setStatusError(null)
+    try {
+      const transition = resolved ? reopenDiscussion : resolveDiscussion
+      const result = await transition({ data: { ...params, discussion_id: discussion.id } })
+      onPatch(result.discussion)
+    } catch (error) {
+      setStatusError(resourceErrorMessage(error, 'Discussion status could not be changed.'))
+    } finally {
+      setChangingStatus(false)
+    }
+  }
+
+  const composer = canPostReply && composerOpen ? (
+    <div className="mt-2">
+      <RequestReplyComposer
+        discussionId={discussion.id}
+        recipient={discussionAuthorName(discussion.author)}
+        onCancel={() => onCloseComposer(discussion.id)}
+        onCancelQuote={() => setQuoteId(null)}
+        onSubmit={submitReply}
+        quote={quotedReply ? {
+          author: discussionAuthorName(quotedReply.author),
+          body: compactDiscussionSummary(quotedReply.body_markdown),
+          id: quotedReply.id,
+        } : null}
+        reopen={resolved}
+        waitAfterReply={request.permissions.can_wait_after_reply
+          ? (body, submissionId) => submitReply(body, submissionId, true)
+          : undefined}
+      />
+    </div>
+  ) : null
 
   return (
     <article
-      className="request-discussion-thread group/thread relative grid scroll-mt-32 grid-cols-[2rem_minmax(0,1fr)] gap-x-3 px-(--app-inset) py-5 before:pointer-events-none before:absolute before:inset-x-(--app-inset) before:top-0 before:border-t before:border-border before:content-[''] first:before:hidden"
+      className="request-discussion-thread min-w-0 scroll-mt-32 border-t border-border py-3 first:border-0 last:pb-1"
       id={`discussion-${discussion.id}`}
     >
-      {rootUnread ? (
-        <div className="col-span-2">
-          <RequestDiscussionUnreadBoundary />
-        </div>
-      ) : null}
-
-      <div>
-        <RequestDiscussionAuthorAvatar author={discussion.author} />
-      </div>
-
+      {rootUnread ? <RequestDiscussionUnreadBoundary /> : null}
       <div className="min-w-0">
         <RequestDiscussionByline
           author={discussion.author}
           createdAtUnix={discussion.created_at_unix}
         >
-          {discussion.anchor ? (
-            <RequestDiscussionAnchor anchor={discussion.anchor} params={params} />
-          ) : null}
           {discussion.unread_count > 0 ? (
             <Badge variant="info">{discussion.unread_count} new</Badge>
           ) : null}
-          {discussion.status === 'Resolved' ? (
-            <Badge variant="success">
-              <Check />
+          {resolved ? (
+            <span className="inline-flex items-center gap-1 text-xs text-success-strong">
+              <Check className="size-3.5" />
               {discussion.resolved_by
                 ? `Resolved by ${discussionResolverName(discussion.resolved_by)}`
                 : 'Resolved'}
-            </Badge>
+            </span>
           ) : null}
           {discussion.pending === 'sending' ? (
             <span className="text-xs text-muted-foreground">Posting…</span>
           ) : null}
           {discussion.pending === 'failed' ? <Badge variant="danger">Failed to post</Badge> : null}
         </RequestDiscussionByline>
+        {reference ?? (discussion.anchor ? (
+          <RequestDiscussionAnchor anchor={discussion.anchor} discussionId={discussion.id} params={params} />
+        ) : null)}
 
         <RequestDiscussionMarkdown
-          className={`mt-2 ${REQUEST_DISCUSSION_CONTENT_CLASS}`}
+          className={`mt-1 ${REQUEST_DISCUSSION_CONTENT_CLASS} ${inDiff ? 'text-sm leading-[1.55]' : 'text-[15px] leading-[1.52]'}`}
           source={discussion.body_markdown}
         />
-
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          {canPostReply ? (
-            <Button onClick={openComposer} size="sm" type="button" variant="ghost">
-              {discussion.status === 'Resolved' ? (
-                <RotateCcw className="size-3.5" />
-              ) : (
-                <Reply className="size-3.5" />
-              )}
-              {discussion.status === 'Resolved' ? 'Reopen and reply' : 'Reply'}
-            </Button>
-          ) : null}
-          {canResolve && discussion.status === 'Open' && !discussion.pending ? (
-            <Button
-              onClick={() => void onResolve(discussion)}
-              size="sm"
-              type="button"
-              variant="ghost"
-            >
-              <Check className="size-3.5" />
-              Resolve
-            </Button>
-          ) : null}
-          {discussion.pending === 'failed' ? (
-            <Button
-              onClick={() => void onRetryRoot(discussion)}
-              size="sm"
-              type="button"
-              variant="secondary"
-            >
-              <RotateCcw className="size-3.5" />
-              Retry
-            </Button>
-          ) : null}
-        </div>
 
         {hasReplies ? (
           <button
             aria-controls={replyRegionId}
             aria-expanded={!collapsed}
             aria-label={`${collapsed ? 'Show' : 'Hide'} ${replyCount} ${replyCount === 1 ? 'reply' : 'replies'}`}
-            className="-ml-2 mt-1 flex min-h-11 max-w-full items-center gap-2 rounded-md px-2 text-left text-sm text-muted-foreground transition-colors hover:bg-muted/35 hover:text-foreground"
+            className="-ml-2 mt-1 flex min-h-8 max-w-full items-center gap-1 rounded-md px-2 text-left text-xs text-muted-foreground transition-colors hover:bg-muted/35 hover:text-foreground"
             onClick={toggleReplies}
             ref={disclosureRef}
             type="button"
@@ -309,22 +308,6 @@ export const RequestDiscussionThread = memo(function RequestDiscussionThread({
               {collapsed ? '' : 'Hide '}
               {replyCount} {replyCount === 1 ? 'reply' : 'replies'}
             </span>
-            {participants.length > 0 ? (
-              <span aria-hidden="true" className="flex -space-x-1">
-                {participants.map((author) => (
-                  <RequestDiscussionAuthorAvatar
-                    author={author}
-                    key={discussionAuthorName(author)}
-                    small
-                  />
-                ))}
-              </span>
-            ) : null}
-            {latestReply ? (
-              <span className="hidden min-w-0 truncate text-xs text-muted-foreground sm:inline">
-                Last reply <RelativeTimestamp value={latestReply.created_at_unix} />
-              </span>
-            ) : null}
           </button>
         ) : null}
 
@@ -337,7 +320,7 @@ export const RequestDiscussionThread = memo(function RequestDiscussionThread({
         >
           <div className="min-h-0 overflow-hidden">
             {availableReplies.length > 0 || hasOlderReplies ? (
-              <div className="mt-1 ml-0 border-l border-border pb-3 pl-3 min-[701px]:pl-4">
+              <div className="mt-1 ml-1 border-l-2 border-border px-1 pb-1 pl-3 min-[701px]:pl-5">
                 {hasOlderReplies ? (
                   <button
                     className="mb-2 inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground disabled:cursor-wait disabled:opacity-70"
@@ -352,6 +335,8 @@ export const RequestDiscussionThread = memo(function RequestDiscussionThread({
                 ) : null}
                 <RequestDiscussionReplyList
                   canReply={canPostReply}
+                  composer={composer}
+                  quoteId={quotedReply?.id}
                   discussionCreatedAtUnix={discussion.created_at_unix}
                   onQuote={(quoted) => {
                     setQuoteId(quoted.id)
@@ -380,65 +365,61 @@ export const RequestDiscussionThread = memo(function RequestDiscussionThread({
                 {replyError}
               </p>
             ) : null}
-
-            {canPostReply && composerOpen ? (
-              <div className="mt-4 border-t border-border pt-3">
-                <RequestReplyComposer
-                  discussionId={discussion.id}
-                  onCancel={() => {
-                    setQuoteId(null)
-                    onCloseComposer()
-                  }}
-                  onCancelQuote={() => setQuoteId(null)}
-                  onSubmit={submitReply}
-                  quote={
-                    quotedReply
-                      ? {
-                          author: discussionAuthorName(quotedReply.author),
-                          body: compactDiscussionSummary(quotedReply.body_markdown),
-                          id: quotedReply.id,
-                        }
-                      : null
-                  }
-                  reopen={discussion.status === 'Resolved'}
-                  waitAfterReply={canWaitAfterReply ? (body, submissionId) => submitReply(body, submissionId, true) : undefined}
-                />
-              </div>
-            ) : null}
           </div>
         </div>
 
-        <span aria-hidden="true" className="block h-px" ref={readMarkerRef} />
+        {!quotedReply && composer}
+        {!composer && (
+          <div className="-ml-2 flex flex-wrap items-center gap-x-1 empty:hidden">
+            {canPostReply ? (
+              <Button
+                className="mt-1 px-2 text-[13px] text-success max-sm:h-9.5"
+                disabled={changingStatus}
+                onClick={openComposer}
+                size="sm"
+                type="button"
+                variant="ghost"
+              >
+                <MessageSquare />
+                Reply
+              </Button>
+            ) : null}
+            {canResolve ? (
+              <Button
+                className="mt-1 px-2 text-[13px] text-muted-foreground max-sm:h-9.5"
+                disabled={changingStatus}
+                onClick={() => void changeStatus()}
+                size="sm"
+                type="button"
+                variant="ghost"
+              >
+                {changingStatus ? <LoaderCircle className="animate-spin" /> : resolved ? <RotateCcw /> : <Check />}
+                {resolved ? 'Reopen' : 'Resolve'}
+              </Button>
+            ) : null}
+            {discussion.pending === 'failed' && onRetryRoot ? (
+              <Button onClick={() => void onRetryRoot(discussion)} size="sm" type="button" variant="secondary">
+                <RotateCcw />
+                Retry
+              </Button>
+            ) : null}
+          </div>
+        )}
+
+        {statusError && <p className="text-sm text-destructive" role="alert">{statusError}</p>}
+        {onMarkRead && <span aria-hidden="true" className="block h-px" ref={readMarkerRef} />}
       </div>
     </article>
   )
 })
 
-function latestParticipants(replies: RequestDiscussionReplyView[]) {
-  const participants: DiscussionAuthor[] = []
-  for (let index = replies.length - 1; index >= 0 && participants.length < 2; index -= 1) {
-    const reply = replies[index]
-    if (!reply) continue
-    const author = reply.author
-    if (
-      participants.some(
-        (seen) =>
-          isSameDiscussionAuthor(seen, author) ||
-          discussionAuthorName(seen) === discussionAuthorName(author),
-      )
-    ) {
-      continue
-    }
-    participants.push(author)
-  }
-  return participants
-}
-
-export function RequestDiscussionAnchor({
+function RequestDiscussionAnchor({
   anchor,
+  discussionId,
   params,
 }: {
   anchor: NonNullable<RequestDiscussion['anchor']>
+  discussionId: string
   params: { owner: string; repo: string; request_id: string }
 }) {
   const label = requestDiscussionAnchorLabel(anchor)
@@ -446,22 +427,25 @@ export function RequestDiscussionAnchor({
   return (
     <Link
       aria-label={label}
-      className="inline-flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+      hash={anchor.lines ? `discussion-${discussionId}` : undefined}
+      className="inline-flex min-h-8 max-w-full items-center gap-1 rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
       params={{
         owner: params.owner,
         repo: params.repo,
         requestId: params.request_id,
       }}
-      search={{
+      search={(current) => ({
+        view: current.view,
         commit: anchor.commit_oid ?? undefined,
         path: anchor.path ?? undefined,
         revision: anchor.revision_id,
-      }}
+      })}
       title={label}
       to="/$owner/$repo/requests/$requestId/changes"
     >
-      <GitCommit aria-hidden="true" className="size-3.5" />
-      <span aria-hidden="true" className="text-xs">
+      <FileCode aria-hidden="true" className="size-3.5 shrink-0" />
+      <span aria-hidden="true" className="text-xs [overflow-wrap:anywhere]">
+        {anchor.path ? `${displayRouteFilePath(anchor.path)} · ` : null}
         rev {anchor.revision_position}
         {anchor.lines ? ` · L${lineSpan(anchor.lines)}` : null}
         {anchor.latest?.kind === 'mapped' ? ` → L${lineSpan(anchor.latest)}` : null}
@@ -500,7 +484,7 @@ function useRequestDiscussionReadMarker({
   collapsed: boolean
   contentFullyExposed: boolean
   discussion: RequestDiscussionView
-  onMarkRead: (discussion: RequestDiscussion) => Promise<void>
+  onMarkRead?: (discussion: RequestDiscussion) => Promise<void>
 }) {
   const markerRef = useRef<HTMLSpanElement>(null)
   const attemptedPositionRef = useRef<number | null>(null)
@@ -521,7 +505,7 @@ function useRequestDiscussionReadMarker({
     return () => observer.disconnect()
   }, [collapsed])
 
-  const markRead = useEffectEvent(onMarkRead)
+  const markRead = useEffectEvent((item: RequestDiscussion) => onMarkRead?.(item))
 
   useEffect(() => {
     if (

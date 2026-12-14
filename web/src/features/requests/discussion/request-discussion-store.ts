@@ -31,7 +31,6 @@ import type {
   CreateDiscussionInput,
   LoadDiscussionsInput,
   MarkDiscussionReadInput,
-  RequestDiscussionActionInput,
 } from './request-discussion-api'
 import type {
   RequestDiscussion,
@@ -51,9 +50,6 @@ export type RequestDiscussionActions = {
     input: RequestParams & { after: number },
   ) => Promise<RequestDiscussionChanges>
   markRead: (input: MarkDiscussionReadInput) => Promise<unknown>
-  resolve: (
-    input: RequestDiscussionActionInput,
-  ) => Promise<RequestDiscussionMutation>
 }
 
 export function useRequestDiscussionState(key: string, loadFirstPage: () => Promise<RequestDiscussionPage | null>) {
@@ -263,22 +259,6 @@ export function useRequestDiscussionStore({
     [actions, params, updateCollection],
   )
 
-  const resolve = useCallback(
-    async (discussion: RequestDiscussion) => {
-      setError(null)
-      try {
-        const result = await actions.resolve({
-          ...params,
-          discussion_id: discussion.id,
-        })
-        patch(result.discussion)
-      } catch (requestError) {
-        setError(resourceErrorMessage(requestError, 'Discussion could not be resolved.'))
-      }
-    },
-    [actions, params, patch, setError],
-  )
-
   const setExpanded = useCallback(
     (discussionId: string, expanded: boolean) => {
       updateCollection((current) => {
@@ -303,7 +283,6 @@ export function useRequestDiscussionStore({
     patch,
     retry,
     setExpanded,
-    resolve,
   }
 }
 

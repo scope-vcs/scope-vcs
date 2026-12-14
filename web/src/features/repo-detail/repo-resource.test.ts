@@ -9,7 +9,7 @@ import { repositoryDependencyClosureResource } from './repository-dependency-map
 import { historyFeedResource } from '../history/history-resource-cache'
 import { repoContentCacheKey, repoContentResource } from './repo-content-cache'
 import { repoFileCacheKey, repoFileResource } from './repo-file-cache'
-import { requestDiscussionReferenceIdentity, requestDiscussionReferenceResource } from '../requests/changes/request-changes-discussion-references'
+import { loadMoreRequestDiscussionReferences, reloadDiscussionReferences, requestDiscussionReferenceIdentity, requestDiscussionReferenceResource } from '../requests/changes/request-changes-discussion-references'
 import { githubWorkflowRunsIdentity, githubWorkflowRunsResource } from '../runs/github-workflow-runs-resource'
 import { githubWorkflowNamesResource } from '../runs/github-workflow-names-resource'
 import { repoGitHubChecksResource } from './repo-github-checks-resource'
@@ -70,6 +70,20 @@ test('request changes target one request and leave latest repository activity re
   assert.equal(requestActivityResource.getSnapshot(requestActivityIdentity('viewer-a', 'two')).stale, false)
   assert.equal(repositoryActivityResource.getSnapshot(repositoryActivityIdentity('viewer-a', 'public')).stale, false)
   assert.equal(repositoryDependencyClosureResource.getSnapshot('viewer-a').stale, false)
+})
+
+test('refreshing a diff reloads the pages the reviewer opened with fresh cursors', async () => {
+  const key = requestDiscussionReferenceIdentity('viewer-a', 'one', 'comparison')
+  requestDiscussionReferenceResource.write(key, { discussions: [], next_cursor: 'old', snapshot_version: 1 })
+  await loadMoreRequestDiscussionReferences(key, async () => ({ discussions: [], next_cursor: null, snapshot_version: 1 }))
+  requestDiscussionReferenceResource.invalidate(key)
+  const cursors: (string | undefined)[] = []
+  const result = await reloadDiscussionReferences(key, async (cursor) => {
+    cursors.push(cursor)
+    return { discussions: [], next_cursor: cursor ? 'third' : 'new', snapshot_version: 2 }
+  })
+  assert.deepEqual(cursors, [undefined, 'new'])
+  assert.equal(result.next_cursor, 'third')
 })
 
 test('a pushed revision refreshes its retained code and discussion references', () => {

@@ -1,8 +1,10 @@
 import type { RequestAttachmentLimitsResponse } from '@/api/types.generated'
+import { useRepoViews } from '@/features/repo-detail/repo-layout-context'
+import { useRequestState } from '../detail/request-state-context'
 import { Button } from '@/components/ui/button'
 import { formatBytes } from '@/lib/format-bytes'
 import { cn } from '@/lib/utils'
-import { FileImage, FileVideo, Paperclip, RotateCcw, X } from 'lucide-react'
+import { FileImage, FileVideo, Globe, LockKeyhole, Paperclip, RotateCcw, X } from 'lucide-react'
 import {
   type ClipboardEvent,
   type DragEvent,
@@ -74,18 +76,17 @@ export function RequestAttachmentEditor({
   initialText?: string
   label: string
   minHeight?: number
-  onCancel: () => void
+  onCancel?: () => void
   onCancelQuote?: () => void
   onSubmit: (markdown: string, baseText: string | null, submissionId: string) => Promise<boolean>
   placeholder: string
   quote?: { author: string; body: string; id: string } | null
   secondarySubmit?: {
-    icon: ReactNode
     label: string
     onSubmit: (markdown: string, baseText: string | null, submissionId: string) => Promise<boolean>
   }
   submissionSubject?: string
-  submitIcon: ReactNode
+  submitIcon?: ReactNode
   submitLabel: string
   target: RequestAttachmentDraftTarget
 }) {
@@ -112,8 +113,11 @@ export function RequestAttachmentEditor({
   const draft = useSyncExternalStore(subscribe, read, read)
 
   useEffect(() => {
-    if (autoFocus) textareaRef.current?.focus()
-  }, [autoFocus])
+    if (!autoFocus) return
+    const textarea = textareaRef.current
+    textarea?.focus()
+    if (target !== 'description') textarea?.form?.scrollIntoView({ block: 'nearest' })
+  }, [autoFocus, target])
   const editsDescription = target === 'description'
   const staleDescription = editsDescription && draft.initialized && draft.baseText !== initialText
   const limits = environment.limits
@@ -122,8 +126,8 @@ export function RequestAttachmentEditor({
     : []
 
   useEffect(() => {
-    seedRequestAttachmentDraft(draftKey, initialText)
-  }, [draftKey, initialText])
+    if (target !== 'discussion') seedRequestAttachmentDraft(draftKey, initialText)
+  }, [draftKey, initialText, target])
 
   useFitToContent(textareaRef, draft.text)
 
@@ -146,7 +150,6 @@ export function RequestAttachmentEditor({
     editsDescription || Boolean(draft.text.trim()) || readyAttachments.length > 0
   )
   const status = editorStatus({
-    enterSubmits,
     hasFailedTransfer,
     overLimitBy: overLimit ? limits.max_attachments_per_content : null,
     transferPending,
@@ -251,7 +254,8 @@ export function RequestAttachmentEditor({
     if (event.key === 'Escape') {
       event.preventDefault()
       if (quote && onCancelQuote) onCancelQuote()
-      else onCancel()
+      else if (onCancel) onCancel()
+      else event.currentTarget.blur()
       return
     }
     if (event.key !== 'Enter' || event.shiftKey) return
@@ -260,12 +264,25 @@ export function RequestAttachmentEditor({
     event.currentTarget.form?.requestSubmit()
   }
 
+  const attach = (
+    <Button
+      aria-label="Attach files"
+      className={editsDescription ? undefined : 'absolute top-2 right-2 text-muted-foreground'}
+      disabled={!limits || pending}
+      onClick={() => fileInputRef.current?.click()}
+      size="icon-sm"
+      title="Attach files. You can also drop or paste them."
+      type="button"
+      variant="ghost"
+    >
+      <Paperclip />
+    </Button>
+  )
   const actions = (
     <EditorActions
       canSubmit={canSubmit}
       formId={formId}
-      limitsReady={limits !== null}
-      onAttach={() => fileInputRef.current?.click()}
+      attach={editsDescription ? attach : null}
       onCancel={onCancel}
       onDiscardDraft={editsDescription && draftChanged
         ? () => {
@@ -284,7 +301,7 @@ export function RequestAttachmentEditor({
   )
 
   return (
-    <form id={formId} onSubmit={(event) => void submit(event)}>
+    <form className="min-w-0 scroll-my-4" id={formId} onSubmit={(event) => void submit(event)}>
       <label className="sr-only" htmlFor={editorId}>{label}</label>
       {quote ? <QuotedReply disabled={pending} onCancel={onCancelQuote} quote={quote} /> : null}
       <div
@@ -292,7 +309,7 @@ export function RequestAttachmentEditor({
           'transition-colors',
           editsDescription
             ? '-mx-2 bg-muted/40 px-2 shadow-[inset_2px_0_0_var(--color-ring)]'
-            : 'overflow-hidden rounded-md border border-input bg-background',
+            : 'relative rounded-lg border border-input bg-muted/40 focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/60',
           dragging && 'ring-3 ring-ring/30',
         )}
         onDragEnter={(event) => { event.preventDefault(); setDragging(true) }}
@@ -305,7 +322,8 @@ export function RequestAttachmentEditor({
         <textarea
           className={cn(
             'block w-full resize-none bg-transparent outline-none placeholder:text-muted-foreground disabled:cursor-wait disabled:opacity-70',
-            editsDescription ? 'text-base leading-[26px]' : 'min-h-28 px-3 py-2 text-sm leading-6',
+            editsDescription ? 'text-base leading-[26px]' : 'py-3 pr-12 pl-3.5 text-base leading-[22px]',
+            !editsDescription && target !== 'discussion' && 'min-h-20',
           )}
           disabled={pending}
           id={editorId}
@@ -314,9 +332,11 @@ export function RequestAttachmentEditor({
           onPaste={handlePaste}
           placeholder={placeholder}
           ref={textareaRef}
+          rows={1}
           style={minHeight === undefined ? undefined : { minHeight }}
           value={draft.text}
         />
+        {!editsDescription && attach}
         {draft.attachments.length > 0 ? (
           <div className={cn('pb-2', !editsDescription && 'px-3')}>
             {draft.attachments.map((attachment) => (
@@ -335,7 +355,7 @@ export function RequestAttachmentEditor({
       <input
         accept={acceptedMedia.join(',')}
         aria-label="Attach photos or videos"
-        className="sr-only"
+        hidden
         disabled={pending}
         multiple
         onChange={(event) => {
@@ -365,7 +385,7 @@ export function RequestAttachmentEditor({
       )}
       {alert ? <p className="mt-2 text-sm text-destructive" role="alert">{alert}</p> : null}
       {staleDescription ? <StaleDescriptionNotice currentDescription={initialText} /> : null}
-      {actions}
+      {target !== 'discussion' || draftChanged ? actions : null}
     </form>
   )
 }
@@ -373,8 +393,7 @@ export function RequestAttachmentEditor({
 function EditorActions({
   canSubmit,
   formId,
-  limitsReady,
-  onAttach,
+  attach,
   onCancel,
   onDiscardDraft,
   pending,
@@ -386,32 +405,21 @@ function EditorActions({
 }: {
   canSubmit: boolean
   formId: string
-  limitsReady: boolean
-  onAttach: () => void
-  onCancel: () => void
+  attach: ReactNode
+  onCancel?: () => void
   onDiscardDraft?: () => void
   pending: boolean
   pendingAction: 'primary' | 'secondary' | null
-  secondarySubmit?: { icon: ReactNode; label: string }
+  secondarySubmit?: { label: string }
   status: string
-  submitIcon: ReactNode
+  submitIcon?: ReactNode
   submitLabel: string
 }) {
   return (
     <div className="mt-2 flex flex-wrap items-center gap-2">
-      <Button
-        aria-label="Attach files"
-        disabled={!limitsReady || pending}
-        onClick={onAttach}
-        size="icon-sm"
-        title="Attach files. You can also drop or paste them."
-        type="button"
-        variant="ghost"
-      >
-        <Paperclip />
-      </Button>
-      <p aria-live="polite" className={cn('min-w-0 flex-1 text-xs text-muted-foreground', status && 'min-w-40')}>{status}</p>
-      <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+      {attach ?? <DiscussionAudience />}
+      {status && <p aria-live="polite" className="min-w-0 text-xs text-muted-foreground">{status}</p>}
+      <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 max-sm:[&_button]:min-h-9.5">
         {onDiscardDraft ? (
           <Button
             disabled={pending}
@@ -424,9 +432,21 @@ function EditorActions({
             Discard draft
           </Button>
         ) : null}
-        <Button disabled={pending} onClick={onCancel} size="sm" type="button" variant="ghost">Cancel</Button>
+        {onCancel && (
+          <Button
+            className="px-2 text-[13px] text-muted-foreground"
+            disabled={pending}
+            onClick={onCancel}
+            size="sm"
+            type="button"
+            variant="ghost"
+          >
+            Cancel
+          </Button>
+        )}
         {secondarySubmit ? (
           <Button
+            className="px-2 text-[13px]"
             data-submit-action="secondary"
             disabled={!canSubmit}
             form={formId}
@@ -434,16 +454,38 @@ function EditorActions({
             type="submit"
             variant="secondary"
           >
-            {secondarySubmit.icon}
             {pendingAction === 'secondary' ? 'Saving…' : secondarySubmit.label}
           </Button>
         ) : null}
-        <Button disabled={!canSubmit} form={formId} size="sm" title="Ctrl+Enter or ⌘+Enter" type="submit">
+        <Button
+          className="max-w-full text-[13px] whitespace-normal"
+          disabled={!canSubmit}
+          form={formId}
+          size="sm"
+          title={attach ? 'Ctrl+Enter or ⌘+Enter' : 'Enter to send, Shift+Enter for a new line'}
+          type="submit"
+          variant={attach ? 'default' : 'success'}
+        >
           {submitIcon}
           {pendingAction === 'primary' ? 'Saving…' : submitLabel}
         </Button>
       </div>
     </div>
+  )
+}
+
+function DiscussionAudience() {
+  const { state } = useRequestState()
+  const views = useRepoViews()
+  const request = state?.detail.request
+  if (!request) return null
+  const draft = request.state === 'Draft'
+  const Icon = !draft && request.view === views.anyone ? Globe : LockKeyhole
+  return (
+    <span className="inline-flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+      <Icon className="size-3.5 shrink-0" />
+      <span className="truncate">{draft ? 'Draft' : views.name(request.view)}</span>
+    </span>
   )
 }
 
@@ -563,12 +605,10 @@ function fitToContent(textarea: HTMLTextAreaElement) {
 }
 
 function editorStatus({
-  enterSubmits,
   hasFailedTransfer,
   overLimitBy,
   transferPending,
 }: {
-  enterSubmits: boolean
   hasFailedTransfer: boolean
   overLimitBy: number | null
   transferPending: boolean
@@ -576,7 +616,7 @@ function editorStatus({
   if (overLimitBy !== null) return `You can attach up to ${overLimitBy} files here.`
   if (hasFailedTransfer) return 'Remove or retry failed files before saving.'
   if (transferPending) return 'Uploading files…'
-  return enterSubmits ? 'Shift+Enter for a new line' : ''
+  return ''
 }
 
 function markdownWithAttachments(text: string, attachments: DraftAttachment[]) {

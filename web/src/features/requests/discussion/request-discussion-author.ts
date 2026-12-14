@@ -11,10 +11,6 @@ export function discussionAuthorName(author: DiscussionAuthor) {
   return author.kind === 'user' ? author.handle : author.account.login
 }
 
-export function discussionAuthorAvatarUrl(author: DiscussionAuthor) {
-  return author?.kind === 'github' ? author.account.avatar_url : null
-}
-
 export function discussionAuthorSourceUrl(author: DiscussionAuthor) {
   return author?.kind === 'github' ? author.source_url : null
 }

@@ -134,7 +134,7 @@ export function discussionsForRequestComparison(
 
 export function requestChangesPresentation(
   revisions: RequestRevisionListResponse,
-  search: RequestChangeSelection & { comparison?: 'request' | 'push' | 'commit' },
+  search: RequestChangeSelection & { comparison?: RequestComparisonMode; path?: string },
   view: ViewId,
   repoId: string,
 ) {
@@ -173,8 +173,12 @@ export function requestChangesPresentation(
           ? revisionNotRecorded
           : 'This comparison could not be inspected.'
         : null
+  const selectedFilePath = error ? null : search.path ?? selectedCommit?.files[0]?.path ?? null
+  const selectedFile = selectedCommit?.files.find(({ path }) => path === selectedFilePath) ?? null
   return {
     aggregate,
+    selectedFile,
+    selectedFilePath,
     commits: usesCommitFiles ? commits : selectedCommit ? [selectedCommit] : [],
     error,
     mode,

@@ -18,22 +18,25 @@ export function RequestChangesScreen({
   title: ReactNode
 }) {
   return (
-    <div className="request-changes-screen w-full min-w-0">
+    <div className="request-changes-screen @container w-full min-w-0 pb-10">
       <nav
         aria-label="Request changes navigation"
-        className="flex min-h-11 flex-wrap items-center gap-x-4 gap-y-2 border-b border-border px-(--app-inset) py-2 text-xs"
+        className="flex flex-wrap items-center gap-x-2 gap-y-2 px-(--app-inset) pt-3 text-xs @[36rem]:gap-x-4 @[36rem]:pt-5"
       >
         <Link
-          className="flex shrink-0 items-center gap-1.5 rounded py-1 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          className="-ml-2 flex min-h-8 shrink-0 items-center gap-1.5 rounded-md px-2 text-success-strong hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring pointer-coarse:min-h-10"
           params={params}
           search={(current) => ({ view: current.view })}
           to="/$owner/$repo/requests/$requestId"
         >
           <ArrowLeft aria-hidden="true" className="size-3.5" /> Discussion
         </Link>
-        <span className="min-w-0 flex-1 truncate text-muted-foreground">{title}</span>
+        <h1 className="order-1 min-w-0 basis-full text-base font-semibold wrap-anywhere @[36rem]:order-none @[36rem]:flex-1 @[36rem]:text-sm">
+          {title}
+        </h1>
         {revisions ? (
           <RequestRevisionStepper
+            key={selectedRevisionId}
             params={params}
             revisions={revisions}
             selectedRevisionId={selectedRevisionId}

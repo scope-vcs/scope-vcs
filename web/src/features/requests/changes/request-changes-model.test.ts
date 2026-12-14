@@ -80,6 +80,7 @@ for (const view of ['public', 'restricted']) {
       assert.equal(model.error, null)
       assert.equal(model.mode, mode)
       assert.equal(model.selectedCommitOid, null)
+      assert.equal(model.selectedFilePath, '/child-commit.txt')
       assert.equal(model.selectedCommit?.logical_commit_id, 'child-commit')
       assert.deepEqual(model.selectedCommit.files.map(({ path }) => path), ['/child-commit.txt'])
       const unavailable = requestChangesPresentation({ ...response, comparison: null }, { comparison: mode }, view, 'repo')
@@ -96,7 +97,9 @@ test('selected-revision file lists drive every mode while other revisions keep o
     commit.files = []
     commit.change_count = 40
   }
-  const selectedFiles = selected.commits[0]?.files ?? []
+  const commit = selected.commits[0]!
+  commit.change_count = 2
+  const selectedFiles = [commit.files[0]!, { ...commit.files[0]!, path: 'other.txt' }]
   for (const mode of ['request', 'commit'] as const) {
     const response: RequestRevisionListResponse = {
       comparison: {
@@ -118,8 +121,13 @@ test('selected-revision file lists drive every mode while other revisions keep o
       'repo',
     )
     assert.equal(model.error, null, mode)
-    assert.deepEqual(model.selectedCommit?.files.map(({ path }) => path), ['/commit-new.txt'], mode)
-    assert.deepEqual(model.commits.map(({ change_count }) => change_count), [1], mode)
+    assert.equal(model.selectedFile?.path, '/commit-new.txt', mode)
+    const linked = requestChangesPresentation(response, { comparison: mode, path: '/other.txt' }, 'public', 'repo')
+    assert.equal(linked.selectedFile?.path, '/other.txt', mode)
+    const stale = requestChangesPresentation(response, { comparison: mode, path: '/missing.txt' }, 'public', 'repo')
+    assert.equal(stale.selectedFile, null, mode)
+    assert.equal(stale.selectedFilePath, '/missing.txt', mode)
+    assert.deepEqual(model.commits.map(({ change_count }) => change_count), [2], mode)
   }
   const olderModel = requestChangesPresentation(
     {

@@ -14,7 +14,9 @@ type LoadReferencePage = (
 
 type RequestRevision = RequestRevisionListResponse['revisions'][number]
 
-export const requestDiscussionReferenceResource = createRepoResource<RequestDiscussionPage>({
+type ReferencePages = RequestDiscussionPage & { pages?: number }
+
+export const requestDiscussionReferenceResource = createRepoResource<ReferencePages>({
   invalidatedBy: ['requestHead', 'requestTimeline'],
   affectedBy: affectsRequestKey,
   maxEntries: 16,
@@ -47,6 +49,18 @@ export function comparisonDiscussionReferenceQuery(
 
 export function refreshRequestDiscussionReferences(accessScope: string, requestId: string) {
   requestDiscussionReferenceResource.invalidateFor(accessScope, [{ topic: 'requestTimeline', requestId }])
+}
+
+export async function reloadDiscussionReferences(
+  identity: string,
+  loadPage: (cursor?: string) => Promise<RequestDiscussionPage>,
+) {
+  const count = requestDiscussionReferenceResource.peek(identity)?.pages ?? 1
+  let page: ReferencePages = await loadPage()
+  for (let index = 1; index < count && page.next_cursor; index++) {
+    page = appendDiscussionReferencePage(page, await loadPage(page.next_cursor))
+  }
+  return page
 }
 
 export function loadMoreRequestDiscussionReferences(
@@ -92,14 +106,14 @@ export async function loadDiscussionReferencePage(
 }
 
 function appendDiscussionReferencePage(
-  previous: RequestDiscussionPage,
+  previous: ReferencePages,
   page: RequestDiscussionPage,
-): RequestDiscussionPage {
+): ReferencePages {
   if (page.snapshot_version !== previous.snapshot_version) {
     throw new Error('Discussions changed. Retry to refresh the references.')
   }
   if (page.next_cursor && page.next_cursor === previous.next_cursor) {
     throw new Error('Discussion reference pagination repeated a cursor.')
   }
-  return { ...page, discussions: [...previous.discussions, ...page.discussions] }
+  return { ...page, pages: (previous.pages ?? 1) + 1, discussions: [...previous.discussions, ...page.discussions] }
 }

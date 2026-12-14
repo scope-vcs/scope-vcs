@@ -13,12 +13,14 @@ import {
 
 export function FileWorkbench({
   children,
+  mobileLabel,
   selectedPath,
   navigationOpen,
   onNavigationOpenChange,
   className,
 }: {
   children: [ReactNode, ReactNode]
+  mobileLabel?: string
   selectedPath: string | null
   navigationOpen: boolean
   onNavigationOpenChange: (open: boolean) => void
@@ -45,10 +47,14 @@ export function FileWorkbench({
         <ChevronDown
           className={cn('size-4 shrink-0 transition-transform', navigationOpen && 'rotate-180')}
         />
-        <span className="shrink-0">files</span>
-        <span className="min-w-0 break-all font-mono text-muted-foreground">
-          {selectedPath ? displayRouteFilePath(selectedPath) : 'select a file'}
-        </span>
+        {mobileLabel ?? (
+          <>
+            <span className="shrink-0">files</span>
+            <span className="min-w-0 break-all font-mono text-muted-foreground">
+              {selectedPath ? displayRouteFilePath(selectedPath) : 'select a file'}
+            </span>
+          </>
+        )}
       </button>
       <div
         className={cn(
