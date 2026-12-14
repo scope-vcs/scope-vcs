@@ -1,6 +1,6 @@
 import type { ReadableRepoSummary, RepoParams } from '@/api/types'
 import type { ViewId, ZoneId } from '@/api/types.generated'
-import { SectionRow, SectionRows } from '@/components/section-rows'
+import { SettingsSection } from './repo-settings-sections'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogTrigger } from '@/components/ui/dialog'
 import { TextSkeleton } from '@/components/ui/skeleton'
@@ -96,53 +96,50 @@ export function RepositoryDependencySection({ params, repo }: { params: RepoPara
   const resetSimulation = () => setSubmittedMove(null)
 
   return (
-    <SectionRows>
-      <SectionRow
-        description="Checks whether every view has all the internal files its code imports."
-        icon={<Network className="size-4" />}
-        id="dependency-check"
-        title="Dependencies"
-      >
-        <div className="space-y-3 text-sm">
-          <ViewBoundariesLedgerRow
-            activeSimulation={activeSimulation}
-            onResetSimulation={resetSimulation}
-            onRetry={closure.retry}
-            onSelectFilePath={openFile}
-            onSimulateMove={simulateMove}
-            presentation={closure.presentation}
-            projections={projections}
-            summary={activeSummary}
-            views={views}
-          />
-          {activeSummary && baseSummary && (
-            <>
-              <RuleSimulatorLedgerRow
-                activeSimulation={activeSimulation}
-                onReset={resetSimulation}
-                onSelectFilePath={openFile}
-                onSimulate={simulateMove}
-                pending={whatIf.pending || whatIf.refreshing}
-                result={simulationStale ? null : whatIf.result}
-                submittedMove={submittedMove}
-                summary={baseSummary}
-                views={views}
-              />
-              <CoverageGapsLedgerRow
-                onSelectFilePath={openFile}
-                summary={activeSummary}
-              />
-              <CiStrip className="text-xs text-muted-foreground">
-                <span>{activeSummary.meta}</span>
-                {activeSummary.languages.length > 0 && (
-                  <span>{activeSummary.languages.join(', ')}</span>
-                )}
-              </CiStrip>
-            </>
-          )}
-        </div>
-      </SectionRow>
-    </SectionRows>
+    <SettingsSection
+      description="Checks whether every view has all the internal files its code imports."
+      id="dependency-check"
+      title="Dependencies"
+    >
+      <div className="space-y-3 text-sm">
+        <ViewBoundariesLedgerRow
+          activeSimulation={activeSimulation}
+          onResetSimulation={resetSimulation}
+          onRetry={closure.retry}
+          onSelectFilePath={openFile}
+          onSimulateMove={simulateMove}
+          presentation={closure.presentation}
+          projections={projections}
+          summary={activeSummary}
+          views={views}
+        />
+        {activeSummary && baseSummary && (
+          <>
+            <RuleSimulatorLedgerRow
+              activeSimulation={activeSimulation}
+              onReset={resetSimulation}
+              onSelectFilePath={openFile}
+              onSimulate={simulateMove}
+              pending={whatIf.pending || whatIf.refreshing}
+              result={simulationStale ? null : whatIf.result}
+              submittedMove={submittedMove}
+              summary={baseSummary}
+              views={views}
+            />
+            <CoverageGapsLedgerRow
+              onSelectFilePath={openFile}
+              summary={activeSummary}
+            />
+            <CiStrip className="text-xs text-muted-foreground">
+              <span>{activeSummary.meta}</span>
+              {activeSummary.languages.length > 0 && (
+                <span>{activeSummary.languages.join(', ')}</span>
+              )}
+            </CiStrip>
+          </>
+        )}
+      </div>
+    </SettingsSection>
   )
 }
 

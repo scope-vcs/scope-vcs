@@ -43,7 +43,7 @@ import { VisibilityLogSection } from '@/features/repo-detail/visibility-log-sect
 import { RepositoryDependencySection } from '@/features/repo-detail/repository-dependency-check'
 import { RepoSettingsPending } from '@/features/repo-detail/repo-settings-pending'
 import { RepoContentError } from '@/components/repo-content-error'
-import { WorkbenchBar, WorkbenchBody, WorkbenchPane } from '@/components/page-header'
+import { PageContent } from '@/components/page-header'
 import { PageErrorAlert } from '@/components/page-error-alert'
 import { Button } from '@/components/ui/button'
 import { useCallback, useEffect } from 'react'
@@ -142,6 +142,8 @@ const deleteRepoInvite = createServerFn({ method: 'POST' })
   .handler(({ data }) => deleteRepoInviteForRequest(data))
 
 export const Route = createFileRoute('/$owner/$repo/settings')({
+  validateSearch: (search: Record<string, unknown>): { section?: 'views' | 'invite' } =>
+    search.section === 'invite' || search.section === 'views' ? { section: search.section } : {},
   errorComponent: RepoContentError,
   pendingComponent: RepoSettingsPending,
   component: RepoSettingsRoute,
@@ -149,6 +151,8 @@ export const Route = createFileRoute('/$owner/$repo/settings')({
 
 function RepoSettingsRoute() {
   const params = Route.useParams()
+  const { section } = Route.useSearch()
+  const navigate = Route.useNavigate()
   const { repo } = useRepoLayout()
   const views = useRepoViews()
   const scope = useRepoScope(repo)
@@ -158,7 +162,7 @@ function RepoSettingsRoute() {
     [owner, repoName],
   )
   const resource = useCachedResource({
-    identity: scope,
+    identity: repo.access.actor === 'Public' ? null : scope,
     resource: repoSettingsResource,
     load,
     fallbackError: 'Repository settings could not be loaded.',
@@ -235,32 +239,31 @@ function RepoSettingsRoute() {
   }
 
   return (
-    <WorkbenchPane>
-      <WorkbenchBar title="Settings" />
-      <WorkbenchBody>
-        {resource.error && (
-          <>
-            <PageErrorAlert title="Settings refresh failed">{resource.error}</PageErrorAlert>
-            <Button className="mt-3" onClick={resource.retry} size="sm">Try again</Button>
-          </>
-        )}
-        {!resource.error || settings ? (
-          <RepoSettingsPage
-            key={scope}
-            dependencyCheck={<RepositoryDependencySection params={params} repo={repo} />}
-            visibilityLog={views.full && <VisibilityLogSection params={params} view={views.full} />}
-            ciActions={ciActions}
-            collaboration={collaboration}
-            collaborationActions={collaborationActions}
-            collaborationLoading={!settings}
-            deleteRepo={(data) => deleteRepo({ data })}
-            github={github}
-            githubChecks={githubChecks}
-            params={params}
-            updateMetadata={(metadata) => updateRepoMetadata({ data: { ...params, ...metadata } })}
-          />
-        ) : null}
-      </WorkbenchBody>
-    </WorkbenchPane>
+    <PageContent className="max-w-3xl [overflow-wrap:anywhere]">
+      {resource.error && (
+        <>
+          <PageErrorAlert title="Settings refresh failed">{resource.error}</PageErrorAlert>
+          <Button className="mt-3" onClick={resource.retry} size="sm">Try again</Button>
+        </>
+      )}
+      {!resource.error || settings ? (
+        <RepoSettingsPage
+          key={scope}
+          inviting={section === 'invite'}
+          closeInvite={() => void navigate({ search: { section: 'views' }, replace: true, resetScroll: false })}
+          dependencyCheck={<RepositoryDependencySection params={params} repo={repo} />}
+          visibilityLog={views.full && <VisibilityLogSection params={params} view={views.full} />}
+          ciActions={ciActions}
+          collaboration={collaboration}
+          collaborationActions={collaborationActions}
+          collaborationLoading={!settings}
+          deleteRepo={(data) => deleteRepo({ data })}
+          github={github}
+          githubChecks={githubChecks}
+          params={params}
+          updateMetadata={(metadata) => updateRepoMetadata({ data: { ...params, ...metadata } })}
+        />
+      ) : null}
+    </PageContent>
   )
 }

@@ -24,7 +24,7 @@ import { RepoRequiredChecks } from './repo-required-checks'
 import { RepoReviewBots } from './repo-review-bots'
 import { CiSection } from './repo-settings-sections'
 import { useSettingsAction } from './use-settings-action'
-import type { RepoViews } from '../../api/repo-views'
+import { GitHubChangeDialog, GitHubSharing } from './repo-github-sharing'
 import { formatUnixDateUtc, formatUnixMonthDay } from '../../lib/date-format'
 import { Switch } from '@/components/ui/switch'
 
@@ -71,6 +71,7 @@ function RepoCiSettings({
   const { act, errorAlert, pending } = useSettingsAction<'connect' | 'disconnect' | 'confirm' | 'test'>()
   const [testResults, setTestResults] = useState<GitHubConnectionTestResultResponse[] | null>(null)
   const views = useRepoViews()
+  const [disconnecting, setDisconnecting] = useState(false)
   const connect = () =>
     act('connect', 'GitHub could not be opened', () => openGitHubAuthorization(startAuthorization), true)
   const runTest = () => act('test', 'The connection could not be tested', async () => {
@@ -87,7 +88,7 @@ function RepoCiSettings({
   }
 
   const view = githubConnectionView(github)
-  const visibility = githubVisibilityView(github)
+  const connection = github.connection
   const spinner = <LoaderCircle className="size-3.5 animate-spin" />
   const connectButton = (label: string) => (
     <Button disabled={pending !== null} onClick={() => void connect()} size="sm" type="button">
@@ -96,7 +97,7 @@ function RepoCiSettings({
     </Button>
   )
   const repositoryLink = (name: string, url: string) => (
-    <a className="min-w-0 truncate font-medium text-foreground underline-offset-4 hover:underline" href={url} rel="noreferrer" target="_blank">
+    <a className="min-w-0 font-mono text-[13px] font-medium text-foreground underline-offset-4 hover:underline" href={url} rel="noreferrer" target="_blank">
       {name}
     </a>
   )
@@ -113,7 +114,7 @@ function RepoCiSettings({
 
         {view.kind === 'not_connected' && (
           <CiHeader actions={connectButton('Connect GitHub')} dot="muted">
-            <span className="text-muted-foreground">Not connected to GitHub.</span>
+            <span className="text-muted-foreground">Connect GitHub to run Actions workflows on requests.</span>
           </CiHeader>
         )}
 
@@ -130,11 +131,11 @@ function RepoCiSettings({
                   variant="secondary"
                 >
                   {pending === 'test' && spinner}
-                  <span>Test</span>
+                  <span>Test connection</span>
                 </Button>
                 <Button
                   disabled={pending !== null}
-                  onClick={() => void act('disconnect', 'Disconnect failed', disconnect)}
+                  onClick={() => setDisconnecting(true)}
                   size="sm"
                   type="button"
                   variant="secondary"
@@ -148,9 +149,9 @@ function RepoCiSettings({
           >
             <span className="sr-only">Connected to</span>
             {repositoryLink(view.name, view.url)}
-            {visibility?.kind === 'public' && (
-              <Badge title="Everything Scope pushes here is public." variant="neutral">Public</Badge>
-            )}
+            <Badge variant={connection?.public_on_github ? 'warning' : 'neutral'}>
+              {connection?.public_on_github ? 'Public' : 'Private'}
+            </Badge>
             {view.handle && <span className="text-muted-foreground" title={view.detail}>@{view.handle}</span>}
           </CiHeader>
         )}
@@ -164,27 +165,29 @@ function RepoCiSettings({
           </CiHeader>
         )}
 
-        {visibility?.kind === 'unconfirmed' && (
-          <CiStrip className="rounded-lg border border-warning-border bg-warning-soft px-3.5 py-2.5">
-            <p className="min-w-0 flex-1 leading-5 text-warning-strong" role="note">
-              This GitHub repository became public, so Scope stopped sending {githubWithheldRequestsText(views)} there.
-              {visibility.canConfirm
-                ? ' Allowing them makes their changes and the files they show public on GitHub.'
-                : ' A maintainer who can change file visibility can allow them.'}
-            </p>
-            {visibility.canConfirm && (
-              <Button
-                disabled={pending !== null}
-                onClick={() => void act('confirm', 'Confirmation failed', confirmPublic)}
-                size="sm"
-                type="button"
-                variant="secondary"
+        {view.kind === 'connected' && connection && (
+          <>
+            <GitHubSharing
+              canConfirm={github.can_confirm_public}
+              connection={connection}
+              onConfirm={() => void act('confirm', 'Confirmation failed', confirmPublic)}
+              pending={pending !== null}
+            />
+            {disconnecting && (
+              <GitHubChangeDialog
+                confirm="Disconnect GitHub"
+                destination={view.name}
+                onCancel={() => setDisconnecting(false)}
+                onConfirm={() => {
+                  setDisconnecting(false)
+                  void act('disconnect', 'Disconnect failed', disconnect)
+                }}
               >
-                {pending === 'confirm' && spinner}
-                <span>Allow these requests</span>
-              </Button>
+                Scope will stop sending changes to this repository. Disconnecting does not remove copies
+                already on GitHub.
+              </GitHubChangeDialog>
             )}
-          </CiStrip>
+          </>
         )}
 
         {view.kind === 'connected' && testResults && (
@@ -248,7 +251,7 @@ function CiHeader({
         <span aria-hidden="true" className={cn('size-[7px] shrink-0 rounded-full', DOT_TONE[dot])} />
         {children}
       </div>
-      {actions && <div className="flex items-center gap-1.5">{actions}</div>}
+      {actions && <div className="flex flex-wrap items-center gap-1.5">{actions}</div>}
     </div>
   )
 }
@@ -284,24 +287,6 @@ function githubConnectionView(github: GitHubConnectionResponse): GitHubConnectio
     handle,
     detail: `Connected${by} on ${formatUnixDateUtc(connection.connected_at_unix)} UTC.`,
   }
-}
-
-type GitHubVisibilityView =
-  | { kind: 'public' }
-  | { kind: 'unconfirmed'; canConfirm: boolean }
-
-function githubVisibilityView(github: GitHubConnectionResponse): GitHubVisibilityView | null {
-  const connection = github.connection
-  if (!github.configured || !connection || connection.disconnected || !connection.public_on_github) {
-    return null
-  }
-  return connection.public_confirmed
-    ? { kind: 'public' }
-    : { kind: 'unconfirmed', canConfirm: github.can_confirm_public }
-}
-
-function githubWithheldRequestsText(views: Pick<RepoViews, 'anyone' | 'name'>) {
-  return views.anyone ? `requests outside the ${views.name(views.anyone)} view` : 'requests'
 }
 
 function disconnectReason(reason: GitHubDisconnectReasonResponse) {
@@ -347,7 +332,10 @@ function RepoGitHubMainPublication({
   setEnabled: (enabled: boolean) => Promise<unknown>
 }) {
   const { act, errorAlert, pending } = useSettingsAction<'publish'>()
+  const [review, setReview] = useState(false)
   const blockedReasonId = useId()
+  const changePublication = (enabled: boolean) =>
+    void act('publish', 'Publishing could not change', () => setEnabled(enabled))
   const view = githubMainPublicationView(github)
   if (!view) return null
   const { summary } = view
@@ -359,8 +347,10 @@ function RepoGitHubMainPublication({
           aria-label="Publish main to GitHub"
           checked={view.enabled}
           disabled={pending !== null || view.blockedReason !== null}
-          onCheckedChange={(enabled) =>
-            void act('publish', 'Publishing could not change', () => setEnabled(enabled))}
+          onCheckedChange={(enabled) => {
+            if (enabled && github.connection?.public_on_github) setReview(true)
+            else changePublication(enabled)
+          }}
           type="button"
         />
       )}
@@ -372,6 +362,20 @@ function RepoGitHubMainPublication({
         </span>
       )}
     >
+      {review && !view.blockedReason && !view.enabled && github.connection?.public_on_github && (
+        <GitHubChangeDialog
+          confirm="Publish main publicly"
+          destination={github.connection.github_full_name}
+          onCancel={() => setReview(false)}
+          onConfirm={() => {
+            setReview(false)
+            changePublication(true)
+          }}
+        >
+          Anyone can read every file published from main, including private files. Future updates to main
+          will also be public. Turning this off later does not remove existing copies.
+        </GitHubChangeDialog>
+      )}
       {view.blockedReason && <CiLedgerNote id={blockedReasonId}>{view.blockedReason}</CiLedgerNote>}
       {view.attempt && (
         <CiLedgerNote role={view.attempt.failed ? 'alert' : undefined} tone={view.attempt.failed ? 'danger' : 'muted'}>
@@ -386,7 +390,7 @@ function RepoGitHubMainPublication({
 const MAIN_PUBLICATION_NOT_ALLOWED =
   'Only a maintainer who reads the full view and can change file visibility can turn this on.'
 const MAIN_PUBLICATION_UNCONFIRMED =
-  'This GitHub repository is public and not confirmed. Allow it above before publishing main.'
+  'Review public sharing above before publishing main.'
 
 type GitHubMainPublicationView = {
   enabled: boolean

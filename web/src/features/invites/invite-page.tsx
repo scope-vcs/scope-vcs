@@ -28,7 +28,7 @@ export function InvitePage(props: InviteProps) {
 
   return (
     <AppShell header={<ApplicationTopbar contextLabel="Repository invite" />}>
-      <PageContent>
+      <PageContent className="max-w-2xl [overflow-wrap:anywhere]">
         <InviteLanding {...props} />
       </PageContent>
     </AppShell>
@@ -131,30 +131,15 @@ function OpenInviteLanding(props: InviteProps<OpenInvite>) {
   return (
     <>
       <PageHeader
-        description={`@${invite.owner_handle} invited ${invite.invited_email} to become a member.`}
-        title={`Join ${invite.owner_handle}/${invite.repo_name}`}
+        description={`Review your access to ${invite.owner_handle}/${invite.repo_name} before you join.`}
+        title={`@${invite.owner_handle} invited you to ${invite.repo_name}`}
       />
-
-      <div className="mt-6 divide-y divide-border">
-        <section className="grid gap-4 py-5 md:grid-cols-[220px_minmax(0,1fr)]">
-          <div>
-            <div className="text-sm font-semibold leading-5">Access</div>
-            <p className="mt-1 text-sm leading-5 text-muted-foreground">
-              Access starts after you accept.
-            </p>
-          </div>
-          <MemberAccessSummary permissions={invite.permissions} viewName={invite.permissions.view} />
-        </section>
-
-        <section className="grid gap-4 py-5 md:grid-cols-[220px_minmax(0,1fr)]">
-          <div>
-            <div className="text-sm font-semibold leading-5">Continue</div>
-            <p className="mt-1 text-sm leading-5 text-muted-foreground">
-              Expires {formatUnixDateUtc(invite.expires_at_unix)} UTC.
-            </p>
-          </div>
-          <InviteViewerActions {...props} />
-        </section>
+      <div className="mt-6 space-y-5">
+        <MemberAccessSummary permissions={invite.permissions} />
+        <p className="text-sm text-muted-foreground">
+          Access starts when you accept. This invitation expires {formatUnixDateUtc(invite.expires_at_unix)} UTC.
+        </p>
+        <InviteViewerActions {...props} />
       </div>
     </>
   )

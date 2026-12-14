@@ -20,7 +20,7 @@ import {
   RUN_IMPORT_COUNT_HINT,
   parseRunImportCount,
 } from '../repo-detail/repo-github-run-import-model'
-import { githubSetupStep, type GitHubSetupSearch } from './github-setup-model'
+import { githubConnectionInput, githubSetupStep, type GitHubSetupSearch } from './github-setup-model'
 
 type SetupState =
   | { kind: 'starting' }
@@ -42,7 +42,7 @@ type SetupActions = {
 export function GitHubSetupView({ search, ...actions }: SetupActions & { search: GitHubSetupSearch }) {
   return (
     <AppShell header={<ApplicationTopbar contextLabel="GitHub" />}>
-      <PageContent>
+      <PageContent className="max-w-2xl [overflow-wrap:anywhere]">
         <GitHubSetup actions={actions} search={search} />
       </PageContent>
     </AppShell>
@@ -61,17 +61,10 @@ function GitHubSetup({ actions, search }: { actions: SetupActions; search: GitHu
     })
   }
 
-  async function connectRepository(setup: GitHubSetupResponse, choice: RepositoryConnection) {
+  async function connectRepository(setup: GitHubSetupResponse, choice: ConnectRepoGitHubInput) {
     setState({ kind: 'pending', setup })
     try {
-      await actions.connect({
-        owner: setup.owner_handle,
-        repo: setup.repo_name,
-        grant: setup.grant,
-        github_repository_id: choice.githubRepositoryId,
-        acknowledge_public: choice.acknowledgePublic,
-        run_import_count: choice.runImportCount,
-      })
+      await actions.connect(choice)
       await actions.onConnected(setup)
     } catch (error) {
       setState({ kind: 'error', message: resourceErrorMessage(error, 'Connecting failed. Try again.'), setup })
@@ -95,7 +88,7 @@ function GitHubSetup({ actions, search }: { actions: SetupActions; search: GitHu
   if (state.kind === 'incomplete') {
     return (
       <Closed
-        description="Start connecting from the CI section of repository settings."
+        description="Start from GitHub connection in repository settings."
         title="Nothing to connect"
       />
     )
@@ -109,7 +102,7 @@ function GitHubSetup({ actions, search }: { actions: SetupActions; search: GitHu
       <PageHeader
         description={
           setup
-            ? `Choose the GitHub repository whose workflows check requests in ${setup.owner_handle}/${setup.repo_name}.`
+            ? 'Choose where Scope sends requests for GitHub Actions checks.'
             : 'Finishing the connection with GitHub.'
         }
         title="Connect GitHub"
@@ -141,6 +134,13 @@ function GitHubSetup({ actions, search }: { actions: SetupActions; search: GitHu
           </div>
         )}
         {!isLoaded && <BlockSkeleton className="h-8 w-24" />}
+
+        {setup && (
+          <div className="flex flex-wrap items-baseline justify-between gap-2 border-y border-border py-3">
+            <span className="text-muted-foreground">Scope repository</span>
+            <code>{setup.owner_handle}/{setup.repo_name}</code>
+          </div>
+        )}
 
         {setup && setup.repositories.length > 0 && (
           <RepositoryChoice
@@ -194,12 +194,6 @@ async function startAuthorization(actions: SetupActions, target: RepoParams) {
   window.location.assign(authorize_url)
 }
 
-type RepositoryConnection = {
-  githubRepositoryId: number
-  acknowledgePublic: boolean
-  runImportCount: number
-}
-
 function RepositoryChoice({
   onChoose,
   onConnect,
@@ -208,59 +202,72 @@ function RepositoryChoice({
   setup,
 }: {
   onChoose: (id: number) => void
-  onConnect: (choice: RepositoryConnection) => void
+  onConnect: (choice: ConnectRepoGitHubInput) => void
   pending: boolean
   selected: number | null
   setup: GitHubSetupResponse
 }) {
-  const [acknowledged, setAcknowledged] = useState(false)
+  const [approvedPublicId, setApprovedPublicId] = useState<number | null>(null)
   const [runImportDraft, setRunImportDraft] = useState(String(setup.run_import_count))
   const runImportCount = parseRunImportCount(runImportDraft)
   const chosen = setup.repositories.find((repository) => repository.id === selected)
-  const isPublic = chosen ? !chosen.private : false
+  const choice = githubConnectionInput(setup, chosen, approvedPublicId, runImportCount)
   return (
     <form
       className="space-y-4"
       onSubmit={(event) => {
         event.preventDefault()
-        if (selected === null || runImportCount === null) return
-        onConnect({
-          githubRepositoryId: selected,
-          acknowledgePublic: isPublic && acknowledged,
-          runImportCount,
-        })
+        if (!pending && choice) onConnect(choice)
       }}
     >
-      <fieldset className="divide-y divide-border border-y border-border">
-        <legend className="sr-only">GitHub repository</legend>
+      <fieldset className="min-w-0 divide-y divide-border border-b border-border">
+        <legend className="mb-1 font-semibold">GitHub destination</legend>
         {setup.repositories.map((repository) => (
-          <label className="flex cursor-pointer items-center gap-3 py-3" key={repository.id}>
+          <label className="flex cursor-pointer items-center gap-3 py-3 hover:text-primary" key={repository.id}>
             <input
               checked={selected === repository.id}
+              className="accent-primary"
               disabled={pending}
               name="github-repository"
-              onChange={() => onChoose(repository.id)}
+              onChange={() => {
+                setApprovedPublicId(null)
+                onChoose(repository.id)
+              }}
               type="radio"
             />
-            <span className="min-w-0 truncate font-medium">{repository.full_name}</span>
+            <span className="min-w-0 flex-1 font-mono text-[13px]">{repository.full_name}</span>
             <span className="text-muted-foreground">{repository.private ? 'Private' : 'Public'}</span>
           </label>
         ))}
       </fieldset>
-      {isPublic && (
-        <label className="flex items-start gap-3 leading-5">
-          <input
-            checked={acknowledged}
-            className="mt-1"
-            disabled={pending}
-            onChange={(event) => setAcknowledged(event.target.checked)}
-            type="checkbox"
-          />
-          <span>
-            {chosen?.full_name} is public. Everything Scope pushes there, including private
-            requests and private files, becomes public on GitHub.
-          </span>
-        </label>
+      {chosen && (
+        <div className="space-y-3 leading-5">
+          {chosen.private ? (
+            <p className="text-muted-foreground">
+              People with access to {chosen.full_name} can read the changes and files Scope sends there,
+              including files from restricted views.
+            </p>
+          ) : (
+            <>
+              <p className="text-warning-strong">
+                Anyone can read everything Scope sends to {chosen.full_name}, including private requests
+                and files from restricted views. Copies may remain public after you disconnect.
+              </p>
+              <label className="flex cursor-pointer items-start gap-3">
+                <input
+                  checked={approvedPublicId === chosen.id}
+                  className="mt-1 accent-primary"
+                  disabled={pending}
+                  onChange={(event) => setApprovedPublicId(event.target.checked ? chosen.id : null)}
+                  required
+                  type="checkbox"
+                />
+                <span>I allow public sharing from all views with {chosen.full_name}, including future requests.</span>
+              </label>
+            </>
+          )}
+          <p className="text-muted-foreground">Publishing <code>main</code> is off by default. It requires separate approval in settings.</p>
+        </div>
       )}
       <div className="space-y-2">
         <div className="flex flex-wrap items-center gap-3">
@@ -290,7 +297,7 @@ function RepositoryChoice({
       </div>
       <div className="flex flex-wrap gap-2">
         <Button
-          disabled={pending || selected === null || runImportCount === null || (isPublic && !acknowledged)}
+          disabled={pending || !choice}
           size="sm"
           type="submit"
         >
@@ -298,7 +305,7 @@ function RepositoryChoice({
           <span>Connect repository</span>
         </Button>
         <Button asChild size="sm" variant="ghost">
-          <Link params={{ owner: setup.owner_handle, repo: setup.repo_name }} to="/$owner/$repo/settings">
+          <Link params={{ owner: setup.owner_handle, repo: setup.repo_name }} hash="ci" to="/$owner/$repo/settings">
             Back to settings
           </Link>
         </Button>
@@ -331,7 +338,7 @@ function InstallPrompt({
         <Button asChild size="sm" variant={empty ? 'default' : 'secondary'}>
           <a href={setup.install_url} onClick={onInstall}>
             <ExternalLink className="size-3.5" />
-            <span>Install the Scope GitHub App on your repository</span>
+            <span>Install the Scope GitHub App</span>
           </a>
         </Button>
         <Button disabled={pending} onClick={onCheckAgain} size="sm" type="button" variant="ghost">
@@ -340,7 +347,7 @@ function InstallPrompt({
         </Button>
         {empty && (
           <Button asChild size="sm" variant="ghost">
-            <Link params={{ owner: setup.owner_handle, repo: setup.repo_name }} to="/$owner/$repo/settings">
+            <Link params={{ owner: setup.owner_handle, repo: setup.repo_name }} hash="ci" to="/$owner/$repo/settings">
               Back to settings
             </Link>
           </Button>

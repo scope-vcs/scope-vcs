@@ -1,58 +1,42 @@
 import type { RepositoryMemberPermissions } from '@/api/types.generated'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { resourceErrorMessage } from '@/lib/use-cached-resource'
-import * as Dialog from '@radix-ui/react-dialog'
-import { LoaderCircle, Send } from 'lucide-react'
-import { useState, type SubmitEvent } from 'react'
+import { ArrowRight, LoaderCircle, Send } from 'lucide-react'
+import { useState } from 'react'
 import { toast } from 'sonner'
 import { notEmailedNotice } from './repo-invite-model'
-import { defaultPermissions } from './repo-member-permission-model'
-import { PermissionEditor } from './repo-member-permissions'
+import { MemberAccessSummary, PermissionEditor } from './repo-member-permissions'
 import { useRepoLayout, useRepoViews } from './repo-layout-context'
 import type { RepoCollaborationActions } from './repo-members-section'
 
 export function InviteMemberDialog({
   createInvite,
-  onOpenChange,
-  open,
-  repoLabel,
+  initialEmail,
+  onClose,
 }: {
   createInvite: RepoCollaborationActions['createInvite']
-  onOpenChange: (open: boolean) => void
-  open: boolean
-  repoLabel: string
+  initialEmail: string
+  onClose: () => void
 }) {
   const views = useRepoViews()
   const { repo } = useRepoLayout()
-  const initialPermissions = () => defaultPermissions(views.full ?? repo.access.view)
-  const [email, setEmail] = useState('')
-  const [permissions, setPermissions] =
-    useState<RepositoryMemberPermissions>(initialPermissions)
+  const [email, setEmail] = useState(initialEmail)
+  const [permissions, setPermissions] = useState<RepositoryMemberPermissions | null>(null)
+  const [review, setReview] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
 
-  function changeOpen(next: boolean) {
-    if (pending) return
-    if (!next) {
-      setEmail('')
-      setPermissions(initialPermissions())
-      setError(null)
-    }
-    onOpenChange(next)
-  }
-
-  async function submit(event: SubmitEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (pending) return
-
+  async function send() {
+    if (pending || !review || !permissions || !views.get(permissions.view)) return
     setError(null)
     setPending(true)
     try {
-      const created = await createInvite({ email, permissions })
-      if (!created.email) toast.warning(notEmailedNotice)
-      setPending(false)
-      changeOpen(false)
+      const created = await createInvite({ email: email.trim(), permissions })
+      if (created.email) toast.success(`Invitation created for ${created.invited_email}.`)
+      else toast.warning(notEmailedNotice)
+      onClose()
     } catch (error) {
       setError(resourceErrorMessage(error, 'Invitation could not be sent.'))
       setPending(false)
@@ -60,74 +44,68 @@ export function InviteMemberDialog({
   }
 
   return (
-    <Dialog.Root onOpenChange={changeOpen} open={open}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-[520px] -translate-x-1/2 -translate-y-1/2 gap-5 overflow-y-auto rounded-lg border border-[var(--border-strong)] bg-popover p-6 text-popover-foreground shadow-[var(--shadow-pop)] outline-none">
-          <div className="grid gap-1.5">
-            <Dialog.Title className="text-base font-semibold leading-6">
-              Invite a member
-            </Dialog.Title>
-            <Dialog.Description className="text-sm leading-5 text-muted-foreground">
-              Give someone access to {repoLabel}. Choose the view they can read
-              and whether they can push changes or update file labels.
-            </Dialog.Description>
-          </div>
-
-          <form className="grid gap-5" onSubmit={(event) => void submit(event)}>
-            <div className="grid gap-1.5">
-              <label className="text-sm font-medium" htmlFor="invite-member-email">
-                Email address
-              </label>
-              <Input
-                autoComplete="off"
-                id="invite-member-email"
+    <Dialog open onOpenChange={(open) => { if (!open && !pending) onClose() }}>
+      <DialogContent className="[overflow-wrap:anywhere]">
+        <DialogHeader>
+          <DialogTitle>{review ? 'Review invitation' : 'Invite a member'}</DialogTitle>
+          <DialogDescription>
+            {review ? `Invite ${email.trim()} to ${repo.id}.` : `Choose what this person can read in ${repo.id}.`}
+          </DialogDescription>
+        </DialogHeader>
+        {review && permissions ? (
+          <>
+            <MemberAccessSummary permissions={permissions} views={views} />
+            <p className="text-muted-foreground">Access starts on acceptance. The invitation expires in 7 days.</p>
+            {error && <p className="text-destructive" role="alert">{error}</p>}
+            <div className="flex flex-wrap justify-between gap-2">
+              <Button
                 autoFocus
                 disabled={pending}
+                onClick={() => setReview(false)}
+                size="sm"
+                type="button"
+                variant="secondary"
+              >
+                Edit access
+              </Button>
+              <Button disabled={pending} onClick={() => void send()} size="sm" type="button">
+                {pending ? <LoaderCircle className="animate-spin" /> : <Send />}
+                Send invitation
+              </Button>
+            </div>
+          </>
+        ) : (
+          <form
+            className="grid min-w-0 gap-4"
+            onSubmit={(event) => {
+              event.preventDefault()
+              if (!permissions || !email.trim()) return
+              setError(null)
+              setReview(true)
+            }}
+          >
+            <label className="grid gap-1.5 font-medium">
+              Email address
+              <Input
+                autoComplete="off"
+                autoFocus
                 onChange={(event) => setEmail(event.target.value)}
                 placeholder="teammate@example.com"
                 required
                 type="email"
                 value={email}
               />
-            </div>
-
-            <PermissionEditor
-              disabled={pending}
-              onChange={setPermissions}
-              permissions={permissions}
-              views={views}
-            />
-
-            <p className="text-sm leading-5 text-muted-foreground">
-              We'll email an invitation that expires in 7 days. Access starts
-              only after they accept.
-            </p>
-
-            {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
-
-            <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-              <Button
-                disabled={pending}
-                onClick={() => changeOpen(false)}
-                size="sm"
-                type="button"
-                variant="secondary"
-              >
-                Cancel
-              </Button>
-              <Button disabled={pending || !email.trim()} size="sm" type="submit">
-                {pending ? (
-                  <LoaderCircle className="size-3.5 animate-spin" />
-                ) : (
-                  <Send className="size-3.5" />
-                )}
-                <span>Send invitation</span>
+            </label>
+            <PermissionEditor onChange={setPermissions} permissions={permissions} views={views} />
+            <div className="flex flex-wrap justify-between gap-2">
+              <Button onClick={onClose} size="sm" type="button" variant="ghost">Cancel</Button>
+              <Button disabled={!permissions || !email.trim()} size="sm" type="submit">
+                Review invitation <ArrowRight />
               </Button>
             </div>
           </form>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+        )}
+      </DialogContent>
+    </Dialog>
   )
 }

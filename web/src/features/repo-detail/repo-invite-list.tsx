@@ -7,17 +7,19 @@ import { useState } from 'react'
 import { toast } from 'sonner'
 import { writeClipboard } from '@/lib/clipboard'
 import { RemovableRowList, RemoveButton, type RowActions } from './removable-row-list'
-import { emailActionLabel, invitationDetail, notEmailedNotice } from './repo-invite-model'
+import { emailActionLabel, invitationDetail } from './repo-invite-model'
 import { permissionSummaryText } from './repo-member-permission-model'
 import { useRepoViews } from './repo-layout-context'
 import type { RepoCollaborationActions } from './repo-members-section'
 
 export function InvitationList({
-  actions: { createInvite, createInviteLink, deleteInvite, sendInviteEmail },
+  actions: { createInviteLink, deleteInvite, sendInviteEmail },
   invites,
+  renew,
 }: {
   actions: RepoCollaborationActions
   invites: RepositoryInviteResponse[]
+  renew?: (email: string) => void
 }) {
   const [uncopiedLink, setUncopiedLink] = useState<string | null>(null)
   const views = useRepoViews()
@@ -32,18 +34,6 @@ export function InvitationList({
   async function sendEmail(invite: RepositoryInviteResponse) {
     await sendInviteEmail(invite.id)
     toast.success(`Sending the invitation to ${invite.invited_email} again. Earlier links still work.`)
-  }
-
-  async function sendNew(invite: RepositoryInviteResponse) {
-    const created = await createInvite({
-      email: invite.invited_email,
-      permissions: invite.permissions,
-    })
-    if (created.email) {
-      toast.success(`Sending a new invitation to ${invite.invited_email}. The expired link stays inactive.`)
-    } else {
-      toast.warning(notEmailedNotice)
-    }
   }
 
   return (
@@ -81,7 +71,7 @@ export function InvitationList({
                 copyNewLink={copyNewLink}
                 invite={invite}
                 sendEmail={sendEmail}
-                sendNew={sendNew}
+                renew={renew}
               />
             </div>
           </>
@@ -105,25 +95,25 @@ function InvitationActions({
   copyNewLink,
   invite,
   sendEmail,
-  sendNew,
+  renew,
 }: {
   actions: RowActions
   copyNewLink: (inviteId: string) => Promise<void>
   invite: RepositoryInviteResponse
   sendEmail: (invite: RepositoryInviteResponse) => Promise<void>
-  sendNew: (invite: RepositoryInviteResponse) => Promise<void>
+  renew?: (email: string) => void
 }) {
   if (invite.state !== 'Pending') {
     return (
       <Button
-        disabled={actions.pending}
-        onClick={() => actions.run(() => sendNew(invite))}
+        disabled={!renew}
+        onClick={() => renew?.(invite.invited_email)}
         size="sm"
         type="button"
         variant="secondary"
       >
         {actions.pending ? <LoaderCircle className="size-3.5 animate-spin" /> : <Send className="size-3.5" />}
-        <span>Send new invitation</span>
+        <span>Invite again</span>
       </Button>
     )
   }
