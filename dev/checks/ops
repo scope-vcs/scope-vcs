@@ -15,6 +15,7 @@ node deploy/scripts/check-runtime-image-sync.mjs
 node deploy/scripts/check-production-origins.mjs
 
 node --test \
+  .github/scripts/retry-macos-release.test.mjs \
   deploy/scripts/plan-production-deployment.test.mjs \
   deploy/scripts/preview-environment.test.mjs \
   bench/*.test.mjs \
