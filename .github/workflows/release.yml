@@ -76,6 +76,26 @@ jobs:
           --scope "$REQUESTED_SCOPE"
           --deployed-revisions "$DEPLOYED_REVISIONS"
 
+  cli-tag:
+    name: Pin the CLI revision before builds start
+    needs: plan
+    if: github.ref == 'refs/heads/main' && needs.plan.outputs.cli == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout the selected revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Create the tag without moving an existing one
+        shell: bash
+        run: |
+          tag="$(node deploy/scripts/cli-release-manifest.mjs "$GITHUB_SHA")"
+          git push --no-follow-tags origin "$GITHUB_SHA:refs/tags/$tag"
+
   policy:
     name: Check repository policy
     needs: plan
@@ -225,7 +245,7 @@ jobs:
 
   cli-preparation:
     name: Attest CLI artifacts
-    needs: [plan, cli]
+    needs: [plan, cli-tag, cli]
     if: needs.plan.outputs.cli == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -358,7 +378,7 @@ jobs:
 
   scheduled-failure-report:
     name: Report a failed scheduled release
-    needs: [plan, policy, ops, dependency-advisories, backend, media-worker, web, cli, integration, cli-preparation, release-preparation, production-deploy, cli-release]
+    needs: [plan, policy, ops, dependency-advisories, backend, media-worker, web, cli-tag, cli, integration, cli-preparation, release-preparation, production-deploy, cli-release]
     if: ${{ failure() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.scheduled) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
