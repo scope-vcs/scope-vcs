@@ -3,7 +3,7 @@ use axum::{
     Json, Router,
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, atomic::Ordering};
@@ -42,6 +42,7 @@ fn review_listing(comment: &Value) -> Value {
 
 pub(super) fn routes() -> Router<Arc<FakeGitHub>> {
     Router::new()
+        .route("/graphql", post(graphql))
         .route(
             "/repos/{owner}/{repo}/pulls/{number}/reviews/{id}",
             get(review),
@@ -92,4 +93,40 @@ async fn permission(h: Hit) -> Response {
 async fn review_comment(h: Hit) -> Response {
     let comments = h.fake.review_comments.lock().unwrap();
     found(comments.get(&h.id("id")).cloned())
+}
+
+async fn graphql(h: Hit, Json(body): Json<Value>) -> Response {
+    if h.installation() != Some(super::INSTALLATION_ID) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let query = body["query"].as_str().unwrap();
+    let variables = &body["variables"];
+    if query.contains("resolveReviewThread") {
+        let id = variables["id"].as_str().unwrap();
+        h.fake
+            .resolution_attempts
+            .lock()
+            .unwrap()
+            .push(id.to_string());
+        if let Some(error) = h.fake.resolution_error.lock().unwrap().take() {
+            return error;
+        }
+        return reply(json!({ "data": { "resolveReviewThread": {
+            "thread": { "id": id, "isResolved": true }
+        } } }));
+    }
+    if query.contains("reviewThreads")
+        && variables["number"] == 1
+        && variables["owner"] == "octo"
+        && variables["name"] == "checks"
+    {
+        if let Some(error) = h.fake.pulls.refused() {
+            return error;
+        }
+        return reply(json!({ "data": { "repository": {
+            "databaseId": super::GITHUB_REPOSITORY_ID,
+            "pullRequest": *h.fake.review_threads.lock().unwrap(),
+        } } }));
+    }
+    StatusCode::NOT_FOUND.into_response()
 }

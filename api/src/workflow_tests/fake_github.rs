@@ -70,6 +70,9 @@ pub(super) struct FakeGitHub {
     pub(super) check_run_reads: AtomicUsize,
     pub(super) client_clock_unix: Arc<std::sync::atomic::AtomicU64>,
     pull_reviews: Mutex<HashMap<u64, Value>>,
+    pub(super) review_threads: Mutex<Value>,
+    pub(super) resolution_attempts: Mutex<Vec<String>>,
+    pub(super) resolution_error: Mutex<Option<Response>>,
     review_comments: Mutex<HashMap<u64, Value>>,
     collaborator_permissions: Mutex<HashMap<String, Option<(&'static str, u64)>>>,
     pub(super) permission_reads: AtomicUsize,
@@ -217,12 +220,14 @@ fn message(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({ "message": message }))).into_response()
 }
 
-fn rate_limited(reset: impl ToString, text: &str) -> Response {
+pub(super) const PULL_RATE_LIMIT_RESET: u64 = 4_102_444_800;
+
+pub(super) fn rate_limited(status: StatusCode, reset: u64) -> Response {
     let headers = [
         ("x-ratelimit-remaining", "0".to_string()),
         ("x-ratelimit-reset", reset.to_string()),
     ];
-    (headers, message(StatusCode::FORBIDDEN, text)).into_response()
+    (headers, message(status, "API rate limit exceeded")).into_response()
 }
 
 impl FakeGitHub {

@@ -66,7 +66,7 @@ async fn discussion_transactions_are_idempotent_atomic_and_self_read() {
     let unread = requests.request_discussion("req_1", discussion_id, Some("user_public"));
     assert_eq!(unread.await.unwrap().unwrap().0.unread_count, 1);
 
-    let resolved = persist_discussion_transition(
+    let (resolved, _) = persist_discussion_transition(
         &requests,
         TransitionRequestDiscussionCommand {
             request_id: "req_1".to_string(),
@@ -189,7 +189,7 @@ async fn discussion_commands_derive_actor_permissions_from_persisted_private_req
                 .kind,
             PostgresErrorKind::NotFound
         );
-        let discussion = persist_discussion_transition(
+        let (discussion, _) = persist_discussion_transition(
             &store.requests(),
             TransitionRequestDiscussionCommand {
                 actor_user_id: "user_owner".into(),

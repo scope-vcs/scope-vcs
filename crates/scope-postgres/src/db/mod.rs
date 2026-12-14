@@ -107,6 +107,7 @@ pub use github::pull_requests::GitHubPullRequestFinish;
 pub use github::pushes::GitHubPushStanding;
 pub use github::read_queue::GitHubJobOutcome;
 pub use github::review_bot_statuses::GitHubReviewBotReconcile;
+pub use github::review_imports::thread_resolutions::GitHubThreadSync;
 pub use github::review_imports::{
     GitHubImportedComment, GitHubReviewImport, GitHubReviewImportFinish, GitHubReviewImportJob,
     GitHubThreadTransition, ImportGitHubReviewCommand, QueueGitHubReviewImport,

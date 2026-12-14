@@ -68,7 +68,7 @@ pub(crate) async fn queue_github_review_delivery(
     Ok(())
 }
 
-pub(crate) async fn queue_missed_thread_resolutions(
+pub(crate) async fn sync_thread_resolutions(
     state: &AppState,
     reconcile: &GitHubReviewBotReconcile,
 ) -> Result<(), ApiError> {
@@ -76,21 +76,20 @@ pub(crate) async fn queue_missed_thread_resolutions(
         return Ok(());
     };
     let requests = state.metadata.requests();
-    let open = requests
-        .open_github_discussions(&reconcile.request_id)
-        .await?;
-    if open.is_empty() {
+    let sync = requests.github_thread_sync(&reconcile.request_id).await?;
+    if sync.open.is_empty() && sync.pending.is_empty() {
         return Ok(());
     }
-    let threads = app
+    let (open_head, threads) = app
         .pull_request_review_threads(
             reconcile.installation_id,
             &reconcile.github_full_name,
+            reconcile.github_repository_id,
             reconcile.number,
         )
         .await?;
     let mut queued = false;
-    for subject in github_thread_resolutions_to_import(&threads, &open) {
+    for subject in github_thread_resolutions_to_import(&threads, &sync.open) {
         queued |= requests
             .queue_github_review_import(
                 &QueueGitHubReviewImport {
@@ -107,6 +106,49 @@ pub(crate) async fn queue_missed_thread_resolutions(
     }
     if queued {
         state.after_commit([AfterCommit::Wake(Wakeup::GitHubReviewImports)]);
+    }
+    if let Some(head) = open_head
+        && !sync.pending.is_empty()
+    {
+        let by_client = threads
+            .into_iter()
+            .filter_map(|thread| {
+                let root = thread.root_comment_id?;
+                Some((github_review_comment_client_id(root), (root, thread)))
+            })
+            .collect::<BTreeMap<_, _>>();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+        for (client_id, link_id) in sync.pending {
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            let Some((root, thread)) = by_client.get(&client_id) else {
+                continue;
+            };
+            if !thread.resolved && !thread.viewer_can_resolve {
+                continue;
+            }
+            let result = requests
+                .sync_github_resolution(reconcile, &client_id, &link_id, &head, async || {
+                    if thread.resolved {
+                        return Ok(());
+                    }
+                    app.resolve_review_thread(reconcile.installation_id, &thread.node_id)
+                        .await
+                })
+                .await;
+            if let Err(error) = result {
+                if error.retry_at_unix().is_some() {
+                    return Err(error);
+                }
+                tracing::warn!(
+                    request_id = reconcile.request_id,
+                    root_comment_id = root,
+                    error = %error.operator_diagnostic(),
+                    "resolving a GitHub review thread failed"
+                );
+            }
+        }
     }
     Ok(())
 }

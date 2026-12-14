@@ -97,7 +97,7 @@ pub(crate) async fn persist_discussion(
 pub(crate) async fn persist_discussion_transition(
     store: &RequestStore,
     command: TransitionRequestDiscussionCommand,
-) -> Result<RequestDiscussion, PostgresError> {
+) -> Result<(RequestDiscussion, bool), PostgresError> {
     let tx = store
         .begin_request(&command.request_id, &command.actor_user_id)
         .await?;
@@ -129,7 +129,7 @@ pub(crate) async fn persist_discussion_transition(
             reopen_request_discussion(tx.request().clone(), tx.actor(), discussion, input)?
         }
     };
-    tx.save_discussion_transition(&mutation).await?;
+    let queued = tx.save_discussion_transition(&mutation).await?;
     read_through(
         &tx,
         &mutation.discussion,
@@ -139,7 +139,7 @@ pub(crate) async fn persist_discussion_transition(
     )
     .await?;
     tx.commit().await?;
-    Ok(mutation.discussion)
+    Ok((mutation.discussion, queued))
 }
 
 pub(crate) async fn persist_reply(

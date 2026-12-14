@@ -1,10 +1,14 @@
+use super::super::fake_github::{PULL_RATE_LIMIT_RESET, rate_limited};
 use super::*;
+use crate::after_commit::Wakeup;
 use crate::use_cases::{
     github::pull_requests::run_due_github_pull_requests,
     github::review_bot_statuses::reconcile_due_review_bot_statuses,
-    github::review_imports::import_due_github_reviews,
 };
+use axum::response::IntoResponse;
+use futures_util::FutureExt;
 use scope_domain::github::review_bots::GitHubReviewBotInput;
+use serde_json::json;
 
 const CODEX: &str = "chatgpt-codex-connector[bot]";
 const GREPTILE: &str = "greptile-apps[bot]";
@@ -52,11 +56,11 @@ async fn reconcile(request: &OwnerRequest, at_unix: u64) -> usize {
 }
 
 fn codex_state(head: &str, code: &str, security: &str, findings: &str) -> String {
-    codex_state_on((head, code), (head, security), findings)
+    codex_state_on((head, code, findings), (head, security, findings))
 }
 
-fn codex_state_on(code: (&str, &str), security: (&str, &str), findings: &str) -> String {
-    let part = |(commit, status): (&str, &str)| {
+fn codex_state_on(code: (&str, &str, &str), security: (&str, &str, &str)) -> String {
+    let part = |(commit, status, findings): (&str, &str, &str)| {
         format!(
             "{{\"commit_sha\":\"{commit}\",\"has_any_findings\":{findings},\"has_unresolved_findings\":{findings},\"status\":\"{status}\"}}"
         )
@@ -206,9 +210,8 @@ async fn a_required_bot_holds_the_merge_until_it_finishes_the_latest_head() {
         &request,
         "edited",
         &codex_state_on(
-            (&request.tested().await, "completed"),
-            (&head, "completed"),
-            "false",
+            (&request.tested().await, "completed", "false"),
+            (&head, "completed", "false"),
         ),
     )
     .await;
@@ -235,45 +238,16 @@ async fn an_unresolved_bot_discussion_blocks_the_merge_until_it_is_resolved() {
         (states("clear", "not_started"), "Ready".into())
     );
 
-    request.fake.report_pull_review(
-        serde_json::json!({
-            "id": 401,
-            "user": { "id": 77, "login": GREPTILE, "type": "Bot", "avatar_url": null },
-            "body": "Guard this.",
-            "html_url": format!("https://github.com/{GITHUB_FULL_NAME}/pull/1#pullrequestreview-401"),
-            "commit_id": head,
-            "submitted_at": "2026-10-20T12:00:00Z",
-        }),
-        Vec::new(),
-    );
-    let delivered = webhook(
-        &request.state,
-        "pull_request_review",
-        serde_json::json!({
-            "action": "submitted",
-            "repository": { "id": GITHUB_REPOSITORY_ID },
-            "pull_request": {
-                "number": 1,
-                "head": { "ref": request.branch(), "repo": { "id": GITHUB_REPOSITORY_ID } },
-            },
-            "review": { "id": 401 },
-            "sender": { "id": 77, "login": GREPTILE, "type": "Bot", "avatar_url": null },
-        }),
-        WEBHOOK_SECRET,
-    )
-    .await;
-    assert_eq!(delivered.status(), StatusCode::NO_CONTENT);
-    assert_eq!(
-        import_due_github_reviews(&request.state, unix_now())
-            .await
-            .unwrap(),
-        1
-    );
+    super::review_imports::import_bot_findings(&request, GREPTILE, &head, &[201]).await;
+    list_threads(&request.fake, &head, true);
+    reconcile_now(&request).await;
     assert_eq!(
         bot_states(&request).await.1,
         "ReviewFindingsOpen".to_string()
     );
 
+    let wake = request.state.wakeups.get(Wakeup::GitHubReviewBotStatuses);
+    let _ = wake.notified().now_or_never();
     let discussion_id = discussion_ids(&request).await.remove(0);
     let uri = format!(
         "/v1/repos/{TEST_REPO_ID}/requests/{}/threads/{}/resolve",
@@ -284,6 +258,9 @@ async fn an_unresolved_bot_discussion_blocks_the_merge_until_it_is_resolved() {
         .post(uri, &bearer_header(), None)
         .expect_status(StatusCode::OK)
         .await;
+    assert!(wake.notified().now_or_never().is_none());
+    reconcile_now(&request).await;
+    assert!(request.fake.resolution_attempts.lock().unwrap().is_empty());
     assert_eq!(bot_states(&request).await.1, "Ready".to_string());
 }
 
@@ -297,4 +274,270 @@ async fn reconcile_now(request: &OwnerRequest) {
         .await
         .unwrap();
     assert_eq!(reconcile(request, at_unix).await, 1);
+}
+
+fn list_threads(fake: &FakeGitHub, oid: &str, can_resolve: bool) {
+    *fake.review_threads.lock().unwrap() = json!({
+        "state": "OPEN", "headRefOid": oid,
+        "reviewThreads": {
+            "pageInfo": { "hasNextPage": false },
+            "nodes": [
+                { "id": "other", "isResolved": false, "viewerCanResolve": true,
+                  "comments": { "nodes": [{ "fullDatabaseId": "202" }] } },
+                { "id": "target", "isResolved": false, "viewerCanResolve": can_resolve,
+                  "comments": { "nodes": [{ "fullDatabaseId": "201" }] } }
+            ]
+        }
+    });
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_scope_resolution_retries_only_the_matching_codex_thread_and_waits_for_the_summary() {
+    let request = gated_request().await;
+    let old = request.tested().await;
+    let fake = &request.fake;
+    super::review_imports::import_bot_findings(&request, CODEX, &old, &[201]).await;
+    let id = discussion_ids(&request).await.remove(0);
+    request.revise("fixed\n").await;
+    push_pass(&request.state, unix_now()).await;
+    let head = request.tested().await;
+    let uri = format!(
+        "/v1/repos/{TEST_REPO_ID}/requests/{}/threads/{id}",
+        request.request_id
+    );
+    request
+        .state
+        .post(format!("{uri}/resolve"), &bearer_header(), None)
+        .ok()
+        .await;
+    codex_comments(
+        &request,
+        "edited",
+        &codex_state_on((&head, "completed", "false"), (&head, "completed", "true")),
+    )
+    .await;
+
+    list_threads(fake, &old, true);
+    reconcile_now(&request).await;
+    list_threads(fake, &head, false);
+    reconcile_now(&request).await;
+    request
+        .state
+        .post(format!("{uri}/reopen"), &bearer_header(), None)
+        .ok()
+        .await;
+    list_threads(fake, &head, true);
+    reconcile_now(&request).await;
+    assert!(fake.resolution_attempts.lock().unwrap().is_empty());
+    assert_eq!(bot_states(&request).await.1, "ReviewFindingsOpen");
+    request
+        .state
+        .post(format!("{uri}/resolve"), &bearer_header(), None)
+        .ok()
+        .await;
+    *fake.resolution_error.lock().unwrap() =
+        Some(axum::Json(json!({ "errors": [{ "message": "resolution failed" }] })).into_response());
+    assert_eq!(reconcile(&request, unix_now()).await, 1);
+    assert_eq!(*fake.resolution_attempts.lock().unwrap(), ["target"]);
+    assert_eq!(bot_states(&request).await.1, "ReviewsPending");
+    assert_eq!(reconcile(&request, unix_now() + 1000).await, 1);
+    assert_eq!(
+        *fake.resolution_attempts.lock().unwrap(),
+        ["target", "target"]
+    );
+    assert_eq!(bot_states(&request).await.1, "ReviewsPending");
+
+    codex_comments(
+        &request,
+        "edited",
+        &codex_state(&head, "completed", "completed", "false"),
+    )
+    .await;
+    reconcile_now(&request).await;
+    assert_eq!(bot_states(&request).await.1, "Ready");
+    assert_eq!(fake.resolution_attempts.lock().unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_github_response_cannot_acknowledge_a_new_resolution() {
+    let request = gated_request().await;
+    let head = request.tested().await;
+    super::review_imports::import_bot_findings(&request, CODEX, &head, &[201, 202]).await;
+    let discussions = timeline_discussions(&request).await;
+    let transition = async |id: &str, action: &str| {
+        let uri = format!(
+            "/v1/repos/{TEST_REPO_ID}/requests/{}/threads/{id}/{action}",
+            request.request_id
+        );
+        request.state.post(uri, &bearer_header(), None).ok().await;
+    };
+    for discussion in &discussions {
+        transition(discussion["id"].as_str().unwrap(), "resolve").await;
+    }
+    let store = request.state.metadata.requests();
+    let now = unix_now();
+    let job = store
+        .claim_due_github_review_bot_reconciles(now, now + 300, 1)
+        .await
+        .unwrap()
+        .remove(0);
+    let pending = store
+        .github_thread_sync(&request.request_id)
+        .await
+        .unwrap()
+        .pending;
+    assert_eq!(pending.len(), 2);
+    let (client, link) = &pending[0];
+    let id = discussions
+        .iter()
+        .find(|d| d["client_discussion_id"] == *client)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let failed = store
+        .sync_github_resolution(&job, client, link, &head, async || {
+            Err(crate::error::ApiError::conflict("GitHub timed out"))
+        })
+        .await;
+    assert!(failed.is_err());
+    let retry = store.github_thread_sync(&request.request_id).await.unwrap();
+    assert_eq!(retry.pending, [pending[1].clone(), pending[0].clone()]);
+    let mut resolved = false;
+    let sync = store.sync_github_resolution(&job, client, link, &head, async || {
+        resolved = true;
+        transition(id, "reopen").await;
+        transition(id, "resolve").await;
+        Ok::<_, scope_postgres::error::PostgresError>(())
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), sync)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(resolved);
+    assert_eq!(
+        store
+            .github_thread_sync(&request.request_id)
+            .await
+            .unwrap()
+            .pending,
+        pending
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn throttled_thread_sync_defers_status_reads_and_prioritizes_untouched_threads() {
+    let request = gated_request().await;
+    let head = request.tested().await;
+    let fake = &request.fake;
+    super::review_imports::import_bot_findings(&request, CODEX, &head, &[201, 202]).await;
+    list_threads(fake, &head, true);
+    for id in discussion_ids(&request).await {
+        let uri = format!(
+            "/v1/repos/{TEST_REPO_ID}/requests/{}/threads/{id}/resolve",
+            request.request_id
+        );
+        request.state.post(uri, &bearer_header(), None).ok().await;
+    }
+    fake.pulls.react_as(1, GREPTILE, "eyes", AFTER_PUSH);
+    fake.pulls.rate_limited_once.store(true, Ordering::SeqCst);
+    let listing_reset = PULL_RATE_LIMIT_RESET;
+    assert_eq!(reconcile(&request, unix_now()).await, 1);
+    assert!(fake.resolution_attempts.lock().unwrap().is_empty());
+    assert_eq!(bot_states(&request).await.0[1].2, "not_started");
+    assert_eq!(reconcile(&request, listing_reset - 1).await, 0);
+
+    let mutation_reset = listing_reset + 1000;
+    *fake.resolution_error.lock().unwrap() =
+        Some(rate_limited(StatusCode::TOO_MANY_REQUESTS, mutation_reset));
+    fake.client_clock_unix
+        .store(listing_reset, Ordering::SeqCst);
+    assert_eq!(reconcile(&request, listing_reset).await, 1);
+    assert_eq!(*fake.resolution_attempts.lock().unwrap(), ["target"]);
+    assert_eq!(bot_states(&request).await.0[1].2, "not_started");
+    reconcile_now(&request).await;
+    assert_eq!(*fake.resolution_attempts.lock().unwrap(), ["target"]);
+    assert_eq!(reconcile(&request, mutation_reset - 1).await, 0);
+    fake.client_clock_unix
+        .store(mutation_reset, Ordering::SeqCst);
+    assert_eq!(reconcile(&request, mutation_reset).await, 1);
+    assert_eq!(
+        *fake.resolution_attempts.lock().unwrap(),
+        ["target", "other", "target"]
+    );
+    assert_eq!(bot_states(&request).await.0[1].2, "working");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_resolutions_wake_the_worker_and_require_current_access_and_link() {
+    let request = gated_request().await;
+    let state = &request.state;
+    let head = request.tested().await;
+    insert_reader(state).await;
+    super::review_imports::import_bot_findings(&request, CODEX, &head, &[201]).await;
+    list_threads(&request.fake, &head, true);
+    let id = discussion_ids(&request).await.remove(0);
+    let uri = format!(
+        "/v1/repos/{TEST_REPO_ID}/requests/{}/threads/{id}",
+        request.request_id
+    );
+    let wake = state.wakeups.get(Wakeup::GitHubReviewBotStatuses);
+    let _ = wake.notified().now_or_never();
+    state
+        .post(format!("{uri}/resolve"), &reader(), None)
+        .ok()
+        .await;
+    assert!(wake.notified().now_or_never().is_some());
+
+    state
+        .metadata
+        .repositories()
+        .remove_repository_member(
+            TEST_REPO_OWNER,
+            TEST_REPO_NAME,
+            &test_owner_id(),
+            &scope_postgres::db::scope_user_id_for_auth_identity("clerk", READER_SUBJECT),
+            unix_now(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reconcile(&request, unix_now()).await, 1);
+    assert!(request.fake.resolution_attempts.lock().unwrap().is_empty());
+
+    state
+        .post(
+            format!("{uri}/reopen-and-reply"),
+            &bearer_header(),
+            r#"{"body_markdown":"Still open","client_reply_id":"follow-up","wait_after_reply":false}"#,
+        )
+        .ok()
+        .await;
+    state
+        .metadata
+        .admin()
+        .execute_for_tests(
+            "DO $$ BEGIN ASSERT NOT EXISTS (
+                SELECT 1 FROM scope_request_discussions
+                WHERE status = 'Open' AND (pending_github_resolution_link_id IS NOT NULL
+                    OR github_resolution_attempted_at IS NOT NULL)
+            ); END $$",
+        )
+        .await
+        .unwrap();
+    state
+        .post(format!("{uri}/resolve"), &reader(), None)
+        .expect_status(StatusCode::NOT_FOUND)
+        .await;
+    assert!(wake.notified().now_or_never().is_none());
+    state
+        .post(format!("{uri}/resolve"), &bearer_header(), None)
+        .ok()
+        .await;
+    state
+        .metadata
+        .admin()
+        .execute_for_tests("UPDATE scope_github_connections SET link_id = gen_random_uuid()::text")
+        .await
+        .unwrap();
+    assert_eq!(reconcile(&request, unix_now()).await, 1);
+    assert!(request.fake.resolution_attempts.lock().unwrap().is_empty());
 }

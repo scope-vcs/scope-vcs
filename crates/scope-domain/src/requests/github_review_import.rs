@@ -26,6 +26,16 @@ pub fn github_review_comment_client_id(comment_id: u64) -> String {
     format!("{REVIEW_COMMENT_CLIENT_PREFIX}{comment_id}")
 }
 
+impl RequestDiscussion {
+    pub fn github_review_comment_id(&self) -> Option<u64> {
+        self.author.github_account_id()?;
+        self.client_discussion_id
+            .strip_prefix(REVIEW_COMMENT_CLIENT_PREFIX)?
+            .parse()
+            .ok()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GitHubReviewImportSubject {
     Review {
@@ -56,6 +66,7 @@ pub fn github_thread_status(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitHubReviewThreadState {
     pub node_id: String,
+    pub viewer_can_resolve: bool,
     pub root_comment_id: Option<u64>,
     pub resolver_github_account_id: Option<u64>,
     pub resolved: bool,

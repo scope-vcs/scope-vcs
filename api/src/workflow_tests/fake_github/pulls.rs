@@ -126,9 +126,12 @@ impl FakePulls {
         self.pulls.lock().unwrap()[number as usize - 1].clone()
     }
 
-    fn refused(&self) -> Option<Response> {
+    pub(super) fn refused(&self) -> Option<Response> {
         if self.rate_limited_once.swap(false, Ordering::SeqCst) {
-            return Some(rate_limited(4_102_444_800u64, "API rate limit exceeded"));
+            return Some(rate_limited(
+                StatusCode::FORBIDDEN,
+                super::PULL_RATE_LIMIT_RESET,
+            ));
         }
         self.forbidden.load(Ordering::SeqCst).then(|| {
             message(
