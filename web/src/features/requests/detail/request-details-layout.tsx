@@ -1,9 +1,11 @@
 import { Button } from '@/components/ui/button'
 import type { ReactNode } from 'react'
 
+export const detailsRowClass = 'grid min-h-7 grid-cols-[6.5rem_minmax(0,1fr)_auto] items-center gap-2'
+
 export function DetailsRow({ action, children, label }: { action?: ReactNode; children: ReactNode; label: string }) {
   return (
-    <div className="grid min-h-7 grid-cols-[6.5rem_minmax(0,1fr)_auto] items-center gap-2">
+    <div className={detailsRowClass}>
       <span className="text-muted-foreground">{label}</span>
       <span className="min-w-0 truncate">{children}</span>
       {action ?? <span />}

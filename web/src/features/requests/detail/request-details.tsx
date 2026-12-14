@@ -22,7 +22,7 @@ import { useRequestWorkspace } from '../workspace/request-workspace-context'
 import { actorHandle } from './request-actor'
 import { authorRecordSummary } from './request-author-record-model'
 import { RequestAuthorRecordSummary } from './request-author-record'
-import { DetailsRow } from './request-details-layout'
+import { DetailsRow, detailsRowClass } from './request-details-layout'
 import { requestShowsInvitees } from './request-lifecycle-model'
 import { RequestInvitees } from './request-invitees'
 import { type RatingDraft, RequestRatingsSection, useRatingDraft } from './request-ratings-section'
@@ -69,7 +69,7 @@ function RequestDetails({ actions, loadRatings, onRate, params, ratingDraft, rat
     resource: requestRatingsResource,
   })
   return (
-    <div className="divide-y divide-border text-xs">
+    <div className="text-xs">
       <DetailsGroup>
         {request.permissions.can_edit_identity && <EditTitle actions={actions} key={request.title} request={request} />}
         {!request.ask || request.author_user_id ? (
@@ -81,9 +81,9 @@ function RequestDetails({ actions, loadRatings, onRate, params, ratingDraft, rat
       </DetailsGroup>
 
       {workspace && attention && (attention.can_release || attention.can_set_aside) && (
-        <div className="flex flex-wrap gap-2 p-2">
-          {attention.can_release && <Button disabled={workspace.pending} onClick={() => workspace.act({ action: 'release' })} size="sm" type="button" variant="ghost">Release review</Button>}
-          {attention.can_set_aside && <Button disabled={workspace.pending} onClick={() => workspace.act({ action: 'settle' })} size="sm" type="button" variant="ghost">Set aside</Button>}
+        <div className="flex flex-wrap gap-x-5 gap-y-2 px-3 py-2">
+          {attention.can_release && <Button className="-mx-1.5 px-1.5 text-xs" disabled={workspace.pending} onClick={() => workspace.act({ action: 'release' })} size="sm" type="button" variant="ghost">Release review</Button>}
+          {attention.can_set_aside && <Button className="-mx-1.5 px-1.5 text-xs" disabled={workspace.pending} onClick={() => workspace.act({ action: 'settle' })} size="sm" type="button" variant="ghost">Set aside</Button>}
         </div>
       )}
 
@@ -139,9 +139,16 @@ function ChangeDetails({ change, detail }: { change: RequestChangeResponse; deta
         {change.main_ancestor_oid === reviewBase ? <span className="ml-1.5 text-muted-foreground">same as base</span> : null}
       </DetailsRow>
       {request.permissions.can_pull_branch && change.pushed_at_unix !== null && (
-        <Button className="mt-1" onClick={() => void copyText(`scope request checkout --request ${request.id}`)} size="sm" type="button" variant="ghost">
-          <Copy /> Copy checkout command
-        </Button>
+        <button
+          aria-label="Copy checkout command"
+          className={`${detailsRowClass} w-full rounded-sm text-left hover:bg-muted`}
+          onClick={() => void copyText(`scope request checkout --request ${request.id}`)}
+          type="button"
+        >
+          <span className="text-muted-foreground">Checkout</span>
+          <span className="font-medium">Copy command</span>
+          <Copy aria-hidden="true" className="mx-1.5 size-3" />
+        </button>
       )}
     </DetailsGroup>
   )

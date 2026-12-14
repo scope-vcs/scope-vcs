@@ -36,7 +36,7 @@ export function RequestStackContext({ detail, params, childrenLoading = false, c
   if (change.base.kind === 'main' && !hasFollowing) return null
   const parent = navigation.parent?.kind === 'available' ? navigation.parent.request : null
   return (
-    <section aria-label="Request dependency" className="min-w-0 border-b border-border py-2 text-xs leading-5">
+    <section aria-label="Request dependency" className="min-w-0 py-2 text-xs leading-5">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <button aria-controls={panelId} aria-expanded={open} className="request-check-toggle text-[13px] leading-5" onClick={() => void navigate({
           to: '.',
