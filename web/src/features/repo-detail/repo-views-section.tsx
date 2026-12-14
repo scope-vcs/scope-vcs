@@ -34,7 +34,7 @@ export function RepositoryViewsSection({
           </Button>
         )}
       </div>
-      <ul aria-label="Repository views" className="mt-5 divide-y divide-border border-y border-border text-sm">
+      <ul aria-label="Repository views" className="mt-4 text-sm">
         {views.readableBy(repo.access.view).map((view) => {
           const publicView = view.readers === 'anyone'
           const Icon = publicView ? Globe : view.id === views.full ? LockKeyhole : Users
@@ -42,7 +42,7 @@ export function RepositoryViewsSection({
           return (
             <li key={view.id}>
               <Link
-                className="group grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-3 py-3 wrap-anywhere hover:bg-muted/60 sm:grid-cols-[auto_calc(var(--settings-label)-1.75rem)_minmax(0,1fr)_minmax(0,0.8fr)_auto] sm:items-center"
+                className="group -mx-2 grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-3 rounded-md px-2 py-3 wrap-anywhere hover:bg-muted/60 focus-visible:bg-muted/60 sm:grid-cols-[auto_calc(var(--settings-label)-1.75rem)_minmax(0,1fr)_minmax(0,0.8fr)_auto] sm:items-center"
                 params={params}
                 search={viewingAsSearch(view.id, repo.access.view)}
                 to="/$owner/$repo/code"

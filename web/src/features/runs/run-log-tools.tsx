@@ -71,7 +71,7 @@ export function RunLogTools({
   wrap: boolean
 }) {
   return (
-    <div className="flex min-w-0 items-center gap-1 max-sm:w-full">
+    <div className="flex min-w-0 items-center gap-1 max-sm:w-full max-[380px]:flex-wrap">
       <RunLogSearchBox search={search} />
       <ToolToggle onClick={onToggleWrap} pressed={wrap} title={wrap ? 'Disable line wrap' : 'Wrap long lines'}>Wrap</ToolToggle>
       {onToggleTimes ? (
@@ -84,7 +84,7 @@ export function RunLogTools({
 
 function RunLogSearchBox({ search }: { search: RunLogSearch }) {
   return (
-    <label className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-border bg-card px-2 text-xs focus-within:border-ring focus-within:outline focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-ring sm:w-52 sm:flex-none">
+    <label className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-border bg-card px-2 text-xs focus-within:border-ring focus-within:outline focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-ring max-[380px]:basis-full sm:w-52 sm:flex-none">
       <Search aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
       <input
         aria-label="Search log"
@@ -133,7 +133,7 @@ function ToolToggle({
 }
 
 const TOOL_BUTTON_CLASS =
-  'inline-flex h-7 shrink-0 items-center rounded-md px-2 text-xs text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-45 aria-pressed:bg-muted aria-pressed:text-foreground'
+  'inline-flex h-8 shrink-0 items-center rounded-md px-2 text-xs text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-45 aria-pressed:bg-muted aria-pressed:text-foreground'
 
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useCopiedFlag(COPY_CONFIRMATION_MS)

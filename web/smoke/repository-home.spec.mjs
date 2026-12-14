@@ -34,9 +34,19 @@ test('the repository HTML leads Home and its clone popover stays on a narrow scr
   await withPage(repoPath, async (page) => {
     const preview = page.locator('iframe[title="README.html preview"]')
     await preview.waitFor()
-    const bounds = await preview.boundingBox()
-    assert.ok(bounds.y < 220)
-    assert.equal(bounds.width, await page.getByRole('main').evaluate(element => element.clientWidth))
+    const code = page.getByRole('link', { name: 'Browse code', exact: true })
+    const desktopWidth = (await preview.boundingBox()).width
+    for (const width of [2000, 320]) {
+      await page.setViewportSize({ width, height: 740 })
+      const bounds = await preview.boundingBox()
+      const toolbarEnd = await code.boundingBox()
+      assert.ok(bounds.y < 220)
+      assert.ok(bounds.x > 0)
+      assert.equal(bounds.x + bounds.width, toolbarEnd.x + toolbarEnd.width)
+      const center = await page.getByRole('main').evaluate(element => element.clientWidth / 2)
+      assert.equal(bounds.x + bounds.width / 2, center)
+      if (width === 2000) assert.equal(bounds.width, desktopWidth)
+    }
     const clone = page.getByRole('button', { name: 'Clone', exact: true })
     await waitForClientHydration(clone)
     await clone.click()
@@ -44,7 +54,7 @@ test('the repository HTML leads Home and its clone popover stays on a narrow scr
     await panel.waitFor()
     const box = await panel.boundingBox()
     assert.ok(box.x >= 0 && box.x + box.width <= 320)
-  }, { viewport: { width: 320, height: 740 } })
+  }, { viewport })
 })
 
 test('central search opens files, keeps the open file, and honors keyboard rules', async () => {

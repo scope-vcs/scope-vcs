@@ -46,7 +46,7 @@ export function CiStrip({ className, ...props }: ComponentProps<'div'>) {
   return (
     <div
       className={cn(
-        'flex flex-wrap items-center justify-between gap-2.5 border-t border-border pt-3',
+        'flex flex-wrap items-center justify-between gap-2.5',
         className,
       )}
       {...props}

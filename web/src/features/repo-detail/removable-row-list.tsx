@@ -59,7 +59,7 @@ export function RemovableRowList<Item>({
 
   return (
     <div className="space-y-3">
-      <ul className="divide-y divide-border">
+      <ul>
         {items.map((item) => {
           const id = itemId(item)
           return (

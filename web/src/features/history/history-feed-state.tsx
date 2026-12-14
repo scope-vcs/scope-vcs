@@ -31,7 +31,7 @@ export function HistoryFeedState({
     )
   }
   if (!resource.value.entries.length) {
-    return <p className="px-3 py-6 text-center text-xs text-muted-foreground">{empty}</p>
+    return <p className="text-sm text-muted-foreground">{empty}</p>
   }
   return children(resource.value)
 }

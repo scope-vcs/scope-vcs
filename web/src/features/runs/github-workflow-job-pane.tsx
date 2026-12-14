@@ -36,6 +36,7 @@ export function GitHubWorkflowJobPane({
   job,
   link,
   loadLog,
+  multiple,
   runEnd,
   runId,
   scope,
@@ -44,6 +45,7 @@ export function GitHubWorkflowJobPane({
   job: GitHubWorkflowJobResponse
   link: RunJobLink | null
   loadLog: (jobId: string, signal: AbortSignal) => Promise<GitHubWorkflowJobLogResponse>
+  multiple: boolean
   runEnd: number | null
   runId: string
   scope: string | null
@@ -71,15 +73,20 @@ export function GitHubWorkflowJobPane({
   const parsed = useMemo(() => logText === null ? null : githubJobLog(logText, job.steps), [job.steps, logText])
   const search = useRunLogSearch(parsed?.lines ?? NO_LINES)
 
+  const linkedStep = useMemo(() => {
+    if (link?.line && parsed) return lineByAnchor(parsed.lines, link.line)?.step ?? link.step
+    return link?.step ?? null
+  }, [link, parsed])
   const [seenLink, setSeenLink] = useState(link)
-  const [openSteps, setOpenSteps] = useState<ReadonlySet<number> | null>(() => openingSteps(job, link))
+  const [seenStep, setSeenStep] = useState(linkedStep)
+  const [openSteps, setOpenSteps] = useState<ReadonlySet<number> | null>(() => openingSteps(job, linkedStep))
   const [markedAnchor, setMarkedAnchor] = useState(link?.line ?? null)
   const [focusRequest, setFocusRequest] = useState<FocusRequest>(
     anchorFocus(link) ?? (failedStep ? { kind: 'first-error' } : null),
   )
-  if (link !== seenLink) {
+  if (link !== seenLink || linkedStep !== seenStep) {
     setSeenLink(link)
-    const linkedStep = link?.step ?? null
+    setSeenStep(linkedStep)
     if (linkedStep !== null) setOpenSteps((current) => new Set([...current ?? [], linkedStep]))
     setMarkedAnchor(link?.line ?? null)
     setFocusRequest(anchorFocus(link))
@@ -172,13 +179,15 @@ export function GitHubWorkflowJobPane({
   return (
     <>
       <RunJobHeading
-        detail={result.state === 'failed' && (failedStep || result.label !== 'failed') ? (
+        detail={(
           <>
-            <span className="font-medium text-danger-strong">{result.label}</span>
-            {failedStep ? ` at ${failedStep.name}` : null}
-            {job.started_at_unix === null ? null : <> · <RunDuration end={result.completedAt} start={job.started_at_unix} /></>}
+            {(multiple || (result.state === 'failed' && result.label !== 'failed')) && (
+              <span className={cn('mr-2 capitalize', result.state === 'failed' && 'text-danger-strong')}>{result.label}</span>
+            )}
+            {job.started_at_unix !== null && <RunDuration end={result.completedAt} start={job.started_at_unix} />}
           </>
-        ) : job.started_at_unix === null ? null : <RunDuration end={result.completedAt} start={job.started_at_unix} />}
+        )}
+        multiple={multiple}
         name={job.name}
         state={result.state}
         tools={parsed ? (
@@ -192,9 +201,9 @@ export function GitHubWorkflowJobPane({
           />
         ) : null}
       />
-      <div className="lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
+      <div className="-mx-2 pb-6 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
         {log.value?.state === 'kept' && log.value.truncated ? (
-          <p className="border-b border-border px-4 py-2 text-xs text-muted-foreground">
+          <p className="px-2 py-2 text-xs text-muted-foreground">
             Showing the end of a long log.{' '}
             <a className={LINK_CLASS} href={job.html_url} rel="noopener noreferrer" target="_blank">Full log</a>
           </p>
@@ -230,8 +239,8 @@ export function GitHubWorkflowJobPane({
   )
 }
 
-function openingSteps(job: GitHubWorkflowJobResponse, link: RunJobLink | null): ReadonlySet<number> | null {
-  const step = link?.step ?? githubOpeningStep(job)
+function openingSteps(job: GitHubWorkflowJobResponse, linkedStep: number | null): ReadonlySet<number> | null {
+  const step = linkedStep ?? githubOpeningStep(job)
   return step === null ? null : new Set([step])
 }
 
@@ -246,22 +255,24 @@ function anchorFocus(link: RunJobLink | null): FocusRequest {
 
 function RunJobHeading({
   detail,
+  multiple,
   name,
   state,
   tools,
 }: {
   detail: ReactNode
+  multiple: boolean
   name: string
   state: string
   tools: ReactNode
 }) {
   return (
-    <div className="flex min-h-12 flex-none flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b border-border py-2 pl-4 pr-3">
-      <span className="flex min-w-0 items-center gap-2.5 max-lg:sr-only">
+    <div className="flex min-h-12 flex-none flex-wrap items-center gap-x-3 gap-y-2 py-2">
+      <span className={cn('flex min-w-0 items-center gap-2', multiple && 'max-lg:sr-only')}>
         <RunStatusIcon state={state} />
-        <h2 className="min-w-0 break-words text-[15px] font-semibold leading-5" title={name}>{runJobShortName(name)}</h2>
+        <h2 className="min-w-0 wrap-anywhere text-base font-semibold leading-5" title={name}>{multiple ? runJobShortName(name) : name}</h2>
       </span>
-      {detail ? <span className="min-w-0 text-xs text-muted-foreground">{detail}</span> : null}
+      <span className="text-xs text-muted-foreground">{detail}</span>
       {tools ? <div className="ml-auto flex min-w-0 items-center gap-1 max-sm:w-full">{tools}</div> : null}
     </div>
   )
@@ -287,13 +298,14 @@ function RunStepRow({
   state: string
 }) {
   return (
-    <li className="border-b border-border">
+    <li>
       <button
         aria-controls={panelId}
         aria-expanded={open}
         className={cn(
-          'sticky top-0 z-10 grid h-9 w-full grid-cols-[0.875rem_0.875rem_minmax(0,1fr)_auto] items-center gap-2.5 bg-background px-4 text-left outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
-          open && 'border-b border-border bg-card',
+          'sticky top-0 z-10 grid min-h-10 w-full grid-cols-[0.875rem_0.875rem_minmax(0,1fr)_auto] items-center gap-2.5 rounded-md bg-background px-2 py-2 text-left outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
+          open && 'rounded-b-none bg-card',
+          state === 'failed' && 'text-danger-strong',
         )}
         onClick={onToggle}
         type="button"
@@ -303,13 +315,15 @@ function RunStepRow({
           className={cn('size-3.5 text-muted-foreground transition-transform', open && 'rotate-90')}
         />
         <RunStatusIcon state={state} />
-        <span className="truncate text-[13.5px] font-medium">{name}</span>
+        <span className="wrap-anywhere text-sm font-medium" title={name}>
+          {name.replace(/@([a-f0-9]{7})[a-f0-9]{33}$/i, '@$1')}
+        </span>
         <span className="flex items-center gap-2.5 text-xs text-muted-foreground">
           {state === 'skipped' ? 'Skipped' : <RunDuration end={completedAt} start={startedAt} />}
         </span>
       </button>
       {open ? (
-        <section aria-label={`${name} output`} className="scroll-mt-9 bg-card" id={panelId}>
+        <section aria-label={`${name} output`} className="mb-2 scroll-mt-10 rounded-b-md bg-card pb-1" id={panelId}>
           {children}
         </section>
       ) : null}

@@ -23,7 +23,7 @@ export function FileNavigatorSkeleton({ showVisibility = true }: { showVisibilit
 
 export function ReadmeSkeleton() {
   return (
-    <div className="space-y-3 px-(--app-inset) py-6">
+    <div className="space-y-3 py-6">
       {PENDING_SOURCE_LINES.map((line) => (
         <LineSkeleton key={line.id} length={line.length} />
       ))}
