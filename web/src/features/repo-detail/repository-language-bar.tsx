@@ -6,12 +6,12 @@ import { useState, type CSSProperties } from 'react'
 export function RepositoryLanguageBar({ languages }: { languages: readonly RepoLanguageResponse[] | null }) {
   const [openName, setOpenName] = useState<string | null>(null)
   const segments = languageSegments(languages ?? [])
-  if (segments.length === 0) return <div className="h-1 border-t border-border" />
+  if (segments.length === 0) return null
   const summary = languageSummary(segments)
 
   return (
     <TooltipProvider delayDuration={100} disableHoverableContent>
-      <div className="flex h-1 gap-0.5">
+      <div className="flex h-1.5 w-16 shrink-0 gap-px sm:w-24">
         {segments.map((segment, index) => (
           <Tooltip
             key={segment.name}
@@ -23,7 +23,7 @@ export function RepositoryLanguageBar({ languages }: { languages: readonly RepoL
               aria-label={index === 0 ? summary : undefined}
               className={cn(
                 'relative h-full min-h-0! min-w-[3px] basis-0 cursor-default',
-                'before:absolute before:inset-x-0 before:-inset-y-1.5 pointer-coarse:before:-top-2 pointer-coarse:before:-bottom-5',
+                'before:absolute before:inset-x-0 before:-inset-y-3 first:rounded-l-full last:rounded-r-full',
                 swatchClass(segment),
               )}
               onClick={(event) => {

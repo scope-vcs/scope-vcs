@@ -105,7 +105,7 @@ export function RequestAutoMergeActions({
         >
           {autoMerge.pending === 'authorize'
             ? <LoaderCircle className="animate-spin" />
-            : <Clock3 />}
+            : <Clock3 className="request-action-icon" />}
           Enable auto-merge
         </Button>
       ) : null}

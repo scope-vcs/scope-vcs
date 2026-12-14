@@ -46,10 +46,10 @@ export function GitHubSharing({
           {!canConfirm && ' A maintainer who can change file visibility can approve public sharing.'}
         </p>
       )}
-      <ul aria-label="Request sharing by view" className="divide-y divide-border border-y border-border">
+      <ul aria-label="Request sharing by view" className="space-y-1">
         {views.definitions.map((view) => (
-          <li className="flex items-center justify-between gap-3 py-2" key={view.id}>
-            <div className="min-w-0">
+          <li className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 py-1.5" key={view.id}>
+            <div className="grid min-w-0 gap-x-4 sm:grid-cols-[var(--settings-label)_minmax(0,1fr)]">
               <span className="font-medium">{view.name}</span>
               <p className="text-[13px] text-muted-foreground">{viewFiles(view, views)}</p>
             </div>

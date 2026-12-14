@@ -16,7 +16,7 @@ import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { LoaderCircle, Plus, X } from 'lucide-react'
 import { useId, useState } from 'react'
-import { CiLedgerRow, CiPill } from './repo-ci-ledger'
+import { CiLedgerRow, CiStatus } from './repo-ci-ledger'
 import {
   REVIEW_REQUEST_COMMENT_HINT,
   canListReviewBot,
@@ -48,7 +48,7 @@ export function RepoReviewBots({ github, ...actions }: ReviewBotsActions & { git
           <DialogTrigger asChild>
             <Button size="sm" type="button" variant="secondary">Configure</Button>
           </DialogTrigger>
-          <DialogContent>
+          <DialogContent className="grid-cols-1 wrap-anywhere">
             <ReviewBotsEditor action={action} github={github} {...actions} />
           </DialogContent>
         </Dialog>
@@ -56,11 +56,11 @@ export function RepoReviewBots({ github, ...actions }: ReviewBotsActions & { git
       label="Review bots"
       value={(
         <>
-          <CiPill variant={summary.pullRequests ? 'success' : 'neutral'}>
+          <CiStatus variant={summary.pullRequests ? 'success' : 'neutral'}>
             {summary.pullRequests ? 'PRs on' : 'PRs off'}
-          </CiPill>
+          </CiStatus>
           <span>{summary.bots}</span>
-          {summary.skipped > 0 && <CiPill variant="warning">{summary.skipped} skipped</CiPill>}
+          {summary.skipped > 0 && <CiStatus variant="warning">{summary.skipped} skipped</CiStatus>}
         </>
       )}
     />
@@ -142,7 +142,7 @@ function ReviewBotsEditor({
             </p>
           )}
           {bots.length ? (
-            <ul aria-labelledby={`${addId}-listed`} className="divide-y divide-border rounded-lg border border-border bg-background">
+            <ul aria-labelledby={`${addId}-listed`} className="divide-y divide-border">
               {bots.map((bot) => (
                 <li className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5 pr-1.5 pl-3" key={bot.login}>
                   <span className="min-w-0 flex-1 break-words font-mono text-xs leading-5 [overflow-wrap:anywhere]">{bot.login}</span>
@@ -150,7 +150,7 @@ function ReviewBotsEditor({
                     <input
                       aria-label={`Require ${bot.login}`}
                       checked={bot.required}
-                      className="size-4 shrink-0 accent-primary"
+                      className="size-4 shrink-0 accent-success"
                       disabled={busy}
                       onChange={(event) => void updateBots(withReviewBotRequired(bots, bot.login, event.target.checked))}
                       type="checkbox"
@@ -171,7 +171,7 @@ function ReviewBotsEditor({
               ))}
             </ul>
           ) : (
-            <p className="rounded-lg border border-border bg-background px-3 py-2 leading-5 text-muted-foreground">
+            <p className="py-2 leading-5 text-muted-foreground">
               No review bots listed.
             </p>
           )}
@@ -227,7 +227,7 @@ function ReviewBotsEditor({
                 its reviews on open requests.
               </p>
             </div>
-            <ul aria-labelledby={`${addId}-unlisted`} className="divide-y divide-border rounded-lg border border-border bg-background">
+            <ul aria-labelledby={`${addId}-unlisted`} className="divide-y divide-border">
               {github.unlisted_review_bots.map((bot) => (
                 <li className="flex items-center gap-3 py-1.5 pr-1.5 pl-3" key={bot.login}>
                   <div className="min-w-0 flex-1">

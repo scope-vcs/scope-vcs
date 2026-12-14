@@ -1,3 +1,4 @@
+import { ChevronDown } from 'lucide-react'
 import type { ReadableRepoSummary, RepoParams } from '@/api/types'
 import type { RepositoryMemberResponse, ZoneId } from '@/api/types.generated'
 import { RepositoryViewsSection } from './repo-views-section'
@@ -14,7 +15,7 @@ import {
 import { useAuth } from '@clerk/tanstack-react-start'
 import { useNavigate } from '@tanstack/react-router'
 import { useCallback, useState, type ReactNode } from 'react'
-import { CiLedgerNote, CiLedgerRow, CiPill, CiStrip } from './repo-ci-ledger'
+import { CiLedgerNote, CiLedgerRow, CiStatus, CiStrip } from './repo-ci-ledger'
 import { useRepoViews } from './repo-layout-context'
 import {
   CoverageGapsDialogBody,
@@ -60,7 +61,7 @@ export function RepositoryVisibilitySection({
     return (
       <>
         {presentation && presentation.kind !== 'unsupported' && presentation.kind !== 'empty' && (
-          <div className="mt-8 text-sm text-muted-foreground" role="status">
+          <div className="flex min-h-9 flex-wrap items-center gap-2 text-sm text-muted-foreground" role="status">
             {presentation.kind === 'failed' ? (
               <>
                 {presentation.label}
@@ -119,11 +120,12 @@ export function RepositoryVisibilitySection({
         <p className="text-sm text-muted-foreground" role="status">{baseSummary.meta}</p>
       )}
       <RepositoryViewsSection {...viewProps} preview={simulated} summary={activeSummary} />
-      <details className="mt-6 text-sm">
-        <summary className="cursor-pointer py-2 font-medium text-muted-foreground hover:text-foreground">
+      <details className="group/section mt-6 text-sm">
+        <summary className="flex cursor-pointer list-none items-center gap-2 py-2 font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
+          <ChevronDown aria-hidden className="size-4 shrink-0 -rotate-90 group-open/section:rotate-0" />
           Dependency details and rule simulator
         </summary>
-        <div className="mt-3 space-y-3">
+        <div className="mt-2 space-y-2">
           <ViewBoundariesLedgerRow
             activeSimulation={activeSimulation}
             onResetSimulation={resetSimulation}
@@ -203,20 +205,20 @@ function ViewBoundariesLedgerRow({
       label="View boundaries"
       value={(
         <>
-          <CiPill variant={summary.crossingCount === 0 ? 'success' : 'neutral'}>
+          <CiStatus variant={summary.crossingCount === 0 ? 'success' : 'neutral'}>
             {summary.healthyViewCount} / {summary.views.length} self-contained
-          </CiPill>
+          </CiStatus>
           {summary.crossingCount > 0 ? (
-            <CiPill variant={brokenTone}>{summary.crossingCount.toLocaleString()} broken</CiPill>
+            <CiStatus variant={brokenTone}>{summary.crossingCount.toLocaleString()} broken</CiStatus>
           ) : (
             <span>{summary.edgeCount.toLocaleString()} {summary.edgeCount === 1 ? 'import' : 'imports'} checked</span>
           )}
           {divergentViews.length > 0 && (
-            <CiPill variant="warning">
+            <CiStatus variant="warning">
               {divergentViews.length} {divergentViews.length === 1 ? 'view' : 'views'} diverge
-            </CiPill>
+            </CiStatus>
           )}
-          {projectionFailed && <CiPill variant="danger">Resolution failed</CiPill>}
+          {projectionFailed && <CiStatus variant="danger">Resolution failed</CiStatus>}
         </>
       )}
     >
@@ -284,14 +286,14 @@ function RuleSimulatorLedgerRow({
           ) : activeSimulation.error ? (
             <span className="text-danger-strong" role="alert">{activeSimulation.error}</span>
           ) : activeSimulation.stale ? (
-            <CiPill variant="warning">Preview out of date</CiPill>
+            <CiStatus variant="warning">Preview out of date</CiStatus>
           ) : result?.kind === 'result' ? (
-            <CiPill variant={deltaVariant}>
+            <CiStatus variant={deltaVariant}>
               {result.crossings.before} → {result.crossings.after} broken
-            </CiPill>
+            </CiStatus>
           ) : null}
           <span
-            className="inline-block max-w-full truncate rounded border border-border bg-card px-1.5 font-mono text-xs leading-5 text-secondary-foreground sm:max-w-60"
+            className="max-w-full font-mono text-xs leading-5 text-foreground"
             title={activeSimulation.label}
           >
             {activeSimulation.label}
@@ -334,13 +336,13 @@ function CoverageGapsLedgerRow({
       label="Coverage gaps"
       value={(
         <>
-          <CiPill variant={complete ? 'success' : 'neutral'}>
+          <CiStatus variant={complete ? 'success' : 'neutral'}>
             {complete
               ? 'Complete'
               : gapCount > 0
                 ? `${gapCount} ${gapCount === 1 ? 'gap' : 'gaps'}`
                 : 'Partial'}
-          </CiPill>
+          </CiStatus>
           <span>{fileSummary}</span>
         </>
       )}
@@ -360,7 +362,7 @@ function DependencyDialogButton({
       <DialogTrigger asChild>
         <Button size="sm" type="button" variant="secondary">{label}</Button>
       </DialogTrigger>
-      {children && <DialogContent className="max-w-[660px]">{children}</DialogContent>}
+      {children && <DialogContent className="max-w-[660px] grid-cols-1 wrap-anywhere">{children}</DialogContent>}
     </Dialog>
   )
 }

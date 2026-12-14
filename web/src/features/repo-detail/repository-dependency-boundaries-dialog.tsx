@@ -9,7 +9,7 @@ import { ToggleGroup, ToggleGroupItem } from '../../components/ui/toggle-group'
 import { cn } from '../../lib/utils'
 import { ArrowLeft, ChevronRight } from 'lucide-react'
 import { useState } from 'react'
-import { CiPill } from './repo-ci-ledger'
+import { CiStatus } from './repo-ci-ledger'
 import type { VisibilityPreview } from './repository-dependency-what-if-model'
 import { FlowColumn } from './repository-dependency-flow-column'
 import { DependencyFilePathButton, DependencyImportEdge } from './repository-file-reachability'
@@ -193,9 +193,9 @@ function ViewBoundaryOverviewRow({
       <span className="col-span-full row-start-2 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground sm:col-span-1 sm:col-start-2 sm:row-start-1">
         {view.brokenCount > 0 ? (
           <>
-            <CiPill variant={view.brokenTone === 'anyone' ? 'danger' : 'warning'}>
+            <CiStatus variant={view.brokenTone === 'anyone' ? 'danger' : 'warning'}>
               {view.brokenCount} broken
-            </CiPill>
+            </CiStatus>
             <span className="truncate text-foreground">
               → {brokenTargets.join(', ')}
               {inheritedOnly ? ` (via ${inheritedSources.join(', ')})` : ''}
@@ -203,7 +203,7 @@ function ViewBoundaryOverviewRow({
           </>
         ) : (
           <>
-            <CiPill variant="success">Self-contained</CiPill>
+            <CiStatus variant="success">Self-contained</CiStatus>
             <span className="truncate">
               {allowedTargets.length === 0
                 ? 'internal only'
@@ -211,7 +211,7 @@ function ViewBoundaryOverviewRow({
             </span>
           </>
         )}
-        {projection?.error && <CiPill variant="danger">Resolution failed</CiPill>}
+        {projection?.error && <CiStatus variant="danger">Resolution failed</CiStatus>}
       </span>
       <span className="col-start-2 row-start-1 flex items-center gap-1.5 font-mono text-xs whitespace-nowrap text-muted-foreground sm:col-start-3">
         <span>{view.fileCount.toLocaleString()} {view.fileCount === 1 ? 'file' : 'files'}</span>
@@ -262,7 +262,7 @@ function ViewBoundaryDetail({
         </Button>
         <Select
           aria-label="Switch view"
-          className="min-w-44"
+          className="min-w-44 max-w-full"
           onChange={(event) => onSelectView(event.target.value)}
           value={view.viewId}
         >
@@ -421,12 +421,12 @@ function BrokenBoundaryGroup({
             Hidden from {group.exposedViews.map((id) => views.name(id)).join(', ')}
           </span>
         </span>
-        <CiPill variant={group.tone === 'anyone' ? 'danger' : 'warning'}>{group.edgeCount} broken</CiPill>
+        <CiStatus variant={group.tone === 'anyone' ? 'danger' : 'warning'}>{group.edgeCount} broken</CiStatus>
       </div>
       <ul aria-label={`${group.sourceZoneName} imports from ${group.targetZoneName}`} className="divide-y divide-border">
         {group.samples.map((edge) => (
           <li
-            className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 py-2 pl-2.5 text-xs"
+            className="grid grid-cols-1 items-center gap-x-3 gap-y-1.5 py-2 pl-2.5 text-xs sm:grid-cols-[minmax(0,1fr)_auto]"
             key={`${edge.source_path}\0${edge.target_path}`}
           >
             <DependencyImportEdge
@@ -439,6 +439,7 @@ function BrokenBoundaryGroup({
               <span>in {group.targetZoneName}</span>
             </DependencyImportEdge>
             <Button
+              className="h-auto min-h-8 max-w-full justify-self-start py-1 whitespace-normal wrap-anywhere sm:max-w-56"
               onClick={() => onSimulateMove(edge.target_path, group.sourceZoneId)}
               size="sm"
               type="button"

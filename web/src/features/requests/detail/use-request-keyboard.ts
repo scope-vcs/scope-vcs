@@ -72,7 +72,7 @@ export function useRequestKeyboard({
         const trigger = document.querySelector<HTMLElement>(
           `${ROW}[data-request-id="${CSS.escape(item.request.id)}"] [aria-label^="Snooze request"]`,
         )
-        if (!trigger) return
+        if (!trigger?.closest(ROW)?.getClientRects().length) return
         event.preventDefault()
         trigger.click()
       } else if (event.key === 'c' && section === 'unclaimed' && item.attention.can_claim) {

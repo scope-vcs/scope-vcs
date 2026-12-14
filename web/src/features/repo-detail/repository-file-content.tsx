@@ -84,7 +84,7 @@ function RepositoryMarkdownRenderer({
   return (
     <article
       className={cn(
-        'mx-auto w-full max-w-[760px] px-6 py-8 text-[15px] leading-7 text-foreground sm:px-10 sm:py-10',
+        'mx-auto w-full max-w-[48rem] wrap-anywhere py-5 text-[15px] leading-7 text-foreground sm:px-8 sm:py-9',
         className,
       )}
     >

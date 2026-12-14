@@ -29,7 +29,7 @@
 
 .request-workspace-row {
   --stack-mark: 16px;
-  --stack-origin: calc(var(--request-workspace-rail-axis) - 8px - var(--stack-mark) / 2);
+  --stack-origin: 8px;
   --stack-indent: calc(var(--stack-mark) / 2 + 10px);
   --stack-pad: 8px;
   --row-surface: var(--request-sidebar);

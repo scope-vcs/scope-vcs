@@ -66,7 +66,9 @@ export function RepositoryCodeView({
   version: RepositoryVersion
   workspaceTabs: ReturnType<typeof useWorkspaceTabs>
 }) {
-  const [navigationOpen, setNavigationOpen] = useState(false)
+  const [navigatorOpenedOn, setNavigatorOpenedOn] = useState<string | null>()
+  const navigationOpen = navigatorOpenedOn === selectedPath
+  if (!navigationOpen && navigatorOpenedOn !== undefined) setNavigatorOpenedOn(undefined)
   const { hasMixedVisibility } = useViewingAs()
   const fileNavigatorRef = useRef<HTMLDivElement>(null)
   const tree = content.value
@@ -80,78 +82,82 @@ export function RepositoryCodeView({
     ? [...visiblePaths, selectedPath]
     : visiblePaths
 
+  useLayoutEffect(() => {
+    if (navigationOpen && !openPath) fileNavigatorRef.current?.focus()
+  }, [navigationOpen, openPath])
+
+  useLayoutEffect(() => {
+    fileNavigatorRef.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' })
+  }, [openPath, navigationOpen, tree])
+
   function selectFile(path: string, pinned: boolean) {
     workspaceTabs.open(displayRouteFilePath(path), pinned)
     onSelectFilePath(path)
-    setNavigationOpen(false)
+    setNavigatorOpenedOn(undefined)
   }
 
   return (
-    <section>
-      <FileWorkbench
-        className="border-t border-border lg:min-h-[calc(100dvh-var(--app-chrome))]"
-        navigationOpen={navigationOpen}
-        onNavigationOpenChange={setNavigationOpen}
-        selectedPath={openPath}
+    <FileWorkbench
+      className="flex-1 border-t border-border"
+      mobileLabel={tree ? `Files (${tree.files.length})` : undefined}
+      navigationOpen={navigationOpen}
+      onNavigationOpenChange={(open) => setNavigatorOpenedOn(open ? selectedPath : undefined)}
+      selectedPath={openPath}
+    >
+      <div
+        aria-label="Repository file navigator"
+        className="min-h-full min-w-0 bg-muted/40 pb-3 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        ref={fileNavigatorRef}
+        tabIndex={-1}
       >
-        <div
-          aria-label="Repository file navigator"
-          className="min-w-0 py-3 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-          ref={fileNavigatorRef}
-          tabIndex={-1}
-        >
-          {tree ? (
-            <Entrance>
-              <RepositoryFileNavigator
-                files={tree.files}
-                onSelectFile={selectFile}
-                selectedPath={selectedRouteFilePath(
-                  tree.files,
-                  openPath ?? undefined,
-                )}
-                showVisibility={hasMixedVisibility}
-              />
-            </Entrance>
-          ) : content.error ? (
-            <FileNavigatorError error={content.error} retry={content.retry} />
-          ) : (
-            <PendingSurface
-              className="min-h-[220px]"
-              label="Loading repository files"
-              onRetry={content.retry}
-            >
-              <FileNavigatorSkeleton showVisibility={hasMixedVisibility} />
-            </PendingSurface>
-          )}
-        </div>
-        <SourcePane
-          availablePaths={availablePaths}
-          emptyMessage={tree && !selectedPath
-            ? tree.files.length
-              ? 'No README in this version. Browse the files or use search to get started.'
-              : 'Run scope push --main from the CLI to add files to this repository.'
-            : 'Select a file to inspect its contents.'}
-          error={file.error}
-          file={file.value}
-          loading={file.status === 'loading' || (!tree && !content.error && !selectedPath)}
-          onActivateTab={onSelectFilePath}
-          onEmptyTabFocus={() => {
-            setNavigationOpen(true)
-            requestAnimationFrame(() => fileNavigatorRef.current?.focus())
-          }}
-          onPinTab={(path) => workspaceTabs.open(path, true)}
-          params={params}
-          retry={selectedPath ? file.retry : content.retry}
-          scrollKey={file.identity}
-          selectedPath={openPath}
-          showVisibility={hasMixedVisibility}
-          sourceDrawer={sourceDrawer}
-          sourceTools={sourceTools}
-          version={version}
-          workspaceTabs={workspaceTabs}
-        />
-      </FileWorkbench>
-    </section>
+        {tree ? (
+          <Entrance>
+            <RepositoryFileNavigator
+              files={tree.files}
+              onSelectFile={selectFile}
+              selectedPath={selectedRouteFilePath(
+                tree.files,
+                openPath ?? undefined,
+              )}
+              showVisibility={hasMixedVisibility}
+            />
+          </Entrance>
+        ) : content.error ? (
+          <FileNavigatorError error={content.error} retry={content.retry} />
+        ) : (
+          <PendingSurface
+            className="min-h-[220px]"
+            label="Loading repository files"
+            onRetry={content.retry}
+          >
+            <FileNavigatorSkeleton showVisibility={hasMixedVisibility} />
+          </PendingSurface>
+        )}
+      </div>
+      <SourcePane
+        availablePaths={availablePaths}
+        emptyMessage={tree && !selectedPath
+          ? tree.files.length
+            ? 'No README in this version. Browse the files or use search to get started.'
+            : 'Run scope push --main from the CLI to add files to this repository.'
+          : 'Select a file to inspect its contents.'}
+        error={file.error}
+        file={file.value}
+        loading={file.status === 'loading' || (!tree && !content.error && !selectedPath)}
+        onActivateTab={onSelectFilePath}
+        onEmptyTabFocus={() => setNavigatorOpenedOn(selectedPath)}
+        onPinTab={(path) => workspaceTabs.open(path, true)}
+        params={params}
+        retry={selectedPath ? file.retry : content.retry}
+        scrollKey={file.identity}
+        selectedPath={openPath}
+        showVisibility={hasMixedVisibility}
+        sourceDrawer={sourceDrawer}
+        sourceTools={sourceTools}
+        version={version}
+        workspaceTabs={workspaceTabs}
+      />
+    </FileWorkbench>
   )
 }
 
@@ -241,7 +247,7 @@ function SourcePane({
   }, [scrollKey])
 
   return (
-    <div className="min-w-0">
+    <div className="flex h-full min-h-0 min-w-0 flex-col">
       {loading && !selectedPath ? <SourceTabStripSkeleton /> : (
         <RepositoryTabStrip
           availablePaths={availablePaths}
@@ -257,7 +263,7 @@ function SourcePane({
       <div
         aria-label={activeTabDomIds ? undefined : 'Repository file viewer'}
         aria-labelledby={activeTabDomIds?.tabId}
-        className="max-h-[calc(100dvh-var(--app-chrome)-84px)] overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        className="min-h-0 flex-1 overflow-auto [container-type:size] outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         id={workspaceTabPanelId(CODE_TAB_SET_ID)}
         onScroll={(event) =>
           writeRepositorySourceScroll(scrollKey, event.currentTarget.scrollTop)
@@ -307,6 +313,7 @@ function RepositoryTabStrip({
     const item = itemById.get(id)
     return item ? [item] : []
   })
+  if (!tabs.length && !meta) return null
 
   function closeTab(id: string) {
     const result = workspaceTabs.close(id, availableIds)
@@ -315,8 +322,8 @@ function RepositoryTabStrip({
   }
 
   return (
-    <div className="flex flex-wrap items-center">
-      <div className="min-w-0 flex-[1_1_10rem]">
+    <div className="flex shrink-0 flex-wrap items-center border-b border-border">
+      <div className="min-w-0 flex-[1_1_8rem]">
         <WorkspaceTabStrip
           activeId={selectedPath}
           ariaLabel="Open repository files"
@@ -330,7 +337,7 @@ function RepositoryTabStrip({
         />
       </div>
       {meta && (
-        <div className="ml-auto flex min-h-10 items-center gap-2 pr-3 text-xs text-muted-foreground">
+        <div className="ml-auto flex min-h-11 items-center text-xs text-muted-foreground min-[360px]:gap-1 sm:gap-2">
           {meta}
         </div>
       )}
@@ -416,6 +423,7 @@ function FileMeta({
   return (
     <>
       <Popover
+        align="auto"
         className="w-[min(280px,calc(100vw-3rem))] text-xs"
         label="File details"
         renderPanel={() => (
@@ -432,7 +440,7 @@ function FileMeta({
         renderTrigger={(props) => (
           <button
             aria-label="File details"
-            className="flex cursor-pointer items-center rounded p-1 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            className="flex size-8 items-center justify-center rounded hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
             type="button"
             {...props}
           >
@@ -453,8 +461,7 @@ function workspaceTabItem(path: string): WorkspaceTabItem {
   }
 }
 
-const modeItemClassName =
-  'h-6 w-[26px] rounded-sm p-0 aria-checked:bg-foreground/20 aria-checked:text-foreground aria-checked:hover:bg-foreground/20 dark:aria-checked:hover:bg-foreground/20'
+const modeItemClassName = 'size-7 rounded-sm p-0 aria-checked:bg-muted aria-checked:text-foreground'
 
 function RepositoryHtmlModeToggle({
   mode,
@@ -469,7 +476,7 @@ function RepositoryHtmlModeToggle({
     <TooltipProvider>
       <ToggleGroup
         aria-label={`${displayRouteFilePath(path)} display mode`}
-        className="rounded-md p-0.5"
+        className="border-0 bg-transparent p-0"
         onValueChange={(value) => {
           if (value === 'preview' || value === 'source') onSelect(value)
         }}
@@ -509,14 +516,14 @@ function RepositoryFileNavigator({
   showVisibility: boolean
 }) {
   if (files.length === 0) {
-    return <p className="px-2 py-4 text-xs text-muted-foreground">No files yet.</p>
+    return <p className="px-3 py-4 text-xs text-muted-foreground">No files yet.</p>
   }
 
   return (
     <>
-      <div className="mb-2 flex items-baseline justify-between gap-2 px-2 text-xs">
-        <h2 className="font-medium">Files</h2>
-        <span className="text-muted-foreground">{files.length}</span>
+      <div className="flex min-h-11 items-center gap-2 px-3 text-[13px]">
+        <h2 className="font-semibold">Files</h2>
+        <span className="text-xs tabular-nums text-muted-foreground">{files.length}</span>
       </div>
       <FileSystemTree
         files={files}

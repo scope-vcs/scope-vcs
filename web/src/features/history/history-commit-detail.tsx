@@ -46,7 +46,7 @@ export function CommitDetailPanel(props: CommitDetailPanelProps) {
           title={commit.files_truncated ? 'Changed files are outside the bounded file list.' : 'No file changes in this comparison.'}
         />
       ) : (
-        <div className={showTree ? 'mt-4 lg:pr-(--app-inset)' : 'mt-4 lg:px-(--app-inset)'}>
+        <div className="mt-4 px-(--app-inset)">
           <ChangedFilesWorkbench
             {...props}
             mobileLabel={`Changed files (${commit.files.length})`}

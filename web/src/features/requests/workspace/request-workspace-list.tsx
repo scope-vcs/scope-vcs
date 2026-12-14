@@ -13,7 +13,7 @@ import { useStableCallback } from '@/lib/use-stable-callback'
 import { useUnixClock } from '@/lib/use-unix-clock'
 import { cn } from '@/lib/utils'
 import { Link } from '@tanstack/react-router'
-import { Check, ChevronRight, Ellipsis, LoaderCircle, Undo2, UserRound, UserRoundMinus } from 'lucide-react'
+import { Archive, ChevronRight, Ellipsis, LoaderCircle, Undo2, UserRound, UserRoundMinus } from 'lucide-react'
 import { memo, useRef, useState, type CSSProperties } from 'react'
 import type { RequestAttentionCommand } from './request-attention-api'
 import { RequestStatusGlyph } from '../detail/request-status-glyph'
@@ -37,6 +37,7 @@ import {
 } from './request-workspace-stack'
 import './request-workspace-stack.css'
 import { RequestSnoozeMenu } from './request-snooze-menu'
+import { revealWithin } from './use-reveal-selection'
 
 const REQUEST_STACK_FOLD_MS = 100
 const REVIEW_REASONS: ReadonlySet<RequestAttentionReason> = new Set(['invited', 'claimed', 'unclaimed', 'claimed_elsewhere'])
@@ -174,6 +175,11 @@ export function RequestWorkspaceListSkeleton() {
   )
 }
 
+function revealExpandedRow(row: HTMLElement | null) {
+  const panel = row?.closest('.request-workspace-scroll')
+  if (row && panel) revealWithin(panel, row)
+}
+
 const RequestWorkspaceRow = memo(function RequestWorkspaceRow({
   item,
   section,
@@ -218,7 +224,7 @@ const RequestWorkspaceRow = memo(function RequestWorkspaceRow({
   const stackParent = requestStackParentLabel(item)
   const canSetAside = section === 'active' && attention.can_set_aside
   const actions = [
-    { action: 'settle', label: 'Settle', icon: Check, visible: canSetAside },
+    { action: 'settle', label: 'Set aside', icon: Archive, visible: canSetAside },
     {
       action: 'claim',
       label: 'Claim',
@@ -253,7 +259,7 @@ const RequestWorkspaceRow = memo(function RequestWorkspaceRow({
       data-revealed={revealOrder !== undefined || undefined}
       data-rail-hidden={railRow?.shown === false || undefined}
       data-stack-edge={railRow?.edge}
-      data-stack-folded={(descendants.length > 0 && !stackOpen) || undefined}
+      ref={showActions ? revealExpandedRow : undefined}
       style={
         {
           '--stack-depth': placement.depth,
@@ -262,7 +268,7 @@ const RequestWorkspaceRow = memo(function RequestWorkspaceRow({
       }
     >
       <RequestStackLines placement={{ ...placement, children: placement.children && stackOpen }} />
-      <Tooltip open={hints ? undefined : false}>
+      <Tooltip key={hints ? 'list' : 'rail'} open={hints ? undefined : false}>
         <TooltipTrigger asChild>
           <Link
             {...link}

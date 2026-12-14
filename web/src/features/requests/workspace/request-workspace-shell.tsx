@@ -38,7 +38,7 @@ export function RequestWorkspaceShell({
   }
 
   return (
-    <WorkbenchPane className="request-workspace-pane">
+    <WorkbenchPane>
       <div
         className="request-workspace-shell"
         data-collapsed={collapsed || undefined}

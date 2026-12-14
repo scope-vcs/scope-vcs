@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button'
 import { TextSkeleton } from '@/components/ui/skeleton'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { overlayIsOpen } from '@/lib/keyboard-target'
-import { ChevronRight, CircleCheck, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
+import { ChevronRight, CircleAlert, CircleCheck, ListFilter, PanelLeftClose, PanelLeftOpen, SearchX } from 'lucide-react'
 import {
   useCallback,
   useEffect,
@@ -128,11 +128,13 @@ export function RequestWorkspaceSidebar({
     onRailOpen?.()
   }, [onRailOpen])
   const togglePinned = useCallback(() => {
+    setHint(null)
     setOpen(false)
     setClosing(false)
     onCollapsedChange(!collapsed)
   }, [collapsed, onCollapsedChange])
   const toggleFocus = useCallback(() => {
+    setHint(null)
     setOpen(false)
     setClosing(false)
     onFocusToggle()
@@ -204,6 +206,7 @@ export function RequestWorkspaceSidebar({
   function showHint(event: ReactPointerEvent | FocusEvent) {
     keepHint()
     const over = event.target as Element
+    if (over.closest('[popover]')) return setHint(null)
     if (over.closest('.request-workspace-rail-hint')) return
     const target = over.closest<HTMLElement>('[data-rail-hint], .request-workspace-row[data-rail]')
     const travelingToStack =
@@ -306,8 +309,14 @@ export function RequestWorkspaceSidebar({
     }))
     .filter(({ count }) => count > 0)
   const folded = foldedGroups.reduce((total, { count }) => total + count, 0)
+  const railError = error ?? actionError
   const hinted = hint && state === 'closed' ? railHint(hint.key, hint.now) : undefined
   function railHint(key: string, now: number): RailHint | undefined {
+    if (key === 'error' && railError) return {
+      title: error ? 'Could not load requests' : 'Could not update request',
+      details: [error ? 'Show error and retry' : 'Show error'],
+    }
+    if (key === 'filter') return { title: emptySearch ? 'No matching requests' : 'Filter active', details: ['Show request filter'] }
     if (key === 'needs-you') {
       const count = activeCount(needsYouCount)
       return {
@@ -367,6 +376,18 @@ export function RequestWorkspaceSidebar({
             {state === 'closed' ? <PanelLeftOpen aria-hidden="true" /> : <PanelLeftClose aria-hidden="true" />}
           </Button>
         </div>
+        {state === 'closed' && railError && (
+          <button
+            aria-label="Show request error"
+            className="request-workspace-rail-more"
+            data-rail-hint="error"
+            onClick={openRail}
+            type="button"
+          >
+            <CircleAlert aria-hidden className="size-4 text-danger-strong" />
+            <span className="sr-only" role="alert">{railError}</span>
+          </button>
+        )}
         {error && (
           <div className="request-workspace-notice" role="alert">
             <p>{error}</p>
@@ -383,6 +404,11 @@ export function RequestWorkspaceSidebar({
             <RequestRailHint hint={hinted} key={hint.key} left={hint.left} params={params} top={hint.top} />
           )}
           <div aria-busy={loading} className="request-workspace-scroll" ref={scroll}>
+            {state === 'closed' && searching && !error && (
+              <button aria-label="Show request filter" className="request-workspace-rail-more" data-rail-hint="filter" onClick={openRail} type="button">
+                {emptySearch ? <SearchX aria-hidden className="size-4" /> : <ListFilter aria-hidden className="size-4" />}
+              </button>
+            )}
             {error && !pages ? null : maintainer === null ? (
               <section className="request-workspace-needs-you">
                 <h2 aria-hidden="true" className="request-workspace-group-label">
@@ -417,7 +443,6 @@ export function RequestWorkspaceSidebar({
                 )}
                 {current && (
                   <section aria-label="Open request" className="request-workspace-current">
-                    <hr className="request-workspace-rail-rule" />
                     <RequestWorkspaceList
                       {...common}
                       emptyLabel=""
@@ -429,18 +454,15 @@ export function RequestWorkspaceSidebar({
                   </section>
                 )}
                 {state === 'closed' && folded > 0 && (
-                  <>
-                    <hr className="request-workspace-rail-rule" />
-                    <button
-                      aria-label={`Show ${folded} more requests`}
-                      className="request-workspace-rail-more"
-                      data-rail-hint="folded"
-                      onClick={openRail}
-                      type="button"
-                    >
-                      {folded > 99 ? '99+' : `+${folded}`}
-                    </button>
-                  </>
+                  <button
+                    aria-label={`Show ${folded} more requests`}
+                    className="request-workspace-rail-more"
+                    data-rail-hint="folded"
+                    onClick={openRail}
+                    type="button"
+                  >
+                    {folded > 99 ? '99+' : `+${folded}`}
+                  </button>
                 )}
                 {!maintainer && (waiting.length > 0 || (!searching && needsYou.length === 0)) && (
                   <section className="request-workspace-open">

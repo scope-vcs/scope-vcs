@@ -1,6 +1,7 @@
 import type { RepoGitHubWorkflowRunsInput, RepoParams } from '@/api/types'
 import { PageErrorAlert } from '@/components/page-error-alert'
-import { WorkbenchBar, WorkbenchBody, WorkbenchPane } from '@/components/page-header'
+import { Link, useLocation } from '@tanstack/react-router'
+import { RunsLayout } from './run-layout'
 import { useCachedResource, resourceErrorMessage } from '@/lib/use-cached-resource'
 import { GitHubWorkflowRunsPage } from '@/features/runs/github-workflow-runs'
 import {
@@ -20,7 +21,7 @@ import { runsPageResource, seedGitHubWorkflowRuns } from './runs-page-resource'
 import type { GitHubAuthorizeResponse, GitHubConnectionResponse } from '@/api/types.generated'
 import { EmptyState } from '@/components/empty-state'
 import { Button } from '@/components/ui/button'
-import { LoaderCircle, Plug, TerminalSquare } from 'lucide-react'
+import { LoaderCircle, Plug } from 'lucide-react'
 import { openGitHubAuthorization } from '../github/github-authorization'
 import { type RepoSettingsData, repoSettingsResource } from '../repo-detail/repo-settings-resource'
 
@@ -76,20 +77,24 @@ export function RepositoryRunsRoute({ params }: { params: RepoParams }) {
   }
 
   return (
-    <WorkbenchPane>
-      <WorkbenchBar page title="Runs" />
-      <WorkbenchBody>
-        {value.kind === 'denied' ? (
-          <PageErrorAlert title="Runs unavailable">
-            Sign in as the owner or a repository member to view runs.
-          </PageErrorAlert>
-        ) : (
-          <div className="pt-7">
-            <RunsCiEmptyState github={github} params={params} />
-          </div>
-        )}
-      </WorkbenchBody>
-    </WorkbenchPane>
+    <RunsLayout>
+      {value.kind === 'denied' ? <RunsAccessNotice params={params} /> : <RunsCiEmptyState github={github} params={params} />}
+    </RunsLayout>
+  )
+}
+
+function RunsAccessNotice({ params }: { params: RepoParams }) {
+  const { isSignedIn } = useAuth()
+  const href = useLocation({ select: (location) => location.href })
+  return (
+    <div className="space-y-4 text-sm">
+      <p className="text-muted-foreground">Run history is available to repository members who can read every file.</p>
+      <Button asChild size="sm" variant="secondary">
+        {isSignedIn
+          ? <Link params={params} to="/$owner/$repo">Back to repository</Link>
+          : <Link params={{ _splat: '' }} search={{ redirect_url: href }} to="/sign-in/$">Sign in and return</Link>}
+      </Button>
+    </div>
   )
 }
 
@@ -149,7 +154,7 @@ function RunsCiEmptyState({
             <span>Connect GitHub</span>
           </Button>
         ) : undefined}
-        icon={<TerminalSquare />}
+        className="items-start p-0 text-left"
         title={offer.kind === 'connect' ? 'GitHub Actions isn’t connected'
           : github.configured ? 'No workflow runs yet' : 'GitHub Actions is unavailable on this server'}
       />

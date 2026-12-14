@@ -1,5 +1,5 @@
 import { Button } from '@/components/ui/button'
-import { Check, Pencil } from 'lucide-react'
+import { Check, FilePenLine, FileText } from 'lucide-react'
 import { useRef, useState, useId, useLayoutEffect } from 'react'
 import { RequestAttachmentEditor } from '../attachments/request-attachment-editor'
 import { RequestDiscussionMarkdown } from '../discussion/request-discussion-markdown'
@@ -20,15 +20,16 @@ export function RequestDescription({
   const [error, setError] = useState<string | null>(null)
   const renderedRef = useRef<HTMLDivElement>(null)
   const editing = editorMinHeight !== null
+  const title = ask && !description && !editing ? 'Request' : 'Description'
 
   return (
-    <section className="min-w-0 px-(--app-inset) pb-7">
-      <div className="mb-2 flex items-center gap-2">
-        <h2 className="text-base font-semibold tracking-tight">{ask && !description && !editing ? 'Request' : 'Description'}</h2>
+    <section className="request-section pb-6">
+      <h2 className="sr-only">{title}</h2>
+      <div className="request-section-mark top-0" title={title}>
         {canEdit && !editing ? (
           <Button
             aria-label="Edit description"
-            className="text-muted-foreground pointer-coarse:size-11"
+            className="absolute text-success-strong pointer-coarse:size-11"
             onClick={() => {
               setError(null)
               setEditorMinHeight(renderedRef.current?.offsetHeight ?? 0)
@@ -38,9 +39,9 @@ export function RequestDescription({
             type="button"
             variant="ghost"
           >
-            <Pencil />
+            <FilePenLine aria-hidden className="size-7 rounded-md bg-accent p-[5px]" />
           </Button>
-        ) : null}
+        ) : <FileText aria-hidden className="size-[18px]" />}
       </div>
       {editing ? (
         <RequestAttachmentEditor

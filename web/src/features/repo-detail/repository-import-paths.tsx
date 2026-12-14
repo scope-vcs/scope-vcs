@@ -1,7 +1,7 @@
 import { Button } from '@/components/ui/button'
 import { displayRouteFilePath } from '@/lib/route-file'
 import { cn } from '@/lib/utils'
-import { FileCode2, LockKeyhole, TriangleAlert } from 'lucide-react'
+import { ArrowRight, Check, CornerDownRight } from 'lucide-react'
 import { useRepoViews } from './repo-layout-context'
 import type { ActiveDependencySimulation } from './repository-dependency-boundaries-dialog'
 import type { VisibilityPreview } from './repository-dependency-what-if-model'
@@ -44,24 +44,44 @@ export function ImportPaths({
     onChange(next.size ? { sources: next, targetZone: target } : null)
   }
 
+  const before = simulation?.beforeCrossings ?? null
+  const showReset = simulation && (!canMove || selected?.size !== 1 || !imports.has(simulation.label))
   return (
-    <section className="mt-7 mb-12 scroll-mt-20 text-sm sm:mt-10" id="dependency-check">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 sm:mb-6">
-        <h2 className="text-xl font-semibold tracking-tight sm:text-[26px] sm:leading-8">{title}</h2>
-        <span aria-live="polite" className={cn('flex items-center gap-2 font-medium', count ? 'text-danger-strong' : 'text-success-strong')}>
-          {count ? (
-            <><TriangleAlert className="size-4" />{count.toLocaleString()} broken {count === 1 ? 'import' : 'imports'}</>
+    <section className="scroll-mt-(--app-topbar) text-sm" id="dependency-check">
+      <div className="flex min-h-9 flex-wrap items-center gap-x-4 gap-y-1">
+        <h2 className="text-lg font-semibold tracking-tight sm:text-xl">{title}</h2>
+        <span aria-live="polite" className={cn('text-[13px] font-medium tabular-nums', count ? 'text-danger-strong' : 'text-success-strong')}>
+          {count || before !== null ? (
+            <>{before !== null && `${before.toLocaleString()} → `}{count.toLocaleString()} broken {count === 1 ? 'import' : 'imports'}</>
           ) : summary.edgeCount > 0 ? `${summary.edgeCount.toLocaleString()} ${summary.edgeCount === 1 ? 'import' : 'imports'} checked` : null}
         </span>
       </div>
-      {atLimit && <p className="mb-3 text-muted-foreground">You can preview up to 32 moves at a time.</p>}
-      {sources.length > 0 && (
-        <>
-          <div className="mb-1 hidden grid-cols-[34%_1fr] gap-1.5 text-[13px] text-muted-foreground min-[901px]:grid">
-            <span>{standard ? 'Public source' : 'Source'}</span>
-            <span className="pl-[50px]">{standard ? 'Private dependency' : 'Hidden dependency'}</span>
+      {simulation ? (
+        <div className="mt-1 flex items-center justify-between gap-3 text-[13px] leading-5" role="status">
+          <div className="min-w-0">
+            <strong className="mr-2 font-medium">Preview only</strong>
+            {simulation.error ? <span className="text-danger-strong">{simulation.error}</span>
+              : simulation.pending ? 'Checking imports…' : simulation.stale ? 'Out of date. Showing current imports.'
+              : <><code>{simulation.label}</code> → {views.zoneName(simulation.targetZone)}. Nothing has been saved.</>}
           </div>
-          <ul className="grid gap-2">
+          {showReset && (
+            <Button onClick={() => onChange(null)} size="sm" type="button" variant="secondary">Reset preview</Button>
+          )}
+        </div>
+      ) : sources.length > 0 && (
+        <p className="mt-1 text-[13px] leading-5 text-muted-foreground">
+          {target ? `Preview moving source files to ${views.zoneName(target)}. Dependencies stay hidden.`
+            : 'Choose a destination zone in the rule simulator to preview a move.'}
+        </p>
+      )}
+      {atLimit && <p className="mt-2 text-muted-foreground">You can preview up to 32 moves at a time.</p>}
+      {sources.length > 0 && (
+        <div className="mt-4 grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)_auto] md:gap-x-4">
+          <div className="col-span-full hidden grid-cols-subgrid border-b border-border pb-2 text-xs text-muted-foreground md:grid">
+            <span>{standard ? 'Public source' : 'Source'}</span>
+            <span className="pl-7">{standard ? 'Private dependency' : 'Hidden dependency'}</span>
+          </div>
+          <ul className="col-span-full grid grid-cols-subgrid">
             {sources.map(([source, edges]) => {
               const moved = selected?.has(source) ?? false
               const missing = moved && simulation !== null && simulation.afterCrossings !== null && !summary.importsBySource.has(source)
@@ -69,38 +89,44 @@ export function ImportPaths({
               const uncertain = missing && !resolved
               return (
                 <li
-                  className="grid min-h-16 grid-cols-[minmax(0,1fr)_auto] items-center gap-1.5 py-2.5 text-xs sm:text-sm min-[901px]:grid-cols-[34%_minmax(0,1fr)_auto]"
+                  className="col-span-full grid min-w-0 grid-cols-subgrid items-start gap-y-0.5 py-3 font-mono text-xs leading-5 sm:text-[13px] md:py-2"
                   key={source}
                 >
-                  <div className="flex min-w-0 items-center gap-1 sm:gap-2">
-                    <FileCode2 className="hidden size-4 shrink-0 text-muted-foreground sm:block" />
-                    <button className="min-w-0 text-left underline-offset-4 hover:underline" onClick={() => onSelectFilePath(source)} type="button">
-                      <code>{displayRouteFilePath(source)}</code>
-                      {!standard && edges[0] && <span className="ml-2 text-xs text-muted-foreground">{views.zoneName(edges[0].source_label)}</span>}
-                    </button>
-                    {resolved && <LockKeyhole className="size-3.5 shrink-0 text-success-strong" />}
-                  </div>
-                  <ul className="col-span-full row-start-2 pl-2 min-[901px]:col-span-1 min-[901px]:col-start-2 min-[901px]:row-start-1 min-[901px]:pl-0">
+                  <button
+                    className="min-w-0 justify-self-start py-1 md:py-1.5 text-left text-balance underline-offset-4 hover:underline"
+                    onClick={() => onSelectFilePath(source)}
+                    type="button"
+                  >
+                    {displayRouteFilePath(source)}
+                    {!standard && edges[0] && <span className="ml-2 font-sans text-xs text-muted-foreground">{views.zoneName(edges[0].source_label)}</span>}
+                  </button>
+                  <ul className="min-w-0 md:pt-0.5">
                     {edges.map(({ target_path, target_label }) => (
                       <li
-                        className={cn('relative flex min-h-8 items-center gap-2.5 before:absolute before:inset-y-0 before:left-0 before:border-l before:opacity-60 first:before:top-1/2 last:before:bottom-1/2', resolved ? 'text-success-strong' : uncertain ? 'text-muted-foreground' : 'text-danger-strong')}
+                        className={cn('flex items-start gap-3', resolved ? 'text-success-strong' : uncertain ? 'text-muted-foreground' : 'text-danger-strong')}
                         key={target_path}
                       >
-                        <span aria-hidden="true" className="relative h-px w-10 shrink-0 bg-current opacity-60 after:absolute after:right-0 after:-top-[3px] after:size-[7px] after:rotate-45 after:border-t after:border-r" />
-                        <button className="min-w-0 py-1 text-left underline-offset-4 hover:underline" onClick={() => onSelectFilePath(target_path)} type="button">
-                          <code>{displayRouteFilePath(target_path)}</code>
-                          {!standard && <span className="ml-2 text-xs text-muted-foreground">{views.zoneName(target_label)}</span>}
+                        {resolved ? <Check aria-label="Resolved" className="mt-1.5 size-4 shrink-0" /> : (
+                          <>
+                            <ArrowRight aria-hidden="true" className="mt-1.5 hidden size-4 shrink-0 md:block" />
+                            <CornerDownRight aria-hidden="true" className="mt-1.5 size-4 shrink-0 md:hidden" />
+                          </>
+                        )}
+                        <button className="min-w-0 py-1 text-left text-balance underline-offset-4 hover:underline" onClick={() => onSelectFilePath(target_path)} type="button">
+                          {displayRouteFilePath(target_path)}
+                          {!standard && <span className="ml-2 font-sans text-xs text-muted-foreground">{views.zoneName(target_label)}</span>}
                         </button>
                       </li>
                     ))}
-                    {uncertain && <li className="pl-12 text-xs text-muted-foreground">Not in the sample. This file may still have broken imports.</li>}
+                    {uncertain && <li className="pl-7 font-sans text-xs text-muted-foreground">Not in the sample. This file may still have broken imports.</li>}
                   </ul>
                   {canMove && (
                     <Button
                       aria-label={moved ? `Undo move of ${source}` : `Preview moving ${source} to ${views.zoneName(target)}`}
-                      className="h-auto min-h-9 max-w-28 justify-self-end px-2 py-1.5 text-xs whitespace-normal wrap-anywhere sm:max-w-48 sm:px-3 sm:text-[13px]"
+                      className="h-auto min-h-8 max-w-full justify-self-start px-2 py-1.5 font-sans text-[13px] whitespace-normal wrap-anywhere md:max-w-48 md:justify-self-end"
                       disabled={!moved && atLimit}
                       onClick={() => toggle(source)}
+                      size="sm"
                       type="button"
                       variant="secondary"
                     >
@@ -111,25 +137,10 @@ export function ImportPaths({
               )
             })}
           </ul>
-        </>
+        </div>
       )}
       {sampleCount < count && (
         <p className="mt-2 text-[13px] text-muted-foreground">Showing {sampleCount} of {count} broken imports.</p>
-      )}
-      {simulation ? (
-        <div className="mt-3 flex items-center justify-between gap-3 rounded-md bg-muted/60 px-3 py-2 text-[13px]" role="status">
-          <div className="min-w-0">
-            <strong className="mr-2 text-success-strong">Preview only</strong>
-            {simulation.error ?? (simulation.pending ? 'Checking imports…' : simulation.stale ? 'Out of date. Showing current imports.'
-              : <><code>{simulation.label}</code> → {views.zoneName(simulation.targetZone)}. Nothing has been saved.</>)}
-          </div>
-          <Button onClick={() => onChange(null)} size="sm" type="button" variant="secondary">Undo</Button>
-        </div>
-      ) : sources.length > 0 && (
-        <p className="mt-4 text-[13px] leading-5 text-muted-foreground">
-          {target ? `Preview moving source files to ${views.zoneName(target)}. The dependencies stay hidden.`
-            : 'Choose a destination zone in the rule simulator to preview a move.'}
-        </p>
       )}
     </section>
   )

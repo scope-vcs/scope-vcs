@@ -8,7 +8,7 @@ export function UpdatePagePending() {
   const { owner, repo } = useParams({ from: '/$owner/$repo' })
   return (
     <PendingSurface label="Loading update">
-      <WorkbenchPane>
+      <WorkbenchPane className="px-(--app-inset)">
         <UpdateNavigation newer={null} older={null} params={{ owner, repo }} />
         <UpdateDetailSkeleton />
       </WorkbenchPane>

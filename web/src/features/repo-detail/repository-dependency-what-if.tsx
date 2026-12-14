@@ -79,7 +79,7 @@ export function RuleSimulatorDialogBody({
           <div className="flex flex-wrap gap-1.5">
             {quickPicks.map((path) => (
               <Button
-                className="h-6 px-2 font-mono text-xs"
+                className="h-auto min-h-8 max-w-full justify-start px-2 py-1 text-left font-mono text-xs text-balance whitespace-normal wrap-anywhere"
                 key={path}
                 onClick={() => setDraft({ ...draft, path })}
                 size="sm"
@@ -92,7 +92,7 @@ export function RuleSimulatorDialogBody({
           </div>
         </div>
       )}
-      <form className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]" onSubmit={submit}>
+      <form className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(9rem,35%)_auto]" onSubmit={submit}>
         <Input
           aria-label="File path"
           className="h-8 min-w-0 font-mono text-xs md:text-xs"
@@ -106,7 +106,7 @@ export function RuleSimulatorDialogBody({
         </datalist>
         <Select
           aria-label="Move to zone"
-          className="min-w-36"
+          className="min-w-0"
           onChange={(event) => setDraft({ ...draft, targetZone: event.target.value === '' ? null : event.target.value })}
           value={draft.targetZone ?? ''}
         >

@@ -38,28 +38,30 @@ export function ApplicationTopbar({
   return (
     <header className="application-topbar z-40 shrink-0 border-b bg-background">
       <PageRail className={repository ? 'repository-bar' : 'flex h-14 items-center gap-3'}>
-        <Link aria-label="Scope home" className="-ml-0.5 flex h-11 w-6 shrink-0 items-center" to="/">
-          <ScopeMark className="size-6" />
-        </Link>
-        {repository ? (
-          <div className="flex min-w-0 items-center gap-1.5 text-sm">
-            <Link className="max-w-[52%] min-[360px]:max-w-[60%] min-[896px]:max-w-40 truncate text-muted-foreground hover:text-foreground" params={{ owner: repository.owner }} title={repository.owner} to="/$owner">
-              {repository.owner}
-            </Link>
-            <span aria-hidden className="text-border-strong">/</span>
-            <Link className="min-w-0 truncate font-semibold tracking-tight" params={repository} title={repository.repo} to="/$owner/$repo">
-              {repository.repo}
-            </Link>
-            {facts.map((fact) => (
-              <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground" key={fact.id}>
-                {fact.semantic && <span aria-hidden className="size-2 rounded-full" style={{ background: `var(--${fact.semantic})` }} />}
-                <span className="max-xl:sr-only">{fact.label}</span>
-              </span>
-            ))}
-          </div>
-        ) : contextLabel && (
-          <span className="min-w-0 truncate text-sm font-medium">{contextLabel}</span>
-        )}
+        <div className="flex min-w-0 items-center gap-2 min-[896px]:gap-3.5">
+          <Link aria-label="Scope home" className="-ml-0.5 flex h-11 w-6 shrink-0 items-center" to="/">
+            <ScopeMark className="size-6" />
+          </Link>
+          {repository ? (
+            <div className="flex min-w-0 items-center gap-1.5 text-sm">
+              <Link className="shrink-0 max-w-[45%] truncate text-muted-foreground hover:text-foreground" params={{ owner: repository.owner }} title={repository.owner} to="/$owner">
+                {repository.owner}
+              </Link>
+              <span aria-hidden className="text-border-strong">/</span>
+              <Link className="min-w-0 truncate font-semibold tracking-tight" params={repository} title={repository.repo} to="/$owner/$repo">
+                {repository.repo}
+              </Link>
+              {facts.map((fact) => (
+                <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground" key={fact.id}>
+                  {fact.semantic && <span aria-hidden className="size-2 rounded-full" style={{ background: `var(--${fact.semantic})` }} />}
+                  <span className="max-xl:sr-only">{fact.label}</span>
+                </span>
+              ))}
+            </div>
+          ) : contextLabel && (
+            <span className="min-w-0 truncate text-sm font-medium">{contextLabel}</span>
+          )}
+        </div>
         {items.length > 0 && (
           <nav aria-label="Primary">
             {items.map((item) => (
@@ -67,8 +69,10 @@ export function ApplicationTopbar({
             ))}
           </nav>
         )}
-        {search && <div className="repository-search">{search}</div>}
-        <div className="ml-auto flex shrink-0 items-center"><AccountControl /></div>
+        <div className="ml-auto flex min-w-0 items-center justify-end gap-3.5">
+          {search && <div className="repository-search">{search}</div>}
+          <AccountControl />
+        </div>
       </PageRail>
     </header>
   )
@@ -88,7 +92,7 @@ function AccountControl() {
     )
   }
   return (
-    <div className="flex size-7 items-center justify-center">
+    <div className="flex size-7 shrink-0 items-center justify-center">
       {isLoaded && (
         <UserButton>
           <UserButton.MenuItems>

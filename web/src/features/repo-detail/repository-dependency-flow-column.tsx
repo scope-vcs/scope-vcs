@@ -72,7 +72,7 @@ function FlowBar({ barTone, flow, valueTone, width }: {
   return (
     <>
       <span className="flex items-baseline justify-between gap-2 text-xs">
-        <span className="truncate text-foreground">{flow.name}</span>
+        <span className="min-w-0 text-foreground wrap-anywhere">{flow.name}</span>
         <span className={cn('font-mono tabular-nums whitespace-nowrap', valueTone)}>
           {flow.edgeCount.toLocaleString()}{flow.broken ? ' broken' : ''}
         </span>

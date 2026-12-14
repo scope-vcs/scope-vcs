@@ -112,7 +112,7 @@ export function RepositoryRequestDependencyDiffTrigger({
         onClick={diff.toggle}
         type="button"
       >
-        <span aria-hidden="true" className="flex shrink-0 text-muted-foreground">
+        <span aria-hidden="true" className="request-action-icon flex shrink-0 text-muted-foreground">
           <Network className="size-3.5" viewBox={FLUSH_LEFT_ICON_VIEW_BOX} />
         </span>
         <span className="shrink-0">Dependencies</span>

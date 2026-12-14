@@ -47,7 +47,7 @@ export function UpdatePage(props: UpdatePageProps) {
   const detail = entryResource.value
 
   return (
-    <WorkbenchPane>
+    <WorkbenchPane className="px-(--app-inset)">
       <UpdateNavigation
         snapshot={detail && isCodeUpdate(detail) ? { update: detail.source_id, file: snapshotFile } : undefined}
         viewingAs={<RepoViewingAsPicker compact />}

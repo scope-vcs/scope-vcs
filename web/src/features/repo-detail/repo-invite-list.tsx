@@ -1,8 +1,8 @@
 import type { RepositoryInviteResponse } from '@/api/types.generated'
 import { CopyableCodeBlock } from '@/components/copyable-code-block'
-import { Badge } from '@/components/ui/badge'
+import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
-import { Link2, LoaderCircle, Send } from 'lucide-react'
+import { LoaderCircle, Send } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { writeClipboard } from '@/lib/clipboard'
@@ -52,8 +52,11 @@ export function InvitationList({
         renderRow={(invite, actions) => (
           <>
             <div className="min-w-0">
-              <div className="break-all font-medium leading-5">
+              <div className="flex flex-wrap items-baseline gap-x-3 font-medium leading-5">
                 {invite.invited_email}
+                <span className={cn('text-xs', invite.state === 'Pending' ? 'text-warning-strong' : 'text-muted-foreground')}>
+                  {invite.state}
+                </span>
               </div>
               <div className="leading-5 text-muted-foreground">
                 {permissionSummaryText(invite.permissions, views)}
@@ -62,10 +65,7 @@ export function InvitationList({
                 {invitationDetail(invite)}
               </div>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge variant={invite.state === 'Pending' ? 'warning' : 'neutral'}>
-                {invite.state}
-              </Badge>
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
               <InvitationActions
                 actions={actions}
                 copyNewLink={copyNewLink}
@@ -76,7 +76,7 @@ export function InvitationList({
             </div>
           </>
         )}
-        rowClassName="flex flex-col gap-2 py-3 text-sm first:pt-0 lg:flex-row lg:items-center lg:justify-between"
+        rowClassName="flex flex-col gap-2 py-3 text-sm first:pt-0 md:flex-row md:items-center md:justify-between"
       />
       {uncopiedLink && (
         <div className="mt-3 space-y-2">
@@ -127,8 +127,7 @@ function InvitationActions({
         type="button"
         variant="secondary"
       >
-        <Send className="size-3.5" />
-        <span>{emailActionLabel(invite)}</span>
+        {emailActionLabel(invite)}
       </Button>
       <Button
         disabled={actions.pending}
@@ -137,8 +136,7 @@ function InvitationActions({
         type="button"
         variant="secondary"
       >
-        <Link2 className="size-3.5" />
-        <span>Copy link</span>
+        Copy link
       </Button>
       <RemoveButton label="Revoke" onClick={actions.remove} pending={actions.pending} />
     </>

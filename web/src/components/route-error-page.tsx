@@ -25,24 +25,24 @@ export function RouteErrorPage({
 export function RouteErrorContent({
   error,
   fallbackMessage,
+  inline = false,
   title,
-}: RouteErrorProps) {
+}: RouteErrorProps & { inline?: boolean }) {
   const message = error instanceof Error ? error.message : fallbackMessage
 
   useEffect(() => {
     reportFrontendError(error, 'route')
   }, [error])
 
-  return (
-    <PageRail className="py-14">
-      <div className="max-w-[490px] [overflow-wrap:anywhere]">
-        <PageErrorAlert className="mt-0" title={title}>
-          {message}
-        </PageErrorAlert>
-        <RecoveryActions retry />
-      </div>
-    </PageRail>
+  const content = (
+    <div className="max-w-[490px] [overflow-wrap:anywhere]">
+      <PageErrorAlert className="mt-0" title={title}>
+        {message}
+      </PageErrorAlert>
+      <RecoveryActions retry />
+    </div>
   )
+  return inline ? content : <PageRail className="py-14">{content}</PageRail>
 }
 
 type RouteErrorProps = {

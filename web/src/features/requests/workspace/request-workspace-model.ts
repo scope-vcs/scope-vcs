@@ -21,7 +21,7 @@ const REASONS: Record<Exclude<RequestAttentionReason, 'authored'>, string> = {
   snooze_expired: 'Woke',
   waiting: 'Waiting for a reply',
   snoozed: 'Snoozed',
-  settled: 'Settled for now',
+  settled: 'Set aside',
   open: 'Open request',
   claimed_elsewhere: 'Being reviewed',
   closed: 'Closed',

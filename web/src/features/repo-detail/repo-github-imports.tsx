@@ -13,7 +13,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog'
-import { CiLedgerRow, CiPill } from './repo-ci-ledger'
+import { CiLedgerRow, CiStatus } from './repo-ci-ledger'
 import { RepoGitHubRunImport } from './repo-github-run-import'
 import { useSettingsAction, type SettingsAction } from './use-settings-action'
 import { ViewSelect } from '@/components/view-select'
@@ -47,7 +47,7 @@ export function RepoGitHubImports({
           <DialogTrigger asChild>
             <Button size="sm" type="button" variant="secondary">Import</Button>
           </DialogTrigger>
-          <DialogContent>
+          <DialogContent className="grid-cols-1 wrap-anywhere">
             <DialogHeader>
               <DialogTitle>GitHub imports</DialogTitle>
               <DialogDescription>
@@ -82,7 +82,7 @@ export function RepoGitHubImports({
         <>
           <span>{summary.runs}</span>
           {summary.statuses.map((status) => (
-            <CiPill key={status.text} variant={status.tone === 'danger' ? 'danger' : 'neutral'}>{status.text}</CiPill>
+            <CiStatus key={status.text} variant={status.tone === 'danger' ? 'danger' : 'neutral'}>{status.text}</CiStatus>
           ))}
         </>
       )}

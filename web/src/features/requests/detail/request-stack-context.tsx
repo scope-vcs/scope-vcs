@@ -46,24 +46,26 @@ export function RequestStackContext({ detail, params, childrenLoading = false, c
   if (change.base.kind === 'main' && change.stack_status === 'main' && !hasChildren) return null
   const parent = navigation.parent?.kind === 'available' ? navigation.parent.request : null
   const pin = change.base.kind === 'request'
-    ? [`Pinned at ${shortOid(change.base.head_oid)}`, ...(parent ? [`parent now at ${shortOid(parent.head_oid)}`] : [])]
+    ? [`Pinned at ${shortOid(change.base.head_oid)}`, ...(parent && parent.head_oid !== change.base.head_oid ? [`parent now at ${shortOid(parent.head_oid)}`] : [])]
     : null
-  const reason = request.mergeability.status === 'Ready' ? null : request.mergeability.reason
+  const reason = request.mergeability.status === 'Ready' || request.mergeability.status === 'WaitingForParent'
+    ? null
+    : request.mergeability.reason
   return (
     <>
       <button aria-label="Merge order" aria-controls={panelId} aria-expanded={open} className="request-check-toggle" onClick={() => setOpen(!open)} type="button">
-        <Layers aria-hidden="true" />
+        <Layers aria-hidden="true" className="request-action-icon" />
         Merge order
         <ChevronDown aria-hidden="true" />
       </button>
       {alert && <Badge variant={alert.variant}>{alert.label}</Badge>}
       {open && (
-        <div className="request-inline-panel" id={panelId}>
+        <div className="request-inline-panel request-merge-order" id={panelId}>
           <RequestStackTree detail={detail} params={params} loading={childrenLoading} error={childrenError} onMore={onLoadChildren} />
           {reason || pin ? (
-            <div className="mt-2 flex flex-wrap justify-between gap-x-4 gap-y-1 pt-2 text-muted-foreground">
+            <div className="mt-1 flex flex-wrap items-baseline gap-x-4 gap-y-1 px-1.5 text-xs text-muted-foreground">
               {reason ? <p className="first-letter:uppercase">{reason}</p> : null}
-              {pin ? <p className="font-mono">{pin.map((part, index) => <Fragment key={part}>{index ? ' · ' : ''}<span className="whitespace-nowrap">{part}</span></Fragment>)}</p> : null}
+              {pin ? <p>{pin.map((part, index) => <Fragment key={part}>{index ? ' · ' : ''}<span className="whitespace-nowrap">{part}</span></Fragment>)}</p> : null}
             </div>
           ) : null}
         </div>

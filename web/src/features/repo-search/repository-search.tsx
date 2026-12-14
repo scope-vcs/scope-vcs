@@ -132,6 +132,11 @@ export function RepositorySearch({ params, repo }: { params: RepoParams; repo: R
     setActiveIndex(0)
   }
 
+  function navigateToResult() {
+    rootRef.current?.querySelector<HTMLElement>(':focus')?.blur()
+    close()
+  }
+
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (!rows.length) return
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -246,7 +251,7 @@ export function RepositorySearch({ params, repo }: { params: RepoParams; repo: R
                       file={typeof routeSearch.file === 'string' ? routeSearch.file : undefined}
                       id={`${listId}-${row.id}`}
                       key={row.id}
-                      onNavigate={close}
+                      onNavigate={navigateToResult}
                       onPoint={() => setActiveIndex(rows.indexOf(row))}
                       params={params}
                       row={row}

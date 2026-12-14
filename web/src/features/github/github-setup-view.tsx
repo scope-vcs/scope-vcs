@@ -299,7 +299,7 @@ function RepositoryChoice({
           <span>Connect repository</span>
         </Button>
         <Button asChild size="sm" variant="ghost">
-          <Link params={{ owner: setup.owner_handle, repo: setup.repo_name }} hash="ci" to="/$owner/$repo/settings">
+          <Link params={{ owner: setup.owner_handle, repo: setup.repo_name }} search={{ section: 'github' }} to="/$owner/$repo/settings">
             Back to settings
           </Link>
         </Button>
@@ -341,7 +341,7 @@ function InstallPrompt({
         </Button>
         {empty && (
           <Button asChild size="sm" variant="ghost">
-            <Link params={{ owner: setup.owner_handle, repo: setup.repo_name }} hash="ci" to="/$owner/$repo/settings">
+            <Link params={{ owner: setup.owner_handle, repo: setup.repo_name }} search={{ section: 'github' }} to="/$owner/$repo/settings">
               Back to settings
             </Link>
           </Button>

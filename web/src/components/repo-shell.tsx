@@ -7,7 +7,7 @@ import { repoResourceScope } from '@/features/repo-detail/repo-resource-scope'
 import { RepositorySearch } from '@/features/repo-search/repository-search'
 import { RepositorySearchProvider } from '@/features/repo-search/repository-search-context'
 import { useAuth } from '@clerk/tanstack-react-start'
-import { Link, useLocation, useRouter, useSearch } from '@tanstack/react-router'
+import { Link, useLocation, useParams, useRouter, useSearch } from '@tanstack/react-router'
 import { type ReactNode, useState } from 'react'
 
 export function RepoShell({
@@ -27,6 +27,8 @@ export function RepoShell({
   )
   const pathname = useLocation({ select: (location) => location.pathname })
   const view = useSearch({ strict: false, select: (search) => search.view })
+  const runId = useParams({ strict: false, select: (params) => params.runId })
+  const workflow = useSearch({ strict: false, select: (search) => search.workflow })
   const sections = repo
     ? repoSectionsForActor(repo.access.actor)
     : pendingRepoSections(Boolean(userId))
@@ -36,8 +38,10 @@ export function RepoShell({
     return pathname === target || pathname.startsWith(`${target}/`)
   })
   const returnToRequest = active === 'requests' ? null : requestLocation
-  const items = sections.map<TopbarItem>(
-    (section) => ({
+  const items = sections.map<TopbarItem>((section) => {
+    const target = section.key === 'requests' ? returnToRequest : null
+    const returnToRun = section.key === 'runs' && runId
+    return {
       active: active === section.key,
       label: section.label,
       node: (
@@ -46,15 +50,19 @@ export function RepoShell({
             activeOptions={{ exact: section.key === 'home' }}
             aria-current={active === section.key ? 'page' : undefined}
             aria-describedby={section.key === 'requests' && openRequestCount > 0 ? 'repo-open-requests' : undefined}
-            className="flex h-full items-center gap-1.5 px-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            className="relative -mx-1 flex h-full items-center px-1 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
             params={params}
-            to={section.key === 'requests' && returnToRequest ? returnToRequest.pathname : section.to}
-            search={section.key === 'requests' && returnToRequest ? returnToRequest.search : { view }}
-            hash={section.key === 'requests' && returnToRequest ? returnToRequest.hash : ''}
+            to={target?.pathname ?? section.to}
+            search={target?.search ?? (returnToRun ? { view, workflow } : { view })}
+            hash={returnToRun ? `run-${runId}` : target?.hash}
+            hashScrollIntoView={!returnToRun}
           >
             {section.label}
             {section.key === 'requests' && openRequestCount > 0 && (
-              <span aria-hidden="true" className="font-normal tabular-nums text-muted-foreground">
+              <span
+                aria-hidden="true"
+                className="absolute -right-1 top-0.5 z-10 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-[3px] text-[10px] leading-none tabular-nums text-muted-foreground ring-2 ring-background min-[896px]:-right-2 min-[896px]:top-1.5"
+              >
                 {openRequestCount}
               </span>
             )}
@@ -64,8 +72,8 @@ export function RepoShell({
           )}
         </>
       ),
-    }),
-  )
+    }
+  })
 
   return (
     <RepositorySearchProvider>

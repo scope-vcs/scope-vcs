@@ -27,21 +27,18 @@ export function RepositoryHtmlRenderer({
   )
   const previewIdentity = `${identity}:${theme}`
 
+  if (mode === 'source') {
+    return <CodeSourceView highlightedHtml={highlightedHtml} source={source} />
+  }
   return (
-    <div className="min-w-0">
-      {mode === 'preview' ? (
-        <PersistentRepositoryHtmlPreview
-          className="h-[calc(100dvh-var(--app-chrome)-84px)] min-h-[32rem] max-h-[70rem] w-full border-0 bg-background"
-          identity={previewIdentity}
-          key={previewIdentity}
-          srcDoc={document}
-          title={`${displayRouteFilePath(path)} preview`}
-        />
-      ) : (
-        <div className="min-h-[32rem]">
-          <CodeSourceView highlightedHtml={highlightedHtml} source={source} />
-        </div>
-      )}
+    <div className="h-[var(--preview-height,100cqh)] [container-type:inline-size] [&>div]:h-full">
+      <PersistentRepositoryHtmlPreview
+        className="block size-full border-0 bg-background [zoom:min(1,calc(100cqw/320px))]"
+        identity={previewIdentity}
+        key={previewIdentity}
+        srcDoc={document}
+        title={`${displayRouteFilePath(path)} preview`}
+      />
     </div>
   )
 }

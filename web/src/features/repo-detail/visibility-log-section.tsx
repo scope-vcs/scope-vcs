@@ -21,14 +21,14 @@ export function VisibilityLogSection({
   const search = useRepositorySearch()
   const count = resource.value?.entries.length
   return (
-    <div className="scroll-mt-20" id="history">
+    <div className="mt-3 scroll-mt-(--app-topbar)" id="history">
       <button className={settingsRow} onClick={() => search.open('visibility')} type="button">
         <SettingsLabel icon={History}>Visibility history</SettingsLabel>
-        <span className="text-muted-foreground">
+        <span className="text-[13px] text-muted-foreground max-sm:pl-[26px]">
           {resource.error ? 'Unavailable' : count === undefined ? 'Loading…' : count === 0 ? 'No changes'
             : `${count}${resource.value?.next_cursor ? '+' : ''} ${count === 1 ? 'change' : 'changes'}`}
         </span>
-        <span className={settingsAction}>History</span>
+        <span className={settingsAction}>Browse</span>
       </button>
       {(resource.status === 'failed' || !!count) && (
         <HistoryFeedState empty="No visibility changes yet." resource={resource}>

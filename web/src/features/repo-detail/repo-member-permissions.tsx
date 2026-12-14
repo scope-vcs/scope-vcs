@@ -23,7 +23,7 @@ export function MemberAccessSummary({
   const autoMerge = permissions.can_push && view && view.id !== views?.full
   return (
     <dl className="text-sm">
-      <div className="grid gap-1 py-3 sm:grid-cols-[9rem_minmax(0,1fr)]">
+      <div className="grid gap-x-4 gap-y-1 py-2 sm:grid-cols-[var(--settings-label,9rem)_minmax(0,1fr)]">
         <dt className="font-medium">Read access</dt>
         <dd>
           {view && views ? (
@@ -36,13 +36,13 @@ export function MemberAccessSummary({
           ) : <>Files in the <code>{permissions.view}</code> view</>}
         </dd>
       </div>
-      <div className="grid gap-1 py-3 sm:grid-cols-[9rem_minmax(0,1fr)]">
+      <div className="grid gap-x-4 gap-y-1 py-2 sm:grid-cols-[var(--settings-label,9rem)_minmax(0,1fr)]">
         <dt className="font-medium">Changes</dt>
         <dd className={autoMerge ? 'font-medium text-warning-strong' : undefined}>{permissions.can_push
           ? pushImpact(permissions.view, views)
           : 'Propose changes for review. Direct pushes are off.'}</dd>
       </div>
-      <div className="grid gap-1 py-3 sm:grid-cols-[9rem_minmax(0,1fr)]">
+      <div className="grid gap-x-4 gap-y-1 py-2 sm:grid-cols-[var(--settings-label,9rem)_minmax(0,1fr)]">
         <dt className="font-medium">File visibility</dt>
         <dd>{permissions.can_change_file_visibility ? 'Can change who can read files.' : 'Cannot change visibility rules.'}</dd>
       </div>
@@ -63,14 +63,14 @@ export function PermissionEditor({
 }) {
   const group = useId()
   return (
-    <fieldset className="min-w-0 text-sm" disabled={disabled}>
+    <fieldset className="min-w-0 text-sm wrap-anywhere" disabled={disabled}>
       <legend className="mb-2 font-medium">Which view can they read?</legend>
       <div>
         {views.definitions.map((view) => (
-          <label className="flex cursor-pointer items-start gap-3 py-2.5 hover:text-primary" key={view.id}>
+          <label className="-mx-2 flex cursor-pointer items-start gap-3 rounded-sm px-2 py-2 hover:bg-muted/60" key={view.id}>
             <input
               checked={permissions?.view === view.id}
-              className="mt-1 accent-primary"
+              className="mt-1 shrink-0 accent-success"
               name={group}
               onChange={() => onChange(permissionsForView(view.id))}
               required
@@ -91,7 +91,7 @@ export function PermissionEditor({
           <label className="flex cursor-pointer items-start gap-3">
             <input
               checked={permissions.can_push}
-              className="mt-1 accent-primary"
+              className="mt-1 shrink-0 accent-success"
               onChange={(event) => onChange({ ...permissions, can_push: event.target.checked })}
               type="checkbox"
             />
@@ -108,7 +108,7 @@ export function PermissionEditor({
             <label className="flex cursor-pointer items-start gap-3">
               <input
                 checked={permissions.can_change_file_visibility}
-                className="mt-1 accent-primary"
+                className="mt-1 shrink-0 accent-success"
                 onChange={(event) => onChange({ ...permissions, can_change_file_visibility: event.target.checked })}
                 type="checkbox"
               />

@@ -141,17 +141,17 @@ export function RepositoryFileDependenciesToggle({ dependencies }: { dependencie
       aria-controls={dependencies.open ? dependencies.panelId : undefined}
       aria-expanded={dependencies.open}
       className={cn(
-        'flex cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring',
+        'flex min-h-8 min-w-8 items-center justify-center gap-1.5 rounded px-1.5 hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring',
         dependencies.open && 'bg-muted text-foreground',
       )}
       onClick={dependencies.toggle}
-      title={counts ? `Imports ${counts.imports}, imported by ${counts.importedBy}` : undefined}
+      title={counts ? `Imports ${counts.imports}, imported by ${counts.importedBy}` : 'Dependencies'}
       type="button"
     >
       <Network aria-hidden="true" className="size-3.5" />
-      <span>Dependencies</span>
+      <span className="max-sm:sr-only">Dependencies</span>
       {counts && (
-        <span className="tabular-nums">
+        <span className="tabular-nums max-sm:sr-only">
           <span aria-hidden="true">{counts.imports}/{counts.importedBy}</span>
           <span className="sr-only">: imports {counts.imports}, imported by {counts.importedBy}</span>
         </span>
@@ -172,7 +172,7 @@ export function RepositoryFileDependenciesPanel({
   return (
     <section
       aria-label={`Dependencies of ${dependencies.path}`}
-      className="max-h-[45vh] overflow-auto border-b border-border bg-card px-4 py-3 text-xs"
+      className="max-h-[45%] shrink-0 overflow-auto border-b border-border bg-muted/25 px-4 py-3 text-xs"
       id={dependencies.panelId}
     >
       {presentation.kind === 'map' ? (

@@ -46,24 +46,24 @@ export function RunJobTree({
   return (
     <nav
       aria-label="Jobs"
-      className="flex min-w-0 flex-wrap items-center lg:flex-col lg:flex-nowrap lg:items-stretch lg:overflow-y-auto lg:py-2"
+      className="flex min-w-0 flex-wrap items-center lg:flex-col lg:flex-nowrap lg:items-stretch lg:overflow-y-auto lg:py-1"
     >
       <button
         aria-controls={listId}
         aria-expanded={pickerOpen}
-        className="flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded-md border border-border bg-card px-3 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring lg:hidden"
+        className="flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded-sm bg-muted px-3 py-2 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring lg:hidden"
         onClick={() => setPickerOpen((open) => !open)}
         ref={pickerRef}
         type="button"
       >
         {selected ? <RunStatusIcon state={selected.state} /> : null}
-        <span className="min-w-0 flex-1 truncate font-medium">{selected ? runJobShortName(selected.name) : 'Choose a job'}</span>
+        <span className="min-w-0 flex-1 font-medium wrap-anywhere">{selected ? runJobShortName(selected.name) : 'Choose a job'}</span>
         <span className="shrink-0 text-xs text-muted-foreground">{jobs.length} jobs</span>
         <ChevronDown aria-hidden="true" className={cn('size-4 shrink-0 text-muted-foreground transition-transform', pickerOpen && 'rotate-180')} />
       </button>
       <div className={cn('min-w-0 basis-full py-2 lg:block lg:basis-auto lg:py-0', pickerOpen ? 'block' : 'hidden')} id={listId}>
         {jobs.length > FILTER_THRESHOLD ? (
-          <label className="mb-2 flex h-8 lg:mx-1 items-center gap-2 rounded-md border border-border bg-card px-2.5 text-sm focus-within:border-ring focus-within:outline focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-ring">
+          <label className="mb-2 flex h-8 lg:mx-1 items-center gap-2 rounded-md border border-border bg-card px-2.5 text-sm pointer-coarse:h-11 pointer-coarse:text-base focus-within:border-ring focus-within:outline focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-ring">
             <Search aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
             <input
               aria-label="Filter jobs"
@@ -74,7 +74,11 @@ export function RunJobTree({
               value={filter}
             />
           </label>
-        ) : null}
+        ) : (
+          <h2 className="hidden h-9 items-center gap-2 text-sm font-medium lg:flex">
+            Jobs <span className="text-xs text-muted-foreground">{jobs.length}</span>
+          </h2>
+        )}
         {filtering && shown.length === 0 ? (
           <p className="px-3 py-2 text-sm text-muted-foreground">No jobs match.</p>
         ) : (
@@ -118,7 +122,7 @@ function JobNodes({
                 aria-controls={runJobPanelId(job.key)}
                 aria-pressed={selected}
                 className={cn(
-                  'relative grid w-full grid-cols-[0.875rem_minmax(0,1fr)_auto] items-start gap-2 rounded-md py-2.5 pl-(--tree-indent) pr-3 text-left text-[13.5px] leading-[18px] outline-none transition-colors hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
+                  'relative grid w-full grid-cols-[0.875rem_minmax(0,1fr)_auto] items-start gap-2 rounded-sm py-2.5 pl-(--tree-indent) pr-3 text-left text-[13px] leading-[18px] outline-none transition-colors hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
                   selected && 'bg-muted font-medium',
                 )}
                 onClick={() => onSelect(job.key)}
@@ -149,9 +153,9 @@ function JobNodes({
               type="button"
             >
               <ChevronDown aria-hidden="true" className={cn('size-3.5 shrink-0 transition-transform', !open && '-rotate-90')} />
-              <span className="min-w-0 flex-1 break-words">{node.label}</span>
+              <span className="min-w-0 flex-1 wrap-anywhere">{node.label}</span>
               <span className="shrink-0 font-normal tabular-nums">
-                {failed > 0 ? <span className="text-danger-strong">{failed} failed · </span> : null}
+                {!open && failed > 0 ? <span className="text-danger-strong">{failed} failed · </span> : null}
                 {node.jobs.length}
               </span>
             </button>

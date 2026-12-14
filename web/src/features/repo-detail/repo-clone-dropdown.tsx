@@ -4,7 +4,7 @@ import { Popover } from '@/components/ui/popover'
 import { useRepoViews } from './repo-layout-context'
 import { pushImpact } from './repo-member-permission-model'
 import { cn } from '@/lib/utils'
-import { ChevronDown, Code2 } from 'lucide-react'
+import { ChevronDown } from 'lucide-react'
 import type { ComponentProps } from 'react'
 import type { ReadableRepoSummary } from '@/api/types'
 import type { ViewId, RepositoryActor } from '@/api/types.generated'
@@ -33,18 +33,18 @@ export function RepoCloneDropdown({
   return (
     <Popover
       align="auto"
-      className="mt-2 w-[min(420px,calc(100vw-2rem))] border-[var(--border-strong)]"
+      className="mt-2 w-[min(26rem,calc(100vw-2rem))] p-4"
       label={`Clone the ${viewName} view`}
       renderPanel={() => (
-        <div className="grid grid-cols-1 gap-3">
-          <p className="text-sm font-medium wrap-anywhere">Clone {viewName} view</p>
+        <div className="grid grid-cols-1 gap-4">
+          <p className="text-sm font-semibold wrap-anywhere">Clone {viewName} view</p>
           {repo.access.can_push && view === repo.access.view && view !== views.full && (
             <p className="text-xs text-warning-strong">{pushImpact(view, views)}</p>
           )}
           {commands.map((command) => (
             <div className="min-w-0" key={command.label}>
-              <div className="mb-2 flex h-6 items-center text-xs font-semibold leading-4">{command.label}</div>
-              <CopyableCodeBlock copyLabel={command.copyLabel} value={command.value} />
+              <p className="mb-1.5 text-xs font-medium text-muted-foreground">{command.label}</p>
+              <CopyableCodeBlock className="rounded-md border-0 bg-muted text-foreground shadow-none" copyLabel={command.copyLabel} value={command.value} />
             </div>
           ))}
         </div>
@@ -57,7 +57,6 @@ export function RepoCloneDropdown({
 export function CloneButton(props: ComponentProps<typeof Button>) {
   return (
     <Button size="sm" type="button" variant="secondary" {...props}>
-      <Code2 className="size-3.5 max-sm:hidden" />
       <span>Clone</span>
       <ChevronDown
         className={cn(

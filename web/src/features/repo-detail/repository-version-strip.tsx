@@ -20,8 +20,8 @@ import { useViewingAs } from './use-viewing-as'
 import { viewingAsSearch } from './viewing-as'
 import { useRepoScope } from './repo-layout-context'
 
-const STRIP = 'flex min-h-11 flex-wrap items-center gap-x-5 gap-y-0.5 border-t px-(--app-inset) py-2 text-xs sm:flex-nowrap'
-const LINK = 'shrink-0 rounded font-medium text-foreground underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-ring'
+const STRIP = 'flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 text-xs'
+const LINK = 'shrink-0 rounded font-medium underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-ring'
 
 export function RepositoryRequestStrip({
   params,
@@ -56,7 +56,7 @@ export function RepositoryRequestStrip({
   const changes = diffStatWithChanges(detail?.diff_stat ?? null)
   return (
     <VersionStrip
-      className="border-info-border bg-info-soft text-info-strong"
+      className="text-info-strong"
       title={detail?.request.title ?? 'Request'}
     >
       {detail && (
@@ -105,7 +105,7 @@ export function RepositoryUpdateStrip({
   const changedPath = selectedRouteFilePath(entry?.files ?? [], selectedPath ?? undefined)
   return (
     <VersionStrip
-      className="border-warning-border bg-warning-soft text-warning-strong"
+      className="text-warning-strong"
       title={pastUpdateTitle(entry?.message ?? '')}
     >
       {entry?.author && <span className="min-w-0 max-w-40 truncate">{entry.author}</span>}
@@ -141,7 +141,7 @@ function VersionStrip({
 }) {
   return (
     <div className={cn(STRIP, className)} data-repo-activity>
-      <p className="min-w-0 basis-full truncate text-sm font-medium text-foreground sm:flex-1 sm:basis-auto" title={title}>
+      <p className="min-w-0 basis-full truncate text-[13px] font-medium text-foreground lg:flex-[1_1_9rem]" title={title}>
         {title}
       </p>
       {children}

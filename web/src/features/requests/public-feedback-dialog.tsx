@@ -28,7 +28,7 @@ export function PublicFeedbackDialog({ repo, publicView }: FeedbackTarget) {
       <DialogTrigger asChild>
         <Button aria-label="Request public feedback" title="Request public feedback" className="h-8 min-w-0 gap-1.5 px-2 text-xs text-muted-foreground pointer-coarse:min-w-11" size="sm" type="button" variant="ghost">
           <MessageSquarePlus aria-hidden="true" />
-          <span className="hidden @[16rem]:inline">Public feedback</span>
+          <span className="hidden @[15rem]:inline">Public feedback</span>
         </Button>
       </DialogTrigger>
       <DialogContent className="grid-cols-1">

@@ -127,8 +127,9 @@ export function HistoryEntryChanges({
         />
       )}
       navigation={navigation}
+      mobileLabel={`Changed files (${shown.length})`}
       navigationLabel="Update file navigator"
-      navigator={paths.length > 0 ? (
+      navigator={paths.length > 0 && !(single && selected) ? (
         <ChangedPathsList
           countVisibility={filter !== 'visibility'}
           onSelect={select}
@@ -159,14 +160,17 @@ export function HistoryEntryChanges({
             setQuery(next)
             navigation.setOpen(true)
           }}
-          onToggleAll={() => setOpenGroups((open) => {
-            const next = new Set(open)
-            for (const group of shownGroups) {
-              if (allOpen) next.delete(group)
-              else next.add(group)
-            }
-            return next
-          })}
+          onToggleAll={() => {
+            navigation.setOpen(true)
+            setOpenGroups((open) => {
+              const next = new Set(open)
+              for (const group of shownGroups) {
+                if (allOpen) next.delete(group)
+                else next.add(group)
+              }
+              return next
+            })
+          }}
           query={query}
           visibility={visibilitySummary(paths)}
         />

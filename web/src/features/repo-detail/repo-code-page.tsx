@@ -1,11 +1,10 @@
 import type { ReadableRepoSummary, RepoContent, RepoParams } from '@/api/types'
-import { WorkbenchBar, WorkbenchPane } from '@/components/page-header'
+import { WorkbenchPane } from '@/components/page-header'
 import { Button } from '@/components/ui/button'
 import { useWorkspaceTabs } from '@/components/use-workspace-tabs'
 import { useRepositorySearch } from '@/features/repo-search/repository-search-context'
 import type { CachedResource } from '@/lib/use-cached-resource'
-import { Link } from '@tanstack/react-router'
-import { ArrowLeft, ChevronDown, GitBranch, GitPullRequest, History } from 'lucide-react'
+import { ChevronDown, GitBranch, GitPullRequest, History } from 'lucide-react'
 import { CloneButton, RepoCloneDropdown } from './repo-clone-dropdown'
 import type { RepoFile } from './repo-file-highlight'
 import { useRepoViews } from './repo-layout-context'
@@ -17,7 +16,6 @@ import {
 } from './repository-file-dependencies-panel'
 import { RepositoryLanguageBar } from './repository-language-bar'
 import { useRepoLanguages } from './use-repo-languages'
-import { viewingAsSearch } from './viewing-as'
 import { RepositoryLatestActivity } from './repository-latest-activity'
 import { RepositoryRequestStrip, RepositoryUpdateStrip } from './repository-version-strip'
 import type { RepositoryVersion } from './repository-version'
@@ -42,47 +40,32 @@ export function RepoCodePage({
   version: RepositoryVersion
 }) {
   const workspaceTabs = useWorkspaceTabs({ activeId: selectedPath })
-  const { options, view, reader } = useViewingAs()
+  const { options, view } = useViewingAs()
   const views = useRepoViews()
   const dependencies = useRepositoryFileDependencies({ params, repo, selectedPath, version })
 
   return (
-    <WorkbenchPane>
-      <WorkbenchBar
-        className="max-sm:gap-x-2"
-        actions={(
-          <>
-            {options.length > 1 ? <RepoViewingAsPicker /> : <ViewingAsStatus name={views.name(view)} />}
-            {repo.lifecycle_state === 'Ready' && (content.value ? (
-              <RepoCloneDropdown
-                cloneRemoteUrl={content.value.clone_remote_url}
-                repo={repo}
-                view={view}
-                viewName={views.name(view)}
-              />
-            ) : content.status === 'loading' && <CloneButton disabled />)}
-          </>
-        )}
-        summary={(
-          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
-            <Link
-              className="flex shrink-0 items-center gap-1 rounded text-[13px] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring max-sm:size-8 max-sm:justify-center"
-              params={params}
-              search={viewingAsSearch(view, reader)}
-              title="Home"
-              to="/$owner/$repo"
-            >
-              <ArrowLeft aria-hidden="true" className="size-4 sm:size-3.5" />
-              <span className="max-sm:sr-only">Home</span>
-            </Link>
-            <VersionButton version={version} />
-          </div>
-        )}
-        title="Code"
-      />
-      {version.kind === 'main' && <MainActivity params={params} repo={repo} />}
-      {version.kind === 'request' && <RepositoryRequestStrip params={params} repo={repo} requestId={version.id} />}
-      {version.kind === 'update' && <RepositoryUpdateStrip entryId={version.id} params={params} repo={repo} selectedPath={selectedPath} />}
+    <WorkbenchPane className="flex h-[calc(100dvh-var(--app-topbar))] min-h-[30rem] flex-col px-(--app-inset)">
+      <h1 className="sr-only">Code</h1>
+      <div className="flex min-h-16 flex-wrap items-center gap-x-2 gap-y-2 py-3 sm:gap-x-4">
+        <VersionButton version={version} />
+        <div className="order-last flex min-w-0 basis-full items-center gap-3 empty:hidden md:order-none md:flex-1">
+          {version.kind === 'main' && <MainActivity params={params} repo={repo} />}
+          {version.kind === 'request' && <RepositoryRequestStrip params={params} repo={repo} requestId={version.id} />}
+          {version.kind === 'update' && <RepositoryUpdateStrip entryId={version.id} params={params} repo={repo} selectedPath={selectedPath} />}
+        </div>
+        <div className="ml-auto flex min-w-0 flex-1 items-center justify-end gap-2 md:max-w-fit [&>button]:min-w-0 [&>button]:shrink max-sm:[&>button>svg:first-child]:hidden">
+          {options.length > 1 ? <RepoViewingAsPicker /> : <ViewingAsStatus name={views.name(view)} />}
+          {repo.lifecycle_state === 'Ready' && (content.value ? (
+            <RepoCloneDropdown
+              cloneRemoteUrl={content.value.clone_remote_url}
+              repo={repo}
+              view={view}
+              viewName={views.name(view)}
+            />
+          ) : content.status === 'loading' && <CloneButton disabled />)}
+        </div>
+      </div>
       <RepositoryCodeView
         content={content}
         file={file}
@@ -116,7 +99,7 @@ function VersionButton({ version }: { version: RepositoryVersion }) {
   return (
     <Button
       aria-label="Change version"
-      className="min-w-0"
+      className="min-w-0 max-sm:gap-1 max-sm:px-2"
       onClick={() => search.open()}
       size="sm"
       type="button"
