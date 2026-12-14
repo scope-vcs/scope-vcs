@@ -6,9 +6,9 @@ import {
   assertPassiveSkeleton,
   repoPath,
   waitForClientHydration,
-  within,
   withPage,
 } from './browser-smoke.mjs'
+import { within } from './within.mjs'
 import { controlRepositoryEvents } from './repo-refresh-smoke.mjs'
 
 test('public repository exposes only its projected source', async () => {

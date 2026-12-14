@@ -117,20 +117,6 @@ export async function waitForClientHydration(locator) {
   }
 }
 
-export async function within(promise, timeoutMs, message) {
-  let timeout
-  try {
-    return await Promise.race([
-      promise,
-      new Promise((_, reject) => {
-        timeout = setTimeout(() => reject(new Error(message)), timeoutMs)
-      }),
-    ])
-  } finally {
-    clearTimeout(timeout)
-  }
-}
-
 export async function assertCurrentRepoSection(page, section) {
   const link = page
     .getByRole('navigation', { name: 'Primary' })
