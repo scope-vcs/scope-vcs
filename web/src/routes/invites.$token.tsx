@@ -3,6 +3,7 @@ import { acceptRepoInviteForRequest, loadRepoInviteForRequest } from '@/api/repo
 import { PageHeader } from '@/components/page-header'
 import { ApplicationPendingShell } from '@/components/application-pending-shell'
 import { BlockSkeleton, TextSkeleton } from '@/components/ui/skeleton'
+import { accessColumns } from '@/features/auth/access-layout'
 import { InvitePage } from '@/features/invites/invite-page'
 import { createFileRoute } from '@tanstack/react-router'
 import { createServerFn } from '@tanstack/react-start'
@@ -27,16 +28,16 @@ function InvitePending() {
       contextLabel="Repository invite"
       label="Loading repository invite"
     >
-      <div className="mx-auto max-w-2xl py-8 lg:py-10">
+      <div className={`${accessColumns} py-8 lg:pt-[10vh]`}>
         <PageHeader title="Repository invite" />
-        <div className="my-6">
+        <div>
           {['view', 'changes', 'visibility'].map((key) => (
             <div className="py-3" key={key}>
               <TextSkeleton length="medium" />
             </div>
           ))}
+          <BlockSkeleton className="mt-6 h-9 w-32" />
         </div>
-        <BlockSkeleton className="h-9 w-32" />
       </div>
     </ApplicationPendingShell>
   )

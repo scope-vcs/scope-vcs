@@ -11,7 +11,7 @@ import { CopyableCodeBlock } from '@/components/copyable-code-block'
 import { PageContent } from '@/components/page-header'
 import { RouteErrorPage } from '@/components/route-error-page'
 import { PageErrorAlert } from '@/components/page-error-alert'
-import { ThemeSection } from '@/features/account/theme-section'
+import { ProfileSection } from '@/features/account/profile-section'
 import { CliAccessSection, SettingsLayout } from '@/features/account/settings-sections'
 import { SettingsPagePending } from '@/features/account/settings-page-pending'
 import { CliSessionList } from '@/features/account/cli-session-list'
@@ -125,6 +125,7 @@ function AccountSettings({ userId }: { userId: string }) {
     <AppShell header={<ApplicationTopbar contextLabel="Settings" />}>
       <PageContent>
         <SettingsLayout>
+          <ProfileSection />
           <CliAccessSection
             creating={pending.has('grant')}
             onCreate={() => void createGrant()}
@@ -159,7 +160,6 @@ function AccountSettings({ userId }: { userId: string }) {
               />
             )}
           </CliAccessSection>
-          <ThemeSection />
           <DeleteAccountSection deleteAccount={() => deleteAccount()} />
         </SettingsLayout>
       </PageContent>

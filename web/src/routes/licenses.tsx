@@ -19,15 +19,15 @@ function LicensesRoute() {
   return (
     <AppShell header={<ApplicationTopbar />}>
       <PageContent>
-        <div className="mx-auto max-w-[700px]">
+        <div className="grid max-w-[680px] items-start gap-6 lg:max-w-none lg:grid-cols-[1fr_minmax(0,680px)] lg:gap-16">
           <PageHeader title="Licenses" description="Scope and the software it includes." />
-          <ul className="mt-7 divide-y divide-border border-y border-border">
+          <ul className="divide-y divide-border">
             {documents.map(({ title, description, href }) => (
               <li key={href}>
-                <a className="group flex items-center justify-between gap-4 py-4 hover:bg-muted" href={href} rel="noopener" target="_blank">
+                <a className="group flex items-center justify-between gap-4 py-5 hover:text-success-strong in-[li:first-child]:pt-1" href={href} rel="noopener" target="_blank">
                   <span>
                     <span className="font-medium group-hover:underline">{title}</span>
-                    <span className="mt-1 block text-[13px] leading-5 text-muted-foreground">{description}</span>
+                    <span className="mt-1 block text-sm leading-5 text-pretty text-muted-foreground">{description}</span>
                   </span>
                   <ArrowUpRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
                 </a>

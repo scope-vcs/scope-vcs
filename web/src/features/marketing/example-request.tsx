@@ -1,5 +1,5 @@
 import { DiffStatSummary } from '@/components/diff-stat'
-import { ChevronDown, CircleCheck } from 'lucide-react'
+import { ChevronDown, CircleCheck, GitPullRequest } from 'lucide-react'
 
 const quickstart = {
   id: 'quickstart',
@@ -84,21 +84,26 @@ export function ExampleRequest({ example }: { example: Example }) {
   const { ask, reply, changes } = example
   return (
     <section aria-label="Example request" id="example-request">
-      <p className="mb-2 text-sm font-medium text-muted-foreground">Example request</p>
-      <h3 className="mb-3 text-2xl leading-tight font-semibold tracking-tight text-balance">{ask}</h3>
-      <p className="text-[15px] leading-6">{reply}</p>
-      <p className="mt-2 flex items-center gap-1.5 text-sm font-medium text-success-strong">
+      <div className="flex items-center gap-2 text-sm font-medium sm:min-h-8">
+        <GitPullRequest aria-hidden className="size-4" />
+        Example request
+        <span aria-hidden className="text-border-strong">/</span>
+        <span className="text-success-strong">{example.name}</span>
+      </div>
+      <h3 className="mt-4 max-w-[30ch] text-2xl leading-tight font-semibold tracking-tight text-balance md:mt-7 lg:text-[28px]">{ask}</h3>
+      <p className="mt-3 max-w-[50ch] text-[15px] leading-6 text-pretty text-muted-foreground">{reply}</p>
+      <p className="mt-5 flex items-center gap-2 text-sm font-medium text-success-strong">
         <CircleCheck aria-hidden className="size-4 shrink-0" />{example.outcome}
       </p>
-      <details className="group">
-        <summary className="flex min-h-11 cursor-pointer flex-wrap items-center gap-x-3 text-sm hover:underline">
-          View diff
-          <DiffStatSummary detail="exact" stat={changeSummary(example)} />
+      <p className="mt-1 pl-6 font-mono text-xs leading-5 text-muted-foreground">{example.evidence}</p>
+      <details className="group mt-5 border-t border-border">
+        <summary className="flex min-h-12 cursor-pointer flex-wrap items-center gap-x-3 text-sm hover:text-success-strong">
+          <span className="font-medium">View diff</span>
+          <DiffStatSummary className="ml-auto text-[13px] text-muted-foreground" detail="exact" stat={changeSummary(example)} />
           <ChevronDown aria-hidden className="size-4 group-open:rotate-180" />
         </summary>
-        <p className="mb-3 font-mono text-xs leading-5">{example.evidence}</p>
         {changes.map(({ file, lines }) => (
-          <div key={file} className="mt-3 font-mono text-xs leading-5">
+          <div key={file} className="mb-3 font-mono text-xs leading-5">
             <div className="bg-muted px-3 py-1.5">{file}</div>
             <pre className="whitespace-pre-wrap [overflow-wrap:anywhere]">
               {Object.entries(lines).map(([lineNumber, line]) => (

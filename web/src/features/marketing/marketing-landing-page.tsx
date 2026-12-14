@@ -1,6 +1,6 @@
 import { captureMarketingCtaClick } from '@/analytics/diagnostics'
 import type { CliInstallState } from '@/api/types'
-import { PublicFooter, PublicHeader, publicColumn } from '@/components/public-page'
+import { PublicPage } from '@/components/public-page'
 import { sourceUrl } from '@/components/site-footer'
 import { Button } from '@/components/ui/button'
 import { FirstRepositoryWalkthrough } from '@/features/home/first-repository-walkthrough'
@@ -13,42 +13,38 @@ import './marketing-landing-page.css'
 export function MarketingLandingPage(props: CliInstallState) {
   const [platform, setPlatform] = useState(props.initialCliPlatform)
   return (
-    <div className="landing min-h-dvh bg-background font-sans text-foreground antialiased">
-      <a className="fixed left-4 top-2 z-10 -translate-y-[150%] bg-foreground px-4 py-2 text-background focus:translate-y-0" href="#main-content">
-        Skip to content
-      </a>
-      <div className={publicColumn}>
-        <PublicHeader logoClassName="h-7 max-sm:h-6">
-          <Button asChild variant="secondary">
+    <PublicPage
+      actions={(
+        <>
+          <a className="inline-flex min-h-11 items-center gap-1 text-[13px] font-medium hover:underline" href={sourceUrl}>
+            Source code <ArrowUpRight aria-hidden className="size-3.5" />
+          </a>
+          <Button asChild size="sm" variant="secondary">
             <Link params={{ _splat: '' }} search={{ redirect_url: '/' }} to="/sign-in/$" viewTransition>
               Sign in
             </Link>
           </Button>
-        </PublicHeader>
-        <main className="mx-auto max-w-[1040px] outline-none" id="main-content" tabIndex={-1}>
-          <section className="landing-hero text-center">
-            <h1>Share part of a repository.<br /><span className="text-success-strong">Keep the rest private.</span></h1>
-            <div className="mt-7 flex flex-wrap items-center justify-center gap-2">
-              <Button asChild className="h-11 px-2 sm:px-5">
-                <a
-                  href="#install"
-                  onClick={() => captureMarketingCtaClick({ action: 'scroll_install', platform })}
-                >
-                  <Terminal aria-hidden /> Set up Scope
-                </a>
-              </Button>
-              <Button asChild className="h-11 px-2 sm:px-5" variant="ghost">
-                <a href={sourceUrl}>Source code <ArrowUpRight aria-hidden /></a>
-              </Button>
-            </div>
-          </section>
-          <RepositoryViewsDemo />
-          <div className="border-t border-border pt-8">
-            <FirstRepositoryWalkthrough {...props} initialCliPlatform={platform} onPlatformChange={setPlatform} />
+        </>
+      )}
+      footerLabel="Project"
+    >
+      <div className="landing">
+        <section className="grid items-center gap-5 py-10 sm:py-16 lg:grid-cols-[1fr_30%] lg:gap-10 lg:py-20">
+          <h1>Share part of a repository.<br className="max-[389px]:hidden" /> Keep the rest <span className="text-success-strong">private.</span></h1>
+          <div>
+            <p className="max-w-[42ch] text-[15px] leading-6 text-pretty text-muted-foreground sm:text-base">
+              Give contributors a view of the files they need. They propose changes. You decide what to merge.
+            </p>
+            <Button asChild className="mt-5 h-10 px-4">
+              <a href="#install" onClick={() => captureMarketingCtaClick({ action: 'scroll_install', platform })}>
+                <Terminal aria-hidden /> Set up Scope
+              </a>
+            </Button>
           </div>
-        </main>
-        <PublicFooter label="Project" />
+        </section>
+        <RepositoryViewsDemo />
+        <FirstRepositoryWalkthrough {...props} initialCliPlatform={platform} onPlatformChange={setPlatform} />
       </div>
-    </div>
+    </PublicPage>
   )
 }

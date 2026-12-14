@@ -3,9 +3,8 @@ import type {
   AcceptRepositoryInviteResponse,
   RepositoryInviteLandingResponse,
 } from '@/api/types.generated'
-import { ApplicationTopbar } from '@/components/application-topbar'
-import { AppShell } from '@/components/app-shell'
-import { PageContent, PageHeader } from '@/components/page-header'
+import { PageHeader } from '@/components/page-header'
+import { AccessLayout } from '@/features/auth/access-layout'
 import { PageErrorAlert } from '@/components/page-error-alert'
 import { Button } from '@/components/ui/button'
 import { MemberAccessSummary } from '@/features/repo-detail/repo-member-permissions'
@@ -27,11 +26,9 @@ export function InvitePage(props: InviteProps) {
   useSignedInLanding(props.invite)
 
   return (
-    <AppShell header={<ApplicationTopbar contextLabel="Repository invite" />}>
-      <PageContent className="max-w-2xl [overflow-wrap:anywhere]">
-        <InviteLanding {...props} />
-      </PageContent>
-    </AppShell>
+    <AccessLayout contextLabel="Repository invite">
+      <InviteLanding {...props} />
+    </AccessLayout>
   )
 }
 
@@ -112,7 +109,7 @@ function ClosedInvite({
   title: string
 }) {
   return (
-    <>
+    <div className="col-span-full max-w-xl">
       <PageHeader description={description} title={title} />
       <div className="mt-6 flex flex-wrap gap-2">
         {children ?? (
@@ -121,7 +118,7 @@ function ClosedInvite({
           </Button>
         )}
       </div>
-    </>
+    </div>
   )
 }
 
@@ -129,12 +126,12 @@ function OpenInviteLanding(props: InviteProps<OpenInvite>) {
   const { invite } = props
   return (
     <>
-      <PageHeader title={`@${invite.owner_handle} invited you to ${invite.repo_name}`} />
-      <div className="mt-6 space-y-5">
+      <PageHeader
+        description={`Invitation expires ${formatUnixDateUtc(invite.expires_at_unix)} UTC.`}
+        title={`@${invite.owner_handle} invited you to ${invite.repo_name}`}
+      />
+      <div>
         <MemberAccessSummary permissions={invite.permissions} />
-        <p className="text-sm text-muted-foreground">
-          Invitation expires {formatUnixDateUtc(invite.expires_at_unix)} UTC.
-        </p>
         <InviteViewerActions {...props} />
       </div>
     </>
@@ -188,7 +185,7 @@ function InviteViewerActions({ acceptInvite, invite, token }: InviteProps<OpenIn
   const spinner = pending && <LoaderCircle className="size-3.5 animate-spin" />
 
   return (
-    <div className="space-y-3 text-sm">
+    <div className="mt-4 space-y-4 border-t border-border pt-5 text-sm">
       {invite.viewer === 'ready' && (
         <>
           <p className="leading-5 text-muted-foreground">

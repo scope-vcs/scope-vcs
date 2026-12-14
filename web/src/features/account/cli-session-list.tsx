@@ -28,21 +28,21 @@ export function CliSessionList({
     <>
       <ul className="divide-y divide-border">
         {sessions.map((session) => (
-          <li className="flex flex-wrap items-center justify-between gap-3 py-4 last:pb-0" key={session.id}>
-            <div className="min-w-0 flex-[1_1_12rem]">
-              <div className="text-sm font-semibold leading-5">
-                {sessionName(session)}
-              </div>
-              <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs leading-4 text-muted-foreground">
-                {session.last_used_at_unix ? (
-                  <AbsoluteTimestamp prefix="Last used " value={session.last_used_at_unix} />
-                ) : <span>Never used</span>}
-                <AbsoluteTimestamp prefix="Created " value={session.created_at_unix} />
-                <AbsoluteTimestamp prefix="Expires " value={session.expires_at_unix} />
-              </div>
+          <li className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 py-4 last:pb-0" key={session.id}>
+            <div className="flex flex-wrap items-baseline gap-x-2 text-sm font-medium leading-5">
+              {session.label}
+              <span className="font-mono text-xs text-muted-foreground">{session.id.slice(-8)}</span>
+            </div>
+            <div className="col-span-full row-start-2 grid grid-cols-[repeat(auto-fit,minmax(min(100%,13.5rem),1fr))] gap-x-3 gap-y-1 text-[13px] leading-5 text-muted-foreground sm:col-span-1">
+              {session.last_used_at_unix ? (
+                <AbsoluteTimestamp prefix="Last used " value={session.last_used_at_unix} />
+              ) : <span>Never used</span>}
+              <AbsoluteTimestamp prefix="Created " value={session.created_at_unix} />
+              <AbsoluteTimestamp prefix="Expires " value={session.expires_at_unix} />
             </div>
             <Button
               aria-label={`Revoke ${sessionName(session)}`}
+              className="col-start-2 row-start-1 sm:row-end-3"
               disabled={pending.has(session.id)}
               onClick={() => setConfirmSession(session)}
               size="sm"
