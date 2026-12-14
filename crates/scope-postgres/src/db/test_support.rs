@@ -205,11 +205,45 @@ pub(super) async fn connect_isolated_test_database(
 
 impl AdminStore {
     #[cfg(feature = "seeding")]
+    pub async fn dev_seed_profile(&self) -> Result<Option<bool>, PostgresError> {
+        self.db
+            .pg_run(
+                "CREATE TABLE IF NOT EXISTS dev_seed_profile (
+                    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+                    showcase boolean NOT NULL
+                )",
+                [],
+            )
+            .await?;
+        self.db
+            .pg_scalar("SELECT showcase FROM dev_seed_profile", [])
+            .await
+    }
+
+    #[cfg(feature = "seeding")]
+    pub async fn record_dev_seed_profile(&self, showcase: bool) -> Result<(), PostgresError> {
+        self.db
+            .pg_run(
+                "INSERT INTO dev_seed_profile (showcase) VALUES ($1)",
+                [showcase.into()],
+            )
+            .await
+    }
+
+    #[cfg(feature = "seeding")]
     pub async fn replace_catalog_for_seed(
         &self,
         catalog: CatalogFixture,
     ) -> Result<(), PostgresError> {
         replace_catalog(self.db.as_ref(), catalog).await
+    }
+
+    #[cfg(feature = "seeding")]
+    pub async fn insert_catalog_for_seed(
+        &self,
+        catalog: CatalogFixture,
+    ) -> Result<(), PostgresError> {
+        seed_catalog(self.db.as_ref(), catalog).await
     }
 
     #[cfg(feature = "seeding")]
@@ -444,7 +478,6 @@ async fn replace_catalog(
     Ok(tx.commit().await?)
 }
 
-#[cfg(any(test, feature = "test-support"))]
 async fn seed_catalog(
     conn: &sea_orm::DatabaseConnection,
     catalog: CatalogFixture,

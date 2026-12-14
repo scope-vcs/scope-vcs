@@ -520,3 +520,73 @@ fn saved(
         .request_events
         .extend(events.into_iter().map(|event| (event.id.clone(), event)));
 }
+
+pub(super) fn relay(
+    catalog: &mut CatalogFixture,
+    owner: &UserAccount,
+    repo_id: &str,
+    now: u64,
+) -> Result<(), ApiError> {
+    let asks = [
+        (
+            "req_demo_asked",
+            "Space out retries when a receiver is overloaded",
+            "After a 503 our workers all wake up together. Could we cap the delay and add some jitter? I can reproduce this by restarting the invoice receiver with a backlog.",
+        ),
+        (
+            "req_relay_timeout",
+            "Cancel a delivery with an AbortSignal",
+            "When the order worker shuts down, an in-flight POST keeps it alive. Please let me pass the worker's signal through to fetch.",
+        ),
+        (
+            "req_relay_batch",
+            "Support sending a batch in one HTTP request",
+            "Our analytics sink accepts arrays. Is there a way to batch events while keeping a distinct deduplication key for each one?",
+        ),
+        (
+            "req_relay_after",
+            "Respect Retry-After on a 429",
+            "Our provider sends a retry delay in seconds during maintenance. Please handle both seconds and HTTP dates, including dates that have already passed.",
+        ),
+        (
+            "req_relay_order",
+            "Preserve order when two events for the same invoice arrive during a retry",
+            "We saw invoice.paid before invoice.created. Can the receiver detect an event that arrived out of order?",
+        ),
+        (
+            "req_relay_empty",
+            "Accept a 204 with an empty response body",
+            "Some examples call response.json() after a successful delivery. Our receiver returns no content.",
+        ),
+    ];
+    let days = (1..=asks.len() as u64).rev();
+    for ((id, title, text), days) in asks.into_iter().zip(days) {
+        let ask = (
+            id,
+            super::CONTRIBUTOR_ID,
+            RequestActorRole::Public,
+            title,
+            text,
+            now - days * 86_400,
+        );
+        asked_natively(catalog, repo_id, ask)?;
+    }
+    let private = (
+        "req_demo_asked_native_private",
+        super::MAINTAINER_ID,
+        RequestActorRole::Member,
+        "Compare invoice replay totals before cutover",
+        "Reconcile the staging replay log against the settlement worker and record any missing invoice IDs.",
+        now - 7200,
+    );
+    asked_natively(catalog, repo_id, private)?;
+    let views = Views::builtin();
+    let access = RepositoryAccess::full_view_reader(&views);
+    let actor = RequestActor {
+        access: &access,
+        is_invitee: false,
+        views: &views,
+    };
+    let asked = seeded(catalog, "req_demo_asked")?.clone();
+    resolving(catalog, actor, &owner.id, "req_demo_ready", &asked)
+}

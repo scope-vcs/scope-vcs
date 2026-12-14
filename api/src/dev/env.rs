@@ -18,6 +18,7 @@ const SCOPE_DEV_TAILNET_API_ORIGIN_ENV: &str = "SCOPE_DEV_TAILNET_API_ORIGIN";
 pub(super) struct LocalDevSettings {
     pub(super) database: LocalDevDatabase,
     pub(super) seed_user: DevSeedUser,
+    pub(super) showcase: bool,
 }
 
 pub fn is_local_dev_env() -> bool {
@@ -41,6 +42,7 @@ env_snapshot!(DevEnvSnapshot {
     railway_project_id: "RAILWAY_PROJECT_ID",
     dev_user_email: SCOPE_DEV_USER_EMAIL_ENV,
     dev_user_handle: SCOPE_DEV_USER_HANDLE_ENV,
+    showcase: "SCOPE_DEV_SHOWCASE",
 });
 
 fn validate_snapshot(snapshot: &DevEnvSnapshot) -> anyhow::Result<LocalDevSettings> {
@@ -75,6 +77,7 @@ fn validate_snapshot(snapshot: &DevEnvSnapshot) -> anyhow::Result<LocalDevSettin
     Ok(LocalDevSettings {
         database,
         seed_user: dev_seed_user(snapshot)?,
+        showcase: snapshot.showcase.as_deref() == Some("1"),
     })
 }
 

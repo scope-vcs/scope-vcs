@@ -43,8 +43,8 @@ const CONVERSATIONS: [SeedConversation; 3] = [
                 MAINTAINER_ID,
                 "seed_retry_cap_maintainer",
                 concat!(
-                    "Two seconds is intentional for interactive commands. Let's extract ",
-                    "`MAX_RETRY_DELAY_MS` and leave per-command overrides out of this request."
+                    "Two seconds gives a busy server time to recover. Let's extract ",
+                    "`MAX_RETRY_DELAY_MS` and leave per-call overrides out of this request."
                 ),
                 None,
             ),
@@ -94,7 +94,7 @@ const CONVERSATIONS: [SeedConversation; 3] = [
         CONTRIBUTOR_ID,
         "seed_resolved_docs",
         concat!(
-            "The helper accepts milliseconds, but the name `retryDelay` does not state ",
+            "The helper returns milliseconds, but the name `retryDelay` does not state ",
             "the unit. Could the doc comment make that explicit?"
         ),
         &[(
@@ -139,6 +139,7 @@ const REVISION_DISCUSSIONS: [(&str, &str, &str, &str, &str); 3] = [
 
 pub(super) async fn seed_request_discussion_gallery(
     metadata: &MetadataStore,
+    started_at: u64,
 ) -> Result<(), ApiError> {
     let requests = metadata.requests();
     let discussion = |id: &str, actor: &str, client: &str, body: &str, anchor, now_unix| {
@@ -153,7 +154,7 @@ pub(super) async fn seed_request_discussion_gallery(
         }
     };
     for ((id, actor, client, body, replies), at) in CONVERSATIONS.into_iter().zip(0_u64..) {
-        let now_unix = 1_800_000_120 + at * 10;
+        let now_unix = started_at + at * 10;
         persist_discussion(
             &requests,
             discussion(id, actor, client, body, None, now_unix),
@@ -179,7 +180,7 @@ pub(super) async fn seed_request_discussion_gallery(
         discussion_id: RESOLVED_DOCS_ID.to_string(),
         actor_user_id: MAINTAINER_ID.to_string(),
         event_id: "event_demo_discussion_resolved".to_string(),
-        now_unix: 1_800_000_142,
+        now_unix: started_at + 22,
         transition: DiscussionTransition::Resolve,
     };
     persist_discussion_transition(&requests, resolve).await?;
@@ -191,7 +192,7 @@ pub(super) async fn seed_request_discussion_gallery(
             path: None,
             lines: None,
         });
-        let now_unix = 1_800_000_150 + index;
+        let now_unix = started_at + 30 + index;
         persist_discussion(
             &requests,
             discussion(id, actor, client, body, anchor, now_unix),

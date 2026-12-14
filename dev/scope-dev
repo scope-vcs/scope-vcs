@@ -43,6 +43,12 @@ required configuration:
 A linked git worktree without its own .env.local or web/.env.local uses the
 primary checkout's.
 
+SCOPE_DEV_SHOWCASE=1 ./dev/scope-dev up --isolated --signed-in
+  Seed only Relay with public and private files, review queues and stacked
+  changes. For a persistent showcase use a fresh scope_dev_* database without
+  --isolated and keep the flag set. Restarts keep edits and deletions.
+  For a complete copy, use an isolated slot or a fresh database.
+
 optional configuration in .env.local, for reaching the primary stack from
 another device through a proxy such as `tailscale serve`:
   SCOPE_DEV_TAILNET_WEB_ORIGIN    origin that proxies to http://localhost:3000
