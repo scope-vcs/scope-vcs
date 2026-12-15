@@ -188,6 +188,17 @@ async fn request_queue_enforces_section_visibility_order_search_and_stable_pagin
 
     let closed = app.get(queue("section=done"), None).json().await;
     assert_eq!(request_ids(&closed), ["req_closed_new", "req_closed_old"]);
+    for (search, expected) in [
+        ("req+closed+old", vec!["req_closed_old"]),
+        ("req-closed-old", vec!["req_closed_old"]),
+        ("req-closed-private", vec![]),
+    ] {
+        let searched = app
+            .get(queue(&format!("section=done&search={search}")), None)
+            .json()
+            .await;
+        assert_eq!(request_ids(&searched), expected, "{search}");
+    }
     for section in ["set_aside", "unclaimed"] {
         assert!(
             request_ids(

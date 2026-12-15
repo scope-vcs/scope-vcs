@@ -101,7 +101,7 @@ test('a CLI contribution is discussed and merged in the browser', async () => {
 
   await maintainer.page.goto(`${baseUrl}${repoPath}/requests`)
   const search = maintainer.page.getByRole('combobox', { name: 'Search requests, history and files' })
-  await waitForClientHydration(search)
+  await clickAfterHydration(maintainer.page.getByRole('button', { name: 'Search repository' }))
   await search.fill(name)
   await maintainer.page.getByRole('option', { name: new RegExp(name) }).click()
   await maintainer.page.waitForURL(`**${repoPath}/requests/${id}`)
@@ -336,9 +336,7 @@ test('signed-in private stack navigation preserves the pin across parent extensi
     }
     await contributor.goto(`${baseUrl}${repoPath}/requests`)
     const search = contributor.getByRole('combobox', { name: 'Search requests, history and files' })
-    await waitForClientHydration(search)
-    await search.click()
-    await contributor.getByRole('radio', { name: 'Requests', exact: true }).click()
+    await clickAfterHydration(contributor.getByRole('button', { name: 'Search repository' }))
     await search.fill(`journey-stack`)
     await contributor.getByText('No matches.', { exact: true }).waitFor()
     assert.equal(await contributor.getByText(parentTitle, { exact: true }).count(), 0)

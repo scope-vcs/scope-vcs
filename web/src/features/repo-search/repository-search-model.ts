@@ -6,13 +6,11 @@ import type {
   RequestQueueItemResponse,
 } from '../../api/types.generated'
 import { displayRouteFilePath } from '../../lib/route-file'
-import type { RepositoryVersion } from '../repo-detail/repository-version'
 
-export type RepositorySearchFilter = 'all' | 'requests' | 'asks' | 'updates' | 'visibility' | 'files'
+export type RepositorySearchFilter = 'all' | 'versions' | 'updates' | 'visibility' | 'requests'
 
 export type RepositorySearchResults = {
   asks: RequestBacklogItemResponse[]
-  asksTotal: number
   history: HistoryEntrySummaryResponse[]
   requests: RequestQueueItemResponse[]
 }
@@ -24,119 +22,110 @@ export type RepositorySearchRow =
   | { id: string; kind: 'history'; entry: HistoryEntrySummaryResponse }
   | { id: string; kind: 'file'; path: string }
 
-type RepositorySearchGroup = {
-  id: string
-  label: string
-  rows: RepositorySearchRow[]
-  total: number
-}
-
-const SUMMARY_LIMIT = 5
-const FILTERED_LIMIT = 30
-
 export function isCodeUpdate(entry: Pick<HistoryEntrySummaryResponse, 'kind'>) {
   return entry.kind === 'push' || entry.kind === 'merged_request'
 }
 
-export function repositorySearchIncludesAsks(filter: RepositorySearchFilter, query: string) {
-  return filter === 'asks' || (filter === 'all' && query.trim() !== '')
-}
-
 export function repositorySearchFeed(filter: RepositorySearchFilter): HistoryFeed {
-  if (filter === 'updates') return 'updates'
+  if (filter === 'updates' || filter === 'versions') return 'updates'
   return filter === 'visibility' ? 'visibility' : 'all'
 }
 
-function repositoryFilesLabel(version: RepositoryVersion) {
-  if (version.kind === 'request') return 'Files in this request'
-  if (version.kind === 'update') return 'Files at this update'
-  return 'Files on main'
+const RECENT_PER_KIND = 3
+const STOP_WORDS = new Set(['a', 'an', 'and', 'the', 'of', 'to', 'in', 'on', 'for', 'up', 'is', 'it', 'by', 'with', 'from'])
+
+function fileScorer(search: string) {
+  if (search === './') return (path: string) => path.includes('/') ? 0 : 620
+  if (search.startsWith('./')) {
+    const prefix = search.slice(2)
+    return (path: string) => path === prefix ? 1300 : path.startsWith(prefix) ? 620 : 0
+  }
+  const needle = search.toLowerCase()
+  const words = needle.match(/[\p{L}\p{N}]+/gu) ?? []
+  const meaningful = words.filter((word) => !STOP_WORDS.has(word))
+  const terms = (meaningful.length ? meaningful : words).map((word) => word.length > 4 ? word.replace(/(ing|s)$/, '') : word)
+  return (path: string) => fileScore(path.toLowerCase(), needle, terms)
 }
 
-export function repositorySearchGroups({
-  filter,
+function fileScore(path: string, needle: string, terms: string[]) {
+  if (path === needle) return 1300
+  if (path.includes(needle)) {
+    const base = path.slice(path.lastIndexOf('/') + 1)
+    if (base === needle) return 1200
+    if (base.startsWith(needle)) return base.lastIndexOf('.') === needle.length ? 1150 : 860
+    return base.includes(needle) ? 800 : 620
+  }
+  if (terms.length < 2 || !terms.every((term) => path.includes(term))) return 0
+  const words = path.split(/[^\p{L}\p{N}]+/u)
+  return terms.every((term) => words.some((word) => word.startsWith(term))) ? 560 : 0
+}
+
+export function repositorySearchRows({
   files,
   query,
   results,
-  version,
+  filter,
+  limit,
 }: {
-  filter: RepositorySearchFilter
   files: readonly RepoFileResponse[]
   query: string
   results: RepositorySearchResults
-  version: RepositoryVersion
-}): RepositorySearchGroup[] {
-  const needle = query.trim().toLowerCase()
-  const limit = filter === 'all' ? SUMMARY_LIMIT : FILTERED_LIMIT
-  const groups: RepositorySearchGroup[] = []
-  const requests = results.requests.map((item): RepositorySearchRow => ({
-    id: `request:${item.request.id}`,
-    item,
-    kind: 'request',
-  }))
-  const showsMain = filter === 'all' && (!needle || 'main'.includes(needle))
+  filter: RepositorySearchFilter
+  limit: number
+}): { rows: RepositorySearchRow[]; total: number } {
+  const search = query.trim()
+  const needle = search.toLowerCase()
+  const handle = needle.replace(/\s+/g, '-')
+  const recent = filter === 'all' && !needle
+  const ranked: { row: RepositorySearchRow; score: number }[] = []
+  let total = 0
 
-  if (filter === 'all' || filter === 'requests') {
-    groups.push({
-      id: 'requests',
-      label: needle || filter === 'requests' ? 'Requests' : 'Versions',
-      rows: [
-        ...(showsMain ? [{ id: 'main', kind: 'main' } as const] : []),
-        ...(filter === 'all' ? requests.slice(0, limit) : requests),
-      ],
-      total: requests.length + (showsMain ? 1 : 0),
-    })
+  function add(row: RepositorySearchRow, score: number) {
+    total++
+    const last = ranked.at(-1)
+    if (limit <= 0 || (ranked.length === limit && last && score <= last.score)) return
+    const index = ranked.findIndex((match) => match.score < score)
+    if (index === -1) ranked.push({ row, score })
+    else ranked.splice(index, 0, { row, score })
+    if (ranked.length > limit) ranked.pop()
   }
-  if (repositorySearchIncludesAsks(filter, needle)) {
-    const listed = new Set(filter === 'all' ? results.requests.slice(0, limit).map((item) => item.request.id) : [])
-    const asks = results.asks.filter((item) => !listed.has(item.id))
-    groups.push({
-      id: 'asks',
-      label: 'Asks',
-      rows: (filter === 'all' ? asks.slice(0, limit) : asks).map((item) => ({ id: `ask:${item.id}`, item, kind: 'ask' })),
-      total: Math.max(0, results.asksTotal - (results.asks.length - asks.length)),
-    })
-  }
-  if (filter === 'all' || filter === 'updates' || filter === 'visibility') {
-    const history = results.history.map((entry): RepositorySearchRow => ({
-      entry,
-      id: `history:${entry.source_id}`,
-      kind: 'history',
-    }))
-    groups.push({
-      id: 'history',
-      label: 'History',
-      rows: filter === 'all' ? history.slice(0, limit) : history,
-      total: history.length,
-    })
-  }
-  if (filter === 'files' || (filter === 'all' && needle)) {
-    const { shown, total } = matchingRepositoryFiles(files, query.trim())
-    groups.push({
-      id: 'files',
-      label: repositoryFilesLabel(version),
-      rows: shown.slice(0, limit).map((file) => ({
-        id: `file:${file.path}`,
-        kind: 'file',
-        path: displayRouteFilePath(file.path),
-      })),
-      total,
-    })
-  }
-  return groups.filter((group) => group.rows.length > 0)
-}
 
-type RepositoryPath = { path: string }
+  function requestScore(item: { title: string; handle: string }) {
+    if (!needle) return 900
+    const title = item.title.toLowerCase()
+    const name = item.handle.toLowerCase()
+    if (name === handle || title === needle) return 1100
+    return title.includes(needle) || name.includes(handle) ? 900 : 300
+  }
 
-const REPOSITORY_FILE_MATCH_LIMIT = 100
-
-function matchingRepositoryFiles<T extends RepositoryPath>(files: readonly T[], query: string) {
-  const needle = query.trim().toLowerCase()
-  const matches = files.filter((file) => {
-    const path = displayRouteFilePath(file.path)
-    if (query === './') return !path.includes('/')
-    if (query.startsWith('./')) return path.startsWith(query.slice(2))
-    return path.toLowerCase().includes(needle)
-  })
-  return { shown: matches.slice(0, REPOSITORY_FILE_MATCH_LIMIT), total: matches.length }
+  const versions = filter === 'versions'
+  if ((filter === 'all' || versions) && 'main'.startsWith(needle)) {
+    add({ id: 'main', kind: 'main' }, !needle || needle === 'main' ? 2000 : 920)
+  }
+  if (filter === 'all' || filter === 'requests' || versions) {
+    const requests = [...results.requests].sort((a, b) => b.request.updated_at_unix - a.request.updated_at_unix)
+    for (const item of recent ? requests.slice(0, RECENT_PER_KIND) : requests) {
+      if (versions && !item.request.change) continue
+      add({ id: `request:${item.request.id}`, kind: 'request', item }, requestScore(item.request))
+    }
+  }
+  if (filter !== 'requests') {
+    for (const entry of recent ? results.history.slice(0, RECENT_PER_KIND) : results.history) {
+      if (filter !== 'all' && isCodeUpdate(entry) !== (filter === 'updates' || versions)) continue
+      add({ id: `history:${entry.source_id}`, kind: 'history', entry }, 400)
+    }
+  }
+  if (filter === 'all' && needle) {
+    const listed = new Set(results.requests.map((item) => item.request.id))
+    for (const item of results.asks) {
+      if (!listed.has(item.id)) add({ id: `ask:${item.id}`, kind: 'ask', item }, requestScore(item) - 60)
+    }
+    const scoreFile = fileScorer(search)
+    for (const file of files) {
+      const path = displayRouteFilePath(file.path)
+      const score = scoreFile(path)
+      if (score) add({ id: `file:${file.path}`, kind: 'file', path }, score - Math.min(path.length, 200) * 0.15)
+    }
+  }
+  return { rows: ranked.map(({ row }) => row), total }
 }

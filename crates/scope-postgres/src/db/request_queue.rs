@@ -673,6 +673,7 @@ WITH facts AS (
         NOT $10::boolean
         OR r.ask_number = $11::bigint
         OR r.github_issue_number = $12::bigint
+        OR (r.ask_number IS NULL AND r.name ILIKE regexp_replace($4::text, '\s+', '-', 'g') ESCAPE '\')
         OR r.title ILIKE $4::text ESCAPE '\'
         OR r.description_markdown ILIKE $4::text ESCAPE '\'
         OR r.ask_text_markdown ILIKE $4::text ESCAPE '\'

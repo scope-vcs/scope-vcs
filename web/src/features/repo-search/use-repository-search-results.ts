@@ -1,5 +1,5 @@
 import type { RepoParams } from '@/api/types'
-import type { HistoryFeed, RepoSummaryResponse, ViewId } from '@/api/types.generated'
+import type { RepoSummaryResponse, ViewId } from '@/api/types.generated'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { loadHistoryPage } from '@/routes/-repo-history-actions'
 import { requestBacklogPageLoader, requestQueueLoaders } from '@/routes/-request-workspace-actions'
@@ -12,42 +12,40 @@ import { useRequestBacklog } from '../requests/backlog/use-request-backlog'
 import { REQUEST_QUEUE_SECTION_ORDER } from '../requests/workspace/request-list-model'
 import { loadMoreRequestQueue, requestQueueIdentity } from '../requests/workspace/request-queue-cache'
 import { useRequestQueue } from '../requests/workspace/use-request-queue'
-import type { RepositorySearchResults } from './repository-search-model'
+import { repositorySearchFeed, type RepositorySearchFilter, type RepositorySearchResults } from './repository-search-model'
 
 export function useRepositorySearchResults({
-  asks: includesAsks,
-  enabled,
-  feed,
+  filter,
   params: { owner, repo: repoName },
   query,
   repo,
   scope,
   view,
 }: {
-  asks: boolean
-  enabled: boolean
-  feed: HistoryFeed
+  filter: RepositorySearchFilter
   params: RepoParams
   query: string
   repo: RepoSummaryResponse
   scope: string | null
   view: ViewId
 }) {
+  const feed = repositorySearchFeed(filter)
+  const includesAsks = filter === 'all' && query !== ''
   const search = query === '' ? null : query
   const sections = useMemo(
-    () => REQUEST_QUEUE_SECTION_ORDER.filter((section) => search !== null || section !== 'done'),
-    [search],
+    () => REQUEST_QUEUE_SECTION_ORDER.filter((section) => search !== null || filter === 'versions' || section !== 'done'),
+    [filter, search],
   )
-  const queueIdentity = scope
+  const queueIdentity = scope && (filter === 'all' || filter === 'requests' || filter === 'versions')
     ? requestQueueIdentity(scope, view, search)
     : null
   const queueLoaders = useMemo(
     () => requestQueueLoaders({ owner, repo: repoName }, view, search),
     [owner, repoName, search, view],
   )
-  const queue = useRequestQueue(scope, queueIdentity, String(repo.change_version), queueLoaders, enabled)
+  const queue = useRequestQueue(scope, queueIdentity, String(repo.change_version), queueLoaders)
 
-  const historyIdentity = scope ? repoResourceKey(scope, view, feed, ...search ? [search] : []) : null
+  const historyIdentity = scope && filter !== 'requests' ? repoResourceKey(scope, view, feed, ...search ? [search] : []) : null
   const loadHistory = useCallback(
     (before: string | null, signal?: AbortSignal) => loadHistoryPage({
       data: { before, feed, owner, repo: repoName, search, view },
@@ -56,7 +54,6 @@ export function useRepositorySearchResults({
     [feed, owner, repoName, search, view],
   )
   const history = useCachedResource({
-    enabled,
     fallbackError: 'History is unavailable.',
     identity: historyIdentity,
     load: useCallback(
@@ -69,7 +66,7 @@ export function useRepositorySearchResults({
   })
 
   const asksQuery = useMemo(() => ({ search: search ?? '', working: 'anyone' as const, sort: 'newest' as const }), [search])
-  const asksIdentity = scope && enabled && includesAsks ? requestBacklogIdentity(scope, view, asksQuery) : null
+  const asksIdentity = scope && includesAsks ? requestBacklogIdentity(scope, view, asksQuery) : null
   const loadAsks = useMemo(
     () => requestBacklogPageLoader({ owner, repo: repoName }, view, asksQuery),
     [asksQuery, owner, repoName, view],
@@ -80,7 +77,6 @@ export function useRepositorySearchResults({
   const asksPage = includesAsks ? asks.value : null
   const results = useMemo<RepositorySearchResults>(() => ({
     asks: asksPage?.requests ?? [],
-    asksTotal: asksPage?.total ?? 0,
     history: history.value?.entries ?? [],
     requests: sections.flatMap((section) => pages?.[section].requests ?? []),
   }), [asksPage, history.value, pages, sections])
@@ -92,7 +88,7 @@ export function useRepositorySearchResults({
   }
 
   async function loadMoreAsks() {
-    if (asksIdentity) await loadMoreRequestBacklog(asksIdentity, loadAsks)
+    if (asksIdentity && asksPage?.next_cursor) await loadMoreRequestBacklog(asksIdentity, loadAsks)
   }
 
   async function loadOlderHistory() {
@@ -111,13 +107,9 @@ export function useRepositorySearchResults({
 
   return {
     failure: queue.error ? queue : history.error ? history : asksIdentity && asks.error ? asks : null,
-    hasMoreAsks: Boolean(asksPage?.next_cursor),
-    hasMoreHistory: Boolean(history.value?.next_cursor),
-    hasMoreRequests: pagedSections.length > 0,
-    loadMoreAsks,
-    loadMoreRequests,
-    loadOlderHistory,
-    loaded: queue.status === 'loaded' && history.status === 'loaded' && (!asksIdentity || asks.status === 'loaded'),
+    hasMore: Boolean(asksPage?.next_cursor ?? history.value?.next_cursor ?? pagedSections.length),
+    loadMore: () => Promise.all([loadMoreRequests(), loadMoreAsks(), loadOlderHistory()]),
+    loaded: (!queueIdentity || queue.status === 'loaded') && (!historyIdentity || history.status === 'loaded') && (!asksIdentity || asks.status === 'loaded'),
     results,
   }
 }
