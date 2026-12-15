@@ -10,8 +10,10 @@ use scope_domain::views::ZoneId;
 pub(crate) const SLAB_MAGIC: [u8; 8] = *b"SVCSLAB1";
 pub(crate) const SLAB_FOOTER_MAGIC: [u8; 8] = *b"SVCSEND1";
 pub(crate) const SLAB_FORMAT_VERSION: u16 = 1;
-pub(crate) const SLAB_ID_BYTES: usize = 16;
-pub(crate) const HEADER_BYTES: usize = 8 + 2 + SLAB_ID_BYTES + 4 + WRAPPED_KEY_BYTES + NONCE_BYTES;
+pub const SLAB_ID_BYTES: usize = 16;
+pub const WRAPPED_SLAB_KEY_BYTES: usize = WRAPPED_KEY_BYTES + NONCE_BYTES;
+pub const FRAME_ENTRY_BYTES: usize = 17;
+pub(crate) const HEADER_BYTES: usize = 8 + 2 + SLAB_ID_BYTES + 4 + WRAPPED_SLAB_KEY_BYTES;
 pub(crate) const FOOTER_BYTES: usize = 8 + 4 + 4 + 4 + 8;
 const FRAME_NONCE_MARKER: u8 = 1;
 const INDEX_NONCE_MARKER: u8 = 2;
@@ -109,11 +111,46 @@ impl SlabFooter {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct FrameEntry {
-    pub(crate) offset: u64,
-    pub(crate) stored_len: u32,
-    pub(crate) raw_len: u32,
-    pub(crate) encoding: FrameEncoding,
+pub struct FrameEntry {
+    pub offset: u64,
+    pub stored_len: u32,
+    pub raw_len: u32,
+    pub encoding: FrameEncoding,
+}
+
+impl FrameEntry {
+    pub fn encode(&self) -> [u8; FRAME_ENTRY_BYTES] {
+        let mut writer = ByteWriter::with_capacity(FRAME_ENTRY_BYTES);
+        writer
+            .u64(self.offset)
+            .u32(self.stored_len)
+            .u32(self.raw_len)
+            .u8(self.encoding.flag());
+        let bytes = writer.finish();
+        let mut out = [0_u8; FRAME_ENTRY_BYTES];
+        out.copy_from_slice(&bytes);
+        out
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, VcsError> {
+        let mut reader = ByteReader::new(bytes, "slab frame entry");
+        let entry = Self {
+            offset: reader.u64()?,
+            stored_len: reader.u32()?,
+            raw_len: reader.u32()?,
+            encoding: FrameEncoding::from_flag(reader.u8()?)?,
+        };
+        reader.finish()?;
+        Ok(entry)
+    }
+}
+
+pub fn encode_frame_table(frames: &[FrameEntry]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(frames.len() * FRAME_ENTRY_BYTES);
+    for frame in frames {
+        out.extend_from_slice(&frame.encode());
+    }
+    out
 }
 
 pub(crate) struct SlabIndex {

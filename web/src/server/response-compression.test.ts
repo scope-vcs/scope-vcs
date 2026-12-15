@@ -106,3 +106,44 @@ for (const encoding of ['zstd', 'br', 'gzip'] as const) {
     assert.equal(decoded, shell + tail)
   })
 }
+
+test('compresses and flushes framed server function streams incrementally', { timeout: 5_000 }, async () => {
+  const frame0 = '0:{"status":"ready","file":{"path":"a.rs"}}\n'
+  const frame1 = '1:"<pre>highlighted</pre>"\n'
+  let input!: ReadableStreamDefaultController<Uint8Array>
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) { input = controller },
+  })
+  const result = compressResponse(request('zstd, br, gzip'), new Response(body, {
+    headers: { 'content-type': 'application/x-tss-framed; v=1' },
+  }))
+  assert.equal(result.headers.get('content-encoding'), 'zstd')
+  const decoder = createZstdDecompress()
+  let decoded = ''
+  let resolveFrame0!: () => void
+  const receivedFrame0 = new Promise<void>((resolve) => { resolveFrame0 = resolve })
+  decoder.on('data', (chunk: Buffer) => {
+    decoded += chunk.toString()
+    if (decoded === frame0) resolveFrame0()
+  })
+  const complete = pipeline(
+    Readable.fromWeb(result.body as unknown as NodeReadableStream), decoder,
+  )
+  let timeout: ReturnType<typeof setTimeout> | undefined
+  try {
+    input.enqueue(new TextEncoder().encode(frame0))
+    await Promise.race([
+      receivedFrame0,
+      new Promise<never>((_resolve, reject) => {
+        timeout = setTimeout(() => reject(new Error('framed response was buffered until source close')), 2_000)
+      }),
+    ])
+    assert.equal(decoded, frame0)
+    input.enqueue(new TextEncoder().encode(frame1))
+  } finally {
+    clearTimeout(timeout)
+    input.close()
+    await complete
+  }
+  assert.equal(decoded, frame0 + frame1)
+})

@@ -18,7 +18,7 @@ import { formatBytes } from '@/lib/format-bytes'
 import type { CachedResource } from '@/lib/use-cached-resource'
 import { displayRouteFilePath, routeFileName, selectedRouteFilePath } from '@/lib/route-file'
 import { FileQuestion, Info, TriangleAlert, Code, Eye } from 'lucide-react'
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   readRepositorySourceScroll,
   writeRepositorySourceScroll,
@@ -75,18 +75,27 @@ export function RepositoryCodeView({
   const openPath = workspaceTabs.state.openIds.includes(selectedPath ?? '')
     ? selectedPath
     : null
-  const visiblePaths = tree
-    ? tree.files.map((file) => displayRouteFilePath(file.path))
-    : workspaceTabs.state.openIds
-  const availablePaths = selectedPath && !visiblePaths.includes(selectedPath)
-    ? [...visiblePaths, selectedPath]
-    : visiblePaths
+  const treePathIds = useMemo(
+    () => (tree ? new Set(tree.files.map((item) => displayRouteFilePath(item.path))) : null),
+    [tree],
+  )
+  const availableIds = useMemo(() => {
+    if (treePathIds) {
+      if (!selectedPath || treePathIds.has(selectedPath)) return treePathIds
+      const next = new Set(treePathIds)
+      next.add(selectedPath)
+      return next
+    }
+    const next = new Set(workspaceTabs.state.openIds)
+    if (selectedPath) next.add(selectedPath)
+    return next
+  }, [selectedPath, treePathIds, workspaceTabs.state.openIds])
 
   useLayoutEffect(() => {
     if (navigationOpen && !openPath) fileNavigatorRef.current?.focus()
   }, [navigationOpen, openPath])
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     fileNavigatorRef.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' })
   }, [openPath, navigationOpen, tree])
 
@@ -135,7 +144,7 @@ export function RepositoryCodeView({
         )}
       </div>
       <SourcePane
-        availablePaths={availablePaths}
+        availableIds={availableIds}
         emptyMessage={tree && !selectedPath
           ? tree.files.length
             ? 'No README in this version. Browse the files or use search to get started.'
@@ -177,7 +186,7 @@ function FileNavigatorError({
 }
 
 function SourcePane({
-  availablePaths,
+  availableIds,
   emptyMessage,
   error,
   file,
@@ -195,7 +204,7 @@ function SourcePane({
   version,
   workspaceTabs,
 }: {
-  availablePaths: string[]
+  availableIds: ReadonlySet<string>
   emptyMessage: string
   error: string | null
   file: RepoFile | null
@@ -250,7 +259,7 @@ function SourcePane({
     <div className="flex h-full min-h-0 min-w-0 flex-col">
       {loading && !selectedPath ? <SourceTabStripSkeleton /> : (
         <RepositoryTabStrip
-          availablePaths={availablePaths}
+          availableIds={availableIds}
           meta={meta}
           onActivateTab={onActivateTab}
           onEmptyTabFocus={onEmptyTabFocus}
@@ -289,7 +298,7 @@ function SourcePane({
 }
 
 function RepositoryTabStrip({
-  availablePaths,
+  availableIds,
   meta,
   onActivateTab,
   onEmptyTabFocus,
@@ -297,7 +306,7 @@ function RepositoryTabStrip({
   selectedPath,
   workspaceTabs,
 }: {
-  availablePaths: string[]
+  availableIds: ReadonlySet<string>
   meta: ReactNode
   onActivateTab: (path: string) => void
   onEmptyTabFocus: () => void
@@ -305,14 +314,8 @@ function RepositoryTabStrip({
   selectedPath: string | null
   workspaceTabs: ReturnType<typeof useWorkspaceTabs>
 }) {
-  const items = availablePaths.map(workspaceTabItem)
-  const itemById = new Map(items.map((item) => [item.id, item]))
-  const availableIds = new Set(itemById.keys())
   const openState = pruneWorkspaceTabs(workspaceTabs.state, availableIds)
-  const tabs = openState.openIds.flatMap((id) => {
-    const item = itemById.get(id)
-    return item ? [item] : []
-  })
+  const tabs = openState.openIds.map(workspaceTabItem)
   if (!tabs.length && !meta) return null
 
   function closeTab(id: string) {

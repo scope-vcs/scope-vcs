@@ -310,6 +310,20 @@ async fn native_vcs_compaction_moves_inline_objects_into_slabs_with_identical_re
     assert_eq!((report.slabs, report.objects), (1, 3));
     assert_eq!(native.blobs().object_count(), 1);
     assert!(!native.blobs().contains_bytes(b"three\n"));
+    let compacted_stored = native
+        .state
+        .metadata
+        .native_vcs()
+        .stored_objects(TEST_REPO_ID, &[zone("public")], &ids, true)
+        .await
+        .unwrap();
+    assert_eq!(compacted_stored.len(), 3);
+    for object in &compacted_stored {
+        let scope_postgres::db::NativeObjectLocation::Slab { direct, .. } = &object.location else {
+            panic!("compacted object should be stored in a slab");
+        };
+        assert_eq!(direct.as_ref().map(|hint| hint.key_version), Some(2));
+    }
 
     native.restart_with_writer("1");
     assert_eq!(native.objects("public", &member(), ids).await, before);
@@ -649,14 +663,17 @@ async fn native_vcs_slab_rotation_keeps_dense_request_only_data_unpublished() {
         .stored_objects(TEST_REPO_ID, &[zone("public")], &[blob_id(&draft)], false)
         .await
         .unwrap();
-    let scope_postgres::db::NativeObjectLocation::Slab { object_key, .. } = &stored[0].location
+    let scope_postgres::db::NativeObjectLocation::Slab {
+        object_key, direct, ..
+    } = &stored[0].location
     else {
         panic!("draft lost its slab location")
     };
+    assert_eq!(direct.as_ref().map(|hint| hint.key_version), Some(2));
     let bytes = native.blobs().object(object_key).unwrap();
     let reader = SlabReader::open(&bytes, &zone_key(&new_master)).unwrap();
     assert_eq!(reader.read_object(&blob_id(&draft)).unwrap(), Some(draft));
-    for id in [&source.slab_id, &write.slab_id] {
+    for id in [&source.slab_id, &write.slab.slab_id] {
         assert_eq!(native.public_slab_status(id).await, StatusCode::NOT_FOUND);
     }
 }

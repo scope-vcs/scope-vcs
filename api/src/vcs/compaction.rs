@@ -115,17 +115,18 @@ async fn compact_inline_objects_with_limits(
     })
     .await??;
     let mut report = CompactionReport::default();
-    for (slab, ids) in sealed {
+    for mut slab in sealed {
+        let locations = std::mem::take(&mut slab.locations);
         let write = storage::upload_slab(state, repo, zone, slab).await?;
         if let Err(error) = store
-            .move_inline_objects_to_slab(repo_id, incarnation_id, &write, &ids)
+            .move_inline_objects_to_slab(repo_id, incarnation_id, &write, &locations)
             .await
         {
             storage::discard_unless_ambiguous(state, std::slice::from_ref(&write), &error).await;
             return Err(error.into());
         }
         report.slabs += 1;
-        report.objects += ids.len();
+        report.objects += locations.len();
     }
     Ok(report)
 }

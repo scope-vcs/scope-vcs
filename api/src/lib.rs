@@ -3,6 +3,7 @@ pub mod app;
 mod background_work;
 pub mod native_integrity;
 mod native_rollout;
+pub mod native_slab_backfill;
 pub mod state;
 
 pub(crate) mod auth;

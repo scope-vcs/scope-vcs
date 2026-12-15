@@ -22,6 +22,7 @@ use tokio::sync::Semaphore;
 
 const NATIVE_KEYS: &str = "SCOPE_NATIVE_VCS_KEYS";
 const NATIVE_ACTIVE_KEY_VERSION: &str = "SCOPE_NATIVE_VCS_ACTIVE_KEY_VERSION";
+const SLAB_RANGE_READS: &str = "SCOPE_NATIVE_VCS_SLAB_RANGE_READS";
 const ROTATE_INLINE: &str = "SCOPE_NATIVE_VCS_ROTATE_INLINE";
 const MAX_MEDIA_STORAGE_OPERATIONS_ENV: &str = "SCOPE_MEDIA_MAX_STORAGE_OPERATIONS";
 const MAX_MEDIA_CONCURRENT_UPLOADS_ENV: &str = "SCOPE_MEDIA_MAX_CONCURRENT_UPLOADS";
@@ -95,9 +96,18 @@ pub(crate) struct NativeVcsRuntime {
     pub(crate) rollout: Arc<crate::native_rollout::NativeRollout>,
     pub(crate) master_keys: Arc<MasterKeyRing>,
     pub(crate) rotate_inline: bool,
-    pub(crate) slab_range_reads: bool,
+    pub(crate) slab_range_reads: crate::vcs::SlabRangeReadPolicy,
     pub(crate) object_backend: Arc<dyn ObjectBackend>,
     pub(crate) history_window: NativeHistoryWindow,
+}
+
+pub(crate) fn slab_range_read_policy(
+    lookup: impl Fn(&str) -> anyhow::Result<Option<String>>,
+) -> anyhow::Result<crate::vcs::SlabRangeReadPolicy> {
+    Ok(crate::vcs::SlabRangeReadPolicy::from_env_value(env::parse(
+        lookup,
+        SLAB_RANGE_READS,
+    )?))
 }
 
 pub fn native_vcs_key_ring_from_env(root: &[u8; 32]) -> anyhow::Result<MasterKeyRing> {
@@ -176,8 +186,7 @@ impl StorageRuntime {
         let native_vcs = NativeVcsRuntime {
             rollout: Arc::new(crate::native_rollout::NativeRollout::from_env()?),
             master_keys: Arc::new(native_vcs_key_ring_from_env(&raw_key)?),
-            slab_range_reads: env::parse(env::var, "SCOPE_NATIVE_VCS_SLAB_RANGE_READS")?
-                .unwrap_or(false),
+            slab_range_reads: slab_range_read_policy(env::var)?,
             rotate_inline: env::parse(env::var, ROTATE_INLINE)?.unwrap_or(false),
             object_backend: backend,
             history_window,
@@ -211,7 +220,7 @@ impl StorageRuntime {
                 rollout: Arc::default(),
                 master_keys: Arc::new(native_vcs_key_ring(&[7; 32], |_| Ok(None)).unwrap()),
                 rotate_inline: false,
-                slab_range_reads: true,
+                slab_range_reads: crate::vcs::SlabRangeReadPolicy::Enabled,
                 object_backend: object_backend.clone(),
                 history_window: NativeHistoryWindow::default(),
             },
@@ -325,5 +334,28 @@ mod tests {
             };
             assert!(!format!("{error:?}").contains(&raw));
         }
+    }
+
+    #[test]
+    fn slab_range_read_policy_defaults_to_web_and_respects_explicit_override() {
+        use crate::vcs::SlabRangeReadPolicy;
+
+        assert_eq!(
+            slab_range_read_policy(env::fixed(&[])).unwrap(),
+            SlabRangeReadPolicy::WebDefault
+        );
+        assert_eq!(
+            slab_range_read_policy(env::fixed(&[(SLAB_RANGE_READS, "   ")])).unwrap(),
+            SlabRangeReadPolicy::WebDefault
+        );
+        assert_eq!(
+            slab_range_read_policy(env::fixed(&[(SLAB_RANGE_READS, "true")])).unwrap(),
+            SlabRangeReadPolicy::Enabled
+        );
+        assert_eq!(
+            slab_range_read_policy(env::fixed(&[(SLAB_RANGE_READS, "false")])).unwrap(),
+            SlabRangeReadPolicy::Disabled
+        );
+        assert!(slab_range_read_policy(env::fixed(&[(SLAB_RANGE_READS, "yes")])).is_err());
     }
 }

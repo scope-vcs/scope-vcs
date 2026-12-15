@@ -1,5 +1,8 @@
 use crate::support::{deterministic_bytes, zone};
-use scope_vcs::{MasterKey, SlabReader, SlabWriter, VcsError, blob_id, derive_zone_kek};
+use scope_vcs::{
+    DirectSlabReader, FRAME_ENTRY_BYTES, FrameEncoding, FrameEntry, MasterKey, SlabReader,
+    SlabWriter, VcsError, blob_id, derive_zone_kek,
+};
 
 const TARGET_FRAME_BYTES: usize = 256 * 1024;
 
@@ -103,5 +106,110 @@ fn tampering_with_frames_index_or_footer_is_detected() {
     assert_eq!(
         SlabReader::open(header_tampered.as_slice(), &kek).err(),
         Some(VcsError::Authentication("slab key"))
+    );
+}
+
+#[test]
+fn direct_slab_reader_authenticates_wrapped_key_frames_and_blob_hashes() {
+    let kek = derive_zone_kek(&master(), "repo-1", "inc-1", &zone("public"));
+    let other_zone = derive_zone_kek(&master(), "repo-1", "inc-1", &zone("private"));
+    let other_version = derive_zone_kek(
+        &MasterKey::new([42; 32], 2),
+        "repo-1",
+        "inc-1",
+        &zone("public"),
+    );
+    let mut writer = SlabWriter::new(&kek).unwrap();
+    let first = b"first compressible payload\n".repeat(400);
+    let second = deterministic_bytes(TARGET_FRAME_BYTES + 16, 17);
+    let first_id = blob_id(&first);
+    let second_id = blob_id(&second);
+    writer.append(first_id, &first).unwrap();
+    writer.append(second_id, &second).unwrap();
+    let sealed = writer.seal().unwrap();
+    let total = sealed.bytes.len() as u64;
+
+    assert_eq!(
+        DirectSlabReader::open(sealed.slab_id, &sealed.wrapped_key, total, &other_zone).err(),
+        Some(VcsError::Authentication("slab key"))
+    );
+    assert_eq!(
+        DirectSlabReader::open(sealed.slab_id, &sealed.wrapped_key, total, &other_version).err(),
+        Some(VcsError::Authentication("slab key"))
+    );
+    let mut wrong_slab_id = sealed.slab_id;
+    wrong_slab_id[0] ^= 1;
+    assert_eq!(
+        DirectSlabReader::open(wrong_slab_id, &sealed.wrapped_key, total, &kek).err(),
+        Some(VcsError::Authentication("slab key"))
+    );
+    let mut tampered_key = sealed.wrapped_key;
+    tampered_key[0] ^= 1;
+    assert_eq!(
+        DirectSlabReader::open(sealed.slab_id, &tampered_key, total, &kek).err(),
+        Some(VcsError::Authentication("slab key"))
+    );
+
+    let direct = DirectSlabReader::open(sealed.slab_id, &sealed.wrapped_key, total, &kek).unwrap();
+    let loc = sealed.locations[&first_id];
+    let frame_offset = loc.frame_index as usize * FRAME_ENTRY_BYTES;
+    let frame =
+        FrameEntry::decode(&sealed.frame_table[frame_offset..frame_offset + FRAME_ENTRY_BYTES])
+            .unwrap();
+    let range = frame.offset as usize..frame.offset as usize + frame.stored_len as usize;
+    let chunk = sealed.bytes[range].to_vec();
+
+    let authenticated = direct
+        .authenticate_frame(loc.frame_index, frame, &[(frame.offset, chunk.as_slice())])
+        .unwrap();
+    let objects = authenticated.read_objects(&[(first_id, loc)]).unwrap();
+    assert_eq!(objects[&first_id], first);
+
+    let wrong_encoding = FrameEntry {
+        encoding: match frame.encoding {
+            FrameEncoding::Raw => FrameEncoding::Zstd,
+            FrameEncoding::Zstd => FrameEncoding::Raw,
+        },
+        ..frame
+    };
+    assert_eq!(
+        direct
+            .authenticate_frame(
+                loc.frame_index,
+                wrong_encoding,
+                &[(frame.offset, chunk.as_slice())]
+            )
+            .err(),
+        Some(VcsError::Authentication("slab frame"))
+    );
+    assert_eq!(
+        direct
+            .authenticate_frame(
+                loc.frame_index + 1,
+                frame,
+                &[(frame.offset, chunk.as_slice())]
+            )
+            .err(),
+        Some(VcsError::Authentication("slab frame"))
+    );
+    let mut tampered_chunk = chunk;
+    tampered_chunk[0] ^= 1;
+    assert_eq!(
+        direct
+            .authenticate_frame(
+                loc.frame_index,
+                frame,
+                &[(frame.offset, tampered_chunk.as_slice())]
+            )
+            .err(),
+        Some(VcsError::Authentication("slab frame"))
+    );
+
+    let mut bad_loc = loc;
+    bad_loc.offset_in_frame += 1;
+    bad_loc.length -= 1;
+    assert_eq!(
+        authenticated.read_objects(&[(first_id, bad_loc)]).err(),
+        Some(VcsError::Integrity("slab blob"))
     );
 }

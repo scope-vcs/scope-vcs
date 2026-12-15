@@ -443,8 +443,19 @@ pub(super) async fn slab(
         zone,
         slab_id: record.slab_id,
         object_key: record.object_key,
+        compressed_bytes: record.compressed_bytes,
     };
-    storage::open_slab(state, repo.incarnation(), &slab, referenced, true).await
+    storage::open_slab(
+        state,
+        repo.incarnation(),
+        &slab,
+        referenced
+            .into_iter()
+            .map(storage::WantedSlabObject::plain)
+            .collect(),
+        storage::SlabReadMode::Whole,
+    )
+    .await
 }
 
 pub(super) async fn objects(

@@ -10,7 +10,9 @@ use crate::{
     error::PostgresError,
 };
 use scope_domain::{policy::ScopePath, repo_config::RepoConfig, views::ZoneId};
-use scope_vcs::{ChangeId, ObjectId, ZoneEntry};
+use scope_vcs::{
+    ChangeId, FRAME_ENTRY_BYTES, FrameEntry, ObjectId, WRAPPED_SLAB_KEY_BYTES, ZoneEntry,
+};
 use sea_orm::DatabaseTransaction;
 use std::collections::BTreeMap;
 
@@ -36,9 +38,23 @@ pub struct NativePathState {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeSlabObjectHint {
+    pub key_version: u32,
+    pub wrapped_key: [u8; WRAPPED_SLAB_KEY_BYTES],
+    pub frame_index: u32,
+    pub offset_in_frame: u32,
+    pub frame: FrameEntry,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NativeObjectLocation {
     Inline,
-    Slab { slab_id: String, object_key: String },
+    Slab {
+        slab_id: String,
+        object_key: String,
+        compressed_bytes: u64,
+        direct: Option<Box<NativeSlabObjectHint>>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -281,7 +297,13 @@ impl NativeVcsStore {
             .pg_all(
                 &format!(
                     "SELECT object.zone_id, object.object_id, object.slab_id, object.storage_kind,
-                            object.size_bytes, slab.object_key
+                            object.size_bytes, slab.object_key, slab.compressed_bytes,
+                            slab.key_version, slab.wrapped_key,
+                            object.slab_frame_index, object.slab_frame_offset,
+                            CASE
+                              WHEN object.slab_frame_index IS NOT NULL AND slab.frame_table IS NOT NULL
+                              THEN substr(slab.frame_table, object.slab_frame_index * {FRAME_ENTRY_BYTES} + 1, {FRAME_ENTRY_BYTES})
+                            END AS slab_frame_entry
                      FROM scope_vcs_objects object
                      LEFT JOIN scope_vcs_slabs slab ON slab.repo_id = object.repo_id
                        AND slab.zone_id = object.zone_id AND slab.slab_id = object.slab_id
@@ -580,15 +602,66 @@ async fn read_frontiers(
     Ok(frontiers)
 }
 
+fn slab_direct_hint(
+    row: &sea_orm::QueryResult,
+    slab_id: &str,
+) -> Result<Option<NativeSlabObjectHint>, PostgresError> {
+    let key_version: Option<i16> = row.col("key_version")?;
+    let wrapped_key: Option<Vec<u8>> = row.col("wrapped_key")?;
+    let frame_index: Option<i32> = row.col("slab_frame_index")?;
+    let frame_offset: Option<i32> = row.col("slab_frame_offset")?;
+    let frame_entry: Option<Vec<u8>> = row.col("slab_frame_entry")?;
+    let (Some(key_version), Some(wrapped_key), Some(frame_index), Some(frame_offset), Some(entry)) = (
+        key_version,
+        wrapped_key,
+        frame_index,
+        frame_offset,
+        frame_entry,
+    ) else {
+        return Ok(None);
+    };
+    let (Ok(key_version), Ok(frame_index), Ok(offset_in_frame)) = (
+        u32::try_from(key_version),
+        u32::try_from(frame_index),
+        u32::try_from(frame_offset),
+    ) else {
+        tracing::warn!(slab_id, "ignoring out-of-range DB slab location hint");
+        return Ok(None);
+    };
+    let Ok(wrapped_key) = <[u8; WRAPPED_SLAB_KEY_BYTES]>::try_from(wrapped_key.as_slice()) else {
+        tracing::warn!(slab_id, "ignoring malformed DB wrapped slab key");
+        return Ok(None);
+    };
+    let Ok(frame) = FrameEntry::decode(&entry) else {
+        tracing::warn!(
+            slab_id,
+            frame_index,
+            "ignoring malformed DB slab frame entry"
+        );
+        return Ok(None);
+    };
+    Ok(Some(NativeSlabObjectHint {
+        key_version,
+        wrapped_key,
+        frame_index,
+        offset_in_frame,
+        frame,
+    }))
+}
+
 pub(super) fn stored_object(
     row: &sea_orm::QueryResult,
 ) -> Result<NativeStoredObject, PostgresError> {
     let location = if row.col::<String>("storage_kind")? == "inline" {
         NativeObjectLocation::Inline
     } else {
+        let slab_id: String = row.col("slab_id")?;
+        let direct = slab_direct_hint(row, &slab_id)?.map(Box::new);
         NativeObjectLocation::Slab {
-            slab_id: row.col("slab_id")?,
+            slab_id,
             object_key: row.col("object_key")?,
+            compressed_bytes: row.u64("compressed_bytes", "slab size")?,
+            direct,
         }
     };
     Ok(NativeStoredObject {

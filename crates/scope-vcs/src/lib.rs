@@ -23,6 +23,7 @@ mod upload;
 mod wire;
 
 pub use authorize::{PathRejection, PathRejectionReason, authorize_op, authorize_path};
+pub use compression::FrameEncoding;
 pub use delta::{
     DeltaOp, MARKER_FILE, ZoneDelta, is_canonical_file_path, is_reserved_workspace_path,
 };
@@ -48,8 +49,14 @@ pub use oid::{native_empty_main_oid, native_main_oid, native_revision_oid};
 pub use open_pages::{DEFAULT_OPEN_PAGE_ENTRIES, OpenPage, OpenPages};
 pub use policy::policy_digest;
 pub use slab::{SealedSlab, SlabWriter};
-pub use slab_format::slab_key_version;
-pub use slab_reader::{SlabDirectory, SlabLayout, SlabReader};
+pub use slab_format::{
+    FRAME_ENTRY_BYTES, FrameEntry, SLAB_ID_BYTES, SlabObjectLocation, WRAPPED_SLAB_KEY_BYTES,
+    encode_frame_table, slab_key_version,
+};
+pub use slab_reader::{
+    AuthenticatedFrame, DirectSlabReader, SlabDirectory, SlabLayout, SlabReader,
+    direct_frame_ranges, validate_frame_bounds,
+};
 pub use unified_diff::{TextMetrics, UNIFIED_DIFF_CONTEXT_LINES, text_metrics, unified_diff};
 pub use union::{UnionEntry, union_view_manifests};
 pub use upload::{

@@ -1,13 +1,19 @@
 use super::rows::NativeRowExt;
 use super::{
     commit::{NativeSlabWrite, clear_pending_slabs, fence_repository, lock_repository},
+    object_rows::{frame_index_col, frame_offset_col},
     rows::{NativeSlabRecord, SLAB_COLUMNS},
 };
 use crate::db::{sql::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::{db::NativeVcsStore, error::PostgresError};
-use scope_vcs::{ObjectId, slab_storage_key};
+use scope_vcs::{FRAME_ENTRY_BYTES, ObjectId, SlabObjectLocation, slab_storage_key};
 use sea_orm::{ConnectionTrait, DatabaseTransaction, TransactionTrait, Value};
 use std::collections::BTreeMap;
+
+pub struct NativeSlabReplacementWrite {
+    pub slab: NativeSlabWrite,
+    pub locations: BTreeMap<ObjectId, SlabObjectLocation>,
+}
 
 pub struct NativeSlabReplacement {
     pub source: NativeSlabRecord,
@@ -163,7 +169,7 @@ impl NativeVcsStore {
     pub async fn finish_slab_replacement(
         &self,
         job: &NativeSlabReplacement,
-        replacement: Option<&NativeSlabWrite>,
+        replacement: Option<&NativeSlabReplacementWrite>,
     ) -> Result<(), PostgresError> {
         let source = &job.source;
         let tx = self.db.begin().await?;
@@ -219,7 +225,7 @@ impl NativeVcsStore {
                 "source slab membership changed, retry replacement",
             ));
         }
-        let written = replacement.map_or(0, |write| write.compressed_bytes);
+        let written = replacement.map_or(0, |write| write.slab.compressed_bytes);
         let progressed = tx
             .pg_exec(
                 "UPDATE scope_vcs_slab_maintenance
@@ -285,12 +291,15 @@ async fn halt(db: &impl ConnectionTrait, job: &NativeSlabReplacement) -> Result<
 async fn swap(
     tx: &DatabaseTransaction,
     job: &NativeSlabReplacement,
-    write: &NativeSlabWrite,
+    replacement: &NativeSlabReplacementWrite,
 ) -> Result<(), PostgresError> {
     let source = &job.source;
+    let write = &replacement.slab;
     if write.zone != source.zone
         || write.key_version != job.target_version
         || write.slab_id == source.slab_id
+        || !write.frame_table.len().is_multiple_of(FRAME_ENTRY_BYTES)
+        || replacement.locations.len() != job.objects.len()
         || write.object_key
             != slab_storage_key(
                 &source.repo_id,
@@ -301,6 +310,20 @@ async fn swap(
     {
         return Err(PostgresError::invalid_input("invalid slab replacement"));
     }
+    let mut object_ids = Vec::with_capacity(job.objects.len());
+    let mut frame_indices = Vec::with_capacity(job.objects.len());
+    let mut frame_offsets = Vec::with_capacity(job.objects.len());
+    for (id, expected_size) in &job.objects {
+        let Some(location) = replacement.locations.get(id) else {
+            return Err(PostgresError::invalid_input("invalid slab replacement"));
+        };
+        if u64::from(location.length) != *expected_size {
+            return Err(PostgresError::invalid_input("invalid slab replacement"));
+        }
+        object_ids.push(id.to_hex());
+        frame_indices.push(frame_index_col(location.frame_index)?);
+        frame_offsets.push(frame_offset_col(location.offset_in_frame)?);
+    }
     clear_pending_slabs(tx, std::slice::from_ref(&write.object_key)).await?;
     let mut values = identity(source);
     values.extend([
@@ -309,24 +332,38 @@ async fn swap(
         (write.key_version as i16).into(),
         write.compressed_bytes.to_i64("slab size")?.into(),
         (job.objects.len() as i64).into(),
+        write.wrapped_key.to_vec().into(),
+        write.frame_table.clone().into(),
     ]);
     tx.pg_exec(
         "INSERT INTO scope_vcs_slabs (
            repo_id, incarnation_id, zone_id, slab_id, object_key, key_version,
-           min_seq, max_seq, compressed_bytes, created_at_unix, checked_objects
+           min_seq, max_seq, compressed_bytes, created_at_unix, checked_objects,
+           wrapped_key, frame_table
          )
          SELECT repo_id, incarnation_id, zone_id, $4, $5, $6, min_seq, max_seq, $7,
-                EXTRACT(EPOCH FROM clock_timestamp())::bigint, $8
+                EXTRACT(EPOCH FROM clock_timestamp())::bigint, $8, $9, $10
          FROM scope_vcs_slabs WHERE repo_id = $1 AND zone_id = $2 AND slab_id = $3",
         values,
     )
     .await?;
     let mut values = identity(source);
-    values.push(write.slab_id.as_str().into());
+    values.extend([
+        write.slab_id.as_str().into(),
+        object_ids.into(),
+        frame_indices.into(),
+        frame_offsets.into(),
+    ]);
     let moved = tx
         .pg_exec(
-            "UPDATE scope_vcs_objects SET slab_id = $4
-         WHERE repo_id = $1 AND zone_id = $2 AND slab_id = $3",
+            "UPDATE scope_vcs_objects AS object
+             SET slab_id = $4,
+                 slab_frame_index = loc.frame_index,
+                 slab_frame_offset = loc.offset_in_frame
+             FROM unnest($5::text[], $6::integer[], $7::integer[])
+                  AS loc(object_id, frame_index, offset_in_frame)
+             WHERE object.repo_id = $1 AND object.zone_id = $2
+               AND object.slab_id = $3 AND object.object_id = loc.object_id",
             values,
         )
         .await?;

@@ -8,7 +8,7 @@ import { useCachedResource } from '@/lib/use-cached-resource'
 import { loadRepoContent, loadRepoFile } from '@/routes/-repo-code-actions'
 import { useCallback, useMemo } from 'react'
 import { repoContentCacheKey, repoContentResource } from './repo-content-cache'
-import { loadRepoFileWhenReady, repositoryLandingPath } from './repo-code-route-data'
+import { loadPreparedRepoFile, repositoryLandingPath } from './repo-code-route-data'
 import { repoFileCacheKey, repoFileResource } from './repo-file-cache'
 import type { RepoFile } from './repo-file-highlight'
 import {
@@ -72,16 +72,28 @@ export function useRepoCodeResources({
     version: refreshVersion,
   })
   const files = content.value?.files
+  const filePathSet = useMemo(
+    () => (files ? new Set(files.map((candidate) => displayRouteFilePath(candidate.path))) : null),
+    [files],
+  )
   const selectedPath = useMemo(() => {
-    if (!files) return file
-    if (file && files.some((candidate) => displayRouteFilePath(candidate.path) === file)) return file
+    if (!files || !filePathSet) return file
+    if (file && filePathSet.has(file)) return file
     return repositoryLandingPath(files)
-  }, [file, files])
+  }, [file, filePathSet, files])
   const { fileIdentity } = repoCodeCacheKeys(repo, scope, view, selectedPath, version)
   const loadSelectedFile = useCallback((signal: AbortSignal) => {
-    if (!selectedPath) throw new Error('No file selected.')
-    return loadAddressedFile({ owner, repo: repoName }, selectedPath, version, view, signal)
-  }, [owner, repoName, selectedPath, version, view])
+    if (!selectedPath || !fileIdentity) throw new Error('No file selected.')
+    return loadAddressedFile(
+      { owner, repo: repoName },
+      selectedPath,
+      version,
+      view,
+      fileIdentity,
+      refreshVersion,
+      signal,
+    )
+  }, [fileIdentity, owner, refreshVersion, repoName, selectedPath, version, view])
   const selectedFile = useCachedResource({
     fallbackError: 'File content is unavailable.',
     identity: fileIdentity,
@@ -89,21 +101,39 @@ export function useRepoCodeResources({
     resource: repoFileResource,
     version: refreshVersion,
   })
-  return { content, file: selectedFile, selectedPath }
+  const prepareFile = useCallback((path: string) => {
+    const displayPath = displayRouteFilePath(path)
+    const { fileIdentity: nextIdentity } = repoCodeCacheKeys(repo, scope, view, displayPath, version)
+    if (!nextIdentity) return
+    void repoFileResource.ensure(nextIdentity, refreshVersion, (signal) =>
+      loadAddressedFile(
+        { owner, repo: repoName },
+        displayPath,
+        version,
+        view,
+        nextIdentity,
+        refreshVersion,
+        signal,
+      ),
+    )
+  }, [owner, refreshVersion, repo, repoName, scope, version, view])
+  return { content, file: selectedFile, prepareFile, selectedPath }
 }
 
-async function loadAddressedFile(
+function loadAddressedFile(
   params: RepoCodeParams,
   path: string,
   version: RepositoryVersion,
   view: ViewId,
+  identity: string,
+  refreshVersion: string,
   signal: AbortSignal,
 ): Promise<RepoFile> {
   const data = { ...params, ...repositoryVersionSearch(version), path, view }
-  const file = await loadRepoFileWhenReady({
+  return loadPreparedRepoFile({
+    identity,
     load: () => loadRepoFile({ data, signal }),
     signal,
+    version: refreshVersion,
   })
-  if (!file) throw new Error('This file is no longer available in the current scoped view.')
-  return file
 }

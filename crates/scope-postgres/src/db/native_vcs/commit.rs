@@ -11,7 +11,10 @@ use crate::{
     error::PostgresError,
 };
 use scope_domain::{repo_config::RepoConfig, views::ZoneId};
-use scope_vcs::{ChangeId, CommittedZone, DeltaOp, ObjectId, ZoneDelta};
+use scope_vcs::{
+    ChangeId, CommittedZone, DeltaOp, FRAME_ENTRY_BYTES, ObjectId, WRAPPED_SLAB_KEY_BYTES,
+    ZoneDelta,
+};
 use sea_orm::{ConnectionTrait, DatabaseTransaction, Statement};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,9 +27,16 @@ pub struct NativeZoneCommit {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeSlabObjectWrite {
+    pub slab_id: String,
+    pub frame_index: u32,
+    pub offset_in_frame: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NativeObjectPayload {
     Inline(Vec<u8>),
-    Slab(String),
+    Slab(NativeSlabObjectWrite),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +54,8 @@ pub struct NativeSlabWrite {
     pub object_key: String,
     pub key_version: u32,
     pub compressed_bytes: u64,
+    pub wrapped_key: [u8; WRAPPED_SLAB_KEY_BYTES],
+    pub frame_table: Vec<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -597,11 +609,18 @@ pub(super) async fn write_slab_rows(
         let seq = seq_column(heads.get(&slab.zone).map_or(0, |head| head.zone_seq))?;
         let key_version = i16::try_from(slab.key_version)
             .map_err(|_| PostgresError::invalid_input("slab key version is out of range"))?;
+        if !slab.frame_table.len().is_multiple_of(FRAME_ENTRY_BYTES) {
+            return Err(PostgresError::invalid_input(
+                "slab frame table length is invalid",
+            ));
+        }
         tx.pg_exec(
             "INSERT INTO scope_vcs_slabs (
                 repo_id, incarnation_id, zone_id, slab_id, object_key, key_version, min_seq,
-                max_seq, compressed_bytes, created_at_unix
-             ) VALUES ($1, $8, $2, $3, $4, $5, $6, $6, $7, EXTRACT(EPOCH FROM now())::BIGINT)",
+                max_seq, compressed_bytes, created_at_unix, wrapped_key, frame_table
+             ) VALUES (
+                $1, $8, $2, $3, $4, $5, $6, $6, $7, EXTRACT(EPOCH FROM now())::BIGINT, $9, $10
+             )",
             vec![
                 repo_id.into(),
                 slab.zone.as_str().into(),
@@ -611,6 +630,8 @@ pub(super) async fn write_slab_rows(
                 seq.into(),
                 slab.compressed_bytes.to_i64("slab size")?.into(),
                 incarnation_id.into(),
+                slab.wrapped_key.to_vec().into(),
+                slab.frame_table.clone().into(),
             ],
         )
         .await?;

@@ -16,11 +16,19 @@ export const Route = createFileRoute('/$owner/$repo/_code/')({
 function RepoHomeRoute() {
   const params = Route.useParams()
   const { repo } = useRepoLayout()
-  const code = useRepoCodeResources({
+  const { content, file, selectedPath } = useRepoCodeResources({
     file: null,
     params,
     repo,
     version: MAIN,
   })
-  return <RepoHomePage {...code} params={params} repo={repo} />
+  return (
+    <RepoHomePage
+      content={content}
+      file={file}
+      params={params}
+      repo={repo}
+      selectedPath={selectedPath}
+    />
+  )
 }

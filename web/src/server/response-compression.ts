@@ -6,6 +6,7 @@ import * as zlib from 'node:zlib'
 const COMPRESSIBLE_TYPES = [
   'application/javascript',
   'application/json',
+  'application/x-tss-framed',
   'application/xml',
   'image/svg+xml',
   'text/',

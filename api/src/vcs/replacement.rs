@@ -1,6 +1,6 @@
 use super::storage::{self, Incarnation};
 use crate::{error::ApiError, state::AppState};
-use scope_postgres::db::{NativeSlabReplacement, NativeSlabWrite};
+use scope_postgres::db::{NativeSlabReplacement, NativeSlabReplacementWrite};
 use scope_storage::BackendErrorKind;
 use scope_vcs::{ObjectId, SlabReader, SlabWriter, VcsError, ZoneKek, blob_id, slab_storage_key};
 use std::collections::BTreeMap;
@@ -40,7 +40,7 @@ pub(crate) async fn complete(state: &AppState, job: NativeSlabReplacement) -> Re
         slab_id = job.source.slab_id,
         live_objects = job.objects.len(),
         source_bytes = job.source.compressed_bytes,
-        replacement_bytes = write.map(|slab| slab.compressed_bytes),
+        replacement_bytes = write.map(|replacement| replacement.slab.compressed_bytes),
         "native VCS slab checked"
     );
     Ok(())
@@ -51,7 +51,7 @@ pub(crate) async fn prepare(
     job: &NativeSlabReplacement,
     source_kek: ZoneKek,
     target_kek: ZoneKek,
-) -> Result<Option<NativeSlabWrite>, ApiError> {
+) -> Result<Option<NativeSlabReplacementWrite>, ApiError> {
     let source = &job.source;
     let repo = Incarnation {
         repo_id: &source.repo_id,
@@ -83,7 +83,7 @@ pub(crate) async fn prepare(
     })
     .await
     .map_err(ApiError::internal)?;
-    let (sealed, target_kek) = match sealed {
+    let (mut sealed, target_kek) = match sealed {
         Ok(slab) => slab,
         Err(error) => return halt(state, job, error).await,
     };
@@ -92,6 +92,7 @@ pub(crate) async fn prepare(
     if job.source_version == job.target_version && savings * 2 < cost {
         return Ok(None);
     }
+    let locations = std::mem::take(&mut sealed.locations);
     let write = storage::upload_slab(state, repo, &source.zone, sealed).await?;
     let bytes = read(state, job, &write.object_key, cost).await?;
     let expected = job.objects.clone();
@@ -104,7 +105,10 @@ pub(crate) async fn prepare(
     {
         return halt(state, job, error).await;
     }
-    Ok(Some(write))
+    Ok(Some(NativeSlabReplacementWrite {
+        slab: write,
+        locations,
+    }))
 }
 
 async fn read(

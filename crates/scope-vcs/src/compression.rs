@@ -4,7 +4,7 @@ use std::io::Read as _;
 pub(crate) const ZSTD_LEVEL: i32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FrameEncoding {
+pub enum FrameEncoding {
     Raw,
     Zstd,
 }

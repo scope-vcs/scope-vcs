@@ -9,6 +9,11 @@ import { CodeRenderTransientError } from '../code-render/code-render-worker-pool
 
 export type RepoFile = RepoFileContentResponse & { highlightedHtml: string | null }
 
+export type PreparedRepoFile = {
+  file: RepoFile
+  pendingHighlight?: Promise<string | null>
+}
+
 export const REPO_FILE_HIGHLIGHT_LIMITS = Object.freeze({
   deadlineMs: 1_500,
   maxConcurrentRenders: 2,
@@ -29,36 +34,43 @@ export function createRepoFileHighlighter({
   isolatedRender: IsolatedFileRender
 }) {
   let active = 0
-  return async function highlightRepoFile(
+
+  return function prepareRepoFileHighlight(
     file: RepoFileContentResponse,
     signal?: AbortSignal,
-  ): Promise<RepoFile> {
+  ): PreparedRepoFile {
     signal?.throwIfAborted()
-    const plain = { ...file, highlightedHtml: null }
-    if (active >= REPO_FILE_HIGHLIGHT_LIMITS.maxConcurrentRenders) return plain
+    const plain: RepoFile = { ...file, highlightedHtml: null }
+    if (active >= REPO_FILE_HIGHLIGHT_LIMITS.maxConcurrentRenders) return { file: plain }
     const text = highlightableText(file)
-    if (text === null) return plain
+    if (text === null) return { file: plain }
 
     active += 1
-    try {
-      const result = await isolatedRender({
+    const pendingHighlight = isolatedRender(
+      {
         budget: { maxOutputBytes: REPO_FILE_HIGHLIGHT_LIMITS.maxOutputBytes },
         kind: 'file',
         path: file.path,
         text,
-      }, REPO_FILE_HIGHLIGHT_LIMITS.deadlineMs, signal)
-      signal?.throwIfAborted()
-      if (result.kind === 'error') console.warn('[scope] file highlighting failed', file.path)
-      return result.kind === 'html' ? { ...file, highlightedHtml: result.html } : plain
-    } catch (error) {
-      if (signal?.aborted) throw error
-      if (!(error instanceof CodeRenderTransientError)) {
-        console.warn('[scope] file highlighting failed', file.path, error)
-      }
-      return plain
-    } finally {
-      active -= 1
-    }
+      },
+      REPO_FILE_HIGHLIGHT_LIMITS.deadlineMs,
+      signal,
+    )
+      .then((result) => {
+        if (result.kind === 'html') return result.html
+        if (result.kind === 'error') console.warn('[scope] file highlighting failed', file.path)
+        return null
+      })
+      .catch((error: unknown) => {
+        if (!signal?.aborted && !(error instanceof CodeRenderTransientError)) {
+          console.warn('[scope] file highlighting failed', file.path, error)
+        }
+        return null
+      })
+      .finally(() => {
+        active -= 1
+      })
+    return { file: plain, pendingHighlight }
   }
 }
 

@@ -61,6 +61,22 @@ pub(super) async fn require_zone_objects<'a>(
     }
 }
 
+pub(super) const MAX_SLAB_FRAME_INDEX: u32 = 16_777_215;
+
+pub(super) fn frame_index_col(value: u32) -> Result<i32, PostgresError> {
+    if value > MAX_SLAB_FRAME_INDEX {
+        return Err(PostgresError::invalid_input(
+            "slab frame index is out of range",
+        ));
+    }
+    Ok(value as i32)
+}
+
+pub(super) fn frame_offset_col(value: u32) -> Result<i32, PostgresError> {
+    i32::try_from(value)
+        .map_err(|_| PostgresError::invalid_input("slab frame offset is out of range"))
+}
+
 pub(super) async fn write_objects(
     tx: &DatabaseTransaction,
     repo_id: &str,
@@ -75,28 +91,47 @@ pub(super) async fn write_objects(
     let mut slab_ids = Vec::with_capacity(objects.len());
     let mut inline = Vec::with_capacity(objects.len());
     let mut sizes = Vec::with_capacity(objects.len());
+    let mut frame_indices = Vec::with_capacity(objects.len());
+    let mut frame_offsets = Vec::with_capacity(objects.len());
     for object in objects {
         zones.push(object.zone.as_str().to_string());
         ids.push(object.object_id.to_hex());
-        let (kind, slab_id, bytes) = match &object.payload {
-            NativeObjectPayload::Inline(bytes) => ("inline", String::new(), bytes.clone()),
-            NativeObjectPayload::Slab(slab_id) => ("slab", slab_id.clone(), Vec::new()),
+        let (kind, slab_id, bytes, frame_index, frame_offset) = match &object.payload {
+            NativeObjectPayload::Inline(bytes) => ("inline", String::new(), bytes.clone(), 0, 0),
+            NativeObjectPayload::Slab(slab) => (
+                "slab",
+                slab.slab_id.clone(),
+                Vec::new(),
+                frame_index_col(slab.frame_index)?,
+                frame_offset_col(slab.offset_in_frame)?,
+            ),
         };
         kinds.push(kind.to_string());
         slab_ids.push(slab_id);
         inline.push(bytes);
         sizes.push(object.size_bytes.to_i64("object size")?);
+        frame_indices.push(frame_index);
+        frame_offsets.push(frame_offset);
     }
     tx.pg_run(
         "INSERT INTO scope_vcs_objects (
-            repo_id, zone_id, object_id, storage_kind, slab_id, inline_bytes, size_bytes
+            repo_id, zone_id, object_id, storage_kind, slab_id, inline_bytes, size_bytes,
+            slab_frame_index, slab_frame_offset
          )
          SELECT $1, o.zone_id, o.object_id, o.kind,
                 CASE WHEN o.kind = 'slab' THEN o.slab_id END,
                 CASE WHEN o.kind = 'inline' THEN o.inline_bytes END,
-                o.size_bytes
-         FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::bytea[], $7::bigint[])
-              AS o(zone_id, object_id, kind, slab_id, inline_bytes, size_bytes)
+                o.size_bytes,
+                CASE WHEN o.kind = 'slab' THEN o.frame_index END,
+                CASE WHEN o.kind = 'slab' THEN o.frame_offset END
+         FROM unnest(
+                $2::text[], $3::text[], $4::text[], $5::text[], $6::bytea[], $7::bigint[],
+                $8::integer[], $9::integer[]
+              )
+              AS o(
+                zone_id, object_id, kind, slab_id, inline_bytes, size_bytes,
+                frame_index, frame_offset
+              )
          ON CONFLICT (repo_id, zone_id, object_id) DO NOTHING",
         vec![
             repo_id.into(),
@@ -106,6 +141,8 @@ pub(super) async fn write_objects(
             slab_ids.into(),
             inline.into(),
             sizes.into(),
+            frame_indices.into(),
+            frame_offsets.into(),
         ],
     )
     .await

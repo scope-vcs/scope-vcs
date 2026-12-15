@@ -9,7 +9,7 @@ use crate::db::{NativeVcsStore, begin_metadata_read_snapshot};
 use anyhow::{Context, Result};
 use scope_domain::views::ZoneId;
 use sea_orm::{ConnectionTrait, DatabaseTransaction, QueryResult, Value};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 mod references;
@@ -137,10 +137,19 @@ pub struct Inline {
     pub bytes: Vec<u8>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct SlabMember {
+    pub size: u64,
+    pub frame_index: Option<i32>,
+    pub frame_offset: Option<i32>,
+}
+
 pub struct Slab {
     pub record: NativeSlabRecord,
     pub key_version: u32,
-    pub members: BTreeMap<String, u64>,
+    pub wrapped_key: Option<Vec<u8>>,
+    pub frame_table: Option<Vec<u8>>,
+    pub members: BTreeMap<String, SlabMember>,
     pub retired: bool,
 }
 
@@ -189,16 +198,25 @@ impl NativeVcsStore {
             "slabs",
             1,
             "SELECT s.*, COALESCE((
-               SELECT jsonb_object_agg(o.object_id, o.size_bytes)
+               SELECT jsonb_object_agg(
+                 o.object_id,
+                 jsonb_build_object(
+                   'size', o.size_bytes,
+                   'frame_index', CASE WHEN s.retired THEN NULL ELSE o.slab_frame_index END,
+                   'frame_offset', CASE WHEN s.retired THEN NULL ELSE o.slab_frame_offset END
+                 )
+               )
                FROM scope_vcs_objects o WHERE o.repo_id = s.repo_id AND o.zone_id = s.zone_id
                  AND (CASE WHEN s.retired THEN o.object_id = ANY(s.object_ids) ELSE o.slab_id = s.slab_id END)
              ), '{}'::jsonb) AS members FROM (
                 SELECT repo_id, incarnation_id, zone_id, slab_id, object_key, key_version,
-                       min_seq, max_seq, compressed_bytes, false AS retired, NULL::text[] AS object_ids
+                       min_seq, max_seq, compressed_bytes, wrapped_key, frame_table,
+                       false AS retired, NULL::text[] AS object_ids
                 FROM scope_vcs_slabs WHERE repo_id = $1
                 UNION ALL
                 SELECT repo_id, incarnation_id, zone_id, slab_id, object_key, key_version,
-                       min_seq, max_seq, compressed_bytes, true, object_ids
+                       min_seq, max_seq, compressed_bytes, NULL::bytea, NULL::bytea,
+                       true, object_ids
                 FROM scope_vcs_retired_slabs WHERE repo_id = $1
              ) s WHERE s.incarnation_id = $2 ORDER BY s.zone_id, s.slab_id",
             vec![repo_id.into(),report.incarnation_id.as_str().into()],
@@ -254,6 +272,8 @@ impl Snapshot {
         Ok(Some(Slab {
             record: NativeSlabRecord::from_row(&row)?,
             key_version: u32::try_from(row.col::<i16>("key_version")?)?,
+            wrapped_key: row.col("wrapped_key")?,
+            frame_table: row.col("frame_table")?,
             retired: row.col("retired")?,
             members: serde_json::from_value(row.col("members")?)?,
         }))

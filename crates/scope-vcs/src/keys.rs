@@ -161,9 +161,30 @@ fn storage_path_hash(parts: &[&[u8]]) -> String {
     hex::encode(&digest[..16])
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct WrappedSlabKey {
     pub(crate) ciphertext: [u8; WRAPPED_KEY_BYTES],
     pub(crate) nonce: [u8; NONCE_BYTES],
+}
+
+impl WrappedSlabKey {
+    pub(crate) fn encode(&self) -> [u8; WRAPPED_KEY_BYTES + NONCE_BYTES] {
+        let mut out = [0_u8; WRAPPED_KEY_BYTES + NONCE_BYTES];
+        out[..WRAPPED_KEY_BYTES].copy_from_slice(&self.ciphertext);
+        out[WRAPPED_KEY_BYTES..].copy_from_slice(&self.nonce);
+        out
+    }
+
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, VcsError> {
+        if bytes.len() != WRAPPED_KEY_BYTES + NONCE_BYTES {
+            return Err(VcsError::Malformed("wrapped slab key"));
+        }
+        let mut ciphertext = [0_u8; WRAPPED_KEY_BYTES];
+        let mut nonce = [0_u8; NONCE_BYTES];
+        ciphertext.copy_from_slice(&bytes[..WRAPPED_KEY_BYTES]);
+        nonce.copy_from_slice(&bytes[WRAPPED_KEY_BYTES..]);
+        Ok(Self { ciphertext, nonce })
+    }
 }
 
 pub(crate) struct SlabKey([u8; KEY_BYTES]);

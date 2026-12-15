@@ -5,7 +5,8 @@ use crate::{
     keys::{SlabKey, TAG_BYTES, ZoneKek},
     slab_format::{
         FrameEntry, SLAB_ID_BYTES, SlabFooter, SlabHeader, SlabIndex, SlabObjectLocation,
-        frame_aad, frame_nonce, index_aad, index_nonce, wrap_aad,
+        WRAPPED_SLAB_KEY_BYTES, encode_frame_table, frame_aad, frame_nonce, index_aad, index_nonce,
+        wrap_aad,
     },
 };
 use std::collections::BTreeMap;
@@ -17,12 +18,16 @@ const TARGET_FRAME_BYTES: usize = 256 * 1024;
 pub struct SealedSlab {
     pub slab_id: [u8; SLAB_ID_BYTES],
     pub key_version: u32,
+    pub wrapped_key: [u8; WRAPPED_SLAB_KEY_BYTES],
+    pub frame_table: Vec<u8>,
+    pub locations: BTreeMap<ObjectId, SlabObjectLocation>,
     pub bytes: Vec<u8>,
 }
 
 pub struct SlabWriter {
     slab_id: [u8; SLAB_ID_BYTES],
     key_version: u32,
+    wrapped_key: [u8; WRAPPED_SLAB_KEY_BYTES],
     key: SlabKey,
     out: Vec<u8>,
     frame: Vec<u8>,
@@ -36,6 +41,7 @@ impl SlabWriter {
         let slab_id = random_bytes()?;
         let key = SlabKey::generate()?;
         let wrapped_key = key.wrap(kek, &wrap_aad(&slab_id, kek.zone(), kek.key_version()))?;
+        let wrapped_key_bytes = wrapped_key.encode();
         let header = SlabHeader {
             slab_id,
             key_version: kek.key_version(),
@@ -44,6 +50,7 @@ impl SlabWriter {
         Ok(Self {
             slab_id,
             key_version: kek.key_version(),
+            wrapped_key: wrapped_key_bytes,
             key,
             out: header.encode(),
             frame: Vec::with_capacity(TARGET_FRAME_BYTES),
@@ -121,9 +128,12 @@ impl SlabWriter {
             .map_err(|_| VcsError::Malformed("slab frame count"))?;
         let object_count = u32::try_from(self.objects.len())
             .map_err(|_| VcsError::Malformed("slab object count"))?;
+        let frames = std::mem::take(&mut self.frames);
+        let frame_table = encode_frame_table(&frames);
+        let locations = std::mem::take(&mut self.objects);
         let index = SlabIndex {
-            frames: std::mem::take(&mut self.frames),
-            objects: std::mem::take(&mut self.objects).into_iter().collect(),
+            frames,
+            objects: locations.iter().map(|(&id, &loc)| (id, loc)).collect(),
         };
         let plaintext = pack(&index.encode())?;
         let footer = SlabFooter {
@@ -144,6 +154,9 @@ impl SlabWriter {
         Ok(SealedSlab {
             slab_id: self.slab_id,
             key_version: self.key_version,
+            wrapped_key: self.wrapped_key,
+            frame_table,
+            locations,
             bytes: self.out,
         })
     }

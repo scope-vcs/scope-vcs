@@ -11,6 +11,8 @@ commands:
   plan                        print the pending migration plan as JSON (read-only)
   verify                      require the exact migration ledger (read-only)
   native-check OWNER/REPO     verify native history and objects as JSON (read-only)
+  native-backfill-slab-locations OWNER/REPO [--limit N]
+                              populate missing slab/frame location metadata for one repository
   native-restore-help         show the recovery runbook and synthetic drill command
   apply                       apply all pending migrations
   help                        show this help
@@ -147,6 +149,25 @@ async fn main() -> anyhow::Result<()> {
             anyhow::bail!(USAGE);
         }
         return api::native_integrity::run(maintenance_database_url()?, &repo).await;
+    }
+    if command == "native-backfill-slab-locations" {
+        let repo = args
+            .next()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow::anyhow!(USAGE))?;
+        let mut limit = api::native_slab_backfill::DEFAULT_BACKFILL_LIMIT;
+        while let Some(flag) = args.next() {
+            match flag.as_str() {
+                "--limit" => {
+                    let raw = args.next().ok_or_else(|| anyhow::anyhow!(USAGE))?;
+                    limit = raw
+                        .parse::<u64>()
+                        .map_err(|error| anyhow::anyhow!("invalid --limit value: {error}"))?;
+                }
+                _ => anyhow::bail!(USAGE),
+            }
+        }
+        return api::native_slab_backfill::run(maintenance_database_url()?, &repo, limit).await;
     }
     if args.next().is_some() {
         anyhow::bail!(USAGE);

@@ -74,7 +74,8 @@ tokio::task_local! {
 
 pub(crate) use merge::retargeted_child_conflicts;
 pub(crate) use requests::{child_facts as stack_child_facts, current_policy};
-pub(crate) use slab_reads::SlabReads;
+pub(crate) use slab_reads::{SlabRangeReadPolicy, SlabReads, load_slab_directory_for_backfill};
+pub(crate) use storage::SlabRef;
 
 pub(crate) async fn load_dependency_objects(
     state: &AppState,

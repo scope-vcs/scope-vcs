@@ -27,7 +27,12 @@ export const loadRepoFile = createServerFn({ method: 'GET' })
   .validator(parseRepoFileInput)
   .handler(async ({ data }): Promise<RepoFileLoadResult> => {
     try {
-      return { file: await loadRepoFileForRequest(data, getRequest().signal), status: 'ready' }
+      const prepared = await loadRepoFileForRequest(data, getRequest().signal)
+      return {
+        file: prepared.file,
+        ...(prepared.pendingHighlight ? { pendingHighlight: prepared.pendingHighlight } : {}),
+        status: 'ready',
+      }
     } catch (error) {
       if (isNotFoundError(error)) return { status: 'missing' }
       if (

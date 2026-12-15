@@ -1,4 +1,4 @@
-pub(super) use super::slab_reads::open_slab;
+pub(super) use super::slab_reads::{SlabReadMode, open_slab};
 use super::{access::NativeRepo, objects::ZoneObjects};
 use crate::{error::ApiError, state::AppState};
 use axum::body::Bytes;
@@ -7,7 +7,7 @@ use scope_domain::views::ZoneId;
 use scope_postgres::{
     db::{
         NativeObjectLocation, NativeObjectPayload, NativeObjectWrite, NativePendingSlab,
-        NativeSlabWrite, NativeStoredObject,
+        NativeSlabObjectHint, NativeSlabObjectWrite, NativeSlabWrite, NativeStoredObject,
     },
     error::{PostgresError, PostgresErrorKind},
 };
@@ -47,34 +47,59 @@ impl NativeRepo {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct SlabRef {
-    pub(super) zone: ZoneId,
-    pub(super) slab_id: String,
-    pub(super) object_key: String,
+pub(crate) struct SlabRef {
+    pub(crate) zone: ZoneId,
+    pub(crate) slab_id: String,
+    pub(crate) object_key: String,
+    pub(crate) compressed_bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct WantedSlabObject {
+    pub(super) object_id: ObjectId,
+    pub(super) size_bytes: u64,
+    pub(super) direct: Option<NativeSlabObjectHint>,
+}
+
+impl WantedSlabObject {
+    pub(super) fn plain(object_id: ObjectId) -> Self {
+        Self {
+            object_id,
+            size_bytes: 0,
+            direct: None,
+        }
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Located {
     pub(super) inline: BTreeMap<ObjectId, Vec<u8>>,
-    pub(super) slabs: BTreeMap<SlabRef, Vec<ObjectId>>,
+    pub(super) slabs: BTreeMap<SlabRef, Vec<WantedSlabObject>>,
 }
 
 impl Located {
-    fn add_slab(&mut self, object: NativeStoredObject) -> Result<(), NativeStoredObject> {
+    fn add_slab(&mut self, object: NativeStoredObject) -> Option<NativeStoredObject> {
         let NativeObjectLocation::Slab {
             slab_id,
             object_key,
+            compressed_bytes,
+            direct,
         } = object.location
         else {
-            return Err(object);
+            return Some(object);
         };
         let slab = SlabRef {
             zone: object.zone,
             slab_id,
             object_key,
+            compressed_bytes,
         };
-        self.slabs.entry(slab).or_default().push(object.object_id);
-        Ok(())
+        self.slabs.entry(slab).or_default().push(WantedSlabObject {
+            object_id: object.object_id,
+            size_bytes: object.size_bytes,
+            direct: direct.map(|hint| *hint),
+        });
+        None
     }
 }
 
@@ -204,15 +229,25 @@ async fn stage_slabs(
         let sealed = blocking("slab task failed", move || seal_slabs(&kek, objects))
             .await?
             .map_err(vcs_error)?;
-        for (slab, ids) in sealed {
+        for mut slab in sealed {
+            let locations = std::mem::take(&mut slab.locations);
             let write = upload_slab(state, repo, &zone, slab).await?;
             staged
                 .objects
-                .extend(ids.into_iter().map(|object_id| NativeObjectWrite {
-                    zone: zone.clone(),
-                    object_id,
-                    size_bytes: sizes.get(&object_id).copied().unwrap_or(0),
-                    payload: NativeObjectPayload::Slab(write.slab_id.clone()),
+                .extend(locations.into_iter().map(|(object_id, location)| {
+                    NativeObjectWrite {
+                        zone: zone.clone(),
+                        object_id,
+                        size_bytes: sizes
+                            .get(&object_id)
+                            .copied()
+                            .unwrap_or(u64::from(location.length)),
+                        payload: NativeObjectPayload::Slab(NativeSlabObjectWrite {
+                            slab_id: write.slab_id.clone(),
+                            frame_index: location.frame_index,
+                            offset_in_frame: location.offset_in_frame,
+                        }),
+                    }
                 }));
             staged.slabs.push(write);
         }
@@ -256,6 +291,8 @@ pub(super) async fn upload_slab(
         object_key,
         key_version: slab.key_version,
         compressed_bytes,
+        wrapped_key: slab.wrapped_key,
+        frame_table: slab.frame_table,
     })
 }
 
@@ -325,19 +362,17 @@ pub(super) async fn delete_stored_slab(state: &AppState, object_key: &str) -> Re
 pub(super) fn seal_slabs(
     kek: &ZoneKek,
     objects: BTreeMap<ObjectId, Vec<u8>>,
-) -> Result<Vec<(SealedSlab, Vec<ObjectId>)>, VcsError> {
+) -> Result<Vec<SealedSlab>, VcsError> {
     let mut sealed = Vec::new();
     let mut writer = SlabWriter::new(kek)?;
-    let mut ids = Vec::new();
     for (id, bytes) in objects {
         if writer.should_seal() {
             let full = std::mem::replace(&mut writer, SlabWriter::new(kek)?);
-            sealed.push((full.seal()?, std::mem::take(&mut ids)));
+            sealed.push(full.seal()?);
         }
         writer.append(id, &bytes)?;
-        ids.push(id);
     }
-    sealed.push((writer.seal()?, ids));
+    sealed.push(writer.seal()?);
     Ok(sealed)
 }
 
@@ -351,7 +386,7 @@ pub(super) async fn locate(
     let mut located = Located::default();
     let mut inline = Vec::new();
     for object in stored {
-        if let Err(object) = located.add_slab(object) {
+        if let Some(object) = located.add_slab(object) {
             inline.push((object.zone, object.object_id));
         }
     }
@@ -388,7 +423,7 @@ pub(super) async fn locate(
             .stored_objects(repo_id, std::slice::from_ref(&zone), &ids, published_only)
             .await?
         {
-            if located.add_slab(object).is_err() {
+            if located.add_slab(object).is_some() {
                 return Err(ApiError::internal_message(
                     "a native object changed storage during the read",
                 ));
@@ -438,12 +473,50 @@ pub(super) async fn load_objects(
     load_zone_objects(state, source, ids, max_bytes, published_only).await
 }
 
+pub(super) async fn load_web_objects(
+    state: &AppState,
+    repo: &NativeRepo,
+    ids: &[ObjectId],
+    max_bytes: u64,
+    published_only: bool,
+) -> Result<BTreeMap<ObjectId, Vec<u8>>, ApiError> {
+    let source = (repo.incarnation(), repo.zones.as_slice());
+    load_zone_objects_with_mode(
+        state,
+        source,
+        ids,
+        max_bytes,
+        published_only,
+        SlabReadMode::WebFile,
+    )
+    .await
+}
+
 pub(super) async fn load_zone_objects(
+    state: &AppState,
+    source: (Incarnation<'_>, &[ZoneId]),
+    ids: &[ObjectId],
+    max_bytes: u64,
+    published_only: bool,
+) -> Result<BTreeMap<ObjectId, Vec<u8>>, ApiError> {
+    load_zone_objects_with_mode(
+        state,
+        source,
+        ids,
+        max_bytes,
+        published_only,
+        SlabReadMode::Standard,
+    )
+    .await
+}
+
+async fn load_zone_objects_with_mode(
     state: &AppState,
     (repo, zones): (Incarnation<'_>, &[ZoneId]),
     ids: &[ObjectId],
     max_bytes: u64,
     published_only: bool,
+    read_mode: SlabReadMode,
 ) -> Result<BTreeMap<ObjectId, Vec<u8>>, ApiError> {
     let stored = state
         .metadata
@@ -473,7 +546,7 @@ pub(super) async fn load_zone_objects(
     let located = locate(state, repo, chosen.into_values().collect(), published_only).await?;
     let mut loaded = located.inline;
     let mut reads = stream::iter(located.slabs)
-        .map(|(slab, wanted)| async move { open_slab(state, repo, &slab, wanted, false).await })
+        .map(|(slab, wanted)| async move { open_slab(state, repo, &slab, wanted, read_mode).await })
         .buffer_unordered(4);
     while let Some(objects) = reads.try_next().await? {
         loaded.extend(objects);

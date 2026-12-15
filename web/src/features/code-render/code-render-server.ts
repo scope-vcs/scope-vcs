@@ -25,9 +25,12 @@ function createCodeRenderers() {
   REVIEW_FILE_DIFF_MAX_CONCURRENT_RENDERS + REPO_FILE_HIGHLIGHT_LIMITS.maxConcurrentRenders,
   CODE_RENDER_STARTUP_DEADLINE_MS)
   return {
-    highlightRepoFile: createRepoFileHighlighter({ isolatedRender }),
+    prepareRepoFileHighlight: createRepoFileHighlighter({ isolatedRender }),
     renderReviewFileDiff: createReviewFileDiffRenderer({ isolatedRender }),
   }
 }
 
-export const { highlightRepoFile, renderReviewFileDiff } = host[renderersKey] ??= createCodeRenderers()
+export const {
+  prepareRepoFileHighlight,
+  renderReviewFileDiff,
+} = host[renderersKey] ??= createCodeRenderers()

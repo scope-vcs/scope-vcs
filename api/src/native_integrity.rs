@@ -11,7 +11,7 @@ use scope_vcs::{
 use std::sync::Arc;
 use tokio::io::AsyncReadExt;
 
-fn backend() -> anyhow::Result<Arc<dyn ObjectBackend>> {
+pub(crate) fn backend() -> anyhow::Result<Arc<dyn ObjectBackend>> {
     #[cfg(feature = "local-dev")]
     if crate::dev::is_local_dev_env() {
         let root = crate::config::data_dir(&crate::config::git_repo_root());
@@ -261,13 +261,45 @@ async fn check_slab<'a>(
         report.corrupt.record(format!("{label} identity"));
         return;
     }
+    if !slab.retired {
+        if let Some(wrapped_key) = slab.wrapped_key.as_deref()
+            && wrapped_key != reader.directory().wrapped_key()
+        {
+            report
+                .corrupt
+                .record(format!("{label} wrapped key metadata"));
+        }
+        if let Some(frame_table) = slab.frame_table.as_deref()
+            && frame_table != reader.directory().frame_table().as_slice()
+        {
+            report
+                .corrupt
+                .record(format!("{label} frame table metadata"));
+        }
+    }
     let result = reader.visit_blobs(|id, bytes| {
         if blob_id(bytes) != id {
             report.corrupt.record(format!("{label} blob {id} hash"));
         }
         match slab.members.remove(&id.to_hex()) {
-            Some(size) if size != bytes.len() as u64 => {
-                report.corrupt.record(format!("{label} blob {id} size"))
+            Some(member) => {
+                if member.size != bytes.len() as u64 {
+                    report.corrupt.record(format!("{label} blob {id} size"));
+                }
+                if !slab.retired
+                    && let (Some(frame_index), Some(frame_offset)) =
+                        (member.frame_index, member.frame_offset)
+                {
+                    let matches = reader.locate(&id).is_some_and(|loc| {
+                        i32::try_from(loc.frame_index).ok() == Some(frame_index)
+                            && i32::try_from(loc.offset_in_frame).ok() == Some(frame_offset)
+                    });
+                    if !matches {
+                        report
+                            .corrupt
+                            .record(format!("{label} blob {id} location metadata"));
+                    }
+                }
             }
             None if !slab.retired => report.unreferenced.record(format!("{label} member {id}")),
             _ => {}

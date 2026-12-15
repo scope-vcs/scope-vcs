@@ -152,7 +152,7 @@ pub(super) async fn rendered(
         ..repo.clone()
     };
     let ids = [entry.object_id];
-    let loaded = storage::load_objects(state, &source, &ids, entry.size_bytes, published_only);
+    let loaded = storage::load_web_objects(state, &source, &ids, entry.size_bytes, published_only);
     let bytes = loaded
         .await?
         .remove(&entry.object_id)

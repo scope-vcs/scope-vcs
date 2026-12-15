@@ -1,5 +1,5 @@
 import { createApiClient, clerkApiTokenTemplate, getPublicApiConnection } from '@/api/client'
-import { highlightRepoFile } from '@/features/code-render/code-render-server'
+import { prepareRepoFileHighlight } from '@/features/code-render/code-render-server'
 import { arrayOf, stripTrailingSlash } from './http'
 import { apiPath } from './paths'
 import type { RepositoryVersionSearch } from '../features/repo-detail/repository-version'
@@ -81,7 +81,7 @@ export async function loadRepoFileForRequest(
     RepoFileContentResponseValidator,
     { auth: 'optional', signal },
   )
-  return highlightRepoFile(file, signal)
+  return prepareRepoFileHighlight(file, signal)
 }
 
 export async function loadRepoDependencyFileForRequest(

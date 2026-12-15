@@ -1,14 +1,16 @@
 use super::rows::NativeRowExt;
 use super::{
     commit::{NativeSlabWrite, clear_pending_slabs, fence_repository},
+    object_rows::{frame_index_col, frame_offset_col},
     reads::PUBLISHED,
     rows::{NativeSlabRecord, SLAB_COLUMNS},
 };
 use crate::db::{sql::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::{db::NativeVcsStore, error::PostgresError};
 use scope_domain::views::ZoneId;
-use scope_vcs::ObjectId;
+use scope_vcs::{FRAME_ENTRY_BYTES, ObjectId, SlabObjectLocation};
 use sea_orm::{ConnectionTrait, TransactionTrait};
+use std::collections::BTreeMap;
 
 const RECLAIM_BATCH: i64 = 256;
 const SLAB_KEY_PATTERN: &str = "^vcs/slabs/v1/([0-9a-f]{32}/){3}[0-9a-f]{32}[.]slab$";
@@ -91,21 +93,33 @@ impl NativeVcsStore {
         repo_id: &str,
         incarnation_id: &str,
         slab: &NativeSlabWrite,
-        ids: &[ObjectId],
+        locations: &BTreeMap<ObjectId, SlabObjectLocation>,
     ) -> Result<(), PostgresError> {
         let key_version = i16::try_from(slab.key_version)
             .map_err(|_| PostgresError::invalid_input("slab key version is out of range"))?;
-        let hex = ids.iter().map(ObjectId::to_hex).collect::<Vec<_>>();
+        if !slab.frame_table.len().is_multiple_of(FRAME_ENTRY_BYTES) {
+            return Err(PostgresError::invalid_input(
+                "slab frame table length is invalid",
+            ));
+        }
+        let mut hex = Vec::with_capacity(locations.len());
+        let mut frame_indices = Vec::with_capacity(locations.len());
+        let mut frame_offsets = Vec::with_capacity(locations.len());
+        for (id, loc) in locations {
+            hex.push(id.to_hex());
+            frame_indices.push(frame_index_col(loc.frame_index)?);
+            frame_offsets.push(frame_offset_col(loc.offset_in_frame)?);
+        }
         let tx = self.begin_locked(repo_id, "compact_inline").await?;
         fence_repository(&tx, repo_id, incarnation_id, None).await?;
         tx.pg_exec(
             "INSERT INTO scope_vcs_slabs (
                 repo_id, incarnation_id, zone_id, slab_id, object_key, key_version, min_seq,
-                max_seq, compressed_bytes, created_at_unix
+                max_seq, compressed_bytes, created_at_unix, wrapped_key, frame_table
              )
              SELECT $1, $8, $2, $3, $4, $5,
                     COALESCE(MIN(version.zone_seq), 0), COALESCE(MAX(version.zone_seq), 0),
-                    $6, EXTRACT(EPOCH FROM now())::BIGINT
+                    $6, EXTRACT(EPOCH FROM now())::BIGINT, $9, $10
              FROM scope_vcs_path_versions version
              WHERE version.repo_id = $1 AND version.zone_id = $2
                AND version.object_id = ANY($7::text[])",
@@ -118,25 +132,34 @@ impl NativeVcsStore {
                 slab.compressed_bytes.to_i64("slab size")?.into(),
                 hex.clone().into(),
                 incarnation_id.into(),
+                slab.wrapped_key.to_vec().into(),
+                slab.frame_table.clone().into(),
             ],
         )
         .await?;
         let moved = tx
             .pg_exec(
-                "UPDATE scope_vcs_objects
-                 SET storage_kind = 'slab', slab_id = $3, inline_bytes = NULL
-                 WHERE repo_id = $1 AND zone_id = $2 AND storage_kind = 'inline'
-                   AND object_id = ANY($4::text[])",
+                "UPDATE scope_vcs_objects AS object
+                 SET storage_kind = 'slab', slab_id = $3, inline_bytes = NULL,
+                     slab_frame_index = loc.frame_index,
+                     slab_frame_offset = loc.offset_in_frame
+                 FROM unnest($4::text[], $5::integer[], $6::integer[])
+                      AS loc(object_id, frame_index, offset_in_frame)
+                 WHERE object.repo_id = $1 AND object.zone_id = $2
+                   AND object.storage_kind = 'inline'
+                   AND object.object_id = loc.object_id",
                 vec![
                     repo_id.into(),
                     slab.zone.as_str().into(),
                     slab.slab_id.as_str().into(),
                     hex.into(),
+                    frame_indices.into(),
+                    frame_offsets.into(),
                 ],
             )
             .await?
             .rows_affected();
-        if moved != ids.len() as u64 {
+        if moved != locations.len() as u64 {
             return Err(PostgresError::conflict(
                 "inline objects changed while they were being compacted",
             ));

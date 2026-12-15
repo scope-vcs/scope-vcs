@@ -239,7 +239,9 @@ impl AppState {
             repo_events: RepoChangeBus::default(),
             dependency_cache: Arc::default(),
             retargets: Arc::default(),
-            slab_reads: Arc::new(crate::vcs::SlabReads::new(true)),
+            slab_reads: Arc::new(crate::vcs::SlabReads::new(
+                crate::vcs::SlabRangeReadPolicy::Enabled,
+            )),
             data_dir: Arc::new(data_dir),
             _test_data_dir: Some(test_data_dir),
             ..self.clone()

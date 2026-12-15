@@ -1,19 +1,168 @@
 use crate::{
-    compression::{decode, unpack},
+    compression::{FrameEncoding, decode, unpack},
     error::VcsError,
     id::{ObjectId, blob_id},
-    keys::{SlabKey, TAG_BYTES, ZoneKek},
+    keys::{SlabKey, TAG_BYTES, WrappedSlabKey, ZoneKek},
     slab_format::{
         FOOTER_BYTES, FrameEntry, HEADER_BYTES, SLAB_ID_BYTES, SlabFooter, SlabHeader, SlabIndex,
-        SlabObjectLocation, frame_aad, frame_nonce, index_aad, index_nonce, wrap_aad,
+        SlabObjectLocation, WRAPPED_SLAB_KEY_BYTES, encode_frame_table, frame_aad, frame_nonce,
+        index_aad, index_nonce, wrap_aad,
     },
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
+    sync::Arc,
 };
 
 const MAX_FRAME_RANGES: usize = 8;
+
+#[derive(Clone)]
+pub struct AuthenticatedFrame {
+    encoding: FrameEncoding,
+    stored: Arc<[u8]>,
+    raw_len: u32,
+}
+
+impl AuthenticatedFrame {
+    pub fn memory_bytes(&self) -> usize {
+        size_of_val(self) + self.stored.len()
+    }
+
+    fn decode(&self) -> Result<Vec<u8>, VcsError> {
+        decode(self.encoding, &self.stored, self.raw_len as usize)
+    }
+
+    pub fn read_objects(
+        &self,
+        located: &[(ObjectId, SlabObjectLocation)],
+    ) -> Result<BTreeMap<ObjectId, Vec<u8>>, VcsError> {
+        for (_, location) in located {
+            let end = u64::from(location.offset_in_frame) + u64::from(location.length);
+            if end > u64::from(self.raw_len) {
+                return Err(VcsError::Integrity("slab object bounds"));
+            }
+        }
+        let raw = self.decode()?;
+        let mut objects = BTreeMap::new();
+        for &(id, location) in located {
+            let payload = slice_object(&raw, &location)?;
+            if blob_id(&payload) != id {
+                return Err(VcsError::Integrity("slab blob"));
+            }
+            objects.insert(id, payload);
+        }
+        Ok(objects)
+    }
+}
+
+pub fn validate_frame_bounds(frame: FrameEntry, total_bytes: u64) -> Result<Range<u64>, VcsError> {
+    if frame.offset < HEADER_BYTES as u64 || frame.stored_len < TAG_BYTES as u32 {
+        return Err(VcsError::Integrity("slab frame layout"));
+    }
+    let end = frame
+        .offset
+        .checked_add(u64::from(frame.stored_len))
+        .ok_or(VcsError::Integrity("slab frame layout"))?;
+    let min_total = end
+        .checked_add(TAG_BYTES as u64 + FOOTER_BYTES as u64)
+        .ok_or(VcsError::Integrity("slab frame layout"))?;
+    if min_total > total_bytes {
+        return Err(VcsError::Integrity("slab frame layout"));
+    }
+    Ok(frame.offset..end)
+}
+
+pub fn direct_frame_ranges(
+    frames: &BTreeMap<u32, FrameEntry>,
+    total_bytes: u64,
+) -> Result<Option<Vec<Range<u64>>>, VcsError> {
+    if frames.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    let mut ordered = Vec::with_capacity(frames.len());
+    for &frame in frames.values() {
+        ordered.push(validate_frame_bounds(frame, total_bytes)?);
+    }
+    ordered.sort_unstable_by_key(|range| (range.start, range.end));
+    let mut ranges: Vec<Range<u64>> = Vec::new();
+    for range in ordered {
+        if let Some(previous) = ranges.last_mut() {
+            if range.start < previous.end {
+                return Err(VcsError::Integrity("slab frame layout"));
+            }
+            if previous.end == range.start {
+                previous.end = range.end;
+                continue;
+            }
+        }
+        ranges.push(range);
+    }
+    let selected_bytes: u64 = ranges.iter().map(|range| range.end - range.start).sum();
+    let frame_bytes = total_bytes.saturating_sub(HEADER_BYTES as u64 + FOOTER_BYTES as u64);
+    let dense = frames.len() > 1 && selected_bytes >= frame_bytes.div_ceil(2);
+    Ok((!dense && ranges.len() <= MAX_FRAME_RANGES).then_some(ranges))
+}
+
+pub struct DirectSlabReader {
+    slab_id: [u8; SLAB_ID_BYTES],
+    key: SlabKey,
+    total_bytes: u64,
+}
+
+impl DirectSlabReader {
+    pub fn open(
+        slab_id: [u8; SLAB_ID_BYTES],
+        wrapped_key: &[u8],
+        total_bytes: u64,
+        kek: &ZoneKek,
+    ) -> Result<Self, VcsError> {
+        if total_bytes < HEADER_BYTES as u64 + TAG_BYTES as u64 + FOOTER_BYTES as u64 {
+            return Err(VcsError::Malformed("slab length"));
+        }
+        let wrapped = WrappedSlabKey::decode(wrapped_key)?;
+        let key = SlabKey::unwrap(
+            kek,
+            &wrapped,
+            &wrap_aad(&slab_id, kek.zone(), kek.key_version()),
+        )?;
+        Ok(Self {
+            slab_id,
+            key,
+            total_bytes,
+        })
+    }
+
+    pub fn authenticate_frame(
+        &self,
+        index: u32,
+        frame: FrameEntry,
+        chunks: &[(u64, impl AsRef<[u8]>)],
+    ) -> Result<AuthenticatedFrame, VcsError> {
+        validate_frame_bounds(frame, self.total_bytes)?;
+        let (start, bytes) = chunks
+            .iter()
+            .rev()
+            .find(|(offset, _)| *offset <= frame.offset)
+            .ok_or(VcsError::Malformed("slab range"))?;
+        let sealed = read_range(
+            bytes.as_ref(),
+            frame.offset - start,
+            frame.stored_len as usize,
+        )?;
+        let stored = self.key.open(
+            frame_nonce(index),
+            &frame_aad(&self.slab_id, index, frame.encoding),
+            sealed,
+            "slab frame",
+        )?;
+        Ok(AuthenticatedFrame {
+            encoding: frame.encoding,
+            stored: Arc::from(stored),
+            raw_len: frame.raw_len,
+        })
+    }
+}
 
 fn read_range(bytes: &[u8], offset: u64, len: usize) -> Result<&[u8], VcsError> {
     let start = usize::try_from(offset).map_err(|_| VcsError::Malformed("slab range"))?;
@@ -25,6 +174,7 @@ fn read_range(bytes: &[u8], offset: u64, len: usize) -> Result<&[u8], VcsError> 
 
 pub struct SlabLayout {
     slab_id: [u8; SLAB_ID_BYTES],
+    wrapped_key: [u8; WRAPPED_SLAB_KEY_BYTES],
     key: SlabKey,
     footer: SlabFooter,
 }
@@ -60,9 +210,14 @@ impl SlabLayout {
         }
         Ok(Self {
             slab_id: header.slab_id,
+            wrapped_key: header.wrapped_key.encode(),
             key,
             footer,
         })
+    }
+
+    pub fn slab_id(&self) -> [u8; SLAB_ID_BYTES] {
+        self.slab_id
     }
 
     pub fn index_range(&self) -> Range<u64> {
@@ -83,6 +238,7 @@ impl SlabLayout {
         validate_index(&index, &self.footer)?;
         Ok(SlabDirectory {
             slab_id: self.slab_id,
+            wrapped_key: self.wrapped_key,
             key: self.key,
             frames: index.frames,
             objects: index.objects,
@@ -92,6 +248,7 @@ impl SlabLayout {
 
 pub struct SlabDirectory {
     slab_id: [u8; SLAB_ID_BYTES],
+    wrapped_key: [u8; WRAPPED_SLAB_KEY_BYTES],
     key: SlabKey,
     frames: Vec<FrameEntry>,
     objects: Vec<(ObjectId, SlabObjectLocation)>,
@@ -100,6 +257,18 @@ pub struct SlabDirectory {
 impl SlabDirectory {
     pub fn slab_id(&self) -> [u8; SLAB_ID_BYTES] {
         self.slab_id
+    }
+
+    pub fn wrapped_key(&self) -> [u8; WRAPPED_SLAB_KEY_BYTES] {
+        self.wrapped_key
+    }
+
+    pub fn frame_table(&self) -> Vec<u8> {
+        encode_frame_table(&self.frames)
+    }
+
+    pub fn objects(&self) -> &[(ObjectId, SlabObjectLocation)] {
+        &self.objects
     }
 
     pub fn memory_bytes(&self) -> usize {
@@ -119,25 +288,46 @@ impl SlabDirectory {
         self.locate(id).ok_or(VcsError::MissingObject(*id))
     }
 
-    pub fn frame_ranges(&self, ids: &[ObjectId]) -> Result<Option<Vec<Range<u64>>>, VcsError> {
+    pub fn frame_count(&self) -> u32 {
+        self.frames.len() as u32
+    }
+
+    pub fn object_frames(&self, ids: &[ObjectId]) -> Result<Vec<u32>, VcsError> {
         let mut selected = BTreeSet::new();
         for id in ids {
             selected.insert(self.required(id)?.frame_index);
         }
+        Ok(selected.into_iter().collect())
+    }
+
+    pub fn frame_range(&self, index: u32) -> Result<Range<u64>, VcsError> {
+        let frame = self
+            .frames
+            .get(index as usize)
+            .ok_or(VcsError::Malformed("slab frame index"))?;
+        Ok(frame.offset..frame.offset + u64::from(frame.stored_len))
+    }
+
+    pub fn ranges_for_frames(
+        &self,
+        selected: &BTreeSet<u32>,
+    ) -> Result<Option<Vec<Range<u64>>>, VcsError> {
         let selected_count = selected.len();
-        if selected_count == self.frames.len() {
+        if selected_count == 0 {
+            return Ok(Some(Vec::new()));
+        }
+        if selected_count > 1 && selected_count == self.frames.len() {
             return Ok(None);
         }
         let mut ranges: Vec<Range<u64>> = Vec::new();
-        for index in selected {
-            let frame = self.frames[index as usize];
-            let end = frame.offset + u64::from(frame.stored_len);
+        for &index in selected {
+            let range = self.frame_range(index)?;
             if let Some(previous) = ranges.last_mut()
-                && previous.end == frame.offset
+                && previous.end == range.start
             {
-                previous.end = end;
+                previous.end = range.end;
             } else {
-                ranges.push(frame.offset..end);
+                ranges.push(range);
             }
         }
         let selected_bytes: u64 = ranges.iter().map(|range| range.end - range.start).sum();
@@ -148,12 +338,20 @@ impl SlabDirectory {
         Ok((!dense && ranges.len() <= MAX_FRAME_RANGES).then_some(ranges))
     }
 
-    fn read_frame(
+    pub fn frame_ranges(&self, ids: &[ObjectId]) -> Result<Option<Vec<Range<u64>>>, VcsError> {
+        let selected: BTreeSet<u32> = self.object_frames(ids)?.into_iter().collect();
+        self.ranges_for_frames(&selected)
+    }
+
+    pub fn authenticate_frame(
         &self,
         index: u32,
         chunks: &[(u64, impl AsRef<[u8]>)],
-    ) -> Result<Vec<u8>, VcsError> {
-        let frame = self.frames[index as usize];
+    ) -> Result<AuthenticatedFrame, VcsError> {
+        let frame = *self
+            .frames
+            .get(index as usize)
+            .ok_or(VcsError::Malformed("slab frame index"))?;
         let (start, bytes) = chunks
             .iter()
             .rev()
@@ -170,7 +368,49 @@ impl SlabDirectory {
             sealed,
             "slab frame",
         )?;
-        decode(frame.encoding, &stored, frame.raw_len as usize)
+        Ok(AuthenticatedFrame {
+            encoding: frame.encoding,
+            stored: Arc::from(stored),
+            raw_len: frame.raw_len,
+        })
+    }
+
+    fn read_frame(
+        &self,
+        index: u32,
+        chunks: &[(u64, impl AsRef<[u8]>)],
+    ) -> Result<Vec<u8>, VcsError> {
+        self.authenticate_frame(index, chunks)?.decode()
+    }
+
+    pub fn read_objects_from_frames(
+        &self,
+        ids: &[ObjectId],
+        frames: &BTreeMap<u32, AuthenticatedFrame>,
+    ) -> Result<BTreeMap<ObjectId, Vec<u8>>, VcsError> {
+        let mut by_frame = BTreeMap::<u32, Vec<_>>::new();
+        for id in ids {
+            let location = self.required(id)?;
+            by_frame
+                .entry(location.frame_index)
+                .or_default()
+                .push((*id, location));
+        }
+        let mut objects = BTreeMap::new();
+        for (index, located) in by_frame {
+            let frame = frames
+                .get(&index)
+                .ok_or(VcsError::Malformed("slab range"))?;
+            let raw = frame.decode()?;
+            for (id, location) in located {
+                let payload = slice_object(&raw, &location)?;
+                if blob_id(&payload) != id {
+                    return Err(VcsError::Integrity("slab blob"));
+                }
+                objects.insert(id, payload);
+            }
+        }
+        Ok(objects)
     }
 
     pub fn read_objects(
@@ -274,6 +514,21 @@ impl<'a> SlabReader<'a> {
 
     pub fn read_objects(&self, ids: &[ObjectId]) -> Result<BTreeMap<ObjectId, Vec<u8>>, VcsError> {
         self.directory.read_objects(ids, &[(0, self.bytes)])
+    }
+
+    pub fn authenticate_all_frames(&self) -> Result<Vec<(u32, AuthenticatedFrame)>, VcsError> {
+        let chunks = [(0_u64, self.bytes)];
+        (0..self.directory.frame_count())
+            .map(|index| Ok((index, self.directory.authenticate_frame(index, &chunks)?)))
+            .collect()
+    }
+
+    pub fn directory(&self) -> &SlabDirectory {
+        &self.directory
+    }
+
+    pub fn into_directory(self) -> SlabDirectory {
+        self.directory
     }
 }
 

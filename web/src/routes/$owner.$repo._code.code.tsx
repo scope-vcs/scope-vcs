@@ -35,28 +35,30 @@ function RepoCodeRoute() {
   const navigate = useNavigate({ from: Route.fullPath })
   const { request, update } = search
   const version = useMemo(() => repositoryVersion({ request, update }), [request, update])
-  const code = useRepoCodeResources({
+  const { content, file, prepareFile, selectedPath } = useRepoCodeResources({
     file: search.file ?? null,
     params,
     repo,
     version,
   })
-  const selectedPath = code.selectedPath
   const selectFile = useCallback((path: string) => {
     const nextPath = displayRouteFilePath(path)
     if (nextPath === selectedPath) return
+    prepareFile(nextPath)
     void navigate({
       resetScroll: false,
       search: (current) => ({ ...current, file: nextPath }),
     })
-  }, [navigate, selectedPath])
+  }, [navigate, prepareFile, selectedPath])
 
   return (
     <RepoCodePage
-      {...code}
+      content={content}
+      file={file}
       onSelectFilePath={selectFile}
       params={params}
       repo={repo}
+      selectedPath={selectedPath}
       version={version}
     />
   )
