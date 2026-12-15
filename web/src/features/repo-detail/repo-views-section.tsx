@@ -3,7 +3,6 @@ import type { RepositoryMemberResponse } from '@/api/types.generated'
 import { Link } from '@tanstack/react-router'
 import { Globe, LockKeyhole, Users } from 'lucide-react'
 import { useRepoLayout, useRepoViews } from './repo-layout-context'
-import { ViewLabel } from './repo-member-permissions'
 import { viewFiles } from './repo-member-permission-model'
 import { settingsAction, SettingsLabel, settingsRow } from './repo-settings-sections'
 import type { DependencyClosureSummary } from './repository-dependency-closure-model'
@@ -41,7 +40,10 @@ export function RepositoryViewsSection({
                 title={viewFiles(view, views)}
                 to="/$owner/$repo/code"
               >
-                <SettingsLabel icon={Icon}><ViewLabel view={view} /></SettingsLabel>
+                <SettingsLabel icon={Icon}>
+                  {view.name}
+                  {view.name.toLowerCase() !== view.id && <span className="sr-only"> ({view.id})</span>}
+                </SettingsLabel>
                 <span className="grid gap-x-4 gap-y-0.5 text-[13px] text-muted-foreground max-sm:pl-[26px] sm:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)]">
                   <span className="tabular-nums">
                     {count === undefined ? viewFiles(view, views) : `${count.toLocaleString()} ${count === 1 ? 'file' : 'files'}`}
