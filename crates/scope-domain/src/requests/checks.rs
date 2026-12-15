@@ -31,7 +31,8 @@ pub use github_pull_request::{
 pub use github_push::{
     GITHUB_MAIN_DIVERGED_MESSAGE, GitHubBranch, GitHubPush, GitHubPushDestination,
     GitHubPushFailure, GitHubPushNextAttempt, GitHubPushResult, GitHubPushState, GitHubPushStatus,
-    changes_github_workflows, github_recheck_at, github_retry_at, main_publication_contains_merge,
+    changes_build_scripts, changes_github_workflows, github_recheck_at, github_retry_at,
+    main_publication_contains_merge,
 };
 pub use planning::{GitHubRequestChecks, RequestCheckPlan};
 pub use reviewer::RequestCheckReviewer;
@@ -65,6 +66,7 @@ pub struct RequestCheckEvaluation {
     pub head_oid: String,
     pub tested_oid: String,
     pub changes_github_workflows: Option<bool>,
+    pub changes_build_scripts: Option<bool>,
     pub check_commit_base: Option<CheckCommitBase>,
     pub state: RequestCheckEvaluationState,
     pub message: Option<String>,
@@ -226,6 +228,7 @@ impl RequestCheckEvaluation {
             github_repository_id: None,
             request_id,
             changes_github_workflows: None,
+            changes_build_scripts: None,
             tested_oid: head_oid.clone(),
             check_commit_base: None,
             head_oid,

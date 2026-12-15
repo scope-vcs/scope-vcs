@@ -3,8 +3,8 @@ use super::{
     responses::{git_oid_response, optional_git_oid_response},
 };
 use crate::{
-    auth::Viewer, error::ApiError, persistence::unix_now, state::AppState,
-    use_cases::request_checks,
+    after_commit::AfterCommit, auth::Viewer, error::ApiError, persistence::unix_now,
+    state::AppState, use_cases::request_checks,
 };
 use axum::{
     Json,
@@ -21,12 +21,14 @@ use scope_domain::{
     github::workflow_jobs::github_run_visible,
     repository::access::RepositoryAccess,
     requests::{
-        GitHubBranch, GitHubPullRequest, GitHubPullRequestStatus, GitHubPullRequestStatusState,
-        GitHubPushStatus, RequestCheck, RequestCheckResults, RequestCheckReviewer, RequestViewer,
+        AuthorRecord, GitHubBranch, GitHubPullRequest, GitHubPullRequestStatus,
+        GitHubPullRequestStatusState, GitHubPushStatus, RequestCheck, RequestCheckEvaluationState,
+        RequestCheckResults, RequestCheckReviewer, RequestViewer, request_actor_role,
         request_checks_message, request_mergeability,
     },
 };
 use scope_postgres::db::GitHubWorkflowRunReference;
+use scope_product_analytics::{ProductEvent, RequestAudienceCategory, RequestChecksApproval};
 use std::collections::HashMap;
 
 pub(crate) async fn get_request_checks(
@@ -64,6 +66,32 @@ pub(crate) async fn approve_request_checks(
     .await?;
     request_checks::publish_request_checks_change(&state, &repo.incarnation(), &mutation).await;
     let snapshot = actor.snapshot(&state).await?;
+    let author_merged_count = match snapshot.author_record {
+        Some(AuthorRecord::History(history)) => history.merged,
+        Some(AuthorRecord::FirstRequest) | None => 0,
+    };
+    let audience = if &actor.request.view == repo.views.full() {
+        RequestAudienceCategory::Full
+    } else if repo.views.anyone() == Some(&actor.request.view) {
+        RequestAudienceCategory::Public
+    } else {
+        RequestAudienceCategory::Custom
+    };
+    state.after_commit([AfterCommit::Analytics(
+        ProductEvent::request_checks_approved(RequestChecksApproval {
+            actor_user_id: &actor.user.id,
+            repository_id: repo.incarnation().incarnation_id(),
+            request_id: &actor.request.id,
+            audience,
+            actor_role: request_actor_role(repo.access.clone()),
+            wait_seconds: mutation.approval_wait_secs.unwrap_or(0),
+            author_merged_count,
+            changes_github_workflows: mutation.evaluation.changes_github_workflows.unwrap_or(true),
+            changes_build_scripts: mutation.evaluation.changes_build_scripts.unwrap_or(true),
+            conflicted_on_approval: mutation.evaluation.state
+                == RequestCheckEvaluationState::ConfigurationError,
+        }),
+    )]);
     snapshot_response(
         &state,
         &snapshot,
@@ -128,6 +156,7 @@ pub(crate) fn snapshot_response(
             review_bots,
             review_bots_enforced,
             changes_github_workflows: false,
+            changes_build_scripts: false,
             private_request_on_public_github,
             mergeability,
         });
@@ -140,12 +169,30 @@ pub(crate) fn snapshot_response(
     let changes_github_workflows = RequestCheckReviewer::may_review(&access, views)
         && evaluation.asks_github()
         && evaluation.changes_github_workflows.unwrap_or(true);
-    let check_runs = if github_connection.as_ref().is_some_and(|connection| {
-        state.github.is_some() && github_run_visible(&access, views, connection.visibility, true)
-    }) {
+    let changes_build_scripts = RequestCheckReviewer::may_review(&access, views)
+        && evaluation.asks_github()
+        && evaluation.changes_build_scripts.unwrap_or(true);
+    let matching_connection = github_connection.as_ref().filter(|connection| {
+        connection.is_connected()
+            && evaluation.github_repository_id == Some(connection.github_repository_id)
+    });
+    let github_checks_visible = match matching_connection {
+        Some(connection) => github_run_visible(&access, views, connection.visibility, true),
+        None => access.ensure_run_reader(views).is_ok(),
+    };
+    let check_runs = if github_checks_visible && state.github.is_some() {
         &snapshot.github_runs
     } else {
         &HashMap::new()
+    };
+    let checks = if github_checks_visible {
+        evaluation
+            .checks
+            .iter()
+            .map(|check| check_response(check, &evaluation.tested_oid, results, check_runs))
+            .collect()
+    } else {
+        Vec::new()
     };
     Ok(RequestChecksResponse {
         request_id: request.id.clone(),
@@ -153,17 +200,14 @@ pub(crate) fn snapshot_response(
         state: Some(evaluation.state.into()),
         outcome: outcome.into(),
         message: request_checks_message(evaluation, results, latest_push.as_ref(), now_unix),
-        checks: evaluation
-            .checks
-            .iter()
-            .map(|check| check_response(check, &evaluation.tested_oid, results, check_runs))
-            .collect(),
+        checks,
         can_approve,
         github_push,
         github_pull_request,
         review_bots,
         review_bots_enforced,
         changes_github_workflows,
+        changes_build_scripts,
         private_request_on_public_github,
         mergeability,
     })

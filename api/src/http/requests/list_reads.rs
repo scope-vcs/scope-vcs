@@ -6,16 +6,19 @@ use crate::{
     state::AppState,
     use_cases::{
         github::review_bot_statuses::reviews_outcomes,
-        request_checks::{GatedHead, checks_outcomes},
+        request_checks::{GatedHead, RequestChecksHeadSummary, checks_summaries},
         request_diff_stats::readable_request_diff_stats,
     },
 };
+use scope_api_contract::RequestCheckTriageResponse;
 use scope_domain::{
+    github::connection::GitHubRepositoryVisibility,
     repository::access::RepositoryAccessContext,
     requests::{
-        DiffStat, RequestChecksOutcome, RequestReviewsOutcome, RequestStackParent,
-        RequestStackStatus, RequestViewMains, RequestViewer,
+        DiffStat, RequestCheckReviewer, RequestChecksOutcome, RequestReviewsOutcome,
+        RequestStackParent, RequestStackStatus, RequestViewMains, RequestViewer,
     },
+    views::ViewId,
 };
 use scope_postgres::db::RequestListRow;
 use std::collections::{BTreeMap, HashMap};
@@ -23,7 +26,8 @@ use std::collections::{BTreeMap, HashMap};
 pub(crate) struct RequestListReads {
     current_main_oid: Option<String>,
     view_mains: RequestViewMains,
-    checks: HashMap<String, RequestChecksOutcome>,
+    checks: HashMap<String, RequestChecksHeadSummary>,
+    public_github: bool,
     reviews: HashMap<String, RequestReviewsOutcome>,
     parents: BTreeMap<String, RequestStackParent>,
     retargets: HashMap<String, RequestStackStatus>,
@@ -42,8 +46,9 @@ impl RequestListReads {
             .filter_map(GatedHead::of_row)
             .collect::<Vec<_>>();
         let request_ids = rows.iter().map(|row| row.id.clone()).collect::<Vec<_>>();
+        let may_review_checks = RequestCheckReviewer::may_review(&repo.access, &repo.views);
         let requests = state.metadata.requests();
-        let (current_main_oid, view_mains, checks, reviews, parents, diff_stats) = tokio::try_join!(
+        let (current_main_oid, view_mains, checks, public_github, reviews, parents, diff_stats) = tokio::try_join!(
             async {
                 if rows.is_empty() {
                     Ok::<_, ApiError>(None)
@@ -52,7 +57,21 @@ impl RequestListReads {
                 }
             },
             async { Ok::<_, ApiError>(requests.request_view_mains(&repo.record.id).await?) },
-            checks_outcomes(state, &repo.record.id, &heads),
+            checks_summaries(state, &repo.record.id, &heads),
+            async {
+                if heads.is_empty() || !may_review_checks {
+                    return Ok::<_, ApiError>(false);
+                }
+                Ok(state
+                    .metadata
+                    .repositories()
+                    .github_connection(&repo.record.id)
+                    .await?
+                    .is_some_and(|connection| {
+                        connection.is_connected()
+                            && connection.visibility != GitHubRepositoryVisibility::Private
+                    }))
+            },
             reviews_outcomes(state, &repo.record.id, &repo.views, &heads),
             async {
                 Ok::<_, ApiError>(
@@ -68,6 +87,7 @@ impl RequestListReads {
             current_main_oid,
             view_mains,
             checks,
+            public_github,
             reviews,
             parents,
             diff_stats,
@@ -104,7 +124,7 @@ impl RequestListReads {
             checks: self
                 .checks
                 .get(request_id)
-                .copied()
+                .map(|summary| summary.outcome)
                 .unwrap_or(RequestChecksOutcome::NotEvaluated),
             reviews: self
                 .reviews
@@ -112,6 +132,30 @@ impl RequestListReads {
                 .copied()
                 .unwrap_or(RequestReviewsOutcome::Clear),
         }
+    }
+
+    pub(crate) fn check_triage(
+        &self,
+        request_id: &str,
+        request_view: &ViewId,
+        repo: &RepositoryAccessContext,
+    ) -> Option<RequestCheckTriageResponse> {
+        if !RequestCheckReviewer::may_review(&repo.access, &repo.views) {
+            return None;
+        }
+        let summary = self.checks.get(request_id)?;
+        if !summary.awaiting_approval {
+            return None;
+        }
+        Some(RequestCheckTriageResponse {
+            can_approve: true,
+            changes_github_workflows: summary.asks_github
+                && summary.changes_github_workflows.unwrap_or(true),
+            changes_build_scripts: summary.asks_github
+                && summary.changes_build_scripts.unwrap_or(true),
+            private_request_on_public_github: repo.views.anyone() != Some(request_view)
+                && self.public_github,
+        })
     }
 
     pub(crate) fn take_facts(&mut self, row: &mut RequestListRow) -> RequestListItemFacts {

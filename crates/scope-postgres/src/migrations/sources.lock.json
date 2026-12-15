@@ -6,5 +6,6 @@
   "m0148_native_history.sql": "d1fdc38c08352c7e561731f08a2867575d4d39b9d66cec7f13731e028c4b2080",
   "m0149_slab_replacement.rs": "9bb2c71921c4818628429bcf0296755f5fb7fe23e9d9037765731308e2059ecd",
   "m0150_request_attachment_binding_history.rs": "65299e34f45d4430b39c12159c8bad60629e14bbe21c4b36adc09c2c0f9fc8e1",
-  "m0151_github_thread_resolutions.rs": "7afed21165cbf7afa8bd19077a651d45116c00debfe3dc39492eb2c0de96305b"
+  "m0151_github_thread_resolutions.rs": "7afed21165cbf7afa8bd19077a651d45116c00debfe3dc39492eb2c0de96305b",
+  "m0152_request_check_build_scripts.rs": "a15b9f3654628f8e6787e6880a483a05deafb1d572ea6de10d5e6a1b2447ed4c"
 }

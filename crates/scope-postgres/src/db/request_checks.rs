@@ -1,6 +1,6 @@
 use super::{
     RequestStore, entities,
-    github::connections::repository_github_connection,
+    github::connections::{locked_repository_github_connection, repository_github_connection},
     github::pushes::queue_github_push,
     request_access::{ensure_user_exists, lock_request_repository},
 };
@@ -9,10 +9,10 @@ use crate::db::sql::PgConnExt;
 use crate::error::PostgresError;
 use scope_domain::{
     requests::{
-        GitHubBranch, GitHubCheckResults, GitHubPushDestination, Request, RequestCheckEvaluation,
-        RequestCheckPlan, RequestCheckResults, RequestCheckReviewer, RequestRevision,
-        StoppedAutoMergeIntent, ensure_approving_reviewed_head,
-        stop_request_auto_merge_for_check_evaluation,
+        GitHubBranch, GitHubCheckResults, GitHubCheckTarget, GitHubPushDestination,
+        GitHubTestedCommit, Request, RequestCheckEvaluation, RequestCheckPlan, RequestCheckResults,
+        RequestCheckReviewer, RequestRevision, StoppedAutoMergeIntent,
+        ensure_approving_reviewed_head, stop_request_auto_merge_for_check_evaluation,
     },
     views::ViewId,
 };
@@ -32,9 +32,12 @@ pub struct RecordRequestChecksCommand {
 
 #[derive(Clone, Debug)]
 pub struct ApproveRequestChecksCommand {
+    pub repository_incarnation: scope_domain::repository::RepositoryIncarnation,
     pub request_id: String,
     pub actor_user_id: String,
     pub reviewed_head_oid: String,
+    pub expected_canonical_main_oid: Option<String>,
+    pub tested: Option<GitHubTestedCommit>,
     pub now_unix: u64,
 }
 
@@ -43,6 +46,7 @@ pub struct RequestChecksMutation {
     pub evaluation: RequestCheckEvaluation,
     pub queued_github_push: bool,
     pub stopped_auto_merge: Option<StoppedAutoMergeIntent>,
+    pub approval_wait_secs: Option<u64>,
 }
 
 impl RequestStore {
@@ -120,6 +124,7 @@ impl RequestStore {
                 evaluation,
                 queued_github_push: false,
                 stopped_auto_merge: None,
+                approval_wait_secs: None,
             });
         }
         save_evaluation(&tx, &command.evaluation).await?;
@@ -140,6 +145,7 @@ impl RequestStore {
             evaluation: command.evaluation,
             queued_github_push,
             stopped_auto_merge,
+            approval_wait_secs: None,
         })
     }
 
@@ -151,6 +157,13 @@ impl RequestStore {
         let tx = self.db.begin().await?;
         let (repo, request) =
             lock_request_repository(&tx, &command.request_id, &command.actor_user_id).await?;
+        let active_auto_merge =
+            super::request_auto_merge::lock_active_intent_for_request(&tx, &request.id).await?;
+        if repo.record.incarnation() != command.repository_incarnation {
+            return Err(PostgresError::conflict(
+                "repository changed while approving CI",
+            ));
+        }
         ensure_user_exists(&tx, &command.actor_user_id).await?;
         let approver =
             RequestCheckReviewer::for_actor(&repo.access, &repo.views).ok_or_else(|| {
@@ -163,19 +176,55 @@ impl RequestStore {
         let evaluation = evaluation_for_head(&tx, &request.id, &request.change()?.head_oid)
             .await?
             .ok_or_else(|| PostgresError::not_found("request head has no recorded CI"))?;
+        if evaluation.asks_github() {
+            let github_repository_id = locked_repository_github_connection(&tx, &request.repo_id)
+                .await?
+                .filter(scope_domain::github::connection::GitHubConnection::is_connected)
+                .map(|connection| connection.github_repository_id);
+            if github_repository_id != evaluation.github_repository_id {
+                return Err(PostgresError::conflict(
+                    "request check provider changed while approving CI",
+                ));
+            }
+        }
+        if GitHubCheckTarget::for_request(&request, &repo.views) == GitHubCheckTarget::CheckCommit {
+            let canonical_main =
+                super::request_check_commits::canonical_main_oid(&tx, &request.repo_id).await?;
+            if canonical_main != command.expected_canonical_main_oid
+                || matches!(
+                    &command.tested,
+                    Some(GitHubTestedCommit::CheckCommit { base, .. })
+                        if canonical_main.as_deref() != Some(&base.canonical_main_oid)
+                )
+            {
+                return Err(PostgresError::conflict("main changed while approving CI"));
+            }
+        }
+        let approval_wait_secs = Some(command.now_unix.saturating_sub(evaluation.created_at_unix));
         let RequestCheckPlan {
             evaluation,
             push_to_github,
-        } = RequestCheckPlan::approve(&request, evaluation, approver, command.now_unix)?;
+        } = RequestCheckPlan::approve(
+            &request,
+            &repo.views,
+            evaluation,
+            approver,
+            command.tested,
+            command.now_unix,
+        )?;
         save_evaluation(&tx, &evaluation).await?;
+        select_current_evaluation(&tx, &evaluation).await?;
         let queued_github_push = push_to_github
             && queue_tested_commit_push(&tx, &request, &evaluation.tested_oid, command.now_unix)
                 .await?;
+        let stopped_auto_merge =
+            stop_auto_merge_for_evaluation(&tx, active_auto_merge, &request, &evaluation).await?;
         tx.commit().await?;
         Ok(RequestChecksMutation {
             evaluation,
             queued_github_push,
-            stopped_auto_merge: None,
+            stopped_auto_merge,
+            approval_wait_secs,
         })
     }
 
@@ -300,7 +349,7 @@ fn head_pairs_condition(heads: &[(String, String)]) -> Condition {
         })
 }
 
-pub(super) async fn request_check_results<'a, C: ConnectionTrait>(
+pub(in crate::db) async fn request_check_results<'a, C: ConnectionTrait>(
     conn: &C,
     repo_id: &str,
     evaluations: impl IntoIterator<Item = &'a RequestCheckEvaluation>,
@@ -464,6 +513,7 @@ pub(super) async fn save_evaluation(
                 .update_columns([
                     Column::BaseVersion,
                     Column::ChangesGithubWorkflows,
+                    Column::ChangesBuildScripts,
                     Column::State,
                     Column::Message,
                     Column::Checks,

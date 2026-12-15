@@ -1,5 +1,6 @@
 import { createRequestForRequest, parseCreateRequest } from '@/features/requests/workspace/request-create-api'
 import {
+  parseApproveRequestChecksInput,
   parseRequestAttentionInput,
   parseLoadRequestBacklogInput,
   type RequestBacklogQuery,
@@ -10,6 +11,7 @@ import {
   updateRequestAttentionForRequest,
 } from '@/features/requests/workspace/request-attention-api'
 import {
+  approveRequestChecks,
   loadRequestBacklogForRequest,
   loadRequestQueueBootstrapForRequest,
   loadRequestQueueForRequest,
@@ -61,3 +63,7 @@ export function requestBacklogPageLoader(
 export const createRequest = createServerFn({ method: 'POST' })
   .validator(parseCreateRequest)
   .handler(({ data }) => createRequestForRequest(data))
+
+export const approveQueueRequestChecks = createServerFn({ method: 'POST' })
+  .validator(parseApproveRequestChecksInput)
+  .handler(({ data }) => approveRequestChecks(data))

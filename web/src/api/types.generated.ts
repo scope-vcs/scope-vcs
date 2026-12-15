@@ -400,7 +400,9 @@ export type RequestAttentionActionRequest = { "action": "claim", expected_activi
 
 export type RequestAttentionMutationResponse = { attention: RequestAttentionResponse, claimer: RequestActorSummaryResponse | null, next_step: RequestQueueNextStep, };
 
-export type RequestQueueItemResponse = { attention_at_unix: number, request: RequestListItemResponse, author: RequestActorSummaryResponse | null, author_record: RequestAuthorRecordResponse | null, attention: RequestAttentionResponse, claimer: RequestActorSummaryResponse | null, next_step: RequestQueueNextStep, };
+export type RequestCheckTriageResponse = { can_approve: boolean, changes_github_workflows: boolean, changes_build_scripts: boolean, private_request_on_public_github: boolean, };
+
+export type RequestQueueItemResponse = { attention_at_unix: number, request: RequestListItemResponse, author: RequestActorSummaryResponse | null, author_record: RequestAuthorRecordResponse | null, attention: RequestAttentionResponse, claimer: RequestActorSummaryResponse | null, next_step: RequestQueueNextStep, check_triage: RequestCheckTriageResponse | null, };
 
 export type RequestQueuePageResponse = { requests: Array<RequestQueueItemResponse>, next_cursor: string | null, next_attention_at_unix: number | null, };
 
@@ -522,7 +524,7 @@ export type RequestCheckResponse = { name: string, status: GitHubCheckStatus | n
 
 export type RequestCheckRunResponse = { run_id: string, workflow_name: string, job_id: string, };
 
-export type RequestChecksResponse = { request_id: string, head_oid: GitOid | null, state: RequestCheckEvaluationState | null, outcome: RequestChecksOutcome, message: string | null, checks: Array<RequestCheckResponse>, can_approve: boolean, github_push: RequestGitHubPushResponse | null, github_pull_request: RequestGitHubPullRequestResponse | null, review_bots: Array<RequestReviewBotResponse>, review_bots_enforced: boolean, changes_github_workflows: boolean, private_request_on_public_github: boolean, mergeability: RequestMergeabilityResponse, };
+export type RequestChecksResponse = { request_id: string, head_oid: GitOid | null, state: RequestCheckEvaluationState | null, outcome: RequestChecksOutcome, message: string | null, checks: Array<RequestCheckResponse>, can_approve: boolean, github_push: RequestGitHubPushResponse | null, github_pull_request: RequestGitHubPullRequestResponse | null, review_bots: Array<RequestReviewBotResponse>, review_bots_enforced: boolean, changes_github_workflows: boolean, changes_build_scripts: boolean, private_request_on_public_github: boolean, mergeability: RequestMergeabilityResponse, };
 
 export type RequestEventResponse = { id: string, position: number, actor: RequestActorSummaryResponse | null, kind: RequestEventKind, payload: RequestEventPayload, created_at_unix: number, };
 

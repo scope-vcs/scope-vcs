@@ -2,6 +2,7 @@ import { reviewRevisionFor } from '../changes/request-review-checkpoint'
 import type { RepoLiveState, RepoParams } from '@/api/types'
 import type {
   RequestChecksResponse,
+  RequestDetailResponse,
   RequestStateResponse,
   RequestMutationResponse,
   RequestAutoMergeResponse,
@@ -64,9 +65,8 @@ import {
 import './request-detail.css'
 import { Entrance } from '@/components/entrance'
 import { RequestConfirmDialog } from './request-confirm-dialog'
+import { RequestCiApprovalFacts } from '../checks/request-ci-approval'
 import {
-  requestChecksWorkflowWarning,
-  requestPublicChecksNote,
   REQUEST_LINK_WORDS,
   requestStatusMark,
   requestStatusPhrase,
@@ -277,7 +277,7 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
                 extraPanel={dependencyDiff ? <RepositoryRequestDependencyDiffPanel diff={dependencyDiff} /> : null}
                 params={params}
               />
-              {sections.checks && matchingChecks ? <RequestCiApproval controller={checks} key={identity} /> : null}
+              {sections.checks && matchingChecks ? <RequestCiApproval controller={checks} detail={state.detail} key={identity} /> : null}
               <RequestLifecycleActions
                 actions={requestActions}
                 autoMerge={autoMerge}
@@ -311,18 +311,32 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
   )
 }
 
-function RequestCiApproval({ controller }: { controller: RequestChecksController }) {
-  const [reviewed, setReviewed] = useState<RequestChecksResponse & { head_oid: string } | null>(null)
+function RequestCiApproval({
+  controller,
+  detail,
+}: {
+  controller: RequestChecksController
+  detail: RequestDetailResponse
+}) {
+  const [reviewed, setReviewed] = useState<{
+    checks: RequestChecksResponse & { head_oid: string }
+    author: RequestDetailResponse['author']
+    authorRecord: RequestDetailResponse['author_record']
+    diffStat: RequestDetailResponse['diff_stat']
+  } | null>(null)
   const head = controller.checks.head_oid
-  const warning = reviewed && requestChecksWorkflowWarning(reviewed)
-  const publicNote = reviewed && requestPublicChecksNote(reviewed)
 
   return (
     <>
       {controller.checks.can_approve && head ? (
         <Button
           disabled={controller.approving}
-          onClick={() => setReviewed({ ...controller.checks, head_oid: head })}
+          onClick={() => setReviewed({
+            checks: { ...controller.checks, head_oid: head },
+            author: detail.author,
+            authorRecord: detail.author_record,
+            diffStat: detail.diff_stat,
+          })}
           size="sm"
           type="button"
           variant="secondary"
@@ -334,17 +348,20 @@ function RequestCiApproval({ controller }: { controller: RequestChecksController
       {reviewed ? (
         <RequestConfirmDialog
           confirmLabel="Allow CI to run"
-          onConfirm={() => controller.approve(reviewed.head_oid)}
+          onConfirm={() => controller.approve(reviewed.checks.head_oid)}
           onOpenChange={(open) => { if (!open) setReviewed(null) }}
           open
           pending={controller.approving}
           title="Allow CI to run?"
         >
-          <p>Run CI for this revision. This does not approve or merge the contribution.</p>
-          <p className="break-all font-mono text-xs text-foreground">{reviewed.head_oid}</p>
-          {warning ? <p className="text-warning-strong">{warning}</p> : null}
-          {publicNote ? <p className="text-warning-strong">{publicNote}</p> : null}
-          {controller.error ? <p className="text-danger-strong" role="alert">{controller.error}</p> : null}
+          <RequestCiApprovalFacts
+            author={reviewed.author}
+            authorRecord={reviewed.authorRecord}
+            diffStat={reviewed.diffStat}
+            error={controller.error}
+            headOid={reviewed.checks.head_oid}
+            triage={reviewed.checks}
+          />
         </RequestConfirmDialog>
       ) : null}
     </>

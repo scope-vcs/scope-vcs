@@ -9,6 +9,47 @@ const REQUEST_BRANCH_PREFIX: &str = "scope/requests/";
 const MAIN_BRANCH: &str = "main";
 const RETRY_DELAYS_SECS: [u64; 4] = [30, 2 * 60, 10 * 60, 30 * 60];
 const WORKFLOWS_DIRECTORY: &str = ".github/workflows/";
+const ACTIONS_DIRECTORY: &str = ".github/actions/";
+const BUILD_SCRIPT_DIRECTORIES: &[&str] = &[".githooks/", "scripts/"];
+const BUILD_SCRIPT_FILES: &[&str] = &[
+    "build.rs",
+    "cargo.toml",
+    "package.json",
+    ".npmrc",
+    ".yarnrc",
+    ".yarnrc.yml",
+    "pnpm-workspace.yaml",
+    "setup.py",
+    "pyproject.toml",
+    "noxfile.py",
+    "tox.ini",
+    "makefile",
+    "gnumakefile",
+    "justfile",
+    "cmakelists.txt",
+    "dockerfile",
+    "docker-compose.yml",
+    "docker-compose.yaml",
+    "compose.yml",
+    "compose.yaml",
+    "rakefile",
+    "taskfile.yml",
+    "taskfile.yaml",
+    "build",
+    "build.bazel",
+    "workspace",
+    "workspace.bazel",
+    "module.bazel",
+    "flake.nix",
+    "shell.nix",
+    "default.nix",
+    "build.gradle",
+    "build.gradle.kts",
+    "settings.gradle",
+    "settings.gradle.kts",
+    "pom.xml",
+];
+const BUILD_SCRIPT_EXTENSIONS: &[&str] = &[".sh", ".bash", ".ps1", ".bat", ".cmd"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GitHubBranch {
@@ -227,4 +268,38 @@ pub fn changes_github_workflows<'a>(paths: impl IntoIterator<Item = &'a str>) ->
         path.starts_with(WORKFLOWS_DIRECTORY)
             || [".github", ".github/workflows"].contains(&path.trim_end_matches('/'))
     })
+}
+
+pub fn changes_build_scripts<'a>(paths: impl IntoIterator<Item = &'a str>) -> bool {
+    paths.into_iter().any(is_build_script_path)
+}
+
+fn is_build_script_path(path: &str) -> bool {
+    let path = path.trim_start_matches('/').trim_end_matches('/');
+    if path.is_empty() {
+        return false;
+    }
+    if path.starts_with(ACTIONS_DIRECTORY) || path == ".github/actions" {
+        return true;
+    }
+    if matches!(path, ".cargo/config" | ".cargo/config.toml")
+        || path.ends_with("/.cargo/config")
+        || path.ends_with("/.cargo/config.toml")
+    {
+        return true;
+    }
+    if BUILD_SCRIPT_DIRECTORIES
+        .iter()
+        .any(|dir| path.starts_with(dir) || path == dir.trim_end_matches('/'))
+    {
+        return true;
+    }
+    let file_name = path.rsplit('/').next().unwrap_or(path);
+    let lower = file_name.to_ascii_lowercase();
+    if BUILD_SCRIPT_FILES.contains(&lower.as_str()) || lower.starts_with("dockerfile.") {
+        return true;
+    }
+    BUILD_SCRIPT_EXTENSIONS
+        .iter()
+        .any(|ext| lower.ends_with(ext) && lower.len() > ext.len())
 }

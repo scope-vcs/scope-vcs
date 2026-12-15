@@ -212,6 +212,149 @@ fn paths_under_or_replacing_github_workflows_are_workflow_changes() {
 }
 
 #[test]
+fn paths_touching_build_and_install_scripts_are_detected() {
+    for path in [
+        "/build.rs",
+        "/crates/app/build.rs",
+        "/Cargo.toml",
+        "/.cargo/config.toml",
+        "/app/.cargo/config.toml",
+        "/app/.cargo/config",
+        "/web/package.json",
+        "/.github/actions/setup/action.yml",
+        "/Makefile",
+        "/Dockerfile.prod",
+        "/scripts/test.py",
+        "/tools/release.sh",
+    ] {
+        assert!(changes_build_scripts([path]), "expected match for {path}");
+    }
+    assert!(!changes_build_scripts([
+        "/src/lib.rs",
+        "/README.md",
+        "/.github/dependabot.yml",
+        "/docs/build.md",
+        "/web/src/package.ts",
+    ]));
+}
+
+#[test]
+fn deferred_check_commit_attaches_or_conflicts_only_on_approval() {
+    use crate::repository::access::RepositoryAccess;
+    let views = Views::builtin();
+    let mut request = crate::requests::fixtures::open_request();
+    request.view = views.anyone().unwrap().clone();
+    let change = request.change.as_mut().unwrap();
+    change.head_oid = HEAD.to_string();
+    change.base = crate::requests::RequestBase::Main {
+        review_base_oid: "f".repeat(40),
+    };
+    change.base_version = 1;
+    let head = HEAD.to_string();
+    let ctx = context(&request.id, &head);
+    let required = vec!["ci".to_string()];
+    let reviewer =
+        RequestCheckReviewer::for_actor(&RepositoryAccess::full_view_reader(&views), &views)
+            .unwrap();
+
+    assert!(
+        RequestCheckPlan::evaluate_github(
+            &request,
+            &ctx,
+            &views,
+            GitHubRequestChecks {
+                github_repository_id: 42,
+                tested: GitHubTestedCommit::DeferredCheckCommit,
+                required_check_names: &required,
+            },
+            Some(reviewer),
+            10,
+        )
+        .is_err()
+    );
+
+    let awaiting = RequestCheckPlan::evaluate_github(
+        &request,
+        &ctx,
+        &views,
+        GitHubRequestChecks {
+            github_repository_id: 42,
+            tested: GitHubTestedCommit::DeferredCheckCommit,
+            required_check_names: &required,
+        },
+        None,
+        10,
+    )
+    .unwrap();
+    assert!(!awaiting.push_to_github);
+    assert_eq!(
+        awaiting.evaluation.state,
+        RequestCheckEvaluationState::AwaitingApproval
+    );
+    assert_eq!(awaiting.evaluation.tested_oid, head);
+    assert!(awaiting.evaluation.check_commit_base.is_none());
+
+    assert!(
+        RequestCheckPlan::approve(
+            &request,
+            &views,
+            awaiting.evaluation.clone(),
+            reviewer,
+            None,
+            20
+        )
+        .is_err()
+    );
+
+    let check_oid = "1".repeat(40);
+    let base = CheckCommitBase::new("2".repeat(40), "3".repeat(40)).unwrap();
+    let approved = RequestCheckPlan::approve(
+        &request,
+        &views,
+        awaiting.evaluation.clone(),
+        reviewer,
+        Some(GitHubTestedCommit::CheckCommit {
+            oid: check_oid.clone(),
+            base: base.clone(),
+        }),
+        20,
+    )
+    .unwrap();
+    assert!(approved.push_to_github);
+    assert_eq!(
+        approved.evaluation.state,
+        RequestCheckEvaluationState::Started
+    );
+    assert_eq!(approved.evaluation.tested_oid, check_oid);
+    assert_eq!(approved.evaluation.check_commit_base, Some(base));
+    assert_ne!(approved.evaluation.id, awaiting.evaluation.id);
+
+    let mut flagged = awaiting.evaluation;
+    flagged.changes_github_workflows = Some(true);
+    flagged.changes_build_scripts = Some(true);
+    let conflict = RequestCheckPlan::approve(
+        &request,
+        &views,
+        flagged,
+        reviewer,
+        Some(GitHubTestedCommit::Conflict),
+        20,
+    )
+    .unwrap();
+    assert!(!conflict.push_to_github);
+    assert_eq!(
+        conflict.evaluation.state,
+        RequestCheckEvaluationState::ConfigurationError
+    );
+    assert_eq!(
+        conflict.evaluation.message.as_deref(),
+        Some(PRIVATE_CODE_CONFLICT_MESSAGE)
+    );
+    assert_eq!(conflict.evaluation.changes_github_workflows, Some(true));
+    assert_eq!(conflict.evaluation.changes_build_scripts, Some(true));
+}
+
+#[test]
 fn a_merged_carrier_closes_only_once_scope_main_is_published_and_github_main_lacks_its_head() {
     let connection = connection(true);
     let mut request = crate::requests::fixtures::open_request();

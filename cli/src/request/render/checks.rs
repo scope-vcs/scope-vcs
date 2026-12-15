@@ -53,6 +53,10 @@ pub(in crate::request) fn request_checks_lines(checks: &RequestChecksResponse) -
                     .to_string(),
             );
         }
+        if checks.changes_build_scripts {
+            lines
+                .push("This request changes build or install scripts that CI may run.".to_string());
+        }
         let command = format!("`scope request ci --approve --head {}`", head_oid.as_str());
         lines.push(if checks.github_push.is_some() {
             format!("Send this revision to GitHub Actions with {command}.")

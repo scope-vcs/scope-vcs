@@ -9,6 +9,7 @@ use scope_domain::{
     },
 };
 use scope_postgres::db::GitHubCheckCommit;
+use scope_product_analytics::ProductEvent;
 use std::collections::BTreeSet;
 
 const PENDING_REFRESH_SECS: u64 = 2 * 60;
@@ -121,16 +122,27 @@ pub(crate) async fn refresh_commit_checks(
                 ),
             )
         })?;
-    if !requests
+    let Some(settled) = requests
         .apply_github_check_read(&commit, read, started_at, &runs)
         .await?
-    {
+    else {
         return Ok(());
-    }
+    };
     if let Some(incarnation) = state
         .repository_incarnation(&connection.repository_id)
         .await?
     {
+        if !settled.is_empty() {
+            state.after_commit(settled.into_iter().map(|check| {
+                AfterCommit::Analytics(ProductEvent::request_checks_settled(
+                    incarnation.incarnation_id(),
+                    &check.request_id,
+                    check.outcome,
+                    check.tests_check_commit,
+                    check.elapsed_seconds,
+                ))
+            }));
+        }
         let associated = requests
             .requests_testing_github_commit(&connection.repository_id, commit_oid)
             .await?;

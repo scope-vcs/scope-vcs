@@ -81,6 +81,7 @@ async fn cancelled_begin_cannot_roll_back_the_next_borrowers_check_read() {
             .apply_github_check_read(&commit, read, 100, &[])
             .await
             .unwrap()
+            .is_some()
     );
     pool.close().await;
 }

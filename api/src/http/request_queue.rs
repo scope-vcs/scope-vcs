@@ -257,6 +257,7 @@ impl<'a> QueueSectionReads<'a> {
                     .map(|claim| request_actor_summary_response(&claim.claimer_user_id, users))
                     .transpose()?;
                 let activity_version = row.request.activity_version;
+                let check_triage = reads.check_triage(&row.request.id, &row.request.view, repo);
                 let facts = reads.take_facts(&mut row.request);
                 let viewer = RequestViewer::new(repo.access.clone(), viewer_user_id, false);
                 let parent_request_id = match &facts.parent {
@@ -293,6 +294,7 @@ impl<'a> QueueSectionReads<'a> {
                     attention: attention_response(row.attention, activity_version, group),
                     claimer,
                     next_step: next_step.into(),
+                    check_triage,
                 };
                 Ok((item, group, parent_request_id))
             })

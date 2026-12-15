@@ -46,6 +46,7 @@ pub enum GitHubTestedCommit {
     Head,
     Export { oid: String },
     CheckCommit { oid: String, base: CheckCommitBase },
+    DeferredCheckCommit,
     Conflict,
 }
 
@@ -53,7 +54,9 @@ impl GitHubTestedCommit {
     pub fn target(&self) -> GitHubCheckTarget {
         match self {
             Self::Head | Self::Export { .. } => GitHubCheckTarget::Head,
-            Self::CheckCommit { .. } | Self::Conflict => GitHubCheckTarget::CheckCommit,
+            Self::CheckCommit { .. } | Self::DeferredCheckCommit | Self::Conflict => {
+                GitHubCheckTarget::CheckCommit
+            }
         }
     }
 }

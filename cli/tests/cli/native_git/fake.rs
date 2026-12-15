@@ -85,7 +85,7 @@ pub(super) fn summary(name: &str, base: Value, author: &str, view: &str) -> Valu
 }
 
 fn checks(id: &str) -> Value {
-    json!({"request_id": id, "head_oid": NATIVE_HEAD, "state": "started", "message": null, "outcome": "pending", "checks": [], "can_approve": false, "github_push": null, "changes_github_workflows": false, "private_request_on_public_github": false, "review_bots": [], "review_bots_enforced": false, "mergeability": {"status": "ChecksPending", "current_main_oid": NATIVE_HEAD, "request_head_oid": NATIVE_HEAD, "reason": null}})
+    json!({"request_id": id, "head_oid": NATIVE_HEAD, "state": "started", "message": null, "outcome": "pending", "checks": [], "can_approve": false, "github_push": null, "changes_github_workflows": false, "changes_build_scripts": false, "private_request_on_public_github": false, "review_bots": [], "review_bots_enforced": false, "mergeability": {"status": "ChecksPending", "current_main_oid": NATIVE_HEAD, "request_head_oid": NATIVE_HEAD, "reason": null}})
 }
 
 fn git(dir: &Path, args: &[&str]) -> Option<String> {

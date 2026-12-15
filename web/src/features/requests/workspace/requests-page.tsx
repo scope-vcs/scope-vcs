@@ -9,7 +9,14 @@ import { useStableCallback } from '@/lib/use-stable-callback'
 import { Search } from 'lucide-react'
 import { isTypingTarget, overlayIsOpen } from '@/lib/keyboard-target'
 import { RequestCreateDialog } from './request-create-dialog'
-import { requestBacklogPageLoader, requestQueueLoaders } from '@/routes/-request-workspace-actions'
+import {
+  approveQueueRequestChecks,
+  requestBacklogPageLoader,
+  requestQueueLoaders,
+} from '@/routes/-request-workspace-actions'
+import { invalidateRepoResources } from '../../repo-detail/repo-resource'
+import { resourceErrorMessage } from '@/lib/use-cached-resource'
+import { RequestQueueCiApprovalDialog } from '../checks/request-ci-approval'
 import { useRepositorySearch } from '../../repo-search/repository-search-context'
 import { useRepoLayout, useRepoViews } from '../../repo-detail/repo-layout-context'
 import { repoResourceScope } from '../../repo-detail/repo-resource-scope'
@@ -117,6 +124,9 @@ function RequestWorkspaceContent({
   const [collapsed, setCollapsed] = useState(readRequestWorkspaceCollapsed)
   const [focus, setFocus] = useState(false)
   const [customSnoozeItem, setCustomSnoozeItem] = useState<RequestQueueItemResponse | null>(null)
+  const [approvingChecksItem, setApprovingChecksItem] = useState<RequestQueueItemResponse | null>(null)
+  const [approvingChecksPending, setApprovingChecksPending] = useState(false)
+  const [approvingChecksError, setApprovingChecksError] = useState<string | null>(null)
   useEffect(() => {
     document.documentElement.toggleAttribute('data-focus', focus)
     return () => document.documentElement.removeAttribute('data-focus')
@@ -170,6 +180,28 @@ function RequestWorkspaceContent({
   const onAction = useStableCallback((item: RequestQueueItemResponse, command: RequestAttentionCommand) => {
     void act(item, command)
   })
+  const onApproveChecks = useStableCallback((item: RequestQueueItemResponse) => {
+    setApprovingChecksError(null)
+    setApprovingChecksItem(item)
+  })
+  async function confirmQueueChecksApproval(item: RequestQueueItemResponse, headOid: string) {
+    setApprovingChecksPending(true)
+    setApprovingChecksError(null)
+    try {
+      await approveQueueRequestChecks({
+        data: { ...params, request_id: item.request.id, expected_head_oid: headOid },
+      })
+      if (scope) {
+        invalidateRepoResources(scope, [{ topic: 'requestList' }, { topic: 'request', requestId: item.request.id }])
+      }
+      return true
+    } catch (cause) {
+      setApprovingChecksError(resourceErrorMessage(cause, 'CI could not be started.'))
+      return false
+    } finally {
+      setApprovingChecksPending(false)
+    }
+  }
   const workspace = {
     pages: readerPages,
     childrenError,
@@ -183,6 +215,24 @@ function RequestWorkspaceContent({
       onSnooze={(until_unix) => void act(customSnoozeItem, { action: 'snooze', until_unix })}
     />
   )
+  const approvingHeadOid = approvingChecksItem?.request.change?.head_oid
+  const approveChecksDialog = approvingChecksItem?.check_triage && approvingHeadOid ? (
+    <RequestQueueCiApprovalDialog
+      author={approvingChecksItem.author}
+      authorRecord={approvingChecksItem.author_record}
+      diffStat={approvingChecksItem.request.diff_stat}
+      error={approvingChecksError}
+      headOid={approvingHeadOid}
+      onClose={() => {
+        setApprovingChecksItem(null)
+        setApprovingChecksError(null)
+      }}
+      onConfirm={() => confirmQueueChecksApproval(approvingChecksItem, approvingHeadOid)}
+      pending={approvingChecksPending}
+      title={approvingChecksItem.request.title}
+      triage={approvingChecksItem.check_triage}
+    />
+  ) : null
 
   function changeCollapsed(value: boolean) {
     setCollapsed(value)
@@ -259,6 +309,7 @@ function RequestWorkspaceContent({
           skeleton={!queue.value}
           maintainer={maintainer}
           onAction={onAction}
+          onApproveChecks={onApproveChecks}
           onCustomSnooze={setCustomSnoozeItem}
           onCollapsedChange={changeCollapsed}
           onFocusToggle={toggleFocus}
@@ -283,6 +334,7 @@ function RequestWorkspaceContent({
     >
       <RequestWorkspaceProvider value={workspace}>{children}</RequestWorkspaceProvider>
       {snooze}
+      {approveChecksDialog}
     </RequestWorkspaceShell>
   )
 }
