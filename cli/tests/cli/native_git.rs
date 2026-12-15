@@ -65,6 +65,44 @@ fn native_git_checkouts_pull_requests_and_push_main_without_push_intents() {
 }
 
 #[test]
+fn request_start_compares_with_scope_when_origin_has_different_history() {
+    let native = Native::start();
+    let work = native.checkout("work");
+    run_git(&work, ["remote", "rename", "scope", "review"]);
+    let seed = native.dir("seed");
+    commit(&seed, "upstream.txt", "already on Scope main\n");
+    native.publish("seed", "HEAD:refs/heads/main");
+
+    fs::write(work.join("upstream.txt"), "already on Scope main\n").unwrap();
+    let mirror = commit_all(&work, "mirror");
+    run_git(&work, ["update-ref", "refs/remotes/origin/main", &mirror]);
+
+    native.scope(&work, ["request", "start", "fix", "--remote", "review"]);
+    commit(&work, "fix.txt", "fix\n");
+    let base = config(&work, "branch.fix.t3-merge-base-ref");
+    assert_eq!(base, "refs/remotes/review/main");
+    assert_eq!(
+        git_stdout(&work, ["diff", "--name-only", &format!("{base}...HEAD")]),
+        "fix.txt"
+    );
+    assert_eq!(
+        git_stdout(&work, ["diff", "--name-only", "origin/main...HEAD"]),
+        "fix.txt\nupstream.txt"
+    );
+}
+
+#[test]
+fn attaching_a_request_keeps_a_custom_comparison_base() {
+    let native = Native::start();
+    let work = native.checkout("work");
+    run_git(&work, ["switch", "-c", "topic"]);
+    let key = "branch.topic.t3-merge-base-ref";
+    run_git(&work, ["config", key, "refs/heads/release"]);
+    native.scope(&work, ["request", "start", "fix", "--current-branch"]);
+    assert_eq!(config(&work, key), "refs/heads/release");
+}
+
+#[test]
 fn native_git_requests_push_to_request_refs_with_revision_guards() {
     let native = Native::start();
     let work = native.checkout("work");
@@ -112,6 +150,10 @@ fn native_git_stacked_requests_restack_after_scope_reexports_the_child() {
 
     let started = native.scope(&work, ["request", "start", "child", "--base", "req_parent"]);
     assert_eq!(started["result"]["base_oid"], parent_v1);
+    assert!(
+        !git_stdout(&work, ["config", "--local", "--list"])
+            .contains("branch.child.t3-merge-base-ref=")
+    );
     let base = &native.fake.find("req_child").unwrap()["change"]["base"];
     assert_eq!(base["request_id"], "req_parent");
     assert_eq!(base["revision_id"], "rev_req_parent");
