@@ -13,7 +13,11 @@ import {
   requestCheckGroups,
 } from './request-check-rows'
 import { RequestReviewBots } from './request-review-bots'
-import { requestCheckEvaluationNote, requestChecksWorkflowWarning } from '../detail/request-labels'
+import {
+  requestCheckEvaluationNote,
+  requestChecksBuildScriptWarning,
+  requestChecksWorkflowWarning,
+} from '../detail/request-labels'
 import './request-checks.css'
 import { RequestDisclosure } from '../detail/request-disclosure'
 import { ChevronDown, ChevronRight, CircleCheck } from 'lucide-react'
@@ -40,6 +44,7 @@ export function RequestChecksSection({
 
   const note = activeChecks ? requestCheckEvaluationNote(activeChecks) : null
   const warning = activeChecks ? requestChecksWorkflowWarning(activeChecks) : null
+  const buildScriptWarning = activeChecks ? requestChecksBuildScriptWarning(activeChecks) : null
   const summary = activeChecks ? requestChecksSummary(activeChecks) : null
   const pullRequestNotice = activeChecks && pullRequest && (pullRequest.outOfStep || !reviewBots.length) ? pullRequest : null
 
@@ -62,6 +67,11 @@ export function RequestChecksSection({
       {warning ? (
         <p className="mt-2 text-[13px] text-warning-strong" role="note">
           {warning}
+        </p>
+      ) : null}
+      {buildScriptWarning ? (
+        <p className="mt-2 text-[13px] text-warning-strong" role="note">
+          {buildScriptWarning}
         </p>
       ) : null}
       {summary?.startError ? (

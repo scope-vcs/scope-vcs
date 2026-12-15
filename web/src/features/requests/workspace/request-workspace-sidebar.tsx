@@ -79,6 +79,7 @@ export function RequestWorkspaceSidebar({
   onRetry,
   onLoadMore,
   onAction,
+  onApproveChecks,
   onCustomSnooze,
   params,
   pendingId,
@@ -92,7 +93,7 @@ export function RequestWorkspaceSidebar({
   footer,
 }: Pick<
   RequestWorkspaceListProps,
-  'loading' | 'skeleton' | 'onAction' | 'onCustomSnooze' | 'pendingId' | 'selectedId'
+  'loading' | 'skeleton' | 'onAction' | 'onApproveChecks' | 'onCustomSnooze' | 'pendingId' | 'selectedId'
 > & {
   asks?: Omit<ComponentProps<typeof RequestWorkspaceAsks>, 'params' | 'selectedId' | 'queued'>
   asksPending?: boolean
@@ -233,6 +234,7 @@ export function RequestWorkspaceSidebar({
     loading,
     skeleton,
     onAction,
+    onApproveChecks,
     onCustomSnooze,
     params,
     pendingId,

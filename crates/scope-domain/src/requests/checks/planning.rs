@@ -56,10 +56,11 @@ impl RequestCheckPlan {
                 "the tested commit does not fit the request's view",
             ));
         }
-        let (check_commit, exported) = match tested {
-            GitHubTestedCommit::Head => (None, None),
-            GitHubTestedCommit::Export { oid } => (None, Some(oid)),
-            GitHubTestedCommit::CheckCommit { oid, base } => (Some((oid, base)), None),
+        let (check_commit, exported, deferred) = match tested {
+            GitHubTestedCommit::Head => (None, None, false),
+            GitHubTestedCommit::Export { oid } => (None, Some(oid), false),
+            GitHubTestedCommit::CheckCommit { oid, base } => (Some((oid, base)), None, false),
+            GitHubTestedCommit::DeferredCheckCommit => (None, None, true),
             GitHubTestedCommit::Conflict => {
                 let mut evaluation = RequestCheckEvaluation::configuration_error(
                     context,
@@ -80,6 +81,11 @@ impl RequestCheckPlan {
             .iter()
             .map(|name| RequestCheck { name: name.clone() })
             .collect::<Vec<_>>();
+        if deferred && starts && !checks.is_empty() {
+            return Err(DomainError::invalid_input(
+                "started check evaluation requires a check commit",
+            ));
+        }
         let mut evaluation = if checks.is_empty() {
             RequestCheckEvaluation::no_checks(context, now_unix)?
         } else if starts {
@@ -131,6 +137,8 @@ impl RequestCheckPlan {
                     now_unix,
                 )?;
                 conflict.github_repository_id = evaluation.github_repository_id;
+                conflict.changes_github_workflows = evaluation.changes_github_workflows;
+                conflict.changes_build_scripts = evaluation.changes_build_scripts;
                 conflict.checks = evaluation.checks.clone();
                 conflict.renew_identity();
                 return Ok(Self::unpushed(conflict));
@@ -138,6 +146,7 @@ impl RequestCheckPlan {
             GitHubTestedCommit::Head
             | GitHubTestedCommit::Export { .. }
             | GitHubTestedCommit::CheckCommit { .. }
+            | GitHubTestedCommit::DeferredCheckCommit
             | GitHubTestedCommit::Conflict => {
                 return Err(DomainError::invalid_input(
                     "the tested commit does not fit the request's view",
@@ -161,8 +170,10 @@ impl RequestCheckPlan {
 
     pub fn approve(
         request: &Request,
+        views: &Views,
         mut evaluation: RequestCheckEvaluation,
         _approver: RequestCheckReviewer,
+        tested: Option<GitHubTestedCommit>,
         now_unix: u64,
     ) -> Result<Self, DomainError> {
         evaluation.ensure_awaiting_approval()?;
@@ -171,7 +182,52 @@ impl RequestCheckPlan {
                 "request check evaluation does not match the request head",
             ));
         }
-        evaluation.approve(now_unix)?;
+        if GitHubCheckTarget::for_request(request, views) == GitHubCheckTarget::CheckCommit {
+            match tested {
+                Some(GitHubTestedCommit::CheckCommit { oid, base }) => {
+                    evaluation.approve(now_unix)?;
+                    evaluation.tested_oid = evaluation.head_oid.clone();
+                    evaluation.check_commit_base = None;
+                    evaluation.test_check_commit(oid, base)?;
+                    evaluation.renew_identity();
+                }
+                Some(GitHubTestedCommit::Conflict) => {
+                    if now_unix < evaluation.created_at_unix {
+                        return Err(DomainError::invalid_input(
+                            "request check approval cannot predate the evaluation",
+                        ));
+                    }
+                    let mut conflict = RequestCheckEvaluation::configuration_error(
+                        &evaluation.context(),
+                        PRIVATE_CODE_CONFLICT_MESSAGE,
+                        now_unix,
+                    )?;
+                    conflict.github_repository_id = evaluation.github_repository_id;
+                    conflict.changes_github_workflows = evaluation.changes_github_workflows;
+                    conflict.changes_build_scripts = evaluation.changes_build_scripts;
+                    conflict.checks = evaluation.checks.clone();
+                    conflict.renew_identity();
+                    return Ok(Self::unpushed(conflict));
+                }
+                None
+                | Some(
+                    GitHubTestedCommit::Head
+                    | GitHubTestedCommit::Export { .. }
+                    | GitHubTestedCommit::DeferredCheckCommit,
+                ) => {
+                    return Err(DomainError::invalid_input(
+                        "approving this request requires a check commit",
+                    ));
+                }
+            }
+        } else {
+            if tested.is_some() {
+                return Err(DomainError::invalid_input(
+                    "the tested commit does not fit the request's view",
+                ));
+            }
+            evaluation.approve(now_unix)?;
+        }
         Ok(Self {
             push_to_github: evaluation.asks_github() && !request.is_terminal(),
             evaluation,

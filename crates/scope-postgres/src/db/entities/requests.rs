@@ -575,6 +575,7 @@ pub(crate) mod request_check_evaluation {
         pub head_oid: String,
         pub tested_oid: String,
         pub changes_github_workflows: Option<bool>,
+        pub changes_build_scripts: Option<bool>,
         pub state: String,
         pub message: Option<String>,
         pub checks: Json,
@@ -596,6 +597,7 @@ pub(crate) mod request_check_evaluation {
                 head_oid: value.head_oid.clone(),
                 tested_oid: value.tested_oid.clone(),
                 changes_github_workflows: value.changes_github_workflows,
+                changes_build_scripts: value.changes_build_scripts,
                 state: encode_enum(value.state)?,
                 message: value.message.clone(),
                 checks: encode_json(&value.checks)?,
@@ -625,6 +627,7 @@ pub(crate) mod request_check_evaluation {
                 head_oid: self.head_oid,
                 tested_oid: self.tested_oid,
                 changes_github_workflows: self.changes_github_workflows,
+                changes_build_scripts: self.changes_build_scripts,
                 check_commit_base: match (self.check_private_main_oid, self.check_public_base_oid) {
                     (Some(canonical_main_oid), Some(view_base_oid)) => {
                         Some(CheckCommitBase::new(canonical_main_oid, view_base_oid)?)

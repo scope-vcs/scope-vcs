@@ -113,6 +113,7 @@ impl RequestStore {
             evaluation,
             queued_github_push,
             stopped_auto_merge,
+            approval_wait_secs: None,
         }))
     }
 
@@ -190,16 +191,18 @@ impl RequestStore {
                AND (evaluation.request_id IS NULL
                     OR (evaluation.state = 'started' AND evaluation.check_private_main_oid IS NOT NULL
                         AND evaluation.check_private_main_oid IS DISTINCT FROM native_head.main_oid)
-                    OR (evaluation.changes_github_workflows IS NULL AND jsonb_array_length(evaluation.checks) > 0))
+                    OR ((evaluation.changes_github_workflows IS NULL OR evaluation.changes_build_scripts IS NULL)
+                        AND jsonb_array_length(evaluation.checks) > 0))
              ORDER BY request.id LIMIT $2"#, [after_id.map(str::to_string).into(), limit.to_i64("request check recovery page size")?.into()]).await?
           .into_iter().map(entities::request::Model::try_into_domain).collect()
     }
 
-    pub async fn record_request_workflow_changes(
+    pub async fn record_request_check_risk_changes(
         &self,
         incarnation: &RepositoryIncarnation,
         request: &Request,
-        changed: bool,
+        workflows_changed: bool,
+        build_scripts_changed: bool,
     ) -> Result<bool, PostgresError> {
         let tx = self.db.begin().await?;
         lock_repository(&tx, incarnation.repository_id(), RepositoryLock::Work).await?;
@@ -228,10 +231,18 @@ impl RequestStore {
             &request.change()?.head_oid,
         )
         .await?
-        .filter(|evaluation| evaluation.changes_github_workflows.is_none()) else {
+        .filter(|evaluation| {
+            evaluation.changes_github_workflows.is_none()
+                || evaluation.changes_build_scripts.is_none()
+        }) else {
             return Ok(false);
         };
-        evaluation.changes_github_workflows = Some(changed);
+        if evaluation.changes_github_workflows.is_none() {
+            evaluation.changes_github_workflows = Some(workflows_changed);
+        }
+        if evaluation.changes_build_scripts.is_none() {
+            evaluation.changes_build_scripts = Some(build_scripts_changed);
+        }
         super::request_checks::save_evaluation(&tx, &evaluation).await?;
         tx.commit().await?;
         Ok(true)

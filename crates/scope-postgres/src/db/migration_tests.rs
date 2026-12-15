@@ -20,6 +20,7 @@ const LATEST_MIGRATIONS: &[&str] = &[
     "m0149_slab_replacement",
     "m0150_request_attachment_binding_history",
     "m0151_github_thread_resolutions",
+    "m0152_request_check_build_scripts",
 ];
 const BRIDGED_LEDGER: &str = include_str!("../migrations/m0146_bridged_ledger.txt");
 

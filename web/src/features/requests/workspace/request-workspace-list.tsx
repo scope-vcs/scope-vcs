@@ -13,7 +13,7 @@ import { useStableCallback } from '@/lib/use-stable-callback'
 import { useUnixClock } from '@/lib/use-unix-clock'
 import { cn } from '@/lib/utils'
 import { Link } from '@tanstack/react-router'
-import { Archive, ChevronRight, Ellipsis, LoaderCircle, Undo2, UserRound, UserRoundMinus } from 'lucide-react'
+import { Archive, ChevronRight, CirclePlay, Ellipsis, LoaderCircle, Undo2, UserRound, UserRoundMinus } from 'lucide-react'
 import { memo, useRef, useState, type CSSProperties } from 'react'
 import type { RequestAttentionCommand } from './request-attention-api'
 import { RequestStatusGlyph } from '../detail/request-status-glyph'
@@ -26,7 +26,14 @@ import {
   requestStackParentLabel,
   requestStatusLabel,
 } from './request-workspace-model'
+import {
+  abbreviatedCount,
+  diffStatFilesLabel,
+  diffStatHasLines,
+  diffStatWithChanges,
+} from '@/lib/diff-stat'
 import { actorHandle } from '../detail/request-actor'
+import { authorRecordTriageLabel } from '../detail/request-author-record-model'
 import {
   foldStackedRequestRows,
   requestRailRows,
@@ -52,6 +59,7 @@ export type RequestWorkspaceListProps = {
   hasMore: boolean
   onLoadMore: () => void
   onAction: (item: RequestQueueItemResponse, command: RequestAttentionCommand) => void
+  onApproveChecks?: (item: RequestQueueItemResponse) => void
   onCustomSnooze: (item: RequestQueueItemResponse) => void
   params: RepoParams
   pendingId: string | null
@@ -184,6 +192,7 @@ const RequestWorkspaceRow = memo(function RequestWorkspaceRow({
   item,
   section,
   onAction,
+  onApproveChecks,
   onCustomSnooze,
   params,
   pendingId,
@@ -198,7 +207,7 @@ const RequestWorkspaceRow = memo(function RequestWorkspaceRow({
   railRow,
   stackOpen,
   hints,
-}: Pick<RequestWorkspaceListProps, 'hints' | 'onAction' | 'onCustomSnooze' | 'params' | 'pendingId' | 'rail' | 'selectedId'> & {
+}: Pick<RequestWorkspaceListProps, 'hints' | 'onAction' | 'onApproveChecks' | 'onCustomSnooze' | 'params' | 'pendingId' | 'rail' | 'selectedId'> & {
   item: RequestQueueItemResponse
   section: RequestQueueSection
   placement: RequestStackPlacement
@@ -213,15 +222,29 @@ const RequestWorkspaceRow = memo(function RequestWorkspaceRow({
   const hydrated = useHydrated()
   const [showActions, setShowActions] = useState(false)
   const stackPressBounds = useRef<DOMRect | null>(null)
-  const { request, attention, author } = item
+  const { request, attention, author, author_record: authorRecord, check_triage: checkTriage } = item
   const selected = selectedId === request.id
   const pending = pendingId === request.id
   const hot = attention.group === 'needs_you'
   const unread = requestHasNewActivity(item)
   const status = requestStatusLabel(item, hydrated)
   const action = attention.reason === 'authored' ? undefined : REQUEST_NEXT_STEP_ACTIONS[item.next_step]
-  const handle = REVIEW_REASONS.has(attention.reason) ? actorHandle(author) : null
+  const handle = REVIEW_REASONS.has(attention.reason) || checkTriage?.can_approve ? actorHandle(author) : null
   const stackParent = requestStackParentLabel(item)
+  const canApproveChecks = Boolean(checkTriage?.can_approve && request.change?.head_oid && onApproveChecks)
+  const triageRecord = checkTriage?.can_approve && authorRecord ? authorRecordTriageLabel(authorRecord) : null
+  const triageDiff = checkTriage?.can_approve ? diffStatWithChanges(request.diff_stat) : null
+  const triageRisk = checkTriage?.can_approve
+    ? [
+        checkTriage.changes_github_workflows && 'Workflows',
+        checkTriage.changes_build_scripts && 'Build scripts',
+      ].filter(Boolean).join(' · ') || null
+    : null
+  const triageDiffText = triageDiff
+    ? diffStatHasLines(triageDiff)
+      ? `+${abbreviatedCount(triageDiff.additions)} −${abbreviatedCount(triageDiff.deletions)}`
+      : diffStatFilesLabel(triageDiff.changed_files)
+    : null
   const canSetAside = section === 'active' && attention.can_set_aside
   const actions = [
     { action: 'settle', label: 'Set aside', icon: Archive, visible: canSetAside },
@@ -239,7 +262,7 @@ const RequestWorkspaceRow = memo(function RequestWorkspaceRow({
     },
     { action: 'release', label: 'Release', icon: UserRoundMinus, visible: attention.can_release },
   ] as const
-  const hasActions = actions.some(({ visible }) => visible)
+  const hasActions = canApproveChecks || actions.some(({ visible }) => visible)
   const link = {
     onClick: () => {
       if (attention.reason === 'snooze_expired') onAction(item, { action: 'acknowledge' })
@@ -302,7 +325,7 @@ const RequestWorkspaceRow = memo(function RequestWorkspaceRow({
                   {request.title}
                 </span>
                 <span className="sr-only" suppressHydrationWarning>
-                  {[handle, status, action, stackParent].filter(Boolean).map((detail) => `, ${detail}`)}
+                  {[handle, triageRecord, triageDiffText, triageRisk, status, action, stackParent].filter(Boolean).map((detail) => `, ${detail}`)}
                 </span>
               </Link>
             )}
@@ -322,6 +345,18 @@ const RequestWorkspaceRow = memo(function RequestWorkspaceRow({
           {hasActions && (
             <fieldset className="request-workspace-row-actions">
               <legend className="sr-only">Request {request.id} actions</legend>
+              {canApproveChecks && (
+                <button
+                  aria-label={`Allow CI to run for request ${request.id}`}
+                  className="request-workspace-row-action"
+                  disabled={pending}
+                  onClick={() => onApproveChecks?.(item)}
+                  title="Allow CI to run"
+                  type="button"
+                >
+                  <CirclePlay aria-hidden="true" />
+                </button>
+              )}
               {canSetAside && (
                 <RequestSnoozeMenu
                   disabled={pending}
@@ -391,6 +426,13 @@ const RequestWorkspaceRow = memo(function RequestWorkspaceRow({
             </Tooltip>
           )}
         </div>
+        {(triageRecord ?? triageDiffText ?? triageRisk) && (
+          <div aria-hidden="true" className="request-workspace-row-triage">
+            {triageRecord ? <span>{triageRecord}</span> : null}
+            {triageDiffText ? <span className="tabular-nums">{triageDiffText}</span> : null}
+            {triageRisk ? <span className="text-warning-strong">{triageRisk}</span> : null}
+          </div>
+        )}
       </div>
     </article>
   )

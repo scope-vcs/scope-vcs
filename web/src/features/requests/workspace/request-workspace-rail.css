@@ -101,7 +101,8 @@
     .request-workspace-row-actions,
     .request-workspace-action-toggle,
     .request-workspace-row-age,
-    .request-workspace-row-meta {
+    .request-workspace-row-meta,
+    .request-workspace-row-triage {
       display: none;
     }
 

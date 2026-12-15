@@ -13,3 +13,12 @@ export function authorRecordSummary(record: RequestAuthorRecordResponse) {
       : 'Not rated yet',
   ].filter(Boolean).join(' · ')
 }
+
+export function authorRecordTriageLabel(record: RequestAuthorRecordResponse) {
+  if (record.kind === 'first_request') return 'First request'
+  if (record.merged > 0) return `${record.merged} merged`
+  if (record.closed > 0) return `${record.closed} closed`
+  if (record.withdrawn > 0) return `${record.withdrawn} withdrawn`
+  if (record.other_open > 0) return `${record.other_open} other open`
+  return 'Prior requests'
+}

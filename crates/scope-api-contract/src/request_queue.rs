@@ -17,6 +17,13 @@ contract_types! {
         pub done: RequestQueuePageResponse,
     }
 
+    pub struct RequestCheckTriageResponse {
+        pub can_approve: bool,
+        pub changes_github_workflows: bool,
+        pub changes_build_scripts: bool,
+        pub private_request_on_public_github: bool,
+    }
+
     pub struct RequestQueueItemResponse {
         pub attention_at_unix: u64,
         pub request: RequestListItemResponse,
@@ -25,6 +32,7 @@ contract_types! {
         pub attention: RequestAttentionResponse,
         pub claimer: Option<RequestActorSummaryResponse>,
         pub next_step: RequestQueueNextStep,
+        pub check_triage: Option<RequestCheckTriageResponse>,
     }
 
     #[serde(tag = "kind", rename_all = "snake_case")]

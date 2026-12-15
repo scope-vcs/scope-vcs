@@ -100,7 +100,7 @@ pub use dependency_analysis::{
 use generated_ids::GeneratedIdKind;
 pub use git_push_reads::GitPushState;
 pub use git_transport_reads::GitReadSource;
-pub use github::check_runs::{GitHubCheckCommit, GitHubCheckRefreshCandidate};
+pub use github::check_runs::{GitHubCheckCommit, GitHubCheckRefreshCandidate, SettledGitHubCheck};
 pub use github::connections::GitHubConnectionRead;
 pub use github::issue_imports::ImportGitHubIssueCommand;
 pub use github::pull_requests::GitHubPullRequestFinish;

@@ -1,23 +1,25 @@
+mod recovery;
+
 use crate::after_commit::{AfterCommit, Wakeup};
 use crate::{error::ApiError, persistence::unix_now, state::AppState, vcs::github_export};
+use recovery::check_risk_changes;
+pub(crate) use recovery::{
+    CheckRefreshes, RequestCheckRecoveryCursor, reconcile_request_checks_once,
+};
 use scope_domain::{
     repository::{RepoRecord, RepositoryIncarnation},
     requests::{
-        GitHubRequestChecks, GitHubTestedCommit, Request, RequestCheckContext,
+        GitHubCheckTarget, GitHubRequestChecks, GitHubTestedCommit, Request, RequestCheckContext,
         RequestCheckEvaluation, RequestCheckPlan, RequestCheckResults, RequestCheckReviewer,
-        RequestChecksOutcome, RequestRevision, changes_github_workflows, request_checks_outcome,
-        request_head_awaits_evaluation,
+        RequestChecksOutcome, RequestRevision, ensure_approving_reviewed_head,
+        request_checks_outcome, request_head_awaits_evaluation,
     },
     views::{ViewId, Views},
 };
 use scope_postgres::db::{
     RebuildCheckCommitCommand, RecordRequestChecksCommand, RequestChecksMutation, RequestListRow,
 };
-use std::{
-    collections::HashMap,
-    future::Future,
-    sync::{Arc, Mutex, PoisonError},
-};
+use std::{collections::HashMap, future::Future};
 
 struct RequestCheckSource<'a> {
     request: &'a Request,
@@ -152,8 +154,16 @@ async fn evaluate_saved_head(
         .repositories()
         .repository_views(&repo.incarnation(), repo.content_version)
         .await?;
+    let defer_check_commit = reviewing_pusher.is_none()
+        && GitHubCheckTarget::for_request(request, &views) == GitHubCheckTarget::CheckCommit;
     let tested = (request, revision.id.as_str());
-    let check_commit = Box::pin(github_export::tested_commit(state, repo, &views, tested));
+    let check_commit = async {
+        if defer_check_commit {
+            Ok(GitHubTestedCommit::DeferredCheckCommit)
+        } else {
+            Box::pin(github_export::tested_commit(state, repo, &views, tested)).await
+        }
+    };
     let source = RequestCheckSource {
         request,
         revision: &revision,
@@ -196,12 +206,21 @@ impl<'a> GatedHead<'a> {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RequestChecksHeadSummary {
+    pub(crate) outcome: RequestChecksOutcome,
+    pub(crate) awaiting_approval: bool,
+    pub(crate) asks_github: bool,
+    pub(crate) changes_github_workflows: Option<bool>,
+    pub(crate) changes_build_scripts: Option<bool>,
+}
+
 #[tracing::instrument(skip_all)]
-pub(crate) async fn checks_outcomes(
+pub(crate) async fn checks_summaries(
     state: &AppState,
     repo_id: &str,
     heads: &[GatedHead<'_>],
-) -> Result<HashMap<String, RequestChecksOutcome>, ApiError> {
+) -> Result<HashMap<String, RequestChecksHeadSummary>, ApiError> {
     let evaluations = state
         .metadata
         .requests()
@@ -223,11 +242,35 @@ pub(crate) async fn checks_outcomes(
             let evaluation = evaluations
                 .iter()
                 .find(|evaluation| evaluation.request_id == head.request_id);
+            let outcome =
+                request_checks_outcome(head.request_id, head.head_oid, evaluation, &results);
             (
                 head.request_id.to_string(),
-                request_checks_outcome(head.request_id, head.head_oid, evaluation, &results),
+                RequestChecksHeadSummary {
+                    outcome,
+                    awaiting_approval: evaluation
+                        .is_some_and(RequestCheckEvaluation::awaits_approval),
+                    asks_github: evaluation.is_some_and(RequestCheckEvaluation::asks_github),
+                    changes_github_workflows: evaluation
+                        .and_then(|evaluation| evaluation.changes_github_workflows),
+                    changes_build_scripts: evaluation
+                        .and_then(|evaluation| evaluation.changes_build_scripts),
+                },
             )
         })
+        .collect())
+}
+
+#[tracing::instrument(skip_all)]
+pub(crate) async fn checks_outcomes(
+    state: &AppState,
+    repo_id: &str,
+    heads: &[GatedHead<'_>],
+) -> Result<HashMap<String, RequestChecksOutcome>, ApiError> {
+    Ok(checks_summaries(state, repo_id, heads)
+        .await?
+        .into_iter()
+        .map(|(request_id, summary)| (request_id, summary.outcome))
         .collect())
 }
 
@@ -423,18 +466,21 @@ async fn evaluate_request_checks(
         None => RequestCheckPlan::without_github(request, &context, now_unix)?,
     };
     if plan.evaluation.asks_github() {
-        plan.evaluation.changes_github_workflows =
-            match changes_github_workflow_files(state, request, &plan.evaluation).await {
-                Ok(changed) => Some(changed),
-                Err(error) => {
-                    tracing::warn!(
-                        request_id = request.id,
-                        error = %error.operator_diagnostic(),
-                        "could not read whether a request changes GitHub workflows"
-                    );
-                    None
-                }
-            };
+        match check_risk_changes(state, request, &plan.evaluation).await {
+            Ok(risks) => {
+                plan.evaluation.changes_github_workflows = Some(risks.workflows);
+                plan.evaluation.changes_build_scripts = Some(risks.build_scripts);
+            }
+            Err(error) => {
+                tracing::warn!(
+                    request_id = request.id,
+                    error = %error.operator_diagnostic(),
+                    "could not read whether a request changes GitHub workflows or build scripts"
+                );
+                plan.evaluation.changes_github_workflows = None;
+                plan.evaluation.changes_build_scripts = None;
+            }
+        }
     }
     state
         .metadata
@@ -456,14 +502,54 @@ pub(crate) async fn approve(
     actor_user_id: &str,
     reviewed_head_oid: &str,
 ) -> Result<RequestChecksMutation, ApiError> {
-    checks_view(state, repo, request).await?;
+    let view = checks_view(state, repo, request).await?;
+    ensure_approving_reviewed_head(request, reviewed_head_oid)?;
+    let (expected_canonical_main_oid, tested) = if view
+        .evaluation
+        .as_ref()
+        .is_some_and(RequestCheckEvaluation::awaits_approval)
+    {
+        let views = state
+            .metadata
+            .repositories()
+            .current_repository_views(&repo.id)
+            .await?;
+        if GitHubCheckTarget::for_request(request, &views) == GitHubCheckTarget::CheckCommit {
+            let revision = state
+                .metadata
+                .requests()
+                .request_revision_with_head(&request.id, reviewed_head_oid)
+                .await?
+                .ok_or_else(|| ApiError::conflict("request head has no saved revision"))?;
+            let expected_canonical_main_oid = state
+                .metadata
+                .requests()
+                .request_check_base(&request.repo_id)
+                .await?;
+            let tested = Box::pin(github_export::tested_commit(
+                state,
+                repo,
+                &views,
+                (request, revision.id.as_str()),
+            ))
+            .await?;
+            (expected_canonical_main_oid, Some(tested))
+        } else {
+            (None, None)
+        }
+    } else {
+        (None, None)
+    };
     Ok(state
         .metadata
         .requests()
         .approve_request_checks(scope_postgres::db::ApproveRequestChecksCommand {
+            repository_incarnation: repo.incarnation(),
             request_id: request.id.clone(),
             actor_user_id: actor_user_id.to_string(),
             reviewed_head_oid: reviewed_head_oid.to_string(),
+            expected_canonical_main_oid,
+            tested,
             now_unix: unix_now()?,
         })
         .await?)
@@ -484,110 +570,4 @@ pub(crate) async fn publish_request_checks_change(
     state
         .after_commit_request_state(incarnation, &mutation.evaluation.request_id)
         .await;
-}
-
-#[derive(Clone, Default)]
-pub(crate) struct RequestCheckRecoveryCursor {
-    after_id: Option<String>,
-}
-
-const RECOVERY_BATCH_SIZE: u64 = 8;
-
-pub(crate) async fn reconcile_request_checks_once(
-    state: &AppState,
-    cursor: &mut RequestCheckRecoveryCursor,
-) -> Result<usize, ApiError> {
-    let store = state.metadata.requests();
-    let mut requests = store
-        .requests_needing_check_recovery(cursor.after_id.as_deref(), RECOVERY_BATCH_SIZE)
-        .await?;
-    if requests.is_empty() && cursor.after_id.take().is_some() {
-        requests = store
-            .requests_needing_check_recovery(None, RECOVERY_BATCH_SIZE)
-            .await?;
-    }
-    cursor.after_id = requests.last().map(|request| request.id.clone());
-    let mut recovered = 0;
-    for request in requests {
-        let attempt = async {
-            let Some(repo) = state
-                .metadata
-                .repositories()
-                .repository_record(&request.repo_id)
-                .await?
-            else {
-                return Ok(false);
-            };
-            let view = checks_view(state, &repo, &request).await?;
-            if let Some(evaluation) = view.evaluation.as_ref().filter(|evaluation| {
-                evaluation.asks_github() && evaluation.changes_github_workflows.is_none()
-            }) {
-                let changed = changes_github_workflow_files(state, &request, evaluation).await?;
-                if state
-                    .metadata
-                    .requests()
-                    .record_request_workflow_changes(&repo.incarnation(), &request, changed)
-                    .await?
-                {
-                    state.after_commit([AfterCommit::request_state(&repo.incarnation(), &request)]);
-                }
-            }
-            Ok::<_, ApiError>(view.evaluation.is_some())
-        }
-        .await;
-        match attempt {
-            Ok(true) => recovered += 1,
-            Ok(false) => {}
-            Err(error) => warn_evaluation_failed(&request, &error),
-        }
-    }
-    Ok(recovered)
-}
-
-type Key = (String, String, String);
-type Slot = Arc<tokio::sync::Mutex<()>>;
-
-#[derive(Default)]
-pub(crate) struct CheckRefreshes(Mutex<HashMap<Key, Slot>>);
-
-impl CheckRefreshes {
-    fn slot(&self, repo: &RepoRecord, request: &Request) -> Slot {
-        let head_oid = request.head_oid().unwrap_or_default().to_string();
-        let key = (repo.id.clone(), request.id.clone(), head_oid);
-        let mut slots = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        slots.retain(|_, slot| Arc::strong_count(slot) > 1);
-        slots.entry(key).or_default().clone()
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn settled(&self) {
-        let slots = {
-            let slots = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-            slots.values().cloned().collect::<Vec<_>>()
-        };
-        for slot in slots {
-            drop(slot.lock().await);
-        }
-    }
-}
-
-async fn changes_github_workflow_files(
-    state: &AppState,
-    request: &Request,
-    evaluation: &RequestCheckEvaluation,
-) -> Result<bool, ApiError> {
-    if request.head_oid().is_none() {
-        return Ok(true);
-    }
-    let Some(revision) = state
-        .metadata
-        .native_vcs()
-        .request_revision(&request.id, &evaluation.revision_id)
-        .await?
-    else {
-        return Ok(true);
-    };
-    let tree = revision.tree_ops();
-    let paths = tree.values().flatten().map(|op| op.path().as_str());
-    Ok(changes_github_workflows(paths))
 }

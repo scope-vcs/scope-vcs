@@ -88,7 +88,7 @@ function state(head: string | null = 'head'): RequestStateResponse {
     checks: {
       request_id: 'request', head_oid: head, state: 'started', outcome: 'pending', message: null,
       checks: [{ name: 'checks', status: 'in_progress', conclusion: null, details_url: null, run: null }],
-      can_approve: false, changes_github_workflows: false, private_request_on_public_github: false, github_push: null, github_pull_request: null, review_bots: [] as RequestStateResponse['checks']['review_bots'], review_bots_enforced: false, mergeability,
+      can_approve: false, changes_github_workflows: false, changes_build_scripts: false, private_request_on_public_github: false, github_push: null, github_pull_request: null, review_bots: [] as RequestStateResponse['checks']['review_bots'], review_bots_enforced: false, mergeability,
     },
     auto_merge: { request_id: 'request', revision_id: 'revision', head_oid: head, intent: { id: 'intent', actor: { id: 'user', handle: 'adam' }, revision_id: 'revision', head_oid: head, status: 'Active', reason: null, created_at_unix: 1, updated_at_unix: 1 }, waiting_reason: 'Checks are running.', can_enable: false, can_cancel: true },
   } as RequestStateResponse

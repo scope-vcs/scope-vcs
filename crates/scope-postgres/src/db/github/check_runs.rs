@@ -4,7 +4,9 @@ use super::super::{
 };
 use crate::db::{sql::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::error::PostgresError;
-use scope_domain::requests::{GitHubCheckRun, Request, RequestCheckEvaluation};
+use scope_domain::requests::{
+    GitHubCheckRun, Request, RequestCheckEvaluation, RequestChecksOutcome, request_checks_outcome,
+};
 use sea_orm::{ConnectionTrait, FromQueryResult, TransactionTrait, Value};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -12,6 +14,14 @@ pub struct GitHubCheckCommit {
     pub repo_id: String,
     pub github_repository_id: u64,
     pub commit_oid: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettledGitHubCheck {
+    pub request_id: String,
+    pub outcome: &'static str,
+    pub tests_check_commit: bool,
+    pub elapsed_seconds: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,7 +81,7 @@ impl RequestStore {
         read: u64,
         started_at_unix: u64,
         runs: &[GitHubCheckRun],
-    ) -> Result<bool, PostgresError> {
+    ) -> Result<Option<Vec<SettledGitHubCheck>>, PostgresError> {
         let tx = self.db.begin().await?;
         let applied = tx
             .pg_one(
@@ -84,8 +94,36 @@ impl RequestStore {
             .ok_or_else(|| PostgresError::internal_message("GitHub check read was not started"))?
             .col::<i64>("applied_read")?;
         if applied.to_u64("GitHub check read")? >= read {
-            return Ok(false);
+            return Ok(None);
         }
+        let evaluations = current_github_evaluations_testing_in_tx(
+            &tx,
+            &commit.repo_id,
+            &commit.commit_oid,
+            commit.github_repository_id,
+        )
+        .await?;
+        let previous_pending = if evaluations.is_empty() {
+            Vec::new()
+        } else {
+            let previous_results = super::super::request_checks::request_check_results(
+                &tx,
+                &commit.repo_id,
+                &evaluations,
+            )
+            .await?;
+            evaluations
+                .into_iter()
+                .filter(|evaluation| {
+                    request_checks_outcome(
+                        &evaluation.request_id,
+                        &evaluation.head_oid,
+                        Some(evaluation),
+                        &previous_results,
+                    ) == RequestChecksOutcome::Pending
+                })
+                .collect::<Vec<_>>()
+        };
         let repository = commit.github_repository_id.to_i64("GitHub repository id")?;
         let started_at = started_at_unix.to_i64("GitHub check read time")?;
         tx.pg_exec(
@@ -138,8 +176,42 @@ impl RequestStore {
             values,
         )
         .await?;
+        let settled = if previous_pending.is_empty() {
+            Vec::new()
+        } else {
+            let current_results = super::super::request_checks::request_check_results(
+                &tx,
+                &commit.repo_id,
+                &previous_pending,
+            )
+            .await?;
+            previous_pending
+                .iter()
+                .filter_map(|evaluation| {
+                    let outcome = match request_checks_outcome(
+                        &evaluation.request_id,
+                        &evaluation.head_oid,
+                        Some(evaluation),
+                        &current_results,
+                    ) {
+                        RequestChecksOutcome::Clear => "clear",
+                        RequestChecksOutcome::Failed => "failed",
+                        RequestChecksOutcome::NotEvaluated
+                        | RequestChecksOutcome::AwaitingApproval
+                        | RequestChecksOutcome::Pending
+                        | RequestChecksOutcome::ConfigurationError => return None,
+                    };
+                    Some(SettledGitHubCheck {
+                        request_id: evaluation.request_id.clone(),
+                        outcome,
+                        tests_check_commit: evaluation.tests_check_commit(),
+                        elapsed_seconds: started_at_unix.saturating_sub(evaluation.updated_at_unix),
+                    })
+                })
+                .collect()
+        };
         tx.commit().await?;
-        Ok(true)
+        Ok(Some(settled))
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "settled_github_check_read_started_at"))]
@@ -341,6 +413,39 @@ impl RequestStore {
             )
             .await
     }
+}
+
+async fn current_github_evaluations_testing_in_tx<C: ConnectionTrait>(
+    conn: &C,
+    repo_id: &str,
+    commit_oid: &str,
+    github_repository_id: u64,
+) -> Result<Vec<RequestCheckEvaluation>, PostgresError> {
+    conn.pg_model_all::<super::super::entities::request_check_evaluation::Model>(
+        r#"
+        SELECT evaluation.*
+          FROM scope_request_check_evaluations evaluation
+          JOIN scope_requests request
+            ON request.id = evaluation.request_id
+           AND request.current_check_evaluation_id = evaluation.id
+         WHERE request.repo_id = $1
+           AND evaluation.tested_oid = $2
+           AND evaluation.github_repository_id = $3
+           AND evaluation.state = 'started'
+           AND jsonb_array_length(evaluation.checks) > 0
+           AND request.merged_at_unix IS NULL
+           AND request.closed_at_unix IS NULL
+        "#,
+        [
+            repo_id.into(),
+            commit_oid.into(),
+            github_repository_id.to_i64("GitHub repository id")?.into(),
+        ],
+    )
+    .await?
+    .into_iter()
+    .map(super::super::entities::request_check_evaluation::Model::try_into_domain)
+    .collect()
 }
 
 pub(in crate::db) async fn latest_github_check_runs<C: ConnectionTrait>(

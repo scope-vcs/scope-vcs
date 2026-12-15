@@ -121,6 +121,7 @@ contract_types! {
         pub review_bots: Vec<RequestReviewBotResponse>,
         pub review_bots_enforced: bool,
         pub changes_github_workflows: bool,
+        pub changes_build_scripts: bool,
         pub private_request_on_public_github: bool,
         pub mergeability: RequestMergeabilityResponse,
     }

@@ -19,6 +19,37 @@ const SCOPE_USER_ID_PREFIX: &str = "scope_usr_";
 pub(crate) const SCOPE_SYSTEM_DISTINCT_ID: &str = "scope_system";
 const REPOSITORY_INCARNATION_ID_PREFIX: &str = "repoi_";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestAudienceCategory {
+    Full,
+    Public,
+    Custom,
+}
+
+impl RequestAudienceCategory {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Public => "public",
+            Self::Custom => "custom",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RequestChecksApproval<'a> {
+    pub actor_user_id: &'a str,
+    pub repository_id: &'a str,
+    pub request_id: &'a str,
+    pub audience: RequestAudienceCategory,
+    pub actor_role: RequestActorRole,
+    pub wait_seconds: u64,
+    pub author_merged_count: u64,
+    pub changes_github_workflows: bool,
+    pub changes_build_scripts: bool,
+    pub conflicted_on_approval: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProductEvent {
     name: &'static str,
@@ -360,6 +391,42 @@ impl ProductEvent {
             .string("conclusion", conclusion)
     }
 
+    pub fn request_checks_approved(approval: RequestChecksApproval<'_>) -> Self {
+        Self::repository_event(
+            "request:checks_approve",
+            approval.actor_user_id,
+            approval.repository_id,
+        )
+        .with_request_id(approval.request_id)
+        .string("request_audience", approval.audience.as_str())
+        .string("actor_role", request_actor_role_name(approval.actor_role))
+        .number("wait_seconds", approval.wait_seconds.into())
+        .number("author_merged_count", approval.author_merged_count.into())
+        .bool("is_repeat_contributor", approval.author_merged_count > 0)
+        .bool(
+            "changes_github_workflows",
+            approval.changes_github_workflows,
+        )
+        .bool("changes_build_scripts", approval.changes_build_scripts)
+        .bool("conflicted_on_approval", approval.conflicted_on_approval)
+    }
+
+    pub fn request_checks_settled(
+        repository_id: &str,
+        request_id: &str,
+        outcome: &str,
+        tests_check_commit: bool,
+        elapsed_seconds: u64,
+    ) -> Self {
+        Self::new("request:checks_settle", ProductActor::System)
+            .with_source(EventSource::GitHub)
+            .with_repository_id(repository_id)
+            .with_request_id(request_id)
+            .string("outcome", outcome)
+            .bool("tests_check_commit", tests_check_commit)
+            .number("elapsed_seconds", elapsed_seconds.into())
+    }
+
     pub fn operation_failed(
         actor: ProductActor<'_>,
         operation: ProductOperation,
@@ -529,6 +596,81 @@ mod tests {
                 ("source".to_string(), Value::String("api".to_string())),
                 ("stack_depth".to_string(), Value::Number(2.into())),
             ]),
+        );
+    }
+
+    #[test]
+    fn check_approval_and_settlement_events_record_opaque_metrics() {
+        let (analytics, recording) = ProductAnalytics::recording_with_context(
+            EventSource::Api,
+            AnalyticsEnvironment::Test,
+            None,
+        );
+        analytics.capture(ProductEvent::request_checks_approved(
+            RequestChecksApproval {
+                actor_user_id: "scope_usr_reviewer",
+                repository_id: "repoi_private",
+                request_id: "req_contrib",
+                audience: RequestAudienceCategory::Custom,
+                actor_role: RequestActorRole::Owner,
+                wait_seconds: 45,
+                author_merged_count: 2,
+                changes_github_workflows: true,
+                changes_build_scripts: false,
+                conflicted_on_approval: false,
+            },
+        ));
+        analytics.capture(ProductEvent::request_checks_settled(
+            "repoi_private",
+            "req_contrib",
+            "failed",
+            true,
+            18,
+        ));
+
+        let events = recording.events();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].name, "request:checks_approve");
+        assert_eq!(
+            events[0].properties["request_audience"],
+            Value::String("custom".into())
+        );
+        assert_eq!(
+            events[0].properties["wait_seconds"],
+            Value::Number(45.into())
+        );
+        assert_eq!(
+            events[0].properties["author_merged_count"],
+            Value::Number(2.into())
+        );
+        assert_eq!(
+            events[0].properties["is_repeat_contributor"],
+            Value::Bool(true)
+        );
+        assert_eq!(
+            events[0].properties["changes_github_workflows"],
+            Value::Bool(true)
+        );
+        assert_eq!(
+            events[0].properties["changes_build_scripts"],
+            Value::Bool(false)
+        );
+        assert_eq!(
+            events[0].properties["conflicted_on_approval"],
+            Value::Bool(false)
+        );
+        assert_eq!(events[1].name, "request:checks_settle");
+        assert_eq!(
+            events[1].properties["outcome"],
+            Value::String("failed".into())
+        );
+        assert_eq!(
+            events[1].properties["tests_check_commit"],
+            Value::Bool(true)
+        );
+        assert_eq!(
+            events[1].properties["elapsed_seconds"],
+            Value::Number(18.into())
         );
     }
 }

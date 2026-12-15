@@ -163,13 +163,19 @@ export function requestCheckEvaluationNote(checks: RequestChecksResponse) {
   return CHECK_EVALUATION_NOTES[checks.state]
 }
 
-export function requestChecksWorkflowWarning(checks: RequestChecksResponse) {
+export function requestChecksWorkflowWarning(checks: Pick<RequestChecksResponse, 'can_approve' | 'changes_github_workflows'>) {
   return checks.can_approve && checks.changes_github_workflows
     ? 'This revision changes GitHub workflow files. Allowing CI runs them with your repository’s secrets.'
     : null
 }
 
-export function requestPublicChecksNote(checks: RequestChecksResponse) {
+export function requestChecksBuildScriptWarning(checks: Pick<RequestChecksResponse, 'can_approve' | 'changes_build_scripts'>) {
+  return checks.can_approve && checks.changes_build_scripts
+    ? 'This revision changes build or install scripts that CI may run.'
+    : null
+}
+
+export function requestPublicChecksNote(checks: Pick<RequestChecksResponse, 'private_request_on_public_github'>) {
   return checks.private_request_on_public_github
     ? 'CI runs publicly, so these changes are public.'
     : null

@@ -53,13 +53,20 @@ async fn a_public_contribution_is_tested_merged_onto_private_main() {
     let head = request.head();
 
     assert_eq!(push_pass(state, unix_now()).await, 0);
+    let awaiting = request.evaluation().await;
+    assert_eq!(
+        awaiting.state,
+        scope_domain::requests::RequestCheckEvaluationState::AwaitingApproval
+    );
+    assert_eq!(awaiting.tested_oid, head);
+    assert!(awaiting.check_commit_base.is_none());
+
+    approve(&request).ok().await;
     let evaluation = request.evaluation().await;
     let tested = evaluation.tested_oid.clone();
     assert_ne!(tested, head);
     let base = evaluation.check_commit_base.clone().unwrap();
     assert_eq!(base.canonical_main_oid, native_main_oid(state).await);
-
-    approve(&request).ok().await;
     assert_eq!(push_pass(state, unix_now()).await, 1);
     assert_eq!(fake.branch_head(&request.branch()), Some(tested.clone()));
     assert_eq!(file_at(fake, &tested, PRIVATE_FILE), private_content());
@@ -122,7 +129,8 @@ async fn a_public_contribution_is_tested_merged_onto_private_main() {
     let public = contributor();
     let contributor_view = checks(state, &request.request_id, &public).await;
     assert_eq!(contributor_view["head_oid"], head);
-    assert_eq!(contributor_view["checks"][0]["conclusion"], "success");
+    assert_eq!(contributor_view["outcome"], "clear");
+    assert_eq!(contributor_view["checks"], serde_json::json!([]));
     let route = scope_api_contract::routes::repo_request(
         TEST_REPO_OWNER,
         TEST_REPO_NAME,
@@ -168,6 +176,14 @@ async fn a_check_commit_is_private_code_and_waits_for_a_public_repository_to_be_
         fake.branch_head(&request.branch()),
         Some(request.tested().await)
     );
+    request
+        .deliver(&[(1, REQUIRED_CHECK, Some("success"))])
+        .await;
+    let public_contributor_view = checks(state, &request.request_id, &contributor()).await;
+    assert_eq!(
+        public_contributor_view["checks"][0]["conclusion"],
+        "success"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -204,15 +220,15 @@ async fn a_contributors_push_reaches_github_only_after_a_maintainer_approves() {
         .metadata
         .admin()
         .execute_for_tests(
-            "UPDATE scope_request_check_evaluations SET changes_github_workflows = NULL",
+            "UPDATE scope_request_check_evaluations SET changes_github_workflows = NULL, changes_build_scripts = NULL",
         )
         .await
         .unwrap();
-    assert_eq!(
-        checks(state, request_id, &member).await["changes_github_workflows"],
-        true
-    );
+    let member_null_view = checks(state, request_id, &member).await;
+    assert_eq!(member_null_view["changes_github_workflows"], true);
+    assert_eq!(member_null_view["changes_build_scripts"], true);
     assert_eq!(evaluation().await.changes_github_workflows, None);
+    assert_eq!(evaluation().await.changes_build_scripts, None);
     assert_eq!(
         crate::use_cases::request_checks::reconcile_request_checks_once(
             state,
@@ -223,6 +239,7 @@ async fn a_contributors_push_reaches_github_only_after_a_maintainer_approves() {
         1
     );
     assert_eq!(evaluation().await.changes_github_workflows, Some(true));
+    assert_eq!(evaluation().await.changes_build_scripts, Some(false));
     let contributor_view = checks(state, request_id, &public).await;
     assert_eq!(contributor_view["can_approve"], false);
     assert_eq!(contributor_view["changes_github_workflows"], false);
@@ -244,4 +261,116 @@ async fn a_contributors_push_reaches_github_only_after_a_maintainer_approves() {
     state.delete(route, &public).ok().await;
     assert_eq!(push_pass(state, unix_now()).await, 1);
     assert_eq!(fake.branch_head(&branch), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unapproved_private_conflict_is_deferred_and_queue_triage_surfaces_build_scripts() {
+    let request = contributor_draft(&[REQUIRED_CHECK]).await;
+    let (state, fake) = (&request.state, &request.fake);
+    let (member, public) = (reader(), contributor());
+    let head = request
+        .revise_files(&[
+            ("/request.txt", b"contribution\n"),
+            ("/build.rs", b"fn main() {}\n"),
+        ])
+        .await;
+    request.native.submit(&public, &request.request_id).await;
+    request.settle().await;
+    request
+        .native
+        .push_files("private", &owner(), &[("/request.txt", b"owner private\n")])
+        .await;
+    request.settle().await;
+
+    let waiting_contributor = checks(state, &request.request_id, &public).await;
+    assert_eq!(waiting_contributor["state"], "awaiting-approval");
+    assert_eq!(waiting_contributor["message"], serde_json::Value::Null);
+    assert_eq!(waiting_contributor["checks"], serde_json::json!([]));
+    assert_eq!(waiting_contributor["changes_build_scripts"], false);
+
+    let waiting_member = checks(state, &request.request_id, &member).await;
+    assert_eq!(waiting_member["state"], "awaiting-approval");
+    assert_eq!(waiting_member["can_approve"], true);
+    assert_eq!(waiting_member["changes_build_scripts"], true);
+    assert_eq!(waiting_member["changes_github_workflows"], false);
+    assert_eq!(waiting_member["message"], serde_json::Value::Null);
+
+    let queue_route = "/v1/repos/owner/repo/requests/queue?section=unclaimed";
+    let member_queue = state.get(queue_route, &member).ok().await;
+    let row = member_queue["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["request"]["id"] == request.request_id)
+        .unwrap();
+    assert_eq!(row["check_triage"]["can_approve"], true);
+    assert_eq!(row["check_triage"]["changes_build_scripts"], true);
+    assert_eq!(row["check_triage"]["changes_github_workflows"], false);
+
+    let contributor_queue = state
+        .get(
+            "/v1/repos/owner/repo/requests/queue?section=active",
+            &public,
+        )
+        .ok()
+        .await;
+    let public_row = contributor_queue["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["request"]["id"] == request.request_id)
+        .unwrap();
+    assert!(public_row["check_triage"].is_null());
+
+    let route = repo_request_checks_approve(TEST_REPO_OWNER, TEST_REPO_NAME, &request.request_id);
+    let stale_body = serde_json::json!({ "expected_head_oid": "0".repeat(40) });
+    state
+        .post(&route, &member, stale_body)
+        .expect(StatusCode::CONFLICT)
+        .await;
+    assert_eq!(push_pass(state, unix_now()).await, 0);
+
+    let body = serde_json::json!({ "expected_head_oid": head });
+    let conflicted = state.post(&route, &member, body).ok().await;
+    assert_eq!(conflicted["state"], "configuration-error");
+    assert_eq!(conflicted["message"], PRIVATE_CODE_CONFLICT_MESSAGE);
+    assert_eq!(conflicted["changes_build_scripts"], true);
+    assert_eq!(push_pass(state, unix_now()).await, 0);
+    assert_eq!(fake.branch_head(&request.branch()), None);
+
+    state
+        .metadata
+        .admin()
+        .execute_for_tests(
+            "UPDATE scope_github_connections
+             SET github_repository_id = github_repository_id + 1,
+                 github_visibility = 'PublicAcknowledged'",
+        )
+        .await
+        .unwrap();
+    let after_reconnect = checks(state, &request.request_id, &public).await;
+    assert_eq!(after_reconnect["checks"], serde_json::json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn approving_after_github_disconnect_is_rejected_without_starting_checks() {
+    let request = contributor_draft(&[REQUIRED_CHECK]).await;
+    let (state, fake) = (&request.state, &request.fake);
+    let (member, public) = (reader(), contributor());
+    request.native.submit(&public, &request.request_id).await;
+    request.settle().await;
+    let head = request.head();
+
+    uninstall_github(state, fake).await;
+
+    let route = repo_request_checks_approve(TEST_REPO_OWNER, TEST_REPO_NAME, &request.request_id);
+    let body = serde_json::json!({ "expected_head_oid": head });
+    state
+        .post(&route, &member, body)
+        .expect(StatusCode::CONFLICT)
+        .await;
+    assert_eq!(
+        request.evaluation().await.state,
+        scope_domain::requests::RequestCheckEvaluationState::AwaitingApproval
+    );
 }
