@@ -16,7 +16,7 @@ use crate::{
     repository_views::repository_views,
 };
 use anyhow::{Context, bail};
-use scope_api_contract::ViewId;
+use scope_api_contract::{RequestBase, ViewId};
 use scope_domain::{requests::RequestReference, views::Views};
 
 pub(crate) const REQUEST_REMOTE_KEY: &str = "scopeRequestRemote";
@@ -311,17 +311,35 @@ pub(super) fn store_request_metadata(
     context: &RequestContext,
     request: &RequestSummaryResponse,
 ) -> anyhow::Result<()> {
+    let change = super::change::request_change(request)?;
     set_branch_config_value(git_repo, branch, REQUEST_OWNER_KEY, &context.target.owner)?;
     set_branch_config_value(git_repo, branch, REQUEST_REPO_KEY, &context.target.repo)?;
     set_branch_config_value(git_repo, branch, REQUEST_REMOTE_KEY, &context.target.remote)?;
     set_branch_config_value(git_repo, branch, REQUEST_ID_KEY, &request.id)?;
-    set_branch_config_value(
-        git_repo,
-        branch,
-        REQUEST_NAME_KEY,
-        &super::change::request_change(request)?.branch_name,
-    )?;
-    set_branch_config_value(git_repo, branch, REQUEST_VIEW_KEY, request.view.as_str())
+    set_branch_config_value(git_repo, branch, REQUEST_NAME_KEY, &change.branch_name)?;
+    set_branch_config_value(git_repo, branch, REQUEST_VIEW_KEY, request.view.as_str())?;
+
+    if branch != DEFAULT_SCOPE_BRANCH
+        && matches!(change.base, RequestBase::Main { .. })
+        && let Some(checkout) = &context.checkout
+        && ["t3-merge-base-ref", "t3-merge-base", "gh-merge-base"]
+            .iter()
+            .filter_map(|key| checkout.branch_config_value(branch, key))
+            .all(|base| {
+                matches!(
+                    base,
+                    "main" | "refs/heads/main" | "origin/main" | "refs/remotes/origin/main"
+                )
+            })
+    {
+        set_branch_config_value(
+            git_repo,
+            branch,
+            "t3-merge-base-ref",
+            &request_remote_ref(&context.target.remote, DEFAULT_SCOPE_BRANCH),
+        )?;
+    }
+    Ok(())
 }
 
 pub(super) fn adoptable_current_branch(
