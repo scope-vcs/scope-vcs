@@ -1,5 +1,5 @@
 import { Search, X } from 'lucide-react'
-import { useEffect, useRef, type InputHTMLAttributes, type KeyboardEventHandler } from 'react'
+import { useEffect, useRef } from 'react'
 import { isTypingTarget } from '@/lib/keyboard-target'
 
 export function NavigationSearch({
@@ -9,9 +9,6 @@ export function NavigationSearch({
   value,
   onChange,
   onOpen,
-  onKeyDown,
-  input,
-  onEscape,
   shortcut = true,
 }: {
   label: string
@@ -20,9 +17,6 @@ export function NavigationSearch({
   value: string
   onChange: (value: string) => void
   onOpen?: () => void
-  onKeyDown?: KeyboardEventHandler<HTMLInputElement>
-  input?: InputHTMLAttributes<HTMLInputElement>
-  onEscape?: () => void
   shortcut?: boolean
 }) {
   const inputRef = useRef<HTMLInputElement>(null)
@@ -60,7 +54,6 @@ export function NavigationSearch({
         className="pointer-events-none absolute left-2 size-3.5 text-muted-foreground"
       />
       <input
-        {...input}
         aria-label={label}
         autoComplete="off"
         className="h-8 w-full min-w-0 text-ellipsis rounded-md border border-transparent bg-muted/70 pr-8 pl-7 text-[13px] pointer-coarse:text-base hover:border-input focus:bg-background placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-search-cancel-button]:hidden"
@@ -69,9 +62,8 @@ export function NavigationSearch({
           if (event.key === 'Escape') {
             event.preventDefault()
             clear()
-            onEscape?.()
             event.currentTarget.blur()
-          } else onKeyDown?.(event)
+          }
         }}
         placeholder={placeholder}
         ref={inputRef}

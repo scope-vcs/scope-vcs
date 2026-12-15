@@ -43,29 +43,6 @@
 
   .repository-bar > :last-child { grid-column: -2; grid-row: 1; gap: 8px; }
   .repository-search { width: 44px; }
-  .repository-search:focus-within {
-    position: absolute;
-    z-index: 1;
-    width: auto;
-    inset: 0 var(--app-inset) auto;
-    justify-self: stretch;
-    padding-block: 4px;
-    background: var(--background);
-  }
-
-  .repository-search input { height: 44px; font-size: 16px; }
-  .repository-search:not(:focus-within) input {
-    color: transparent;
-    background: transparent;
-    padding: 0;
-  }
-  .repository-search:not(:focus-within) input::placeholder { color: transparent; }
-  .repository-search:not(:focus-within) search > svg {
-    left: 13px;
-    width: 18px;
-    height: 18px;
-  }
-  .repository-search:not(:focus-within) :is(button, kbd) { display: none; }
 }
 
 @media (width < 23rem) {

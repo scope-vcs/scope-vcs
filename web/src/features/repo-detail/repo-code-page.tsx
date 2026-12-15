@@ -100,7 +100,7 @@ function VersionButton({ version }: { version: RepositoryVersion }) {
     <Button
       aria-label="Change version"
       className="min-w-0 max-sm:gap-1 max-sm:px-2"
-      onClick={() => search.open()}
+      onClick={() => search.open('versions')}
       size="sm"
       type="button"
       variant="secondary"
