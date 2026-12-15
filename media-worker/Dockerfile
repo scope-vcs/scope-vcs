@@ -115,7 +115,7 @@ ARG EXPAT_VERSION=2.9.0-1~deb13u1
 ARG BROTLI_VERSION=1.1.0-2+deb13u1
 ARG ZLIB_VERSION=1:1.3.dfsg+really1.3.1-1+deb13u1
 ARG ZSTD_VERSION=1.5.7+dfsg-1+deb13u1
-ARG SHADOW_VERSION=1:4.17.4-2+deb13u1
+ARG SHADOW_VERSION=1:4.17.5-0+deb13u1
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
