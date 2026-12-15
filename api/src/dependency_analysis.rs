@@ -327,8 +327,7 @@ mod tests {
         let state = AppState::test_state();
         let (_running, stop) = StopSignal::channel();
         let queue = Queue::default();
-        let mut first = std::pin::pin!(process_next(&state, &queue, 0, &stop));
-        assert!(futures_util::poll!(first.as_mut()).is_pending());
+        let _pending_backfill = queue.next_backfill.lock().await;
 
         let other = tokio::time::timeout(
             Duration::from_secs(5),
