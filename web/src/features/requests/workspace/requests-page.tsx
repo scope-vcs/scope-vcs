@@ -244,6 +244,11 @@ function RequestWorkspaceContent({
     if (identity) void loadMoreRequestQueue(identity, section, load)
   }
 
+  function retryQueue() {
+    if (base.error) base.retry()
+    if (filtered.error) filtered.retry()
+  }
+
   if (publicCloneUrl && !selectedId) {
     if (queue.error || asks.error) {
       return (
@@ -315,7 +320,7 @@ function RequestWorkspaceContent({
           onFocusToggle={toggleFocus}
           onRailOpen={openedRail}
           onLoadMore={loadMore}
-          onRetry={queue.error ? queue.retry : base.retry}
+          onRetry={retryQueue}
           pages={pages}
           params={params}
           pendingId={pendingId}

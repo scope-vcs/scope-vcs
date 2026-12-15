@@ -22,17 +22,19 @@ test('public repository requests route is anonymously readable', async () => {
   })
 })
 
-test('a failed filter can be retried from the collapsed Requests sidebar', async () => {
+test('one retry from the collapsed Requests sidebar recovers the queue and its filter', async () => {
+  const query = 'no-such-title'
+  const isQueue = (request) => serverFunctionName(request).startsWith('loadRequestQueueBootstrap')
+  const interrupt = (route) => isQueue(route.request()) ? route.abort() : route.continue()
   await withPage(`${requestRepoPath}/requests/req_demo_ready`, async (page) => {
     const sidebar = page.getByRole('complementary', { name: 'Requests workspace' })
     const filter = sidebar.getByRole('searchbox', { name: 'Search requests' })
     const retry = sidebar.getByRole('button', { name: 'Try again' })
-    const interrupt = (route) => serverFunctionName(route.request()).startsWith('loadRequestQueueBootstrap')
-      ? route.abort()
-      : route.continue()
-    await page.route('**/_serverFn/**', interrupt)
-    await filter.fill('no-such-title')
     await retry.waitFor()
+    await Promise.all([
+      page.waitForEvent('requestfailed', (request) => isQueue(request) && request.url().includes(query)),
+      filter.fill(query),
+    ])
     await page.unroute('**/_serverFn/**', interrupt)
     await sidebar.getByRole('button', { name: 'Collapse requests sidebar' }).click()
     const alert = sidebar.getByRole('button', { name: 'Show request error' })
@@ -41,8 +43,10 @@ test('a failed filter can be retried from the collapsed Requests sidebar', async
     await alert.press('Enter')
     await retry.click()
     await sidebar.getByText('No matching requests.').waitFor()
-    assert.equal(await filter.inputValue(), 'no-such-title')
-  })
+    assert.equal(await filter.inputValue(), query)
+    await filter.clear()
+    await sidebar.getByRole('link', { name: /Add bounded retry timing/ }).waitFor()
+  }, { prepare: (page) => page.route('**/_serverFn/**', interrupt) })
 })
 
 test('global search finds open asks by handle and by text', async () => {
