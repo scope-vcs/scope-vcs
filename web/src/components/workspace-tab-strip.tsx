@@ -241,6 +241,7 @@ function useStripOverflow({
   tabs: WorkspaceTabItem[]
 }) {
   const [hiddenIds, setHiddenIds] = useState<string[]>([])
+  const activeIdRef = useRef(activeId)
 
   useLayoutEffect(() => {
     const list = tabListRef.current
@@ -270,8 +271,9 @@ function useStripOverflow({
     }
 
     function revealActive() {
-      if (!list || !activeId) return
-      const rect = tabRect(activeId)
+      const currentActive = activeIdRef.current
+      if (!list || !currentActive) return
+      const rect = tabRect(currentActive)
       const bounds = list.getBoundingClientRect()
       if (!rect) return
       if (rect.left < bounds.left) list.scrollLeft -= bounds.left - rect.left
@@ -290,7 +292,18 @@ function useStripOverflow({
       observer.disconnect()
       list.removeEventListener('scroll', measure)
     }
-  }, [activeId, tabListRef, tabRefs, tabs])
+  }, [tabListRef, tabRefs, tabs])
+
+  useLayoutEffect(() => {
+    activeIdRef.current = activeId
+    const list = tabListRef.current
+    if (!list || !activeId) return
+    const rect = tabRefs.get(activeId)?.parentElement?.getBoundingClientRect()
+    if (!rect) return
+    const bounds = list.getBoundingClientRect()
+    if (rect.left < bounds.left) list.scrollLeft -= bounds.left - rect.left
+    else if (rect.right > bounds.right) list.scrollLeft += rect.right - bounds.right
+  }, [activeId, tabListRef, tabRefs])
 
   return useMemo(
     () => tabs.filter((tab) => hiddenIds.includes(tab.id)),

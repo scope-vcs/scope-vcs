@@ -68,7 +68,7 @@ export function RepositoryFileContent({
   }
 
   return (
-    <CodeSourceView highlightedHtml={file.highlightedHtml} source={file.content.text} />
+    <CodeSourceView highlightedHtml={file.highlightedHtml} pending={!!file.pendingHighlight} source={file.content.text} />
   )
 }
 

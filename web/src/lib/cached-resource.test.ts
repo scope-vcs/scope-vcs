@@ -190,3 +190,23 @@ test('route loaders and mounted views share the same pending request', async () 
   assert.equal(requests, 1)
 })
 
+test('ensure invokes load synchronously and captures synchronous throws', async () => {
+  const store = resource()
+  let started = false
+  const response = deferred<Value>()
+  const pending = store.ensure('sync', '1', () => {
+    started = true
+    return response.promise
+  })
+  assert.equal(started, true)
+  response.resolve(value('ok'))
+  assert.deepEqual(await pending, value('ok'))
+
+  const syncError = new Error('boom')
+  const failed = store.ensure('sync-err', '1', () => {
+    throw syncError
+  })
+  assert.equal(await failed, null)
+  assert.equal(store.getSnapshot('sync-err').error, syncError)
+})
+

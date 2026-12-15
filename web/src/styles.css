@@ -325,6 +325,10 @@ body [data-sonner-toaster][data-sonner-theme] {
   line-height: 20px;
 }
 
+.prerendered-code {
+  contain: layout style;
+}
+
 .prerendered-code diffs-container {
   color-scheme: inherit;
   --diffs-light: var(--foreground);

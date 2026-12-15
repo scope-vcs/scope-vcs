@@ -258,14 +258,6 @@ pub(crate) async fn get_languages(
     )))
 }
 
-fn hidden_live_file(error: ApiError, version: Option<&RepoVersion>) -> ApiError {
-    if version.is_none() && error.kind == crate::error::ErrorKind::NotFound {
-        ApiError::not_found("file not found")
-    } else {
-        error
-    }
-}
-
 pub(crate) async fn get_file_content(
     State(state): State<AppState>,
     Path((owner, repo_name)): Path<(String, String)>,
@@ -288,10 +280,21 @@ pub(crate) async fn get_file_content(
         };
         return Ok(Json(repo_version_file(read, request_id, path).await?));
     }
-    let repo = crate::vcs::web::web_repo(&state, viewer.user_id(), &owner, &repo_name, view)
-        .await
-        .map_err(|error| hidden_live_file(error, version.as_ref()))?;
-    let update = version.as_ref().and_then(RepoVersion::update);
+    let Some(update) = version.as_ref().and_then(RepoVersion::update) else {
+        return Ok(Json(
+            crate::vcs::web::live_file_content(
+                &state,
+                viewer.user_id(),
+                &owner,
+                &repo_name,
+                view,
+                &path,
+            )
+            .await?,
+        ));
+    };
+    let repo =
+        crate::vcs::web::web_repo(&state, viewer.user_id(), &owner, &repo_name, view).await?;
     Ok(Json(
         crate::vcs::web::file_content(&state, &repo, update, &path).await?,
     ))

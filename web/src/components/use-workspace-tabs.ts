@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import {
   closeWorkspaceTab,
   emptyWorkspaceTabState,
@@ -21,19 +21,20 @@ export function useWorkspaceTabs({
     if (activeId) setState((current) => openWorkspaceTab(current, activeId, false))
   }
 
-  return {
-    close(id: string, availableIds: ReadonlySet<string>) {
-      const result = closeWorkspaceTab(
-        pruneWorkspaceTabs(state, availableIds),
-        activeId,
-        id,
-      )
-      setState(result.state)
-      return result
-    },
-    open(id: string, pinned: boolean) {
-      setState((current) => openWorkspaceTab(current, id, pinned))
-    },
-    state,
-  }
+  const open = useCallback((id: string, pinned: boolean) => {
+    setOpenedActiveId(id)
+    setState((current) => openWorkspaceTab(current, id, pinned))
+  }, [])
+
+  const close = useCallback((id: string, availableIds: ReadonlySet<string>) => {
+    const result = closeWorkspaceTab(
+      pruneWorkspaceTabs(state, availableIds),
+      activeId,
+      id,
+    )
+    setState(result.state)
+    return result
+  }, [activeId, state])
+
+  return useMemo(() => ({ close, open, state }), [close, open, state])
 }

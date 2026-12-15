@@ -56,7 +56,8 @@ pub use retention::{NativeHistoryPrune, NativeHistoryRetention, NativeMergeHisto
 pub use rotation::{NativeInlineCandidate, NativeInlineReplacement, NativeRotationCursor};
 pub use rows::NativeSlabRecord;
 pub use tickets::{NativePushAttempt, NativePushResult, NativeUploadTicket};
+pub use web_reads::{NativeLiveObjectPayload, NativeLivePathObject};
 pub(super) use web_reads::{
     files_probe_columns, files_probe_values, files_visible_after_probe, live_entries,
-    public_files_visible,
+    live_path_object_from_row, public_files_visible,
 };

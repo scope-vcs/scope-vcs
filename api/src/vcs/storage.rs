@@ -1,4 +1,4 @@
-pub(super) use super::slab_reads::open_slab;
+pub(super) use super::slab_reads::{SlabRead, on_web_tree_opened, open_slab};
 use super::{access::NativeRepo, objects::ZoneObjects};
 use crate::{error::ApiError, state::AppState};
 use axum::body::Bytes;
@@ -46,11 +46,12 @@ impl NativeRepo {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct SlabRef {
     pub(super) zone: ZoneId,
     pub(super) slab_id: String,
     pub(super) object_key: String,
+    pub(super) compressed_bytes: u64,
 }
 
 #[derive(Default)]
@@ -64,6 +65,7 @@ impl Located {
         let NativeObjectLocation::Slab {
             slab_id,
             object_key,
+            compressed_bytes,
         } = object.location
         else {
             return Err(object);
@@ -72,6 +74,7 @@ impl Located {
             zone: object.zone,
             slab_id,
             object_key,
+            compressed_bytes,
         };
         self.slabs.entry(slab).or_default().push(object.object_id);
         Ok(())
@@ -421,7 +424,34 @@ pub(super) async fn load_blobs(
     Ok(blobs)
 }
 
-fn too_large(max_bytes: u64) -> ApiError {
+pub(super) async fn open_inline_single(
+    state: &AppState,
+    repo: Incarnation<'_>,
+    zone: ZoneId,
+    id: ObjectId,
+    sealed: Vec<u8>,
+) -> Result<Vec<u8>, ApiError> {
+    let mut opened = if sealed.len() > 256 * 1024 {
+        let owned_repo_id = repo.repo_id.to_string();
+        let owned_incarnation_id = repo.incarnation_id.to_string();
+        let keys = state.vcs_master_keys.clone();
+        blocking("inline decrypt task failed", move || {
+            let repo = Incarnation {
+                repo_id: &owned_repo_id,
+                incarnation_id: &owned_incarnation_id,
+            };
+            open_inline_batch(&keys, repo, [(zone, id, sealed)])
+        })
+        .await??
+    } else {
+        open_inline_batch(&state.vcs_master_keys, repo, [(zone, id, sealed)])?
+    };
+    opened
+        .remove(&id)
+        .ok_or_else(|| ApiError::internal_message("inline object disappeared during decrypt"))
+}
+
+pub(super) fn too_large(max_bytes: u64) -> ApiError {
     ApiError::payload_too_large(format!(
         "a native object fetch can return at most {max_bytes} bytes; request fewer objects"
     ))
@@ -444,6 +474,25 @@ pub(super) async fn load_zone_objects(
     ids: &[ObjectId],
     max_bytes: u64,
     published_only: bool,
+) -> Result<BTreeMap<ObjectId, Vec<u8>>, ApiError> {
+    load_with_mode(
+        state,
+        (repo, zones),
+        ids,
+        max_bytes,
+        published_only,
+        SlabRead::Objects,
+    )
+    .await
+}
+
+pub(super) async fn load_with_mode(
+    state: &AppState,
+    (repo, zones): (Incarnation<'_>, &[ZoneId]),
+    ids: &[ObjectId],
+    max_bytes: u64,
+    published_only: bool,
+    mode: SlabRead,
 ) -> Result<BTreeMap<ObjectId, Vec<u8>>, ApiError> {
     let stored = state
         .metadata
@@ -473,7 +522,7 @@ pub(super) async fn load_zone_objects(
     let located = locate(state, repo, chosen.into_values().collect(), published_only).await?;
     let mut loaded = located.inline;
     let mut reads = stream::iter(located.slabs)
-        .map(|(slab, wanted)| async move { open_slab(state, repo, &slab, wanted, false).await })
+        .map(|(slab, wanted)| async move { open_slab(state, repo, &slab, wanted, mode).await })
         .buffer_unordered(4);
     while let Some(objects) = reads.try_next().await? {
         loaded.extend(objects);

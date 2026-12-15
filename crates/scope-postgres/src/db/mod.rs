@@ -99,7 +99,7 @@ pub use dependency_analysis::{
 };
 use generated_ids::GeneratedIdKind;
 pub use git_push_reads::GitPushState;
-pub use git_transport_reads::GitReadSource;
+pub use git_transport_reads::{GitReadSource, LiveFileReadSource};
 pub use github::check_runs::{GitHubCheckCommit, GitHubCheckRefreshCandidate, SettledGitHubCheck};
 pub use github::connections::GitHubConnectionRead;
 pub use github::issue_imports::ImportGitHubIssueCommand;
@@ -133,13 +133,14 @@ pub use native_vcs::{
     NativeCheckoutSnapshot, NativeCommit, NativeDeltaPage, NativeDeltaPageLimit, NativeDeltaSource,
     NativeExportSnapshot, NativeExportZone, NativeGitAnchor, NativeGitAnchors,
     NativeHistoryCoverage, NativeHistoryPrune, NativeHistoryRetention, NativeHistorySegment,
-    NativeInlineCandidate, NativeInlineReplacement, NativeMainState, NativeManifestChunkMeta,
-    NativeManifestIndex, NativeMergeHistory, NativeObjectLocation, NativeObjectPayload,
-    NativeObjectWrite, NativePathState, NativePendingSlab, NativePolicyRules, NativePushAttempt,
-    NativePushResult, NativeRequestRevision, NativeRequestUpload, NativeRotationCursor,
-    NativeSlabRecord, NativeSlabReplacement, NativeSlabWrite, NativeStoredObject,
-    NativeUploadTicket, NativeZoneCommit, NativeZoneFrontier, NativeZoneHead, NativeZoneOps,
-    NativeZoneSeqs, compose_ops, native_state_key,
+    NativeInlineCandidate, NativeInlineReplacement, NativeLiveObjectPayload, NativeLivePathObject,
+    NativeMainState, NativeManifestChunkMeta, NativeManifestIndex, NativeMergeHistory,
+    NativeObjectLocation, NativeObjectPayload, NativeObjectWrite, NativePathState,
+    NativePendingSlab, NativePolicyRules, NativePushAttempt, NativePushResult,
+    NativeRequestRevision, NativeRequestUpload, NativeRotationCursor, NativeSlabRecord,
+    NativeSlabReplacement, NativeSlabWrite, NativeStoredObject, NativeUploadTicket,
+    NativeZoneCommit, NativeZoneFrontier, NativeZoneHead, NativeZoneOps, NativeZoneSeqs,
+    compose_ops, native_state_key,
 };
 pub use repo_change_notifications::RepoChangeListener;
 pub use repo_collaboration::{

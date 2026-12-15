@@ -6,7 +6,7 @@ import type {
 import { displayRouteFilePath } from '@/lib/route-file'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { loadRepoContent, loadRepoFile } from '@/routes/-repo-code-actions'
-import { useCallback, useMemo } from 'react'
+import { useCallback, useEffect, useMemo } from 'react'
 import { repoContentCacheKey, repoContentResource } from './repo-content-cache'
 import { loadRepoFileWhenReady, repositoryLandingPath } from './repo-code-route-data'
 import { repoFileCacheKey, repoFileResource } from './repo-file-cache'
@@ -72,11 +72,15 @@ export function useRepoCodeResources({
     version: refreshVersion,
   })
   const files = content.value?.files
+  const filePaths = useMemo(
+    () => (files ? new Set(files.map((candidate) => displayRouteFilePath(candidate.path))) : null),
+    [files],
+  )
   const selectedPath = useMemo(() => {
-    if (!files) return file
-    if (file && files.some((candidate) => displayRouteFilePath(candidate.path) === file)) return file
+    if (!files || !filePaths) return file
+    if (file && filePaths.has(file)) return file
     return repositoryLandingPath(files)
-  }, [file, files])
+  }, [file, filePaths, files])
   const { fileIdentity } = repoCodeCacheKeys(repo, scope, view, selectedPath, version)
   const loadSelectedFile = useCallback((signal: AbortSignal) => {
     if (!selectedPath) throw new Error('No file selected.')
@@ -89,7 +93,48 @@ export function useRepoCodeResources({
     resource: repoFileResource,
     version: refreshVersion,
   })
-  return { content, file: selectedFile, selectedPath }
+  const startFileLoad = useCallback((path: string) => {
+    const { fileIdentity: identity } = repoCodeCacheKeys(repo, scope, view, path, version)
+    if (!identity) return
+    void repoFileResource.ensure(identity, refreshVersion, (signal) =>
+      loadAddressedFile({ owner, repo: repoName }, path, version, view, signal))
+  }, [owner, refreshVersion, repo, repoName, scope, version, view])
+
+  const value = selectedFile.value
+  useEffect(() => {
+    if (!fileIdentity || !value?.pendingHighlight) return
+    const snapshot = repoFileResource.getSnapshot(fileIdentity)
+    if (snapshot.value !== value || snapshot.pending || snapshot.stale || snapshot.error) return
+    let frame = 0
+    let disposed = false
+    let cancelCommit: (() => void) | undefined
+    const plainPaint = new Promise<void>((resolve) => {
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(() => resolve())
+      })
+    })
+    void Promise.all([value.pendingHighlight.catch(() => null), plainPaint]).then(([highlightedHtml]) => {
+      if (disposed) return
+      const commit = () => {
+        repoFileResource.writeIfUnchanged(fileIdentity, snapshot, {
+          ...value, pendingHighlight: undefined, highlightedHtml,
+        }, refreshVersion)
+      }
+      if (typeof requestIdleCallback === 'function') {
+        const idle = requestIdleCallback(commit, { timeout: 150 })
+        cancelCommit = () => cancelIdleCallback(idle)
+      } else {
+        const task = window.setTimeout(commit, 0)
+        cancelCommit = () => window.clearTimeout(task)
+      }
+    })
+    return () => {
+      disposed = true
+      cancelAnimationFrame(frame)
+      cancelCommit?.()
+    }
+  }, [fileIdentity, refreshVersion, value])
+  return { content, file: selectedFile, selectedPath, startFileLoad }
 }
 
 async function loadAddressedFile(

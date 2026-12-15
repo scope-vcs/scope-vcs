@@ -2,7 +2,7 @@ import type { ViewId } from '@/api/types.generated'
 import { displayRouteFilePath } from '../../lib/route-file'
 import { createRepoResource, repoResourceKey } from './repo-resource'
 import { repositoryVersionKey, type RepositoryVersion } from './repository-version'
-import type { RepoFile } from './repo-file-highlight'
+import { REPO_FILE_HIGHLIGHT_LIMITS, type RepoFile } from './repo-file-highlight'
 
 const MAX_CACHE_ENTRIES = 32
 const MAX_CACHE_BYTES = 24 * 1024 * 1024
@@ -37,5 +37,6 @@ export function repoFileCacheKey({
 
 function approximateFileBytes(file: RepoFile) {
   const contentBytes = file.content.kind === 'text' ? file.content.text.length * 2 : 0
-  return contentBytes + (file.highlightedHtml?.length ?? 0) * 2
+  const html = file.pendingHighlight ? REPO_FILE_HIGHLIGHT_LIMITS.maxOutputBytes : file.highlightedHtml?.length ?? 0
+  return contentBytes + html * 2
 }

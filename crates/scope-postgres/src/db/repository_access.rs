@@ -251,7 +251,7 @@ pub(super) async fn repository_access<C: ConnectionTrait>(
 
 pub(super) struct RepositoryAccessRead {
     pub context: RepositoryAccessContext,
-    repo_config: scope_domain::repo_config::RepoConfig,
+    pub(super) repo_config: scope_domain::repo_config::RepoConfig,
 }
 
 impl RepositoryAccessRead {
@@ -315,11 +315,20 @@ pub(super) async fn load_access<C: ConnectionTrait>(
     let Some(row) = rows.first() else {
         return Ok(None);
     };
-    let context = access_context(row, viewer_user_id)?;
-    Ok(Some(RepositoryAccessRead {
+    Ok(Some(access_read_from_row(row, viewer_user_id)?))
+}
+
+pub(super) fn access_read_from_row(
+    row: &QueryResult,
+    viewer_user_id: Option<&str>,
+) -> Result<RepositoryAccessRead, PostgresError> {
+    let repo_config: scope_domain::repo_config::RepoConfig =
+        super::decode_json(row.col("repo_config")?)?;
+    let context = access_context_with_config(row, viewer_user_id, repo_config.views.clone())?;
+    Ok(RepositoryAccessRead {
         context,
-        repo_config: super::decode_json(row.col("repo_config")?)?,
-    }))
+        repo_config,
+    })
 }
 
 async fn query_access<C: ConnectionTrait>(
@@ -335,27 +344,39 @@ fn access_context(
     row: &QueryResult,
     viewer_user_id: Option<&str>,
 ) -> Result<RepositoryAccessContext, PostgresError> {
-    let record = AccessRow::from_query_result(row, "r_")?.try_into_domain()?;
-    let permissions = joined_member_permissions(row)?;
     let config: scope_domain::repo_config::RepoConfig =
         super::decode_json(row.col("repo_config")?)?;
+    access_context_with_config(row, viewer_user_id, config.views)
+}
+
+fn access_context_with_config(
+    row: &QueryResult,
+    viewer_user_id: Option<&str>,
+    views: scope_domain::views::Views,
+) -> Result<RepositoryAccessContext, PostgresError> {
+    let record = AccessRow::from_query_result(row, "r_")?.try_into_domain()?;
+    let permissions = joined_member_permissions(row)?;
     let access = viewer_user_id.map_or_else(
-        || RepositoryAccess::anonymous(config.views()),
+        || RepositoryAccess::anonymous(&views),
         |user_id| {
             repository_access_for_user_id(
                 &record.owner_user_id,
                 record.lifecycle_state,
                 permissions,
                 user_id,
-                config.views(),
+                &views,
             )
         },
     );
     Ok(RepositoryAccessContext {
         record,
         access,
-        views: config.views,
+        views,
     })
+}
+
+pub(super) fn access_select_columns() -> String {
+    format!("repo.repo_config, {}", repo_columns(&access_columns()))
 }
 
 fn access_columns() -> [entities::repository::Column; 11] {

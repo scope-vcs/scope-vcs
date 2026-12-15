@@ -1,3 +1,4 @@
+import { useStableCallback } from '@/lib/use-stable-callback'
 import type { RepoContent, RepoParams } from '@/api/types'
 import { PanelState } from '@/components/empty-state'
 import { FileWorkbench } from '@/components/file-workbench'
@@ -16,9 +17,9 @@ import {
 } from '@/components/workspace-tab-model'
 import { formatBytes } from '@/lib/format-bytes'
 import type { CachedResource } from '@/lib/use-cached-resource'
-import { displayRouteFilePath, routeFileName, selectedRouteFilePath } from '@/lib/route-file'
+import { displayRouteFilePath, routeFileName } from '@/lib/route-file'
 import { FileQuestion, Info, TriangleAlert, Code, Eye } from 'lucide-react'
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   readRepositorySourceScroll,
   writeRepositorySourceScroll,
@@ -48,6 +49,7 @@ const CODE_TAB_SET_ID = 'repository-code-files'
 export function RepositoryCodeView({
   content,
   file,
+  onPrefetchFilePath,
   onSelectFilePath,
   params,
   selectedPath,
@@ -58,6 +60,7 @@ export function RepositoryCodeView({
 }: {
   content: CachedResource<RepoContent>
   file: CachedResource<RepoFile>
+  onPrefetchFilePath?: (path: string) => void
   onSelectFilePath: (path: string) => void
   params: RepoParams
   selectedPath: string | null
@@ -75,26 +78,58 @@ export function RepositoryCodeView({
   const openPath = workspaceTabs.state.openIds.includes(selectedPath ?? '')
     ? selectedPath
     : null
-  const visiblePaths = tree
-    ? tree.files.map((file) => displayRouteFilePath(file.path))
-    : workspaceTabs.state.openIds
-  const availablePaths = selectedPath && !visiblePaths.includes(selectedPath)
-    ? [...visiblePaths, selectedPath]
-    : visiblePaths
+  const pathIndex = useMemo(() => {
+    if (!tree) return null
+    const displaySet = new Set<string>()
+    const rawByDisplay = new Map<string, string>()
+    for (const entry of tree.files) {
+      const display = displayRouteFilePath(entry.path)
+      if (!displaySet.has(display)) {
+        displaySet.add(display)
+        rawByDisplay.set(display, entry.path)
+      }
+    }
+    return { displaySet, rawByDisplay }
+  }, [tree])
+  const availableIds = useMemo<ReadonlySet<string>>(() => {
+    if (!pathIndex) {
+      const ids = new Set(workspaceTabs.state.openIds)
+      if (selectedPath) ids.add(selectedPath)
+      return ids
+    }
+    if (!selectedPath || pathIndex.displaySet.has(selectedPath)) return pathIndex.displaySet
+    const ids = new Set(pathIndex.displaySet)
+    ids.add(selectedPath)
+    return ids
+  }, [pathIndex, selectedPath, workspaceTabs.state.openIds])
+  const navigatorSelectedPath = openPath && pathIndex ? (pathIndex.rawByDisplay.get(openPath) ?? null) : null
 
   useLayoutEffect(() => {
     if (navigationOpen && !openPath) fileNavigatorRef.current?.focus()
   }, [navigationOpen, openPath])
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     fileNavigatorRef.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' })
   }, [openPath, navigationOpen, tree])
 
-  function selectFile(path: string, pinned: boolean) {
-    workspaceTabs.open(displayRouteFilePath(path), pinned)
+  const openTab = workspaceTabs.open
+  const selectFile = useStableCallback((path: string, pinned: boolean) => {
     onSelectFilePath(path)
+    openTab(displayRouteFilePath(path), pinned)
     setNavigatorOpenedOn(undefined)
-  }
+  })
+
+  const prefetchFile = useStableCallback((path: string) => {
+    onPrefetchFilePath?.(displayRouteFilePath(path))
+  })
+
+  const pinTab = useCallback((path: string) => {
+    openTab(path, true)
+  }, [openTab])
+
+  const openEmptyTabFocus = useCallback(() => {
+    setNavigatorOpenedOn(selectedPath)
+  }, [selectedPath])
 
   return (
     <FileWorkbench
@@ -114,11 +149,9 @@ export function RepositoryCodeView({
           <Entrance>
             <RepositoryFileNavigator
               files={tree.files}
+              onPrefetchFile={onPrefetchFilePath ? prefetchFile : undefined}
               onSelectFile={selectFile}
-              selectedPath={selectedRouteFilePath(
-                tree.files,
-                openPath ?? undefined,
-              )}
+              selectedPath={navigatorSelectedPath}
               showVisibility={hasMixedVisibility}
             />
           </Entrance>
@@ -135,7 +168,7 @@ export function RepositoryCodeView({
         )}
       </div>
       <SourcePane
-        availablePaths={availablePaths}
+        availableIds={availableIds}
         emptyMessage={tree && !selectedPath
           ? tree.files.length
             ? 'No README in this version. Browse the files or use search to get started.'
@@ -145,8 +178,8 @@ export function RepositoryCodeView({
         file={file.value}
         loading={file.status === 'loading' || (!tree && !content.error && !selectedPath)}
         onActivateTab={onSelectFilePath}
-        onEmptyTabFocus={() => setNavigatorOpenedOn(selectedPath)}
-        onPinTab={(path) => workspaceTabs.open(path, true)}
+        onEmptyTabFocus={openEmptyTabFocus}
+        onPinTab={pinTab}
         params={params}
         retry={selectedPath ? file.retry : content.retry}
         scrollKey={file.identity}
@@ -177,7 +210,7 @@ function FileNavigatorError({
 }
 
 function SourcePane({
-  availablePaths,
+  availableIds,
   emptyMessage,
   error,
   file,
@@ -195,7 +228,7 @@ function SourcePane({
   version,
   workspaceTabs,
 }: {
-  availablePaths: string[]
+  availableIds: ReadonlySet<string>
   emptyMessage: string
   error: string | null
   file: RepoFile | null
@@ -218,14 +251,9 @@ function SourcePane({
     : null
   const contentRef = useRef<HTMLDivElement>(null)
   const fileIdentity = selectedPath && file ? `${file.path}:${file.oid}` : selectedPath
-  const [display, setDisplay] = useState<{ identity: string | null; mode: RepositoryHtmlMode }>({
-    identity: fileIdentity,
-    mode: 'preview',
-  })
-  if (display.identity !== fileIdentity) {
-    setDisplay({ identity: fileIdentity, mode: 'preview' })
-  }
-  const htmlMode = display.identity === fileIdentity ? display.mode : 'preview'
+  const [display, setDisplay] = useState<{ identity: string | null; mode: RepositoryHtmlMode } | null>(null)
+  if (display && display.identity !== fileIdentity) setDisplay(null)
+  const htmlMode = display && display.identity === fileIdentity ? display.mode : 'preview'
   const meta = file && selectedPath && !loading && !error ? (
     <>
       {sourceTools}
@@ -250,7 +278,7 @@ function SourcePane({
     <div className="flex h-full min-h-0 min-w-0 flex-col">
       {loading && !selectedPath ? <SourceTabStripSkeleton /> : (
         <RepositoryTabStrip
-          availablePaths={availablePaths}
+          availableIds={availableIds}
           meta={meta}
           onActivateTab={onActivateTab}
           onEmptyTabFocus={onEmptyTabFocus}
@@ -289,7 +317,7 @@ function SourcePane({
 }
 
 function RepositoryTabStrip({
-  availablePaths,
+  availableIds,
   meta,
   onActivateTab,
   onEmptyTabFocus,
@@ -297,7 +325,7 @@ function RepositoryTabStrip({
   selectedPath,
   workspaceTabs,
 }: {
-  availablePaths: string[]
+  availableIds: ReadonlySet<string>
   meta: ReactNode
   onActivateTab: (path: string) => void
   onEmptyTabFocus: () => void
@@ -305,14 +333,14 @@ function RepositoryTabStrip({
   selectedPath: string | null
   workspaceTabs: ReturnType<typeof useWorkspaceTabs>
 }) {
-  const items = availablePaths.map(workspaceTabItem)
-  const itemById = new Map(items.map((item) => [item.id, item]))
-  const availableIds = new Set(itemById.keys())
-  const openState = pruneWorkspaceTabs(workspaceTabs.state, availableIds)
-  const tabs = openState.openIds.flatMap((id) => {
-    const item = itemById.get(id)
-    return item ? [item] : []
-  })
+  const openState = useMemo(
+    () => pruneWorkspaceTabs(workspaceTabs.state, availableIds),
+    [availableIds, workspaceTabs.state],
+  )
+  const tabs = useMemo(
+    () => openState.openIds.map(workspaceTabItem),
+    [openState.openIds],
+  )
   if (!tabs.length && !meta) return null
 
   function closeTab(id: string) {
@@ -407,9 +435,9 @@ function SourceContent({
   }
 
   return (
-    <Entrance className="min-h-full" key={file.oid}>
+    <div className="min-h-full" key={file.oid}>
       <RepositoryFileContent file={file} htmlMode={htmlMode} params={params} version={version} />
-    </Entrance>
+    </div>
   )
 }
 
@@ -504,17 +532,23 @@ function RepositoryHtmlModeToggle({
   )
 }
 
-function RepositoryFileNavigator({
+const RepositoryFileNavigator = memo(function RepositoryFileNavigator({
   files,
+  onPrefetchFile,
   onSelectFile,
   selectedPath,
   showVisibility,
 }: {
   files: RepoFileResponse[]
+  onPrefetchFile?: (path: string) => void
   onSelectFile: (path: string, pinned: boolean) => void
   selectedPath: string | null
   showVisibility: boolean
 }) {
+  const handleActivate = useCallback((file: RepoFileResponse) => onSelectFile(file.path, true), [onSelectFile])
+  const handlePrefetch = useCallback((file: RepoFileResponse) => onPrefetchFile?.(file.path), [onPrefetchFile])
+  const handleSelect = useCallback((file: RepoFileResponse) => onSelectFile(file.path, false), [onSelectFile])
+
   if (files.length === 0) {
     return <p className="px-3 py-4 text-xs text-muted-foreground">No files yet.</p>
   }
@@ -527,11 +561,12 @@ function RepositoryFileNavigator({
       </div>
       <FileSystemTree
         files={files}
-        onActivateFile={(file) => onSelectFile(file.path, true)}
-        onSelectFile={(file) => onSelectFile(file.path, false)}
+        onActivateFile={handleActivate}
+        onPrefetchFile={onPrefetchFile ? handlePrefetch : undefined}
+        onSelectFile={handleSelect}
         selectedFilePath={selectedPath}
         showVisibility={showVisibility}
       />
     </>
   )
-}
+})

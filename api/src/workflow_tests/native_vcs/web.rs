@@ -121,6 +121,45 @@ async fn native_web_reads_serve_each_view_only_its_zones() {
         .await;
     assert_eq!(secret["content"]["text"], "private key material\n");
     assert_eq!(secret["label"], "private");
+
+    let slab_public = vec![b'a'; 300 * 1024];
+    let slab_private = vec![b'z'; 300 * 1024];
+    native
+        .push_files(
+            "private",
+            &owner(),
+            &[
+                ("/src/slab_public.txt", slab_public.as_slice()),
+                ("/secret/slab_private.txt", slab_private.as_slice()),
+            ],
+        )
+        .await;
+    let public_slab_file = native
+        .read_ok(&repo_uri("files/content?path=src/slab_public.txt"), None)
+        .await;
+    assert_eq!(
+        public_slab_file["content"]["text"].as_str().unwrap().len(),
+        slab_public.len()
+    );
+    assert_eq!(public_slab_file["label"], "public");
+    let (status, _) = native
+        .get_json(
+            &repo_uri("files/content?path=secret/slab_private.txt"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let private_slab_file = native
+        .read_ok(
+            &repo_uri("files/content?path=secret/slab_private.txt"),
+            Some(&owner()),
+        )
+        .await;
+    assert_eq!(
+        private_slab_file["content"]["text"].as_str().unwrap().len(),
+        slab_private.len()
+    );
+    assert_eq!(private_slab_file["label"], "private");
 }
 
 #[tokio::test]

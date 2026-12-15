@@ -38,7 +38,11 @@ pub struct NativePathState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NativeObjectLocation {
     Inline,
-    Slab { slab_id: String, object_key: String },
+    Slab {
+        slab_id: String,
+        object_key: String,
+        compressed_bytes: u64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -281,7 +285,7 @@ impl NativeVcsStore {
             .pg_all(
                 &format!(
                     "SELECT object.zone_id, object.object_id, object.slab_id, object.storage_kind,
-                            object.size_bytes, slab.object_key
+                            object.size_bytes, slab.object_key, slab.compressed_bytes
                      FROM scope_vcs_objects object
                      LEFT JOIN scope_vcs_slabs slab ON slab.repo_id = object.repo_id
                        AND slab.zone_id = object.zone_id AND slab.slab_id = object.slab_id
@@ -589,6 +593,7 @@ pub(super) fn stored_object(
         NativeObjectLocation::Slab {
             slab_id: row.col("slab_id")?,
             object_key: row.col("object_key")?,
+            compressed_bytes: row.u64("compressed_bytes", "slab size")?,
         }
     };
     Ok(NativeStoredObject {

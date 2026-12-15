@@ -233,6 +233,10 @@ impl<'a> SlabReader<'a> {
         self.directory.slab_id()
     }
 
+    pub fn into_directory(self) -> SlabDirectory {
+        self.directory
+    }
+
     pub fn locate(&self, id: &ObjectId) -> Option<SlabObjectLocation> {
         self.directory.locate(id)
     }

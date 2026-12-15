@@ -32,6 +32,7 @@ export function createApiClient() {
     options: ApiRequestOptions = {},
   ): Promise<T> {
     const headers = new Headers()
+    headers.set('accept-encoding', 'identity')
     if (options.body !== undefined) {
       headers.set('content-type', 'application/json')
     }

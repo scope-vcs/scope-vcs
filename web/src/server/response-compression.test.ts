@@ -65,44 +65,46 @@ const decompressors = {
   zstd: createZstdDecompress, br: createBrotliDecompress, gzip: createGunzip,
 }
 
-for (const encoding of ['zstd', 'br', 'gzip'] as const) {
-  test(`${encoding} delivers HTML before its source finishes`, { timeout: 5_000 }, async () => {
-    const shell = '<!doctype html><main>Loading repository…</main>'
-    const tail = '<script>/* deferred route data */</script>'
-    let input!: ReadableStreamDefaultController<Uint8Array>
-    const body = new ReadableStream<Uint8Array>({
-      start(controller) { input = controller },
+for (const type of ['text/html', 'application/x-tss-framed; v=1']) {
+  for (const encoding of ['zstd', 'br', 'gzip'] as const) {
+    test(`${encoding} delivers ${type} before its source finishes`, { timeout: 5_000 }, async () => {
+      const shell = '<!doctype html><main>Loading repository…</main>'
+      const tail = '<script>/* deferred route data */</script>'
+      let input!: ReadableStreamDefaultController<Uint8Array>
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) { input = controller },
+      })
+      const result = compressResponse(request(encoding), new Response(body, {
+        headers: { 'content-type': type },
+      }))
+      const decoder = decompressors[encoding]()
+      let decoded = ''
+      let resolveShell!: () => void
+      const receivedShell = new Promise<void>((resolve) => { resolveShell = resolve })
+      decoder.on('data', (chunk: Buffer) => {
+        decoded += chunk.toString()
+        if (decoded === shell) resolveShell()
+      })
+      const complete = pipeline(
+        Readable.fromWeb(result.body as unknown as NodeReadableStream), decoder,
+      )
+      let timeout: ReturnType<typeof setTimeout> | undefined
+      try {
+        input.enqueue(new TextEncoder().encode(shell))
+        await Promise.race([
+          receivedShell,
+          new Promise<never>((_resolve, reject) => {
+            timeout = setTimeout(() => reject(new Error('First chunk was buffered until source close')), 2_000)
+          }),
+        ])
+        assert.equal(decoded, shell)
+        input.enqueue(new TextEncoder().encode(tail))
+      } finally {
+        clearTimeout(timeout)
+        input.close()
+        await complete
+      }
+      assert.equal(decoded, shell + tail)
     })
-    const result = compressResponse(request(encoding), new Response(body, {
-      headers: { 'content-type': 'text/html' },
-    }))
-    const decoder = decompressors[encoding]()
-    let decoded = ''
-    let resolveShell!: () => void
-    const receivedShell = new Promise<void>((resolve) => { resolveShell = resolve })
-    decoder.on('data', (chunk: Buffer) => {
-      decoded += chunk.toString()
-      if (decoded === shell) resolveShell()
-    })
-    const complete = pipeline(
-      Readable.fromWeb(result.body as unknown as NodeReadableStream), decoder,
-    )
-    let timeout: ReturnType<typeof setTimeout> | undefined
-    try {
-      input.enqueue(new TextEncoder().encode(shell))
-      await Promise.race([
-        receivedShell,
-        new Promise<never>((_resolve, reject) => {
-          timeout = setTimeout(() => reject(new Error('HTML shell was buffered until source close')), 2_000)
-        }),
-      ])
-      assert.equal(decoded, shell)
-      input.enqueue(new TextEncoder().encode(tail))
-    } finally {
-      clearTimeout(timeout)
-      input.close()
-      await complete
-    }
-    assert.equal(decoded, shell + tail)
-  })
+  }
 }

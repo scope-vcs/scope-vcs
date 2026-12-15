@@ -88,9 +88,11 @@ export function createCachedResource<T extends object>({ retainAcrossViewers = f
     if (!snapshot.stale && snapshot.version === version) return null
     cancel(identity)
     const controller = new AbortController()
-    const settled = Promise.resolve().then(() => {
-      controller.signal.throwIfAborted()
-      return load(controller.signal)
+    let resolveLoad!: (value: T | PromiseLike<T>) => void
+    let rejectLoad!: (reason?: unknown) => void
+    const settled = new Promise<T>((resolve, reject) => {
+      resolveLoad = resolve
+      rejectLoad = reject
     })
     const attempt: ResourceAttempt<T> = {
       controller,
@@ -117,7 +119,15 @@ export function createCachedResource<T extends object>({ retainAcrossViewers = f
       ),
     }
     attempts.set(identity, attempt)
-    publish(identity, { ...snapshot, error: null, version, stale: false, pending: true })
+    try {
+      controller.signal.throwIfAborted()
+      resolveLoad(load(controller.signal))
+    } catch (error) {
+      rejectLoad(error)
+    }
+    if (attempts.get(identity) === attempt) {
+      publish(identity, { ...snapshot, error: null, version, stale: false, pending: true })
+    }
     return attempt
   }
 

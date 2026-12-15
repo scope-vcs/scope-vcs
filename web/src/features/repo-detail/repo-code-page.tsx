@@ -5,6 +5,7 @@ import { useWorkspaceTabs } from '@/components/use-workspace-tabs'
 import { useRepositorySearch } from '@/features/repo-search/repository-search-context'
 import type { CachedResource } from '@/lib/use-cached-resource'
 import { ChevronDown, GitBranch, GitPullRequest, History } from 'lucide-react'
+import { memo } from 'react'
 import { CloneButton, RepoCloneDropdown } from './repo-clone-dropdown'
 import type { RepoFile } from './repo-file-highlight'
 import { useRepoViews } from './repo-layout-context'
@@ -25,6 +26,7 @@ import { ViewingAsStatus } from './viewing-as-picker'
 export function RepoCodePage({
   content,
   file,
+  onPrefetchFilePath,
   onSelectFilePath,
   params,
   repo,
@@ -33,6 +35,7 @@ export function RepoCodePage({
 }: {
   content: CachedResource<RepoContent>
   file: CachedResource<RepoFile>
+  onPrefetchFilePath?: (path: string) => void
   onSelectFilePath: (path: string) => void
   params: RepoParams
   repo: ReadableRepoSummary
@@ -69,6 +72,7 @@ export function RepoCodePage({
       <RepositoryCodeView
         content={content}
         file={file}
+        onPrefetchFilePath={onPrefetchFilePath}
         onSelectFilePath={onSelectFilePath}
         params={params}
         selectedPath={selectedPath}
@@ -83,7 +87,7 @@ export function RepoCodePage({
   )
 }
 
-function MainActivity({ params, repo }: { params: RepoParams; repo: ReadableRepoSummary }) {
+const MainActivity = memo(function MainActivity({ params, repo }: { params: RepoParams; repo: ReadableRepoSummary }) {
   const languages = useRepoLanguages({ params, repo })
   return (
     <>
@@ -91,7 +95,7 @@ function MainActivity({ params, repo }: { params: RepoParams; repo: ReadableRepo
       <RepositoryLanguageBar languages={languages.value} />
     </>
   )
-}
+})
 
 function VersionButton({ version }: { version: RepositoryVersion }) {
   const search = useRepositorySearch()

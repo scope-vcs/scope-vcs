@@ -95,7 +95,7 @@ pub(crate) struct NativeVcsRuntime {
     pub(crate) rollout: Arc<crate::native_rollout::NativeRollout>,
     pub(crate) master_keys: Arc<MasterKeyRing>,
     pub(crate) rotate_inline: bool,
-    pub(crate) slab_range_reads: bool,
+    pub(crate) slab_range_reads: Option<bool>,
     pub(crate) object_backend: Arc<dyn ObjectBackend>,
     pub(crate) history_window: NativeHistoryWindow,
 }
@@ -176,8 +176,7 @@ impl StorageRuntime {
         let native_vcs = NativeVcsRuntime {
             rollout: Arc::new(crate::native_rollout::NativeRollout::from_env()?),
             master_keys: Arc::new(native_vcs_key_ring_from_env(&raw_key)?),
-            slab_range_reads: env::parse(env::var, "SCOPE_NATIVE_VCS_SLAB_RANGE_READS")?
-                .unwrap_or(false),
+            slab_range_reads: env::parse(env::var, "SCOPE_NATIVE_VCS_SLAB_RANGE_READS")?,
             rotate_inline: env::parse(env::var, ROTATE_INLINE)?.unwrap_or(false),
             object_backend: backend,
             history_window,
@@ -211,7 +210,7 @@ impl StorageRuntime {
                 rollout: Arc::default(),
                 master_keys: Arc::new(native_vcs_key_ring(&[7; 32], |_| Ok(None)).unwrap()),
                 rotate_inline: false,
-                slab_range_reads: true,
+                slab_range_reads: Some(true),
                 object_backend: object_backend.clone(),
                 history_window: NativeHistoryWindow::default(),
             },

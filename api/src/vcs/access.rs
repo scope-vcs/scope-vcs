@@ -153,6 +153,16 @@ pub(super) async fn web_read_access(
         .git_read_source(owner, repo_name, viewer_user_id)
         .await?
         .ok_or_else(|| repo_not_found(owner, repo_name))?;
+    web_read_access_from_source(state, source, owner, repo_name, view).await
+}
+
+pub(super) async fn web_read_access_from_source(
+    state: &AppState,
+    source: GitReadSource,
+    owner: &str,
+    repo_name: &str,
+    view: Option<ViewId>,
+) -> Result<NativeRepo, ApiError> {
     let public_files_visible = public_files_visible(state, &source).await?;
     let context = &source.context;
     if !context.can_read(public_files_visible) {
@@ -165,11 +175,11 @@ pub(super) async fn web_read_access(
     if !context.can_read_view(&view) {
         return Err(ApiError::forbidden("view access required"));
     }
-    Ok(NativeRepo::from_record(
-        &context.record,
-        source.repo_config,
-        &view,
-    ))
+    let repo = NativeRepo::from_record(&context.record, source.repo_config, &view);
+    if source.policy_stale && context.access.actor != RepositoryActor::Public {
+        ensure_current_policy(state, &repo).await?;
+    }
+    Ok(repo)
 }
 
 async fn public_files_visible(state: &AppState, source: &GitReadSource) -> Result<bool, ApiError> {
@@ -182,13 +192,17 @@ async fn public_files_visible(state: &AppState, source: &GitReadSource) -> Resul
     let Some(anyone) = context.views.anyone() else {
         return Ok(false);
     };
+    if !source.policy_stale {
+        return Ok(source.public_files_visible);
+    }
     let repo = NativeRepo::from_record(&context.record, source.repo_config.clone(), anyone);
     ensure_current_policy(state, &repo).await?;
-    Ok(state
+    let visible = state
         .metadata
         .native_vcs()
         .public_files_visible(&context.record.id, &source.repo_config)
-        .await?)
+        .await?;
+    Ok(visible)
 }
 
 pub(super) fn may_push_main(

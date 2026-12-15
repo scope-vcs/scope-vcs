@@ -1,7 +1,8 @@
+mod file_content;
 use super::{
-    access::{NativeRepo, web_read_access},
+    access::{self, NativeRepo, web_read_access},
     read::{self, PROJECTED_MESSAGE, credit},
-    rebuild::{REBUILD_AUTHOR, ensure_current_policy},
+    rebuild::REBUILD_AUTHOR,
     revisions::applied,
     storage,
 };
@@ -11,15 +12,15 @@ use crate::{
         file_diffs::{binary_content_response, review_content_response_for_bytes},
         responses::{
             HistoryEntryDetailResponse, HistoryEntryFileResponse, HistoryEntrySummaryResponse,
-            HistoryFeed, HistoryPageResponse, HistoryVisibilitySummaryResponse,
-            RepoFileContentResponse, RepoFileResponse, ReviewFileContentResponse,
-            ReviewFileDiffResponse,
+            HistoryFeed, HistoryPageResponse, HistoryVisibilitySummaryResponse, RepoFileResponse,
+            ReviewFileContentResponse, ReviewFileDiffResponse,
         },
     },
     state::AppState,
     use_cases::request_revision_list::MAX_RENDERED_TEXT_BYTES,
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+pub(crate) use file_content::{file_content, live_file_content};
 use scope_domain::{
     history::{FileChangeKind, HistoryEntryKind},
     policy::ScopePath,
@@ -45,7 +46,6 @@ pub(crate) async fn web_repo(
     view: Option<ViewId>,
 ) -> Result<WebRepo, ApiError> {
     let repo = web_read_access(state, viewer_user_id, owner, repo_name, view).await?;
-    ensure_current_policy(state, &repo).await?;
     Ok(WebRepo(repo))
 }
 
@@ -53,14 +53,19 @@ fn unreadable(error: impl std::fmt::Display) -> ApiError {
     ApiError::internal_message(format!("stored zone manifest is unreadable: {error}"))
 }
 
-async fn tree(state: &AppState, repo: &NativeRepo) -> Result<Vec<UnionEntry>, ApiError> {
+async fn tree(
+    state: &AppState,
+    repo: &NativeRepo,
+) -> Result<(Vec<UnionEntry>, Vec<(ZoneId, u64)>), ApiError> {
     let mut manifests = BTreeMap::new();
+    let mut zone_heads = Vec::with_capacity(repo.zones.len());
     for (zone, frontier) in state
         .metadata
         .native_vcs()
         .zone_frontiers(&repo.repo_id, &repo.zones)
         .await?
     {
+        zone_heads.push((zone.clone(), frontier.head_seq));
         if let Some(bytes) = frontier.manifest {
             manifests.insert(
                 zone,
@@ -68,8 +73,9 @@ async fn tree(state: &AppState, repo: &NativeRepo) -> Result<Vec<UnionEntry>, Ap
             );
         }
     }
-    scope_vcs::union_view_manifests(repo.repo_config.views(), &repo.view, &manifests)
-        .map_err(unreadable)
+    let entries = scope_vcs::union_view_manifests(repo.repo_config.views(), &repo.view, &manifests)
+        .map_err(unreadable)?;
+    Ok((entries, zone_heads))
 }
 
 async fn tree_at(
@@ -113,10 +119,13 @@ pub(crate) async fn files(
     repo: &WebRepo,
     update: Option<&str>,
 ) -> Result<Vec<RepoFileResponse>, ApiError> {
-    let entries = match update {
+    let (entries, zone_heads) = match update {
         None => tree(state, &repo.0).await?,
-        Some(update) => tree_at(state, &repo.0, update).await?,
+        Some(update) => (tree_at(state, &repo.0, update).await?, Vec::new()),
     };
+    if update.is_none() && !entries.is_empty() {
+        storage::on_web_tree_opened(state, &repo.0, zone_heads);
+    }
     Ok(file_responses(entries))
 }
 
@@ -126,6 +135,7 @@ pub(crate) async fn file_sizes(
 ) -> Result<Vec<(String, u64)>, ApiError> {
     Ok(tree(state, &repo.0)
         .await?
+        .0
         .into_iter()
         .map(|entry| {
             (
@@ -147,63 +157,20 @@ pub(super) async fn rendered(
         return Ok(binary_content_response(&oid, entry.size_bytes));
     }
     let _permit = state.runtime_budgets.admit_native_vcs_read().await?;
-    let source = NativeRepo {
-        zones: vec![zone.clone()],
-        ..repo.clone()
-    };
     let ids = [entry.object_id];
-    let loaded = storage::load_objects(state, &source, &ids, entry.size_bytes, published_only);
+    let loaded = storage::load_with_mode(
+        state,
+        (repo.incarnation(), std::slice::from_ref(zone)),
+        &ids,
+        entry.size_bytes,
+        published_only,
+        storage::SlabRead::Web,
+    );
     let bytes = loaded
         .await?
         .remove(&entry.object_id)
         .ok_or_else(|| ApiError::conflict(format!("file content {oid} is no longer stored")))?;
     Ok(review_content_response_for_bytes(&oid, &bytes))
-}
-
-async fn live_file(
-    state: &AppState,
-    repo: &NativeRepo,
-    path: &ScopePath,
-) -> Result<Option<(ZoneId, ZoneEntry)>, ApiError> {
-    let mut shown = state
-        .metadata
-        .native_vcs()
-        .live_path(&repo.repo_id, &repo.zones, path)
-        .await?
-        .into_iter()
-        .filter(|(zone, _)| repo.shows(zone, path));
-    let found = shown.next();
-    if shown.next().is_some() {
-        return Err(unreadable(format!(
-            "{path} is stored in more than one zone"
-        )));
-    }
-    Ok(found)
-}
-
-pub(crate) async fn file_content(
-    state: &AppState,
-    repo: &WebRepo,
-    update: Option<&str>,
-    path: &ScopePath,
-) -> Result<RepoFileContentResponse, ApiError> {
-    let repo = &repo.0;
-    let found = match update {
-        None => live_file(state, repo, path).await?,
-        Some(update) => tree_at(state, repo, update)
-            .await?
-            .into_iter()
-            .find(|entry| entry.path() == path)
-            .map(|entry| (entry.zone, entry.entry)),
-    };
-    let (zone, entry) = found.ok_or_else(|| ApiError::not_found("file not found"))?;
-    Ok(RepoFileContentResponse {
-        path: path.as_str().to_string(),
-        oid: entry.object_id.to_hex(),
-        content: rendered(state, repo, (&zone, &entry), true).await?,
-        label: zone.into(),
-        size_bytes: entry.size_bytes,
-    })
 }
 
 #[derive(Debug, Deserialize, Serialize)]

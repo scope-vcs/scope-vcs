@@ -5,6 +5,7 @@ import { RepositoryCodePending } from '@/features/repo-detail/repository-code-pe
 import {
   parseRepositoryVersionSearch,
   repositoryVersion,
+  type RepositoryVersion,
   type RepositoryVersionSearch,
 } from '@/features/repo-detail/repository-version'
 import { useRepoCodeResources } from '@/features/repo-detail/use-repo-code-resources'
@@ -13,7 +14,7 @@ import {
   parseRouteFileSearch,
 } from '@/lib/route-file'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { useCallback, useMemo } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 
 type RepoCodeSearch = RepositoryVersionSearch & { file?: string }
 
@@ -35,25 +36,42 @@ function RepoCodeRoute() {
   const navigate = useNavigate({ from: Route.fullPath })
   const { request, update } = search
   const version = useMemo(() => repositoryVersion({ request, update }), [request, update])
+  const [optimistic, setOptimistic] = useState<{
+    fromFile: string | undefined
+    fromVersion: RepositoryVersion
+    toFile: string
+  } | null>(null)
+  const effectiveFile = optimistic && optimistic.fromFile === search.file && optimistic.fromVersion === version
+    ? optimistic.toFile
+    : (search.file ?? null)
   const code = useRepoCodeResources({
-    file: search.file ?? null,
+    file: effectiveFile,
     params,
     repo,
     version,
   })
-  const selectedPath = code.selectedPath
+  const { selectedPath, startFileLoad } = code
   const selectFile = useCallback((path: string) => {
     const nextPath = displayRouteFilePath(path)
     if (nextPath === selectedPath) return
+    startFileLoad(nextPath)
+    setOptimistic({ fromFile: search.file, fromVersion: version, toFile: nextPath })
     void navigate({
       resetScroll: false,
       search: (current) => ({ ...current, file: nextPath }),
+    }).finally(() => {
+      setOptimistic((current) =>
+        current?.toFile === nextPath && current.fromFile === search.file && current.fromVersion === version
+          ? null
+          : current,
+      )
     })
-  }, [navigate, selectedPath])
+  }, [navigate, search.file, selectedPath, startFileLoad, version])
 
   return (
     <RepoCodePage
       {...code}
+      onPrefetchFilePath={startFileLoad}
       onSelectFilePath={selectFile}
       params={params}
       repo={repo}
