@@ -99,6 +99,24 @@ pub(crate) fn get_request(
         .execute(target.ctx("load request"))
 }
 
+pub(crate) fn get_request_presentation(
+    api: ApiSession<'_>,
+    target: RequestTarget<'_>,
+) -> anyhow::Result<RequestPresentationResponse> {
+    api.get(target.route(routes::repo_request_presentation))
+        .execute(target.ctx_in("load presentation"))
+}
+
+pub(crate) fn publish_request_presentation(
+    api: ApiSession<'_>,
+    target: RequestTarget<'_>,
+    body: &PublishRequestPresentation,
+) -> anyhow::Result<RequestPresentationResponse> {
+    api.put(target.route(routes::repo_request_presentation))
+        .json(body)
+        .execute(target.ctx_in("update presentation"))
+}
+
 #[derive(serde::Serialize)]
 struct RevisionsQuery<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -43,6 +43,8 @@ pub(super) enum RequestCommand {
     Rate(RequestRateArgs),
     #[command(about = "Work with request discussions")]
     Discussion(RequestDiscussionArgs),
+    #[command(subcommand, about = "Preview and publish a request presentation")]
+    Presentation(super::presentation::Command),
     #[command(about = "Show one request")]
     Show(RequestTargetArgs),
     #[command(about = "Show the requests that need your attention")]

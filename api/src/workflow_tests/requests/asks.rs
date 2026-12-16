@@ -1,6 +1,107 @@
 use super::super::native_vcs::{Native, owner};
 use super::*;
 use scope_domain::requests::RecordWorkingRequestUploadInput;
+use serde_json::json;
+
+async fn asked_draft() -> Native {
+    let state = test_state_with_readme().await;
+    cache_test_jwks(&state);
+    open_asked_request(&state).await;
+    let native = Native::of(state);
+    native
+        .app
+        .post(
+            "/v1/repos/owner/repo/requests/r-1/change",
+            &owner(),
+            json!({"name": "retry"}),
+        )
+        .ok()
+        .await;
+    native
+}
+
+#[tokio::test]
+async fn request_presentation_of_a_released_draft_stays_private_without_a_revision() {
+    let native = asked_draft().await;
+    let app = &native.app;
+    let author = owner();
+    let path = "/v1/repos/owner/repo/requests/r-1/presentation";
+    let mut edit = json!({
+        "expected_version": app.get(path, &author).ok().await["version"],
+        "expected_revision_id": null,
+        "presentation": {"html": "<script>retry()</script>"},
+    });
+    app.put(path, &author, &edit)
+        .expect_status(StatusCode::BAD_REQUEST)
+        .await;
+    edit["presentation"]["html"] = json!("<p>Private plan</p>");
+    app.put(path, &author, &edit).ok().await;
+    let draft = app.get(path, &author).ok().await;
+    assert!(draft["presentation"].is_object());
+    edit["expected_version"] = draft["version"].clone();
+    app.delete("/v1/repos/owner/repo/requests/r-1/work", &author)
+        .ok()
+        .await;
+    app.put(path, &author, &edit)
+        .expect_status(StatusCode::CONFLICT)
+        .await;
+    assert!(app.get(path, None).ok().await["presentation"].is_null());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn request_presentation_follows_the_visible_revision_and_rejects_stale_edits() {
+    let native = asked_draft().await;
+    let app = &native.app;
+    let author = owner();
+    let path = "/v1/repos/owner/repo/requests/r-1/presentation";
+    let revise = async |bytes: &[u8]| {
+        native
+            .revise_files(("public", &author), "req_asked", &[("/retry.md", bytes)])
+            .await
+            .revision_id
+    };
+    let first = revise(b"one").await;
+    let mut events = native.state.repo_events.subscribe(TEST_REPO_ID);
+    let mut edit = json!({
+        "expected_version": app.get(path, &author).ok().await["version"],
+        "expected_revision_id": first,
+        "presentation": {
+            "html": "<scope-demo name=\"retry\"/>",
+            "demos": {"retry": "<script>retry()</script>"},
+        },
+    });
+    let published = app.put(path, &author, &edit).ok().await;
+    assert!(matches!(
+        events.try_recv().unwrap().event.kind,
+        crate::repo_events::RepoChangeKind::RequestStateChanged { request_id, .. } if request_id == "req_asked"
+    ));
+    let hidden = app.get(path, None).ok().await;
+    assert!(hidden["presentation"].is_null() && hidden["revision_id"].is_null());
+    native.submit(&author, "req_asked").await;
+    assert_eq!(app.get(path, None).ok().await, published);
+    assert_eq!(published["presentation"], edit["presentation"]);
+    app.put(path, &author, &edit)
+        .expect_status(StatusCode::CONFLICT)
+        .await;
+
+    let second = revise(b"two").await;
+    let stale = app.get(path, None).ok().await;
+    assert_eq!(stale["revision_id"], second);
+    assert_eq!(stale["version"], published["version"]);
+    assert!(stale["presentation"].is_null());
+    edit["expected_version"] = stale["version"].clone();
+    app.put(path, &author, &edit)
+        .expect_status(StatusCode::CONFLICT)
+        .await;
+    edit["expected_revision_id"] = json!(second);
+    let updated = app.put(path, &author, &edit).ok().await;
+    edit["expected_version"] = updated["version"].clone();
+    edit["presentation"] = json!(null);
+    app.put(path, &author, &edit).ok().await;
+    let cleared = app.get(path, None).ok().await;
+    assert!(cleared["presentation"].is_null());
+    assert_ne!(cleared["version"], updated["version"]);
+}
 
 #[tokio::test]
 async fn an_asked_request_shows_its_ask_to_everyone_and_its_draft_change_to_its_author() {

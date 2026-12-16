@@ -22,7 +22,7 @@ pub(crate) use history::*;
 pub(crate) use request_attachments::*;
 pub(crate) use requests::*;
 
-const DEFAULT_API_URL: &str = "https://api.scopevcs.com";
+pub(crate) const DEFAULT_API_URL: &str = "https://api.scopevcs.com";
 
 pub struct AuthenticatedSession {
     pub(crate) credentials: StoredCliSession,

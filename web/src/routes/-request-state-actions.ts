@@ -1,6 +1,6 @@
 import { loadOptionalResource } from '@/api/http'
 import { parseLoadRequestChildrenInput, parseRequestActionInput, parseRequestParams } from '@/api/request-inputs'
-import { loadRequestChildrenForRequest, loadRequestStateForRequest } from '@/api/requests'
+import { loadPresentationForRequest, loadRequestChildrenForRequest, loadRequestStateForRequest } from '@/api/requests'
 import type { RequestParams } from '@/api/types'
 import { performRequestActionForRequest } from '@/features/requests/detail/request-actions-api'
 import type { RequestStateValue } from '@/features/requests/detail/request-state-resource'
@@ -11,11 +11,14 @@ import { getRequest } from '@tanstack/react-start/server'
 export const loadRequestState = createServerFn({ method: 'GET' })
   .validator(parseRequestParams)
   .handler(async ({ data }) => {
-    const [{ userId }, state] = await Promise.all([
+    const [{ userId }, state, layout] = await Promise.all([
       auth(),
       loadOptionalResource(() => loadRequestStateForRequest(data, getRequest().signal)),
+      loadPresentationForRequest(data, getRequest().signal).catch(() => null),
     ])
-    return { state, viewerId: userId }
+    const presentation = state && layout && layout.revision_id === state.auto_merge.revision_id
+      ? layout.presentation : null
+    return { state, presentation, viewerId: userId }
   })
 
 export async function requestStateForViewer(
@@ -24,7 +27,7 @@ export async function requestStateForViewer(
 ): Promise<RequestStateValue> {
   const loaded = await loading
   if (loaded.viewerId !== viewerId) throw new Error('The account changed while loading this request.')
-  return { state: loaded.state }
+  return { state: loaded.state, presentation: loaded.presentation }
 }
 
 export function loadRequestStateForViewer(

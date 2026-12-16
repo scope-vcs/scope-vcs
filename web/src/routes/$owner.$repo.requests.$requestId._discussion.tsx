@@ -74,6 +74,7 @@ export const Route = createFileRoute('/$owner/$repo/requests/$requestId/_discuss
 
 function RequestDiscussionLayout() {
   const params = Route.useParams()
+  const { discussion, preview } = Route.useSearch()
   const page = useRequestState()
   const live = useRepoLayout()
   const router = useRouter()
@@ -154,6 +155,8 @@ function RequestDiscussionLayout() {
 
   const detail = (
     <RequestDetailPage
+      presentation={discussion || page.error ? null : page.presentation}
+      preview={preview === 'presentation'}
       key={page.identity}
       approveChecks={(expectedHeadOid) =>
         approveChecks({ data: { ...requestParams, expected_head_oid: expectedHeadOid } })}

@@ -160,11 +160,15 @@ test('runtime roles enforce service boundaries on PostgreSQL', { skip: localClus
       query('UPDATE seaql_migrations SET version = version;', role, false);
       query('CREATE ROLE forbidden;', role, false);
     }
+    query('INSERT INTO scope_request_presentations SELECT * FROM scope_request_presentations WHERE false;', 'scope_api');
+    query('UPDATE scope_request_presentations SET presentation = NULL WHERE false;', 'scope_api', false);
+    query('DELETE FROM scope_request_presentations WHERE false;', 'scope_api', false);
     query(`SELECT * FROM scope_request_invitees;
       INSERT INTO scope_request_invitees SELECT * FROM scope_request_invitees WHERE false;
       UPDATE scope_request_invitees SET user_id = user_id;
       DELETE FROM scope_request_invitees WHERE false;`, 'scope_api');
     for (const role of Object.keys(grants).filter((role) => role !== 'scope_api')) {
+      query('SELECT presentation FROM scope_request_presentations;', role, false);
       query('SELECT * FROM scope_request_invitees;', role, false);
       query('INSERT INTO scope_request_invitees SELECT * FROM scope_request_invitees WHERE false;', role, false);
     }

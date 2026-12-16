@@ -70,7 +70,9 @@ mod request_stack;
 pub use request_navigation::RequestChildrenPage;
 mod request_state;
 mod request_transaction;
-pub use request_transaction::{LockedAutoMerge, RequestCloseFacts, RequestTransaction};
+pub use request_transaction::{
+    LockedAutoMerge, RequestCloseFacts, RequestPresentationRead, RequestTransaction,
+};
 mod requests;
 mod stores;
 #[cfg(any(test, feature = "seeding"))]

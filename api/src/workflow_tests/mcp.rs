@@ -254,6 +254,86 @@ async fn a_tool_needs_its_permission_and_reads_only_what_the_signed_in_user_can(
 }
 
 #[tokio::test]
+async fn presentation_writes_require_separate_consent_and_an_explicit_replacement_or_clear() {
+    const PUBLISHER: &str = "Bearer oat_publisher";
+    const PUBLISH: &str = "request_presentation_publish";
+    const SHOW: &str = "request_presentation_show";
+
+    let (state, app) = signed_in_app().await;
+    let resource = public_mcp_resource().unwrap();
+    grant(
+        &state,
+        OWNER_AGENT,
+        TEST_CLERK_USER_ID,
+        &["read"],
+        &resource,
+    );
+    grant(
+        &state,
+        PUBLISHER,
+        TEST_CLERK_USER_ID,
+        &["presentation:publish"],
+        &resource,
+    );
+    grant(
+        &state,
+        OUTSIDER_AGENT,
+        OUTSIDER_ID,
+        &["read", "presentation:publish"],
+        &resource,
+    );
+    let ask = requests::open_ask(&app, &bearer_header(), "Retry uploads", Some("private")).await;
+    let request = expect_json(ask, StatusCode::OK).await["request"]["id"].clone();
+    let target = json!({ "repo": TEST_REPO_ID, "request": request });
+    let call = async |agent: &str, name: &str, args: Value| {
+        let response = rpc(&app, Some(agent), legacy_call(name, args)).await;
+        expect_json(response, StatusCode::OK).await["result"].clone()
+    };
+    let current = call(OWNER_AGENT, SHOW, target.clone()).await;
+    let mut args = target.clone();
+    args["expected_version"] = current["structuredContent"]["version"].clone();
+    args["expected_revision_id"] = current["structuredContent"]["revision_id"].clone();
+    args["presentation"] = json!({ "html": "<scope-title/>", "demos": {} });
+
+    let denied = rpc(&app, Some(OWNER_AGENT), legacy_call(PUBLISH, args.clone())).await;
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    assert!(challenge(&denied).contains(r#"scope="presentation:publish""#));
+    let denied = rpc(&app, Some(PUBLISHER), legacy_call(SHOW, target.clone())).await;
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        call(OUTSIDER_AGENT, PUBLISH, args.clone()).await["isError"],
+        true
+    );
+
+    let saved = call(PUBLISHER, PUBLISH, args.clone()).await;
+    assert_eq!(saved["isError"], false, "{saved}");
+    args["expected_version"] = saved["structuredContent"]["version"].clone();
+    let presentation = args
+        .as_object_mut()
+        .unwrap()
+        .remove("presentation")
+        .unwrap();
+    assert_eq!(
+        call(PUBLISHER, PUBLISH, args.clone()).await["isError"],
+        true
+    );
+    let shown = call(OWNER_AGENT, SHOW, target.clone()).await;
+    assert_eq!(shown["structuredContent"]["presentation"], presentation);
+    assert!(shown["structuredContent"]["content_warning"].is_string());
+    assert_eq!(
+        call(OUTSIDER_AGENT, SHOW, target.clone()).await["isError"],
+        true
+    );
+
+    args["presentation"] = Value::Null;
+    let cleared = call(PUBLISHER, PUBLISH, args).await;
+    assert_eq!(cleared["isError"], false, "{cleared}");
+    let shown = call(OWNER_AGENT, SHOW, target).await;
+    assert_eq!(shown["isError"], false, "{shown}");
+    assert!(shown["structuredContent"]["presentation"].is_null());
+}
+
+#[tokio::test]
 async fn request_diff_sends_hunks_and_explains_revisions_from_before_native_storage() {
     use super::native_vcs::{member, native};
     let native = native().await;

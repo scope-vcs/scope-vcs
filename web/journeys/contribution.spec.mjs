@@ -219,14 +219,17 @@ test('a merge of a head that moved is refused and the page shows the new head', 
   const dialog = page.getByRole('form', { name: 'Merge this request?' })
   await dialog.getByText(`${head.slice(0, 12)} → main`).waitFor()
 
-  await writeFile(join(cli.contributor.repo, `${name}.txt`), 'second revision\n')
-  await cli.contributor.commit('Revise while the maintainer reviews')
-  const { request: { change: { head_oid: newHead } } } = await cli.contributor.scope('request', 'push')
+  async function pushWhileReviewing(content) {
+    await writeFile(join(cli.contributor.repo, `${name}.txt`), content)
+    await cli.contributor.commit('Revise while the maintainer reviews')
+    const { request: { change: { head_oid: next } } } = await cli.contributor.scope('request', 'push')
+    await dialog.getByRole('alert').filter({ hasText: `A new push arrived (${next.slice(0, 12)})` }).waitFor()
+    assert.ok(await dialog.getByRole('button', { name: 'Merge request' }).isDisabled())
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    return next
+  }
 
-  const confirm = dialog.getByRole('button', { name: 'Merge request' })
-  await dialog.getByRole('alert').filter({ hasText: `A new push arrived (${newHead.slice(0, 12)})` }).waitFor()
-  assert.ok(await confirm.isDisabled())
-  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  const newHead = await pushWhileReviewing('second revision\n')
   const updated = page.getByText('Updated since your review', { exact: true })
   await updated.waitFor()
   const viewport = page.viewportSize()
@@ -242,12 +245,21 @@ test('a merge of a head that moved is refused and the page shows the new head', 
   assert.ok(box.y >= 0 && box.y + box.height <= 800)
   await page.keyboard.press('Escape')
   if (viewport) await page.setViewportSize(viewport)
+
+  const bundle = await mkdtemp(join(workspace, 'presentation-'))
+  await writeFile(join(bundle, 'index.html'), '<section><scope-title/><scope-merge/></section>')
+  const { response } = await cli.contributor.scope('request', 'presentation', 'show')
+  await cli.contributor.scope('request', 'presentation', 'publish', bundle,
+    '--expected-version', String(response.version), '--expected-revision', response.revision_id)
+  const standardView = page.getByRole('button', { name: 'Standard view' })
+  await standardView.waitFor()
   await merge.click()
   await dialog.getByText(`${newHead.slice(0, 12)} → main`).waitFor()
-  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  const latest = await pushWhileReviewing('third revision\n')
+  await standardView.waitFor({ state: 'detached' })
   const { request } = await apiFetch(cli.maintainer.token, requestApi(id))
   assert.equal(request.state, 'Open')
-  assert.equal(request.change.head_oid, newHead)
+  assert.equal(request.change.head_oid, latest)
 })
 
 test('signed-in private stack navigation preserves the pin across parent extension and hides names from a contributor', async () => {

@@ -161,6 +161,8 @@ pub fn router(state: AppState) -> Router {
         REPO_REQUEST_LINKS => post(request_links::edit);
         REPO_REQUEST_CHILDREN => get(request_state::children);
         REPO_REQUEST_STATE => get(request_state::get);
+        REPO_REQUEST_PRESENTATION => get(request_presentations::get_request_presentation)
+            .put(request_presentations::put_request_presentation);
         REPO_REQUEST_SUBMIT => post(requests::submit_request);
         REPO_REQUEST_MERGE => post(requests::merge_request);
         REPO_REQUEST_REOPEN => post(requests::reopen_request);

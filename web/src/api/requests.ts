@@ -12,6 +12,7 @@ import {
   RequestRatingResponseValidator,
   RequestRatingsResponseValidator,
   RequestRevisionListResponseValidator,
+  RequestPresentationResponseValidator,
   RequestStateResponseValidator,
   RequestChildrenPageResponseValidator,
   ReviewFileDiffResponseValidator,
@@ -145,6 +146,14 @@ export function loadRequestChildrenForRequest(data: RequestParams & { cursor: st
   return createApiClient().get(
     apiPath(ApiRouteTemplates.repoRequestChildren, data, { cursor: data.cursor }),
     RequestChildrenPageResponseValidator,
+    { auth: 'optional', signal },
+  )
+}
+
+export function loadPresentationForRequest(data: RequestParams, signal: AbortSignal) {
+  return createApiClient().get(
+    apiPath(ApiRouteTemplates.repoRequestPresentation, data),
+    RequestPresentationResponseValidator,
     { auth: 'optional', signal },
   )
 }

@@ -1,0 +1,70 @@
+import type { RequestPresentation } from '../../../api/types.generated'
+
+const components = ['title', 'author', 'status', 'checks', 'merge', 'changes', 'description', 'feedback', 'discussion'] as const
+export type ComponentName = typeof components[number]
+type Container = { tag: string; children: LayoutNode[] }
+export type LayoutNode = string | Container | { component: ComponentName } | { demo: string }
+const tags = new Set('section article main div header footer h1 h2 h3 p small strong em ul ol li'.split(' '))
+const textTags = new Set(['h1', 'h2', 'h3', 'p', 'small', 'strong', 'em'])
+
+export function parseLayout({ html, demos }: RequestPresentation): LayoutNode[] {
+  if (html.includes('\0') || Object.values(demos).some(s => s.includes('\0'))) {
+    throw new Error('Remove NUL characters from the presentation.')
+  }
+  const bytes = (s: string) => new TextEncoder().encode(s).length
+  if (bytes(html) > 32768 || Object.keys(demos).length > 4 ||
+      Object.values(demos).reduce((n, s) => n + bytes(s), 0) > 262144) {
+    throw new Error('Use at most 32 KiB of layout and four demos totaling 256 KiB.')
+  }
+  const root: Container = { tag: '', children: [] }
+  const stack = [root]
+  const seen = new Set<string>()
+  let count = 0
+  let content = false
+  for (const match of html.matchAll(/[^<]+|<[^>]*>|</g)) {
+    const [token] = match
+    const parent = stack.at(-1) ?? root
+    if (!token.startsWith('<')) {
+      if (token.trim()) content = true
+      if (token.trim() || textTags.has(parent.tag)) parent.children.push(token)
+      continue
+    }
+    if (token.startsWith('</')) {
+      if (stack.length === 1 || token !== `</${parent.tag}>`) throw new Error(`Unexpected ${token}`)
+      stack.pop()
+      continue
+    }
+    if (++count > 512 || stack.length > 10) throw new Error('Use at most 512 elements and 10 levels.')
+    const tag = token.slice(1, -1)
+    if (textTags.has(parent.tag) && !['strong', 'em', 'small'].includes(tag)) {
+      throw new Error(`Move ${token} outside the text element.`)
+    }
+    if (tag === 'li' && !['ul', 'ol'].includes(parent.tag)) {
+      throw new Error('Place list items directly inside a list.')
+    }
+    if (tags.has(tag)) {
+      const node = { tag, children: [] }
+      parent.children.push(node)
+      stack.push(node)
+    } else if (/^<hr\s*\/>$/.test(token)) {
+      parent.children.push({ tag: 'hr', children: [] })
+    } else {
+      const name = /^<scope-([a-z]+)\s*\/>$/.exec(token)?.[1]
+      const demo = /^<scope-demo name="([a-z0-9_-]{1,48})"\s*\/>$/.exec(token)?.[1]
+      const component = components.find(c => c === name)
+      if (component) {
+        parent.children.push({ component })
+      } else if (demo && Object.hasOwn(demos, demo) && demos[demo]?.trim()) {
+        parent.children.push({ demo })
+      } else throw new Error(`Unknown tag or missing demo at ${token.slice(0, 80)}`)
+      const id = component ?? 'demo:' + demo
+      if (seen.has(id)) throw new Error(`Remove duplicate ${token}`)
+      seen.add(id)
+      content = true
+    }
+  }
+  if (stack.length !== 1) throw new Error(`Missing </${stack.at(-1)?.tag}>`)
+  if (!content) throw new Error('Add text or a component.')
+  if (Object.keys(demos).some(key => !seen.has('demo:' + key))) throw new Error('Remove unreferenced demos.')
+  return root.children
+}

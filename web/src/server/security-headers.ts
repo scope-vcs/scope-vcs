@@ -1,3 +1,5 @@
+import { presentationOrigin as runnerOrigin } from '../lib/presentation-origin'
+
 export const CSP_NONCE_HEADER = 'x-scope-csp-nonce'
 
 const HSTS_MAX_AGE_SECONDS = 365 * 24 * 60 * 60
@@ -9,6 +11,7 @@ type ResponseSecurity = {
   clerkOrigin: string | null
   nonce: string
   production: boolean
+  presentationOrigin?: string
 }
 
 export function clerkFrontendOrigin(publishableKey: string | undefined) {
@@ -18,7 +21,7 @@ export function clerkFrontendOrigin(publishableKey: string | undefined) {
   return /^[a-z0-9.-]+$/i.test(host) ? `https://${host}` : null
 }
 
-export function contentSecurityPolicy({ clerkOrigin, nonce, production }: ResponseSecurity) {
+export function contentSecurityPolicy({ clerkOrigin, nonce, production, presentationOrigin }: ResponseSecurity) {
   const local = production ? [] : [LOCAL_DEVELOPMENT_SOURCES]
   const scripts = [
     "'self'",
@@ -28,6 +31,7 @@ export function contentSecurityPolicy({ clerkOrigin, nonce, production }: Respon
   ]
   const clerkFrames = clerkOrigin ? [CLERK_CHALLENGE_ORIGIN, CLERK_PROTECTION_HOSTS] : []
   const clerkConnections = clerkOrigin ? [`${CLERK_PROTECTION_HOSTS}:*`] : []
+  const demo = runnerOrigin(presentationOrigin)
   const directives = [
     ["default-src", "'self'"],
     ["script-src", ...scripts],
@@ -37,7 +41,7 @@ export function contentSecurityPolicy({ clerkOrigin, nonce, production }: Respon
     ["font-src", "'self'", 'data:'],
     ["connect-src", "'self'", 'https:', ...clerkConnections, ...local],
     ["worker-src", "'self'", 'blob:'],
-    ["frame-src", "'self'", ...clerkFrames],
+    ["frame-src", "'self'", ...clerkFrames, ...demo ? [demo] : []],
     ["form-action", "'self'"],
     ["frame-ancestors", "'none'"],
     ["object-src", "'none'"],
