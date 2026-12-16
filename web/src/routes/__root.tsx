@@ -1,4 +1,5 @@
 import { scopeBrand } from '@/lib/brand'
+import { readPresentationOrigin } from '@/lib/presentation-runtime'
 import { forceSignedOut, signedOutPublishableKey } from '@/auth-mode'
 import { RouteNotFoundPage } from '@/components/route-not-found-page'
 import { signedOutClerk } from '@/lib/signed-out-clerk'
@@ -135,6 +136,7 @@ function RootDocument({ children }: { children: ReactNode }) {
   const nonce = useRouter().options.ssr?.nonce
   return (
     <html
+      data-presentation-origin={readPresentationOrigin() ?? undefined}
       className="dark"
       lang="en"
       style={{ colorScheme: 'dark' }}
