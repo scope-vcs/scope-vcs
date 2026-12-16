@@ -1,6 +1,6 @@
 import type { RepoParams } from '@/api/types'
 import type { RequestQueueItemResponse, RequestQueueSection } from '@/api/types.generated'
-import { PendingSurface } from '@/components/pending-surface'
+import { PageContent } from '@/components/page-header'
 import { Button } from '@/components/ui/button'
 import { useAuth } from '@clerk/tanstack-react-start'
 import { useLocation, useNavigate, useParams } from '@tanstack/react-router'
@@ -25,7 +25,9 @@ import { REQUEST_ASKS_SIDEBAR_QUERY, REQUEST_ASKS_SIDEBAR_PAGE_SIZE } from '../b
 import { loadMoreRequestBacklog, requestBacklogIdentity } from '../backlog/request-backlog-resource'
 import { useRequestBacklog } from '../backlog/use-request-backlog'
 import { PublicFeedbackDialog } from '../public-feedback-dialog'
-import { PublicRequests } from '../public-requests'
+import { RequestIndex } from './request-index'
+import { RequestsPagePending } from './requests-page-pending'
+import { useIdeaCapture } from './idea-capture'
 import {
   loadMoreRequestQueue,
   requestQueueIdentity,
@@ -45,16 +47,32 @@ import { useRequestAttentionActions } from './use-request-attention-actions'
 import { QUEUE_SEARCH_LIMIT, useRequestQueue, useSelectedQueueItem } from './use-request-queue'
 
 export function RequestsPage({ children, params }: { children: ReactNode; params: RepoParams }) {
-  const { userId, isLoaded, isSignedIn } = useAuth()
+  const { userId, isLoaded } = useAuth()
   const { repo } = useRepoLayout()
-  const { anyone } = useRepoViews()
-  const { view } = useViewingAs()
-  const publicIndex = useParams({ strict: false, select: (params) => !params.requestId })
   const publicCloneUrl = isLoaded && !userId && repo.access.actor === 'Public' && repo.lifecycle_state === 'Ready' ? repo.git_remote_url : null
   const scope = isLoaded ? repoResourceScope(repo, userId ?? null) : null
   return (
+    <RequestsForViewer key={scope} params={params} publicCloneUrl={publicCloneUrl} scope={scope}>
+      {children}
+    </RequestsForViewer>
+  )
+}
+
+function RequestsForViewer({ children, params, publicCloneUrl, scope }: {
+  children: ReactNode
+  params: RepoParams
+  publicCloneUrl: string | null
+  scope: string | null
+}) {
+  const { repo } = useRepoLayout()
+  const { isSignedIn } = useAuth()
+  const { anyone } = useRepoViews()
+  const { view } = useViewingAs()
+  const capture = useIdeaCapture(params, view, scope)
+  return (
     <RequestWorkspaceContent
-      key={JSON.stringify([scope, view, Boolean(publicCloneUrl && publicIndex)])}
+      key={view}
+      ideaCapture={capture}
       feedbackAction={isSignedIn && repo.lifecycle_state === 'Ready' && repo.access.actor === 'Owner' && anyone && (
         <PublicFeedbackDialog key={anyone} publicView={anyone} repo={`${repo.owner_handle}/${repo.name}`} />
       )}
@@ -72,6 +90,7 @@ export function RequestsPage({ children, params }: { children: ReactNode; params
 function RequestWorkspaceContent({
   children,
   feedbackAction,
+  ideaCapture,
   identity: scope,
   maintainer,
   params,
@@ -80,6 +99,7 @@ function RequestWorkspaceContent({
 }: {
   children: ReactNode
   feedbackAction: ReactNode
+  ideaCapture: ReactNode
   identity: string | null
   maintainer: boolean
   params: RepoParams
@@ -93,6 +113,7 @@ function RequestWorkspaceContent({
   const navigate = useNavigate()
   const changes = useLocation({ select: (location) => location.pathname.endsWith('/changes') })
   const input = useRef<HTMLInputElement>(null)
+  const [sidebarVisible, setSidebarVisible] = useState(false)
   const [query, setQuery] = useState('')
   const [search, setSearch] = useState('')
   useEffect(() => {
@@ -101,6 +122,7 @@ function RequestWorkspaceContent({
   }, [query])
   const repositorySearch = useRepositorySearch()
   const focusSearch = useEffectEvent(() => {
+    if (!sidebarVisible) return repositorySearch.open('requests', '')
     if (selectedId && window.matchMedia('(max-width: 700px)').matches) {
       if (publicCloneUrl) return repositorySearch.open('requests', query)
       void navigate({ to: '/$owner/$repo/requests', params, search: (current) => ({ view: current.view }) })
@@ -113,13 +135,20 @@ function RequestWorkspaceContent({
   useEffect(() => {
     if (changes) return
     function search(event: KeyboardEvent) {
-      if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented || !input.current || isTypingTarget(event.target) || overlayIsOpen()) return
+      if (event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented || event.isComposing || isTypingTarget(event.target) || overlayIsOpen()) return
+      if (event.key === '[' && !sidebarVisible) {
+        event.preventDefault()
+        changeCollapsed(false)
+        setSidebarVisible(true)
+        return
+      }
+      if (event.key !== '/') return
       event.preventDefault()
       focusSearch()
     }
     document.addEventListener('keydown', search, true)
     return () => document.removeEventListener('keydown', search, true)
-  }, [changes])
+  }, [changes, sidebarVisible])
   const identity = scope && requestQueueIdentity(scope, view, search || null)
   const [collapsed, setCollapsed] = useState(readRequestWorkspaceCollapsed)
   const [focus, setFocus] = useState(false)
@@ -148,7 +177,7 @@ function RequestWorkspaceContent({
   )
   const [railOpened, setRailOpened] = useState(false)
   const openedRail = useCallback(() => setRailOpened(true), [])
-  const asksEnabled = Boolean(publicCloneUrl) || !requestWorkspaceAsksDeferred({ collapsed, focus, railOpened, selectedId })
+  const asksEnabled = !selectedId || (sidebarVisible && !requestWorkspaceAsksDeferred({ collapsed, focus, railOpened, selectedId }))
   const asksIdentity = scope && requestBacklogIdentity(scope, view, asksQuery)
   const asks = useRequestBacklog(asksIdentity, version, loadAsks, asksEnabled)
   const [loadingMoreAsks, setLoadingMoreAsks] = useState(false)
@@ -202,7 +231,16 @@ function RequestWorkspaceContent({
       setApprovingChecksPending(false)
     }
   }
+  function toggleSidebar() {
+    setSidebarVisible(!sidebarVisible)
+    setFocus(false)
+    setQuery('')
+    setSearch('')
+    if (!sidebarVisible) changeCollapsed(false)
+  }
   const workspace = {
+    sidebarVisible,
+    toggleSidebar,
     pages: readerPages,
     childrenError,
     selected,
@@ -249,18 +287,27 @@ function RequestWorkspaceContent({
     if (filtered.error) filtered.retry()
   }
 
-  if (publicCloneUrl && !selectedId) {
-    if (queue.error || asks.error) {
-      return (
-        <div className="p-6 text-sm" role="alert">
-          Could not load requests.{' '}
-          <Button onClick={queue.error ? queue.retry : asks.retry} size="sm" variant="secondary">Try again</Button>
-        </div>
-      )
-    }
-    if (!pages || !asks.value) return <PendingSurface label="Loading requests" />
+  const canCreate = scope && isSignedIn && repo.lifecycle_state === 'Ready'
+  const picker = options.length > 1 && <RepoViewingAsPicker compact />
+  if (!sidebarVisible && !selectedId) {
+    const failure = (queue.error ?? asks.error) && (
+      <div className="text-sm" role="alert">
+        Could not load requests.{' '}
+        <Button onClick={() => { retryQueue(); if (asks.error) asks.retry() }} size="sm" variant="secondary">Try again</Button>
+      </div>
+    )
+    if (!pages || !asks.value) return failure ? <PageContent>{failure}</PageContent> : <RequestsPagePending />
     return (
-      <PublicRequests
+      <RequestIndex
+        onShowSidebar={toggleSidebar}
+        capture={<>
+          {canCreate && ideaCapture}
+          {failure}
+        </>}
+        tools={<>
+          {picker}
+          {canCreate && !maintainer && <RequestCreateDialog kind="draft" params={params} scope={scope} view={view} />}
+        </>}
         asks={asks.value}
         cloneUrl={publicCloneUrl}
         loading={queue.refreshing}
@@ -279,8 +326,9 @@ function RequestWorkspaceContent({
       detailOpenOnMobile={Boolean(selectedId)}
       focus={focus}
       onCollapsedChange={changeCollapsed}
-      sidebar={
+      sidebar={sidebarVisible && (
         <RequestWorkspaceSidebar
+          onHide={toggleSidebar}
           search={(
             <label className="request-workspace-search">
               <Search aria-hidden className="size-3.5 shrink-0" />
@@ -325,17 +373,17 @@ function RequestWorkspaceContent({
           params={params}
           pendingId={pendingId}
           selectedId={selectedId}
-          create={scope && isSignedIn && repo.lifecycle_state === 'Ready' ? (
+          create={canCreate ? (
             <RequestCreateDialog compact kind={maintainer ? 'ask' : 'draft'} params={params} scope={scope} view={view} />
           ) : null}
           footer={feedbackAction || options.length > 1 ? (
             <>
-              {options.length > 1 && <RepoViewingAsPicker compact />}
+              {picker}
               {feedbackAction}
             </>
           ) : null}
         />
-      }
+      )}
     >
       <RequestWorkspaceProvider value={workspace}>{children}</RequestWorkspaceProvider>
       {snooze}

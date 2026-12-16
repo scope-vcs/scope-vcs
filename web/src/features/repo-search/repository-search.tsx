@@ -69,10 +69,10 @@ export function RepositorySearch({ params, repo }: SearchProps) {
       <Dialog.Trigger
         aria-keyshortcuts="Meta+K Control+K"
         aria-label="Search repository"
-        className="flex h-11 w-full items-center justify-center gap-2 rounded-md border border-transparent px-2 text-[13px] text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring min-[896px]:h-8 min-[896px]:justify-start min-[896px]:bg-muted/70 min-[896px]:hover:border-input"
+        className="flex h-11 w-full items-center justify-center gap-2 rounded-md border border-transparent px-2 text-[13px] text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring min-[896px]:h-8 min-[896px]:justify-start min-[896px]:border-border min-[896px]:bg-muted/70 min-[896px]:hover:border-input"
       >
         <Search aria-hidden className="size-[18px] shrink-0 min-[896px]:size-3.5" />
-        <span className="truncate max-[896px]:hidden">Search repository</span>
+        <span className="truncate max-[896px]:hidden">Search</span>
         <kbd aria-hidden className="ml-auto shrink-0 rounded-sm bg-background px-1.5 text-xs max-[896px]:hidden pointer-coarse:hidden">{mac ? '⌘K' : 'Ctrl K'}</kbd>
       </Dialog.Trigger>
       {session && (

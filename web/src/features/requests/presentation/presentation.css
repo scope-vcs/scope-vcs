@@ -1,19 +1,71 @@
+.presentation-layout {
+  container: review / inline-size;
+  padding: 12px var(--app-inset) 44px;
+}
+
+.presentation-navigation {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+
+.presentation-layout .presentation-navigation { margin-bottom: 31px; }
+
+.presentation-byline {
+  display: flex;
+  align-items: center;
+  justify-content: end;
+  min-width: 0;
+  gap: 8px;
+}
+
+.presentation-byline > :first-child,
+.presentation-byline time { flex: none; }
+.presentation-byline > :not(:first-child)::before { content: '·'; margin-right: 8px; }
+
+.presentation-options {
+  width: 12.5rem;
+  padding: 4px;
+}
+
+.presentation-options > :is(button, a) {
+  display: flex;
+  width: 100%;
+  min-height: 34px;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 10px;
+  border-radius: 5px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.presentation-options > :is(button, a):is(:hover, :focus-visible) { background: var(--muted); }
+.presentation-options svg { width: 15px; height: 15px; }
+@media (max-width: 700px) {
+  .presentation-options > button.sidebar-toggle { display: none; }
+}
+@media (pointer: coarse) {
+  .presentation-options > :is(button, a) { min-height: 44px; }
+}
+
+@container review (width < 36rem) {
+  .presentation-layout .presentation-navigation { margin-bottom: 22px; gap: 5px; }
+  .presentation-byline { flex-direction: column-reverse; align-items: end; gap: 0; font-size: 11px; }
+  .presentation-byline > span { max-width: 100%; }
+  .presentation-byline > :not(:first-child)::before { content: none; }
+  .presentation-byline time { display: none; }
+}
+
 .presentation {
-  container-type: inline-size;
-  padding: 8px var(--app-inset) 44px;
-  margin: auto;
-  max-width: 52rem;
   overflow-wrap: anywhere;
   line-height: 1.6;
   font-size: 15px;
 }
 
-.presentation :where(section, article, main).presentation-element {
-  margin-inline: auto;
-}
-
-.presentation > article { max-width: 690px; }
-.presentation > main { max-width: 610px; padding-top: 3cqw; }
+.presentation > main { padding-top: 3cqw; }
 
 .presentation :where(h1, h2, h3).presentation-element {
   font-weight: 600;
@@ -52,23 +104,52 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 
 .presentation footer.presentation-element {
   border-top: 1px solid var(--border);
-  padding-top: 16px;
-  margin-top: 24px;
+  padding-top: 17px;
+  margin-top: 16px;
 }
 
 .presentation [data-control=title] { flex: 1 1 260px; }
-.presentation [data-control=status] { font-size: 13px; margin-right: auto; }
+.presentation [data-control=status] {
+  display: flex;
+  font-size: 13px;
+  color: var(--muted-foreground);
+  margin-right: auto;
+}
 .presentation [data-control=checks], .presentation [data-control=changes], .presentation [data-control=merge] { display: contents; }
+.presentation [data-control=merge] [data-variant=success] { height: 34px; padding-inline: 16px; }
 .presentation .request-inline-panel { flex-basis: 100%; }
-.scope-demo { border-block: 1px solid var(--border); padding-bottom: 14px; }
-.scope-demo figcaption { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-block: 6px; color: var(--muted-foreground); font-size: 12px; }
+.presentation .request-section { margin-inline: 0; }
+.presentation-notices { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; font-size: 13px; }
+.presentation-notices:empty { display: none; }
+.presentation-notices [data-variant=success] { margin-left: auto; }
+
+.presentation-discussion {
+  flex-basis: 100%;
+  min-width: 0;
+  margin-top: 16px;
+  border-top: 1px solid var(--border);
+  padding-top: 16px;
+  scroll-margin-top: 16px;
+  font-size: 14px;
+}
+.presentation-discussion .request-section { padding-left: 0; box-shadow: none; }
+.presentation-discussion .request-section-mark { display: none; }
+
+.scope-demo { min-width: 0; flex-basis: 100%; }
+.scope-demo figcaption { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-block: 6px; color: var(--muted-foreground); font-size: 12px; overflow-wrap: anywhere; }
 .scope-demo iframe { display: block; width: 100%; border: none; }
-.presentation .scope-demo + footer.presentation-element { border-top: none; padding-top: 0; }
-@container (width < 26rem) {
+
+@container review (width < 36rem) {
+  .presentation footer.presentation-element { padding-top: 14px; gap: 8px 5px; }
+  .presentation [data-control=status] { font-size: 12px; }
+  .presentation footer.presentation-element [data-slot=button] { font-size: 12px; padding-inline: 10px; }
+}
+@container review (width < 25rem) {
   .presentation [data-control=status] { flex-basis: 100%; }
+  .presentation footer [data-control=merge] [data-variant=success] { flex-grow: 1; }
 }

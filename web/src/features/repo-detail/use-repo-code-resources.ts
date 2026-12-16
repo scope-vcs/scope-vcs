@@ -47,11 +47,13 @@ export function repoCodeRefreshVersion(repo: RepoSummaryResponse, version: Repos
 
 export function useRepoCodeResources({
   file,
+  loadFile = true,
   params,
   repo,
   version,
 }: {
   file: string | null
+  loadFile?: boolean
   params: RepoCodeParams
   repo: RepoSummaryResponse
   version: RepositoryVersion
@@ -84,7 +86,7 @@ export function useRepoCodeResources({
   }, [owner, repoName, selectedPath, version, view])
   const selectedFile = useCachedResource({
     fallbackError: 'File content is unavailable.',
-    identity: fileIdentity,
+    identity: loadFile ? fileIdentity : null,
     load: loadSelectedFile,
     resource: repoFileResource,
     version: refreshVersion,

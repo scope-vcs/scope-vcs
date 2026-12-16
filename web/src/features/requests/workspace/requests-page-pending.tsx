@@ -1,55 +1,28 @@
-import { useAuth } from '@clerk/tanstack-react-start'
-import { useParams } from '@tanstack/react-router'
-import { useState, type ReactNode } from 'react'
+import { PageRail, WorkbenchPane } from '@/components/page-header'
 import { PendingSurface } from '@/components/pending-surface'
-import {
-  readRequestWorkspaceCollapsed,
-  saveRequestWorkspaceCollapsed,
-} from './request-workspace-collapse'
-import { RequestWorkspaceShell } from './request-workspace-shell'
-import { RequestWorkspaceSidebar } from './request-workspace-sidebar'
-
-const ignore = () => {}
+import { BlockSkeleton, TextSkeleton } from '@/components/ui/skeleton'
+import type { ReactNode } from 'react'
 
 export function RequestsPagePending({ children }: { children?: ReactNode }) {
-  const { isSignedIn } = useAuth()
-  const params = useParams({ from: '/$owner/$repo' })
-  const selectedId = useParams({ strict: false, select: (value) => value.requestId })
-  const [collapsed, setCollapsed] = useState(readRequestWorkspaceCollapsed)
-  const changeCollapsed = (value: boolean) => {
-    setCollapsed(value)
-    saveRequestWorkspaceCollapsed(value)
-  }
+  if (children) return <WorkbenchPane>{children}</WorkbenchPane>
   return (
-    <PendingSurface label="Loading requests">
-      <RequestWorkspaceShell
-        collapsed={collapsed}
-        detailOpenOnMobile={Boolean(children)}
-        onCollapsedChange={changeCollapsed}
-        sidebar={
-          <RequestWorkspaceSidebar
-            actionError={null}
-            collapsed={collapsed}
-            error={null}
-            focus={false}
-            loading={false}
-            maintainer={isSignedIn === false ? false : null}
-            onAction={ignore}
-            onCollapsedChange={changeCollapsed}
-            onCustomSnooze={ignore}
-            onFocusToggle={ignore}
-            onLoadMore={ignore}
-            onRetry={ignore}
-            pages={undefined}
-            params={params}
-            pendingId={null}
-            selectedId={selectedId}
-            skeleton
-          />
-        }
-      >
-        {children}
-      </RequestWorkspaceShell>
-    </PendingSurface>
+    <PageRail className="py-8 lg:py-10">
+      <PendingSurface label="Loading requests">
+        <div className="mb-5 flex items-center justify-between gap-3">
+          <h1 className="page-title">Requests</h1>
+          <BlockSkeleton className="size-8" />
+        </div>
+        <div className="mt-7 border-b pb-2">
+          <TextSkeleton length="short" />
+        </div>
+        {(['long', 'medium', 'xlong'] as const).map(length => (
+          <div className="flex min-h-12 items-center gap-3" key={length}>
+            <BlockSkeleton className="size-4 shrink-0" />
+            <TextSkeleton length={length} />
+            <BlockSkeleton className="ml-auto h-4 w-16 shrink-0" />
+          </div>
+        ))}
+      </PendingSurface>
+    </PageRail>
   )
 }

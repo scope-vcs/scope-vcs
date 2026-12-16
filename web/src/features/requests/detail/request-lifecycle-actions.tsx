@@ -1,6 +1,6 @@
 import { Button } from '@/components/ui/button'
 import { shortOid } from '@/lib/short-oid'
-import { CheckCircle2, GitBranch, RotateCcw } from 'lucide-react'
+import { CheckCircle2, GitBranch, GitMerge, RotateCcw } from 'lucide-react'
 import { useState } from 'react'
 import { requestMergeabilityLabel } from './request-labels'
 import { RequestConfirmDialog } from './request-confirm-dialog'
@@ -88,10 +88,11 @@ export function RequestLifecycleActions({
         </>}
         {canMerge && request.change ? (
           <Button disabled={busy || mergeHead !== null} onClick={() => setMergeHead(request.change?.head_oid ?? null)} size="sm" type="button" variant="success">
+            {mergeOnly && <GitMerge aria-hidden />}
             Merge
           </Button>
         ) : null}
-        {!mergeOnly && <RequestAutoMergeActions
+        {(!mergeOnly || autoMerge.status.intent?.status === 'Active') && <RequestAutoMergeActions
           autoMerge={autoMerge}
           disabled={busy}
           onDialogOpenChange={setAutoMergeDialogOpen}

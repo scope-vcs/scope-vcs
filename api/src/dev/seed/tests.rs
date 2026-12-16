@@ -100,12 +100,15 @@ async fn interrupted_showcase_still_opens_without_replacing_existing_data() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn showcase_keeps_edits_and_pins_the_complete_parent_tree_on_restart() {
-    use crate::{auth::Viewer, http::request_presentations::*};
+    use crate::{
+        auth::Viewer,
+        http::{request_presentations::*, requests::get_request},
+    };
     use axum::{
         Json,
         extract::{Path, State},
     };
-    use scope_api_contract::PublishRequestPresentation;
+    use scope_api_contract::{PublishRequestPresentation, RequestMergeabilityStatus};
 
     let state = AppState::test_state();
     let metadata = &state.metadata;
@@ -123,7 +126,27 @@ async fn showcase_keeps_edits_and_pins_the_complete_parent_tree_on_restart() {
     assert!(seed(&state, seed_user(), false).await.is_err());
     assert_eq!(metadata.admin().dev_seed_profile().await.unwrap(), None);
     seed(&state, seed_user(), true).await.unwrap();
-    let path = || Path(("dev".into(), "relay".into(), "req_demo_ready".into()));
+    let relay = |id: &str| Path(("dev".into(), "relay".into(), id.into()));
+    let detail = |id: &str, viewer| get_request(State(state.clone()), relay(id), viewer);
+    let review = "req_relay_order_retries";
+    let owner = Viewer::signed_in(seed_user_account(seed_user()));
+    let Json(owned) = detail(review, owner).await.unwrap();
+    assert!(owned.request.permissions.can_merge);
+    assert_eq!(
+        owned.request.mergeability.status,
+        RequestMergeabilityStatus::Ready
+    );
+    let Json(guest) = detail(review, Viewer::default()).await.unwrap();
+    assert!(!guest.request.permissions.can_merge);
+    let public = get_request_presentation(State(state.clone()), Viewer::default(), relay(review));
+    assert!(public.await.unwrap().presentation.is_some());
+    let idea = detail("req_relay_retention", Viewer::default())
+        .await
+        .unwrap();
+    assert!(idea.request.ask.is_some());
+    let private = detail("req_demo_asked_native_private", Viewer::default());
+    assert!(private.await.is_err());
+    let path = || relay("req_demo_ready");
     let read = || get_request_presentation(State(state.clone()), Viewer::default(), path());
     let Json(published) = read().await.unwrap();
     assert!(published.presentation.is_some());

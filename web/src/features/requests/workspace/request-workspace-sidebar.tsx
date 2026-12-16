@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button'
 import { TextSkeleton } from '@/components/ui/skeleton'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { overlayIsOpen } from '@/lib/keyboard-target'
-import { ChevronRight, CircleAlert, CircleCheck, ListFilter, PanelLeftClose, PanelLeftOpen, SearchX } from 'lucide-react'
+import { ChevronRight, CircleAlert, CircleCheck, ListFilter, PanelLeftClose, PanelLeftOpen, SearchX, X } from 'lucide-react'
 import {
   useCallback,
   useEffect,
@@ -86,6 +86,7 @@ export function RequestWorkspaceSidebar({
   selectedId,
   focus,
   onFocusToggle,
+  onHide,
   onRailOpen,
   search,
   searching = false,
@@ -99,6 +100,7 @@ export function RequestWorkspaceSidebar({
   asksPending?: boolean
   focus: boolean
   onFocusToggle: () => void
+  onHide: () => void
   onRailOpen?: () => void
   pages: RequestQueuePages | undefined
   collapsed: boolean
@@ -376,6 +378,9 @@ export function RequestWorkspaceSidebar({
             variant="ghost"
           >
             {state === 'closed' ? <PanelLeftOpen aria-hidden="true" /> : <PanelLeftClose aria-hidden="true" />}
+          </Button>
+          <Button aria-label="Hide sidebar" className="request-workspace-dismiss text-muted-foreground" onClick={onHide} size="icon-sm" title="Hide sidebar" variant="ghost">
+            <X aria-hidden="true" />
           </Button>
         </div>
         {state === 'closed' && railError && (

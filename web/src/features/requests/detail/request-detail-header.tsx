@@ -22,10 +22,9 @@ import { RequestStateMark } from './request-state-mark'
 const DETAIL_CLASS = 'min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]'
 
 export function RequestDetailHeader({
-  actions, backLink, checks, detail, params, ownerInvitation, stateActions,
+  actions, checks, detail, params, ownerInvitation, stateActions,
 }: {
   actions: ReactNode
-  backLink: ReactNode
   checks: RequestChecksResponse | null
   detail: RequestDetailResponse
   params: RepoParams
@@ -42,10 +41,9 @@ export function RequestDetailHeader({
   const Visibility = request.view === views.anyone && !privateDraft ? Globe : LockKeyhole
 
   return (
-    <header className="request-detail-header px-(--app-inset) pt-2 min-[701px]:pt-6">
+    <header className="request-detail-header px-(--app-inset)">
       {ownerInvitation && <FeedbackLabel />}
       <div className="request-heading">
-        <nav aria-label="Request navigation" className="mr-auto min-[701px]:hidden [&_a]:pointer-coarse:min-h-11">{backLink}</nav>
         <h1 className="page-title">{request.title}</h1>
         <div className="request-byline">
           <span className="font-medium">{request.ask && asker ? requestAskerName(asker) : actorHandle(author)}</span>

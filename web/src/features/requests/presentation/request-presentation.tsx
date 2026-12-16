@@ -1,8 +1,11 @@
-import { createElement, useMemo, useState, type ReactNode } from 'react'
-import { FileText, MessageSquare, PanelsTopLeft } from 'lucide-react'
+import { createElement, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import type { RequestPresentation } from '@/api/types.generated'
-import { demosEnabled, RequestDemo } from './demo'
+import type { RepoParams } from '@/api/types'
+import { useHydrated } from '@/lib/use-hydrated'
+import type { RequestPresentation, RequestSummaryResponse } from '@/api/types.generated'
+import { PresentationNavigation } from './presentation-navigation'
+import { demosEnabled, RequestDemo, useDemoPlayback } from './demo'
 import { parseLayout, type ComponentName, type LayoutNode } from './layout'
 import './presentation.css'
 
@@ -25,49 +28,140 @@ async function loadFiles(files: File[]) {
   return layout
 }
 
-export function PresentationView({ presentation, preview, slots, back, children }: {
+const VIEW_KEY = 'scope-request-view'
+
+function prefersStandard() {
+  try {
+    return localStorage.getItem(VIEW_KEY) === 'standard'
+  } catch {
+    return false
+  }
+}
+
+function firstDemo(nodes: LayoutNode[]): string | undefined {
+  const first = nodes[0]
+  if (!first || typeof first === 'string') return
+  if ('demo' in first) return first.demo
+  return 'tag' in first ? firstDemo(first.children) : undefined
+}
+
+export function PresentationView({ presentation, preview, slots, params, request, notices, showChecks, children }: {
   presentation: RequestPresentation | null
   preview: boolean
   slots: Slots
-  back: ReactNode
+  params: RepoParams
+  request: RequestSummaryResponse
+  notices: ReactNode
+  showChecks: boolean
   children: ReactNode
 }) {
-  const [standard, setStandard] = useState(false)
+  const [preferredStandard, setStandard] = useState(() => !preview && prefersStandard())
   const [local, setLocal] = useState<RequestPresentation | null>(null)
   const [error, setError] = useState('')
-  const [feedback, setFeedback] = useState(false)
+  const [expanded, setExpanded] = useState<{ compose: boolean } | false>()
+  const panel = useRef<HTMLElement>(null)
+  const opener = useRef<HTMLElement | null>(null)
   const layout = preview ? local : presentation
-  const nodes = useMemo(() => {
+  const parsed = useMemo(() => {
     if (!layout || (!demosEnabled && Object.keys(layout.demos).length > 0)) return null
     try { return parseLayout(layout) } catch { return null }
   }, [layout])
+  const standard = (useHydrated() && preferredStandard) || !parsed
+  const featured = !standard && layout && Object.keys(layout.demos).length === 1 ? firstDemo(parsed.nodes) : undefined
+  const playback = useDemoPlayback(featured ? layout?.demos[featured] : undefined)
+  const inlineDiscussion = parsed?.has('discussion') ?? false
+  const open = expanded === undefined ? inlineDiscussion : Boolean(expanded)
+  const canAsk = request.permissions.can_open_discussion && request.state !== 'Closed' && request.state !== 'Merged'
+
+  function toggleView() {
+    setExpanded(undefined)
+    setStandard(!standard)
+    if (preview) return
+    try {
+      if (standard) localStorage.removeItem(VIEW_KEY)
+      else localStorage.setItem(VIEW_KEY, 'standard')
+    } catch {}
+  }
+
+  function revealDiscussion(compose: boolean) {
+    if (document.activeElement instanceof HTMLElement) opener.current = document.activeElement
+    setExpanded({ compose })
+  }
+
+  useEffect(() => {
+    const target = panel.current
+    if (!target || !expanded || standard) return
+    target.focus({ preventScroll: true })
+    if (!expanded.compose) {
+      target.scrollIntoView({ block: 'start' })
+      return
+    }
+    const focusEditor = () => {
+      const editor = target.querySelector<HTMLTextAreaElement>('textarea[data-discussion-composer]')
+      if (!editor || document.activeElement !== target) return
+      editor.focus({ preventScroll: true })
+      editor.scrollIntoView({ block: 'center' })
+    }
+    const observer = new MutationObserver(focusEditor)
+    observer.observe(target, { childList: true, subtree: true })
+    const disconnect = () => observer.disconnect()
+    target.addEventListener('blur', disconnect, { once: true })
+    focusEditor()
+    return () => {
+      disconnect()
+      target.removeEventListener('blur', disconnect)
+    }
+  }, [expanded, standard])
+
+  const discussion = open && (
+    <section className="presentation-discussion" key="discussion" ref={panel} tabIndex={-1}>
+      <div className="flex items-center justify-between">
+        <h2 className="text-lg font-semibold tracking-tight">Discussion</h2>
+        <Button aria-label="Close discussion" size="icon-sm" variant="ghost" onClick={() => {
+          setExpanded(false)
+          opener.current?.focus()
+        }}>
+          <X />
+        </Button>
+      </div>
+      {slots.discussion}
+    </section>
+  )
 
   function render(node: LayoutNode, key: number): ReactNode {
     if (typeof node === 'string') return node
     if ('tag' in node) return createElement(node.tag, { key, className: 'presentation-element' }, ...node.children.map(render))
-    if ('demo' in node) return <RequestDemo key={node.demo} name={node.demo} source={layout?.demos[node.demo] ?? ''} />
+    if ('demo' in node) return (
+      <RequestDemo key={node.demo} name={node.demo} source={layout?.demos[node.demo] ?? ''} featured={featured === node.demo ? playback : undefined} />
+    )
     const name = node.component
     if (name === 'feedback') {
-      return <Button key={key} variant="ghost" size="sm" onClick={() => {
-        setFeedback(true)
-        requestAnimationFrame(() => document.getElementById('presentation-discussion')?.focus())
-      }}><MessageSquare/>Discussion</Button>
+      if (!canAsk) return null
+      return <Button key={key} className="text-muted-foreground" size="sm" variant="ghost" onClick={() => revealDiscussion(true)}>
+        Ask for changes
+      </Button>
     }
     if (name === 'discussion') return discussion
     if (preview && name === 'merge') return <Button key={key} size="sm" disabled>Merge</Button>
     return slots[name] ? <div key={key} data-control={name}>{slots[name]}</div> : null
   }
 
-  if (!preview && !nodes) return children
-  const discussion = <div key="discussion" id="presentation-discussion" tabIndex={-1}>{slots.discussion}</div>
   return (
     <>
-      <div className="flex flex-wrap items-center gap-2 px-(--app-inset) pt-3 text-muted-foreground">
-        <div className="min-[701px]:hidden max-[440px]:[&_span]:sr-only">{back}</div>
-        {!preview && !standard && <span className="text-xs">Author presentation</span>}
-        {preview && <label className="cursor-pointer text-sm font-medium">
+      <div className={standard ? 'px-(--app-inset) pt-3 pb-4' : 'presentation-layout'}>
+        <PresentationNavigation
+          author={preview ? null : slots.author}
+          params={params}
+          request={request}
+          standard={standard}
+          toggleView={parsed ? toggleView : undefined}
+          stopDemo={featured && playback.playing ? playback.stop : undefined}
+          discussionOpen={open}
+          onDiscussion={() => open ? setExpanded(false) : revealDiscussion(false)}
+        />
+        {preview && <label className="my-3 block cursor-pointer text-sm font-medium">
           Local preview
-          <input type="file" multiple accept=".html" className="block max-w-52 text-xs file:mr-2 file:underline" onChange={event => {
+          <input type="file" multiple accept=".html" className="block w-full text-xs file:mr-2 file:underline" onChange={event => {
             const files = Array.from(event.target.files ?? [])
             if (!files.length) return
             event.target.value = ''
@@ -75,22 +169,27 @@ export function PresentationView({ presentation, preview, slots, back, children 
               setLocal(next)
               setError('')
               setStandard(false)
+              setExpanded(undefined)
             }, reason => setError(reason instanceof Error ? reason.message : 'Unable to read layout.'))
           }}/>
         </label>}
-        {nodes && <Button className="ml-auto" variant="ghost" size="sm" onClick={() => setStandard(!standard)}>
-          {standard ? <><PanelsTopLeft/>Presentation</> : <><FileText/>Standard view</>}
-        </Button>}
+        {preview && <p className="pb-2 text-sm text-muted-foreground" role="status">
+          {error || (local && !parsed ? 'Interactive previews are disabled on this server.' : 'Select index.html and its demos together. Files stay on this device.')}
+        </p>}
+        {!standard && layout && (
+          <div className="presentation">
+            {parsed.nodes.map(render)}
+            <div className="presentation-notices">
+              {!parsed.has('status') && slots.status}
+              {showChecks && !parsed.has('checks') && slots.checks}
+              {notices}
+              {!preview && !parsed.has('merge') && slots.merge}
+            </div>
+            {!inlineDiscussion && discussion}
+          </div>
+        )}
       </div>
-      {preview && <p className="px-(--app-inset) py-2 text-sm text-muted-foreground" role="status">
-        {error || (local && !nodes ? 'Interactive previews are disabled on this server.' : 'Select index.html and its demos together. Files stay on this device.')}
-      </p>}
-      {standard || !nodes ? children : (
-        <div className="presentation">
-          {nodes.map(render)}
-          {feedback && !layout?.html.includes('<scope-discussion') && discussion}
-        </div>
-      )}
+      {standard && children}
     </>
   )
 }

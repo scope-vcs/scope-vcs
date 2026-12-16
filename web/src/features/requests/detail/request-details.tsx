@@ -45,7 +45,7 @@ export function RequestDetailsMenu(props: RequestDetailsProps) {
       label="Request details"
       renderPanel={() => <RequestDetails {...props} ratingDraft={ratingDraft} />}
       renderTrigger={(trigger) => (
-        <Button size="sm" type="button" variant="ghost" {...trigger}>
+        <Button className="request-details-trigger" size="sm" type="button" variant="ghost" {...trigger}>
           Details
           <ChevronDown />
         </Button>

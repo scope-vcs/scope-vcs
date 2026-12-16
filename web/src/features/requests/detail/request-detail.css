@@ -21,10 +21,16 @@
 }
 
 .request-heading {
+  --details-inset: 11px;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: start;
   gap: 6px;
+}
+
+.request-heading > :last-child > .request-details-trigger {
+  grid-column: -2;
+  margin-inline-end: calc(-1 * var(--details-inset));
 }
 
 .request-byline {
@@ -92,7 +98,7 @@
 }
 
 @container request-header (width < 44rem) {
-  .request-heading { align-items: center; }
+  .request-heading { --details-inset: 7px; align-items: center; }
   .request-heading h1 { grid-column: 1 / -1; }
   .request-byline { grid-column: 1; font-size: 12px; }
   .request-decision { margin-top: 10px; gap: 2px 14px; }
@@ -110,6 +116,7 @@
 }
 
 @container request-header (width < 26rem) {
+  .request-heading .request-details-trigger { margin-inline-start: -7px; }
   .request-heading {
     display: flex;
     align-items: center;
@@ -126,6 +133,7 @@
 
 @media (max-width: 700px) {
   .request-heading { display: flex; flex-wrap: wrap; align-items: center; }
+  .request-heading .request-details-trigger { margin-inline-start: -7px; }
   .request-heading h1, .request-byline { order: 2; flex-basis: 100%; }
   .request-heading h1 { margin-top: 6px; }
   .request-heading .request-inline-panel { order: 3; }

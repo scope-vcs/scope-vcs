@@ -28,12 +28,14 @@ export function ApplicationTopbar({
   items = EMPTY_ITEMS,
   repository,
   search,
+  tools,
 }: {
   contextLabel?: string
   facts?: TopbarFact[]
   items?: TopbarItem[]
   repository?: { owner: string; repo: string }
   search?: ReactNode
+  tools?: ReactNode
 }) {
   return (
     <header className="application-topbar z-40 shrink-0 border-b bg-background">
@@ -43,7 +45,7 @@ export function ApplicationTopbar({
             <ScopeMark className="size-6" />
           </Link>
           {repository ? (
-            <div className="flex min-w-0 items-center gap-1.5 text-sm">
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 text-sm">
               <Link className="shrink-0 max-w-[45%] truncate text-muted-foreground hover:text-foreground" params={{ owner: repository.owner }} title={repository.owner} to="/$owner">
                 {repository.owner}
               </Link>
@@ -71,6 +73,7 @@ export function ApplicationTopbar({
         )}
         <div className="ml-auto flex min-w-0 items-center justify-end gap-3.5">
           {search && <div className="repository-search">{search}</div>}
+          {tools}
           <AccountControl />
         </div>
       </PageRail>

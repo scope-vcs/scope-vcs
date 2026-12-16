@@ -7,7 +7,6 @@ import { useLocation } from '@tanstack/react-router'
 import { useState } from 'react'
 import {
   FileNavigatorSkeleton,
-  ReadmeSkeleton,
   SourceCodeSkeleton,
   SourceTabStripSkeleton,
 } from './repository-code-skeletons'
@@ -23,13 +22,24 @@ export function RepositoryCodePending() {
 
 function RepositoryHomePending() {
   return (
-    <PageRail>
-      <div className="flex h-16 items-center justify-between">
-        <BlockSkeleton className="h-6 w-20" />
-        <BlockSkeleton className="h-8 w-44" />
-      </div>
-      <PendingSurface className="min-h-[220px]" label="Loading repository README">
-        <ReadmeSkeleton />
+    <PageRail className="py-8 lg:py-10">
+      <PendingSurface label="Loading repository">
+        <div className="flex items-center justify-between gap-3">
+          <BlockSkeleton className="h-8 w-44" />
+          <BlockSkeleton className="h-7 w-24" />
+        </div>
+        <BlockSkeleton className="mt-4 h-6 w-96" />
+        <div className="my-8 grid grid-cols-3 justify-items-center sm:my-10">
+          {['files', 'requests', 'updates'].map(item => (
+            <div className="flex flex-col items-center gap-2" key={item}>
+              <BlockSkeleton className="size-12 rounded-xl sm:size-14" />
+              <BlockSkeleton className="h-4 w-16 sm:h-5" />
+            </div>
+          ))}
+        </div>
+        <div className="border-b pb-2">
+          <BlockSkeleton className="h-5 w-24" />
+        </div>
       </PendingSurface>
     </PageRail>
   )

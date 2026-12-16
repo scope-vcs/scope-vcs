@@ -68,6 +68,7 @@ export function RequestAttachmentEditor({
   submissionSubject,
   submitIcon,
   submitLabel,
+  suggestions,
   target,
 }: {
   autoFocus?: boolean
@@ -88,6 +89,7 @@ export function RequestAttachmentEditor({
   submissionSubject?: string
   submitIcon?: ReactNode
   submitLabel: string
+  suggestions?: string[]
   target: RequestAttachmentDraftTarget
 }) {
   const environment = useRequestAttachments()
@@ -305,6 +307,25 @@ export function RequestAttachmentEditor({
       id={formId}
       onSubmit={(event) => void submit(event)}
     >
+      {suggestions && suggestions.length > 0 && !draft.text && (
+        <div aria-label="Suggested replies" className="mb-3 flex flex-wrap gap-2" role="group">
+          {suggestions.map(reply => (
+            <Button
+              disabled={pending}
+              key={reply}
+              onClick={() => {
+                setRequestAttachmentDraftText(draftKey, reply)
+                textareaRef.current?.focus()
+              }}
+              size="sm"
+              type="button"
+              variant="secondary"
+            >
+              {reply}
+            </Button>
+          ))}
+        </div>
+      )}
       <label className="sr-only" htmlFor={editorId}>{label}</label>
       {quote ? <QuotedReply disabled={pending} onCancel={onCancelQuote} quote={quote} /> : null}
       <div
@@ -329,6 +350,7 @@ export function RequestAttachmentEditor({
             editsDescription ? 'text-base leading-[26px]' : 'py-3 pr-12 pl-3.5 text-base leading-[22px] pointer-fine:text-sm',
             target.startsWith('line-discussion:') && 'min-h-20',
           )}
+          data-discussion-composer={target === 'discussion' || undefined}
           disabled={pending}
           id={editorId}
           onChange={(event) => setRequestAttachmentDraftText(draftKey, event.target.value)}

@@ -7,7 +7,6 @@ import {
 } from '@/components/ui/skeleton'
 import { useParams } from '@tanstack/react-router'
 import { REQUEST_DISCUSSION_CONTENT_CLASS } from './request-content-layout'
-import { ChildRoutesPending } from '@/components/child-routes-pending'
 import { RequestChangesBodyPending } from '../changes/request-changes-body-pending'
 import { RequestChangesScreen } from '../changes/request-changes-screen'
 import './request-detail.css'
@@ -21,28 +20,14 @@ const PENDING_THREADS: { id: string; length: LineSkeletonLength }[] = [
 export function RequestDetailPagePending() {
   return (
     <PendingSurface label="Loading request">
-      <div className="mx-auto w-full max-w-[54rem]">
-        <header className="request-detail-header px-(--app-inset) pb-2 pt-3 min-[701px]:pt-6">
-          <TextSkeleton className="mb-3 py-1 min-[701px]:hidden" length="short" size="meta" />
-          <TextSkeleton length="xlong" size="heading" />
-          <div className="mt-2 flex items-center justify-between">
-            <TextSkeleton className="h-5 py-1" length="medium" size="meta" />
-            <BlockSkeleton className="h-8 w-32" />
-          </div>
-          <BlockSkeleton className="mt-3 h-11 w-full" />
-        </header>
-        <div className="min-w-0 pt-4">
-          <section className="request-section pb-6">
-            <TextSkeleton className="h-6 py-1" length="xlong" />
-          </section>
-          <div className="min-w-0">
-            <ChildRoutesPending
-              below="/$owner/$repo/requests/$requestId/_discussion"
-              fallback={<DiscussionSkeleton />}
-            />
-          </div>
+      <header className="request-detail-header px-(--app-inset) pb-2">
+        <div className="flex items-center justify-between gap-3 pt-3 pb-4">
+          <BlockSkeleton className="h-8 w-20 pointer-coarse:h-11" />
+          <BlockSkeleton className="size-8 pointer-coarse:h-11" />
         </div>
-      </div>
+        <TextSkeleton length="xlong" size="heading" />
+        <TextSkeleton className="mt-2" length="medium" size="meta" />
+      </header>
     </PendingSurface>
   )
 }

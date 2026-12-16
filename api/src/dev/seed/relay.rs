@@ -10,9 +10,7 @@ use crate::{
     state::AppState,
     vcs::seed::{SeedCommit, SeedFiles},
 };
-use scope_domain::{
-    account::UserAccount, repository::Repository, requests::RequestAttentionAction,
-};
+use scope_domain::{account::UserAccount, requests::RequestAttentionAction};
 use scope_postgres::db::{ApplyRequestAttentionCommand, CatalogFixture};
 
 const CLIENT: &SeedFiles<'_> = &[
@@ -153,9 +151,57 @@ Acknowledge duplicates with a 2xx response so a replay can finish.
         "/examples/orders.ts",
         r#"import { send } from '../src/index.ts'
 
-export function orderPaid(url: string, order: number, total: number) {
-  return send(url, { id: 'paid-' + order, type: 'order.paid', data: { order, total } })
+export async function orderPaid(url: string, order: number, total: number, post = fetch) {
+  for (let attempt = 1; ; attempt++) {
+    const id = crypto.randomUUID()
+    try {
+      return await send(url, { id, type: 'order.paid', data: { order, total } }, post)
+    } catch (error) {
+      if (!(error instanceof TypeError) || attempt === 3) throw error
+    }
+  }
 }
+"#,
+    ),
+];
+
+const ORDER_RETRIES: &SeedFiles<'_> = &[
+    (
+        "/examples/orders.ts",
+        r#"import { send } from '../src/index.ts'
+
+export async function orderPaid(url: string, order: number, total: number, post = fetch) {
+  const id = crypto.randomUUID()
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await send(url, { id, type: 'order.paid', data: { order, total } }, post)
+    } catch (error) {
+      if (!(error instanceof TypeError) || attempt === 3) throw error
+    }
+  }
+}
+"#,
+    ),
+    (
+        "/tests/orders.test.ts",
+        r#"import { strict as assert } from 'node:assert'
+import { test } from 'node:test'
+import { orderPaid } from '../examples/orders.ts'
+
+test('two lost replies still leave one saved order', async () => {
+  const saved = new Set<string>()
+  let attempts = 0
+  const store: typeof fetch = async (_, init) => {
+    const id = new Headers(init?.headers).get('idempotency-key')
+    assert.ok(id)
+    saved.add(id)
+    if (++attempts < 3) throw new TypeError('Reply lost')
+    return new Response(null, { status: 204 })
+  }
+  await orderPaid('https://receiver.example/orders', 1042, 1800, store)
+  assert.equal(attempts, 3)
+  assert.equal(saved.size, 1)
+})
 "#,
     ),
 ];
@@ -389,6 +435,21 @@ pub(super) async fn seed(
     let open = |id, name, title| SeedRequest::new(id, name, title, &public, &main);
     for (author, request) in [
         (
+            CONTRIBUTOR_ID,
+            SeedRequest {
+                files: ORDER_RETRIES,
+                description_markdown: Some(
+                    "Keep the same delivery ID on every attempt so stores can recognize a retry.\n\nThe order example now creates the ID before the retry loop. Run `node --test tests/orders.test.ts` to see the store save one order even when the first two replies get lost.",
+                ),
+                now_unix: now - 8 * 60,
+                ..open(
+                    "req_relay_order_retries",
+                    "order-retries",
+                    "Prevent duplicate orders on retry",
+                )
+            },
+        ),
+        (
             owner.id.as_str(),
             SeedRequest {
                 files: RELEASE,
@@ -532,6 +593,7 @@ pub(super) async fn seed(
     save_requests(state, roots).await?;
     request_discussion_gallery::seed_request_discussion_gallery(&state.metadata, now - 2 * 86_400)
         .await?;
+    request_discussion_gallery::relay(&state.metadata, &owner.id, now).await?;
 
     for (parent, id, name, title, files, notes, author, hours) in [
         (
@@ -586,17 +648,24 @@ pub(super) async fn seed(
         seed_request(state, &mut child, (author, &repo), request).await?;
         save_requests(state, child).await?;
         if id == "req_relay_delivery" {
-            attention(state, &repo, now).await?;
+            attention(state, repo_id, now).await?;
         }
     }
     Ok(())
 }
 
-async fn attention(state: &AppState, repo: &Repository, now: u64) -> Result<(), ApiError> {
+async fn attention(state: &AppState, repo_id: &str, now: u64) -> Result<(), ApiError> {
     use RequestAttentionAction::{Claim, Settle, Snooze, Wait};
 
+    let repo = state
+        .metadata
+        .repositories()
+        .repository_record(repo_id)
+        .await?
+        .ok_or_else(|| ApiError::internal_message("missing seeded Relay repository"))?;
     let requests = state.metadata.requests();
     for (id, action) in [
+        ("req_relay_order_retries", Claim),
         ("req_relay_delivery", Claim),
         ("req_demo_held", Wait),
         (
@@ -611,11 +680,14 @@ async fn attention(state: &AppState, repo: &Repository, now: u64) -> Result<(), 
             .request_by_id(id)
             .await?
             .ok_or_else(|| ApiError::internal_message(format!("missing seeded request {id}")))?;
+        if action == Claim {
+            crate::use_cases::request_checks::checks_view(state, &repo, &request).await?;
+        }
         requests
             .apply_request_attention(ApplyRequestAttentionCommand {
-                repo_id: repo.record.id.clone(),
+                repo_id: repo.id.clone(),
                 request_id: request.id,
-                actor_user_id: repo.record.owner_user_id.clone(),
+                actor_user_id: repo.owner_user_id.clone(),
                 expected_activity_version: request.activity_version,
                 action,
                 now_unix: now,

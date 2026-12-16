@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Three attempts. One order.</title>
+<style>
+  :root {
+    --mono: 'SFMono-Regular', Consolas, monospace;
+    font: 14px/1.5 Inter, system-ui, sans-serif;
+    letter-spacing: -.012em;
+    color: var(--foreground);
+    -webkit-font-smoothing: antialiased;
+  }
+  html, body { background: transparent }
+  body, h1, p, figure { margin: 0 }
+  h1 {
+    font-size: clamp(28px, 5.55vw, 39px);
+    font-weight: 600;
+    line-height: 1.16;
+    letter-spacing: -.049em;
+    text-wrap: balance;
+  }
+  h1 span { white-space: nowrap }
+  .explain { display: grid; margin-top: 12px }
+  p {
+    grid-area: 1/1;
+    font-size: 15px;
+    line-height: 1.63;
+    max-width: 65ch;
+    color: var(--muted-foreground);
+  }
+  body:not(.before) .previous, body.before .current { visibility: hidden }
+  figure { margin-top: 26px }
+  .controls { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px }
+  .switch { display: flex; padding: 3px; gap: 1px; border-radius: 8px; background: var(--muted) }
+  button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    font: inherit;
+    font-size: 12px;
+    line-height: 1.35;
+    font-weight: 500;
+    letter-spacing: inherit;
+    padding: 5px 14px;
+    min-height: 27px;
+    color: var(--muted-foreground);
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  button:hover { color: var(--foreground); background: var(--muted) }
+  button:focus-visible { outline: 2px solid var(--success); outline-offset: 1px }
+  button[aria-pressed=true] {
+    color: var(--foreground);
+    background: var(--card);
+    box-shadow: 0 1px 3px #19251f1c, inset 0 0 0 1px #66776912;
+  }
+  .replay { min-height: 33px; padding: 6px 4px }
+  .diagram { position: relative; isolation: isolate; margin: 4px 0 8px }
+  .diagram::before {
+    content: '';
+    position: absolute;
+    inset: 2% 0;
+    z-index: -1;
+    background-image: radial-gradient(var(--border-strong) .76px, transparent .86px);
+    background-size: 15px 15px;
+    opacity: .55;
+    mask-image: radial-gradient(ellipse 52% 65% at 40% 50%, black, transparent);
+  }
+  .diagram > svg { display: block; width: 100%; overflow: visible; font-variant-numeric: tabular-nums }
+  .paper { filter: drop-shadow(0 2px 1px #152a2314) drop-shadow(0 9px 9px #172a2217) }
+  .playing .slip { animation: appear .44s cubic-bezier(.2,.65,.25,1) var(--delay) both }
+  @keyframes appear {
+    from { opacity: 0; transform: translateY(-12px) }
+    to { opacity: 1; transform: translateY(0) }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .replay { display: none }
+    .playing .slip { animation: none }
+  }
+  @media (max-width: 560px) {
+    .explain { margin-top: 10px }
+    p { font-size: 14px; line-height: 1.56 }
+    figure { margin-top: 20px }
+    .switch button { padding-inline: 10px }
+  }
+  @media (max-width: 452px) { h1 span { display: block } }
+</style>
+<body>
+<header aria-live="polite">
+  <h1>Three attempts. <span>One order.</span></h1>
+  <div class="explain">
+    <p class="previous">Relay gave each retry a new delivery ID. When the first two replies got lost, the store saved the same order three times.</p>
+    <p class="current">I kept the delivery ID the same on every retry. Even if two replies get lost, the store can recognize the order and skip both duplicates.</p>
+  </div>
+</header>
+<figure>
+  <div class="controls">
+    <div class="switch" role="group" aria-label="Compare retries">
+      <button type="button" aria-pressed="false">Before</button>
+      <button type="button" aria-pressed="true">After</button>
+    </div>
+    <button type="button" class="replay">
+      <svg width="14" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5"/>
+      </svg>
+      Replay
+    </button>
+  </div>
+  <div class="diagram"></div>
+</figure>
+<script>
+(() => {
+  const compact = matchMedia('(width < 550px)')
+  const diagram = document.querySelector('.diagram')
+  const buttons = document.querySelectorAll('.switch button')
+  const edge = Array.from({ length: 22 }, (_, k) => `L${217 - 10*k} 115l-5 4`).join('')
+  const shape = `M6 0H220Q226 0 226 6V118L222 119${edge}L0 117V6Q0 0 6 0Z`
+  const barcode = Array.from({ length: 44 }, (_, k) => {
+    const width = [1, 1.5, .5, 1, 2, 1, 1.5][(k*k + 5*k + 1) % 7]
+    return `<rect x="${15 + k*2.25}" y="81" width="${width}" height="${k % 5 === 0 ? 20 : 17}"/>`
+  }).join('')
+
+  function receipt(n, narrow, id) {
+    const final = n === 2
+    const ink = final ? '#f2fff8' : '#454942'
+    const y = narrow ? 13 + n*81 : 9 + n*89
+    return `<g transform="translate(${narrow ? 58 : 154} ${y}) scale(${narrow ? .61 : 1})">
+      <g class="paper" transform="matrix(1.01 .246 -.712 .591 0 0)">
+        <path d="${shape}" fill="${final ? '#07523f' : '#bcc4bc'}" transform="translate(2 4)"/>
+        <path d="${shape}" fill="url(#${final ? 'emerald' : 'ivory'})" stroke="${final ? '#04694c' : '#bfc5bc'}"/>
+        <g fill="${ink}">
+          <g transform="translate(13 11) scale(.95)">
+            <path d="M2 16V5A3 3 0 0 1 5 2H16V6H8A2 2 0 0 0 6 8V16Z"/>
+            <path transform="rotate(180 12 12)" d="M2 16V5A3 3 0 0 1 5 2H16V6H8A2 2 0 0 0 6 8V16Z"/>
+            <path d="M8 16V10A2 2 0 0 1 10 8H16V14A2 2 0 0 1 14 16Z"/>
+          </g>
+          <text x="44" y="28" font-weight="660" font-size="17" letter-spacing="-.5">relay</text>
+          <text x="212" y="27" text-anchor="end" font-size="14" font-family="var(--mono)" font-weight="600">DLV-${id}</text>
+          <path d="M14 43H212" stroke="${ink}" stroke-dasharray="4 4" opacity=".52"/>
+          <rect x="15" y="55" width="78" height="4" rx="1" opacity=".32"/>
+          <rect x="15" y="65" width="116" height="3" rx="1" opacity=".18"/>
+          <text x="212" y="63" text-anchor="end" font-size="13" font-family="var(--mono)">0${n+1} / 03</text>
+          <g opacity=".67">${barcode}</g>
+          <path transform="translate(175 84)" stroke="${ink}" stroke-width="2" fill="none" d="M0 4H30M22 -3L30 4L22 11"/>
+        </g>
+      </g>
+    </g>`
+  }
+
+  function draw(replay = false) {
+    const narrow = compact.matches
+    const before = document.body.classList.contains('before')
+    const x = narrow ? 206 : 395
+    const textX = narrow ? 226 : 470
+    const label = before ? 'Three different delivery IDs create three orders' : 'A single delivery ID prevents two duplicate orders'
+    const slips = [2, 1, 0].map(n => {
+      const id = before ? ['A7F2', 'B08D', 'C95A'][n] : 'A7F2'
+      const y = narrow ? 52 + n*81 : 73 + n*89
+      const color = n === 0 ? 'var(--foreground)' : before ? 'var(--danger)' : 'var(--success)'
+      const result = n === 0 || before ? `Order #${1042+n} saved` : 'Duplicate skipped'
+      return `<g class="slip" style="--delay:${n*550}ms">
+        ${receipt(n, narrow, id)}
+        <g transform="translate(0 ${y})">
+          <path d="M${x} 0H${textX-12}" stroke="var(--border-strong)" stroke-dasharray="2 3" stroke-linecap="round"/>
+          <circle cx="${x}" cy="0" r="3" fill="${color}"/>
+          <text x="${textX}" y="-4" fill="${color}" font-size="${narrow ? 13 : 16}" font-weight="575" letter-spacing="-.35">${result}</text>
+          <text x="${textX}" y="${narrow ? 14 : 18}" fill="var(--muted-foreground)" font-size="${narrow ? 11.5 : 13.5}">${n === 2 ? 'Reply received' : 'Reply lost · Retry'}</text>
+        </g>
+      </g>`
+    })
+    diagram.innerHTML = `<svg class="${replay ? 'playing' : ''}" viewBox="0 0 ${narrow ? '360 254' : '680 328'}" role="img" aria-label="${label}">
+      <defs>
+        <linearGradient id="ivory" x1=".1" y1="0" x2=".95" y2="1">
+          <stop stop-color="#fffffe"/><stop offset=".7" stop-color="#f9faf7"/><stop offset="1" stop-color="#ecefe9"/>
+        </linearGradient>
+        <linearGradient id="emerald" x1=".12" y1="0" x2=".8" y2="1">
+          <stop stop-color="#10926e"/><stop offset="1" stop-color="#006148"/>
+        </linearGradient>
+      </defs>
+      ${slips.join('')}
+    </svg>`
+  }
+
+  buttons.forEach((button, index) => {
+    button.onclick = () => {
+      const before = index === 0
+      document.body.classList.toggle('before', before)
+      document.querySelector('h1 span').textContent = before ? 'Three orders.' : 'One order.'
+      buttons.forEach(item => item.setAttribute('aria-pressed', String(item === button)))
+      draw()
+    }
+  })
+  document.querySelector('.replay').onclick = () => draw(true)
+  compact.addEventListener('change', () => draw())
+  draw()
+})()
+</script>
+</body>
+</html>

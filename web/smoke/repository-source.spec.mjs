@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  assertCurrentRepoSection,
   assertPageHeading,
   assertPassiveSkeleton,
   repoPath,
@@ -13,7 +12,14 @@ import { controlRepositoryEvents } from './repo-refresh-smoke.mjs'
 
 test('public repository exposes only its projected source', async () => {
   await withPage(`${repoPath}/code`, async (page) => {
-    await assertCurrentRepoSection(page, 'Code')
+    const trigger = page.getByRole('button', { name: 'Repository tools' })
+    await waitForClientHydration(trigger)
+    await trigger.click()
+    const tools = page.getByRole('dialog', { name: 'Repository tools' })
+    await tools.getByRole('link', { name: 'Code' }).waitFor()
+    assert.equal(await tools.getByRole('link', { name: 'Code' }).getAttribute('aria-current'), 'page')
+    assert.equal(await tools.getByRole('link', { name: 'Runs', exact: true }).count(), 0)
+    await page.keyboard.press('Escape')
     await assertPageHeading(page, 'Code')
     const fileList = page.getByLabel('Repository file navigator')
     await fileList.getByRole('heading', { name: 'Files', exact: true }).waitFor()
@@ -122,7 +128,8 @@ test('public repository exposes only its projected source', async () => {
       .getByRole('navigation', { name: 'Primary' })
       .getByRole('link', { name: 'Requests', exact: true })
       .click()
-    await assertPageHeading(page, 'No open public requests')
+    await assertPageHeading(page, 'Requests')
+    await page.getByRole('heading', { name: 'No open public requests', level: 2 }).waitFor()
     const codeReturnRequests = recordServerFns(page)
     await page.evaluate(() => {
       globalThis.__scopeCodeReturnSawLoading = false
