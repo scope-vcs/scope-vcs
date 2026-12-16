@@ -6,6 +6,7 @@ import distribution from '../../../cli/distribution/targets.json'
 import { forceSignedOut } from '../auth-mode'
 import { analyticsEndpointResponse } from './analytics-proxy'
 import { cliInstallerResponse } from './cli-installers'
+import { presentationRunnerResponse } from './presentation-runner'
 import { readinessResponse } from './readiness'
 import { compressResponse } from './response-compression'
 import { clerkFrontendOrigin, CSP_NONCE_HEADER, secureResponse } from './security-headers'
@@ -25,6 +26,9 @@ export default definePlugin((nitroApp) => {
         : fetch(request))
 
   nitroApp.fetch = async (request) => {
+    const demo = presentationRunnerResponse(request, runner,
+      process.env.VITE_SCOPE_PRESENTATION_ORIGIN, process.env.SCOPE_PRESENTATION_PARENT_ORIGIN)
+    if (demo) return demo
     if (import.meta.env.DEV && new URL(request.url).pathname === '/__scope_demo') {
       return new Response(runner, { headers: {
         'content-type': 'text/html; charset=utf-8',

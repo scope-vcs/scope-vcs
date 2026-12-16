@@ -39,6 +39,35 @@ async function close(server) {
   await new Promise((resolve) => server.close(resolve))
 }
 
+async function checkPresentationRunner(page, api, origin) {
+  assert.equal(await page.locator('html').getAttribute('data-presentation-origin'), origin)
+  assert.equal((await api.get(origin + '/sign-in')).status(), 404)
+  await page.evaluate((runner) => {
+    const frame = document.createElement('iframe')
+    frame.title = 'Sample presentation'
+    frame.style.width = '90vw'
+    frame.sandbox = 'allow-scripts'
+    frame.src = runner + '/index.html'
+    frame.onload = () => {
+      const channel = new MessageChannel()
+      channel.port1.onmessage = ({ data }) => { frame.dataset.height = String(data) }
+      frame.contentWindow.postMessage({
+        source: '<button>Replay</button><script>document.querySelector("button").onclick = e => e.target.textContent = self.origin + ":" + innerWidth</script>',
+        style: '',
+      }, '*', [channel.port2])
+    }
+    document.body.append(frame)
+  }, origin)
+  const selector = 'iframe[title="Sample presentation"]'
+  const frame = page.frameLocator(selector)
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 800 })
+    await frame.getByRole('button').click({ timeout: 5000 })
+    assert.equal(await frame.getByRole('button').textContent(), `null:${width * 0.9}`)
+  }
+  await page.waitForFunction((selector) => Number(document.querySelector(selector)?.dataset.height) > 0, selector, { timeout: 5000 })
+}
+
 test('compiled web server accepts same-origin HTTPS and rejects hostile origins behind TLS termination', { timeout: 90_000 }, async () => {
   const temporary = mkdtempSync(join(tmpdir(), 'scope-https-smoke-'))
   let child
@@ -55,6 +84,9 @@ test('compiled web server accepts same-origin HTTPS and rejects hostile origins 
       '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1',
     ], { stdio: 'ignore' })
     const upstreamPort = await freePort()
+    const port = await freePort()
+    const baseUrl = `https://127.0.0.1:${port}`
+    const runner = `https://localhost:${port}`
     child = spawn(process.execPath, [fileURLToPath(builtServer)], {
       cwd: fileURLToPath(webRoot),
       env: {
@@ -63,6 +95,8 @@ test('compiled web server accepts same-origin HTTPS and rejects hostile origins 
         HOST: '127.0.0.1',
         PORT: String(upstreamPort),
         RAILWAY_ENVIRONMENT_ID: 'scope-https-smoke',
+        VITE_SCOPE_PRESENTATION_ORIGIN: runner,
+        SCOPE_PRESENTATION_PARENT_ORIGIN: baseUrl,
         CLERK_SECRET_KEY: process.env.CLERK_SECRET_KEY ?? 'sk_test_scope_e2e',
         SCOPE_API_INTERNAL_URL: process.env.SCOPE_API_INTERNAL_URL ?? 'http://127.0.0.1:8080',
         SCOPE_API_PUBLIC_URL: process.env.SCOPE_API_PUBLIC_URL ?? 'http://127.0.0.1:8080',
@@ -96,8 +130,7 @@ test('compiled web server accepts same-origin HTTPS and rejects hostile origins 
       })
       incoming.pipe(upstream)
     })
-    await new Promise((resolve) => proxy.listen(0, '127.0.0.1', resolve))
-    const baseUrl = `https://127.0.0.1:${proxy.address().port}`
+    await new Promise((resolve) => proxy.listen(port, '127.0.0.1', resolve))
     api = await playwrightRequest.newContext({ ignoreHTTPSErrors: true, timeout: 5_000 })
     browser = await chromium.launch({ headless: true })
     const page = await browser.newPage({ ignoreHTTPSErrors: true })
@@ -109,6 +142,7 @@ test('compiled web server accepts same-origin HTTPS and rejects hostile origins 
       return { status: response.status, stale: response.headers.get('x-scope-stale-build') }
     })
     assert.deepEqual(browserResponse, { status: 409, stale: '1' }, 'same-origin HTTPS browser request for an unknown server function')
+    await checkPresentationRunner(page, api, runner)
 
     const endpoint = `${baseUrl}/_serverFn/invalid`
     for (const headers of [

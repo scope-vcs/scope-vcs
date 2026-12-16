@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { Play, Square } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useThemeType } from '@/lib/use-theme-type'
-import { presentationOrigin } from '@/lib/presentation-origin'
+import { readPresentationOrigin } from '@/lib/presentation-runtime'
 
 const palette = [
   'background', 'card', 'secondary', 'muted', 'muted-foreground', 'foreground',
@@ -10,7 +10,7 @@ const palette = [
   'accent', 'warning', 'warning-soft', 'danger', 'danger-soft', 'info-strong',
 ]
 
-const origin = presentationOrigin(import.meta.env.VITE_SCOPE_PRESENTATION_ORIGIN as unknown)
+const origin = readPresentationOrigin()
 export const demosEnabled = import.meta.env.DEV || Boolean(origin)
 
 export function useDemoPlayback(source: string | undefined) {
