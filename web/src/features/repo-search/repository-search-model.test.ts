@@ -55,6 +55,23 @@ test('space-separated handles and exact titles lead token matches, history and b
   assert.equal(total, rows.length)
 })
 
+test('search finds words inside mixed-case paths without treating every substring as a word', () => {
+  const paths = files('/src/retryBudget.ts', '/src/retrybudget.ts', '/lib/parseHTTPHeaders.ts',
+    '/RetryBudget/README.md', '/src/Version2History.ts', '/src/überGröße.ts')
+  function matches(query: string) {
+    return repositorySearchRows({
+      files: paths, query, filter: 'all', results: { asks: [], history: [], requests: [] }, limit: 10,
+    }).rows.map((row) => row.id)
+  }
+  assert.deepEqual(matches('retry budget'), ['file:/src/retryBudget.ts', 'file:/RetryBudget/README.md'])
+  assert.deepEqual(matches('HTTP head'), ['file:/lib/parseHTTPHeaders.ts'])
+  assert.deepEqual(matches('version history'), ['file:/src/Version2History.ts'])
+  assert.deepEqual(matches('über größe'), ['file:/src/überGröße.ts'])
+  assert.deepEqual(matches('retry dget'), [])
+  assert.deepEqual(matches('retrybud readme'), ['file:/RetryBudget/README.md'])
+  assert.deepEqual(matches('./src/retry B'), [])
+})
+
 test('relative navigation restricts files to the root or the literal prefix', () => {
   const empty = { asks: [], history: [], requests: [] }
   const paths = files('/README', '/src/README', '/src/readme.md', '/lib/src/README')
