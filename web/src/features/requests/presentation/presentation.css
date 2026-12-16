@@ -1,0 +1,74 @@
+.presentation {
+  container-type: inline-size;
+  padding: 8px var(--app-inset) 44px;
+  margin: auto;
+  max-width: 52rem;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+  font-size: 15px;
+}
+
+.presentation :where(section, article, main).presentation-element {
+  margin-inline: auto;
+}
+
+.presentation > article { max-width: 690px; }
+.presentation > main { max-width: 610px; padding-top: 3cqw; }
+
+.presentation :where(h1, h2, h3).presentation-element {
+  font-weight: 600;
+  font-size: 19px;
+  letter-spacing: -.025em;
+  line-height: 1.22;
+  text-wrap: balance;
+}
+
+.presentation :is(h1.presentation-element, [data-control=title] h1) {
+  font-size: clamp(27px, 4.75cqw, 40px);
+  font-weight: 600;
+  letter-spacing: -.044em;
+  line-height: 1.15;
+}
+
+.presentation > article > h1.presentation-element {
+  max-width: 19ch;
+  font: 400 clamp(34px, 6cqw, 48px)/1.07 Georgia, serif;
+  letter-spacing: -.04em;
+}
+
+.presentation > main :is(h1.presentation-element, [data-control=title] h1) { font-size: clamp(24px, 4.3cqw, 32px); }
+.presentation :where(small.presentation-element, [data-control=author]) {
+  color: var(--success-strong);
+  display: block;
+  font-weight: 550;
+  font-size: 13px;
+}
+
+:where(.presentation, :is(section, article, main, div).presentation-element) > * + * { margin-top: 18px; }
+.presentation :where(small + h1, h2 + p, h3 + p).presentation-element { margin-top: 7px; }
+.presentation :where(ul, ol).presentation-element { padding-left: 1.5em; list-style: revert; }
+.presentation :where(p).presentation-element { max-width: 66ch; color: var(--muted-foreground); }
+.presentation :where(footer, header).presentation-element {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.presentation footer.presentation-element {
+  border-top: 1px solid var(--border);
+  padding-top: 16px;
+  margin-top: 24px;
+}
+
+.presentation [data-control=title] { flex: 1 1 260px; }
+.presentation [data-control=status] { font-size: 13px; margin-right: auto; }
+.presentation [data-control=checks], .presentation [data-control=changes], .presentation [data-control=merge] { display: contents; }
+.presentation .request-inline-panel { flex-basis: 100%; }
+.scope-demo { border-block: 1px solid var(--border); padding-bottom: 14px; }
+.scope-demo figcaption { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-block: 6px; color: var(--muted-foreground); font-size: 12px; }
+.scope-demo iframe { display: block; width: 100%; border: none; }
+.presentation .scope-demo + footer.presentation-element { border-top: none; padding-top: 0; }
+@container (width < 26rem) {
+  .presentation [data-control=status] { flex-basis: 100%; }
+}

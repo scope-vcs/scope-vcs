@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src data:; font-src data:; form-action 'none'; base-uri 'none'; frame-src 'none'; connect-src 'none'; worker-src 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Scope demo</title>
+<script>
+if (self !== parent && self.origin === 'null') {
+  addEventListener('message', event => {
+    if (event.source !== parent || !event.ports[0]) return
+    const port = event.ports[0]
+    const {source, style} = event.data
+    const palette = document.createElement('style')
+    palette.textContent = ':root{' + style + '}body{margin:0;display:flow-root}'
+    document.head.append(palette)
+    let failed = false
+    const fail = () => {
+      failed = true
+      port.postMessage('error')
+    }
+    addEventListener('error', fail)
+    addEventListener('unhandledrejection', fail)
+    document.addEventListener('securitypolicyviolation', fail)
+    document.addEventListener('click', e => {
+      if (e.target.closest?.('a,area')) e.preventDefault()
+    }, true)
+    const demo = new DOMParser().parseFromString(source, 'text/html')
+    document.head.append(...demo.head.querySelectorAll('style'))
+    document.body.replaceWith(demo.body)
+    document.body.prepend(...demo.head.querySelectorAll('script'))
+    for (const script of document.body.querySelectorAll('script')) {
+      if (script.src) return fail()
+      if (script.type && !['module', 'text/javascript', 'application/javascript'].includes(script.type)) continue
+      const executable = document.createElement('script')
+      executable.type = script.type
+      executable.textContent = script.textContent
+      script.replaceWith(executable)
+    }
+    if (failed) return
+    new ResizeObserver(() => {
+      const width = document.documentElement.clientWidth
+      port.postMessage(document.documentElement.scrollWidth > width + 1
+        ? 'overflow' : Math.ceil(document.body.getBoundingClientRect().height))
+    }).observe(document.body)
+  }, {once: true})
+}
+</script>
+</html>

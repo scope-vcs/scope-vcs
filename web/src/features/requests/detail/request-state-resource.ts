@@ -1,8 +1,8 @@
-import type { RequestChildrenPageResponse, RequestDetailResponse, RequestStateResponse } from '../../../api/types.generated'
+import type { RequestChildrenPageResponse, RequestDetailResponse, RequestPresentation, RequestStateResponse } from '../../../api/types.generated'
 import { createRepoResource, repoResourceKey } from '../../repo-detail/repo-resource'
 import { resourceErrorMessage } from '../../../lib/use-cached-resource'
 
-export type RequestStateValue = { state: RequestStateResponse | null; childrenPages?: number; childrenError?: string | null }
+export type RequestStateValue = { presentation?: RequestPresentation | null; state: RequestStateResponse | null; childrenPages?: number; childrenError?: string | null }
 
 export const requestStateResource = createRepoResource<RequestStateValue>({
   invalidatedBy: ['request', 'requestTimeline', 'checks'],
@@ -13,7 +13,7 @@ export const requestStateResource = createRepoResource<RequestStateValue>({
   },
   maxEntries: 16,
   maxWeight: 2 * 1024 * 1024,
-  weightOf: ({ state }) => JSON.stringify(state).length * 2,
+  weightOf: value => JSON.stringify(value).length * 2,
   coalesceInvalidations: true,
 })
 
@@ -81,6 +81,7 @@ function appendChildren(value: RequestStateValue, page: RequestChildrenPageRespo
   const requests = new Map(navigation.children.requests.map((node) => [node.id, node]))
   for (const node of page.requests) requests.set(node.id, node)
   return {
+    ...value,
     childrenPages: (value.childrenPages ?? 1) + 1,
     childrenError: null,
     state: { ...value.state, detail: { ...detail, stack_navigation: { ...navigation, children: { requests: [...requests.values()], next_cursor: page.next_cursor } } } },

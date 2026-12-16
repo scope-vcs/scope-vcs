@@ -210,7 +210,6 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             | CommandKind::Pull(_)
             | CommandKind::Visibility(_)
             | CommandKind::View(_)
-            | CommandKind::Request(_)
             | CommandKind::Clone(CloneArgs { native: false, .. })
     ) {
         scope_cli::git_version::require_supported()?;
@@ -265,6 +264,10 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     }
 }
 fn run_request(args: RequestArgs) -> anyhow::Result<()> {
+    if let Some(outcome) = args.offline_outcome()? {
+        return outcome.render();
+    }
+    scope_cli::git_version::require_supported()?;
     let command = prepare_request_command(args)?;
     let api_url = api_url()?;
     let client = http_client()?;

@@ -102,6 +102,8 @@ routes! {
         REPO_REQUEST_CHILDREN = "/v1/repos/{owner}/{repo}/requests/{request_id}/children" => "repoRequestChildren";
         REPO_REQUEST_STATE = "/v1/repos/{owner}/{repo}/requests/{request_id}/state"
             => "repoRequestState", repo_request_state(owner, repo, request_id);
+        REPO_REQUEST_PRESENTATION = "/v1/repos/{owner}/{repo}/requests/{request_id}/presentation"
+            => "repoRequestPresentation", repo_request_presentation(owner, repo, request_id);
         REPO_REQUEST_SUBMIT = "/v1/repos/{owner}/{repo}/requests/{request_id}/submit"
             => "repoRequestSubmit", repo_request_submit(owner, repo, request_id);
         REPO_REQUEST_MERGE = "/v1/repos/{owner}/{repo}/requests/{request_id}/merge"

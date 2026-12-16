@@ -2,6 +2,7 @@ import { Button } from '@/components/ui/button'
 import { shortOid } from '@/lib/short-oid'
 import { CheckCircle2, GitBranch, RotateCcw } from 'lucide-react'
 import { useState } from 'react'
+import { requestMergeabilityLabel } from './request-labels'
 import { RequestConfirmDialog } from './request-confirm-dialog'
 import { stackContinuation } from './request-stack-model'
 import { useRequestState } from './request-state-context'
@@ -16,14 +17,20 @@ import type { RequestActionController } from './use-request-actions'
 import type { RequestAutoMergeController } from '../checks/use-request-auto-merge'
 import type { RequestSummaryResponse } from '@/api/types.generated'
 
-type Dialog = 'attach' | 'merge' | 'submit' | null
+type Dialog = 'attach' | 'submit' | null
 
 export function RequestLifecycleActions({
   actions,
   autoMerge,
   request,
   viewerId,
+  mergeHead,
+  setMergeHead,
+  mergeOnly = false,
 }: {
+  mergeHead: string | null
+  setMergeHead: (head: string | null) => void
+  mergeOnly?: boolean
   actions: RequestActionController
   autoMerge: RequestAutoMergeController
   request: RequestSummaryResponse
@@ -31,7 +38,6 @@ export function RequestLifecycleActions({
 }) {
   const [dialog, setDialog] = useState<Dialog>(null)
   const [branch, setBranch] = useState(request.ask?.suggested_branch_name ?? '')
-  const [mergeHead, setMergeHead] = useState(request.change?.head_oid ?? null)
   const [autoMergeDialogOpen, setAutoMergeDialogOpen] = useState(false)
   const busy = actions.pending !== null || autoMerge.pending !== null
   const permissions = request.permissions
@@ -45,54 +51,53 @@ export function RequestLifecycleActions({
     autoMergeDialogOpen,
   )
 
-  if (!hasRequestLifecycleActions(request) && !hasAutoMergeAction) return null
+  if (mergeHead === null && !hasRequestLifecycleActions(request) && !hasAutoMergeAction) return null
 
   return (
     <>
       <div className="contents">
-        {permissions.can_start_work ? (
-          <Button disabled={busy} onClick={() => void actions.run({ action: 'start_work' })} size="sm" type="button">
-            <GitBranch />
-            I’ll make the change
-          </Button>
-        ) : null}
-        {permissions.can_attach_change && (
-          <Button disabled={busy} onClick={() => setDialog('attach')} size="sm" type="button" variant="secondary">
-            <GitBranch /> Add branch
-          </Button>
-        )}
-        {permissions.can_release_work ? (
-          <Button disabled={busy} onClick={() => void actions.run({ action: 'release_work' })} size="sm" type="button" variant="secondary">
-            Release
-          </Button>
-        ) : null}
-        {permissions.can_reopen ? (
-          <Button disabled={busy} onClick={() => void actions.run({ action: 'reopen' })} size="sm" type="button" variant="secondary">
-            <RotateCcw />
-            Reopen
-          </Button>
-        ) : null}
-        {permissions.can_submit ? (
-          <Button disabled={busy} onClick={() => setDialog('submit')} size="sm" type="button">
-            <CheckCircle2 />
-            {submitLabel}
-          </Button>
-        ) : null}
+        {!mergeOnly && <>
+          {permissions.can_start_work ? (
+            <Button disabled={busy} onClick={() => void actions.run({ action: 'start_work' })} size="sm" type="button">
+              <GitBranch />
+              I’ll make the change
+            </Button>
+          ) : null}
+          {permissions.can_attach_change && (
+            <Button disabled={busy} onClick={() => setDialog('attach')} size="sm" type="button" variant="secondary">
+              <GitBranch /> Add branch
+            </Button>
+          )}
+          {permissions.can_release_work ? (
+            <Button disabled={busy} onClick={() => void actions.run({ action: 'release_work' })} size="sm" type="button" variant="secondary">
+              Release
+            </Button>
+          ) : null}
+          {permissions.can_reopen ? (
+            <Button disabled={busy} onClick={() => void actions.run({ action: 'reopen' })} size="sm" type="button" variant="secondary">
+              <RotateCcw />
+              Reopen
+            </Button>
+          ) : null}
+          {permissions.can_submit ? (
+            <Button disabled={busy} onClick={() => setDialog('submit')} size="sm" type="button">
+              <CheckCircle2 />
+              {submitLabel}
+            </Button>
+          ) : null}
+        </>}
         {canMerge && request.change ? (
-          <Button disabled={busy} onClick={() => {
-            setMergeHead(request.change?.head_oid ?? null)
-            setDialog('merge')
-          }} size="sm" type="button" variant="success">
+          <Button disabled={busy || mergeHead !== null} onClick={() => setMergeHead(request.change?.head_oid ?? null)} size="sm" type="button" variant="success">
             Merge
           </Button>
         ) : null}
-        <RequestAutoMergeActions
+        {!mergeOnly && <RequestAutoMergeActions
           autoMerge={autoMerge}
           disabled={busy}
           onDialogOpenChange={setAutoMergeDialogOpen}
           request={request}
           viewerId={viewerId}
-        />
+        />}
       </div>
 
       <RequestConfirmDialog
@@ -131,15 +136,16 @@ export function RequestLifecycleActions({
         onConfirm={async () => {
           if (mergeHead === null) return false
           const merged = await actions.run({ action: 'merge', expected_head_oid: mergeHead })
-          if (!merged) setDialog(null)
+          if (!merged) setMergeHead(null)
           return merged
         }}
-        onOpenChange={(open) => setDialog(open ? 'merge' : null)}
-        open={dialog === 'merge'}
+        onOpenChange={() => setMergeHead(null)}
+        open={mergeHead !== null}
         pending={actions.pending === 'merge'}
         title="Merge this request?"
       >
         <div className="grid max-h-[50dvh] gap-2 overflow-y-auto [overflow-wrap:anywhere]">
+          {mergeOnly && <p className="font-medium">Scope · {requestMergeabilityLabel(request)}</p>}
           <p>This merges “{request.title}” into main.</p>
           <p className="font-mono text-xs">{mergeHead ? shortOid(mergeHead) : null} → main</p>
           {newHead ? (

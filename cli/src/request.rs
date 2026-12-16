@@ -40,6 +40,7 @@ mod native;
 mod native_git;
 pub(crate) use local::{RequestComparison, RequestContext, resolve_request_comparison_ref};
 mod outcome;
+mod presentation;
 mod queue;
 mod recovery;
 mod render;
@@ -109,6 +110,7 @@ pub fn prepare_request_command(args: RequestArgs) -> anyhow::Result<PreparedRequ
         | RequestCommand::Merge(_)
         | RequestCommand::Rate(_)
         | RequestCommand::Discussion(_)
+        | RequestCommand::Presentation(_)
         | RequestCommand::Show(_)
         | RequestCommand::List(_)
         | RequestCommand::Claim(_)
@@ -213,6 +215,7 @@ fn run_git_request_command(
             rate_request_command(git_repo, api, args.target, args.score, args.reason)
         }
         RequestCommand::Discussion(args) => run_request_discussion_command(git_repo, api, args),
+        RequestCommand::Presentation(command) => presentation::run(git_repo, api, command),
         RequestCommand::Show(args) => show_one_request(git_repo, api, args),
         RequestCommand::List(args) => list_request_queue(git_repo, api, args),
         RequestCommand::Claim(target) => {

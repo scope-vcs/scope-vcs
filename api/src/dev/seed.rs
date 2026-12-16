@@ -6,6 +6,8 @@ mod dependency_repositories;
 mod relay;
 #[path = "seed/relay_media.rs"]
 mod relay_media;
+#[path = "seed/relay_presentations.rs"]
+mod relay_presentations;
 #[path = "seed/request_discussion_gallery.rs"]
 mod request_discussion_gallery;
 #[path = "seed/request_revisions.rs"]
@@ -231,7 +233,8 @@ pub(crate) async fn seed(
     let mut catalog = seed_catalog(&owner);
     if showcase {
         relay::seed(state, catalog, &owner).await?;
-        return relay_media::seed(state, &owner).await;
+        relay_media::seed(state, &owner).await?;
+        return relay_presentations::seed(state, &owner).await;
     }
     let public_demo = repo(&owner, "public-demo")?;
     let mut update_demo = repo(&owner, "update-demo")?;

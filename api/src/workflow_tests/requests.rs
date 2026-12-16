@@ -251,7 +251,12 @@ async fn request_reads_apply_one_viewer_aware_policy_across_lists_and_exact_surf
     assert_eq!(anonymous_list["requests"][0]["submitted_at_unix"], 4);
 
     let unrelated = bearer_header_for("request_unrelated", "request-unrelated@example.com");
-    for suffix in ["req_never", "req_never/timeline", "req_never/activity"] {
+    for suffix in [
+        "req_never",
+        "req_never/timeline",
+        "req_never/activity",
+        "req_never/presentation",
+    ] {
         assert_eq!(
             app.get(
                 format!("/v1/repos/owner/repo/requests/{suffix}"),
@@ -278,6 +283,13 @@ async fn request_reads_apply_one_viewer_aware_policy_across_lists_and_exact_surf
     );
 
     let invitee = bearer_header_for("request_invitee", "request-invitee@example.com");
+    app.put(
+        "/v1/repos/owner/repo/requests/req_never/presentation",
+        &invitee,
+        serde_json::json!({"expected_version": 0, "expected_revision_id": null, "presentation": null}),
+    )
+    .expect_status(StatusCode::FORBIDDEN)
+    .await;
     let invitee_list = app
         .get("/v1/repos/owner/repo/requests", &invitee)
         .json()

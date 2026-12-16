@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { definePlugin } from 'nitro'
 
+import runner from '../../presentation-runner/index.html?raw'
 import distribution from '../../../cli/distribution/targets.json'
 import { forceSignedOut } from '../auth-mode'
 import { analyticsEndpointResponse } from './analytics-proxy'
@@ -24,10 +25,18 @@ export default definePlugin((nitroApp) => {
         : fetch(request))
 
   nitroApp.fetch = async (request) => {
+    if (import.meta.env.DEV && new URL(request.url).pathname === '/__scope_demo') {
+      return new Response(runner, { headers: {
+        'content-type': 'text/html; charset=utf-8',
+        'content-security-policy': "sandbox allow-scripts; frame-ancestors 'self'",
+        'referrer-policy': 'no-referrer',
+      } })
+    }
     const nonce = randomBytes(18).toString('base64')
     request.headers.set(CSP_NONCE_HEADER, nonce)
     return secureResponse(compressResponse(request, await route(request)), {
       clerkOrigin,
+      presentationOrigin: process.env.VITE_SCOPE_PRESENTATION_ORIGIN,
       nonce,
       production: process.env.NODE_ENV === 'production',
     })

@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Retry delay by attempt</title>
+<style>
+  body { margin:0; padding:4px; color:var(--foreground); font:14px/1.5 system-ui,sans-serif; font-variant-numeric:tabular-nums }
+  header,label { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
+  header { justify-content:space-between }
+  input { accent-color:var(--success); width:clamp(90px,22vw,160px); cursor:pointer }
+  output { color:var(--success); min-width:7ch; font-weight:600 }
+  main { margin:22px 0 14px; display:flex; position:relative; height:220px }
+  aside { position:absolute; top:20px; width:100%; border-top:1px dashed var(--border-strong); color:var(--muted-foreground); line-height:2.4; font-size:12px }
+  button { position:relative; flex:1; padding:0; font:inherit; font-size:13px; line-height:20px; cursor:pointer; color:var(--muted-foreground); background:none; border:0; display:flex; flex-direction:column; align-items:center; justify-content:end; gap:6px }
+  button::before { content:""; width:67%; max-width:44px; height:var(--delay); background:linear-gradient(var(--success) var(--jitter),var(--success-border) var(--jitter)); border-radius:4px 4px 0 0 }
+  button:hover::before { outline:1px solid var(--success) }
+  button[aria-pressed=true] { color:var(--success); font-weight:700 }
+  button[aria-pressed=true]::before { background:linear-gradient(var(--foreground) var(--jitter),var(--success) var(--jitter)) }
+  :focus-visible { outline:2px solid var(--success); outline-offset:1px }
+  footer { color:var(--muted-foreground) }
+  strong { color:var(--foreground); font-weight:600 }
+</style>
+<body>
+<header>Delay by attempt <label>Jitter <input id="jitter" type="range" min="0" max="124" value="124"><output for="jitter"></output></label></header>
+<main><aside>2,000 ms base cap</aside></main>
+<footer aria-live="polite"></footer>
+<script>
+  const chart = document.querySelector('main')
+  const jitter = document.querySelector('input')
+  const pixelsPerMs = 174 / 2000
+  let selected = 8
+  for (let i = 1; i <= 10; i++) {
+    const bar = document.createElement('button')
+    bar.textContent = i
+    bar.onclick = () => { selected = i; draw() }
+    chart.append(bar)
+  }
+  function draw() {
+    const extra = jitter.valueAsNumber
+    document.querySelector('output').textContent = extra + ' ms'
+    chart.style.setProperty('--jitter', extra * pixelsPerMs + 'px')
+    for (const bar of chart.querySelectorAll('button')) {
+      const attempt = Number(bar.textContent)
+      const base = Math.min(attempt * 250, 2000)
+      const delay = base + extra
+      bar.style.setProperty('--delay', delay * pixelsPerMs + 'px')
+      bar.setAttribute('aria-pressed', attempt === selected)
+      bar.setAttribute('aria-label', 'Attempt ' + attempt + ', ' + delay + ' milliseconds')
+      if (attempt === selected) {
+        document.querySelector('footer').innerHTML = '<strong>Attempt ' + attempt + '</strong> · ' +
+          base.toLocaleString('en') + ' ms base + ' + extra + ' ms jitter = <strong>' + delay.toLocaleString('en') + ' ms</strong>'
+      }
+    }
+  }
+  jitter.oninput = draw
+  draw()
+</script>
+</body>
+</html>

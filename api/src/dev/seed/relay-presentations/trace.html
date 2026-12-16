@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<title>Delivery trace</title>
+<style>
+  body { color:var(--foreground); font:14px/1.5 system-ui,sans-serif; padding:4px }
+  nav { display:flex; gap:8px; flex-wrap:wrap }
+  button { font:inherit; color:inherit; border:1px solid var(--border); border-radius:7px; background:var(--background); cursor:pointer; padding:6px 12px }
+  button:hover,button:focus-visible { border-color:var(--success) }
+  [aria-pressed=true] { background:var(--accent); color:var(--success-strong); border-color:var(--success-border) }
+  ol { position:relative; height:328px; padding:0; margin:4px auto; max-width:510px; list-style:none }
+  li { position:absolute; top:calc(var(--i)*59px + 31px); width:100%; display:flex; align-items:center; justify-content:flex-end; height:95px; z-index:calc(4 - var(--i)); animation:arrive .35s both; animation-delay:calc(var(--i)*.24s) }
+  figure { margin:0; position:absolute; left:6%; width:50%; height:138px; box-sizing:border-box; border:1px solid var(--border-strong); border-radius:12px; background:var(--card); transform:rotateX(61deg) rotateZ(29deg); box-shadow:1px 3px var(--border),2px 6px var(--border-strong),12px 18px 30px #101c181c; padding:12px; font:600 18px monospace }
+  figure::after { content:''; display:block; height:53px; margin-top:10px; opacity:.18; background:repeating-linear-gradient(currentColor 0 5px,transparent 5px 16px) }
+  .ok { background:var(--success); color:var(--background); border-color:var(--success-strong) }
+  span { width:34%; font-size:13px; color:var(--muted-foreground) }
+  b { color:var(--foreground); display:block; font-weight:600 }
+  output { display:block; text-align:center; font:500 18px monospace; color:var(--success-strong) }
+  @keyframes arrive { from { opacity:0; transform:translateY(-15px) } }
+  @media(prefers-reduced-motion:reduce){li{animation:none}}
+  @media(max-width:420px){button{font-size:12px;padding:6px}figure{left:8%;height:110px;font-size:14px}span{font-size:12px}}
+</style>
+<nav aria-label="Receiver scenario"></nav>
+<ol></ol>
+<output aria-live="polite"></output>
+<script>
+  const cases = {'Healthy':[204], 'Recovers':[503,503,204], 'Rejects':[503,400], 'Offline':[503,503,503,503]}
+  const nav = document.querySelector('nav')
+  const list = document.querySelector('ol')
+  for (const [scenario, codes] of Object.entries(cases)) {
+    const button = document.createElement('button')
+    button.textContent = scenario
+    nav.append(button)
+    button.onclick = () => {
+      for (const option of nav.children) option.setAttribute('aria-pressed', option === button)
+      list.replaceChildren()
+      codes.forEach((status, i) => {
+        const step = document.createElement('li')
+        step.style.setProperty('--i', i)
+        const next = status === 204 ? 'Delivered' : status === 400 ? 'Rejected' : i === 3 ? 'Exhausted' : 'Retry'
+        step.innerHTML = '<figure class="' + (status === 204 ? 'ok' : '') + '">HTTP ' + status + '</figure><span>Attempt ' + (i + 1) + '<b>' + next + '</b></span>'
+        list.append(step)
+      })
+      document.querySelector('output').textContent = codes.join(' → ')
+    }
+  }
+  nav.children[1].click()
+</script>
+</html>

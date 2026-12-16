@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Replay two paid orders</title>
+<style>
+  body { margin:0; padding:3px; color:var(--foreground); font:14px/1.5 system-ui,sans-serif }
+  header { display:flex; flex-wrap:wrap; gap:6px 24px }
+  label { cursor:pointer; display:flex; align-items:center; gap:7px; padding:6px 0; font:14px ui-monospace,monospace }
+  label:hover,label:has(:checked) { color:var(--success) }
+  input { accent-color:var(--success); margin:0 }
+  input:focus-visible { outline:2px solid var(--success); outline-offset:1px }
+  table { margin:14px 0 18px; width:100%; border-collapse:collapse }
+  th,td { text-align:left; padding:14px 0; border-bottom:1px solid var(--border) }
+  th { font-weight:500; color:var(--muted-foreground); font-size:13px }
+  td:nth-child(2) { font:13px ui-monospace,monospace }
+  td:last-child,th:last-child { text-align:right }
+  .saved { color:var(--success) }
+  .lost { color:var(--danger,var(--foreground)); font-weight:600 }
+  @media (max-width:370px) { body,label,td:nth-child(2) { font-size:12px } header { gap:8px } }
+</style>
+<body>
+<header role="radiogroup" aria-label="Unique key">
+  <label><input type="radio" name="key" checked>idempotency-key</label>
+  <label><input type="radio" name="key">webhook-event</label>
+</header>
+<table>
+  <thead><tr><th>Delivery</th><th>Key</th><th>Receiver</th></tr></thead>
+  <tbody></tbody>
+</table>
+<footer aria-live="polite"></footer>
+<script>
+  function replay() {
+    const byId = document.querySelector('input').checked
+    const seen = new Set()
+    const rows = document.querySelector('tbody')
+    rows.replaceChildren()
+    for (const [order, label] of [[42, 'Order 42'], [43, 'Order 43'], [42, 'Replay 42']]) {
+      const key = byId ? 'paid-' + order : 'order.paid'
+      const result = seen.has(key) ? 'Duplicate' : 'Saved'
+      const row = rows.insertRow()
+      row.insertCell().textContent = label
+      row.insertCell().textContent = key
+      const status = row.insertCell()
+      status.textContent = result
+      if (!seen.has(key)) status.className = 'saved'
+      else if (order === 43) status.className = 'lost'
+      seen.add(key)
+    }
+    document.querySelector('footer').innerHTML = byId
+      ? '<strong class="saved">Both orders saved.</strong> Only the replay repeats a key.'
+      : '<strong class="lost">Order 43 lost.</strong> Both payments use the same event type.'
+  }
+  document.querySelector('header').onchange = replay
+  replay()
+</script>
+</body>
+</html>

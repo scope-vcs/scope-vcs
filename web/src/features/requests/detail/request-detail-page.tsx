@@ -2,6 +2,7 @@ import { reviewRevisionFor } from '../changes/request-review-checkpoint'
 import type { RepoLiveState, RepoParams } from '@/api/types'
 import type {
   RequestChecksResponse,
+  RequestPresentation,
   RequestDetailResponse,
   RequestStateResponse,
   RequestMutationResponse,
@@ -43,6 +44,9 @@ import {
 import { RequestDetailsMenu } from './request-details'
 import type { RequestActivityPage } from '../discussion/request-discussion-types'
 import { RequestActivityTimeline } from './request-activity-timeline'
+import { PresentationView } from '../presentation/request-presentation'
+import { actorHandle } from './request-actor'
+import { requestMergeabilityLabel, requestStateMark } from './request-labels'
 import { RequestDescription } from './request-description'
 import type { UpdateDescriptionInput } from '../discussion/request-discussion-api'
 import { RequestLifecycleActions } from './request-lifecycle-actions'
@@ -94,6 +98,8 @@ export function RequestUnavailablePage({ params }: { params: RepoParams }) {
 }
 
 type RequestDetailPageProps = {
+  presentation: RequestPresentation | null
+  preview: boolean
   approveChecks: (expectedHeadOid: string) => Promise<RequestChecksResponse>
   authorizeAutoMerge: (input: Pick<
     AuthorizeRequestAutoMergeInput,
@@ -173,6 +179,8 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
     status: state.auto_merge,
   })
   const requestActions = useRequestActions(performAction)
+  const [mergeHead, setMergeHead] = useState<string | null>(null)
+  const lifecycle = { actions: requestActions, autoMerge, request, viewerId: state.viewer?.id ?? 'anonymous', mergeHead, setMergeHead }
   const workspace = useRequestWorkspace()
   const [descriptionOverride, setDescriptionOverride] = useState<{
     server: string
@@ -205,6 +213,43 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
     return true
   }
 
+  const descriptionSection = (
+    <RequestDescription
+      ask={request.ask ? { asker: asker && requestAskerName(asker), text: request.ask.text_markdown } : null}
+      canEdit={request.permissions.can_edit_identity}
+      description={description}
+      onSave={saveDescription}
+    />
+  )
+  const changesMenu = (
+    <RequestChangesMenu
+      activity={activity}
+      key={reviewRevision?.storageKey}
+      revision={reviewRevision}
+      diffStat={request.closed_at_unix === null ? state.detail.diff_stat : null}
+      params={{ ...params, requestId: request.id }}
+    />
+  )
+  const checksSection = (
+    <RequestChecksSection
+      checks={sections.checks ? matchingChecks : null}
+      error={sections.checks ? checks.error : null}
+      extraItem={dependencyDiff ? <RepositoryRequestDependencyDiffTrigger diff={dependencyDiff} /> : null}
+      extraPanel={dependencyDiff ? <RepositoryRequestDependencyDiffPanel diff={dependencyDiff} /> : null}
+      params={params}
+    />
+  )
+  const backLink = (
+    <Link
+      className="flex w-fit min-w-8 items-center gap-1.5 rounded py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+      params={params}
+      search={(current) => ({ view: current.view })}
+      to="/$owner/$repo/requests"
+    >
+      <ArrowLeft aria-hidden="true" className="size-4" /> <span className="max-[380px]:sr-only">Requests</span>
+    </Link>
+  )
+
   return (
     <RequestAttachmentProvider
       actions={attachmentActions}
@@ -213,80 +258,6 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
       viewerId={viewerId ?? 'anonymous'}
     >
       <Entrance className="mx-auto w-full max-w-[54rem]">
-        <RequestDetailHeader
-          actions={
-            <>
-              <RequestDetailsMenu
-                actions={requestActions}
-                key={identity}
-                loadRatings={loadRatings}
-                onRate={rateRequest}
-                params={requestParams}
-                ratingsIdentity={identity}
-                detail={state.detail}
-              >
-                {activity.identity && <RequestActivityTimeline activity={activity} params={{ ...params, requestId: request.id }} />}
-                <RequestMoreMenu
-                  actions={requestActions}
-                  changeCommands={publicAsk ? null : sections.changeCommands}
-                  disabled={requestActions.pending !== null || autoMerge.pending !== null}
-                  key={request.id}
-                  params={params}
-                  request={request}
-                  resolvedBy={state.detail.links.resolved_by}
-                />
-              </RequestDetailsMenu>
-              {sections.changes ? (
-                <RequestChangesMenu
-                  activity={activity}
-                  key={reviewRevision?.storageKey}
-                  revision={reviewRevision}
-                  diffStat={request.closed_at_unix === null ? state.detail.diff_stat : null}
-                  params={{ ...params, requestId: request.id }}
-                />
-              ) : null}
-            </>
-          }
-          backLink={(
-            <Link
-              className="flex w-fit min-w-8 items-center gap-1.5 rounded py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-              params={params}
-              search={(current) => ({ view: current.view })}
-              to="/$owner/$repo/requests"
-            >
-              <ArrowLeft aria-hidden="true" className="size-4" /> <span className="max-[380px]:sr-only">Requests</span>
-            </Link>
-          )}
-          checks={matchingChecks}
-          detail={state.detail}
-          params={params}
-          ownerInvitation={publicAsk !== null && isOwnerAsk(live.repo.owner_handle, publicAsk.origin, asker)}
-          stateActions={
-            <>
-              {state.viewer && (live.repo.access.actor === 'Public' || request.author_user_id === state.viewer.id) && (
-                <RequestContribution detail={state.detail} params={params} scope={scope} viewer={state.viewer.id} />
-              )}
-              <RequestStackContext key={request.id} detail={state.detail} params={params} childrenLoading={childrenLoading} childrenError={workspace?.childrenError} onLoadChildren={() => { void loadChildren() }} />
-              {sections.checks && !matchingChecks && (
-                <p className="text-xs text-warning-strong">No CI results for this head.</p>
-              )}
-              <RequestChecksSection
-                checks={sections.checks ? matchingChecks : null}
-                error={sections.checks ? checks.error : null}
-                extraItem={dependencyDiff ? <RepositoryRequestDependencyDiffTrigger diff={dependencyDiff} /> : null}
-                extraPanel={dependencyDiff ? <RepositoryRequestDependencyDiffPanel diff={dependencyDiff} /> : null}
-                params={params}
-              />
-              {sections.checks && matchingChecks ? <RequestCiApproval controller={checks} detail={state.detail} key={identity} /> : null}
-              <RequestLifecycleActions
-                actions={requestActions}
-                autoMerge={autoMerge}
-                request={request}
-                viewerId={state.viewer?.id ?? 'anonymous'}
-              />
-            </>
-          }
-        />
         {requestActions.error || autoMerge.error || stateError ? (
           <p
             className="border-b border-border px-(--app-inset) py-2 text-sm text-danger-strong"
@@ -295,17 +266,75 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
             {requestActions.error ?? autoMerge.error ?? stateError}
           </p>
         ) : null}
-        <RequestResolvedBy params={params} progress={sections.resolution} requests={state.detail.links.resolved_by} />
-        <div className="min-w-0 pt-5">
-          <RequestDescription
-            ask={request.ask ? { asker: asker && requestAskerName(asker), text: request.ask.text_markdown } : null}
-            canEdit={request.permissions.can_edit_identity}
-            description={description}
-            onSave={saveDescription}
+        <PresentationView
+          key={props.preview ? request.change?.head_oid : undefined}
+          back={backLink}
+          presentation={props.presentation}
+          preview={props.preview}
+          slots={{
+            title: <h1>{request.title}</h1>,
+            author: actorHandle(state.detail.author),
+            description: descriptionSection,
+            status: <span className="inline-flex items-center gap-2"><RequestStateMark className="size-4" mark={requestStateMark(request)} />{requestMergeabilityLabel(request)}</span>,
+            changes: sections.changes ? changesMenu : null,
+            checks: sections.checks ? checksSection : null,
+            discussion: children,
+            merge: <RequestLifecycleActions {...lifecycle} mergeOnly />,
+          }}
+        >
+          <RequestDetailHeader
+            actions={
+              <>
+                <RequestDetailsMenu
+                  actions={requestActions}
+                  key={identity}
+                  loadRatings={loadRatings}
+                  onRate={rateRequest}
+                  params={requestParams}
+                  ratingsIdentity={identity}
+                  detail={state.detail}
+                >
+                  {activity.identity && <RequestActivityTimeline activity={activity} params={{ ...params, requestId: request.id }} />}
+                  <RequestMoreMenu
+                    actions={requestActions}
+                    changeCommands={publicAsk ? null : sections.changeCommands}
+                    disabled={requestActions.pending !== null || autoMerge.pending !== null}
+                    key={request.id}
+                    params={params}
+                    request={request}
+                    resolvedBy={state.detail.links.resolved_by}
+                  />
+                </RequestDetailsMenu>
+                {sections.changes ? changesMenu : null}
+              </>
+            }
+            backLink={backLink}
+            checks={matchingChecks}
+            detail={state.detail}
+            params={params}
+            ownerInvitation={publicAsk !== null && isOwnerAsk(live.repo.owner_handle, publicAsk.origin, asker)}
+            stateActions={
+              <>
+                {state.viewer && (live.repo.access.actor === 'Public' || request.author_user_id === state.viewer.id) && (
+                  <RequestContribution detail={state.detail} params={params} scope={scope} viewer={state.viewer.id} />
+                )}
+                <RequestStackContext key={request.id} detail={state.detail} params={params} childrenLoading={childrenLoading} childrenError={workspace?.childrenError} onLoadChildren={() => { void loadChildren() }} />
+                {sections.checks && !matchingChecks && (
+                  <p className="text-xs text-warning-strong">No CI results for this head.</p>
+                )}
+                {checksSection}
+                {sections.checks && matchingChecks ? <RequestCiApproval controller={checks} detail={state.detail} key={identity} /> : null}
+                <RequestLifecycleActions {...lifecycle} />
+              </>
+            }
           />
-          {publicAsk && <PublicAskActions cloneUrl={live.repo.git_remote_url} key={identity} params={params} request={request} />}
-          <div className="min-w-0">{children}</div>
-        </div>
+          <RequestResolvedBy params={params} progress={sections.resolution} requests={state.detail.links.resolved_by} />
+          <div className="min-w-0 pt-5">
+            {descriptionSection}
+            {publicAsk && <PublicAskActions cloneUrl={live.repo.git_remote_url} key={identity} params={params} request={request} />}
+            <div className="min-w-0">{children}</div>
+          </div>
+        </PresentationView>
       </Entrance>
     </RequestAttachmentProvider>
   )

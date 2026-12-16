@@ -1,7 +1,8 @@
 use super::{
     BOUNDED_RETRY_REVISIONS, CONTRIBUTOR_ID, MAINTAINER_ID, SeedRequest, SeedRequestOutcome,
     UPDATE_DEMO_RETRY_HELPER, add_maintainer, asked_requests, full_view, native, open_view,
-    relay_media, repo, request_discussion_gallery, save_requests, seed_request,
+    relay_media, relay_presentations, repo, request_discussion_gallery, save_requests,
+    seed_request,
 };
 use crate::{
     error::ApiError,
@@ -308,8 +309,13 @@ pub(super) async fn already_seeded(
         tracing::warn!(
             "Relay is missing or incomplete. Opening the existing data unchanged. For a complete showcase, start SCOPE_DEV_SHOWCASE=1 ./dev/scope-dev up --isolated."
         );
-    } else if let Err(error) = relay_media::seed(state, owner).await {
-        tracing::warn!(error = %error.into_operator_diagnostic(), "Could not add Relay evidence. Will retry on the next startup.");
+    } else {
+        if let Err(error) = relay_media::seed(state, owner).await {
+            tracing::warn!(error = %error.into_operator_diagnostic(), "Could not add Relay evidence. Will retry on the next startup.");
+        }
+        if let Err(error) = relay_presentations::seed(state, owner).await {
+            tracing::warn!(error = %error.into_operator_diagnostic(), "Could not add Relay presentations. Will retry on the next startup.");
+        }
     }
     Ok(true)
 }

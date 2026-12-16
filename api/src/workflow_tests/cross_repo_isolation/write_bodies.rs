@@ -59,6 +59,7 @@ pub(super) fn write_bodies(params: &BTreeMap<&'static str, String>) -> WriteBodi
     });
     let request = json!({
         "PUT /attention": { "action": "claim", "expected_activity_version": 1 },
+        "PUT /presentation": { "expected_version": 0, "expected_revision_id": revision, "presentation": { "html": "<p>Isolation</p>" } },
         "PUT /invitees": { "handle": "isolation-outsider" },
         "DELETE /invitees": { "handle": "isolation-outsider" },
         "DELETE /auto-merge": { "expected_intent_id": "isolation" },

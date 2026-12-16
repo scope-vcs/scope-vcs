@@ -1,5 +1,5 @@
 import type { RequestParams } from '@/api/types'
-import type { RequestStateResponse } from '@/api/types.generated'
+import type { RequestPresentation, RequestStateResponse } from '@/api/types.generated'
 import { repoResourceScope } from '@/features/repo-detail/repo-resource-scope'
 import { useRepoLayout } from '@/features/repo-detail/repo-layout-context'
 import { useCachedResource, useRetryOnReconnect } from '@/lib/use-cached-resource'
@@ -14,6 +14,7 @@ type RequestStateContextValue = {
   retry: () => void
   scope: string
   state: RequestStateResponse | null
+  presentation: RequestPresentation | null
   unavailable: boolean
   viewerId: string | null
 }
@@ -45,6 +46,7 @@ export function RequestStateProvider({ children, loadedViewerId, params }: {
     retry,
     scope,
     state: value?.state ?? null,
+    presentation: value?.presentation ?? null,
     unavailable: value !== null && value.state === null,
     viewerId,
   }), [error, identity, retry, scope, value, viewerId])

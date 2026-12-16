@@ -30,7 +30,8 @@ import { createFileRoute, Outlet } from '@tanstack/react-router'
 import { useMemo } from 'react'
 
 export const Route = createFileRoute('/$owner/$repo/requests/$requestId')({
-  validateSearch: (search: Record<string, unknown>): { discussion?: string; stack?: boolean } => ({
+  validateSearch: (search: Record<string, unknown>): { discussion?: string; stack?: boolean; preview?: string } => ({
+    preview: search.preview === 'presentation' ? search.preview : undefined,
     stack: typeof search.stack === 'boolean' ? search.stack : undefined,
     discussion: typeof search.discussion === 'string' && search.discussion.trim()
       ? search.discussion.trim()
@@ -62,7 +63,7 @@ export const Route = createFileRoute('/$owner/$repo/requests/$requestId')({
     const { state } = await loadRequestStateValue(
       requestStateIdentity(scope, data.request_id),
       answered && unchanged()
-        ? () => Promise.resolve({ state: answered.state })
+        ? () => Promise.resolve({ state: answered.state, presentation: answered.presentation })
         : started && unchanged()
           ? () => requestStateForViewer(started.state, viewerId)
           : (signal) => loadRequestStateForViewer(data, viewerId, signal),

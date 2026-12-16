@@ -424,6 +424,12 @@ export type RequestDiffStatResponse = { additions: number, deletions: number, ch
 
 export type RequestStateResponse = { viewer: RequestActorSummaryResponse | null, detail: RequestDetailResponse, checks: RequestChecksResponse, auto_merge: RequestAutoMergeResponse, };
 
+export type RequestPresentation = { html: string, demos: { [key in string]: string }, };
+
+export type RequestPresentationResponse = { version: number, revision_id: string | null, presentation: RequestPresentation | null, };
+
+export type PublishRequestPresentation = { expected_version: number, expected_revision_id: string | null, presentation: RequestPresentation | null, };
+
 export type CreateRequestRatingRequest = { score: number, reason: string, };
 
 export type RequestAuthorRatingResponse = { score_sum: number, count: number, };
@@ -654,6 +660,7 @@ export const ApiRouteTemplates = {
   repoRequest: "/v1/repos/{owner}/{repo}/requests/{request_id}",
   repoRequestChildren: "/v1/repos/{owner}/{repo}/requests/{request_id}/children",
   repoRequestState: "/v1/repos/{owner}/{repo}/requests/{request_id}/state",
+  repoRequestPresentation: "/v1/repos/{owner}/{repo}/requests/{request_id}/presentation",
   repoRequestSubmit: "/v1/repos/{owner}/{repo}/requests/{request_id}/submit",
   repoRequestMerge: "/v1/repos/{owner}/{repo}/requests/{request_id}/merge",
   repoRequestReopen: "/v1/repos/{owner}/{repo}/requests/{request_id}/reopen",

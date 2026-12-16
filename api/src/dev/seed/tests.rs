@@ -100,6 +100,13 @@ async fn interrupted_showcase_still_opens_without_replacing_existing_data() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn showcase_keeps_edits_and_pins_the_complete_parent_tree_on_restart() {
+    use crate::{auth::Viewer, http::request_presentations::*};
+    use axum::{
+        Json,
+        extract::{Path, State},
+    };
+    use scope_api_contract::PublishRequestPresentation;
+
     let state = AppState::test_state();
     let metadata = &state.metadata;
     let other = UserAccount {
@@ -116,6 +123,22 @@ async fn showcase_keeps_edits_and_pins_the_complete_parent_tree_on_restart() {
     assert!(seed(&state, seed_user(), false).await.is_err());
     assert_eq!(metadata.admin().dev_seed_profile().await.unwrap(), None);
     seed(&state, seed_user(), true).await.unwrap();
+    let path = || Path(("dev".into(), "relay".into(), "req_demo_ready".into()));
+    let read = || get_request_presentation(State(state.clone()), Viewer::default(), path());
+    let Json(published) = read().await.unwrap();
+    assert!(published.presentation.is_some());
+    let Json(_) = put_request_presentation(
+        State(state.clone()),
+        Viewer::signed_in(seed_user_account(seed_user())),
+        path(),
+        Json(PublishRequestPresentation {
+            expected_version: published.version,
+            expected_revision_id: published.revision_id,
+            presentation: None,
+        }),
+    )
+    .await
+    .unwrap();
     metadata
         .requests()
         .mutate_request_for_tests("req_demo_ready", |request| {
@@ -124,6 +147,7 @@ async fn showcase_keeps_edits_and_pins_the_complete_parent_tree_on_restart() {
         .await
         .unwrap();
     seed(&state, seed_user(), true).await.unwrap();
+    assert!(read().await.unwrap().presentation.is_none());
     assert!(seed(&state, seed_user(), false).await.is_err());
     assert_eq!(
         metadata.auth().user_for_tests(&other.id).await.unwrap(),

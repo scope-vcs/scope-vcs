@@ -64,6 +64,8 @@ const CONTRIBUTED_REPOSITORIES_SQL: &str = r#"
         JOIN scope_requests r ON r.id = e.request_id WHERE e.actor_user_id = $1
     UNION SELECT r.repo_id FROM scope_request_revisions v
         JOIN scope_requests r ON r.id = v.request_id WHERE v.actor_user_id = $1
+    UNION SELECT r.repo_id FROM scope_request_presentations p
+        JOIN scope_requests r ON r.id = p.request_id WHERE p.actor_user_id = $1
     UNION SELECT r.repo_id FROM scope_request_discussions d
         JOIN scope_requests r ON r.id = d.request_id
         WHERE $1 IN (d.author_user_id, d.resolved_by_user_id)

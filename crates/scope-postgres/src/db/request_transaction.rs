@@ -35,6 +35,9 @@ use scope_domain::{
 };
 use sea_orm::{DatabaseTransaction, TransactionTrait};
 
+mod presentations;
+pub use presentations::RequestPresentationRead;
+
 pub struct RequestTransaction {
     tx: DatabaseTransaction,
     repository: RepositoryAccessContext,
