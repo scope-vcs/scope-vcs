@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { Play, Square } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useThemeType } from '@/lib/use-theme-type'
@@ -13,10 +13,31 @@ const palette = [
 const origin = presentationOrigin(import.meta.env.VITE_SCOPE_PRESENTATION_ORIGIN as unknown)
 export const demosEnabled = import.meta.env.DEV || Boolean(origin)
 
-export function RequestDemo({ name, source }: { name: string; source: string }) {
+export function useDemoPlayback(source: string | undefined) {
+  const [playback, setPlayback] = useState({ source, playing: import.meta.env.DEV, error: '' })
+  if (source !== playback.source) setPlayback({ source, playing: import.meta.env.DEV, error: '' })
+  return {
+    ...playback,
+    stop: (error = '') => setPlayback({ source, playing: false, error }),
+    start: () => {
+      if (!import.meta.env.DEV && origin === location.origin) {
+        setPlayback({ source, playing: false, error: 'The demo needs a separate HTTPS origin.' })
+        return
+      }
+      setPlayback({ source, playing: true, error: '' })
+    },
+  }
+}
+
+export function RequestDemo({ name, source, featured }: {
+  name: string
+  source: string
+  featured?: ReturnType<typeof useDemoPlayback>
+}) {
   const theme = useThemeType()
-  const [playing, setPlaying] = useState(import.meta.env.DEV)
-  const [error, setError] = useState('')
+  const local = useDemoPlayback(source)
+  const { playing, error, start, stop } = featured ?? local
+  const failed = useEffectEvent((reason: string) => stop(reason))
   const frame = useRef<HTMLIFrameElement>(null)
   useEffect(() => {
     const element = frame.current
@@ -25,20 +46,16 @@ export function RequestDemo({ name, source }: { name: string; source: string }) 
     const style = 'color-scheme:' + theme + ';' + palette.map(key =>
       '--' + key + ':' + colors.getPropertyValue('--' + key)).join(';')
     const channel = new MessageChannel()
-    function stop(reason: string) {
-      setError(reason)
-      setPlaying(false)
-    }
-    const timer = setTimeout(() => stop('The demo did not start.'), 8000)
+    const timer = setTimeout(() => failed('The demo did not start.'), 8000)
     channel.port1.onmessage = ({ data }) => {
       clearTimeout(timer)
-      if (data === 'overflow') stop('The demo is wider than this view.')
-      else if (typeof data !== 'number' || !Number.isFinite(data) || data < 1 || data > 2400) stop('The demo could not be displayed.')
+      if (data === 'overflow') failed('The demo is wider than this view.')
+      else if (typeof data !== 'number' || !Number.isFinite(data) || data < 1 || data > 2400) failed('The demo could not be displayed.')
       else element.style.height = Math.max(60, data + 2) + 'px'
     }
     let loaded = false
     element.onload = () => {
-      if (loaded) return stop('Demo navigation stopped.')
+      if (loaded) return failed('Demo navigation stopped.')
       loaded = true
       element.contentWindow?.postMessage({ source, style }, '*', [channel.port2])
     }
@@ -51,19 +68,14 @@ export function RequestDemo({ name, source }: { name: string; source: string }) 
   }, [source, theme, playing])
   return (
     <figure className="scope-demo">
-      <figcaption>
-        <span>Agent demo · {name}</span>
-        <Button size="sm" variant="ghost" onClick={() => {
-          if (!import.meta.env.DEV && origin === location.origin) {
-            setError('The demo needs a separate HTTPS origin.')
-            return
-          }
-          setError('')
-          setPlaying(!playing)
-        }}>
-          {playing ? <><Square/>Stop</> : <><Play/>Run demo</>}
-        </Button>
-      </figcaption>
+      {(!featured || !playing) && (
+        <figcaption>
+          <span>Agent demo · {name}</span>
+          <Button size="sm" variant="ghost" onClick={playing ? () => stop() : start}>
+            {playing ? <><Square/>Stop</> : <><Play/>Run demo</>}
+          </Button>
+        </figcaption>
+      )}
       {playing && <iframe key={theme + source} ref={frame} title={name + ' demo'} sandbox="allow-scripts" referrerPolicy="no-referrer" />}
       {error && <p role="alert">{error}</p>}
       {!playing && !error && <p>Interactive example from the request author. Use sample data only.</p>}

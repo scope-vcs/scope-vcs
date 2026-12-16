@@ -17,7 +17,7 @@ use scope_domain::{
         create_request_discussion, create_request_discussion_reply, edit_request_identity,
         edit_request_links, import_github_issue, open_native_ask_request, start_request_work,
     },
-    views::Views,
+    views::{ViewId, Views},
 };
 use scope_postgres::db::CatalogFixture;
 
@@ -180,7 +180,7 @@ pub(super) fn seed(
         "The staging signing key is older than our rotation policy allows.",
         1_790_000_605,
     );
-    asked_natively(catalog, repo_id, private)?;
+    asked_natively(catalog, repo_id, private, super::full_view())?;
     for ask in LATER_ASKS {
         opened(catalog, repo_id, ask, &[])?;
     }
@@ -381,7 +381,7 @@ fn backlog(catalog: &mut CatalogFixture, repo_id: &str) -> Result<(), ApiError> 
             let asker = super::CONTRIBUTOR_ID;
             let role = RequestActorRole::Public;
             let ask = (&*id, asker, role, &*title, &*text_markdown, asked_at_unix);
-            asked_natively(catalog, repo_id, ask)?;
+            asked_natively(catalog, repo_id, ask, super::open_view()?)?;
             continue;
         }
         let asker = [TOMASZ, INES, MAREK][index as usize % 3];
@@ -417,8 +417,9 @@ fn asked_natively(
     catalog: &mut CatalogFixture,
     repo_id: &str,
     (id, asker_user_id, asker_role, title, text_markdown, now_unix): SeedNativeAsk<'_>,
+    view: ViewId,
 ) -> Result<(), ApiError> {
-    let view = match asker_role {
+    let asker_view = match asker_role {
         RequestActorRole::Public => super::open_view()?,
         RequestActorRole::Member | RequestActorRole::Owner => super::full_view(),
     };
@@ -430,7 +431,7 @@ fn asked_natively(
             number: next_ask_number(catalog, repo_id),
             asker_user_id: asker_user_id.to_string(),
             asker_role,
-            asker_view: view.clone(),
+            asker_view,
             title: title.to_string(),
             text_markdown: text_markdown.to_string(),
             view,
@@ -569,7 +570,7 @@ pub(super) fn relay(
             text,
             now - days * 86_400,
         );
-        asked_natively(catalog, repo_id, ask)?;
+        asked_natively(catalog, repo_id, ask, super::open_view()?)?;
     }
     let private = (
         "req_demo_asked_native_private",
@@ -579,7 +580,22 @@ pub(super) fn relay(
         "Reconcile the staging replay log against the settlement worker and record any missing invoice IDs.",
         now - 7200,
     );
-    asked_natively(catalog, repo_id, private)?;
+    asked_natively(catalog, repo_id, private, super::full_view())?;
+    let retention = (
+        "req_relay_retention",
+        super::MAINTAINER_ID,
+        RequestActorRole::Member,
+        "How long should we keep failed deliveries?",
+        concat!(
+            "I’ve added a way to replay missed orders. I need one decision before I finish. How far back should a store be able to go?\n\n",
+            "Reply options:\n\n",
+            "- **24 hours** — Enough for a short outage. Orders expire overnight.\n",
+            "- **7 days** — Gives a store time to catch up after a weekend.\n",
+            "- **30 days** — Covers monthly reviews, but keeps customer data longer.",
+        ),
+        now - 24 * 60,
+    );
+    asked_natively(catalog, repo_id, retention, super::open_view()?)?;
     let views = Views::builtin();
     let access = RepositoryAccess::full_view_reader(&views);
     let actor = RequestActor {

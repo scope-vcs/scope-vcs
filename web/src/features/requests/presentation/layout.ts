@@ -7,7 +7,7 @@ export type LayoutNode = string | Container | { component: ComponentName } | { d
 const tags = new Set('section article main div header footer h1 h2 h3 p small strong em ul ol li'.split(' '))
 const textTags = new Set(['h1', 'h2', 'h3', 'p', 'small', 'strong', 'em'])
 
-export function parseLayout({ html, demos }: RequestPresentation): LayoutNode[] {
+export function parseLayout({ html, demos }: RequestPresentation) {
   if (html.includes('\0') || Object.values(demos).some(s => s.includes('\0'))) {
     throw new Error('Remove NUL characters from the presentation.')
   }
@@ -66,5 +66,5 @@ export function parseLayout({ html, demos }: RequestPresentation): LayoutNode[] 
   if (stack.length !== 1) throw new Error(`Missing </${stack.at(-1)?.tag}>`)
   if (!content) throw new Error('Add text or a component.')
   if (Object.keys(demos).some(key => !seen.has('demo:' + key))) throw new Error('Remove unreferenced demos.')
-  return root.children
+  return { nodes: root.children, has: (component: ComponentName) => seen.has(component) }
 }

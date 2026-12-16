@@ -4,8 +4,9 @@ import { assertMobileFilesCollapsed, baseUrl, repoPath, requestRepoPath, waitFor
 
 const viewport = { width: 1280, height: 900 }
 
-test('Home opens the visible README before the file tree and keeps updates accessible', async () => {
+test('Home keeps the README, updates and source accessible from the overview', async () => {
   await withPage(requestRepoPath, async (page) => {
+    await page.locator('summary').filter({ hasText: 'README' }).click()
     const readme = page.getByRole('region', { name: 'Repository README' })
     await readme.locator('article h1').waitFor()
     assert.equal(await page.getByLabel('Repository file navigator').count(), 0)
@@ -17,7 +18,8 @@ test('Home opens the visible README before the file tree and keeps updates acces
     assert.equal(await page.getByRole('link', { name: 'Manage access' }).count(), 0)
     assert.equal(await page.getByRole('alert').count(), 0)
     assert.equal(await page.getByRole('button', { name: 'Request public feedback' }).count(), 0)
-    const browse = page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: 'Code', exact: true })
+    await page.getByRole('button', { name: 'Repository tools' }).click()
+    const browse = page.getByRole('dialog', { name: 'Repository tools' }).getByRole('link', { name: 'Code', exact: true })
     await waitForClientHydration(browse)
     await browse.click()
     await page.waitForURL((url) => url.pathname === `${requestRepoPath}/code`)
@@ -30,27 +32,23 @@ test('Home opens the visible README before the file tree and keeps updates acces
   }, { viewport })
 })
 
-test('the repository HTML leads Home and its clone popover stays on a narrow screen', async () => {
+test('Home loads the HTML preview on demand and keeps Clone on a narrow screen', async () => {
   await withPage(repoPath, async (page) => {
+    const readme = page.locator('summary').filter({ hasText: 'README' })
+    await waitForClientHydration(readme)
     const preview = page.locator('iframe[title="README.html preview"]')
+    assert.equal(await preview.count(), 0)
+    await readme.click()
     await preview.waitFor()
-    const clone = page.getByRole('button', { name: 'Clone', exact: true })
-    const desktopWidth = (await preview.boundingBox()).width
     for (const width of [2000, 320]) {
       await page.setViewportSize({ width, height: 740 })
       const bounds = await preview.boundingBox()
-      const toolbarEnd = await clone.boundingBox()
-      assert.ok(bounds.y < 220)
-      assert.ok(bounds.x > 0)
-      assert.equal(bounds.x + bounds.width, toolbarEnd.x + toolbarEnd.width)
-      const center = await page.getByRole('main').evaluate(element => element.clientWidth / 2)
-      assert.equal(bounds.x + bounds.width / 2, center)
-      if (width === 2000) assert.equal(bounds.width, desktopWidth)
+      assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= width)
     }
-    await waitForClientHydration(clone)
-    await clone.click()
-    const panel = page.getByRole('dialog', { name: 'Clone the Public view' })
-    await panel.waitFor()
+    await page.getByRole('button', { name: 'Repository tools' }).click()
+    const panel = page.getByRole('dialog', { name: 'Repository tools' })
+    await panel.getByRole('button', { name: 'Clone', exact: true }).click()
+    await panel.getByText('Clone Public view', { exact: true }).waitFor()
     const box = await panel.boundingBox()
     assert.ok(box.x >= 0 && box.x + box.width <= 320)
   }, { viewport })

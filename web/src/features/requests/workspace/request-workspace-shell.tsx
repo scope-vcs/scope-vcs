@@ -42,14 +42,15 @@ export function RequestWorkspaceShell({
       <div
         className="request-workspace-shell"
         data-collapsed={collapsed || undefined}
+        data-standalone={!sidebar || undefined}
         data-detail-open={detailOpenOnMobile || undefined}
         data-focus={focus || undefined}
         style={chosenWidth === null ? undefined : ({ '--request-workspace-sidebar-width': `${chosenWidth}px` } as CSSProperties)}
       >
-        <div className="request-workspace-sidebar-container" id={sidebarId} ref={container}>
+        {sidebar && <div className="request-workspace-sidebar-container" id={sidebarId} ref={container}>
           {sidebar}
-        </div>
-        <PaneResizeHandle
+        </div>}
+        {sidebar && <PaneResizeHandle
           className="request-workspace-resize-handle"
           controls={sidebarId}
           label="Requests sidebar width"
@@ -73,7 +74,7 @@ export function RequestWorkspaceShell({
           }}
           valueText={collapsed ? 'Collapsed' : `${width} pixels`}
           width={collapsed ? 0 : width}
-        />
+        />}
         <section className="request-workspace-detail">{children}</section>
         {focus ? (
           <p className="request-workspace-focus-hint text-xs">focus · f or esc to leave</p>

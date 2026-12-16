@@ -9,6 +9,8 @@ type RequestWorkspaceContextValue = {
   selected: RequestQueueItemResponse | null
   act: (command: RequestAttentionCommand) => void
   pending: boolean
+  sidebarVisible: boolean
+  toggleSidebar: () => void
 }
 
 const RequestWorkspaceContext = createContext<RequestWorkspaceContextValue | null>(null)

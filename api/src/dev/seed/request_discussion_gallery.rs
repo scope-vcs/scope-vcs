@@ -12,6 +12,57 @@ const RETRY_CAP_MAINTAINER_REPLY_ID: &str = "discussion_reply_demo_retry_cap_mai
 const RETRY_CAP_CONTRIBUTOR_REPLY_ID: &str = "discussion_reply_demo_retry_cap_quote";
 const RESOLVED_DOCS_ID: &str = "discussion_demo_resolved_docs";
 
+pub(super) async fn relay(
+    metadata: &MetadataStore,
+    owner_id: &str,
+    now: u64,
+) -> Result<(), ApiError> {
+    let requests = metadata.requests();
+    for (request, topic, author, body, minutes) in [
+        (
+            "req_relay_retention",
+            "retention",
+            MAINTAINER_ID,
+            "The clock starts after the last failed attempt. Which window should I use before deleting the order data?",
+            23,
+        ),
+        (
+            "req_relay_order_retries",
+            "order_retries",
+            owner_id,
+            "If the store saved the order, losing its reply shouldn’t create a second one.",
+            6,
+        ),
+    ] {
+        persist_discussion(
+            &requests,
+            CreateRequestDiscussionInput {
+                request_id: request.into(),
+                id: format!("discussion_relay_{topic}"),
+                actor_user_id: author.into(),
+                client_discussion_id: format!("seed_relay_{topic}"),
+                body_markdown: body.into(),
+                anchor: None,
+                now_unix: now - minutes * 60,
+            },
+        )
+        .await?;
+    }
+    let reply = CreateRequestDiscussionReplyCommand {
+        request_id: "req_relay_order_retries".into(),
+        discussion_id: "discussion_relay_order_retries".into(),
+        id: "discussion_reply_relay_order_retries".into(),
+        actor_user_id: CONTRIBUTOR_ID.into(),
+        client_reply_id: "seed_relay_order_retries_reply".into(),
+        body_markdown: "I tested this by dropping the first two replies. The sample store checks the delivery ID before saving anything.".into(),
+        reply_to_reply_id: None,
+        wait_after_reply: false,
+        now_unix: now - 4 * 60,
+    };
+    persist_reply(&requests, reply, None).await?;
+    Ok(())
+}
+
 type SeedReply = (
     &'static str,
     &'static str,

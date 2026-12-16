@@ -373,7 +373,7 @@ html[data-focus] .application-topbar {
     padding-right: calc(var(--app-inset) - 24px);
   }
 
-  .request-workspace-sidebar:is([data-state="closed"], [data-closing]) :is(.request-workspace-search, .request-workspace-create) {
+  .request-workspace-sidebar:is([data-state="closed"], [data-closing]) :is(.request-workspace-search, .request-workspace-create, .request-workspace-dismiss) {
     display: none;
   }
 }
@@ -464,4 +464,8 @@ html[data-focus] .application-topbar {
   .request-workspace-group-chevron {
     transition: none;
   }
+}
+
+.request-workspace-shell[data-standalone] {
+  display: block;
 }

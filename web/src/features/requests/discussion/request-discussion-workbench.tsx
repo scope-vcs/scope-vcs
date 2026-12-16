@@ -148,7 +148,10 @@ function RetainedRequestDiscussion({
 
       {canStartDiscussion ? (
         <div className="mt-5">
-          <RequestDiscussionComposer onSubmit={store.create} />
+          <RequestDiscussionComposer
+            ask={request.state === 'Asked' ? request.ask?.text_markdown : undefined}
+            onSubmit={store.create}
+          />
         </div>
       ) : null}
     </section>

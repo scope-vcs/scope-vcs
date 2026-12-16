@@ -12,6 +12,15 @@ use axum::{
 use scope_api_contract::{PublishRequestPresentation, RequestPresentation};
 use scope_domain::{account::UserAccount, requests::RequestState};
 
+const ORDER_RETRIES: &str = r#"<section>
+  <scope-demo name="receipts"/>
+  <footer>
+    <scope-status/>
+    <scope-feedback/>
+    <scope-merge/>
+  </footer>
+</section>"#;
+
 const TIMING: &str = r#"<section>
   <small>Retry timing</small>
   <h1>How long until the next attempt?</h1>
@@ -73,6 +82,14 @@ pub(super) async fn seed(state: &AppState, owner: &UserAccount) -> Result<(), Ap
         .get(CONTRIBUTOR_ID)
         .filter(|user| collaborators().contains(user));
     for (id, author, revision, name, layout, source) in [
+        (
+            "req_relay_order_retries",
+            contributor,
+            "uploaded",
+            "receipts",
+            ORDER_RETRIES,
+            include_str!("relay-presentations/receipts.html"),
+        ),
         (
             "req_demo_ready",
             Some(owner),

@@ -9,17 +9,26 @@ import type { ComponentProps } from 'react'
 import type { ReadableRepoSummary } from '@/api/types'
 import type { ViewId, RepositoryActor } from '@/api/types.generated'
 
-export function RepoCloneDropdown({
-  cloneRemoteUrl,
-  repo,
-  view,
-  viewName,
-}: {
+type CloneProps = {
   cloneRemoteUrl: string
   repo: ReadableRepoSummary
   view: ViewId
   viewName: string
-}) {
+}
+
+export function RepoCloneDropdown(props: CloneProps) {
+  return (
+    <Popover
+      align="auto"
+      className="mt-2 w-[min(26rem,calc(100vw-2rem))] p-4"
+      label={`Clone the ${props.viewName} view`}
+      renderPanel={() => <RepoCloneCommands {...props} />}
+      renderTrigger={(trigger) => <CloneButton {...trigger} />}
+    />
+  )
+}
+
+export function RepoCloneCommands({ cloneRemoteUrl, repo, view, viewName }: CloneProps) {
   const views = useRepoViews()
   const commands = cloneCommands({
     actor: repo.access.actor,
@@ -31,26 +40,18 @@ export function RepoCloneDropdown({
   })
 
   return (
-    <Popover
-      align="auto"
-      className="mt-2 w-[min(26rem,calc(100vw-2rem))] p-4"
-      label={`Clone the ${viewName} view`}
-      renderPanel={() => (
-        <div className="grid grid-cols-1 gap-4">
-          <p className="text-sm font-semibold wrap-anywhere">Clone {viewName} view</p>
-          {repo.access.can_push && view === repo.access.view && view !== views.full && (
-            <p className="text-xs text-warning-strong">{pushImpact(view, views)}</p>
-          )}
-          {commands.map((command) => (
-            <div className="min-w-0" key={command.label}>
-              <p className="mb-1.5 text-xs font-medium text-muted-foreground">{command.label}</p>
-              <CopyableCodeBlock className="rounded-md border-0 bg-muted text-foreground shadow-none" copyLabel={command.copyLabel} value={command.value} />
-            </div>
-          ))}
-        </div>
+    <div className="grid grid-cols-1 gap-4">
+      <p className="text-sm font-semibold wrap-anywhere">Clone {viewName} view</p>
+      {repo.access.can_push && view === repo.access.view && view !== views.full && (
+        <p className="text-xs text-warning-strong">{pushImpact(view, views)}</p>
       )}
-      renderTrigger={(props) => <CloneButton {...props} />}
-    />
+      {commands.map((command) => (
+        <div className="min-w-0" key={command.label}>
+          <p className="mb-1.5 text-xs font-medium text-muted-foreground">{command.label}</p>
+          <CopyableCodeBlock className="rounded-md border-0 bg-muted text-foreground shadow-none" copyLabel={command.copyLabel} value={command.value} />
+        </div>
+      ))}
+    </div>
   )
 }
 

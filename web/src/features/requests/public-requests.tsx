@@ -1,18 +1,11 @@
 import type { RepoParams } from '@/api/types'
-import type {
-  RequestBacklogPageResponse,
-  RequestQueuePageResponse,
-  RequestSummaryResponse,
-} from '@/api/types.generated'
-import { PageContent } from '@/components/page-header'
+import type { RequestSummaryResponse } from '@/api/types.generated'
 import { Button } from '@/components/ui/button'
 import { Link } from '@tanstack/react-router'
-import { ChevronRight, Copy, MessageCircleQuestion } from 'lucide-react'
+import { Copy, MessageCircleQuestion } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { writeClipboard } from '@/lib/clipboard'
-import { featuredAsk } from './public-request-model'
-import type { RequestQueuePages } from './workspace/request-list-model'
 
 function CopyAction({ label, value, secondary }: { label: string; value: string; secondary?: boolean }) {
   const [manual, setManual] = useState(false)
@@ -44,128 +37,15 @@ export function FeedbackLabel() {
   )
 }
 
-const rowClass = '-mx-2 flex min-h-10 items-baseline justify-between gap-4 rounded-md px-2 py-2.5 text-sm transition-colors hover:bg-muted/60 focus-visible:outline-2 focus-visible:outline-ring pointer-coarse:min-h-11 [overflow-wrap:anywhere]'
-const metaClass = 'max-w-[42%] shrink-0 text-right text-xs text-muted-foreground'
-const sectionTitleClass = 'mb-1 flex items-baseline gap-2 border-b border-border pb-2 text-[13px] font-semibold'
-const moreClass = '-ml-2 mt-1 px-2 text-muted-foreground'
-
-export function PublicRequests({
-  asks, cloneUrl, loading, loadingAsks, onLoadMore, onLoadMoreAsks, pages, params,
-}: {
-  asks: RequestBacklogPageResponse
-  cloneUrl: string
-  loading: boolean
-  loadingAsks: boolean
-  onLoadMore: (section: 'active' | 'done') => void
-  onLoadMoreAsks: () => void
-  pages: RequestQueuePages
-  params: RepoParams
-}) {
-  const [expanded, setExpanded] = useState(false)
-  const featured = featuredAsk(params.owner, asks.requests)
-  const remaining = asks.requests.filter(ask => ask !== featured)
-  const visibleAsks = expanded ? remaining : remaining.slice(0, 4)
-  const totalAsks = asks.total - (featured ? 1 : 0)
-  const open = pages.active.requests.length > 0
-  function list(page: RequestQueuePageResponse, section: 'active' | 'done') {
-    return (
-      <>
-        {page.requests.map(({ request }) => (
-          <Link className={rowClass} key={request.id} params={{ ...params, requestId: request.id }} to="/$owner/$repo/requests/$requestId">
-            <span className="min-w-0">
-              {request.title}
-              {request.stack_parent && (
-                <span className="block text-xs text-muted-foreground">
-                  {request.stack_parent.kind === 'available'
-                    ? `Follows ${request.stack_parent.request.title}`
-                    : 'Earlier request unavailable'}
-                </span>
-              )}
-            </span>
-            {request.state !== 'Open' && <span className={metaClass}>{request.state}</span>}
-          </Link>
-        ))}
-        {page.next_cursor && (
-          <Button className={moreClass} disabled={loading} onClick={() => onLoadMore(section)} size="sm" variant="ghost">Show more</Button>
-        )}
-      </>
-    )
-  }
+export function PublicRequestStart({ cloneUrl, params }: { cloneUrl: string; params: RepoParams }) {
   return (
-    <PageContent>
-      <div className="max-w-3xl space-y-10 py-2">
-        {featured ? (
-          <div>
-            <FeedbackLabel />
-            <h1 className="page-title">{featured.title}</h1>
-            <div className="mt-5 flex flex-wrap items-center gap-3">
-              <Button asChild>
-                <Link params={{ ...params, requestId: featured.id }} to="/$owner/$repo/requests/$requestId">View instructions</Link>
-              </Button>
-              {featured.worker && <span className="text-sm text-muted-foreground">@{featured.worker.handle} is on it</span>}
-            </div>
-          </div>
-        ) : !open && !remaining.length ? (
-          <div>
-            <h1 className="page-title">No open public requests</h1>
-            <p className="mt-2 text-sm text-muted-foreground">Clone the repository or browse its code to get started.</p>
-            <div className="mt-5 flex flex-wrap items-center gap-2">
-              <CopyAction label="Copy Git clone command" value={`git clone ${cloneUrl}`} />
-              <Button asChild variant="ghost"><Link params={params} to="/$owner/$repo/code">Browse code</Link></Button>
-            </div>
-          </div>
-        ) : <h1 className="page-title">Requests</h1>}
-        {(remaining.length > 0 || asks.next_cursor) && (
-          <section aria-labelledby="public-asks">
-            <h2 className={sectionTitleClass} id="public-asks">
-              {featured ? 'Other asks' : 'Asks'}
-              <span className="font-normal text-muted-foreground tabular-nums">
-                {visibleAsks.length < totalAsks && `${visibleAsks.length} of `}{totalAsks}
-              </span>
-            </h2>
-            {visibleAsks.map(ask => (
-              <Link className={rowClass} key={ask.id} params={{ ...params, requestId: ask.id }} to="/$owner/$repo/requests/$requestId">
-                {ask.title}
-                <span className={metaClass}>{ask.worker ? `@${ask.worker.handle}` : ask.handle}</span>
-              </Link>
-            ))}
-            {(visibleAsks.length < remaining.length || asks.next_cursor) && (
-              <Button
-                className={moreClass}
-                disabled={loadingAsks}
-                onClick={() => {
-                  if (visibleAsks.length === remaining.length) onLoadMoreAsks()
-                  setExpanded(true)
-                }}
-                size="sm"
-                variant="ghost"
-              >
-                {loadingAsks ? 'Loading asks…' : 'Show more asks'}
-              </Button>
-            )}
-          </section>
-        )}
-        {open && (
-          <section>
-            <h2 className={sectionTitleClass}>
-              Open requests
-              <span className="font-normal text-muted-foreground tabular-nums">{pages.active.requests.length}{pages.active.next_cursor ? '+' : ''}</span>
-            </h2>
-            {list(pages.active, 'active')}
-          </section>
-        )}
-        {pages.done.requests.length > 0 && (
-          <details className="group">
-            <summary className="flex min-h-10 cursor-pointer list-none items-center gap-2 border-b border-border text-[13px] font-semibold text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
-              <ChevronRight aria-hidden="true" className="size-3.5 transition-transform group-open:rotate-90 motion-reduce:transition-none" />
-              Closed and merged
-              <span className="font-normal tabular-nums">{pages.done.requests.length}{pages.done.next_cursor && '+'}</span>
-            </summary>
-            {list(pages.done, 'done')}
-          </details>
-        )}
+    <section>
+      <h2 className="font-medium">No open public requests</h2>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <CopyAction label="Copy Git clone command" value={`git clone ${cloneUrl}`} secondary />
+        <Button asChild variant="ghost"><Link params={params} to="/$owner/$repo/code">Browse code</Link></Button>
       </div>
-    </PageContent>
+    </section>
   )
 }
 

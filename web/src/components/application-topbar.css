@@ -22,7 +22,7 @@
 
 .repository-search {
   min-width: 0;
-  width: 15rem;
+  width: 10rem;
 }
 
 @media (width < 56rem) {

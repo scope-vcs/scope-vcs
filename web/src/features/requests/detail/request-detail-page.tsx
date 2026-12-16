@@ -16,7 +16,7 @@ import { EmptyState } from '@/components/empty-state'
 import { PageContent } from '@/components/page-header'
 import { Button } from '@/components/ui/button'
 import { Link } from '@tanstack/react-router'
-import { ArrowLeft, ShieldQuestion, CirclePlay } from 'lucide-react'
+import { ShieldQuestion, CirclePlay } from 'lucide-react'
 import {
   type ReactNode,
   useMemo,
@@ -46,7 +46,7 @@ import type { RequestActivityPage } from '../discussion/request-discussion-types
 import { RequestActivityTimeline } from './request-activity-timeline'
 import { PresentationView } from '../presentation/request-presentation'
 import { actorHandle } from './request-actor'
-import { requestMergeabilityLabel, requestStateMark } from './request-labels'
+import { requestChecksSummary } from '../checks/request-check-rows'
 import { RequestDescription } from './request-description'
 import type { UpdateDescriptionInput } from '../discussion/request-discussion-api'
 import { RequestLifecycleActions } from './request-lifecycle-actions'
@@ -72,6 +72,9 @@ import { RequestConfirmDialog } from './request-confirm-dialog'
 import { RequestCiApprovalFacts } from '../checks/request-ci-approval'
 import {
   REQUEST_LINK_WORDS,
+  requestMergeabilityLabel,
+  requestPublicChecksNote,
+  requestStateMark,
   requestStatusMark,
   requestStatusPhrase,
 } from './request-labels'
@@ -239,15 +242,22 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
       params={params}
     />
   )
-  const backLink = (
-    <Link
-      className="flex w-fit min-w-8 items-center gap-1.5 rounded py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+  const stack = (
+    <RequestStackContext
+      key={request.id}
+      detail={state.detail}
       params={params}
-      search={(current) => ({ view: current.view })}
-      to="/$owner/$repo/requests"
-    >
-      <ArrowLeft aria-hidden="true" className="size-4" /> <span className="max-[380px]:sr-only">Requests</span>
-    </Link>
+      childrenLoading={childrenLoading}
+      childrenError={workspace?.childrenError}
+      onLoadChildren={() => { void loadChildren() }}
+    />
+  )
+  const ciApproval = sections.checks && matchingChecks && <RequestCiApproval controller={checks} detail={state.detail} key={identity} />
+  const ciNotice = sections.checks && !matchingChecks && <p className="text-xs text-warning-strong">No CI results for this head.</p>
+  const publicNote = sections.checks && matchingChecks && requestPublicChecksNote(matchingChecks)
+  const showChecks = sections.checks && matchingChecks && (
+    request.mergeability.status !== 'Ready' || checks.error !== null || matchingChecks.can_approve ||
+    requestChecksSummary(matchingChecks).status?.tone === 'danger'
   )
 
   return (
@@ -257,7 +267,7 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
       requestId={request.id}
       viewerId={viewerId ?? 'anonymous'}
     >
-      <Entrance className="mx-auto w-full max-w-[54rem]">
+      <Entrance>
         {requestActions.error || autoMerge.error || stateError ? (
           <p
             className="border-b border-border px-(--app-inset) py-2 text-sm text-danger-strong"
@@ -268,7 +278,15 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
         ) : null}
         <PresentationView
           key={props.preview ? request.change?.head_oid : undefined}
-          back={backLink}
+          request={request}
+          params={params}
+          showChecks={Boolean(showChecks)}
+          notices={<>
+            {stack}
+            {ciNotice}
+            {!props.preview && ciApproval}
+            {publicNote && <p className="text-warning-strong">{publicNote}</p>}
+          </>}
           presentation={props.presentation}
           preview={props.preview}
           slots={{
@@ -308,7 +326,6 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
                 {sections.changes ? changesMenu : null}
               </>
             }
-            backLink={backLink}
             checks={matchingChecks}
             detail={state.detail}
             params={params}
@@ -318,12 +335,10 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
                 {state.viewer && (live.repo.access.actor === 'Public' || request.author_user_id === state.viewer.id) && (
                   <RequestContribution detail={state.detail} params={params} scope={scope} viewer={state.viewer.id} />
                 )}
-                <RequestStackContext key={request.id} detail={state.detail} params={params} childrenLoading={childrenLoading} childrenError={workspace?.childrenError} onLoadChildren={() => { void loadChildren() }} />
-                {sections.checks && !matchingChecks && (
-                  <p className="text-xs text-warning-strong">No CI results for this head.</p>
-                )}
+                {stack}
+                {ciNotice}
                 {checksSection}
-                {sections.checks && matchingChecks ? <RequestCiApproval controller={checks} detail={state.detail} key={identity} /> : null}
+                {ciApproval}
                 <RequestLifecycleActions {...lifecycle} />
               </>
             }
