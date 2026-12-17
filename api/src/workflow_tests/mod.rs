@@ -65,6 +65,7 @@ mod request_auto_merge;
 mod request_discussions;
 mod request_stacks_publication;
 mod requests;
+mod themes;
 mod wire_budget;
 
 use auth_fixtures::*;

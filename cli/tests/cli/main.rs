@@ -5,4 +5,5 @@ mod native_vcs;
 mod presentation;
 mod push;
 mod support;
+mod theme;
 mod visibility;

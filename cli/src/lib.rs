@@ -23,6 +23,7 @@ pub mod repo_config;
 pub(crate) mod repository_views;
 pub mod request;
 pub(crate) mod review;
+pub mod theme;
 pub mod view;
 pub mod visibility;
 pub mod workspace;

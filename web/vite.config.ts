@@ -16,7 +16,7 @@ export default defineConfig(({ mode }) => {
   return {
     server: {
       allowedHosts: allowedHost ? [allowedHost] : [],
-      fs: { allow: [searchForWorkspaceRoot(import.meta.dirname), legalDirectory] },
+      fs: { allow: [searchForWorkspaceRoot(import.meta.dirname), legalDirectory, path.resolve(import.meta.dirname, '../crates/scope-api-contract/src/themes.json')] },
       port: 3000,
     },
     environments: {

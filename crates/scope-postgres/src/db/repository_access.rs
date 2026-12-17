@@ -1,3 +1,4 @@
+use super::locks::{RepositoryLock, lock_repository};
 use super::sql::{joined_member_permissions, repo_columns};
 use super::{RepositoryStore, begin_metadata_read_snapshot, entities};
 use crate::db::sql::IntColExt;
@@ -5,7 +6,7 @@ use crate::db::sql::{PgConnExt, RowExt};
 use crate::error::PostgresError;
 use scope_domain::{
     repository::{
-        RepoRecord,
+        RepoRecord, RepositoryIncarnation,
         access::{RepositoryAccess, RepositoryAccessContext, repository_access_for_user_id},
         repo_id,
     },
@@ -235,6 +236,33 @@ impl RepositoryStore {
         tx.commit().await?;
         Ok(Some(oid))
     }
+}
+
+pub(super) async fn lock_read_access(
+    tx: &DatabaseTransaction,
+    repo: &RepositoryIncarnation,
+    user_id: &str,
+) -> Result<RepositoryAccessContext, PostgresError> {
+    lock_repository(tx, repo.repository_id(), RepositoryLock::Work).await?;
+    tx.pg_one(
+        "SELECT 1 FROM scope_repositories r CROSS JOIN scope_users u
+         WHERE r.id = $1 AND r.incarnation_id = $2 AND u.id = $3
+         FOR SHARE OF r FOR KEY SHARE OF u",
+        [
+            repo.repository_id().into(),
+            repo.incarnation_id().into(),
+            user_id.into(),
+        ],
+    )
+    .await?
+    .ok_or_else(|| PostgresError::not_found("repo or user not found"))?;
+    let read = load_access(tx, repo.repository_id(), Some(user_id))
+        .await?
+        .ok_or_else(|| PostgresError::not_found("repo not found"))?;
+    if !read.context.can_read(read.public_files_visible(tx).await?) {
+        return Err(PostgresError::not_found("repo not found"));
+    }
+    Ok(read.context)
 }
 
 pub(super) async fn repository_access<C: ConnectionTrait>(

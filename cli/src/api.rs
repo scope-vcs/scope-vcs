@@ -368,6 +368,18 @@ pub(crate) fn publish_home(
         .execute(format!("update {target} home for {owner}/{repo}"))
 }
 
+pub(crate) fn get_theme(api: ApiSession<'_>, path: &str) -> anyhow::Result<ThemeResponse> {
+    api.get(path).execute("load theme")
+}
+
+pub(crate) fn publish_theme(
+    api: ApiSession<'_>,
+    path: &str,
+    body: &PublishTheme,
+) -> anyhow::Result<ThemeResponse> {
+    api.put(path).json(body).execute("update theme")
+}
+
 pub(crate) fn get_repo_config(
     api: ApiSession<'_>,
     owner: &str,

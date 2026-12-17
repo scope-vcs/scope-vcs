@@ -1,0 +1,114 @@
+{
+  "presets": {
+    "scope": {
+      "palette": "scope",
+      "typography": { "heading": "Inter", "body": "Inter", "mono": "Commit Mono", "weight": 600 },
+      "geometry": { "radius": 6, "shadows": true },
+      "density": "comfortable",
+      "syntax": "scope",
+      "motion": "system"
+    },
+    "nord": {
+      "palette": "nord",
+      "geometry": { "radius": 8 },
+      "syntax": "nord"
+    },
+    "paper": {
+      "palette": "paper",
+      "typography": { "heading": "Georgia", "body": "Georgia", "weight": 500 },
+      "geometry": { "radius": 2, "shadows": false },
+      "density": "spacious",
+      "syntax": "solarized"
+    },
+    "slate": {
+      "palette": "slate",
+      "typography": { "heading": "System", "weight": 600 },
+      "geometry": { "radius": 4, "shadows": false },
+      "density": "compact"
+    }
+  },
+  "palettes": {
+    "scope": {
+      "light": {
+        "background": "#fdfdfb",
+        "foreground": "#202220",
+        "surface": "#ffffff",
+        "muted": "#646762",
+        "border": "#e1e2de",
+        "accent": "#087456"
+      },
+      "dark": {
+        "background": "#161716",
+        "foreground": "#f2f2ef",
+        "surface": "#1c1d1c",
+        "muted": "#a8ada8",
+        "border": "#363936",
+        "accent": "#6ad4ae"
+      }
+    },
+    "nord": {
+      "light": {
+        "background": "#eceff4",
+        "foreground": "#2e3440",
+        "surface": "#f8fafd",
+        "muted": "#4c566a",
+        "border": "#d8dee9",
+        "accent": "#365c86"
+      },
+      "dark": {
+        "background": "#2e3440",
+        "foreground": "#eceff4",
+        "surface": "#3b4252",
+        "muted": "#c1cadd",
+        "border": "#4c566a",
+        "accent": "#88c0d0"
+      }
+    },
+    "slate": {
+      "light": {
+        "background": "#f8fafc",
+        "foreground": "#0f172a",
+        "surface": "#ffffff",
+        "muted": "#475569",
+        "border": "#cbd5e1",
+        "accent": "#4338ca"
+      },
+      "dark": {
+        "background": "#0f172a",
+        "foreground": "#f1f5f9",
+        "surface": "#1e293b",
+        "muted": "#94a3b8",
+        "border": "#334155",
+        "accent": "#a5b4fc"
+      }
+    },
+    "paper": {
+      "light": {
+        "background": "#faf6eb",
+        "foreground": "#342b21",
+        "surface": "#fffdf6",
+        "muted": "#706355",
+        "border": "#ded5c3",
+        "accent": "#99410b"
+      },
+      "dark": {
+        "background": "#211e1a",
+        "foreground": "#f5eddc",
+        "surface": "#2d2923",
+        "muted": "#bdb09b",
+        "border": "#4b4338",
+        "accent": "#ffb177"
+      }
+    }
+  },
+  "options": {
+    "heading": ["Inter", "Georgia", "System", "Commit Mono"],
+    "body": ["Inter", "Georgia", "System", "Commit Mono"],
+    "mono": ["Commit Mono", "System"],
+    "density": ["compact", "comfortable", "spacious"],
+    "syntax": ["scope", "nord", "solarized"],
+    "motion": ["system", "reduced"]
+  },
+  "statusContrast": { "light": "#826024", "dark": "#dbb878" },
+  "guide": "Write a JSON object up to 16 KiB. Omit any field to inherit it. Scope applies the scope preset, account, shared repository, then personal repository settings. Only the account can set repositoryThemes to false to skip shared settings. Give the theme an optional name of 1–80 characters. In each layer, extends selects a preset, palette selects a color pair, and explicit fields override those defaults. Use colors.light and colors.dark with #RRGGBB values. Keep foreground, muted and accent text at 4.5:1 contrast or higher on both background and surface. Both must also keep Scope status text readable in the chosen mode. If saved layers clash, Scope uses the stock palette for that page and mode. Use typography.heading, body, mono and weight (400, 500, 600 or 700), geometry.radius (0–16 pixels) and geometry.shadows (boolean), density, syntax and motion. See options for allowed choices. Use surfaces.home, request, code or diff to override styling on that page after the global layers merge. Each surface accepts palette, colors, typography, geometry, density, syntax and motion. Example: {\"extends\":\"nord\",\"colors\":{\"light\":{\"accent\":\"#99410b\"}},\"surfaces\":{\"code\":{\"density\":\"compact\"}}}"
+}

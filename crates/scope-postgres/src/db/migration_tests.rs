@@ -23,6 +23,7 @@ const LATEST_MIGRATIONS: &[&str] = &[
     "m0152_request_check_build_scripts",
     "m0153_request_presentations",
     "m0154_repository_homes",
+    "m0155_themes",
 ];
 const BRIDGED_LEDGER: &str = include_str!("../migrations/m0146_bridged_ledger.txt");
 

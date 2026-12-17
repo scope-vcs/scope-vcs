@@ -18,7 +18,7 @@ pub(crate) fn preview_url(api_url: &str, path: &[&str], query: &str) -> anyhow::
     Ok(url.into())
 }
 
-pub(crate) fn read_html(path: &Path, limit: usize) -> anyhow::Result<String> {
+pub(crate) fn read_text(path: &Path, limit: usize) -> anyhow::Result<String> {
     let label = terminal_text(&path.display().to_string());
     let failed = |error| CliError::usage(format!("Cannot read {label}: {error}"));
     if !fs::symlink_metadata(path).map_err(failed)?.is_file() {
@@ -31,18 +31,18 @@ pub(crate) fn read_html(path: &Path, limit: usize) -> anyhow::Result<String> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let mut html = Vec::new();
+    let mut bytes = Vec::new();
     options
         .open(path)
         .map_err(failed)?
         .take(limit as u64 + 1)
-        .read_to_end(&mut html)
+        .read_to_end(&mut bytes)
         .map_err(failed)?;
-    if html.len() > limit {
+    if bytes.len() > limit {
         return Err(CliError::payload_too_large(format!(
             "{label} exceeds the remaining {limit} bytes"
         ))
         .into());
     }
-    String::from_utf8(html).map_err(|_| CliError::usage(format!("{label} must be UTF-8")).into())
+    String::from_utf8(bytes).map_err(|_| CliError::usage(format!("{label} must be UTF-8")).into())
 }

@@ -1,3 +1,4 @@
+import { ThemeEditor } from '@/features/appearance/editor'
 import type { RepoParams, UpdateRepoMetadataInput } from '@/api/types'
 import type {
   DeleteRepoResponse,
@@ -28,6 +29,7 @@ const settingsSections = [
   ['views', 'File visibility'],
   ['people', 'People'],
   ['github', 'GitHub'],
+  ['appearance', 'Appearance'],
   ['general', 'General'],
 ] as const
 
@@ -58,6 +60,7 @@ export function RepoSettingsPage({
   params: RepoParams
   updateMetadata: (input: Omit<UpdateRepoMetadataInput, keyof RepoParams>) => Promise<RepoSummaryResponse>
 }) {
+  const { isSignedIn } = useAuth()
   const navigate = useNavigate()
   const router = useRouter()
   const { repo } = useRepoLayout()
@@ -119,7 +122,8 @@ export function RepoSettingsPage({
     updateMember: refreshing(collaborationActions.updateMember),
   }
 
-  if (repo.access.actor === 'Public') return <SettingsAccessNotice params={params} />
+  if (repo.access.actor === 'Public') return isSignedIn && section === 'appearance'
+    ? <ThemeEditor repo={repo} /> : <SettingsAccessNotice params={params} />
 
   const owner = repo.access.actor === 'Owner'
   const showGitHub = readsFullView && (github !== null || collaborationLoading)
@@ -144,7 +148,7 @@ export function RepoSettingsPage({
           <h1 className="page-title">Settings</h1>
           <nav
             aria-label="Settings sections"
-            className="mt-3 flex flex-wrap gap-x-3 border-b border-border text-xs font-medium min-[360px]:gap-x-5 min-[360px]:text-[13px] sm:gap-x-7 sm:text-sm lg:mt-5 lg:flex-col lg:gap-1 lg:border-0"
+            className="mt-3 flex flex-wrap gap-x-2 border-b border-border text-xs font-medium max-[370px]:grid max-[370px]:grid-cols-3 min-[410px]:gap-x-4 min-[450px]:text-[13px] sm:gap-x-7 sm:text-sm lg:mt-5 lg:flex-col lg:gap-1 lg:border-0"
           >
             {settingsSections.map(([id, label]) => id === 'github' && !showGitHub ? null : (
               <Link
@@ -197,6 +201,7 @@ export function RepoSettingsPage({
           ))}
           {active === 'github' && <RepoCiSection {...ciActions} checks={githubChecks} github={github} />}
 
+          {active === 'appearance' && <ThemeEditor repo={repo} />}
           <div hidden={active !== 'general'} id="general">
             <RepositoryMetadataForm
               key={repo.id}

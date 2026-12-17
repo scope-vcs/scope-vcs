@@ -108,11 +108,13 @@ pub fn router(state: AppState) -> Router {
             .delete(cli_auth::revoke_current_cli_session);
         CLI_SESSION_ROTATION => post(cli_auth::rotate_current_cli_session);
         ACCOUNT => delete(account::delete_account);
+        ACCOUNT_THEME => get(themes::get_account_theme).put(themes::put_account_theme);
         ACCOUNT_SESSION => get(account::get_account_session);
         REPOS => post(repos::create_repo);
         OWNER_REPOSITORIES => get(repos::get_owner_repositories);
         REPO => get(repos::get_repo).delete(repos::delete_repo);
         REPO_HOME => get(homes::get_home).put(homes::put_home);
+        REPO_THEME => get(themes::get_repo_theme).put(themes::put_repo_theme);
         REPO_CONFIG => get(repos::get_repo_config);
         REPO_DEPENDENCY_FILE => get(dependencies::get_repository_dependency_file);
         REPO_DEPENDENCY_CLOSURE => get(dependencies::get_repository_dependency_closure);

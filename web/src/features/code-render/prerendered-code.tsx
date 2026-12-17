@@ -7,7 +7,12 @@ export function mountPrerenderedCode(container: HTMLElement, html: string) {
   })
   const host = document.createElement('diffs-container')
   const root = host.attachShadow({ mode: 'open' })
-  root.replaceChildren(fragment)
+  const syntax = document.createElement('style')
+  syntax.textContent = ['ff678d', 'ffa359', '08c0ef', '5ecc71', '9d6afb', 'd568ea', '68cdf2']
+    .map((hex, index) => `[data-line] span[style*="--diffs-token-dark:#${hex}"] {
+      color: var(--syntax-${index}, light-dark(var(--diffs-token-light), var(--diffs-token-dark))) !important;
+    }`).join('\n')
+  root.replaceChildren(fragment, syntax)
   container.replaceChildren(host)
   return { host, root }
 }

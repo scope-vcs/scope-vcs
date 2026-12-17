@@ -1,3 +1,5 @@
+import { Appearance } from '@/features/appearance/appearance'
+import { useAuth } from '@clerk/tanstack-react-start'
 import { RepoShell } from '@/components/repo-shell'
 import { RepositoryRoutePending } from '@/components/repository-route-pending'
 import { RepositoryHtmlPreviewProvider } from '@/components/repository-html-preview-store'
@@ -42,6 +44,7 @@ function RepoLayoutError({ error }: { error: unknown }) {
 }
 
 function RepoLayoutRoute() {
+  const { userId } = useAuth()
   const params = Route.useParams()
   const { owner, repo } = params
   const router = useRouter()
@@ -55,11 +58,13 @@ function RepoLayoutRoute() {
   const subscribe = useRepoLiveRefresh(live)
   return (
     <RepoLayoutProvider live={live} subscribe={subscribe} summaryIdentity={identity}>
-      <RepositoryHtmlPreviewProvider>
-        <RepoShell params={params} repo={live.repo}>
-          <Outlet />
-        </RepoShell>
-      </RepositoryHtmlPreviewProvider>
+      <Appearance key={JSON.stringify([live.repo.id, userId])} repo={live.repo}>
+        <RepositoryHtmlPreviewProvider>
+          <RepoShell params={params} repo={live.repo}>
+            <Outlet />
+          </RepoShell>
+        </RepositoryHtmlPreviewProvider>
+      </Appearance>
     </RepoLayoutProvider>
   )
 }

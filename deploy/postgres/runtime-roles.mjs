@@ -26,7 +26,7 @@ const collaborationTables = names(`request_discussion_read_states request_discus
 const authTables = names(`auth_identities cli_browser_logins cli_device_logins cli_exchange_grants
   cli_session_retired_tokens cli_sessions clerk_user_deletions users`);
 export const tables = [...mediaTables, ...repositoryTables, ...collaborationTables, ...authTables,
-  'scope_repository_homes', 'scope_request_presentations', 'scope_vcs_history', 'seaql_migrations'].sort();
+  'scope_repository_homes', 'scope_request_presentations', 'scope_themes', 'scope_vcs_history', 'seaql_migrations'].sort();
 const crud = ['SELECT', 'INSERT', 'UPDATE', 'DELETE'];
 function policy(write, read = []) {
   return Object.fromEntries([
@@ -40,6 +40,7 @@ export const grants = {
     ...policy([...repositoryTables, ...collaborationTables, ...authTables, ...mediaTables], names('vcs_history')),
     scope_repository_homes: ['SELECT', 'INSERT', 'DELETE'],
     scope_request_presentations: ['SELECT', 'INSERT'],
+    scope_themes: ['SELECT', 'INSERT', 'DELETE'],
   },
   scope_media_worker: policy(mediaTables, names('repositories requests')),
 };

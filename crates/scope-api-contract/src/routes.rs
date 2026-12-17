@@ -28,6 +28,7 @@ macro_rules! routes {
 routes! {
     exported {
         ACCOUNT = "/v1/account" => "account";
+        ACCOUNT_THEME = "/v1/account/theme" => "accountTheme";
         ACCOUNT_SESSION = "/v1/session" => "accountSession";
         CLI_DEVICE_LOGIN_COMPLETE = "/v1/cli/device-login/{user_code}/complete"
             => "cliDeviceLoginComplete";
@@ -41,6 +42,7 @@ routes! {
             => "ownerRepositories", owner_repositories(handle);
         REPO = "/v1/repos/{owner}/{repo}" => "repo", repo(owner, repo);
         REPO_HOME = "/v1/repos/{owner}/{repo}/home/{target}" => "repoHome", repo_home(owner, repo, target);
+        REPO_THEME = "/v1/repos/{owner}/{repo}/theme/{target}" => "repoTheme", repo_theme(owner, repo, target);
         REPO_CONFIG = "/v1/repos/{owner}/{repo}/config" => "repoConfig", repo_config(owner, repo);
         REPO_METADATA = "/v1/repos/{owner}/{repo}/metadata" => "repoMetadata";
         REPO_GITHUB = "/v1/repos/{owner}/{repo}/github" => "repoGitHub";

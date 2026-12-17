@@ -136,7 +136,7 @@ export function PresentationView({ focusedDiscussionId, presentation, preview, s
 
   function render(node: LayoutNode, key: number): ReactNode {
     if (typeof node === 'string') return node
-    if ('tag' in node) return createElement(node.tag, { key, className: 'presentation-element' }, ...node.children.map(render))
+    if ('tag' in node) return createElement(node.tag, { key, className: 'presentation-element', style: node.style }, ...node.children.map(render))
     if ('demo' in node) return (
       <RequestDemo key={node.demo} name={node.demo} source={layout?.demos[node.demo] ?? ''} featured={featured === node.demo ? playback : undefined} />
     )
