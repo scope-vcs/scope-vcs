@@ -2,6 +2,9 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
+source dev/check-prereqs.sh
+check_python
+
 python3 -m unittest discover -s dev/licensing -p test_generate.py
 python3 dev/licensing/generate.py --check
 python3 dev/legal/distribute.py --check

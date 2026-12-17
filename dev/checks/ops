@@ -2,6 +2,12 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
+source dev/check-prereqs.sh
+if ! check_postgres pg_dump; then
+  [[ "${SCOPE_REQUIRE_POSTGRES_CLUSTER:-}" != 1 ]] || exit 1
+  echo "PostgreSQL role tests may be skipped." >&2
+fi
+
 bash -n deploy/scripts/deploy-preview-railway.sh deploy/scripts/deploy-production-railway.sh deploy/scripts/preview-comment.sh
 node --check deploy/scripts/deploy-railway-image.mjs
 node --check deploy/scripts/trigger-release.mjs

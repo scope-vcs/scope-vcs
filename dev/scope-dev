@@ -385,7 +385,12 @@ EOF
 
 start_service() {
   local service="$1" readiness="${2:-}" timeout="${3:-}"
-  setsid "$STATE_DIR/$service.sh" > "$STATE_DIR/$service.out.log" 2> "$STATE_DIR/$service.err.log" {CHECKOUT_LOCK}<&- &
+  (
+    if [[ "$(readlink /proc/self/fd/9)" == "${XDG_RUNTIME_DIR:-/tmp}"/devcap/slot* ]]; then
+      exec 9>&-
+    fi
+    exec setsid "$STATE_DIR/$service.sh"
+  ) > "$STATE_DIR/$service.out.log" 2> "$STATE_DIR/$service.err.log" {CHECKOUT_LOCK}<&- &
   python3 "$ROOT/dev/local-process.py" record "$STATE_DIR/$service.pid" "$!"
   if [[ -n "$readiness" ]] && ! wait_http "$readiness" "$timeout"; then
     fail "${service//-/ } did not become ready; see $STATE_DIR/$service.err.log"
@@ -510,6 +515,10 @@ bench() {
 
 up() {
   doctor >/dev/null
+  if (( ISOLATED )); then
+    source "$ROOT/dev/check-prereqs.sh"
+    worktree_tmp "$ROOT"
+  fi
   stop_owned_processes
   release_isolated_stack
   if (( ISOLATED )); then

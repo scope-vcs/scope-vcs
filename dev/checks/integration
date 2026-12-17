@@ -2,6 +2,9 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
+source dev/check-prereqs.sh
+worktree_tmp "$PWD"
+
 case "${1:-}" in
   web) cd web; pnpm test:smoke ;;
   cli) cargo test --manifest-path cli/Cargo.toml --test contribution_flow --locked -- --ignored --nocapture ;;

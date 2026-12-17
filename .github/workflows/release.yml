@@ -394,9 +394,26 @@ jobs:
       defer_api: ${{ needs.plan.outputs.defer_api == 'true' }}
     secrets: inherit
 
+  agent-permissions:
+    name: Verify production MCP permissions
+    needs: [plan, production-deploy, cli-release]
+    if: >-
+      !cancelled() && needs.production-deploy.result == 'success' &&
+      contains(fromJSON(needs.plan.outputs.selected), 'api') &&
+      (needs.plan.outputs.defer_api != 'true' || needs.cli-release.result == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: node deploy/scripts/check-agent-scopes.mjs
+
   scheduled-failure-report:
     name: Report a failed scheduled release
-    needs: [plan, policy, ops, dependency-advisories, backend, media-worker, web, cli-tag, cli, integration, cli-preparation, release-preparation, production-deploy, cli-release]
+    needs: [plan, policy, ops, dependency-advisories, backend, media-worker, web, cli-tag, cli, integration, cli-preparation, release-preparation, production-deploy, cli-release, agent-permissions]
     if: ${{ failure() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.scheduled) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

@@ -56,18 +56,10 @@ jobs:
           save-if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
 
       - name: Build local stack binaries
-        env:
-          WITH_MEDIA: ${{ inputs.run_cli || inputs.run_media_smoke }}
         run: |
-          packages=(-p api)
-          binaries=(api scope-maintenance)
-          if [[ "$WITH_MEDIA" == true ]]; then
-            packages+=(-p scope-media-worker)
-            binaries+=(scope-media-worker)
-          fi
-          cargo build --locked --features api/local-dev "${packages[@]}"
+          cargo build --locked --features api/local-dev -p api -p scope-media-worker
           mkdir "$RUNNER_TEMP/integration-stack"
-          for binary in "${binaries[@]}"; do
+          for binary in api scope-maintenance scope-media-worker; do
             strip --strip-debug -o "$RUNNER_TEMP/integration-stack/$binary" "target/debug/$binary"
           done
 
@@ -280,10 +272,13 @@ jobs:
         with:
           chromium: true
 
+      - name: Install media codecs
+        uses: ./.github/actions/install-media-codecs
+
       - name: Start seeded local stack
         uses: ./.github/actions/local-stack
         with:
-          up-args: --signed-in --no-media
+          up-args: --signed-in
           with-cli: true
           clerk: development
           clerk-publishable-key: ${{ secrets.CLERK_DEVELOPMENT_PUBLISHABLE_KEY }}

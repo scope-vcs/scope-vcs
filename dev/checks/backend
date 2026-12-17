@@ -4,6 +4,12 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 export RUST_TEST_THREADS=4
 
+source dev/check-prereqs.sh
+case "${1:-all}" in
+  all | api) check_postgres pg_dump pg_restore ;;
+  workspace | local-dev-features | smoke-seed-features) check_postgres ;;
+esac
+
 lint() {
   cargo fmt --all --check
   cargo deny --locked check bans sources
