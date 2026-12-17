@@ -44,10 +44,11 @@ function fileScorer(search: string) {
   const words = needle.match(/[\p{L}\p{N}]+/gu) ?? []
   const meaningful = words.filter((word) => !STOP_WORDS.has(word))
   const terms = (meaningful.length ? meaningful : words).map((word) => word.length > 4 ? word.replace(/(ing|s)$/, '') : word)
-  return (path: string) => fileScore(path.toLowerCase(), needle, terms)
+  return (path: string) => fileScore(path, needle, terms)
 }
 
-function fileScore(path: string, needle: string, terms: string[]) {
+function fileScore(original: string, needle: string, terms: string[]) {
+  const path = original.toLowerCase()
   if (path === needle) return 1300
   if (path.includes(needle)) {
     const base = path.slice(path.lastIndexOf('/') + 1)
@@ -57,6 +58,8 @@ function fileScore(path: string, needle: string, terms: string[]) {
   }
   if (terms.length < 2 || !terms.every((term) => path.includes(term))) return 0
   const words = path.split(/[^\p{L}\p{N}]+/u)
+  const expanded = original.replace(/(?<=[\p{Ll}\p{N}])(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}\p{Ll})/gu, ' ')
+  if (expanded !== original) words.push(...expanded.toLowerCase().split(/[^\p{L}\p{N}]+/u))
   return terms.every((term) => words.some((word) => word.startsWith(term))) ? 560 : 0
 }
 
