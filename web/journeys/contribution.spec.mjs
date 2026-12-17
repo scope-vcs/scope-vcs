@@ -7,6 +7,7 @@ import { after, afterEach, before, test } from 'node:test'
 import { chromium } from 'playwright'
 import { assertNoHorizontalOverflow, baseUrl, waitForClientHydration } from '../smoke/browser-smoke.mjs'
 import { serverFunctionName } from '../smoke/server-functions-smoke.mjs'
+import { within } from '../smoke/within.mjs'
 import {
   apiFetch, cliActor, closeSession, collaborators, provisionClerkUsers, signIn, signInThroughForm,
 } from './actors.mjs'
@@ -197,8 +198,20 @@ test('a merge of a head that moved is refused and the page shows the new head', 
   const { id, head } = await submitRequest(name, `${name}.txt`, 'first revision\n')
   const { page } = web.maintainer
   await openRequest(page, id)
-  await clickAfterHydration(page.getByRole('button', { name: 'Revisions' }))
-  const review = page.getByRole('button', { name: /^Mark reviewed/ })
+  const toggle = (expanded) => page.getByRole('button', { name: 'Revisions', exact: true, expanded })
+  const revisions = page.getByRole('region', { name: 'Request changes' })
+  async function openRevisions() {
+    if (!await toggle(true).isVisible()) await clickAfterHydration(toggle(false))
+    await toggle(true).waitFor()
+    await revisions.waitFor()
+  }
+  async function closeRevisions() {
+    await revisions.getByRole('searchbox', { name: 'Search revisions' }).press('Escape')
+    await revisions.waitFor({ state: 'hidden' })
+    await toggle(false).and(page.locator(':focus')).waitFor()
+  }
+  await openRevisions()
+  const review = revisions.getByRole('button', { name: /^Mark reviewed/ })
   await page.evaluate(() => {
     const write = Storage.prototype.setItem
     Storage.prototype.setItem = function (key, value) {
@@ -208,12 +221,12 @@ test('a merge of a head that moved is refused and the page shows the new head', 
     }
   })
   await review.click()
-  const warning = page.getByRole('region', { name: 'Request changes' }).getByRole('alert')
+  const warning = revisions.getByRole('alert')
   await warning.waitFor()
   await review.click()
-  await page.getByRole('button', { name: 'Reviewed on this device' }).waitFor()
+  await revisions.getByRole('button', { name: 'Reviewed on this device' }).waitFor()
   assert.equal(await warning.count(), 0)
-  await page.keyboard.press('Escape')
+  await closeRevisions()
   const merge = page.getByRole('button', { name: 'Merge', exact: true })
   await clickAfterHydration(merge)
   const dialog = page.getByRole('form', { name: 'Merge this request?' })
@@ -235,15 +248,14 @@ test('a merge of a head that moved is refused and the page shows the new head', 
   const viewport = page.viewportSize()
   await page.setViewportSize({ width: 375, height: 800 })
   await updated.waitFor()
-  await page.getByRole('button', { name: 'Revisions', exact: true }).click()
-  const revisions = page.getByRole('region', { name: 'Request changes' })
+  await openRevisions()
   await revisions.getByText('· Since your review').first().waitFor()
   const box = await revisions.boundingBox()
   const bounds = await page.getByRole('main').evaluate(node => ({ width: node.clientWidth, left: node.scrollLeft }))
   assert.equal(bounds.left, 0)
   assert.ok(box.x >= 0 && box.x + box.width <= bounds.width)
   assert.ok(box.y >= 0 && box.y + box.height <= 800)
-  await page.keyboard.press('Escape')
+  await closeRevisions()
   if (viewport) await page.setViewportSize(viewport)
 
   const bundle = await mkdtemp(join(workspace, 'presentation-'))
@@ -268,9 +280,46 @@ test('a merge of a head that moved is refused and the page shows the new head', 
   assert.equal(request.change.head_oid, latest)
 })
 
-test('signed-in private stack navigation preserves the pin across parent extension and hides names from a contributor', async () => {
-  const actor = cli.maintainer
-  await syncMain(actor)
+async function reviewPrivateMedia(page, requestId) {
+  async function decodeImage(locator) {
+    await locator.waitFor()
+    return within(locator.evaluate(async image => {
+      await image.decode()
+      return image.currentSrc
+    }), 30_000, `Failed to decode ${locator}`)
+  }
+  await clickAfterHydration(page.getByRole('button', { name: 'Expand photo retry-delivery.png' }))
+  const imageUrl = await decodeImage(page.getByRole('img', { name: 'retry-delivery.png' }))
+  await page.getByRole('button', { name: 'Close retry-delivery.png' }).click()
+
+  const expandVideo = page.getByRole('button', { name: 'Expand video three-retries.mp4' })
+  const posterUrl = await decodeImage(expandVideo.locator('img'))
+  await expandVideo.click()
+  const video = page.getByLabel('three-retries.mp4', { exact: true })
+  await video.waitFor()
+  const videoUrl = await within(video.evaluate(async player => {
+    await player.play()
+    await new Promise((resolve, reject) => {
+      player.addEventListener('error', () => reject(new Error(player.error.message)), { once: true })
+      function frame(_, { mediaTime }) {
+        if (mediaTime > 0) resolve()
+        else player.requestVideoFrameCallback(frame)
+      }
+      player.requestVideoFrameCallback(frame)
+    })
+    return player.currentSrc
+  }), 30_000, 'Private video did not play a frame')
+  await page.getByRole('button', { name: 'Close three-retries.mp4' }).click()
+
+  for (const url of [imageUrl, posterUrl, videoUrl]) {
+    assert.ok(url.startsWith(`${baseUrl}/api/media${repoPath}/${requestId}/`))
+    const denied = await web.contributor.page.request.get(url, { maxRedirects: 0 })
+    assert.equal(denied.status(), 404, 'A contributor must not be able to reuse a private media URL')
+  }
+}
+
+test('signed-in private stack navigation preserves the pin across parent extension and hides names and media from a contributor', async () => {
+  const actor = await cliActor(workspace, { handle: 'dev' })
   const parentName = `journey-stack-parent-${runId}`
   const childName = `journey-stack-child-${runId}`
   const parentTitle = `Private foundation ${runId}`
@@ -292,9 +341,13 @@ test('signed-in private stack navigation preserves the pin across parent extensi
     await writeFile(join(actor.repo, childPath), 'private follow-up\n')
     await actor.commit('Add private stack follow-up')
     await actor.scope('request', 'push')
+    const media = join(import.meta.dirname, '../../api/src/dev/seed/relay-media')
+    await actor.scope('request', 'edit', '--attach', join(media, 'retry-delivery.png'),
+      '--attach', join(media, 'three-retries.mp4'), '--wait')
     await actor.scope('request', 'submit', '--yes')
 
     await openRequest(page, childId)
+    await reviewPrivateMedia(page, childId)
     const dependency = page.getByRole('navigation', { name: 'Merge order' })
     const parentLink = dependency.getByRole('link', { name: parentTitle, exact: true })
     const stackToggle = page.getByRole('button', { name: 'Merge order', exact: true })
@@ -366,7 +419,6 @@ test('signed-in private stack navigation preserves the pin across parent extensi
     await page.setViewportSize({ width: 1280, height: 900 })
     if (childId) await actor.scope('request', 'close', '--request', childId, '--yes')
     await actor.scope('request', 'close', '--request', parentId, '--yes')
-    await syncMain(actor)
   }
 })
 

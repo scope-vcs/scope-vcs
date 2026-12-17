@@ -4,12 +4,14 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMMAND="${1:-all}"
 source "$ROOT/dev/dotenv.sh"
+source "$ROOT/dev/check-prereqs.sh"
 
 usage() {
   cat <<'EOF'
-usage: ./dev/check [all|guardrails|rust|contract|cli|web|ops|smoke|request-media]
+usage: ./dev/check [all|preflight|guardrails|rust|contract|cli|web|ops|smoke|request-media]
 
   all         run every non-browser check group this checkout includes (default)
+  preflight   check Python, PyYAML, and PostgreSQL server and dump/restore tools
   guardrails  check source rules, crate boundaries, and developer tooling
   rust        format, test, and lint the main Rust workspace
   contract    compare the generated API TypeScript contract with the checked-in files
@@ -19,6 +21,21 @@ usage: ./dev/check [all|guardrails|rust|contract|cli|web|ops|smoke|request-media
   smoke       run the browser smoke suite against an already running local stack
   request-media OWNER/REPO REQUEST_ID   verify saved Scope previews and playback with your CLI sign-in (needs web dependencies and Playwright Chromium)
 EOF
+}
+
+preflight() {
+  local status=0
+  if check_python; then
+    echo "Python with PyYAML: $(command -v python3)"
+  else
+    status=1
+  fi
+  if check_postgres pg_dump pg_restore; then
+    printf 'PostgreSQL tools ready. For direct tests, run export SCOPE_TEST_POSTGRES_BIN=%q\n' "$SCOPE_TEST_POSTGRES_BIN"
+  else
+    status=1
+  fi
+  return "$status"
 }
 
 guardrails() { ./dev/checks/policy; }
@@ -52,6 +69,7 @@ cd "$ROOT"
 
 case "$COMMAND" in
   all)
+    preflight
     guardrails
     rust
     contract
@@ -63,6 +81,7 @@ case "$COMMAND" in
       echo "Skipped operations checks: this checkout does not include deploy/."
     fi
     ;;
+  preflight) preflight ;;
   guardrails) guardrails ;;
   rust) rust ;;
   contract) contract ;;
