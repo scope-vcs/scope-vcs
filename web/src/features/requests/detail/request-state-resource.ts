@@ -1,14 +1,20 @@
 import type { RequestChildrenPageResponse, RequestDetailResponse, RequestPresentation, RequestStateResponse } from '../../../api/types.generated'
 import { createRepoResource, repoResourceKey } from '../../repo-detail/repo-resource'
+import { replaceEqualDeep } from '../../../lib/structural-sharing'
 import { resourceErrorMessage } from '../../../lib/use-cached-resource'
 
 export type RequestStateValue = { presentation?: RequestPresentation | null; state: RequestStateResponse | null; childrenPages?: number; childrenError?: string | null }
 
 export const requestStateResource = createRepoResource<RequestStateValue>({
-  invalidatedBy: ['request', 'requestTimeline', 'checks'],
-  affectedBy: ({ requestId }, key, { snapshot }) => {
+  invalidatedBy: ['request', 'requestTimeline', 'requestDiscussion', 'checks'],
+  affectedBy: ({ requestId, topic, workflowRunsOnly }, key, { snapshot }) => {
+    if (workflowRunsOnly && !snapshot.pending) {
+      return Boolean(snapshot.value?.state?.checks.checks.some(check => check.status !== null))
+    }
+    if (requestId === undefined || key[0] === requestId) return true
+    if (topic === 'requestDiscussion') return false
+    if (snapshot.pending) return true
     const detail = snapshot.value?.state?.detail
-    if (requestId === undefined || key[0] === requestId || detail?.author_record || snapshot.pending) return true
     return Boolean(detail && requestsShownWith(detail).some((shown) => shown?.id === requestId))
   },
   maxEntries: 16,
@@ -46,8 +52,13 @@ export async function loadRequestStateValue(
 }
 
 export async function reloadRequestStateValue(identity: string, load: (signal: AbortSignal) => Promise<RequestStateValue>, loadChildren: ((cursor: string, signal: AbortSignal) => Promise<RequestChildrenPageResponse>) | undefined, signal: AbortSignal) {
-  const pages = requestStateResource.peek(identity)?.childrenPages ?? 1
+  const previous = requestStateResource.peek(identity)
+  const pages = previous?.childrenPages ?? 1
   let value: RequestStateValue = { ...await load(signal), childrenPages: 1, childrenError: null }
+  const revision = value.state?.auto_merge.revision_id
+  if (value.presentation === undefined && revision && previous?.state?.auto_merge.revision_id === revision) {
+    value.presentation = previous.presentation
+  }
   for (let page = 1; page < pages && loadChildren; page++) {
     const cursor = value.state?.detail.stack_navigation.children.next_cursor
     if (!cursor) break
@@ -58,7 +69,7 @@ export async function reloadRequestStateValue(identity: string, load: (signal: A
       return { ...value, childrenError: resourceErrorMessage(error, 'Children are unavailable.') }
     }
   }
-  return value
+  return replaceEqualDeep(previous, value)
 }
 
 export async function loadMoreRequestChildren(identity: string, load: (cursor: string, signal: AbortSignal) => Promise<RequestChildrenPageResponse>) {

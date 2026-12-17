@@ -21,14 +21,14 @@ export function useRequestQueue(
   const current = useCachedResource({ enabled, identity, version, load, resource: requestQueueResource, fallbackError: 'Could not load requests.' })
   const expiry = current.value ? nextRequestAttentionAt(current.value.pages) : null
   useEffect(() => {
-    if (!scope || !identity || expiry === null) return
+    if (!enabled || !scope || !identity || expiry === null) return
     const delay = Math.max(0, expiry * 1000 - Date.now()) + 100
     const timer = window.setTimeout(
       () => invalidateRepoResources(scope, [{ topic: 'requestList' }]),
       Math.min(delay, 2_147_483_647),
     )
     return () => window.clearTimeout(timer)
-  }, [expiry, identity, scope])
+  }, [enabled, expiry, identity, scope])
   return current
 }
 
@@ -48,7 +48,7 @@ export function useSelectedQueueItem(
   params: RepoParams,
   view: ViewId,
   version: string,
-  maintainer: boolean,
+  searchMissing: boolean,
   visiblePages?: RequestQueuePages,
 ) {
   const item = findItem(pages, selectedId) ?? findItem(visiblePages, selectedId)
@@ -60,7 +60,7 @@ export function useSelectedQueueItem(
   )
   const detail = current?.state?.detail
   const request = detail?.request
-  const missing = maintainer && !item && pages && (
+  const missing = searchMissing && !item && pages && (
     pages.active.next_cursor ?? pages.unclaimed.next_cursor ?? pages.set_aside.next_cursor
   )
   const search = missing && request?.state === 'Open' ? Array.from(request.title).slice(0, QUEUE_SEARCH_LIMIT).join('') : null

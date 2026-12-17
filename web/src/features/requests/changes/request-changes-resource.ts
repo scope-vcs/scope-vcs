@@ -21,7 +21,7 @@ export function retainPinnedRequestChanges(
   revisions: RequestRevisionListResponse,
 ) {
   const identity = requestChangesSelectionIdentity(scope, requestId, pin.revision, pin.commit, pin.comparison)
-  requestChangesResource.seed(identity, revisions)
+  if (!requestChangesResource.isCurrent(identity)) requestChangesResource.write(identity, revisions)
 }
 
 export function requestChangesQuery(

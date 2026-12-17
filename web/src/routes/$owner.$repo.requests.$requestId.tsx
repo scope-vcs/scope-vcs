@@ -7,8 +7,6 @@ import { RequestStateProvider, useRequestState } from '@/features/requests/detai
 import { requestParamsForRoute } from '@/features/requests/detail/request-route-data'
 import { loadRequestStateValue, requestStateIdentity } from '@/features/requests/detail/request-state-resource'
 import {
-  loadRequestAttachmentValue,
-  requestAttachmentResource,
   requestAttachmentResourceIdentity,
   warmRequestAttachments,
 } from '@/features/requests/attachments/request-attachment-resource'
@@ -17,7 +15,7 @@ import { repoChangeGeneration } from '@/features/repo-detail/repo-resource'
 import { repoResourceScope } from '@/features/repo-detail/repo-resource-scope'
 import type { RequestParams } from '@/api/types'
 import { getCurrentViewerId } from '@/lib/viewer-state'
-import { loadRequestAttachmentsForViewer, requestAttachmentActions } from '@/routes/-request-attachment-actions'
+import { loadRequestAttachmentsForViewer } from '@/routes/-request-attachment-actions'
 import {
   loadRequestChildrenForViewer,
   loadRequestState,
@@ -54,13 +52,17 @@ export const Route = createFileRoute('/$owner/$repo/requests/$requestId')({
     const viewerId = answered ? answered.viewerId : activeViewerId ?? null
     const scope = repoResourceScope(live.repo, viewerId)
     const attachmentsIdentity = requestAttachmentResourceIdentity(scope, data.request_id)
-    const attachments = started
-      ? started.attachments
-      : requestAttachmentResource.isCurrent(attachmentsIdentity) ? null : startRequestAttachments(data)
+    if (!started || unchanged()) {
+      warmRequestAttachments(attachmentsIdentity, async (signal) => {
+        const loaded = await (started?.attachments ?? loadRequestAttachmentsForViewer({ data, signal }))
+        if (loaded.viewerId !== viewerId) throw new Error('The account changed while loading attachments.')
+        return { attachments: loaded.attachments, limits: loaded.limits, mediaCacheKey: loaded.mediaCacheKey }
+      })
+    }
     const discussionAvailable = showsDiscussion
       ? loadRequestDiscussionRoute(data, scope, viewerId, deps.discussion, unchanged() ? started?.discussion : undefined)
       : undefined
-    const { state } = await loadRequestStateValue(
+    await loadRequestStateValue(
       requestStateIdentity(scope, data.request_id),
       answered && unchanged()
         ? () => Promise.resolve({ state: answered.state, presentation: answered.presentation })
@@ -69,18 +71,6 @@ export const Route = createFileRoute('/$owner/$repo/requests/$requestId')({
           : (signal) => loadRequestStateForViewer(data, viewerId, signal),
       (cursor, signal) => loadRequestChildrenForViewer({ ...data, cursor }, viewerId, signal),
     )
-    if (state && attachments && unchanged()) {
-      warmRequestAttachments(attachmentsIdentity, async (signal) => {
-        const loaded = await attachments
-        return loaded.viewerId === viewerId
-          ? {
-            attachments: loaded.attachments,
-            limits: loaded.limits,
-            mediaCacheKey: loaded.mediaCacheKey,
-          }
-          : loadRequestAttachmentValue(requestAttachmentActions, data, signal)
-      })
-    }
     return { scope, viewerId, discussionAvailable }
   },
   pendingComponent: RequestRoutePending,
@@ -90,18 +80,13 @@ export const Route = createFileRoute('/$owner/$repo/requests/$requestId')({
 function startRequestPageLoads(data: RequestParams, showsDiscussion: boolean, discussionId: string | undefined) {
   const started = {
     state: loadRequestState({ data }),
-    attachments: startRequestAttachments(data),
+    attachments: loadRequestAttachmentsForViewer({ data }),
     discussion: showsDiscussion ? loadRequestDiscussionFirstPage(data, discussionId) : undefined,
   }
   void started.state.catch(() => {})
+  void started.attachments.catch(() => {})
   void started.discussion?.catch(() => {})
   return started
-}
-
-function startRequestAttachments(data: RequestParams) {
-  const attachments = loadRequestAttachmentsForViewer({ data })
-  void attachments.catch(() => {})
-  return attachments
 }
 
 function RequestRoutePending() {

@@ -16,9 +16,11 @@ import { EmptyState } from '@/components/empty-state'
 import { PageContent } from '@/components/page-header'
 import { Button } from '@/components/ui/button'
 import { Link } from '@tanstack/react-router'
+import { toast } from 'sonner'
 import { ShieldQuestion, CirclePlay } from 'lucide-react'
 import {
   type ReactNode,
+  useEffect,
   useMemo,
   useState,
   useId,
@@ -101,6 +103,7 @@ export function RequestUnavailablePage({ params }: { params: RepoParams }) {
 }
 
 type RequestDetailPageProps = {
+  focusedDiscussionId?: string
   presentation: RequestPresentation | null
   preview: boolean
   approveChecks: (expectedHeadOid: string) => Promise<RequestChecksResponse>
@@ -149,6 +152,11 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
     viewerId,
   } = props
   const [childrenLoading, setChildrenLoading] = useState(false)
+  useEffect(() => {
+    if (!stateError) return
+    const id = toast.error(stateError, { duration: Infinity })
+    return () => { toast.dismiss(id) }
+  }, [stateError])
   const loadChildren = async () => {
     if (childrenLoading) return
     setChildrenLoading(true)
@@ -268,15 +276,16 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
       viewerId={viewerId ?? 'anonymous'}
     >
       <Entrance>
-        {requestActions.error || autoMerge.error || stateError ? (
+        {requestActions.error || autoMerge.error ? (
           <p
             className="border-b border-border px-(--app-inset) py-2 text-sm text-danger-strong"
             role="alert"
           >
-            {requestActions.error ?? autoMerge.error ?? stateError}
+            {requestActions.error ?? autoMerge.error}
           </p>
         ) : null}
         <PresentationView
+          focusedDiscussionId={props.focusedDiscussionId}
           key={props.preview ? request.change?.head_oid : undefined}
           request={request}
           params={params}

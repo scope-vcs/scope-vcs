@@ -3,6 +3,7 @@ import test from 'node:test'
 import {
   consumeFreshRequestDiscussion,
   loadRequestDiscussionState,
+  markRequestDiscussionFresh,
 } from './request-discussion-cache'
 import { invalidateRepoResources } from '../../repo-detail/repo-resource'
 import { discussion } from './request-discussion-test-fixtures'
@@ -32,4 +33,14 @@ test('a discussion is not fresh once its load is old or a timeline change arrive
   const unrelated = await loadRequestDiscussionState(async () => page, () => 1_000)
   invalidateRepoResources('scope', [{ topic: 'summary' }])
   assert.equal(consumeFreshRequestDiscussion(unrelated.epoch, 1_000), true)
+})
+
+test('a view that unmounts caught up skips catch-up on a quick remount until the timeline changes', async () => {
+  const state = await loadRequestDiscussionState(async () => page, () => 1_000)
+  assert.equal(consumeFreshRequestDiscussion(state.epoch, 1_000), true)
+  markRequestDiscussionFresh(state.epoch, 2_000)
+  assert.equal(consumeFreshRequestDiscussion(state.epoch, 3_000), true)
+  markRequestDiscussionFresh(state.epoch, 3_000)
+  invalidateRepoResources('scope', [{ topic: 'requestDiscussion', requestId: 'request-1' }])
+  assert.equal(consumeFreshRequestDiscussion(state.epoch, 3_500), false, 'activity while unmounted is caught up')
 })

@@ -6,7 +6,7 @@ import { useNavigate, useSearch } from '@tanstack/react-router'
 import { Layers, ChevronDown, CircleAlert, GitPullRequest } from 'lucide-react'
 import { Fragment, useId, useLayoutEffect, useRef, type CSSProperties } from 'react'
 import { shortOid } from '@/lib/short-oid'
-import { useRequestWorkspace } from '../workspace/request-workspace-context'
+import { useRequestWorkspaceQueue } from '../workspace/request-workspace-context'
 import { useRevealSelection } from '../workspace/use-reveal-selection'
 import { reviewStack } from '../workspace/review-stack'
 import { requestMergeabilityLabel } from './request-labels'
@@ -82,7 +82,7 @@ function RequestStackTree({ detail, params, error, loading, onMore }: {
   error?: string | null
 }) {
   const { request, stack_navigation: navigation } = detail
-  const rows = reviewStack(detail, useRequestWorkspace()?.pages)
+  const rows = reviewStack(detail, useRequestWorkspaceQueue()?.pages)
   const panel = useRef<HTMLElement>(null)
   useRevealSelection(panel, 'open', request.id)
   useLayoutEffect(() => {

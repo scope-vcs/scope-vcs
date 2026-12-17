@@ -3,12 +3,17 @@ import { Play, Square } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useThemeType } from '@/lib/use-theme-type'
 import { readPresentationOrigin } from '@/lib/presentation-runtime'
+import { createBoundedCache } from '@/lib/bounded-cache'
+import { onViewerChange } from '@/lib/viewer-state'
 
 const palette = [
   'background', 'card', 'secondary', 'muted', 'muted-foreground', 'foreground',
   'border', 'border-strong', 'success', 'success-strong', 'success-soft', 'success-border',
   'accent', 'warning', 'warning-soft', 'danger', 'danger-soft', 'info-strong',
 ]
+
+const measuredHeights = createBoundedCache<string, number>({ maxEntries: 16 })
+onViewerChange(() => measuredHeights.clear())
 
 const origin = readPresentationOrigin()
 export const demosEnabled = import.meta.env.DEV || Boolean(origin)
@@ -39,6 +44,7 @@ export function RequestDemo({ name, source, featured }: {
   const { playing, error, start, stop } = featured ?? local
   const failed = useEffectEvent((reason: string) => stop(reason))
   const frame = useRef<HTMLIFrameElement>(null)
+  const height = measuredHeights.peek(source)
   useEffect(() => {
     const element = frame.current
     if (!element) return
@@ -51,7 +57,11 @@ export function RequestDemo({ name, source, featured }: {
       clearTimeout(timer)
       if (data === 'overflow') failed('The demo is wider than this view.')
       else if (typeof data !== 'number' || !Number.isFinite(data) || data < 1 || data > 2400) failed('The demo could not be displayed.')
-      else element.style.height = Math.max(60, data + 2) + 'px'
+      else {
+        const next = Math.max(60, data + 2)
+        measuredHeights.set(source, next)
+        element.style.height = next + 'px'
+      }
     }
     let loaded = false
     element.onload = () => {
@@ -76,7 +86,7 @@ export function RequestDemo({ name, source, featured }: {
           </Button>
         </figcaption>
       )}
-      {playing && <iframe key={theme + source} ref={frame} title={name + ' demo'} sandbox="allow-scripts" referrerPolicy="no-referrer" />}
+      {playing && <iframe key={theme + source} ref={frame} style={height ? { height } : undefined} title={name + ' demo'} sandbox="allow-scripts" referrerPolicy="no-referrer" />}
       {error && <p role="alert">{error}</p>}
       {!playing && !error && <p>Interactive example from the request author. Use sample data only.</p>}
     </figure>

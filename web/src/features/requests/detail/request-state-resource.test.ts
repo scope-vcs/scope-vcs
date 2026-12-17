@@ -27,6 +27,25 @@ test('navigation and reopening share the complete request snapshot in the viewer
   assert.equal((requestStateResource.getSnapshot(identity).error as Error).message, 'offline')
 })
 
+test('a presentation survives a failed lookup only for the same visible revision', async () => {
+  const presentation = { html: '<section>Review</section>', demos: {} }
+  const original = await loadRequestStateValue(identity, async () => ({ state: state(), presentation }))
+  requestStateResource.invalidate(identity)
+  const retained = await loadRequestStateValue(identity, async () => ({ state: state(), presentation: undefined }))
+  assert.equal(retained, original)
+
+  const next = state()
+  next.auto_merge.revision_id = 'next'
+  requestStateResource.invalidate(identity)
+  const changed = await loadRequestStateValue(identity, async () => ({ state: next, presentation: undefined }))
+  assert.equal(changed.presentation, undefined)
+
+  requestStateResource.write(identity, original)
+  requestStateResource.invalidate(identity)
+  const cleared = await loadRequestStateValue(identity, async () => ({ state: state(), presentation: null }))
+  assert.equal(cleared.presentation, null)
+})
+
 for (const kind of [
   { RequestStateChanged: { request_id: 'request', view: 'public' } },
   { RequestTimelineChanged: { request_id: 'request', view: 'public', discussion_id: 'discussion', through_position: 2 } },
@@ -42,15 +61,31 @@ for (const kind of [
   })
 }
 
-test('another request ending refreshes a retained snapshot that shows its author record', () => {
+test('author records refresh on lifecycle changes but not on another request’s live activity', () => {
   const other = requestStateIdentity('viewer-access', 'other')
   const shown = state()
   shown.detail.author_record = { kind: 'first_request' }
   requestStateResource.write(identity, { state: shown })
   requestStateResource.write(other, { state: state() })
+  invalidateRepoResources('viewer-access', topicsOf(event({ RequestTimelineChanged: { request_id: 'elsewhere', view: 'public', discussion_id: 'discussion', through_position: 2 } })))
+  assert.equal(requestStateResource.getSnapshot(identity).stale, false, 'another discussion cannot change the author record')
   invalidateRepoResources('viewer-access', topicsOf(event({ RequestStateChanged: { request_id: 'elsewhere', view: 'public' } })))
+  assert.equal(requestStateResource.getSnapshot(identity).stale, false)
+  invalidateRepoResources('viewer-access', topicsOf(event({ RepositoryChanged: { reason: 'request-closed' } })))
   assert.equal(requestStateResource.getSnapshot(identity).stale, true)
-  assert.equal(requestStateResource.getSnapshot(other).stale, false)
+})
+
+test('workflow imports refresh run links only where check results exist', () => {
+  const withoutChecks = state()
+  withoutChecks.checks.checks = []
+  const other = requestStateIdentity('viewer-access', 'other')
+  requestStateResource.write(identity, { state: withoutChecks })
+  requestStateResource.write(other, { state: state() })
+  invalidateRepoResources('viewer-access', topicsOf(event('GitHubWorkflowRunsChanged')))
+  assert.equal(requestStateResource.getSnapshot(identity).stale, false)
+  assert.equal(requestStateResource.getSnapshot(other).stale, true)
+  invalidateRepoResources('viewer-access', topicsOf(event({ RequestStateChanged: { request_id: 'request', view: 'public' } })))
+  assert.equal(requestStateResource.getSnapshot(identity).stale, true)
 })
 
 for (const place of ['resolves', 'resolved_by', 'close_named'] as const) {

@@ -56,12 +56,19 @@ export async function loadRequestDiscussionState(
   const page = await load()
   if (!page) throw new Error('Discussion is unavailable.')
   const state = requestDiscussionState(page)
-  const loadedAtMs = now()
-  for (const [epoch, fresh] of freshLoads) {
-    if (loadedAtMs - fresh.loadedAtMs >= FRESH_DISCUSSION_MS) freshLoads.delete(epoch)
-  }
-  freshLoads.set(state.epoch, { loadedAtMs, timeline })
+  rememberFresh(state.epoch, timeline, now())
   return state
+}
+
+function rememberFresh(epoch: number, timeline: number, loadedAtMs: number) {
+  for (const [retained, fresh] of freshLoads) {
+    if (loadedAtMs - fresh.loadedAtMs >= FRESH_DISCUSSION_MS) freshLoads.delete(retained)
+  }
+  freshLoads.set(epoch, { loadedAtMs, timeline })
+}
+
+export function markRequestDiscussionFresh(epoch: number, now = Date.now()) {
+  rememberFresh(epoch, repoTimelineGeneration(), now)
 }
 
 export function consumeFreshRequestDiscussion(epoch: number, now = Date.now()) {

@@ -20,7 +20,7 @@ import { useViewingAs } from '../../repo-detail/use-viewing-as'
 import { useRepoViews } from '../../repo-detail/repo-layout-context'
 import { authorRecordSummary } from './request-author-record-model'
 import { requestAuthorRoleLabel, requestViewLabel } from './request-labels'
-import { useRequestWorkspace } from '../workspace/request-workspace-context'
+import { useRequestWorkspace, useRequestWorkspaceQueue } from '../workspace/request-workspace-context'
 import { DetailsRow, detailsRowClass } from './request-details-layout'
 import { requestShowsInvitees } from './request-lifecycle-model'
 import { RequestInvitees } from './request-invitees'
@@ -57,7 +57,8 @@ export function RequestDetailsMenu(props: RequestDetailsProps) {
 function RequestDetails({ actions, children, loadRatings, onRate, params, ratingDraft, ratingsIdentity, detail }: RequestDetailsProps & { ratingDraft: RatingDraft }) {
   const { request } = detail
   const workspace = useRequestWorkspace()
-  const attention = workspace?.selected?.request.id === request.id ? workspace.selected.attention : null
+  const selected = useRequestWorkspaceQueue()?.selected
+  const attention = selected?.request.id === request.id ? selected.attention : null
   const claimAction = attention?.can_claim ? 'claim' : attention?.can_release ? 'release' : null
   const views = useRepoViews()
   const { view, options, select } = useViewingAs()

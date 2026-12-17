@@ -165,7 +165,7 @@ function RequestChangesRoute() {
     [search.revision, selection?.commit, selection?.revision, query.comparison],
   )
   useEffect(() => {
-    if (!pin || !scope || !revisions) return
+    if (!pin || !scope || !revisions || resource.error !== null || resource.refreshing) return
     retainPinnedRequestChanges(scope, requestId, { ...pin, comparison: query.comparison }, revisions)
     void navigate({
       params,
@@ -174,7 +174,7 @@ function RequestChangesRoute() {
       search: (current) => ({ ...current, ...pin }),
       to: '/$owner/$repo/requests/$requestId/changes',
     })
-  }, [navigate, params, pin, requestId, revisions, scope, query.comparison])
+  }, [navigate, params, pin, query.comparison, requestId, resource.error, resource.refreshing, revisions, scope])
 
   if (!page.state) return null
   const review = reviewRevisionFor(page.state, page.identity, live.repo.access.actor === 'Public')

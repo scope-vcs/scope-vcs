@@ -134,8 +134,6 @@ export function GitHubWorkflowRunsPage({
             startRunListTiming(event, failure.key)
             prepareRun(failureIndex)
           }}
-          onFocus={() => prepareRun(failureIndex)}
-          onPointerEnter={() => prepareRun(failureIndex)}
           params={{ ...params, runId: failure.key }}
           search={{ workflow: workflow ?? undefined }}
           title={`${failure.name} · ${failure.commit}`}
@@ -266,8 +264,6 @@ function GitHubWorkflowRunItem({ params, returning, row, workflow, onOpen }: {
           startRunListTiming(event, row.key)
           onOpen()
         }}
-        onFocus={onOpen}
-        onPointerEnter={onOpen}
         params={{ ...params, runId: row.key }}
         search={{ workflow: workflow ?? undefined }}
         to="/$owner/$repo/runs/$runId"
@@ -289,6 +285,7 @@ function GitHubWorkflowRunItem({ params, returning, row, workflow, onOpen }: {
           <Link
             className={cn(RUN_LINK_CLASS, 'relative underline decoration-muted-foreground/40')}
             params={{ ...params, requestId: row.requestId }}
+            preload={false}
             title="Open the request"
             to="/$owner/$repo/requests/$requestId"
           >

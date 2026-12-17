@@ -45,7 +45,8 @@ function firstDemo(nodes: LayoutNode[]): string | undefined {
   return 'tag' in first ? firstDemo(first.children) : undefined
 }
 
-export function PresentationView({ presentation, preview, slots, params, request, notices, showChecks, children }: {
+export function PresentationView({ focusedDiscussionId, presentation, preview, slots, params, request, notices, showChecks, children }: {
+  focusedDiscussionId?: string
   presentation: RequestPresentation | null
   preview: boolean
   slots: Slots
@@ -59,6 +60,11 @@ export function PresentationView({ presentation, preview, slots, params, request
   const [local, setLocal] = useState<RequestPresentation | null>(null)
   const [error, setError] = useState('')
   const [expanded, setExpanded] = useState<{ compose: boolean } | false>()
+  const [focus, setFocus] = useState(focusedDiscussionId)
+  if (focus !== focusedDiscussionId) {
+    setFocus(focusedDiscussionId)
+    setExpanded(undefined)
+  }
   const panel = useRef<HTMLElement>(null)
   const opener = useRef<HTMLElement | null>(null)
   const layout = preview ? local : presentation
@@ -70,7 +76,7 @@ export function PresentationView({ presentation, preview, slots, params, request
   const featured = !standard && layout && Object.keys(layout.demos).length === 1 ? firstDemo(parsed.nodes) : undefined
   const playback = useDemoPlayback(featured ? layout?.demos[featured] : undefined)
   const inlineDiscussion = parsed?.has('discussion') ?? false
-  const open = expanded === undefined ? inlineDiscussion : Boolean(expanded)
+  const open = expanded === undefined ? inlineDiscussion || Boolean(focusedDiscussionId) : Boolean(expanded)
   const canAsk = request.permissions.can_open_discussion && request.state !== 'Closed' && request.state !== 'Merged'
 
   function toggleView() {

@@ -155,7 +155,8 @@ function RequestDiscussionLayout() {
 
   const detail = (
     <RequestDetailPage
-      presentation={discussion || page.error ? null : page.presentation}
+      focusedDiscussionId={discussion}
+      presentation={page.presentation}
       preview={preview === 'presentation'}
       key={page.identity}
       approveChecks={(expectedHeadOid) =>

@@ -14,11 +14,11 @@ export const loadRequestState = createServerFn({ method: 'GET' })
     const [{ userId }, state, layout] = await Promise.all([
       auth(),
       loadOptionalResource(() => loadRequestStateForRequest(data, getRequest().signal)),
-      loadPresentationForRequest(data, getRequest().signal).catch(() => null),
+      loadOptionalResource(() => loadPresentationForRequest(data, getRequest().signal)).catch(() => undefined),
     ])
     const presentation = state && layout && layout.revision_id === state.auto_merge.revision_id
       ? layout.presentation : null
-    return { state, presentation, viewerId: userId }
+    return { state, presentation: state && layout === undefined ? undefined : presentation, viewerId: userId }
   })
 
 export async function requestStateForViewer(

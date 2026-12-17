@@ -17,6 +17,7 @@ import { Outlet, createFileRoute } from '@tanstack/react-router'
 export const Route = createFileRoute('/$owner/$repo/requests')({
   loaderDeps: ({ search }) => ({ view: search.view }),
   loader: ({ deps, params }) => {
+    if ('requestId' in params && params.requestId) return
     void warmRequestsPageQueue({ owner: params.owner, repo: params.repo }, deps.view).catch(() => {})
   },
   errorComponent: RepoContentError,
