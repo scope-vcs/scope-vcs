@@ -378,7 +378,9 @@ async fn native_vcs_rejects_protected_and_hidden_paths_by_rule_alone() {
     for (view, bearer, path) in [
         ("public", member(), "/.scope/config.json"),
         ("public", member(), "/AGENTS.md"),
-        ("private", owner(), "/AGENTS.md"),
+        ("public", owner(), "/AGENTS.md"),
+        ("private", owner(), "/agents.md"),
+        ("private", owner(), "/docs/AGENTS.md"),
         ("private", owner(), "/docs/CLAUDE.md"),
         ("private", owner(), "/.scope/config.json"),
     ] {
@@ -397,6 +399,47 @@ async fn native_vcs_rejects_protected_and_hidden_paths_by_rule_alone() {
         .post("prepare", "private", Some(&owner()), &duplicate)
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn full_view_maintainer_can_edit_root_instructions_but_cannot_substitute_a_symlink() {
+    let native = native().await;
+    let maintainer = add_test_member(
+        &native.state,
+        ("user_full_pusher", "full-pusher", "full-pusher@example.com"),
+        member_permissions(true, false),
+    )
+    .await;
+    native
+        .push_files(
+            "private",
+            &maintainer,
+            &[("/AGENTS.md", b"Review existing patterns")],
+        )
+        .await;
+    assert_eq!(
+        native.main_file("/AGENTS.md").await.unwrap(),
+        b"Review existing patterns"
+    );
+
+    let ticket = native
+        .prepare("private", &maintainer, &[upsert("/AGENTS.md", b"x")])
+        .await;
+    let mut link = upsert("/AGENTS.md", b"x");
+    if let DeltaOp::Upsert { mode, .. } = &mut link {
+        *mode = FileMode::Symlink;
+    }
+    let (status, body) = native
+        .apply_raw(
+            "private",
+            &maintainer,
+            ticket.ticket_id,
+            &[link],
+            vec![upload(b"x")],
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(String::from_utf8_lossy(&body).contains("maintainer-controlled"));
 }
 
 #[tokio::test]

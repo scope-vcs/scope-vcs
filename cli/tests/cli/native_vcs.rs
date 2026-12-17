@@ -283,16 +283,13 @@ fn workspace_status_reports_changes_protected_paths_and_leaks() {
         changes,
         [
             "added /.scope/notes.md private true",
-            "modified /AGENTS.md public true",
+            "modified /AGENTS.md public false",
             "modified /README.md public false",
             "deleted /docs/old.md public false",
             "added /src/leak.ts public false",
         ]
     );
-    assert_eq!(
-        paths(&status["protected_paths"]),
-        ["/.scope/notes.md", "/AGENTS.md"]
-    );
+    assert_eq!(paths(&status["protected_paths"]), ["/.scope/notes.md"]);
     assert_eq!(status["dependency_analysis"], "complete");
     assert_eq!(
         status["dependency_leaks"],
@@ -307,7 +304,8 @@ fn workspace_status_reports_changes_protected_paths_and_leaks() {
 
     let stderr = harness.failure(&private, &["workspace", "push", "-m", "blocked"]);
     assert!(stderr.contains("local policy blocks this push"), "{stderr}");
-    assert!(stderr.contains("/AGENTS.md"), "{stderr}");
+    assert!(stderr.contains("/.scope/notes.md"), "{stderr}");
+    assert!(!stderr.contains("/AGENTS.md"), "{stderr}");
     assert!(
         !harness
             .take_log()
@@ -373,6 +371,26 @@ fn workspace_sync_applies_a_remote_delta_in_one_round_trip() {
     let status = harness.run(&private, &["workspace", "status"]);
     assert_eq!(status["changes"].as_array().unwrap().len(), 1, "{status}");
     assert_eq!(status["frontier"], json!({"private": 2, "public": 2}));
+}
+
+#[test]
+fn workspace_push_accepts_root_guidance_only_in_the_full_view() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    harness.run(
+        &private,
+        &["workspace", "add", "../public", "--view", "public"],
+    );
+    let public = private.parent().unwrap().join("public");
+    let push = ["workspace", "push", "-m", "Update guidance"];
+    fs::write(public.join("AGENTS.md"), "wrong view").unwrap();
+    assert!(harness.failure(&public, &push).contains("/AGENTS.md"));
+    fs::write(private.join("AGENTS.md"), "Review existing patterns").unwrap();
+    harness.run(&private, &push);
+    assert_eq!(
+        harness.repo.lock().unwrap().content("/AGENTS.md").unwrap(),
+        "Review existing patterns"
+    );
 }
 
 #[test]

@@ -276,6 +276,23 @@ async fn native_vcs_commits_advance_each_zone_and_track_last_modified_paths() {
 }
 
 #[tokio::test]
+async fn agent_instruction_commit_rechecks_the_writer_before_publishing() {
+    let store = store_with_repo().await;
+    let vcs = store.native_vcs();
+    let mut change = commit(
+        vec![zone_commit(
+            "public",
+            0,
+            vec![upsert("/AGENTS.md", b"rules")],
+        )],
+        vec![inline("public", b"rules")],
+    );
+    change.author_id = "removed-member".into();
+    let error = vcs.commit_push(change, None).await.err().unwrap();
+    assert_eq!(error.kind, PostgresErrorKind::PermissionDenied);
+}
+
+#[tokio::test]
 async fn native_vcs_rejects_stale_heads_and_missing_deletes() {
     let store = store_with_repo().await;
     let vcs = store.native_vcs();

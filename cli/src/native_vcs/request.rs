@@ -31,7 +31,7 @@ pub(crate) fn push_request_revision(
         workspace.marker.save(&workspace.root, &workspace.store)?;
         return Ok(None);
     }
-    enforce_policy(workspace, &workspace.marker.view, &scanned.changes)?;
+    enforce_policy(workspace, scope_vcs::WriteTarget::Request, &scanned.changes)?;
     let staged = stage(workspace, &scanned.changes)?;
     let uploaded_objects = staged
         .ops
