@@ -334,6 +334,79 @@ async fn presentation_writes_require_separate_consent_and_an_explicit_replacemen
 }
 
 #[tokio::test]
+async fn home_writes_require_home_consent_an_explicit_target_and_an_explicit_clear() {
+    const PUBLISHER: &str = "Bearer oat_home";
+    let (state, app) = signed_in_app().await;
+    let resource = public_mcp_resource().unwrap();
+    grant(
+        &state,
+        OWNER_AGENT,
+        TEST_CLERK_USER_ID,
+        &["read", "presentation:publish"],
+        &resource,
+    );
+    grant(
+        &state,
+        PUBLISHER,
+        TEST_CLERK_USER_ID,
+        &["home:publish"],
+        &resource,
+    );
+    grant(
+        &state,
+        OUTSIDER_AGENT,
+        OUTSIDER_ID,
+        &["home:publish"],
+        &resource,
+    );
+    let call = async |agent: &str, name: &str, args: Value| {
+        let response = rpc(&app, Some(agent), legacy_call(name, args)).await;
+        expect_json(response, StatusCode::OK).await["result"].clone()
+    };
+    let target = json!({"repo": TEST_REPO_ID, "target": "repository"});
+    let mut args = target.clone();
+    args["expected_version"] = json!(0);
+    args["html"] = json!("<scope-files/>");
+    let denied = rpc(
+        &app,
+        Some(OWNER_AGENT),
+        legacy_call("home_publish", args.clone()),
+    )
+    .await;
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    assert!(challenge(&denied).contains(r#"scope="home:publish""#));
+    assert_eq!(
+        call(OUTSIDER_AGENT, "home_publish", args.clone()).await["isError"],
+        true
+    );
+
+    args.as_object_mut().unwrap().remove("target");
+    assert_eq!(
+        call(PUBLISHER, "home_publish", args.clone()).await["isError"],
+        true
+    );
+    args["target"] = target["target"].clone();
+    let saved = call(PUBLISHER, "home_publish", args.clone()).await;
+    assert_eq!(saved["isError"], false, "{saved}");
+    args["expected_version"] = saved["structuredContent"]["version"].clone();
+    let html = args.as_object_mut().unwrap().remove("html").unwrap();
+    assert_eq!(
+        call(PUBLISHER, "home_publish", args.clone()).await["isError"],
+        true
+    );
+    let shown = call(OWNER_AGENT, "home_show", target.clone()).await;
+    assert_eq!(shown["structuredContent"]["html"], html);
+    assert!(shown["structuredContent"]["content_warning"].is_string());
+
+    args["html"] = Value::Null;
+    let cleared = call(PUBLISHER, "home_publish", args).await;
+    assert_eq!(cleared["isError"], false, "{cleared}");
+    let shown = call(OWNER_AGENT, "home_show", target).await;
+    assert_eq!(shown["isError"], false, "{shown}");
+    assert!(shown["structuredContent"]["html"].is_null());
+}
+
+#[tokio::test]
 async fn request_diff_sends_hunks_and_explains_revisions_from_before_native_storage() {
     use super::native_vcs::{member, native};
     let native = native().await;

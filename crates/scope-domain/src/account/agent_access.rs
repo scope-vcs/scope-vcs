@@ -4,15 +4,17 @@ use std::collections::BTreeSet;
 pub enum AgentScope {
     Read,
     PublishPresentation,
+    PublishHome,
 }
 
 impl AgentScope {
-    pub const ALL: [Self; 2] = [Self::Read, Self::PublishPresentation];
+    pub const ALL: [Self; 3] = [Self::Read, Self::PublishPresentation, Self::PublishHome];
 
     pub fn key(self) -> &'static str {
         match self {
             Self::Read => "read",
             Self::PublishPresentation => "presentation:publish",
+            Self::PublishHome => "home:publish",
         }
     }
 

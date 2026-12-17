@@ -7,6 +7,7 @@ mod m0150_request_attachment_binding_history;
 mod m0151_github_thread_resolutions;
 mod m0152_request_check_build_scripts;
 mod m0153_request_presentations;
+mod m0154_repository_homes;
 
 #[cfg(test)]
 pub(crate) use baseline::schema_inventory;
@@ -51,6 +52,7 @@ fn migration_registry() -> Vec<Box<dyn MigrationTrait>> {
         Box::new(m0151_github_thread_resolutions::Migration),
         Box::new(m0152_request_check_build_scripts::Migration),
         Box::new(m0153_request_presentations::Migration),
+        Box::new(m0154_repository_homes::Migration),
     ]
 }
 

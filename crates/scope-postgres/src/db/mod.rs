@@ -27,6 +27,7 @@ pub(crate) mod generated_ids;
 mod git_push_reads;
 mod git_transport_reads;
 mod github;
+mod homes;
 #[cfg(test)]
 mod transaction_cancellation_tests;
 pub use github::webhook_deliveries::GitHubWebhookDelivery;
@@ -124,6 +125,7 @@ pub use github::workflow_runs::{
     GitHubWorkflowRunCursor, GitHubWorkflowRunDetailRead, GitHubWorkflowRunPageQuery,
     GitHubWorkflowRunRead, GitHubWorkflowRunReadJob, GitHubWorkflowRunReference,
 };
+pub use homes::{HomeRead, HomeTarget};
 use locks::acquire_aggregate_lock;
 pub use maintenance::{
     apply_maintenance_migrations, migration_plan, migration_preflight, verify_schema,

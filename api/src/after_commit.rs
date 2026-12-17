@@ -82,6 +82,20 @@ impl AfterCommit {
         }
     }
 
+    pub(crate) fn home_invalidated(
+        incarnation: &RepositoryIncarnation,
+        personal_user_id: Option<&str>,
+    ) -> Self {
+        Self::live(
+            incarnation,
+            0,
+            RepoChangeKind::HomeInvalidated {
+                personal_user_id: personal_user_id.map(str::to_owned),
+            },
+            "home change",
+        )
+    }
+
     pub(crate) fn request_summary(
         incarnation: &RepositoryIncarnation,
         reason: RepoChangeReason,

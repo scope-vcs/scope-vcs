@@ -112,6 +112,7 @@ pub fn router(state: AppState) -> Router {
         REPOS => post(repos::create_repo);
         OWNER_REPOSITORIES => get(repos::get_owner_repositories);
         REPO => get(repos::get_repo).delete(repos::delete_repo);
+        REPO_HOME => get(homes::get_home).put(homes::put_home);
         REPO_CONFIG => get(repos::get_repo_config);
         REPO_DEPENDENCY_FILE => get(dependencies::get_repository_dependency_file);
         REPO_DEPENDENCY_CLOSURE => get(dependencies::get_repository_dependency_closure);

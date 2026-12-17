@@ -7,6 +7,7 @@ pub(crate) mod extract;
 pub(crate) mod file_diffs;
 pub(crate) mod github;
 pub(crate) mod history;
+pub(crate) mod homes;
 pub(crate) mod mcp;
 pub(crate) mod repo_collaboration;
 pub(crate) mod repo_events;

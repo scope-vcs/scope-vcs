@@ -50,6 +50,7 @@ mod git_client;
 mod github_checks;
 mod github_connection;
 mod history;
+mod homes;
 mod http;
 mod http_caching;
 mod mcp;

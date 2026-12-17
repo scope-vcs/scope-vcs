@@ -277,6 +277,7 @@ pub(super) async fn repo_a() -> RepoA {
         ("handle", TEST_REPO_OWNER.to_string()),
         ("repo", TEST_REPO_NAME.to_string()),
         ("view", "private".to_string()),
+        ("target", "repository".to_string()),
         ("zone", "private".to_string()),
         ("slab_id", "00000000000000000000000000000000".to_string()),
         ("request_id", request_id.clone()),
@@ -317,6 +318,7 @@ pub(super) async fn repo_a() -> RepoA {
     ]);
     let unvaried = [
         "view",
+        "target",
         "derivative_id",
         "part_number",
         "token",

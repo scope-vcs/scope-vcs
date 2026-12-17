@@ -30,6 +30,7 @@ pub const MAX_PRESENTATION_DEMO_BYTES: usize = 256 * 1024;
 
 pub const REQUEST_PRESENTATION_GUIDE: &str = r#"Supply html (index.html) and demos (name to standalone HTML document, name.html on disk).
 Choose what helps a reviewer decide. Keep the request's Markdown description useful as a fallback.
+Before submitting, preview the rendered request page and refine the layout to fit the repository’s style and the changes under review.
 Layout uses literal text and these paired tags without attributes:
 section article main div header footer h1 h2 h3 p small strong em ul ol li
 Use <hr/> for a divider. A header or footer places controls in a row.

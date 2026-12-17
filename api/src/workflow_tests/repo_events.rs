@@ -256,3 +256,47 @@ async fn public_repo_stream_drops_private_request_identifiers() {
     assert!(visible.contains("discussion_open"));
     assert!(!visible.contains("req_private_stream"));
 }
+
+#[tokio::test]
+async fn home_changes_refresh_only_the_intended_readers_after_commit() {
+    let state = test_state_with_readme().await;
+    cache_test_jwks(&state);
+    let owner = bearer_header();
+    let reader = bearer_header_for("user_reader", "reader@example.com");
+    let mut author = subscribe(&state, Some(&reader)).await;
+    let mut maintainer = subscribe(&state, Some(&owner)).await;
+    let mut visitor = subscribe(&state, None).await;
+    let app = router(state.clone());
+    let personal = "/v1/repos/owner/repo/home/personal";
+    let shared = "/v1/repos/owner/repo/home/repository";
+    let layout = serde_json::json!({"expected_version": 0, "html": "<p>Work</p>"});
+    let clear = serde_json::json!({"expected_version": 1, "html": null});
+
+    app.put(personal, &reader, &layout).ok().await;
+    app.put(personal, &reader, &layout)
+        .expect_status(StatusCode::CONFLICT)
+        .await;
+    app.put(personal, &reader, &clear).ok().await;
+    app.put(shared, &owner, &layout).ok().await;
+    app.put(shared, &owner, &clear).ok().await;
+    state.repo_events.publish_event(repository_change_event(
+        &test_repo_incarnation(),
+        1,
+        RepoChangeReason::MetadataUpdated,
+    ));
+
+    for (stream, count) in [(&mut author, 4), (&mut maintainer, 2), (&mut visitor, 2)] {
+        for _ in 0..count {
+            let event = next_application_event(stream).await;
+            assert!(
+                event.contains(r#""kind":{"RepositoryChanged":{"reason":"home-updated"}}"#),
+                "{event}"
+            );
+        }
+        let marker = next_application_event(stream).await;
+        assert!(
+            marker.contains("metadata-updated") || marker.contains("repo-changed"),
+            "{marker}"
+        );
+    }
+}

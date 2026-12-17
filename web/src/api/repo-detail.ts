@@ -18,6 +18,7 @@ import type {
 } from './types.generated'
 import { ApiRouteTemplates } from './types.generated'
 import {
+  HomeResponseValidator,
   RepoFileContentResponseValidator,
   RepoFileResponseValidator,
   RepoLanguageResponseValidator,
@@ -59,6 +60,14 @@ export async function loadRepoLanguagesForRequest(
     apiPath(ApiRouteTemplates.repoLanguages, data, { view: data.view }),
     arrayOf(RepoLanguageResponseValidator),
     { auth: 'optional', signal },
+  )
+}
+
+export function loadRepoHomeForRequest(data: RepoParams & { shared: boolean }) {
+  return createApiClient().get(
+    apiPath(ApiRouteTemplates.repoHome, { ...data, target: data.shared ? 'repository' : 'effective' }),
+    HomeResponseValidator,
+    { auth: 'optional' },
   )
 }
 

@@ -25,6 +25,7 @@ const REQUEST_TOPICS = ['summary', 'requestList', 'request', 'requestTimeline'] 
 const REQUEST_REVISION_TOPICS = [...REQUEST_TOPICS, 'requestHead'] as const
 
 const REPOSITORY_CHANGE_TOPICS = new Map<string, readonly RepoTopic[]>([
+  ['home-updated', ['repository']],
   ['metadata-updated', ['summary', 'repository']],
   ['github-connection-changed', ['summary', 'repository', 'checks']],
   ['member-added', MEMBERSHIP_TOPICS],
