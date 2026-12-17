@@ -1,6 +1,7 @@
 use super::{
     checkout::Workspace,
     deps::{DependencyLeak, dependency_leaks},
+    push::policy_rejection,
     registry::{self, RegisteredWorkspace},
     scan::{ChangeKind, LocalChange, scan},
 };
@@ -9,7 +10,7 @@ use scope_domain::{
     policy::ScopePath,
     views::{ViewId, ZoneId},
 };
-use scope_vcs::ChangeId;
+use scope_vcs::{ChangeId, WriteTarget};
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
@@ -38,9 +39,14 @@ pub(crate) fn workspace_status(
     workspace: &mut Workspace,
     analyze: Analyzer<'_>,
 ) -> anyhow::Result<StatusReport> {
-    let scanned = scan(&workspace.root, &workspace.marker.files, &|path| {
+    let mut scanned = scan(&workspace.root, &workspace.marker.files, &|path| {
         workspace.added_zone(path)
     })?;
+    if workspace.marker.request.is_none() {
+        for change in scanned.changes.iter_mut().filter(|change| change.protected) {
+            change.protected = policy_rejection(workspace, WriteTarget::Main, change).is_some();
+        }
+    }
     if !scanned.refreshed.is_empty() {
         let mut files = workspace.marker.files.clone();
         for refreshed in &scanned.refreshed {

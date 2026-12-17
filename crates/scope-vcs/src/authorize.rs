@@ -1,8 +1,11 @@
-use crate::delta::{DeltaOp, is_canonical_file_path, is_reserved_workspace_path};
+use crate::{
+    FileMode,
+    delta::{DeltaOp, is_canonical_file_path, is_reserved_workspace_path},
+};
 use scope_domain::{
     policy::ScopePath,
     repo_config::RepoConfig,
-    repo_control::is_request_protected_path,
+    repo_control::{ROOT_AGENT_INSTRUCTIONS, is_request_protected_path},
     views::{ViewId, ZoneId},
 };
 use std::fmt;
@@ -37,6 +40,44 @@ impl fmt::Display for PathRejection {
                 write!(f, "request view cannot change path {path}")
             }
         }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WriteTarget {
+    Request,
+    Main,
+}
+
+impl WriteTarget {
+    pub fn authorize_path(
+        self,
+        repo_config: &RepoConfig,
+        view: &ViewId,
+        path: &ScopePath,
+        mode: Option<FileMode>,
+    ) -> Result<ZoneId, PathRejection> {
+        if self == Self::Main
+            && path.as_str() == ROOT_AGENT_INSTRUCTIONS
+            && repo_config.views().is_full(view)
+            && matches!(mode, None | Some(FileMode::Regular))
+        {
+            return Ok(repo_config.label_for_path(path));
+        }
+        authorize_path(repo_config, view, path, mode.is_some())
+    }
+
+    pub fn authorize_op(
+        self,
+        repo_config: &RepoConfig,
+        view: &ViewId,
+        op: &DeltaOp,
+    ) -> Result<ZoneId, PathRejection> {
+        let mode = match op {
+            DeltaOp::Upsert { mode, .. } => Some(*mode),
+            DeltaOp::Delete { .. } => None,
+        };
+        self.authorize_path(repo_config, view, op.path(), mode)
     }
 }
 
@@ -88,12 +129,7 @@ pub fn authorize_op(
     view: &ViewId,
     op: &DeltaOp,
 ) -> Result<ZoneId, PathRejection> {
-    authorize_path(
-        repo_config,
-        view,
-        op.path(),
-        matches!(op, DeltaOp::Upsert { .. }),
-    )
+    WriteTarget::Request.authorize_op(repo_config, view, op)
 }
 
 #[cfg(test)]

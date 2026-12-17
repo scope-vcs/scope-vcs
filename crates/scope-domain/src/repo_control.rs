@@ -1,5 +1,6 @@
 use crate::policy::{ScopePath, without_hfs_ignored_characters};
 
+pub const ROOT_AGENT_INSTRUCTIONS: &str = "/AGENTS.md";
 pub const REPO_CONTROL_ROOT: &str = "/.scope";
 pub(crate) const REPO_CONTROL_PREFIX: &str = "/.scope/";
 pub(crate) const LEGACY_REPO_RULES_PATH: &str = "/.scope/RULES.md";

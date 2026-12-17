@@ -17,8 +17,8 @@ use scope_domain::{
 };
 use scope_postgres::db::{NativeCommit, NativePushAttempt, NativeUploadTicket, NativeZoneCommit};
 use scope_vcs::{
-    ApplyRequest, ApplyResponse, ChangeId, DeltaOp, PrepareRequest, PrepareResponse, ZoneDelta,
-    authorize_op,
+    ApplyRequest, ApplyResponse, ChangeId, DeltaOp, PrepareRequest, PrepareResponse, WriteTarget,
+    ZoneDelta,
 };
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -96,7 +96,7 @@ pub(super) async fn prepare(
             "repository was recreated; clone again with scope clone --native",
         ));
     }
-    let zone_ops = zone_ops(&repo.repo_config, &repo.view, &request.ops)?;
+    let zone_ops = writer.main_ops(&request.ops)?;
     let store = state.metadata.native_vcs();
     let touched = zone_ops.keys().cloned().collect::<Vec<_>>();
     rebuild::ensure_current_policy(state, repo).await?;
@@ -163,7 +163,7 @@ pub(super) async fn apply(
 ) -> Result<ApplyResponse, ApiError> {
     let repo = &writer.repo;
     validate_message(&request.message)?;
-    let zone_ops = zone_ops(&repo.repo_config, &repo.view, &request.ops)?;
+    let zone_ops = writer.main_ops(&request.ops)?;
     let uploads = Uploads::verify(request.uploaded_objects)?;
     let canonical = serde_json::to_vec(&(
         &request.message,
@@ -243,7 +243,7 @@ pub(super) async fn commit_git_push(
 ) -> Result<(), ApiError> {
     let repo = &writer.repo;
     validate_message(&message)?;
-    let zone_ops = zone_ops(&repo.repo_config, &repo.view, &ops)?;
+    let zone_ops = writer.main_ops(&ops)?;
     let to_store =
         objects::verify_possession(state, (&repo.repo_id, None), &zone_ops, &uploads).await?;
     let zones = zone_ops
@@ -317,7 +317,27 @@ pub(crate) const MAX_OPS: usize = 100_000;
 
 pub(super) type ZoneOps = BTreeMap<ZoneId, Vec<DeltaOp>>;
 
+impl NativeWriter {
+    fn main_ops(&self, ops: &[DeltaOp]) -> Result<ZoneOps, ApiError> {
+        group_ops(
+            WriteTarget::Main,
+            &self.repo.repo_config,
+            &self.repo.view,
+            ops,
+        )
+    }
+}
+
 pub(super) fn zone_ops(
+    repo_config: &RepoConfig,
+    view: &ViewId,
+    ops: &[DeltaOp],
+) -> Result<ZoneOps, ApiError> {
+    group_ops(WriteTarget::Request, repo_config, view, ops)
+}
+
+fn group_ops(
+    target: WriteTarget,
     repo_config: &RepoConfig,
     view: &ViewId,
     ops: &[DeltaOp],
@@ -335,7 +355,9 @@ pub(super) fn zone_ops(
     let mut seen = BTreeSet::new();
     let mut grouped = ZoneOps::new();
     for op in ops {
-        let zone = authorize_op(repo_config, view, op).map_err(ApiError::bad_request)?;
+        let zone = target
+            .authorize_op(repo_config, view, op)
+            .map_err(ApiError::bad_request)?;
         if !seen.insert(op.path()) {
             return Err(ApiError::bad_request(format!(
                 "path {} appears more than once in this change",

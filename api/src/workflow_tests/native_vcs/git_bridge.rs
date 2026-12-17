@@ -180,6 +180,40 @@ async fn git_push_and_pull_fast_forward_across_native_writes() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn root_agent_instructions_require_a_direct_full_view_main_push() {
+    let bridge = ViewRepo::serve(native().await).await;
+    bridge.native.seed_main().await;
+    bridge
+        .native
+        .start_request_id(&owner(), "guidance", "private")
+        .await;
+    bridge.clone_ok("private", Some(&owner()), "work").await;
+    bridge
+        .commit(
+            "work",
+            &[("AGENTS.md", "Read the tests.\n")],
+            "Set guidance",
+        )
+        .await;
+    let before = bridge.frontier().await;
+    bridge
+        .push_err(
+            ("work", &owner(), "private"),
+            "HEAD:refs/requests/guidance",
+            "maintainer-controlled path /AGENTS.md",
+        )
+        .await;
+    assert_eq!(bridge.frontier().await, before);
+    bridge
+        .push_ok("work", &owner(), "private", "HEAD:refs/heads/main")
+        .await;
+    assert_eq!(
+        bridge.native.main_file("/AGENTS.md").await.unwrap(),
+        b"Read the tests.\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn restricted_git_pushes_cannot_touch_private_or_control_paths() {
     let bridge = ViewRepo::serve(native().await).await;
     let member = member();

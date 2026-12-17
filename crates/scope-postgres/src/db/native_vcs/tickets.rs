@@ -8,7 +8,11 @@ use crate::{
     db::{NativeVcsStore, sql::encode_json},
     error::PostgresError,
 };
-use scope_domain::views::{ViewId, ZoneId};
+use scope_domain::{
+    repo_control::ROOT_AGENT_INSTRUCTIONS,
+    repository::access::MainPushMode,
+    views::{ViewId, ZoneId},
+};
 use scope_vcs::ApplyResponse;
 use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use std::collections::BTreeMap;
@@ -163,6 +167,30 @@ impl NativeVcsStore {
                 response,
                 replayed: true,
             });
+        }
+        if commit
+            .zones
+            .iter()
+            .flat_map(|zone| &zone.ops)
+            .any(|op| op.path().as_str() == ROOT_AGENT_INSTRUCTIONS)
+        {
+            let current = crate::db::git_push_reads::git_push_state_for_id(
+                &*tx,
+                &commit.repo_id,
+                &commit.author_id,
+            )
+            .await?
+            .ok_or_else(|| PostgresError::not_found("repository not found"))?;
+            if !matches!(
+                current
+                    .access
+                    .main_push_mode(current.lifecycle_state, current.repo_config.views()),
+                MainPushMode::FirstPush | MainPushMode::Ready
+            ) {
+                return Err(PostgresError::permission_denied(
+                    "changing AGENTS.md requires full-view push access",
+                ));
+            }
         }
         let committed_zones = publish_commit(&tx, &commit, overlap).await?;
         let mut response = ApplyResponse {

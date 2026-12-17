@@ -22,7 +22,9 @@ mod union;
 mod upload;
 mod wire;
 
-pub use authorize::{PathRejection, PathRejectionReason, authorize_op, authorize_path};
+pub use authorize::{
+    PathRejection, PathRejectionReason, WriteTarget, authorize_op, authorize_path,
+};
 pub use delta::{
     DeltaOp, MARKER_FILE, ZoneDelta, is_canonical_file_path, is_reserved_workspace_path,
 };

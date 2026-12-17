@@ -12,13 +12,10 @@ use super::{
 use crate::error::CliError;
 use anyhow::Context;
 use scope_api_contract::ErrorCode;
-use scope_domain::{
-    policy::ScopePath,
-    views::{ViewId, ZoneId},
-};
+use scope_domain::{policy::ScopePath, views::ZoneId};
 use scope_vcs::{
     ApplyRequest, ApplyResponse, ChangeId, CommittedZone, DeltaOp, ObjectId, PathRejection,
-    PathRejectionReason, PrepareRequest, UploadedObject, ZoneDelta, authorize_path, blob_id,
+    PathRejectionReason, PrepareRequest, UploadedObject, WriteTarget, ZoneDelta, blob_id,
     policy_digest,
 };
 use serde::{Deserialize, Serialize};
@@ -63,19 +60,21 @@ pub(super) struct Staged {
     files: BTreeMap<ScopePath, Option<CachedFile>>,
 }
 
-fn policy_rejection(
+pub(super) fn policy_rejection(
     workspace: &Workspace,
-    view: &ViewId,
+    target: WriteTarget,
     change: &LocalChange,
 ) -> Option<PathRejection> {
+    let view = &workspace.marker.view;
     if workspace.labels_authoritative {
-        return authorize_path(
-            &workspace.config,
-            view,
-            &change.path,
-            change.status != ChangeKind::Deleted,
-        )
-        .err();
+        return target
+            .authorize_path(
+                &workspace.config,
+                view,
+                &change.path,
+                change.content.map(|entry| entry.mode),
+            )
+            .err();
     }
     let reason = if change.protected {
         PathRejectionReason::ProtectedPath
@@ -94,12 +93,12 @@ fn policy_rejection(
 
 pub(super) fn enforce_policy(
     workspace: &Workspace,
-    view: &ViewId,
+    target: WriteTarget,
     changes: &[LocalChange],
 ) -> anyhow::Result<()> {
     let rejections = changes
         .iter()
-        .filter_map(|change| policy_rejection(workspace, view, change))
+        .filter_map(|change| policy_rejection(workspace, target, change))
         .collect::<Vec<_>>();
     if rejections.is_empty() {
         return Ok(());
@@ -303,7 +302,7 @@ fn prepare_push(
     if scanned.changes.is_empty() {
         return Err(CliError::usage("nothing to push; the workspace is clean").into());
     }
-    enforce_policy(workspace, &workspace.marker.view, &scanned.changes)?;
+    enforce_policy(workspace, WriteTarget::Main, &scanned.changes)?;
     let staged = stage(workspace, &scanned.changes)?;
     let view = workspace.marker.view.clone();
     let prepared = remote.prepare(
