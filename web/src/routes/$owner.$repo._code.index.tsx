@@ -5,6 +5,9 @@ import { RepositoryCodePending } from '@/features/repo-detail/repository-code-pe
 import { createFileRoute } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/$owner/$repo/_code/')({
+  validateSearch: (search: Record<string, unknown>): { preview?: string } => ({
+    preview: search.preview === 'home' ? 'home' : undefined,
+  }),
   errorComponent: RepoContentError,
   pendingComponent: RepositoryCodePending,
   component: RepoHomeRoute,
@@ -13,5 +16,6 @@ export const Route = createFileRoute('/$owner/$repo/_code/')({
 function RepoHomeRoute() {
   const params = Route.useParams()
   const { repo } = useRepoLayout()
-  return <RepoHomePage params={params} repo={repo} />
+  const { preview } = Route.useSearch()
+  return <RepoHomePage preview={preview === 'home'} params={params} repo={repo} />
 }

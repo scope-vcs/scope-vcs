@@ -84,7 +84,7 @@ impl Case {
     }
 
     fn names_repository_children(&self) -> bool {
-        let repository_level = ["{owner}", "{repo}", "{view}"]
+        let repository_level = ["{owner}", "{repo}", "{view}", "{target}"]
             .iter()
             .filter(|parameter| self.template.contains(**parameter))
             .count();

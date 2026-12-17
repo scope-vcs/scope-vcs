@@ -1,5 +1,5 @@
 import { isNotFoundError } from '@/api/http'
-import { loadRepoLiveStateForRequest } from '@/api/repo-detail'
+import { loadRepoHomeForRequest, loadRepoLiveStateForRequest } from '@/api/repo-detail'
 import { parseRepoParams } from '@/api/input-primitives'
 import type { RepoParams } from '@/api/types'
 import {
@@ -10,6 +10,13 @@ import {
 } from '@/features/repo-detail/repo-summary-resource'
 import { notFound } from '@tanstack/react-router'
 import { createServerFn } from '@tanstack/react-start'
+
+export const loadRepoHome = createServerFn({ method: 'GET' })
+  .validator((input: unknown) => ({
+    ...parseRepoParams(input),
+    shared: (input as { shared?: unknown }).shared === true,
+  }))
+  .handler(({ data }) => loadRepoHomeForRequest(data))
 
 const loadRepoLiveState = createServerFn({ method: 'GET' })
   .validator(parseRepoParams)

@@ -1,11 +1,12 @@
 use super::{
-    ApiSession, GitRepo, RequestArgs, RequestCommand, RequestCommandOutcome, RequestTarget,
-    RequestTargetArgs, TargetResponse, api_target, load_context_and_request_id,
+    ApiSession, GitRepo, RequestArgs, RequestCommand, RequestCommandOutcome, RequestTargetArgs,
+    TargetResponse, api_target, load_context_and_request_id,
 };
 use crate::{
     api::{get_request_presentation, publish_request_presentation},
     display::terminal_text,
     error::CliError,
+    layout::{preview_url, read_html},
 };
 use clap::{Args, Subcommand};
 use scope_api_contract::{
@@ -17,7 +18,6 @@ use serde::Serialize;
 use std::{
     collections::BTreeMap,
     fs,
-    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -103,7 +103,11 @@ pub(super) fn run(
             let (context, request_id) =
                 load_context_and_request_id(git_repo, api, target.remote, target.request)?;
             let target = api_target(&context, &request_id);
-            let url = preview_url(api.base_url, target)?;
+            let url = preview_url(
+                api.base_url,
+                &[target.owner, target.repo, "requests", target.request_id],
+                "preview=presentation",
+            )?;
             let current = get_request_presentation(api, target)?;
             let mut lines = summary.lines();
             lines.push(guards(&current));
@@ -188,23 +192,6 @@ fn guards(response: &RequestPresentationResponse) -> String {
     )
 }
 
-fn preview_url(api_url: &str, target: RequestTarget<'_>) -> anyhow::Result<String> {
-    let origin = std::env::var("SCOPE_APP_ORIGIN")
-        .or_else(|_| std::env::var("SCOPE_DEV_TAILNET_WEB_ORIGIN"))
-        .unwrap_or_else(|_| match api_url {
-            crate::api::DEFAULT_API_URL => "https://scopevcs.com".to_owned(),
-            other => other.to_owned(),
-        });
-    crate::context::validate_api_url(&origin)?;
-    let mut url = reqwest::Url::parse(&origin)?;
-    url.path_segments_mut()
-        .map_err(|_| CliError::usage("Invalid SCOPE_APP_ORIGIN"))?
-        .clear()
-        .extend([target.owner, target.repo, "requests", target.request_id]);
-    url.set_query(Some("preview=presentation"));
-    Ok(url.into())
-}
-
 #[derive(Serialize)]
 struct Summary {
     index_bytes: usize,
@@ -258,33 +245,4 @@ fn load(directory: &Path) -> anyhow::Result<RequestPresentation> {
     validate_request_presentation(&bundle)
         .map_err(|error| CliError::usage(terminal_text(&error)))?;
     Ok(bundle)
-}
-
-fn read_html(path: &Path, limit: usize) -> anyhow::Result<String> {
-    let label = terminal_text(&path.display().to_string());
-    let failed = |error| CliError::usage(format!("Cannot read {label}: {error}"));
-    if !fs::symlink_metadata(path).map_err(failed)?.is_file() {
-        return Err(CliError::usage(format!("{label} must be a regular file, not a link")).into());
-    }
-    let mut options = fs::File::options();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let mut html = Vec::new();
-    options
-        .open(path)
-        .map_err(failed)?
-        .take(limit as u64 + 1)
-        .read_to_end(&mut html)
-        .map_err(failed)?;
-    if html.len() > limit {
-        return Err(CliError::payload_too_large(format!(
-            "{label} exceeds the remaining {limit} bytes"
-        ))
-        .into());
-    }
-    String::from_utf8(html).map_err(|_| CliError::usage(format!("{label} must be UTF-8")).into())
 }

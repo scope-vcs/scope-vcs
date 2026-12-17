@@ -281,6 +281,17 @@ async fn event_for_viewer(
     event: RepoChangeEvent,
     cached: &OnceCell<Option<Request>>,
 ) -> Result<Option<RepoChangeEvent>, ApiError> {
+    if let RepoChangeKind::HomeInvalidated { personal_user_id } = &event.kind {
+        if personal_user_id.is_some() && personal_user_id.as_deref() != user_id {
+            return Ok(None);
+        }
+        return Ok(Some(RepoChangeEvent {
+            kind: RepoChangeKind::RepositoryChanged {
+                reason: "home-updated".to_owned(),
+            },
+            ..event
+        }));
+    }
     let Some(event) = event_for_access(repo, event) else {
         return Ok(None);
     };
@@ -291,6 +302,7 @@ async fn event_for_viewer(
         cached,
     };
     let visible = match &event.kind {
+        RepoChangeKind::HomeInvalidated { .. } => false,
         RepoChangeKind::RequestStateChanged { request_id, .. } => {
             request
                 .visible(request_id, |policy| policy.exact_visible)
@@ -397,7 +409,8 @@ fn redacted_event(event: RepoChangeEvent) -> RepoChangeEvent {
     RepoChangeEvent {
         kind: match event.kind {
             kind @ (RepoChangeKind::Synced { .. } | RepoChangeKind::Lagged) => kind,
-            RepoChangeKind::DependenciesChanged
+            RepoChangeKind::HomeInvalidated { .. }
+            | RepoChangeKind::DependenciesChanged
             | RepoChangeKind::GitHubWorkflowRunsChanged
             | RepoChangeKind::GitHubWorkflowRunChanged { .. }
             | RepoChangeKind::GitHubWorkflowRunsExpired

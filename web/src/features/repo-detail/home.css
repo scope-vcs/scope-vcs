@@ -1,0 +1,23 @@
+.standard-home { margin-top: 1rem; }
+.standard-home > :not(:first-child, .grid) { margin-top: 1.75rem; }
+
+.custom-home {
+  margin-top: 1.5rem;
+  overflow-wrap: anywhere;
+  isolation: isolate;
+  contain: paint;
+  overflow: auto;
+  padding: 0.5rem;
+  margin-inline: -0.5rem;
+}
+.custom-home > * + *, .home-element:not(p, a, span, em, small, strong) > section + section { margin-top: 1.5rem; }
+.home-element { min-width: 0; max-width: 100%; flex-wrap: wrap; }
+.home-element:is(h2, h3) { font-weight: 600; line-height: 1.2; letter-spacing: -0.025em; }
+.home-element.home-title { font-size: clamp(1.75rem, 5vw, 2.5rem); }
+.home-element:is(h2) { font-size: 1.375rem; }
+.home-element:is(h3) { font-size: 1.125rem; }
+.home-element:is(ul, ol) { list-style: revert; padding-left: 1.25rem; }
+.home-element:is(nav, header, footer) { display: flex; align-items: center; gap: 1rem; }
+.home-link { font-weight: 500; text-decoration: underline; text-underline-offset: 4px; }
+.home-link:hover { text-decoration-thickness: 2px; }
+.home-link:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }

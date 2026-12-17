@@ -105,6 +105,7 @@ pub(crate) fn affects_repository_access(kind: &RepoChangeKind) -> bool {
             RepoChangeReason::parse(reason).is_none_or(RepoChangeReason::affects_repository_access)
         }
         RepoChangeKind::Synced { .. }
+        | RepoChangeKind::HomeInvalidated { .. }
         | RepoChangeKind::DependenciesChanged
         | RepoChangeKind::GitHubWorkflowRunsChanged
         | RepoChangeKind::GitHubWorkflowRunsExpired
@@ -122,6 +123,7 @@ fn affects_request_visibility(kind: &RepoChangeKind) -> bool {
             RepoChangeReason::parse(reason).is_none_or(RepoChangeReason::affects_request_visibility)
         }
         RepoChangeKind::Synced { .. }
+        | RepoChangeKind::HomeInvalidated { .. }
         | RepoChangeKind::DependenciesChanged
         | RepoChangeKind::GitHubWorkflowRunsChanged
         | RepoChangeKind::GitHubWorkflowRunsExpired

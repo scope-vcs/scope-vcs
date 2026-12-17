@@ -424,6 +424,10 @@ export type RequestDiffStatResponse = { additions: number, deletions: number, ch
 
 export type RequestStateResponse = { viewer: RequestActorSummaryResponse | null, detail: RequestDetailResponse, checks: RequestChecksResponse, auto_merge: RequestAutoMergeResponse, };
 
+export type HomeResponse = { version: number, html: string | null, };
+
+export type PublishHome = { expected_version: number, html: string | null, };
+
 export type RequestPresentation = { html: string, demos: { [key in string]: string }, };
 
 export type RequestPresentationResponse = { version: number, revision_id: string | null, presentation: RequestPresentation | null, };
@@ -625,6 +629,7 @@ export const ApiRouteTemplates = {
   repos: "/v1/repos",
   ownerRepositories: "/v1/users/{handle}/repos",
   repo: "/v1/repos/{owner}/{repo}",
+  repoHome: "/v1/repos/{owner}/{repo}/home/{target}",
   repoConfig: "/v1/repos/{owner}/{repo}/config",
   repoMetadata: "/v1/repos/{owner}/{repo}/metadata",
   repoGitHub: "/v1/repos/{owner}/{repo}/github",

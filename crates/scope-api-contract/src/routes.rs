@@ -40,6 +40,7 @@ routes! {
         OWNER_REPOSITORIES = "/v1/users/{handle}/repos"
             => "ownerRepositories", owner_repositories(handle);
         REPO = "/v1/repos/{owner}/{repo}" => "repo", repo(owner, repo);
+        REPO_HOME = "/v1/repos/{owner}/{repo}/home/{target}" => "repoHome", repo_home(owner, repo, target);
         REPO_CONFIG = "/v1/repos/{owner}/{repo}/config" => "repoConfig", repo_config(owner, repo);
         REPO_METADATA = "/v1/repos/{owner}/{repo}/metadata" => "repoMetadata";
         REPO_GITHUB = "/v1/repos/{owner}/{repo}/github" => "repoGitHub";

@@ -289,7 +289,7 @@ impl RepositoryAccessRead {
         }
     }
 
-    async fn public_files_visible(
+    pub(super) async fn public_files_visible(
         &self,
         conn: &impl ConnectionTrait,
     ) -> Result<bool, PostgresError> {

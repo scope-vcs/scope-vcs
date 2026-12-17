@@ -346,6 +346,28 @@ pub(crate) fn get_repo(
         .execute(format!("load Scope repo {owner}/{repo}"))
 }
 
+pub(crate) fn get_home(
+    api: ApiSession<'_>,
+    owner: &str,
+    repo: &str,
+    target: &str,
+) -> anyhow::Result<HomeResponse> {
+    api.get(routes::repo_home(owner, repo, target))
+        .execute(format!("load {target} home for {owner}/{repo}"))
+}
+
+pub(crate) fn publish_home(
+    api: ApiSession<'_>,
+    owner: &str,
+    repo: &str,
+    target: &str,
+    body: &PublishHome,
+) -> anyhow::Result<HomeResponse> {
+    api.put(routes::repo_home(owner, repo, target))
+        .json(body)
+        .execute(format!("update {target} home for {owner}/{repo}"))
+}
+
 pub(crate) fn get_repo_config(
     api: ApiSession<'_>,
     owner: &str,

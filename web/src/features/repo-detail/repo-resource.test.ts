@@ -58,6 +58,7 @@ test('repository changes refresh only the topics their reason can affect', () =>
     assert.deepEqual(changes.map(({ topic }) => topic), topics, reason)
     assert.deepEqual(changes.find(({ topic }) => topic === 'summary'), { topic: 'summary', version: 2 }, reason)
   }
+  assert.deepEqual(topicsOf(event({ RepositoryChanged: { reason: 'home-updated' } })), [{ topic: 'repository' }])
   assert.deepEqual(topicsOf({ ...event({ RepositoryChanged: { reason: 'metadata-updated' } }), version: 0 }), [{ topic: 'summary' }, { topic: 'repository' }])
 })
 

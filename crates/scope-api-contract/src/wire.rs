@@ -460,6 +460,10 @@ contract_types! {
             through_unix_ms: u64,
         },
         Lagged,
+        #[cfg_attr(feature = "ts", ts(skip), schemars(skip))]
+        HomeInvalidated {
+            personal_user_id: Option<String>,
+        },
         DependenciesChanged,
         GitHubWorkflowRunsChanged,
         GitHubWorkflowRunsExpired,

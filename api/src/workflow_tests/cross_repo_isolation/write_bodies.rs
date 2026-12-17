@@ -38,6 +38,7 @@ pub(super) fn write_bodies(params: &BTreeMap<&'static str, String>) -> WriteBodi
         "POST /v1/github/setup": { "state": "unheld", "code": "unheld" },
     });
     let repository = json!({
+        "PUT /home/{target}": { "expected_version": 0, "html": "<p>Isolation</p>" },
         "POST /github": {
             "grant": "unheld",
             "github_repository_id": 1,

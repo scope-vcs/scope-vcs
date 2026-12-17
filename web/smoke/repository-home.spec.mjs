@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { serverFunctionName } from './server-functions-smoke.mjs'
 import { assertMobileFilesCollapsed, baseUrl, repoPath, requestRepoPath, waitForClientHydration, withPage } from './browser-smoke.mjs'
 
 const viewport = { width: 1280, height: 900 }
@@ -48,7 +49,7 @@ test('Home loads the HTML preview on demand and keeps Clone on a narrow screen',
     await page.getByRole('button', { name: 'Repository tools' }).click()
     const panel = page.getByRole('dialog', { name: 'Repository tools' })
     await panel.getByRole('button', { name: 'Clone', exact: true }).click()
-    await panel.getByText('Clone Public view', { exact: true }).waitFor()
+    await panel.getByText('Clone Public view', { exact: true }).hover({ trial: true })
     const box = await panel.boundingBox()
     assert.ok(box.x >= 0 && box.x + box.width <= 320)
   }, { viewport })
@@ -113,4 +114,43 @@ test('a signed-out invitation link preserves the requested settings section thro
     assert.equal(target.searchParams.get('redirect_url'), destination)
     assert.equal(await page.getByRole('alert').count(), 0)
   }, { viewport: { width: 390, height: 844 } })
+})
+
+test('local home preview replaces the overview and preserves repository navigation', async () => {
+  await withPage(`${requestRepoPath}?preview=home`, async page => {
+    const chooser = page.getByLabel('Preview a home on this device')
+    await waitForClientHydration(chooser)
+    const open = html => chooser.setInputFiles({ name: 'index.html', mimeType: 'text/html', buffer: Buffer.from(html) })
+    await open('<a href="https://outside.example">Unsafe</a>')
+    await page.getByRole('alert').waitFor()
+    await open('<h2>Review desk</h2><nav><a href="scope:code">Browse source</a><a href="scope:updates">Latest changes</a></nav><scope-requests/>')
+    const title = page.getByRole('heading', { name: 'Review desk' })
+    await title.waitFor()
+    assert.equal(await page.getByText('README', { exact: true }).count(), 0)
+    await page.getByRole('button', { name: 'Latest changes' }).click()
+    await page.getByRole('option', { name: /Document release flow/ }).waitFor()
+    await page.keyboard.press('Escape')
+    await page.getByRole('button', { name: 'Standard home' }).click()
+    await page.getByText('README', { exact: true }).waitFor()
+    await page.getByRole('button', { name: 'Custom home' }).click()
+    await page.getByRole('link', { name: 'Browse source' }).click()
+    await page.waitForURL(url => url.pathname === `${requestRepoPath}/code`)
+  }, { viewport: { width: 375, height: 760 } })
+})
+
+test('a failed custom home keeps the standard home usable and offers a retry', async () => {
+  const isHome = request => serverFunctionName(request) === 'loadRepoHome_createServerFn_handler'
+  await withPage(requestRepoPath, async page => {
+    const alert = page.getByRole('alert').filter({ hasText: 'Couldn’t load the custom home' })
+    await alert.waitFor()
+    await page.getByRole('link', { name: 'All requests' }).waitFor()
+    await page.unroute('**/_serverFn/**')
+    const retried = page.waitForResponse(response => isHome(response.request()) && response.ok())
+    await alert.getByRole('button', { name: 'Retry' }).click()
+    await retried
+    await alert.waitFor({ state: 'hidden' })
+  }, {
+    viewport: { width: 375, height: 812 },
+    prepare: page => page.route('**/_serverFn/**', route => isHome(route.request()) ? route.abort() : route.continue()),
+  })
 })

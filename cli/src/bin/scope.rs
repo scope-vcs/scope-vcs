@@ -57,6 +57,11 @@ enum CommandKind {
     Visibility(VisibilityArgs),
     #[command(about = "List, add, rename, remove, and include repository views")]
     View(scope_cli::view::ViewArgs),
+    #[command(
+        subcommand,
+        about = "Preview and publish personal or shared repository home layouts"
+    )]
+    Home(scope_cli::home::Command),
     #[command(about = "Create, inspect, discuss, and merge named requests")]
     Request(RequestArgs),
     #[command(about = "Clone a Scope repository and configure Git authentication")]
@@ -231,6 +236,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         CommandKind::Pull(args) => scope_cli::pull::run(args.remote.as_deref()),
         CommandKind::Visibility(args) => scope_cli::visibility::run(args),
         CommandKind::View(args) => scope_cli::view::run(args),
+        CommandKind::Home(command) => scope_cli::home::run(command),
         CommandKind::Request(args) => run_request(args),
         CommandKind::Clone(args) => scope_cli::clone::clone_repo(
             &args.repository,

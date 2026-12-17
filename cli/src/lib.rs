@@ -9,6 +9,7 @@ pub mod git_credential;
 pub(crate) mod git_repo;
 pub(crate) mod git_transport;
 pub mod git_version;
+pub mod home;
 pub mod init;
 pub mod inspection;
 pub mod licenses;
@@ -28,6 +29,7 @@ pub mod workspace;
 
 mod atomic_file;
 mod display;
+mod layout;
 
 pub(crate) fn unix_now() -> u64 {
     std::time::SystemTime::now()
