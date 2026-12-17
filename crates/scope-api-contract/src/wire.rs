@@ -464,6 +464,10 @@ contract_types! {
         HomeInvalidated {
             personal_user_id: Option<String>,
         },
+        #[cfg_attr(feature = "ts", ts(skip), schemars(skip))]
+        ThemeInvalidated {
+            personal_user_id: Option<String>,
+        },
         DependenciesChanged,
         GitHubWorkflowRunsChanged,
         GitHubWorkflowRunsExpired,

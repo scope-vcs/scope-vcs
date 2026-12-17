@@ -7,8 +7,10 @@ import { loadRepoHome } from '@/routes/-repo-summary-actions'
 import { Link } from '@tanstack/react-router'
 import { ArrowRight } from 'lucide-react'
 import { createElement, useCallback, useState, type ReactNode } from 'react'
-import { useCachedResource } from '@/lib/use-cached-resource'
-import { createRepoResource, repoResourceKey } from './repo-resource'
+import { useCachedResource, useRetryOnReconnect } from '@/lib/use-cached-resource'
+import { homeResource } from './repo-appearance-resources'
+import { repoResourceKey } from './repo-resource'
+import { fetchRepoResource } from './repo-resource-fetch'
 import { HomeComponent, Retry } from './home-components'
 import { maxHomeBytes, parseHome, type HomeElement } from './home-layout'
 import { useRepoScope, useRepoViews } from './repo-layout-context'
@@ -17,11 +19,6 @@ import { ViewingAsStatus } from './viewing-as-picker'
 import './home.css'
 
 type HomeProps = { params: RepoParams; repo: ReadableRepoSummary; preview: boolean }
-const homeResource = createRepoResource<{ layout: ReturnType<typeof parseHome> | null }>({
-  invalidatedBy: ['repository'],
-  maxEntries: 0,
-  dropsValueOn: () => true,
-})
 const standardHome = parseHome('<scope-description/><scope-shortcuts/><scope-requests filter="needs-me"/><scope-updates/><a href="scope:requests">All requests</a><scope-readme/>')
 
 export function RepoHomePage({ params, repo, preview }: HomeProps) {
@@ -58,10 +55,12 @@ function RepositoryOverview({ params, repo, preview }: HomeProps) {
     resource: homeResource,
     fallbackError: 'Custom home unavailable.',
     load: useCallback(async (signal: AbortSignal) => {
-      const { html } = await loadRepoHome({ data: { owner, repo: name, shared }, signal })
-      return { layout: html ? parseHome(html) : null }
+      const result = await loadRepoHome({ data: { owner, repo: name, shared }, signal, fetch: fetchRepoResource })
+      if (!result) throw new Error('Home unavailable.')
+      return { layout: result.html ? parseHome(result.html) : null }
     }, [owner, name, shared]),
   })
+  useRetryOnReconnect(home)
   const layout = preview ? local : home.value?.layout
 
   async function openPreview(file: File) {
@@ -127,7 +126,7 @@ function RepositoryOverview({ params, repo, preview }: HomeProps) {
           <Link className="underline" params={params} to="/$owner/$repo">Exit preview</Link>
         </div>
       )}
-      {home.error && <Retry message="Couldn’t load the custom home. Showing the standard home." retry={home.retry} />}
+      {home.error && <Retry message={home.value ? "Couldn’t refresh the saved home." : "Couldn’t load the custom home. Showing the standard home."} retry={home.retry} />}
       {layout && <Button type="button" className="mt-2 -ml-2.5 text-muted-foreground" size="sm" variant="ghost" onClick={() => setStandard(!standard)}>
         {standard ? 'Custom home' : 'Standard home'}
       </Button>}

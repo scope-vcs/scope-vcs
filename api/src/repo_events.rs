@@ -106,6 +106,7 @@ pub(crate) fn affects_repository_access(kind: &RepoChangeKind) -> bool {
         }
         RepoChangeKind::Synced { .. }
         | RepoChangeKind::HomeInvalidated { .. }
+        | RepoChangeKind::ThemeInvalidated { .. }
         | RepoChangeKind::DependenciesChanged
         | RepoChangeKind::GitHubWorkflowRunsChanged
         | RepoChangeKind::GitHubWorkflowRunsExpired
@@ -124,6 +125,7 @@ fn affects_request_visibility(kind: &RepoChangeKind) -> bool {
         }
         RepoChangeKind::Synced { .. }
         | RepoChangeKind::HomeInvalidated { .. }
+        | RepoChangeKind::ThemeInvalidated { .. }
         | RepoChangeKind::DependenciesChanged
         | RepoChangeKind::GitHubWorkflowRunsChanged
         | RepoChangeKind::GitHubWorkflowRunsExpired

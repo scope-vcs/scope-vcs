@@ -1,12 +1,9 @@
-import { HttpError, InvalidApiResponseError } from '../../api/http'
 import type { RepoLiveState, RepoParams } from '../../api/types'
-import { fetchServerFunction, StaleBuildError } from '../../lib/stale-build'
+import { discardOnRefreshError, RepoResourceUnavailable } from './repo-resource-fetch'
 import { createRepoResource } from './repo-resource'
 import { repoResourceScopeRepoId } from './repo-resource-scope'
 
 export type RepoSummaryLoadResult = { live: RepoLiveState } | { unavailable: string }
-
-class RepoSummaryUnavailable extends Error {}
 
 export const repoSummaryResource = createRepoResource<RepoLiveState>({
   invalidatedBy: ['summary'],
@@ -27,29 +24,14 @@ export function repoSummaryIdentity({ owner, repo }: RepoParams) {
   return `${owner}/${repo}`
 }
 
-export function isRetryableRepoSummaryError(error: unknown) {
-  if (error instanceof HttpError) return error.response.retryable
-  if (error instanceof InvalidApiResponseError) return error.status >= 500
-  return error instanceof RepoSummaryUnavailable || error instanceof TypeError
-}
-
-export const fetchRepoSummary: typeof fetch = async (input, init) => {
-  const response = await fetchServerFunction(input, init)
-  if (response.status >= 500) {
-    await response.body?.cancel()
-    throw new RepoSummaryUnavailable('Repository refresh is temporarily unavailable.')
-  }
-  return response
-}
-
 export function acceptRepoSummary(result: RepoSummaryLoadResult) {
   if ('live' in result) return result.live
-  throw new RepoSummaryUnavailable(result.unavailable)
+  throw new RepoResourceUnavailable(result.unavailable)
 }
 
 export function retainedRepoSummary(identity: string) {
   const { value, error } = repoSummaryResource.getSnapshot(identity)
-  const retained = error === null || error instanceof StaleBuildError || isRetryableRepoSummaryError(error)
+  const retained = error === null || !discardOnRefreshError(error)
   return retained ? value : null
 }
 

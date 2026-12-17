@@ -4,6 +4,8 @@ import { createCachedResource, type CachedResourceOptions, type CachedResourceSt
 const REPO_TOPICS = [
   'summary',
   'repository',
+  'home',
+  'theme',
   'content',
   'dependencies',
   'requestList',
@@ -25,7 +27,7 @@ const REQUEST_TOPICS = ['summary', 'requestList', 'request', 'requestTimeline'] 
 const REQUEST_REVISION_TOPICS = [...REQUEST_TOPICS, 'requestHead'] as const
 
 const REPOSITORY_CHANGE_TOPICS = new Map<string, readonly RepoTopic[]>([
-  ['home-updated', ['repository']],
+  ['home-updated', ['home']],
   ['metadata-updated', ['summary', 'repository']],
   ['github-connection-changed', ['summary', 'repository', 'checks']],
   ['member-added', MEMBERSHIP_TOPICS],
@@ -59,6 +61,7 @@ export type RepoChange = {
   topic: RepoTopic
   requestId?: string
   runId?: number
+  themeTarget?: 'personal' | 'repository'
   workflowRunsOnly?: true
   expired?: true
   version?: number
@@ -68,7 +71,8 @@ type RepoResync = {
   versioned?: boolean
 }
 
-type RepoResourceOptions<T extends object> = Omit<CachedResourceOptions<T>, 'retainAcrossViewers'> & {
+type RepoResourceOptions<T extends object> = Omit<CachedResourceOptions<T>, 'retainAcrossViewers' | 'maxEntries'> & {
+  maxEntries?: number
   invalidatedBy: readonly RepoTopic[]
   forgetsOnChange?: boolean
   affectedBy?: (change: RepoChange, key: string[], entry: RepoResourceEntry<T>) => boolean
@@ -100,6 +104,7 @@ export function repoResourceKeyParts(scope: string, identity: string) {
 
 export function createRepoResource<T extends object>({
   invalidatedBy,
+  maxEntries = 12,
   forgetsOnChange = false,
   affectedBy = () => true,
   onInvalidate,
@@ -107,7 +112,8 @@ export function createRepoResource<T extends object>({
   supersedes = [],
   ...options
 }: RepoResourceOptions<T>) {
-  const cache = createCachedResource<T>(options)
+  if (maxEntries === 0) throw new RangeError('Repository resources must retain at least one entry')
+  const cache = createCachedResource<T>({ ...options, maxEntries })
   const resource = {
     ...cache,
     supersedes,
@@ -188,7 +194,10 @@ export function topicsOf(event: RepoChangeEvent, { versioned = false }: RepoResy
   }
   if ('Synced' in kind) return []
   if ('RepositoryChanged' in kind) {
-    const topics = REPOSITORY_CHANGE_TOPICS.get(kind.RepositoryChanged.reason) ?? REPO_TOPICS
+    const { reason } = kind.RepositoryChanged
+    if (reason === 'theme-updated') return [{ topic: 'theme', themeTarget: 'repository' }]
+    if (reason === 'personal-theme-updated') return [{ topic: 'theme', themeTarget: 'personal' }]
+    const topics = REPOSITORY_CHANGE_TOPICS.get(reason) ?? REPO_TOPICS
     return topics.map((topic) => topic === 'summary' ? summary : { topic })
   }
   if ('GitHubWorkflowRunChanged' in kind) {

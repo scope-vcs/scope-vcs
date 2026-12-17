@@ -1,13 +1,12 @@
-import { isNotFoundError } from '@/api/http'
+import { isNotFoundError, loadOptionalResource } from '@/api/http'
 import { loadRepoHomeForRequest, loadRepoLiveStateForRequest } from '@/api/repo-detail'
 import { parseRepoParams } from '@/api/input-primitives'
 import type { RepoParams } from '@/api/types'
 import {
   acceptRepoSummary,
-  fetchRepoSummary,
-  isRetryableRepoSummaryError,
   type RepoSummaryLoadResult,
 } from '@/features/repo-detail/repo-summary-resource'
+import { fetchRepoResource, isRetryableRepoError } from '@/features/repo-detail/repo-resource-fetch'
 import { notFound } from '@tanstack/react-router'
 import { createServerFn } from '@tanstack/react-start'
 
@@ -16,7 +15,7 @@ export const loadRepoHome = createServerFn({ method: 'GET' })
     ...parseRepoParams(input),
     shared: (input as { shared?: unknown }).shared === true,
   }))
-  .handler(({ data }) => loadRepoHomeForRequest(data))
+  .handler(({ data }) => loadOptionalResource(() => loadRepoHomeForRequest(data)))
 
 const loadRepoLiveState = createServerFn({ method: 'GET' })
   .validator(parseRepoParams)
@@ -25,7 +24,7 @@ const loadRepoLiveState = createServerFn({ method: 'GET' })
       return { live: await loadRepoLiveStateForRequest(data) }
     } catch (error) {
       if (isNotFoundError(error)) notFound({ throw: true })
-      if (isRetryableRepoSummaryError(error)) {
+      if (isRetryableRepoError(error)) {
         return { unavailable: 'Repository refresh is temporarily unavailable.' }
       }
       throw error
@@ -33,5 +32,5 @@ const loadRepoLiveState = createServerFn({ method: 'GET' })
   })
 
 export async function loadRepoSummaryState({ owner, repo }: RepoParams, signal: AbortSignal) {
-  return acceptRepoSummary(await loadRepoLiveState({ data: { owner, repo }, fetch: fetchRepoSummary, signal }))
+  return acceptRepoSummary(await loadRepoLiveState({ data: { owner, repo }, fetch: fetchRepoResource, signal }))
 }

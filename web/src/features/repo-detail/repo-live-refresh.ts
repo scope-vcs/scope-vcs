@@ -2,9 +2,17 @@ import type { RepoLiveState } from '@/api/types'
 import type { RepoChangeEvent } from '@/api/types.generated'
 import { useAuth } from '@clerk/tanstack-react-start'
 import { useCallback, useEffect, useEffectEvent, useRef } from 'react'
+import { onViewerChange } from '../../lib/viewer-state'
 import { eventStreamUrlSince, runVisibleRepoEventStream, streamRepoEvents, syncedThrough } from './repo-event-stream'
 import { repoResourceScope } from './repo-resource-scope'
 import { invalidateRepoResources, resyncTopics, topicsOf } from './repo-resource'
+
+const REPO_RETURN_GRACE_MS = 10_000
+const departures = new Map<string, { timer: number; throughUnixMs: number }>()
+onViewerChange(() => {
+  for (const { timer } of departures.values()) window.clearTimeout(timer)
+  departures.clear()
+})
 
 type RepoChangeListener = (event: RepoChangeEvent) => void
 export type SubscribeToRepoChanges = (
@@ -26,8 +34,23 @@ export function useRepoLiveRefresh(live: RepoLiveState | null) {
     return () => listenersRef.current.delete(listener)
   }, [])
 
-  useEffect(() => () => {
-    if (scope) invalidateRepoResources(scope, resyncTopics().filter(({ topic }) => topic !== 'summary'))
+  useEffect(() => {
+    if (!scope) return
+    const departure = departures.get(scope)
+    if (departure) {
+      window.clearTimeout(departure.timer)
+      departures.delete(scope)
+      syncedRef.current = { scope, throughUnixMs: departure.throughUnixMs }
+    }
+    return () => {
+      const expire = () => {
+        departures.delete(scope)
+        invalidateRepoResources(scope, resyncTopics().filter(({ topic }) => topic !== 'summary'))
+      }
+      const synced = syncedRef.current
+      if (synced?.scope !== scope) return expire()
+      departures.set(scope, { timer: window.setTimeout(expire, REPO_RETURN_GRACE_MS), throughUnixMs: synced.throughUnixMs })
+    }
   }, [scope])
 
   useEffect(() => {

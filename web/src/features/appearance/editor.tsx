@@ -30,7 +30,8 @@ export function ThemeEditor({ repo }: Props) {
   })
   const [drafts, setDrafts] = useState<Partial<Record<Target, { source: string; version: number }>>>(() =>
     preview ? { [preview.target]: preview } : {})
-  const failed = Object.values(model.states).find(state => state.error)
+  const states = Object.values(model.states)
+  const failed = states.find(state => state.status === 'failed') ?? states.find(state => state.error)
   return <section className={repo ? "theme-editor" : "theme-editor scroll-mt-20 py-6 md:py-8"} id="appearance" aria-label="Appearance">
     <div className="theme-heading">
       <h2>Appearance</h2>
@@ -39,8 +40,8 @@ export function ThemeEditor({ repo }: Props) {
         <button type="button" aria-pressed={target === 'repository'} onClick={() => select('repository')}>For everyone</button>
       </div> : !repo && <ThemeSwitch />}
     </div>
-    {failed ? <p role="alert">Couldn’t load appearance. <button type="button" className="underline" onClick={failed.retry}>Retry</button></p>
-      : !model.states[target].value || Object.values(model.states).some(s => s.status === 'loading')
+    {failed && <p role="alert">Couldn’t {failed.value ? 'refresh' : 'load'} appearance. <button type="button" className="underline" onClick={failed.retry}>Retry</button></p>}
+    {failed?.status === 'failed' ? null : !model.states[target].value || states.some(s => s.status === 'loading')
         ? <p role="status">Loading themes…</p>
         : <Draft key={target} model={model} repo={repo} target={target} draft={drafts[target]}
           setDraft={draft => setDrafts(previous => ({ ...previous, [target]: draft }))} />}

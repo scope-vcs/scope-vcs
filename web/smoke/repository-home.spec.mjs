@@ -5,6 +5,30 @@ import { assertMobileFilesCollapsed, baseUrl, repoPath, requestRepoPath, waitFor
 
 const viewport = { width: 1280, height: 900 }
 
+test('returning to Home reuses the layout, theme and visible content', async () => {
+  await withPage(requestRepoPath, async page => {
+    const reads = []
+    page.on('request', request => {
+      const name = serverFunctionName(request)
+      if (/^load(RepoHome|Theme|RepoContent|HistoryPage)_/.test(name)) reads.push(name)
+    })
+    const primary = page.getByRole('navigation', { name: 'Primary' })
+    const updates = page.getByRole('button', { name: 'Updates', exact: true })
+    await primary.getByRole('link', { name: 'Requests' }).click()
+    await page.locator('main a[href*="/requests/req_"]').first().waitFor()
+    await primary.getByRole('link', { name: 'Home' }).click()
+    await updates.waitFor()
+    await page.getByRole('link', { name: 'Terms', exact: true }).click()
+    await updates.waitFor({ state: 'detached' })
+    await page.goBack()
+    await page.getByText('Document release flow', { exact: true }).waitFor()
+    await updates.focus()
+    await page.keyboard.press('Enter')
+    await page.getByRole('option', { name: /Document release flow/ }).waitFor()
+    assert.deepEqual(reads, [])
+  }, { viewport })
+})
+
 test('Home keeps the README, updates and source accessible from the overview', async () => {
   await withPage(requestRepoPath, async (page) => {
     await page.locator('summary').filter({ hasText: 'README' }).click()

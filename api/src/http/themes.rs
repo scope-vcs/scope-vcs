@@ -1,5 +1,8 @@
 use super::extract::find_read_access;
-use crate::{auth::Viewer, error::ApiError, persistence::unix_now, state::AppState};
+use crate::{
+    after_commit::AfterCommit, auth::Viewer, error::ApiError, persistence::unix_now,
+    state::AppState,
+};
 use axum::{
     Json,
     extract::{Path, State},
@@ -88,11 +91,13 @@ pub(crate) async fn put_repo_theme(
     if let Some(theme) = &input.theme {
         validate_theme(theme).map_err(ApiError::bad_request)?;
     }
+    let incarnation = repo.incarnation();
+    let personal_user_id = matches!(target, RepoThemeTarget::Personal).then_some(user_id);
     let version = state
         .metadata
         .repositories()
         .publish_theme(
-            &repo.incarnation(),
+            &incarnation,
             user_id,
             target,
             input.expected_version,
@@ -100,6 +105,10 @@ pub(crate) async fn put_repo_theme(
             unix_now()?,
         )
         .await?;
+    state.after_commit([AfterCommit::theme_invalidated(
+        &incarnation,
+        personal_user_id,
+    )]);
     Ok(Json(ThemeResponse {
         version,
         theme: input.theme,
