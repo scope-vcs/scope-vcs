@@ -96,6 +96,20 @@ impl AfterCommit {
         )
     }
 
+    pub(crate) fn theme_invalidated(
+        incarnation: &RepositoryIncarnation,
+        personal_user_id: Option<&str>,
+    ) -> Self {
+        Self::live(
+            incarnation,
+            0,
+            RepoChangeKind::ThemeInvalidated {
+                personal_user_id: personal_user_id.map(str::to_owned),
+            },
+            "theme change",
+        )
+    }
+
     pub(crate) fn request_summary(
         incarnation: &RepositoryIncarnation,
         reason: RepoChangeReason,

@@ -4,7 +4,11 @@ import test from 'node:test'
 import type { RepoChangeEvent } from '../../api/types.generated'
 import { repositoryActivityIdentity, repositoryActivityResource } from './repository-activity-resource'
 import { requestActivityIdentity, requestActivityResource } from '../requests/detail/request-activity-resource'
-import { invalidateRepoResources, resyncTopics, topicsOf } from './repo-resource'
+import { createRepoResource, invalidateRepoResources, repoResourceKey, resyncTopics, topicsOf } from './repo-resource'
+import { homeResource, themeResource } from './repo-appearance-resources'
+import { parseHome } from './home-layout'
+import { resetViewerState } from '../../lib/viewer-state'
+import { SignInRequiredError } from '../../api/sign-in-required'
 import { repositoryDependencyClosureResource } from './repository-dependency-map-resources'
 import { historyFeedResource } from '../history/history-resource-cache'
 import { repoContentCacheKey, repoContentResource } from './repo-content-cache'
@@ -39,7 +43,7 @@ function seed() {
 }
 
 test('repository changes refresh only the topics their reason can affect', () => {
-  const everything = ['summary', 'repository', 'content', 'dependencies', 'requestList', 'request', 'requestHead', 'requestTimeline', 'requestDiscussion', 'requestAttachments', 'checks', 'workflowRun']
+  const everything = ['summary', 'repository', 'home', 'theme', 'content', 'dependencies', 'requestList', 'request', 'requestHead', 'requestTimeline', 'requestDiscussion', 'requestAttachments', 'checks', 'workflowRun']
   for (const [reason, topics] of [
     ['metadata-updated', ['summary', 'repository']],
     ['github-connection-changed', ['summary', 'repository', 'checks']],
@@ -58,8 +62,55 @@ test('repository changes refresh only the topics their reason can affect', () =>
     assert.deepEqual(changes.map(({ topic }) => topic), topics, reason)
     assert.deepEqual(changes.find(({ topic }) => topic === 'summary'), { topic: 'summary', version: 2 }, reason)
   }
-  assert.deepEqual(topicsOf(event({ RepositoryChanged: { reason: 'home-updated' } })), [{ topic: 'repository' }])
+  assert.deepEqual(topicsOf(event({ RepositoryChanged: { reason: 'home-updated' } })), [{ topic: 'home' }])
   assert.deepEqual(topicsOf({ ...event({ RepositoryChanged: { reason: 'metadata-updated' } }), version: 0 }), [{ topic: 'summary' }, { topic: 'repository' }])
+})
+
+test('repository caches require a positive retention budget', () => {
+  assert.throws(() => createRepoResource({ invalidatedBy: ['home'], maxEntries: 0 }), RangeError)
+})
+
+test('saved home and theme survive navigation and offline refresh but not access loss or sign-out', async () => {
+  const home = repoResourceKey('maya', 'private')
+  const theme = repoResourceKey('maya', 'personal')
+  const layout = { layout: parseHome('<p>My reviews</p>') }
+  const colors = { theme: '{"name":"Mine"}', version: 1, loadedAt: Date.now() }
+  const leave = homeResource.subscribe(home, () => {})
+  const leaveTheme = themeResource.subscribe(theme, () => {})
+  homeResource.write(home, layout)
+  themeResource.write(theme, colors)
+  leave()
+  leaveTheme()
+  const change = (reason: string) => invalidate('maya', event({ RepositoryChanged: { reason } }))
+  change('push-received')
+  await homeResource.load(home, '', async () => assert.fail('unrelated push refetched the layout'))
+  await themeResource.load(theme, '', async () => assert.fail('unrelated push refetched the theme'))
+  assert.equal(homeResource.peek(repoResourceKey('maya', 'public')), null)
+  change('home-updated')
+  assert.equal(themeResource.getSnapshot(theme).stale, false)
+  const offline = async () => { throw new TypeError('offline') }
+  await homeResource.ensure(home, '', offline)
+  assert.ok(homeResource.getSnapshot(home).error)
+  change('theme-updated')
+  assert.equal(themeResource.getSnapshot(theme).stale, false)
+  change('personal-theme-updated')
+  assert.equal(homeResource.getSnapshot(home).stale, false)
+  await themeResource.ensure(theme, '', offline)
+  assert.ok(themeResource.getSnapshot(theme).error)
+  assert.equal(homeResource.peek(home), layout)
+  assert.equal(themeResource.peek(theme), colors)
+  const denied = async () => { throw new SignInRequiredError() }
+  homeResource.invalidate(home)
+  themeResource.invalidate(theme)
+  await homeResource.ensure(home, '', denied)
+  await themeResource.ensure(theme, '', denied)
+  assert.equal(homeResource.peek(home), null)
+  assert.equal(themeResource.peek(theme), null)
+  homeResource.write(home, layout)
+  themeResource.write(theme, colors)
+  resetViewerState()
+  assert.equal(homeResource.peek(home), null)
+  assert.equal(themeResource.peek(theme), null)
 })
 
 test('request changes target one request and leave latest repository activity reusable', () => {

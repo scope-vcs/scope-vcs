@@ -133,6 +133,9 @@ fn coalescing_key(kind: &RepoChangeKind) -> Option<String> {
         RepoChangeKind::HomeInvalidated { personal_user_id } => personal_user_id
             .as_ref()
             .map_or_else(|| "home".to_string(), |id| format!("home\0{id}")),
+        RepoChangeKind::ThemeInvalidated { personal_user_id } => personal_user_id
+            .as_ref()
+            .map_or_else(|| "theme".to_string(), |id| format!("theme\0{id}")),
         RepoChangeKind::DependenciesChanged => "dependencies".to_string(),
         RepoChangeKind::GitHubWorkflowRunsChanged => "workflow-runs".to_string(),
         RepoChangeKind::GitHubWorkflowRunsExpired => "workflow-runs-expired".to_string(),

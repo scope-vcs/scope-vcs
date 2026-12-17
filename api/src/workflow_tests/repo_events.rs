@@ -258,7 +258,16 @@ async fn public_repo_stream_drops_private_request_identifiers() {
 }
 
 #[tokio::test]
-async fn home_changes_refresh_only_the_intended_readers_after_commit() {
+async fn home_and_theme_changes_refresh_only_the_intended_readers_after_commit() {
+    for (resource, field, value) in [
+        ("home", "html", "<p>Work</p>"),
+        ("theme", "theme", r#"{"name":"Work"}"#),
+    ] {
+        check_personal_invalidation(resource, field, value).await;
+    }
+}
+
+async fn check_personal_invalidation(resource: &str, field: &str, value: &str) {
     let state = test_state_with_readme().await;
     cache_test_jwks(&state);
     let owner = bearer_header();
@@ -267,10 +276,10 @@ async fn home_changes_refresh_only_the_intended_readers_after_commit() {
     let mut maintainer = subscribe(&state, Some(&owner)).await;
     let mut visitor = subscribe(&state, None).await;
     let app = router(state.clone());
-    let personal = "/v1/repos/owner/repo/home/personal";
-    let shared = "/v1/repos/owner/repo/home/repository";
-    let layout = serde_json::json!({"expected_version": 0, "html": "<p>Work</p>"});
-    let clear = serde_json::json!({"expected_version": 1, "html": null});
+    let personal = &format!("/v1/repos/owner/repo/{resource}/personal");
+    let shared = &format!("/v1/repos/owner/repo/{resource}/repository");
+    let layout = serde_json::json!({"expected_version": 0, (field): value});
+    let clear = serde_json::json!({"expected_version": 1, (field): null});
 
     app.put(personal, &reader, &layout).ok().await;
     app.put(personal, &reader, &layout)
@@ -286,10 +295,16 @@ async fn home_changes_refresh_only_the_intended_readers_after_commit() {
     ));
 
     for (stream, count) in [(&mut author, 4), (&mut maintainer, 2), (&mut visitor, 2)] {
-        for _ in 0..count {
+        for index in 0..count {
             let event = next_application_event(stream).await;
+            let resource = if resource == "theme" && count == 4 && index < 2 {
+                "personal-theme"
+            } else {
+                resource
+            };
             assert!(
-                event.contains(r#""kind":{"RepositoryChanged":{"reason":"home-updated"}}"#),
+                event.contains(&format!(r#""reason":"{resource}-updated""#))
+                    && !event.contains("personal_user_id"),
                 "{event}"
             );
         }

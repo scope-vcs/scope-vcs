@@ -281,13 +281,22 @@ async fn event_for_viewer(
     event: RepoChangeEvent,
     cached: &OnceCell<Option<Request>>,
 ) -> Result<Option<RepoChangeEvent>, ApiError> {
-    if let RepoChangeKind::HomeInvalidated { personal_user_id } = &event.kind {
+    if let RepoChangeKind::HomeInvalidated { personal_user_id }
+    | RepoChangeKind::ThemeInvalidated { personal_user_id } = &event.kind
+    {
         if personal_user_id.is_some() && personal_user_id.as_deref() != user_id {
             return Ok(None);
         }
+        let reason = if matches!(event.kind, RepoChangeKind::HomeInvalidated { .. }) {
+            "home-updated"
+        } else if personal_user_id.is_some() {
+            "personal-theme-updated"
+        } else {
+            "theme-updated"
+        };
         return Ok(Some(RepoChangeEvent {
             kind: RepoChangeKind::RepositoryChanged {
-                reason: "home-updated".to_owned(),
+                reason: reason.to_owned(),
             },
             ..event
         }));
@@ -302,7 +311,7 @@ async fn event_for_viewer(
         cached,
     };
     let visible = match &event.kind {
-        RepoChangeKind::HomeInvalidated { .. } => false,
+        RepoChangeKind::HomeInvalidated { .. } | RepoChangeKind::ThemeInvalidated { .. } => false,
         RepoChangeKind::RequestStateChanged { request_id, .. } => {
             request
                 .visible(request_id, |policy| policy.exact_visible)
@@ -410,6 +419,7 @@ fn redacted_event(event: RepoChangeEvent) -> RepoChangeEvent {
         kind: match event.kind {
             kind @ (RepoChangeKind::Synced { .. } | RepoChangeKind::Lagged) => kind,
             RepoChangeKind::HomeInvalidated { .. }
+            | RepoChangeKind::ThemeInvalidated { .. }
             | RepoChangeKind::DependenciesChanged
             | RepoChangeKind::GitHubWorkflowRunsChanged
             | RepoChangeKind::GitHubWorkflowRunChanged { .. }
