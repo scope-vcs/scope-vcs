@@ -26,9 +26,15 @@ test('public repository requests route is anonymously readable', async () => {
 test('one retry from the collapsed Requests sidebar recovers the queue and its filter', async () => {
   const query = 'no-such-title'
   const isQueue = (request) => serverFunctionName(request).startsWith('loadRequestQueueBootstrap')
-  const interrupt = (route) => isQueue(route.request()) ? route.abort() : route.continue()
+  let queueRequested = false
+  const interrupt = (route) => {
+    if (!isQueue(route.request())) return route.continue()
+    queueRequested = true
+    return route.abort()
+  }
   await withPage(`${requestRepoPath}/requests/req_demo_ready`, async (page) => {
     await waitForClientHydration(page.getByRole('heading', { name: 'Add bounded retry timing' }))
+    assert.equal(queueRequested, false, 'opening a request with its sidebar hidden should leave the queue unloaded')
     await page.keyboard.press('[')
     const sidebar = page.getByRole('complementary', { name: 'Requests workspace' })
     const filter = sidebar.getByRole('searchbox', { name: 'Search requests' })

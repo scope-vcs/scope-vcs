@@ -116,5 +116,9 @@ export function createRequestDiscussionSync(
     }
   }
 
-  return { catchUp, paginate, reset, stop }
+  function caughtUp() {
+    return !stopped && inFlight === null && !lagged && options.getCollection().snapshotVersion >= target
+  }
+
+  return { catchUp, caughtUp, paginate, reset, stop }
 }

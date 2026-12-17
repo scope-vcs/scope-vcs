@@ -11,6 +11,7 @@ import {
 import {
   consumeFreshRequestDiscussion,
   loadRequestDiscussionState,
+  markRequestDiscussionFresh,
   requestDiscussionResource,
   syncRequestDiscussionProjections,
   updateRequestDiscussion,
@@ -116,6 +117,7 @@ export function useRequestDiscussionStore({
     syncRef.current = sync
     if (!consumeFreshRequestDiscussion(epoch)) void sync.catchUp()
     return () => {
+      if (sync.caughtUp() && read()?.error === null) markRequestDiscussionFresh(epoch)
       sync.stop()
       syncRef.current = null
       setLoadingMore(false)

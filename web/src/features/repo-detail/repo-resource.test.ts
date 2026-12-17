@@ -13,6 +13,9 @@ import { loadMoreRequestDiscussionReferences, reloadDiscussionReferences, reques
 import { githubWorkflowRunsIdentity, githubWorkflowRunsResource } from '../runs/github-workflow-runs-resource'
 import { githubWorkflowNamesResource } from '../runs/github-workflow-names-resource'
 import { repoGitHubChecksResource } from './repo-github-checks-resource'
+import { requestChangesResource, requestChangesSelectionIdentity } from '../requests/changes/request-changes-resource'
+import { requestAttachmentResource, requestAttachmentResourceIdentity } from '../requests/attachments/request-attachment-resource'
+import type { RequestAttachmentLimitsResponse } from '../../api/types.generated'
 
 const event = (kind: RepoChangeEvent['kind']): RepoChangeEvent => ({ repo_id: 'repo', incarnation_id: 'incarnation', kind, version: 2 })
 function invalidate(scope: string, change?: RepoChangeEvent, resync?: { versioned?: boolean }) {
@@ -36,11 +39,11 @@ function seed() {
 }
 
 test('repository changes refresh only the topics their reason can affect', () => {
-  const everything = ['summary', 'repository', 'content', 'dependencies', 'requestList', 'request', 'requestHead', 'requestTimeline', 'requestAttachments', 'checks', 'workflowRun']
+  const everything = ['summary', 'repository', 'content', 'dependencies', 'requestList', 'request', 'requestHead', 'requestTimeline', 'requestDiscussion', 'requestAttachments', 'checks', 'workflowRun']
   for (const [reason, topics] of [
     ['metadata-updated', ['summary', 'repository']],
     ['github-connection-changed', ['summary', 'repository', 'checks']],
-    ['request-checks-updated', ['summary', 'requestList', 'request', 'checks']],
+    ['request-checks-updated', ['summary', 'requestList', 'checks']],
     ['request-rated', ['summary', 'requestList', 'request', 'requestTimeline']],
     ['request-started', ['summary', 'requestList', 'request', 'requestTimeline', 'requestHead']],
     ['push-received', ['summary', 'repository', 'content', 'dependencies', 'requestList', 'request', 'requestHead']],
@@ -60,6 +63,9 @@ test('repository changes refresh only the topics their reason can affect', () =>
 
 test('request changes target one request and leave latest repository activity reusable', () => {
   seed()
+  const revisions = { comparison: null, review_revision_id: null, revisions: [], has_earlier_revisions: false }
+  requestChangesResource.write(requestChangesSelectionIdentity('viewer-a', 'one'), revisions)
+  requestAttachmentResource.write(requestAttachmentResourceIdentity('viewer-a', 'one'), { attachments: [], limits: {} as RequestAttachmentLimitsResponse, mediaCacheKey: 'media' })
   invalidate('viewer-a', event({ RequestTimelineChanged: {
     request_id: 'one', discussion_id: 'discussion', through_position: 2, view: 'public',
   } }))
@@ -70,6 +76,8 @@ test('request changes target one request and leave latest repository activity re
   assert.equal(requestActivityResource.getSnapshot(requestActivityIdentity('viewer-a', 'two')).stale, false)
   assert.equal(repositoryActivityResource.getSnapshot(repositoryActivityIdentity('viewer-a', 'public')).stale, false)
   assert.equal(repositoryDependencyClosureResource.getSnapshot('viewer-a').stale, false)
+  assert.equal(requestChangesResource.getSnapshot(requestChangesSelectionIdentity('viewer-a', 'one')).stale, false, 'discussion activity leaves revisions alone')
+  assert.equal(requestAttachmentResource.getSnapshot(requestAttachmentResourceIdentity('viewer-a', 'one')).stale, false, 'attachment bindings publish their own event')
 })
 
 test('refreshing a diff reloads the pages the reviewer opened with fresh cursors', async () => {

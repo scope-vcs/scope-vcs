@@ -268,7 +268,7 @@ const RequestWorkspaceRow = memo(function RequestWorkspaceRow({
       if (attention.reason === 'snooze_expired') onAction(item, { action: 'acknowledge' })
     },
     params: { ...params, requestId: request.id },
-    preload: 'intent',
+    preload: false,
     search: (current: { view?: string }) => ({ view: current.view }),
     to: '/$owner/$repo/requests/$requestId',
   } as const

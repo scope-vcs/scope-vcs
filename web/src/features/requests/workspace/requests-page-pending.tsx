@@ -6,7 +6,7 @@ import type { ReactNode } from 'react'
 export function RequestsPagePending({ children }: { children?: ReactNode }) {
   if (children) return <WorkbenchPane>{children}</WorkbenchPane>
   return (
-    <PageRail className="py-8 lg:py-10">
+    <PageRail className="min-h-dvh py-8 lg:py-10">
       <PendingSurface label="Loading requests">
         <div className="mb-5 flex items-center justify-between gap-3">
           <h1 className="page-title">Requests</h1>

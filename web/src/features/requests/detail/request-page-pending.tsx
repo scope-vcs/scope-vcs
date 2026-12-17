@@ -19,7 +19,7 @@ const PENDING_THREADS: { id: string; length: LineSkeletonLength }[] = [
 
 export function RequestDetailPagePending() {
   return (
-    <PendingSurface label="Loading request">
+    <PendingSurface className="min-h-dvh" label="Loading request">
       <header className="request-detail-header px-(--app-inset) pb-2">
         <div className="flex items-center justify-between gap-3 pt-3 pb-4">
           <BlockSkeleton className="h-8 w-20 pointer-coarse:h-11" />
@@ -28,6 +28,11 @@ export function RequestDetailPagePending() {
         <TextSkeleton length="xlong" size="heading" />
         <TextSkeleton className="mt-2" length="medium" size="meta" />
       </header>
+      <div className="space-y-2 px-(--app-inset) py-5">
+        <LineSkeleton length="long" />
+        <LineSkeleton length="medium" />
+      </div>
+      <DiscussionSkeleton />
     </PendingSurface>
   )
 }

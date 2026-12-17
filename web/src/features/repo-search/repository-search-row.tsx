@@ -100,7 +100,7 @@ export function SearchRow({
         {content}
       </Link>
     ) : (
-      <Link {...shared} params={{ ...params, requestId: request.id }} to="/$owner/$repo/requests/$requestId">
+      <Link {...shared} params={{ ...params, requestId: request.id }} preload={false} to="/$owner/$repo/requests/$requestId">
         {content}
       </Link>
     )
@@ -108,7 +108,7 @@ export function SearchRow({
   if (row.kind === 'ask') {
     const { item } = row
     return (
-      <Link {...shared} params={{ ...params, requestId: item.id }} to="/$owner/$repo/requests/$requestId">
+      <Link {...shared} params={{ ...params, requestId: item.id }} preload={false} to="/$owner/$repo/requests/$requestId">
         {body(MessageCircleQuestion, highlight(item.title, query), (
           <>
             {highlight(requestBacklogSource(item), query)}

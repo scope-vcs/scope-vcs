@@ -1,8 +1,6 @@
 import type { RepoParams } from '@/api/types'
 import type { RequestBacklogItemResponse, RequestBacklogPageResponse } from '@/api/types.generated'
 import { Button } from '@/components/ui/button'
-import { useHydrated } from '@/lib/use-hydrated'
-import { useUnixClock } from '@/lib/use-unix-clock'
 import { cn } from '@/lib/utils'
 import { Link } from '@tanstack/react-router'
 import { LoaderCircle, MessageCircleQuestion } from 'lucide-react'
@@ -10,7 +8,7 @@ import { useState } from 'react'
 import { requestAsksShown } from '../backlog/request-backlog-model'
 import { requestAskerName, requestAskOriginLabel } from '../detail/request-detail-model'
 import { RequestTitleTooltip } from './request-title-tooltip'
-import { requestAgeLabel } from './request-workspace-model'
+import { RequestAgeLabel } from './request-age-label'
 
 export function RequestWorkspaceAsks({
   error,
@@ -85,13 +83,11 @@ function RequestWorkspaceAsk({
   params: RepoParams
   selected: boolean
 }) {
-  const hydrated = useHydrated()
-  const nowUnix = useUnixClock()
   const from = requestAskOriginLabel(item.origin) ?? (item.asker && requestAskerName(item.asker))
   const worker = item.worker && `${item.worker.handle} is making the change`
   const link = {
     params: { ...params, requestId: item.id },
-    preload: 'intent',
+    preload: false,
     search: (current: { view?: string }) => ({ view: current.view }),
     to: '/$owner/$repo/requests/$requestId',
   } as const
@@ -127,7 +123,7 @@ function RequestWorkspaceAsk({
             dateTime={new Date(item.asked_at_unix * 1_000).toISOString()}
             suppressHydrationWarning
           >
-            {requestAgeLabel(item.asked_at_unix, nowUnix, hydrated)}
+            <RequestAgeLabel unix={item.asked_at_unix} />
           </time>
         </div>
         <div aria-hidden="true" className="request-workspace-row-meta">

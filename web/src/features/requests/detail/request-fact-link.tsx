@@ -20,6 +20,7 @@ export function LinkedRequestLink({
     <Link
       className={cn(FACT_LINK_CLASS, className)}
       params={{ ...params, requestId: request.id }}
+      preload={false}
       search={(current) => ({ view: current.view, stack })}
       title={request.title}
       to="/$owner/$repo/requests/$requestId"

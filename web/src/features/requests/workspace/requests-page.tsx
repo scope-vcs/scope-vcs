@@ -167,8 +167,14 @@ function RequestWorkspaceContent({
   )
   const baseLoad = useMemo(() => requestQueueLoaders({ owner: params.owner, repo: params.repo }, view, null),
     [params.owner, params.repo, view])
-  const base = useRequestQueue(scope, scope && requestQueueIdentity(scope, view), version, baseLoad)
-  const filtered = useRequestQueue(scope, search ? identity : null, version, load, Boolean(search))
+  const [queueReaders, setQueueReaders] = useState(0)
+  const demandQueue = useCallback(() => {
+    setQueueReaders((count) => count + 1)
+    return () => setQueueReaders((count) => count - 1)
+  }, [])
+  const queueWanted = !selectedId || sidebarVisible || queueReaders > 0
+  const base = useRequestQueue(scope, scope && requestQueueIdentity(scope, view), version, baseLoad, queueWanted)
+  const filtered = useRequestQueue(scope, search ? identity : null, version, load, Boolean(search) && queueWanted)
   const queue = search ? filtered : base
   const asksQuery = useMemo(() => ({ ...REQUEST_ASKS_SIDEBAR_QUERY, search }), [search])
   const loadAsks = useMemo(
@@ -204,7 +210,7 @@ function RequestWorkspaceContent({
     () => search ? searchPages && applyAttentionMoves(searchPages, moves) : readerPages,
     [search, searchPages, moves, readerPages],
   )
-  const { selected, childrenError } = useSelectedQueueItem(readerPages, selectedId, scope, params, view, version, maintainer, pages)
+  const { selected, childrenError } = useSelectedQueueItem(readerPages, selectedId, scope, params, view, version, maintainer && queueWanted, pages)
 
   const onAction = useStableCallback((item: RequestQueueItemResponse, command: RequestAttentionCommand) => {
     void act(item, command)
@@ -231,22 +237,22 @@ function RequestWorkspaceContent({
       setApprovingChecksPending(false)
     }
   }
-  function toggleSidebar() {
+  const toggleSidebar = useStableCallback(() => {
     setSidebarVisible(!sidebarVisible)
     setFocus(false)
     setQuery('')
     setSearch('')
     if (!sidebarVisible) changeCollapsed(false)
-  }
-  const workspace = {
-    sidebarVisible,
-    toggleSidebar,
-    pages: readerPages,
-    childrenError,
-    selected,
-    pending: pendingId !== null,
-    act: (command: RequestAttentionCommand) => { if (selected) onAction(selected, command) },
-  }
+  })
+  const actOnSelected = useStableCallback((command: RequestAttentionCommand) => {
+    if (selected) onAction(selected, command)
+  })
+  const pending = pendingId !== null
+  const workspace = useMemo(
+    () => ({ act: actOnSelected, childrenError, demandQueue, pending, sidebarVisible, toggleSidebar }),
+    [actOnSelected, childrenError, demandQueue, pending, sidebarVisible, toggleSidebar],
+  )
+  const workspaceQueue = useMemo(() => ({ pages: readerPages, selected }), [readerPages, selected])
   const snooze = customSnoozeItem && (
     <RequestCustomSnoozeDialog
       onClose={() => setCustomSnoozeItem(null)}
@@ -385,7 +391,7 @@ function RequestWorkspaceContent({
         />
       )}
     >
-      <RequestWorkspaceProvider value={workspace}>{children}</RequestWorkspaceProvider>
+      <RequestWorkspaceProvider queue={workspaceQueue} value={workspace}>{children}</RequestWorkspaceProvider>
       {snooze}
       {approveChecksDialog}
     </RequestWorkspaceShell>

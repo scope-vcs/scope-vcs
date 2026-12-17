@@ -56,7 +56,7 @@ export function RequestRailHint({
                   {(titleRef) => (
                     <Link
                       params={{ ...params, requestId: request.id }}
-                      preload="intent"
+                      preload={false}
                       search={(current) => ({ view: current.view })}
                       tabIndex={-1}
                       to="/$owner/$repo/requests/$requestId"

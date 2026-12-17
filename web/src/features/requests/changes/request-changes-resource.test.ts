@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test, { mock } from 'node:test'
 import type { RequestRevisionListResponse } from '@/api/types.generated'
-import { requestChangesResource, warmRequestChanges } from './request-changes-resource'
+import { requestChangesResource, requestChangesSelectionIdentity, retainPinnedRequestChanges, warmRequestChanges } from './request-changes-resource'
 
 const revisions = { revisions: [], review_revision_id: null } as unknown as RequestRevisionListResponse
 const loadedFor = (viewerId: string | null = 'maya') => ({ revisions, viewerId })
@@ -91,4 +91,15 @@ test('a request without changes leaves the speculative load unused', async () =>
   const load = mock.fn(async () => { throw new Error('No change') })
   await warmRequestChanges({ identityFor, knownScope: null, load, resolveTarget: async () => null, unchanged: () => true })
   assert.equal(requestChangesResource.getSnapshot(identityFor('scope')).error, null)
+})
+
+test('pinning a resolved latest list refreshes a stale pinned entry without a second load', () => {
+  requestChangesResource.clear()
+  const pinned = requestChangesSelectionIdentity('scope', 'request', 'rev-2')
+  const older = { ...revisions, review_revision_id: 'rev-1' }
+  requestChangesResource.write(pinned, older)
+  requestChangesResource.invalidate(pinned)
+  retainPinnedRequestChanges('scope', 'request', { revision: 'rev-2' }, revisions)
+  assert.equal(requestChangesResource.isCurrent(pinned), true)
+  assert.equal(requestChangesResource.peek(pinned), revisions)
 })

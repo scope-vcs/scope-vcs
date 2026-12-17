@@ -10,6 +10,7 @@ const REPO_TOPICS = [
   'request',
   'requestHead',
   'requestTimeline',
+  'requestDiscussion',
   'requestAttachments',
   'checks',
   'workflowRun',
@@ -35,7 +36,7 @@ const REPOSITORY_CHANGE_TOPICS = new Map<string, readonly RepoTopic[]>([
   ['push-received', PUSH_TOPICS],
   ['first-push-applied', PUSH_TOPICS],
   ['request-merged', [...PUSH_TOPICS, 'requestTimeline']],
-  ['request-checks-updated', ['summary', 'requestList', 'request', 'checks']],
+  ['request-checks-updated', ['summary', 'requestList', 'checks']],
   ['request-started', REQUEST_REVISION_TOPICS],
   ['request-submitted', REQUEST_REVISION_TOPICS],
   ['request-closed', REQUEST_REVISION_TOPICS],
@@ -57,6 +58,7 @@ export type RepoChange = {
   topic: RepoTopic
   requestId?: string
   runId?: number
+  workflowRunsOnly?: true
   expired?: true
   version?: number
 }
@@ -147,7 +149,7 @@ export function repoTimelineGeneration() {
 
 export function invalidateRepoResources(scope: string, changes: RepoChange[]) {
   changeGeneration += 1
-  if (changes.some(({ topic }) => topic === 'requestTimeline')) timelineGeneration += 1
+  if (changes.some(({ topic }) => topic === 'requestTimeline' || topic === 'requestDiscussion')) timelineGeneration += 1
   let remaining = changes
   for (const resource of repoResources) {
     if (resource.supersedes.length > 0 && resource.invalidateFor(scope, changes)) {
@@ -176,9 +178,9 @@ export function topicsOf(event: RepoChangeEvent, { versioned = false }: RepoResy
       case 'DependenciesChanged':
         return [{ topic: 'dependencies' }, summary]
       case 'GitHubWorkflowRunsChanged':
-        return [{ topic: 'checks' }, requestList]
+        return [{ topic: 'checks', workflowRunsOnly: true }, requestList]
       case 'GitHubWorkflowRunsExpired':
-        return [{ topic: 'checks' }, requestList, { topic: 'workflowRun', expired: true }]
+        return [{ topic: 'checks', workflowRunsOnly: true }, requestList, { topic: 'workflowRun', expired: true }]
       default:
         return unhandledKind(kind)
     }
@@ -196,7 +198,7 @@ export function topicsOf(event: RepoChangeEvent, { versioned = false }: RepoResy
     return [{ topic: 'request', requestId }, { topic: 'requestHead', requestId }, requestList, summary]
   }
   if ('RequestTimelineChanged' in kind) {
-    return [{ topic: 'requestTimeline', requestId: kind.RequestTimelineChanged.request_id }, requestList]
+    return [{ topic: 'requestDiscussion', requestId: kind.RequestTimelineChanged.request_id }, requestList]
   }
   if ('RequestAttachmentChanged' in kind) {
     return [{ topic: 'requestAttachments', requestId: kind.RequestAttachmentChanged.request_id }, summary]

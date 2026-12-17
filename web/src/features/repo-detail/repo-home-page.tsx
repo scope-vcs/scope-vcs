@@ -148,13 +148,20 @@ function NeedsMe({ params, repo }: HomeProps) {
   )
 }
 
+const UPDATE_SKELETONS = ['long', 'medium', 'xlong'] as const
+
 function RecentUpdates({ params }: { params: RepoParams }) {
   const { view } = useViewingAs()
   const { resource } = useHistoryFeed({ feed: 'updates', params, view })
   return (
     <section>
       <h2 className={heading}>What changed</h2>
-      {resource.status === 'loading' && <TextSkeleton className="my-3" length="long" />}
+      {resource.status === 'loading' && UPDATE_SKELETONS.map((length) => (
+        <div className="flex min-h-11 items-center gap-3 py-2.5 sm:gap-4" key={length}>
+          <span className="w-24 shrink-0"><TextSkeleton length="short" size="meta" /></span>
+          <TextSkeleton length={length} />
+        </div>
+      ))}
       {resource.error && <Retry message="Couldn’t load updates." retry={resource.retry} />}
       {resource.value?.entries.length === 0 && <p className="mt-3 text-sm text-muted-foreground">No changes visible in this view.</p>}
       {resource.value?.entries.slice(0, 3).map((entry) => (

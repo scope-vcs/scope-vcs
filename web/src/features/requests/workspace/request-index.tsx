@@ -6,11 +6,11 @@ import { Link } from '@tanstack/react-router'
 import { ChevronRight, CircleCheck, CircleDashed, GitPullRequest, Lightbulb, PanelLeftOpen } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useHydrated } from '@/lib/use-hydrated'
-import { useUnixClock } from '@/lib/use-unix-clock'
 import { featuredAsk } from '../public-request-model'
 import { PublicRequestStart } from '../public-requests'
 import { REQUEST_QUEUE_SECTION_ORDER, type RequestQueuePages } from './request-list-model'
-import { REQUEST_NEXT_STEP_ACTIONS, requestAgeLabel, requestStatusLabel } from './request-workspace-model'
+import { RequestAgeLabel } from './request-age-label'
+import { REQUEST_NEXT_STEP_ACTIONS, requestStatusLabel } from './request-workspace-model'
 
 const row = '-mx-2 flex min-h-12 items-center gap-3 rounded-md px-2 py-2.5 text-sm transition-colors hover:bg-secondary focus-visible:outline-2 focus-visible:outline-ring [&>svg]:size-4 [&>svg]:shrink-0'
 const title = 'min-w-0 flex-1 [overflow-wrap:anywhere]'
@@ -32,7 +32,7 @@ export function RequestIndexRow({ params, item }: { params: RepoParams; item: Re
   const Icon = attentionNeeded ? GitPullRequest : attention.group === 'done' ? CircleCheck : CircleDashed
   const action = steps[step]
   return (
-    <Link className={row} params={{ ...params, requestId: request.id }} search={preserveView} to="/$owner/$repo/requests/$requestId">
+    <Link className={row} params={{ ...params, requestId: request.id }} preload={false} search={preserveView} to="/$owner/$repo/requests/$requestId">
       <Icon aria-hidden className={attentionNeeded ? 'text-success' : 'text-muted-foreground'} />
       <span className={title}>{request.title}</span>
       {attentionNeeded && action ? (
@@ -77,8 +77,6 @@ export function RequestIndex({
   onShowSidebar: () => void
   cloneUrl: string | null
 }) {
-  const now = useUnixClock()
-  const hydrated = useHydrated()
   const queued = new Set(REQUEST_QUEUE_SECTION_ORDER.flatMap(s => pages[s].requests.map(item => item.request.id)))
   const backlog = asks.requests.filter(ask => !queued.has(ask.id))
   const featured = cloneUrl && featuredAsk(params.owner, backlog)
@@ -86,10 +84,10 @@ export function RequestIndex({
   const needs = pages.active.requests.filter(item => item.attention.group === 'needs_you')
   const working = pages.active.requests.filter(item => item.attention.group !== 'needs_you')
   const askRow = (ask: typeof backlog[number]) => (
-    <Link className={row} key={ask.id} params={{ ...params, requestId: ask.id }} search={preserveView} to="/$owner/$repo/requests/$requestId">
+    <Link className={row} key={ask.id} params={{ ...params, requestId: ask.id }} preload={false} search={preserveView} to="/$owner/$repo/requests/$requestId">
       {ask.worker ? <CircleDashed aria-hidden className="text-muted-foreground" /> : <Lightbulb aria-hidden className="text-muted-foreground" />}
       <span className={title}>{ask.title}</span>
-      <span className={meta}>{ask.worker ? '@' + ask.worker.handle : ask === featured ? 'Feedback wanted' : requestAgeLabel(ask.asked_at_unix, now, hydrated)}</span>
+      <span className={meta}>{ask.worker ? '@' + ask.worker.handle : ask === featured ? 'Feedback wanted' : <RequestAgeLabel unix={ask.asked_at_unix} />}</span>
     </Link>
   )
   function more(section: RequestQueueSection) {

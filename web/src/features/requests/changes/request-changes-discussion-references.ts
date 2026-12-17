@@ -17,7 +17,7 @@ type RequestRevision = RequestRevisionListResponse['revisions'][number]
 type ReferencePages = RequestDiscussionPage & { pages?: number }
 
 export const requestDiscussionReferenceResource = createRepoResource<ReferencePages>({
-  invalidatedBy: ['requestHead', 'requestTimeline'],
+  invalidatedBy: ['requestHead', 'requestTimeline', 'requestDiscussion'],
   affectedBy: affectsRequestKey,
   maxEntries: 16,
   maxWeight: 8 * DISCUSSION_REFERENCE_LIMITS.bytes,
@@ -48,7 +48,7 @@ export function comparisonDiscussionReferenceQuery(
 }
 
 export function refreshRequestDiscussionReferences(accessScope: string, requestId: string) {
-  requestDiscussionReferenceResource.invalidateFor(accessScope, [{ topic: 'requestTimeline', requestId }])
+  requestDiscussionReferenceResource.invalidateFor(accessScope, [{ topic: 'requestDiscussion', requestId }])
 }
 
 export async function reloadDiscussionReferences(

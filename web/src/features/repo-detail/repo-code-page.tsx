@@ -88,7 +88,9 @@ function MainActivity({ params, repo }: { params: RepoParams; repo: ReadableRepo
   return (
     <>
       <RepositoryLatestActivity params={params} repo={repo} />
-      <RepositoryLanguageBar languages={languages.value} />
+      {languages.status === 'loading'
+        ? <span aria-hidden className="h-1.5 w-16 shrink-0 sm:w-24" />
+        : <RepositoryLanguageBar languages={languages.value} />}
     </>
   )
 }
