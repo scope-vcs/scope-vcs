@@ -158,6 +158,7 @@ function settingsSection(value: unknown): SettingsSectionId | undefined {
     case 'people':
     case 'invite':
     case 'github':
+    case 'appearance':
     case 'general':
       return value
     default: return undefined

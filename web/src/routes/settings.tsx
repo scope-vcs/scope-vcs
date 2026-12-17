@@ -1,3 +1,4 @@
+import { ThemeEditor } from '@/features/appearance/editor'
 import { deleteAccountForRequest } from '@/api/account'
 import {
   createCliExchangeGrantForRequest,
@@ -126,6 +127,7 @@ function AccountSettings({ userId }: { userId: string }) {
       <PageContent>
         <SettingsLayout>
           <ProfileSection />
+          <ThemeEditor />
           <CliAccessSection
             creating={pending.has('grant')}
             onCreate={() => void createGrant()}

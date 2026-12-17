@@ -7,9 +7,9 @@ import { createBoundedCache } from '@/lib/bounded-cache'
 import { onViewerChange } from '@/lib/viewer-state'
 
 const palette = [
-  'background', 'card', 'secondary', 'muted', 'muted-foreground', 'foreground',
+  'background', 'surface', 'card', 'secondary', 'muted', 'muted-foreground', 'foreground',
   'border', 'border-strong', 'success', 'success-strong', 'success-soft', 'success-border',
-  'accent', 'warning', 'warning-soft', 'danger', 'danger-soft', 'info-strong',
+  'accent', 'theme-accent', 'warning', 'warning-soft', 'danger', 'danger-soft', 'info-strong',
 ]
 
 const measuredHeights = createBoundedCache<string, number>({ maxEntries: 16 })
@@ -43,14 +43,27 @@ export function RequestDemo({ name, source, featured }: {
   const local = useDemoPlayback(source)
   const { playing, error, start, stop } = featured ?? local
   const failed = useEffectEvent((reason: string) => stop(reason))
+  const figure = useRef<HTMLElement>(null)
+  const [style, setStyle] = useState('')
+  useEffect(() => {
+    const element = figure.current
+    if (!element) return
+    const refresh = () => {
+      const colors = getComputedStyle(element)
+      const scheme = colors.colorScheme === 'dark' || colors.colorScheme === 'light' ? colors.colorScheme : theme
+      setStyle('color-scheme:' + scheme + ';' + palette.map(key =>
+        '--' + key + ':' + colors.getPropertyValue('--' + key)).join(';'))
+    }
+    refresh()
+    window.addEventListener('scope-appearance-change', refresh)
+    return () => window.removeEventListener('scope-appearance-change', refresh)
+  }, [theme])
+
   const frame = useRef<HTMLIFrameElement>(null)
   const height = measuredHeights.peek(source)
   useEffect(() => {
     const element = frame.current
     if (!element) return
-    const colors = getComputedStyle(document.documentElement)
-    const style = 'color-scheme:' + theme + ';' + palette.map(key =>
-      '--' + key + ':' + colors.getPropertyValue('--' + key)).join(';')
     const channel = new MessageChannel()
     const timer = setTimeout(() => failed('The demo did not start.'), 8000)
     channel.port1.onmessage = ({ data }) => {
@@ -75,9 +88,9 @@ export function RequestDemo({ name, source, featured }: {
       clearTimeout(timer)
       channel.port1.close()
     }
-  }, [source, theme, playing])
+  }, [source, style, playing])
   return (
-    <figure className="scope-demo">
+    <figure ref={figure} className="scope-demo">
       {(!featured || !playing) && (
         <figcaption>
           <span>Agent demo · {name}</span>
@@ -86,7 +99,7 @@ export function RequestDemo({ name, source, featured }: {
           </Button>
         </figcaption>
       )}
-      {playing && <iframe key={theme + source} ref={frame} style={height ? { height } : undefined} title={name + ' demo'} sandbox="allow-scripts" referrerPolicy="no-referrer" />}
+      {playing && style && <iframe key={style + source} ref={frame} style={height ? { height } : undefined} title={name + ' demo'} sandbox="allow-scripts" referrerPolicy="no-referrer" />}
       {error && <p role="alert">{error}</p>}
       {!playing && !error && <p>Interactive example from the request author. Use sample data only.</p>}
     </figure>

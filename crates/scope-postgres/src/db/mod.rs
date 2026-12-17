@@ -78,6 +78,7 @@ mod requests;
 mod stores;
 #[cfg(any(test, feature = "seeding"))]
 mod test_support;
+mod themes;
 
 pub use crate::migrations::{MigrationLimits, MigrationPlan, PendingMigration};
 pub use account_deletion::{AccountDeletionChange, AccountDeletionError, DeletedAccount};
@@ -206,3 +207,4 @@ pub use stores::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use test_support::{HeldRemoval, TestDatabaseTarget};
+pub use themes::{RepoThemeTarget, ThemeRead};

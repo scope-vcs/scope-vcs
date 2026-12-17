@@ -345,3 +345,22 @@ body [data-sonner-toaster][data-sonner-theme] {
   content-visibility: auto;
   contain-intrinsic-size: 0 240px;
 }
+
+:root {
+  --theme-accent: var(--success);
+  --surface: var(--card);
+}
+
+html[data-appearance~="--font-heading"] :is(h1, h2, h3, .page-title) { font-family: var(--font-heading); }
+html[data-appearance~="--heading-weight"] :is(h1, h2, h3, .page-title) { font-weight: var(--heading-weight); }
+html[data-appearance~="--theme-accent"] :is(.home-link, a.underline, .presentation-element a) { color: var(--theme-accent); }
+html[data-appearance~="--theme-gap"] :is(.custom-home, .standard-home, .presentation, section.presentation-element, article.presentation-element) > * + * {
+  margin-top: var(--theme-gap);
+}
+html[data-appearance~="--theme-leading"] .prerendered-code diffs-container { --diffs-line-height: var(--theme-leading); }
+html[data-appearance~=reduced] *, html[data-appearance~=reduced] *::before, html[data-appearance~=reduced] *::after {
+  animation-duration: .01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: .01ms !important;
+  scroll-behavior: auto !important;
+}

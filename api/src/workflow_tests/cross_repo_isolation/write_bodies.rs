@@ -27,6 +27,7 @@ pub(super) fn write_bodies(params: &BTreeMap<&'static str, String>) -> WriteBodi
                 },
             },
         },
+        "PUT /v1/account/theme": { "expected_version": 0, "theme": null },
         "POST /v1/repos": { "name": "isolation-created" },
         "POST /v1/cli/browser-login": { "callback_url": "http://127.0.0.1:9/scope-cli-callback" },
         "POST /v1/cli/browser-login/{request_id}/exchange": {
@@ -38,6 +39,7 @@ pub(super) fn write_bodies(params: &BTreeMap<&'static str, String>) -> WriteBodi
         "POST /v1/github/setup": { "state": "unheld", "code": "unheld" },
     });
     let repository = json!({
+        "PUT /theme/{target}": { "expected_version": 0, "theme": null },
         "PUT /home/{target}": { "expected_version": 0, "html": "<p>Isolation</p>" },
         "POST /github": {
             "grant": "unheld",

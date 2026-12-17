@@ -11,6 +11,8 @@ mod request_backlog;
 mod request_checks;
 mod request_presentation;
 mod request_queue;
+mod theme;
+mod theme_schema;
 mod types;
 mod wire;
 
@@ -34,5 +36,7 @@ pub use request_backlog::*;
 pub use request_checks::*;
 pub use request_presentation::*;
 pub use request_queue::*;
+pub use theme::*;
+pub use theme_schema::*;
 pub use types::*;
 pub use wire::*;

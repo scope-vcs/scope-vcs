@@ -25,6 +25,10 @@ import inter from '@fontsource-variable/inter/files/inter-latin-wght-normal.woff
 const description = 'Share just the code you want help with. Contributors propose fixes. You decide what to merge.'
 const preloadedFonts = [inter, commitMono400, commitMono500]
 
+const AccountAppearance = lazy(() => import('@/features/appearance/appearance').then(
+  ({ AccountAppearance: component }) => ({ default: component }),
+))
+
 const AnalyticsRoot = lazy(() => import('@/analytics/analytics-root').then(
   ({ AnalyticsRoot: component }) => ({ default: component }),
 ))
@@ -163,6 +167,7 @@ function RootDocument({ children }: { children: ReactNode }) {
             : {})}
         >
           <ViewerSessionBoundary />
+          <Suspense fallback={null}><AccountAppearance /></Suspense>
           {children}
           <Suspense fallback={null}>
             <AnalyticsRoot />

@@ -1,11 +1,28 @@
+import { layoutColor, protectControlColors } from '../../repo-detail/home-layout-colors'
 import type { RequestPresentation } from '../../../api/types.generated'
 
 const components = ['title', 'author', 'status', 'checks', 'merge', 'changes', 'description', 'feedback', 'discussion'] as const
 export type ComponentName = typeof components[number]
-type Container = { tag: string; children: LayoutNode[] }
+type Container = { tag: string; children: LayoutNode[]; style?: Record<string, string> }
 export type LayoutNode = string | Container | { component: ComponentName } | { demo: string }
 const tags = new Set('section article main div header footer h1 h2 h3 p small strong em ul ol li'.split(' '))
 const textTags = new Set(['h1', 'h2', 'h3', 'p', 'small', 'strong', 'em'])
+
+function parseColors(input: string) {
+  const style: Record<string, string> = {}
+  for (const pair of input.split(';')) {
+    if (!pair.trim()) continue
+    const [key, value, extra] = pair.split(':').map(s => s.trim())
+    if ((key !== 'color' && key !== 'background-color') || !value || extra !== undefined) {
+      throw new Error('Only color and background-color are allowed.')
+    }
+    const property = key === 'color' ? 'color' : 'backgroundColor'
+    if (style[property]) throw new Error(`Duplicate ${key}.`)
+    style[property] = layoutColor(value, key === 'background-color')
+  }
+  if (!style.color && !style.backgroundColor) throw new Error('Supply a theme color.')
+  return style
+}
 
 export function parseLayout({ html, demos }: RequestPresentation) {
   if (html.includes('\0') || Object.values(demos).some(s => s.includes('\0'))) {
@@ -35,7 +52,8 @@ export function parseLayout({ html, demos }: RequestPresentation) {
       continue
     }
     if (++count > 512 || stack.length > 10) throw new Error('Use at most 512 elements and 10 levels.')
-    const tag = token.slice(1, -1)
+    const paired = /^<([a-z0-9]+)(?:\s+style="([^"]*)")?>$/.exec(token)
+    const tag = paired?.[1] ?? ''
     if (textTags.has(parent.tag) && !['strong', 'em', 'small'].includes(tag)) {
       throw new Error(`Move ${token} outside the text element.`)
     }
@@ -43,7 +61,8 @@ export function parseLayout({ html, demos }: RequestPresentation) {
       throw new Error('Place list items directly inside a list.')
     }
     if (tags.has(tag)) {
-      const node = { tag, children: [] }
+      const node: Container = { tag, children: [] }
+      if (paired?.[2] !== undefined) node.style = parseColors(paired[2])
       parent.children.push(node)
       stack.push(node)
     } else if (/^<hr\s*\/>$/.test(token)) {
@@ -57,6 +76,7 @@ export function parseLayout({ html, demos }: RequestPresentation) {
       } else if (demo && Object.hasOwn(demos, demo) && demos[demo]?.trim()) {
         parent.children.push({ demo })
       } else throw new Error(`Unknown tag or missing demo at ${token.slice(0, 80)}`)
+      protectControlColors(stack)
       const id = component ?? 'demo:' + demo
       if (seen.has(id)) throw new Error(`Remove duplicate ${token}`)
       seen.add(id)

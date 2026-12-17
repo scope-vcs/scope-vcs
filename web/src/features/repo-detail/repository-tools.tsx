@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Popover } from '@/components/ui/popover'
 import { useAuth } from '@clerk/tanstack-react-start'
 import { Link, useParams, useSearch } from '@tanstack/react-router'
-import { ChevronDown, CirclePlay, CodeXml, Download, Ellipsis, ExternalLink, House } from 'lucide-react'
+import { ChevronDown, CirclePlay, CodeXml, Download, Ellipsis, ExternalLink, House, Palette } from 'lucide-react'
 import { useState } from 'react'
 import { RepoCloneCommands } from './repo-clone-dropdown'
 import { useRepoLayout, useRepoViews } from './repo-layout-context'
@@ -58,6 +58,9 @@ function RepositoryToolsPanel({ close, params }: { close: () => void; params: Re
           <CirclePlay /> Runs
         </Link>
       )}
+      {isSignedIn && <Link className={itemClass} onClick={close} params={params} search={{ ...search, section: 'appearance' }} to="/$owner/$repo/settings">
+        <Palette /> Appearance
+      </Link>}
       {repo.website_url && (
         <a className={itemClass} href={repo.website_url} onClick={close} rel="noopener noreferrer" target="_blank" title={repo.website_url}>
           <ExternalLink /> Website

@@ -163,6 +163,9 @@ test('runtime roles enforce service boundaries on PostgreSQL', { skip: localClus
     query('INSERT INTO scope_repository_homes SELECT * FROM scope_repository_homes WHERE false;', 'scope_api');
     query('DELETE FROM scope_repository_homes WHERE false;', 'scope_api');
     query('UPDATE scope_repository_homes SET html = NULL WHERE false;', 'scope_api', false);
+    query('INSERT INTO scope_themes SELECT * FROM scope_themes WHERE false;', 'scope_api');
+    query('DELETE FROM scope_themes WHERE false;', 'scope_api');
+    query('UPDATE scope_themes SET theme = NULL WHERE false;', 'scope_api', false);
     query('INSERT INTO scope_request_presentations SELECT * FROM scope_request_presentations WHERE false;', 'scope_api');
     query('UPDATE scope_request_presentations SET presentation = NULL WHERE false;', 'scope_api', false);
     query('DELETE FROM scope_request_presentations WHERE false;', 'scope_api', false);
@@ -172,6 +175,7 @@ test('runtime roles enforce service boundaries on PostgreSQL', { skip: localClus
       DELETE FROM scope_request_invitees WHERE false;`, 'scope_api');
     for (const role of Object.keys(grants).filter((role) => role !== 'scope_api')) {
       query('SELECT * FROM scope_repository_homes;', role, false);
+      query('SELECT * FROM scope_themes;', role, false);
       query('SELECT presentation FROM scope_request_presentations;', role, false);
       query('SELECT * FROM scope_request_invitees;', role, false);
       query('INSERT INTO scope_request_invitees SELECT * FROM scope_request_invitees WHERE false;', role, false);

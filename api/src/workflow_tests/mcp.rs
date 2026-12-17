@@ -407,6 +407,126 @@ async fn home_writes_require_home_consent_an_explicit_target_and_an_explicit_cle
 }
 
 #[tokio::test]
+async fn theme_preview_resolves_private_layers_without_saving_and_writes_need_separate_consent() {
+    const PUBLISHER: &str = "Bearer oat_theme_publish";
+    const READER: &str = "Bearer oat_theme_read";
+    let (state, app) = signed_in_app().await;
+    let resource = public_mcp_resource().unwrap();
+    grant(
+        &state,
+        OWNER_AGENT,
+        TEST_CLERK_USER_ID,
+        &["read", "home:publish"],
+        &resource,
+    );
+    grant(
+        &state,
+        PUBLISHER,
+        TEST_CLERK_USER_ID,
+        &["theme:publish"],
+        &resource,
+    );
+    grant(
+        &state,
+        READER,
+        TEST_CLERK_USER_ID,
+        &["theme:read"],
+        &resource,
+    );
+    grant(
+        &state,
+        OUTSIDER_AGENT,
+        OUTSIDER_ID,
+        &["theme:publish"],
+        &resource,
+    );
+    let call = async |agent: &str, name: &str, args: Value| {
+        let response = rpc(&app, Some(agent), legacy_call(name, args)).await;
+        expect_json(response, StatusCode::OK).await["result"].clone()
+    };
+    let account =
+        json!({"target": "account", "expected_version": 0, "theme": r#"{"syntax":"nord"}"#});
+    let target = json!({"target": "repository", "repo": TEST_REPO_ID});
+    let mut preview = target.clone();
+    preview["theme"] = json!(r#"{"density":"compact","motion":"system"}"#);
+    let mut publish = preview.clone();
+    publish["expected_version"] = json!(0);
+    let mut clear = target.clone();
+    clear["expected_version"] = json!(0);
+    for (agent, name, args, scope) in [
+        (
+            OWNER_AGENT,
+            "theme_show",
+            json!({"target":"account"}),
+            "theme:read",
+        ),
+        (PUBLISHER, "theme_preview", preview.clone(), "theme:read"),
+        (
+            OWNER_AGENT,
+            "theme_publish",
+            account.clone(),
+            "theme:publish",
+        ),
+        (READER, "theme_clear", clear.clone(), "theme:publish"),
+    ] {
+        let denied = rpc(&app, Some(agent), legacy_call(name, args)).await;
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN, "{name}");
+        assert!(challenge(&denied).contains(&format!(r#"scope="{scope}""#)));
+    }
+    app.get(routes::ACCOUNT_THEME, OWNER_AGENT)
+        .expect_status(StatusCode::UNAUTHORIZED)
+        .await;
+    app.put(
+        routes::repo_theme("owner", "repo", "repository"),
+        OWNER_AGENT,
+        json!({"expected_version": 0, "theme": preview["theme"]}),
+    )
+    .expect_status(StatusCode::UNAUTHORIZED)
+    .await;
+    assert_eq!(
+        call(OUTSIDER_AGENT, "theme_publish", publish.clone()).await["isError"],
+        true
+    );
+    let saved = call(PUBLISHER, "theme_publish", account).await;
+    assert_eq!(saved["isError"], false, "{saved}");
+    app.put(
+        routes::repo_theme("owner", "repo", "personal"),
+        &bearer_header(),
+        json!({"expected_version": 0, "theme": r#"{"motion":"reduced"}"#}),
+    )
+    .ok()
+    .await;
+    let proposed = call(READER, "theme_preview", preview).await;
+    assert_eq!(proposed["isError"], false, "{proposed}");
+    let resolved = &proposed["structuredContent"]["resolved"];
+    assert_eq!(resolved["syntax"], "nord");
+    assert_eq!(resolved["density"], "compact");
+    assert_eq!(resolved["motion"], "reduced");
+
+    let saved = call(PUBLISHER, "theme_publish", publish.clone()).await;
+    assert_eq!(saved["isError"], false, "{saved}");
+    assert_eq!(
+        call(PUBLISHER, "theme_clear", clear.clone()).await["isError"],
+        true
+    );
+    clear["expected_version"] = saved["structuredContent"]["version"].clone();
+    let mut implicit_clear = clear.clone();
+    implicit_clear["theme"] = Value::Null;
+    assert_eq!(
+        call(PUBLISHER, "theme_publish", implicit_clear).await["isError"],
+        true
+    );
+    let shown = call(READER, "theme_show", target.clone()).await;
+    assert_eq!(shown["structuredContent"]["theme"], publish["theme"]);
+    assert_eq!(&shown["structuredContent"]["resolved"], resolved);
+    let cleared = call(PUBLISHER, "theme_clear", clear).await;
+    assert_eq!(cleared["isError"], false, "{cleared}");
+    let shown = call(READER, "theme_show", target).await;
+    assert_eq!(shown["isError"], false, "{shown}");
+    assert!(shown["structuredContent"]["theme"].is_null());
+}
+
+#[tokio::test]
 async fn request_diff_sends_hunks_and_explains_revisions_from_before_native_storage() {
     use super::native_vcs::{member, native};
     let native = native().await;

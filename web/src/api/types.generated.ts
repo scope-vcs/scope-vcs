@@ -428,6 +428,10 @@ export type HomeResponse = { version: number, html: string | null, };
 
 export type PublishHome = { expected_version: number, html: string | null, };
 
+export type ThemeResponse = { version: number, theme: string | null, };
+
+export type PublishTheme = { expected_version: number, theme: string | null, };
+
 export type RequestPresentation = { html: string, demos: { [key in string]: string }, };
 
 export type RequestPresentationResponse = { version: number, revision_id: string | null, presentation: RequestPresentation | null, };
@@ -620,6 +624,7 @@ export type RepoChangeKind = { "Synced": { through_unix_ms: number, } } | "Lagge
 
 export const ApiRouteTemplates = {
   account: "/v1/account",
+  accountTheme: "/v1/account/theme",
   accountSession: "/v1/session",
   cliDeviceLoginComplete: "/v1/cli/device-login/{user_code}/complete",
   cliBrowserLoginComplete: "/v1/cli/browser-login/{request_id}/complete",
@@ -630,6 +635,7 @@ export const ApiRouteTemplates = {
   ownerRepositories: "/v1/users/{handle}/repos",
   repo: "/v1/repos/{owner}/{repo}",
   repoHome: "/v1/repos/{owner}/{repo}/home/{target}",
+  repoTheme: "/v1/repos/{owner}/{repo}/theme/{target}",
   repoConfig: "/v1/repos/{owner}/{repo}/config",
   repoMetadata: "/v1/repos/{owner}/{repo}/metadata",
   repoGitHub: "/v1/repos/{owner}/{repo}/github",

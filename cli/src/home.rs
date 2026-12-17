@@ -5,7 +5,7 @@ use crate::{
     error::CliError,
     execution,
     git_repo::GitSnapshot,
-    layout::{preview_url, read_html},
+    layout::{preview_url, read_text},
     login::session_from_cache_or_browser,
 };
 use clap::{Args, Subcommand};
@@ -73,7 +73,7 @@ impl WriteArgs {
 }
 
 fn load(directory: &Path) -> anyhow::Result<String> {
-    let html = read_html(&directory.join("index.html"), MAX_HOME_BYTES)?;
+    let html = read_text(&directory.join("index.html"), MAX_HOME_BYTES)?;
     validate_home(&html).map_err(|error| CliError::usage(terminal_text(&error)))?;
     Ok(html)
 }

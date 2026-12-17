@@ -5,16 +5,26 @@ pub enum AgentScope {
     Read,
     PublishPresentation,
     PublishHome,
+    ReadTheme,
+    PublishTheme,
 }
 
 impl AgentScope {
-    pub const ALL: [Self; 3] = [Self::Read, Self::PublishPresentation, Self::PublishHome];
+    pub const ALL: [Self; 5] = [
+        Self::Read,
+        Self::PublishPresentation,
+        Self::PublishHome,
+        Self::ReadTheme,
+        Self::PublishTheme,
+    ];
 
     pub fn key(self) -> &'static str {
         match self {
             Self::Read => "read",
             Self::PublishPresentation => "presentation:publish",
             Self::PublishHome => "home:publish",
+            Self::ReadTheme => "theme:read",
+            Self::PublishTheme => "theme:publish",
         }
     }
 

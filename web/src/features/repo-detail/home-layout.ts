@@ -1,3 +1,5 @@
+import { layoutColor, protectControlColors } from './home-layout-colors'
+
 const tags = new Set('section article div header footer nav h1 h2 h3 p small strong em span ul ol li a'.split(' '))
 const inline = new Set(['strong', 'em', 'small', 'span', 'a'])
 const textTags = new Set(['p', 'h1', 'h2', 'h3', ...inline])
@@ -17,8 +19,11 @@ function parseStyle(input: string) {
     if (!pair.trim()) continue
     const [key, value, extra] = pair.split(':').map(s => s.trim())
     if (!key || !value || extra !== undefined) throw new Error('Invalid style declaration.')
+    if (key === 'color' || key === 'background-color') {
+      style[key === 'color' ? 'color' : 'backgroundColor'] = /^#[a-fA-F0-9]{6}$/.test(value) ? value : layoutColor(value, key === 'background-color')
+      continue
+    }
     const allowed = choices.get(key)?.includes(value) === true
-      || (['color', 'background-color'].includes(key) && /^#[a-fA-F0-9]{6}$/.test(value))
       || (['padding', 'margin-top', 'margin-bottom', 'gap', 'border-radius', 'font-size'].includes(key)
         && /^\d{1,2}px$/.test(value) && parseInt(value, 10) <= 64 && (key !== 'font-size' || parseInt(value, 10) >= 12))
     if (!allowed) throw new Error(`Unsupported home style for ${key}.`)
@@ -86,6 +91,7 @@ export function parseHome(html: string) {
     const node = element(tag, body.slice(tag.length))
     if (!single && tags.has(tag)) stack.push(node)
     else if (single && components.has(tag) && !seen.has(tag)) {
+      protectControlColors(stack)
       seen.add(tag)
       content = true
     } else if (!single || tag !== 'hr') throw new Error(`Unknown, malformed or duplicate home element ${tag}.`)

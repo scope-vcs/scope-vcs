@@ -1,7 +1,6 @@
 use super::{
     RepositoryStore,
-    locks::{RepositoryLock, lock_repository},
-    repository_access::load_access,
+    repository_access::lock_read_access,
     sql::{IntColExt, PgConnExt, RowExt},
 };
 use crate::error::PostgresError;
@@ -58,29 +57,11 @@ impl RepositoryStore {
         now_unix: u64,
     ) -> Result<u64, PostgresError> {
         let tx = self.db.begin().await?;
-        lock_repository(&tx, repo.repository_id(), RepositoryLock::Work).await?;
-        tx.pg_one(
-            "SELECT 1 FROM scope_repositories r CROSS JOIN scope_users u
-             WHERE r.id = $1 AND r.incarnation_id = $2 AND u.id = $3
-             FOR SHARE OF r FOR KEY SHARE OF u",
-            [
-                repo.repository_id().into(),
-                repo.incarnation_id().into(),
-                user_id.into(),
-            ],
-        )
-        .await?
-        .ok_or_else(|| PostgresError::not_found("repo or user not found"))?;
-        let read = load_access(&tx, repo.repository_id(), Some(user_id))
-            .await?
-            .ok_or_else(|| PostgresError::not_found("repo not found"))?;
-        if !read.context.can_read(read.public_files_visible(&tx).await?) {
-            return Err(PostgresError::not_found("repo not found"));
-        }
+        let context = lock_read_access(&tx, repo, user_id).await?;
         let personal = match target {
             HomeTarget::Personal => Some(user_id),
             HomeTarget::Repository => {
-                read.context.ensure_member()?;
+                context.ensure_member()?;
                 None
             }
             HomeTarget::Effective => {

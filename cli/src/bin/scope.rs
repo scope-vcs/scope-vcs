@@ -62,6 +62,27 @@ enum CommandKind {
         about = "Preview and publish personal or shared repository home layouts"
     )]
     Home(scope_cli::home::Command),
+    #[command(
+        subcommand,
+        about = "Explore, preview, and update account and repository themes",
+        after_help = "Reads default to your account. Choose a target for preview and writes.
+  --account              Your account across Scope
+  --repository           Shared with all repository readers
+  --personal             Your override in this repository
+
+Use --repo OWNER/REPO outside a checkout. Publish and clear use the version
+from show or preview for the same target. Set reads that version for you.
+
+Examples
+  scope theme list
+  scope theme export > theme.json
+  scope theme validate theme.json
+  scope theme preview theme.json --account
+  scope theme publish theme.json --account --expected-version 3
+  scope theme set colors.dark.accent '#80CFFF' --personal
+  scope theme show --personal --resolved"
+    )]
+    Theme(scope_cli::theme::Command),
     #[command(about = "Create, inspect, discuss, and merge named requests")]
     Request(RequestArgs),
     #[command(about = "Clone a Scope repository and configure Git authentication")]
@@ -237,6 +258,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         CommandKind::Visibility(args) => scope_cli::visibility::run(args),
         CommandKind::View(args) => scope_cli::view::run(args),
         CommandKind::Home(command) => scope_cli::home::run(command),
+        CommandKind::Theme(command) => scope_cli::theme::run(command),
         CommandKind::Request(args) => run_request(args),
         CommandKind::Clone(args) => scope_cli::clone::clone_repo(
             &args.repository,

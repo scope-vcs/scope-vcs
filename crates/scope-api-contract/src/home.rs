@@ -22,13 +22,26 @@ Personal overrides the shared repository home for your account. Scope keeps the 
 Repository layouts and their literal text are visible to EVERY reader, including public visitors. Never include secrets, private titles or account details. Use native components for live, viewer-specific content.
 Use literal text and paired section article div header footer nav h1 h2 h3 p small strong em span ul ol li tags. Use <hr/> for a divider.
 Link with <a href="scope:requests">Review work</a>. Destinations: scope:code, scope:requests, scope:updates (search), scope:runs. Append /ID to requests, updates or runs for one item. Runs require access.
-Optional inline style="display:flex;gap:12px". Use display:block|flex|grid, flex-direction:row|column, justify-content:start|center|end|space-between, align-items:start|center|end|stretch, text-align:left|center|right, font-weight:400|500|600|700, font-size:12px through 64px, gap, padding, margin-top, margin-bottom, border-radius (0px through 64px), color or background-color (#RRGGBB). Flex wraps. Use double quotes. No scripts, external URLs, forms, images or stylesheets.
+Optional inline style="display:flex;gap:12px". Use display:block|flex|grid, flex-direction:row|column, justify-content:start|center|end|space-between, align-items:start|center|end|stretch, text-align:left|center|right, font-weight:400|500|600|700, font-size:12px through 64px, gap, padding, margin-top, margin-bottom, border-radius (0px through 64px). Flex wraps. Use double quotes. No scripts, external URLs, forms, images or stylesheets.
+For color and background-color, use theme tokens like style="color:var(--accent);background-color:var(--surface)" or #RRGGBB. Allowed tokens: --foreground, --background, --surface, --accent, --muted-foreground, --border. The accent token uses accent ink for text and a soft fill for backgrounds. Containers enclosing native components ignore both colors so controls stay legible.
 Self-closing native components, once each outside text and links:
 <scope-description/> <scope-shortcuts/> <scope-files/> <scope-readme/>
 <scope-requests filter="needs-me" limit="5"/> <scope-updates limit="3"/> <scope-runs filter="failed" limit="5"/>
 Limits (1-9) and filters are optional. Runs show recent workflow runs in your own view. Needs-me requires sign-in.
 Example:
 <section><h1>Review desk</h1><scope-requests filter="needs-me"/><nav><a href="scope:requests">All requests</a><a href="scope:updates">Updates</a></nav></section>"#;
+
+pub(crate) fn is_layout_color(value: &str) -> bool {
+    matches!(
+        value,
+        "var(--foreground)"
+            | "var(--background)"
+            | "var(--surface)"
+            | "var(--accent)"
+            | "var(--muted-foreground)"
+            | "var(--border)"
+    )
+}
 
 fn valid_style(style: &str) -> bool {
     style
@@ -48,9 +61,10 @@ fn valid_style(style: &str) -> bool {
                 "text-align" => matches!(value, "left" | "right" | "center"),
                 "font-weight" => matches!(value, "400" | "500" | "600" | "700"),
                 "color" | "background-color" => {
-                    value.len() == 7
-                        && value.starts_with('#')
-                        && value[1..].bytes().all(|b| b.is_ascii_hexdigit())
+                    is_layout_color(value)
+                        || (value.len() == 7
+                            && value.starts_with('#')
+                            && value[1..].bytes().all(|b| b.is_ascii_hexdigit()))
                 }
                 key @ ("font-size" | "padding" | "margin-top" | "margin-bottom" | "gap"
                 | "border-radius") => {
@@ -186,12 +200,14 @@ mod tests {
 
     #[test]
     fn home_publish_rejects_untrusted_actions_and_styles() {
-        assert!(validate_home(r#"<nav style="display:flex;gap:12px"><a href="scope:requests/req_1">Review</a></nav><scope-runs filter="failed"/>"#).is_ok());
+        assert!(validate_home(r#"<nav style="display:flex;gap:12px;color:var(--accent);background-color:#fffFFF"><a href="scope:requests/req_1">Review</a></nav><scope-runs filter="failed"/>"#).is_ok());
         for html in [
             r#"<a href="scope:requests/../settings">Settings</a>"#,
             r#"<a href="https://outside.example">Read</a>"#,
             r#"<p style="background-color:url(https://outside.example)">Load</p>"#,
             r#"<div style="position:fixed">Overlay</div>"#,
+            r#"<p style="color:var(--foreground, red)">Fallback</p>"#,
+            r#"<scope-requests style="color:var(--accent)"/>"#,
             r#"<scope-files view="private"/>"#,
             r#"<a href="scope:code"><scope-readme/></a>"#,
             r#"<script>alert(1)</script>"#,

@@ -6,7 +6,7 @@ use crate::{
     api::{get_request_presentation, publish_request_presentation},
     display::terminal_text,
     error::CliError,
-    layout::{preview_url, read_html},
+    layout::{preview_url, read_text},
 };
 use clap::{Args, Subcommand};
 use scope_api_contract::{
@@ -220,7 +220,7 @@ impl Summary {
 }
 
 fn load(directory: &Path) -> anyhow::Result<RequestPresentation> {
-    let html = read_html(&directory.join("index.html"), MAX_PRESENTATION_HTML_BYTES)?;
+    let html = read_text(&directory.join("index.html"), MAX_PRESENTATION_HTML_BYTES)?;
     let mut demos = BTreeMap::new();
     let mut remaining = MAX_PRESENTATION_DEMO_BYTES;
     for entry in fs::read_dir(directory)? {
@@ -237,7 +237,7 @@ fn load(directory: &Path) -> anyhow::Result<RequestPresentation> {
             .file_stem()
             .and_then(|s| s.to_str())
             .ok_or_else(|| CliError::usage("Demo file names must be UTF-8"))?;
-        let demo = read_html(&path, remaining)?;
+        let demo = read_text(&path, remaining)?;
         remaining -= demo.len();
         demos.insert(name.to_owned(), demo);
     }
