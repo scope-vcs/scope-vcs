@@ -2,7 +2,8 @@ import { createRouter } from '@tanstack/react-router'
 import { createIsomorphicFn } from '@tanstack/react-start'
 import { getRequestHeader } from '@tanstack/react-start/server'
 import { MAIN_CONTENT_ID } from './components/main-content'
-import { PendingSurface } from './components/pending-surface'
+import { endFirstLoad, PendingSurface } from './components/pending-surface'
+import { checkRouteData } from './lib/route-data'
 import { routeTree } from './routeTree.gen'
 import { CSP_NONCE_HEADER } from './server/security-headers'
 
@@ -11,12 +12,13 @@ const responseScriptNonce = createIsomorphicFn()
   .client(() => undefined)
 
 export function getRouter() {
+  checkRouteData(import.meta.env.DEV)
   let renderedEntry: string | undefined
-  return createRouter({
+  const router = createRouter({
     routeTree,
     defaultPendingComponent: PendingSurface,
     defaultPendingMinMs: 250,
-    defaultPendingMs: 300,
+    defaultPendingMs: 1_000,
     defaultPreload: 'intent',
     scrollRestoration: ({ location }) => {
       const entry = location.state.__TSR_key ?? location.href
@@ -27,6 +29,11 @@ export function getRouter() {
     scrollToTopSelectors: [`#${MAIN_CONTENT_ID}`],
     ssr: { nonce: responseScriptNonce() },
   })
+  const unsubscribe = router.subscribe('onResolved', () => {
+    endFirstLoad()
+    unsubscribe()
+  })
+  return router
 }
 
 declare module '@tanstack/react-router' {

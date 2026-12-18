@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useSyncExternalStore } from 'react'
 import type { CachedResourceStore } from './cached-resource'
+import { useRouteFirstPaint } from './route-data'
 
 type CachedResourceState<T extends object> =
   | { error: null; identity: null; status: 'idle'; value: null }
@@ -36,6 +37,13 @@ export function useCachedResource<T extends object>({
     ? resource.getSnapshot(identity)
     : resource.getServerSnapshot(), [identity, resource])
   const snapshot = useSyncExternalStore(subscribe, read, resource.getServerSnapshot)
+  const firstPaint = useRouteFirstPaint()
+  if (
+    firstPaint && enabled && identity && !initialValue
+    && snapshot.value === null && snapshot.error === null && !snapshot.pending
+  ) {
+    throw new Error(`${identity} renders in a route's first paint but its route loader did not load it. Load it in the route loader so the page does not change after it appears.`)
+  }
 
   useLayoutEffect(() => {
     if (enabled && identity && initialValue) resource.seed(identity, initialValue, version)

@@ -63,9 +63,10 @@ export function useRepoCodeResources({
   const { owner, repo: repoName } = params
   const refreshVersion = repoCodeRefreshVersion(repo, version)
   const { contentIdentity } = repoCodeCacheKeys(repo, scope, view, null, version)
-  const loadContent = useCallback((signal: AbortSignal): Promise<RepoContent> => loadRepoContent({
-    data: { owner, repo: repoName, view, ...repositoryVersionSearch(version) }, signal,
-  }), [owner, repoName, version, view])
+  const loadContent = useCallback(
+    (signal: AbortSignal) => loadVersionContent({ owner, repo: repoName }, version, view, signal),
+    [owner, repoName, version, view],
+  )
   const content = useCachedResource({
     fallbackError: 'Repository files are unavailable.',
     identity: contentIdentity,
@@ -74,11 +75,7 @@ export function useRepoCodeResources({
     version: refreshVersion,
   })
   const files = content.value?.files
-  const selectedPath = useMemo(() => {
-    if (!files) return file
-    if (file && files.some((candidate) => displayRouteFilePath(candidate.path) === file)) return file
-    return repositoryLandingPath(files)
-  }, [file, files])
+  const selectedPath = useMemo(() => selectedRepoFilePath(files, file), [file, files])
   const { fileIdentity } = repoCodeCacheKeys(repo, scope, view, selectedPath, version)
   const loadSelectedFile = useCallback((signal: AbortSignal) => {
     if (!selectedPath) throw new Error('No file selected.')
@@ -92,6 +89,52 @@ export function useRepoCodeResources({
     version: refreshVersion,
   })
   return { content, file: selectedFile, selectedPath }
+}
+
+function selectedRepoFilePath(files: RepoContent['files'] | undefined, file: string | null) {
+  if (!files) return file
+  if (file && files.some((candidate) => displayRouteFilePath(candidate.path) === file)) return file
+  return repositoryLandingPath(files)
+}
+
+function loadVersionContent(params: RepoCodeParams, version: RepositoryVersion, view: ViewId, signal: AbortSignal): Promise<RepoContent> {
+  return loadRepoContent({ data: { ...params, view, ...repositoryVersionSearch(version) }, signal })
+}
+
+export async function preloadRepoCode({
+  file,
+  loadFile,
+  params,
+  repo,
+  scope,
+  version,
+  view,
+}: {
+  file: string | null
+  loadFile: boolean
+  params: RepoCodeParams
+  repo: RepoSummaryResponse
+  scope: string
+  version: RepositoryVersion
+  view: ViewId
+}) {
+  const refreshVersion = repoCodeRefreshVersion(repo, version)
+  const { contentIdentity } = repoCodeCacheKeys(repo, scope, view, null, version)
+  if (!contentIdentity) return
+  const content = await repoContentResource.ensure(
+    contentIdentity,
+    refreshVersion,
+    (signal) => loadVersionContent(params, version, view, signal),
+  ) ?? repoContentResource.peek(contentIdentity)
+  if (!loadFile) return
+  const path = selectedRepoFilePath(content?.files, file)
+  const { fileIdentity } = repoCodeCacheKeys(repo, scope, view, path, version)
+  if (!path || !fileIdentity) return
+  await repoFileResource.ensure(
+    fileIdentity,
+    refreshVersion,
+    (signal) => loadAddressedFile(params, path, version, view, signal),
+  )
 }
 
 async function loadAddressedFile(

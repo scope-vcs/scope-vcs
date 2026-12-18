@@ -74,6 +74,10 @@ body {
   animation-delay: 150ms;
 }
 
+.scope-pending-first-load {
+  animation-delay: 900ms;
+}
+
 @media (pointer: coarse) {
   a[data-slot="button"],
   button:not([role="switch"]),
