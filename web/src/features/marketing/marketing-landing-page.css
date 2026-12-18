@@ -6,19 +6,232 @@
   html:has(.landing) { scroll-behavior: smooth; }
 }
 
+html:has(.landing) body { overflow-x: clip; }
+
+.landing {
+  --redact: var(--foreground);
+  --redact-ease: cubic-bezier(.75, 0, .2, 1);
+}
+
+.dark .landing { --redact: var(--border-strong); }
+
 .landing h1 {
-  font-size: clamp(2rem, 7.6vw, 3.875rem);
+  font-size: clamp(2.25rem, 8.4vw, 5.5rem);
   font-weight: 600;
-  line-height: 1.06;
+  line-height: 1;
   letter-spacing: -.055em;
   text-wrap: balance;
 }
 
-@media (min-width: 64rem) {
-  .landing h1 { font-size: min(4.9vw, 3.875rem); }
+.landing h2 {
+  font-size: clamp(1.5rem, 3.4vw, 2rem);
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: -.03em;
+  text-wrap: balance;
 }
 
-.landing summary:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
-.landing summary::-webkit-details-marker { display: none; }
-.landing [data-sign="+"] { background: var(--success-soft); color: var(--success-strong); }
-.landing [data-sign="-"] { background: var(--danger-soft); color: var(--danger-strong); }
+
+.landing-hero { isolation: isolate; scroll-margin-top: 5rem; }
+
+.landing-tiles {
+  position: absolute;
+  z-index: -1;
+  top: -5rem;
+  left: 50%;
+  width: 100vw;
+  height: calc(100% + 5rem);
+  translate: -50% 0;
+  opacity: .5;
+  pointer-events: none;
+}
+
+.landing-private { position: relative; color: var(--success-strong); white-space: nowrap; }
+
+.landing-window { box-shadow: var(--shadow-pop); }
+
+.landing-tab-indicator {
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 2px;
+  background: var(--success);
+  scale: 0 1;
+  transition: scale .35s var(--redact-ease);
+}
+
+[aria-pressed="true"] > .landing-tab-indicator { scale: 1 1; }
+
+.landing-redact { position: relative; white-space: nowrap; }
+
+.landing-redact::after {
+  content: "";
+  position: absolute;
+  inset: -3px -4px;
+  border-radius: 2px;
+  background: var(--redact);
+  scale: 0 1;
+  transform-origin: right;
+  transition: scale .5s var(--redact-ease) calc(var(--row, 0) * 30ms);
+}
+
+.landing-row[data-hidden] { user-select: none; }
+.landing-row[data-hidden] .landing-redact::after { scale: 1 1; transform-origin: left; }
+.landing-row[data-hidden] svg { opacity: .55; }
+.landing-row { transition: background-color .3s, color .3s; }
+
+.landing-mini-window {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--card);
+}
+
+.landing-mini-window[data-raised] { box-shadow: var(--shadow-pop); }
+
+.landing-mini-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--secondary);
+  color: var(--muted-foreground);
+  font: 11px var(--font-mono);
+  white-space: pre;
+}
+
+.landing-token {
+  position: relative;
+  overflow: hidden;
+  height: 14px;
+  border-radius: 3px;
+  background: var(--muted);
+}
+
+.landing-token > span {
+  position: absolute;
+  inset: 0;
+  background: var(--success);
+  transform-origin: left;
+}
+
+.landing-response {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  bottom: 4px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--danger);
+}
+
+.landing-response[data-ok] { background: var(--success); }
+
+.landing-range {
+  --range: var(--success);
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 28px;
+  background: transparent;
+  cursor: pointer;
+}
+.landing-range[data-over] { --range: var(--danger); }
+.landing-range:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 4px; }
+.landing-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(to right, var(--range) var(--fill), var(--border-strong) var(--fill));
+}
+.landing-range::-moz-range-track { height: 4px; border-radius: 999px; background: var(--border-strong); }
+.landing-range::-moz-range-progress { height: 4px; border-radius: 999px; background: var(--range); }
+.landing-range::-webkit-slider-thumb {
+  appearance: none;
+  box-sizing: border-box;
+  width: 16px;
+  height: 16px;
+  margin-top: -6px;
+  border: 2px solid var(--range);
+  border-radius: 50%;
+  background: var(--background);
+  box-shadow: var(--shadow-card);
+}
+.landing-range::-moz-range-thumb {
+  box-sizing: border-box;
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--range);
+  border-radius: 50%;
+  background: var(--background);
+}
+
+.landing-scroll-line {
+  position: relative;
+  overflow: hidden;
+  width: 1px;
+  height: 36px;
+  background: var(--border);
+}
+.landing-scroll-line::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 12px;
+  background: var(--foreground);
+  translate: 0 -100%;
+}
+@media (prefers-reduced-motion: reduce) {
+  .landing-scroll-line::after { translate: 0 100%; }
+}
+.landing-scroll-cue { transition: opacity .25s, visibility .25s; }
+.landing-scroll-cue[data-hidden] { opacity: 0; visibility: hidden; }
+
+.landing-range-mark {
+  position: absolute;
+  top: 0;
+  left: calc(8px + (100% - 16px) * var(--at));
+  translate: -50% 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .landing-enter { animation: landing-enter .4s var(--redact-ease) both; }
+  .landing-pop { display: inline-block; animation: landing-pop .18s ease-out; }
+  .landing-range::-webkit-slider-thumb { transition: scale .12s; }
+  .landing-range:active::-webkit-slider-thumb { scale: 1.2; }
+  .landing-scroll-line::after { animation: landing-scroll-line 2s cubic-bezier(.65, 0, .35, 1) infinite; }
+
+  .landing-private::after {
+    content: "";
+    position: absolute;
+    inset: .08em -.06em .02em;
+    border-radius: 3px;
+    background: var(--redact);
+    scale: 0 1;
+    transform-origin: left;
+    animation: landing-private 1.5s var(--redact-ease) .35s both;
+  }
+}
+
+@keyframes landing-pop {
+  from { scale: 1.25; }
+}
+
+@keyframes landing-scroll-line {
+  0% { translate: 0 -100%; }
+  60%, 100% { translate: 0 300%; }
+}
+
+@keyframes landing-enter {
+  from { opacity: 0; translate: 0 6px; }
+}
+
+@keyframes landing-private {
+  0% { scale: 0 1; transform-origin: left; }
+  40%, 55% { scale: 1 1; transform-origin: left; }
+  56% { scale: 1 1; transform-origin: right; }
+  100% { scale: 0 1; transform-origin: right; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .landing-redact::after, .landing-tab-indicator { transition: none; }
+}
