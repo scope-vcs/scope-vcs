@@ -143,7 +143,6 @@
 .scope-demo { min-width: 0; flex-basis: 100%; }
 .scope-demo figcaption { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-block: 6px; color: var(--muted-foreground); font-size: 12px; overflow-wrap: anywhere; }
 .scope-demo iframe { display: block; width: 100%; height: 18rem; border: none; }
-.scope-demo > iframe:first-child { height: clamp(28rem, 70cqw, 44rem); }
 
 @container review (width < 36rem) {
   .presentation footer.presentation-element { padding-top: 14px; gap: 8px 5px; }

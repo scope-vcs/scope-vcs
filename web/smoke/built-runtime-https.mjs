@@ -42,30 +42,40 @@ async function close(server) {
 async function checkPresentationRunner(page, api, origin) {
   assert.equal(await page.locator('html').getAttribute('data-presentation-origin'), origin)
   assert.equal((await api.get(origin + '/sign-in')).status(), 404)
-  await page.evaluate((runner) => {
-    const frame = document.createElement('iframe')
-    frame.title = 'Sample presentation'
-    frame.style.width = '90vw'
-    frame.sandbox = 'allow-scripts'
-    frame.src = runner + '/index.html'
-    frame.onload = () => {
-      const channel = new MessageChannel()
-      channel.port1.onmessage = ({ data }) => { frame.dataset.height = String(data) }
-      frame.contentWindow.postMessage({
-        source: '<button>Replay</button><script>document.querySelector("button").onclick = e => e.target.textContent = self.origin + ":" + innerWidth</script>',
-        style: '',
-      }, '*', [channel.port2])
-    }
-    document.body.append(frame)
-  }, origin)
-  const selector = 'iframe[title="Sample presentation"]'
-  const frame = page.frameLocator(selector)
+  await page.goto(new URL('/dev/update-demo/requests/req_demo_ready?preview=presentation', page.url()).href)
+  await page.waitForFunction(() => Boolean(globalThis.__TSR_ROUTER__?.state.resolvedLocation))
+  const runnerUrl = origin + '/index.html'
+  const preload = page.waitForEvent('framenavigated', frame => frame.url() === runnerUrl)
+  const file = (name, html) => ({ name, mimeType: 'text/html', buffer: Buffer.from(html) })
+  await page.getByLabel('Local preview').setInputFiles([
+    file('index.html', '<main><scope-demo name="sample"/><scope-title/></main>'),
+    file('sample.html', '<button>Replay</button><script>document.querySelector("button").onclick = e => e.target.textContent = self.origin + ":" + innerWidth</script>'),
+  ])
+  const run = page.getByRole('button', { name: 'Run demo' })
+  await run.waitFor()
+  const runner = await preload
+  await runner.waitForLoadState()
+  assert.equal(await runner.getByRole('button', { includeHidden: true }).count(), 0)
+  const player = page.locator('iframe[title="sample demo"]')
+  const replay = player.contentFrame().getByRole('button')
+  await run.click()
+  await replay.click({ timeout: 5000 })
+  await page.getByRole('button', { name: 'More options' }).click()
+  await page.getByRole('button', { name: 'Stop demo' }).click()
+  await run.waitFor()
+  const held = Promise.withResolvers()
+  await page.route(runnerUrl, route => held.resolve(route), { times: 1 })
+  const title = page.getByRole('heading', { name: 'Add bounded retry timing' })
+  const before = await title.boundingBox()
+  await run.click()
+  const route = await held.promise
+  assert.equal((await title.boundingBox()).y, before.y, 'the request stays in place while the runner loads')
+  await route.continue()
   for (const width of [390, 1280]) {
     await page.setViewportSize({ width, height: 800 })
-    await frame.getByRole('button').click({ timeout: 5000 })
-    assert.equal(await frame.getByRole('button').textContent(), `null:${width * 0.9}`)
+    await replay.click({ timeout: 5000 })
+    assert.equal(await replay.textContent(), `null:${(await player.boundingBox()).width}`)
   }
-  await page.waitForFunction((selector) => Number(document.querySelector(selector)?.dataset.height) > 0, selector, { timeout: 5000 })
 }
 
 test('compiled web server accepts same-origin HTTPS and rejects hostile origins behind TLS termination', { timeout: 90_000 }, async () => {
