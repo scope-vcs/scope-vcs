@@ -38,6 +38,7 @@ Use <hr/> for a divider. A header or footer places controls in a row.
 Optional native components, once each, outside text tags:
 <scope-title/> <scope-author/> <scope-status/> <scope-checks/> <scope-merge/>
 <scope-changes/> <scope-description/> <scope-feedback/> <scope-discussion/>
+<scope-clone/> <scope-projection/> (shared with repository homes: the reader's clone command and an animated repository projection)
 Place a demo with <scope-demo name="example"/> and supply example.html.
 Use lowercase names (a-z, 0-9, hyphen, underscore), 1-48 characters.
 Demos run separately with inline CSS and JavaScript. Use sample data only. No network, accounts, forms, or privileges. Never collect credentials or imitate review controls.
@@ -160,10 +161,9 @@ pub fn validate_request_presentation(input: &RequestPresentation) -> Result<(), 
             content = true;
             continue;
         }
-        let Some(component) = single
-            .strip_prefix("scope-")
-            .filter(|c| COMPONENTS.contains(c))
-        else {
+        let Some(component) = single.strip_prefix("scope-").filter(|c| {
+            COMPONENTS.contains(c) || crate::home::SHARED_LAYOUT_COMPONENTS.contains(c)
+        }) else {
             return Err(format!("Unknown component <{tag}>"));
         };
         if !used.insert(component) {
@@ -190,7 +190,7 @@ mod tests {
     #[test]
     fn layout_rejects_privileged_markup_and_unbound_documents() {
         let mut value = RequestPresentation {
-            html: r#"<section><h1 style="color:var(--accent);background-color:var(--surface)">Try</h1><scope-demo name="try"/><footer><scope-merge/></footer></section>"#
+            html: r#"<section><h1 style="color:var(--accent);background-color:var(--surface)">Try</h1><scope-demo name="try"/><footer><scope-clone/><scope-merge/></footer><scope-projection/></section>"#
                 .into(),
             demos: BTreeMap::from([("try".into(), "<script>draw()</script>".into())]),
         };

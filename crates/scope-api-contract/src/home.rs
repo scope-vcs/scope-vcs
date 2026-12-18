@@ -27,9 +27,22 @@ For color and background-color, use theme tokens like style="color:var(--accent)
 Self-closing native components, once each outside text and links:
 <scope-description/> <scope-shortcuts/> <scope-files/> <scope-readme/>
 <scope-requests filter="needs-me" limit="5"/> <scope-updates limit="3"/> <scope-runs filter="failed" limit="5"/>
+<scope-clone/> <scope-projection/>
 Limits (1-9) and filters are optional. Runs show recent workflow runs in your own view. Needs-me requires sign-in.
+Clone shows the reader's clone command with a copy button. Projection animates one repository projecting its public files into a public view. Both also work in request presentations.
 Example:
 <section><h1>Review desk</h1><scope-requests filter="needs-me"/><nav><a href="scope:requests">All requests</a><a href="scope:updates">Updates</a></nav></section>"#;
+
+pub(crate) const SHARED_LAYOUT_COMPONENTS: &[&str] = &["clone", "projection"];
+
+fn is_home_component(tag: &str) -> bool {
+    tag.strip_prefix("scope-").is_some_and(|name| {
+        matches!(
+            name,
+            "description" | "files" | "shortcuts" | "readme" | "updates" | "runs" | "requests"
+        ) || SHARED_LAYOUT_COMPONENTS.contains(&name)
+    })
+}
 
 pub(crate) fn is_layout_color(value: &str) -> bool {
     matches!(
@@ -168,12 +181,7 @@ pub fn validate_home(html: &str) -> Result<(), String> {
         check_attributes(tag, attrs)?;
         match tag {
             "hr" if single => {}
-            "scope-description" | "scope-files" | "scope-shortcuts" | "scope-readme"
-            | "scope-updates" | "scope-runs" | "scope-requests"
-                if single && components.insert(tag) =>
-            {
-                content = true
-            }
+            _ if single && is_home_component(tag) && components.insert(tag) => content = true,
             "section" | "article" | "div" | "header" | "footer" | "nav" | "h1" | "h2" | "h3"
             | "p" | "ul" | "ol" | "li"
                 if !single =>
@@ -200,7 +208,7 @@ mod tests {
 
     #[test]
     fn home_publish_rejects_untrusted_actions_and_styles() {
-        assert!(validate_home(r#"<nav style="display:flex;gap:12px;color:var(--accent);background-color:#fffFFF"><a href="scope:requests/req_1">Review</a></nav><scope-runs filter="failed"/>"#).is_ok());
+        assert!(validate_home(r#"<nav style="display:flex;gap:12px;color:var(--accent);background-color:#fffFFF"><a href="scope:requests/req_1">Review</a></nav><scope-runs filter="failed"/><div><scope-clone/><scope-projection/></div>"#).is_ok());
         for html in [
             r#"<a href="scope:requests/../settings">Settings</a>"#,
             r#"<a href="https://outside.example">Read</a>"#,

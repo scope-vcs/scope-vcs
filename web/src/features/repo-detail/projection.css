@@ -1,0 +1,67 @@
+.scope-projection {
+  --projection-accent: var(--theme-accent);
+  --projection-private: var(--border-strong);
+  --projection-tray: var(--secondary);
+  --projection-line: var(--border-strong);
+  --projection-request: #e29b2d;
+  position: relative;
+  flex: 1 1 340px;
+  min-width: min(100%, 340px);
+  height: 420px;
+  isolation: isolate;
+  container-type: inline-size;
+}
+.dark .scope-projection { --projection-request: #f0b45a; }
+@media (min-width: 960px) { .scope-projection { height: 520px; } }
+
+.scope-projection canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: pan-y; opacity: 0; transition: opacity .22s ease; }
+.scope-projection canvas.ready { opacity: 1; }
+.scope-projection canvas:active { cursor: grabbing; }
+@media (pointer: coarse) { .scope-projection canvas { cursor: default; } }
+
+.scope-projection-pins { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.scope-projection-pins span {
+  position: absolute; left: 0; top: 0; display: inline-flex; align-items: center; gap: 5px;
+  padding: 5px 8px; border: 1px solid var(--border-strong); border-radius: 999px;
+  background: color-mix(in srgb, var(--card) 88%, transparent); color: var(--muted-foreground);
+  font: 500 11px/1 var(--font-mono); letter-spacing: -0.01em; white-space: nowrap; opacity: 0;
+  transition: opacity .28s ease, color .25s ease, background-color .25s ease;
+}
+.scope-projection-pins span.on { opacity: 1; }
+.scope-projection-pins i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.scope-projection-pins svg { width: 10px; height: 10px; }
+.scope-projection-pins [data-pin="repo"].hi { color: var(--foreground); }
+.scope-projection-pins [data-pin="priv"] { border-color: var(--border); background: color-mix(in srgb, var(--secondary) 92%, transparent); }
+.scope-projection-pins [data-pin="view"] {
+  color: var(--projection-accent);
+  border-color: color-mix(in srgb, var(--projection-accent) 42%, var(--border));
+  background: color-mix(in srgb, var(--projection-accent) 10%, var(--card));
+}
+.scope-projection-pins [data-pin="req"] { color: #241800; background: var(--projection-request); border-color: transparent; }
+.scope-projection-pins [data-pin="req"].merged { color: var(--background); background: var(--projection-accent); }
+@container (max-width: 480px) { .scope-projection-pins span { padding: 4px 7px; font-size: 10px; } }
+
+.scope-projection-phases {
+  position: absolute; left: 50%; bottom: 8px; transform: translateX(-50%); display: flex; flex-wrap: wrap; justify-content: center;
+  gap: 4px; width: max-content; max-width: calc(100% - 16px); padding: 4px;
+  border: 1px solid var(--border); border-radius: 999px; background: color-mix(in srgb, var(--background) 94%, transparent);
+}
+.scope-projection-phases button {
+  min-height: 0; padding: 4px 10px; border-radius: 999px; color: var(--muted-foreground);
+  font: 11.5px/1.4 var(--font-mono); white-space: nowrap; transition: color .25s, background-color .25s;
+}
+.scope-projection-phases button:hover { color: var(--foreground); }
+.scope-projection-phases .scope-projection-toggle { display: grid; place-items: center; padding: 4px 6px; }
+.scope-projection-toggle svg { width: 12px; height: 12px; }
+@media (prefers-reduced-motion: reduce) { .scope-projection-phases .scope-projection-toggle { display: none; } }
+html[data-appearance~="reduced"] .scope-projection-phases .scope-projection-toggle { display: none; }
+.scope-projection-fallback { flex: 1 1 340px; align-self: center; max-width: 46ch; margin: 0; color: var(--muted-foreground); }
+.scope-projection-phases button:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+.scope-projection-phases button[aria-pressed="true"] { color: var(--foreground); background: var(--card); box-shadow: 0 0 0 1px var(--border); }
+.scope-projection-phases button[aria-pressed="true"][data-phase="request"] { color: #1a1300; background: var(--projection-request); box-shadow: none; }
+.scope-projection-phases button[aria-pressed="true"]:is([data-phase="public"], [data-phase="merged"]) { color: var(--background); background: var(--projection-accent); box-shadow: none; }
+@container (max-width: 420px) { .scope-projection-phases button { padding: 4px 6px; font-size: 10.5px; } }
+@container (max-width: 320px) {
+  .scope-projection-phases { gap: 2px; }
+  .scope-projection-phases button, .scope-projection-phases .scope-projection-toggle { padding: 4px 3px; font-size: 10px; }
+}

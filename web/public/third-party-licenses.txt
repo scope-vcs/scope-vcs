@@ -248,6 +248,15 @@ Repository: {"type": "git", "url": "git+https://github.com/gpbl/react-day-picker
 LICENSE: text f17b33b61e50718ae266dcfb940deee45476f334f1ce143284f9392d9f05e7d5
 
 ==============================================================================
+@dimforge/rapier3d-compat 0.12.0
+Declared license: Apache-2.0
+Selected license: Apache-2.0
+Source: https://registry.npmjs.org/@dimforge/rapier3d-compat/-/rapier3d-compat-0.12.0.tgz
+
+Repository: {"type": "git", "url": "https://github.com/dimforge/rapier.js"}
+LICENSE: text 0d563516ebf4d87e0afdad37e41100faf5097f7412517e791cf9db93ab04ffa5
+
+==============================================================================
 @emnapi/core 2.0.0-beta.2
 Declared license: MIT
 Selected license: MIT
@@ -1830,6 +1839,16 @@ Repository: {"type": "git", "url": "git+https://github.com/TanStack/router.git",
 LICENSE: text 277d2a8e459713d6c596bab89ef857cb8b2433223fa9edb49ccc403a6ceb08ee
 
 ==============================================================================
+@tweenjs/tween.js 23.1.3
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/@tweenjs/tween.js/-/tween.js-23.1.3.tgz
+
+Published author metadata: "tween.js contributors (https://github.com/tweenjs/tween.js/graphs/contributors)"
+Repository: {"type": "git", "url": "https://github.com/tweenjs/tween.js.git"}
+LICENSE: text 4018ec49954249ccf1d7c978f10394903cd6f392b32e82d67212dceb63fe9847
+
+==============================================================================
 @tybys/wasm-util 0.10.5
 Declared license: MIT
 Selected license: MIT
@@ -2020,6 +2039,24 @@ Repository: {"type": "git", "url": "https://github.com/DefinitelyTyped/Definitel
 LICENSE: text ff82c90f84945c60601e96b43246009b9bc589f3ebe1cd8a0fd39a3520d8c310
 
 ==============================================================================
+@types/stats.js 0.17.4
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/@types/stats.js/-/stats.js-0.17.4.tgz
+
+Repository: {"type": "git", "url": "https://github.com/DefinitelyTyped/DefinitelyTyped.git", "directory": "types/stats.js"}
+LICENSE: text ff82c90f84945c60601e96b43246009b9bc589f3ebe1cd8a0fd39a3520d8c310
+
+==============================================================================
+@types/three 0.187.0
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/@types/three/-/three-0.187.0.tgz
+
+Repository: {"type": "git", "url": "https://github.com/DefinitelyTyped/DefinitelyTyped.git", "directory": "types/three"}
+LICENSE: text ff82c90f84945c60601e96b43246009b9bc589f3ebe1cd8a0fd39a3520d8c310
+
+==============================================================================
 @types/trusted-types 2.0.7
 Declared license: MIT
 Selected license: MIT
@@ -2044,6 +2081,15 @@ Selected license: MIT
 Source: https://registry.npmjs.org/@types/unist/-/unist-3.0.3.tgz
 
 Repository: {"type": "git", "url": "https://github.com/DefinitelyTyped/DefinitelyTyped.git", "directory": "types/unist"}
+LICENSE: text ff82c90f84945c60601e96b43246009b9bc589f3ebe1cd8a0fd39a3520d8c310
+
+==============================================================================
+@types/webxr 0.5.24
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/@types/webxr/-/webxr-0.5.24.tgz
+
+Repository: {"type": "git", "url": "https://github.com/DefinitelyTyped/DefinitelyTyped.git", "directory": "types/webxr"}
 LICENSE: text ff82c90f84945c60601e96b43246009b9bc589f3ebe1cd8a0fd39a3520d8c310
 
 ==============================================================================
@@ -3067,6 +3113,16 @@ Repository: "unjs/fetchdts"
 LICENCE: text 2a012c35735ae3a78747819292adaffaf7222593ee1de9ad74008833b971cdb8
 
 ==============================================================================
+fflate 0.8.4
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/fflate/-/fflate-0.8.4.tgz
+
+Published author metadata: "Arjun Barrett <arjunbarrett@gmail.com>"
+Repository: "https://github.com/101arrowz/fflate"
+LICENSE: text 0a1df3a083d0c010560aa342e87959c8c1070e6fd54545741f083f22d0c8b551
+
+==============================================================================
 forwarded-parse 2.1.2
 Declared license: MIT
 Selected license: MIT
@@ -3839,6 +3895,16 @@ Source: https://registry.npmjs.org/mdast-util-to-string/-/mdast-util-to-string-4
 Published author metadata: "Titus Wormer <tituswormer@gmail.com> (https://wooorm.com)"
 Repository: "syntax-tree/mdast-util-to-string"
 license: text c37a32dd1cd44e7b68afdf88cb45eb2c4028574f7d894c720371d5688f73ef45
+
+==============================================================================
+meshoptimizer 1.1.1
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/meshoptimizer/-/meshoptimizer-1.1.1.tgz
+
+Published author metadata: "Arseny Kapoulkine"
+Repository: {"type": "git", "url": "https://github.com/zeux/meshoptimizer"}
+LICENSE.md: text 7fd9ee4808b44ab0ae0dec13765ede6e66ceb97f1a9ac20907ecffa2386a3435
 
 ==============================================================================
 micromark 4.0.2
@@ -4723,6 +4789,16 @@ Repository: {"type": "git", "url": "http://github.com/webpack/tapable.git"}
 LICENSE: text 31d52158e4bc522a5a244ef3daef69996fbd7316912547041dd316cd046c3ac7
 
 ==============================================================================
+three 0.187.0
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/three/-/three-0.187.0.tgz
+
+Published author metadata: "mrdoob"
+Repository: {"type": "git", "url": "https://github.com/mrdoob/three.js"}
+LICENSE: text e981c93a41a4ee2785c1ca73b9f0b66959fcb014d9b8a85fb6155aaffd0eaae7
+
+==============================================================================
 tinyglobby 0.2.17
 Declared license: MIT
 Selected license: MIT
@@ -5086,6 +5162,13 @@ Copyright (C) 2018-2020 Guy Bedford
 
 [Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
 
+--- text 0a1df3a083d0c010560aa342e87959c8c1070e6fd54545741f083f22d0c8b551 ---
+MIT License
+
+Copyright (c) 2026 Arjun Barrett
+
+[Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
+
 --- text 0ae52fe329ccfd23fedbd688361bd0dedaf5cae3e3516eb2ad17831f2d8b347c ---
 The ISC License
 
@@ -5105,6 +5188,34 @@ MIT License
 Copyright (c) 2018 GitHub
 
 [Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
+
+--- text 0d563516ebf4d87e0afdad37e41100faf5097f7412517e791cf9db93ab04ffa5 ---
+[Shared terms 59d8f0ba87ad9a2f1a431123c8d16646e5b89ba53653e818f16d136d77263c99]
+
+   APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "[]"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
+
+   Copyright 2020 Dimforge EURL
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
 
 --- text 0e763b76f9a9b83e64736b6ce66e242ad485618552e96e1e2e10b56ed77ce859 ---
 Copyright (c) 2015 Luigi Pinca
@@ -5339,6 +5450,15 @@ Copyright (c) 2026-present, rolldown/plugins repository contributors
 MIT License
 
 Copyright (c) Luke Edwards <luke.edwards05@gmail.com> (lukeed.com)
+
+[Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
+
+--- text 4018ec49954249ccf1d7c978f10394903cd6f392b32e82d67212dceb63fe9847 ---
+The MIT License
+
+Copyright (c) 2010-2012 Tween.js authors.
+
+Easing equations Copyright (c) 2001 Robert Penner http://robertpenner.com/easing/
 
 [Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
 
@@ -8686,6 +8806,13 @@ Copyright (c) 2014, 2015, 2016, 2017, 2018 Simon Lydell
 
 [Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
 
+--- text 7fd9ee4808b44ab0ae0dec13765ede6e66ceb97f1a9ac20907ecffa2386a3435 ---
+MIT License
+
+Copyright (c) 2016-2026 Arseny Kapoulkine
+
+[Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
+
 --- text 834c4b77166b09fe155e2e3a13050d6858739970afeae7879de040ebe40ff146 ---
 MIT License
 
@@ -10124,6 +10251,13 @@ Copyright 2008-2012 Charles Karney
 The MIT License (MIT)
 
 Copyright (c) 2020 Vercel, Inc.
+
+[Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
+
+--- text e981c93a41a4ee2785c1ca73b9f0b66959fcb014d9b8a85fb6155aaffd0eaae7 ---
+The MIT License
+
+Copyright © 2010-2026 three.js authors
 
 [Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
 

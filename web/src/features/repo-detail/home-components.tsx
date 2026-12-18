@@ -25,6 +25,8 @@ import { loadRepoRunPage } from '@/routes/-run-history-actions'
 import { githubRunResult } from '../runs/github-run-status'
 import { runsPageResource } from '../runs/runs-page-resource'
 import type { HomeElement } from './home-layout'
+import { SharedLayoutComponent } from './shared-layout-component'
+import { isSharedLayoutComponent } from './shared-layout-components'
 
 const MAIN = { kind: 'main' } as const
 const heading = 'flex items-center gap-2 border-b border-border pb-2 text-sm font-semibold'
@@ -35,6 +37,8 @@ type Options = Pick<HomeElement, 'limit' | 'filter'>
 export function HomeComponent({ params, repo, node }: HomeProps & { node: HomeElement }) {
   const { reader, view } = useViewingAs()
   const { filter, limit, tag } = node
+  const shared = tag.slice('scope-'.length)
+  if (isSharedLayoutComponent(shared)) return <SharedLayoutComponent name={shared} />
   switch (tag) {
     case 'scope-description': return repo.description && <p className="max-w-[65ch] text-[15px] leading-6 wrap-anywhere">{repo.description}</p>
     case 'scope-readme': return <HomeReadme params={params} repo={repo} />

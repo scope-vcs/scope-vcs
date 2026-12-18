@@ -1,13 +1,11 @@
-import { apiPath } from '@/api/paths'
 import type { RepoParams } from '@/api/types'
-import { ApiRouteTemplates } from '@/api/types.generated'
 import { Button } from '@/components/ui/button'
 import { Popover } from '@/components/ui/popover'
 import { useAuth } from '@clerk/tanstack-react-start'
 import { Link, useParams, useSearch } from '@tanstack/react-router'
 import { ChevronDown, CirclePlay, CodeXml, Download, Ellipsis, ExternalLink, House, Palette } from 'lucide-react'
 import { useState } from 'react'
-import { RepoCloneCommands } from './repo-clone-dropdown'
+import { RepoCloneCommands, repoCloneRemoteUrl } from './repo-clone-dropdown'
 import { useRepoLayout, useRepoViews } from './repo-layout-context'
 import { useViewingAs } from './use-viewing-as'
 import { viewingAsSearch } from './viewing-as'
@@ -77,7 +75,7 @@ function RepositoryToolsPanel({ close, params }: { close: () => void; params: Re
           {clone && (
             <div className="mt-1 border-t px-2.5 py-3">
               <RepoCloneCommands
-                cloneRemoteUrl={api_url + apiPath(ApiRouteTemplates.gitRepo, { view, org: params.owner, repo: params.repo })}
+                cloneRemoteUrl={repoCloneRemoteUrl(api_url, params.owner, params.repo, view)}
                 repo={repo}
                 view={view}
                 viewName={views.name(view)}

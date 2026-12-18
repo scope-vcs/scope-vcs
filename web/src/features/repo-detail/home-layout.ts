@@ -1,9 +1,13 @@
 import { layoutColor, protectControlColors } from './home-layout-colors'
+import { sharedLayoutComponents } from './shared-layout-components'
 
 const tags = new Set('section article div header footer nav h1 h2 h3 p small strong em span ul ol li a'.split(' '))
 const inline = new Set(['strong', 'em', 'small', 'span', 'a'])
 const textTags = new Set(['p', 'h1', 'h2', 'h3', ...inline])
-const components = new Set(['scope-description', 'scope-files', 'scope-shortcuts', 'scope-readme', 'scope-requests', 'scope-updates', 'scope-runs'])
+const components = new Set([
+  'scope-description', 'scope-files', 'scope-shortcuts', 'scope-readme', 'scope-requests', 'scope-updates', 'scope-runs',
+  ...sharedLayoutComponents.map(name => `scope-${name}`),
+])
 const choices = new Map([
   ['display', ['flex', 'grid', 'block']],
   ['flex-direction', ['column', 'row']],

@@ -1,7 +1,8 @@
 import { layoutColor, protectControlColors } from '../../repo-detail/home-layout-colors'
 import type { RequestPresentation } from '../../../api/types.generated'
+import { sharedLayoutComponents } from '../../repo-detail/shared-layout-components'
 
-const components = ['title', 'author', 'status', 'checks', 'merge', 'changes', 'description', 'feedback', 'discussion'] as const
+const components = ['title', 'author', 'status', 'checks', 'merge', 'changes', 'description', 'feedback', 'discussion', ...sharedLayoutComponents] as const
 export type ComponentName = typeof components[number]
 type Container = { tag: string; children: LayoutNode[]; style?: Record<string, string> }
 export type LayoutNode = string | Container | { component: ComponentName } | { demo: string }
