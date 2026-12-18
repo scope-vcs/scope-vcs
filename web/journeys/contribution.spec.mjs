@@ -94,6 +94,24 @@ function thread(page, text) {
   return page.getByRole('region', { name: 'Request discussion' }).getByRole('article').filter({ hasText: text })
 }
 
+test('a custom Home follows the selected view after loading private files', async () => {
+  const { page } = web.maintainer
+  await page.goto(`${baseUrl}${repoPath}?preview=home`)
+  const chooser = page.getByLabel('Preview a home on this device')
+  await waitForClientHydration(chooser)
+  await chooser.setInputFiles({ name: 'index.html', mimeType: 'text/html', buffer: Buffer.from('<scope-files/>') })
+  const count = n => page.getByRole('link', { name: `${n} files`, exact: true })
+  const files = actor => apiFetch(actor.token, `/v1/repos${repoPath}/files`)
+  const [publicFiles, privateFiles] = await Promise.all([files(cli.contributor), files(cli.maintainer)])
+  assert.ok(privateFiles.length > publicFiles.length, 'the maintainer can see additional private files')
+  await count(privateFiles.length).waitFor()
+  await page.getByRole('button', { name: 'Viewing as' }).click()
+  await page.getByRole('menuitemradio', { name: 'Public', exact: true }).click()
+  await count(publicFiles.length).waitFor()
+  await page.getByRole('button', { name: 'Standard home' }).click()
+  await count(publicFiles.length).waitFor()
+})
+
 test('a CLI contribution is discussed and merged in the browser', async () => {
   const path = `journey-${runId}.txt`
   const name = `journey-${runId}`
@@ -259,7 +277,7 @@ test('a merge of a head that moved is refused and the page shows the new head', 
   if (viewport) await page.setViewportSize(viewport)
 
   const bundle = await mkdtemp(join(workspace, 'presentation-'))
-  await writeFile(join(bundle, 'index.html'), '<section><scope-title/><scope-feedback/><scope-merge/></section>')
+  await writeFile(join(bundle, 'index.html'), '<section><scope-title/><scope-feedback/></section>')
   const { response } = await cli.contributor.scope('request', 'presentation', 'show')
   await cli.contributor.scope('request', 'presentation', 'publish', bundle,
     '--expected-version', String(response.version), '--expected-revision', response.revision_id)

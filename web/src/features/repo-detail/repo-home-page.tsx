@@ -122,7 +122,7 @@ function RepositoryOverview({ params, repo, preview }: HomeProps) {
               if (file) void openPreview(file)
             }} />
           </label>
-          {error ? <p role="alert">{error}</p> : <p className="text-muted-foreground">Ask your agent to run <code>scope home components</code> and create index.html. The file stays on this device.</p>}
+          {error ? <p role="alert">{error}</p> : <p className="text-muted-foreground">Ask your agent to run <code>scope home components</code> and create index.html. Previews stay on this device. If you publish a shared home, every reader can see its text and links.</p>}
           <Link className="underline" params={params} to="/$owner/$repo">Exit preview</Link>
         </div>
       )}
