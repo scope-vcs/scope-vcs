@@ -75,6 +75,7 @@ type RepoResourceOptions<T extends object> = Omit<CachedResourceOptions<T>, 'ret
   maxEntries?: number
   invalidatedBy: readonly RepoTopic[]
   forgetsOnChange?: boolean
+  coalesceOnChange?: (changes: RepoChange[], key: string[]) => boolean
   affectedBy?: (change: RepoChange, key: string[], entry: RepoResourceEntry<T>) => boolean
   onInvalidate?: (identity: string) => void
   keyIn?: (scope: string, entry: RepoResourceEntry<T>) => string[] | null
@@ -106,6 +107,7 @@ export function createRepoResource<T extends object>({
   invalidatedBy,
   maxEntries = 12,
   forgetsOnChange = false,
+  coalesceOnChange,
   affectedBy = () => true,
   onInvalidate,
   keyIn = (scope, { identity }) => repoResourceKeyParts(scope, identity),
@@ -121,17 +123,15 @@ export function createRepoResource<T extends object>({
       const relevant = changes.filter((change) => invalidatedBy.includes(change.topic))
       let invalidated = false
       if (relevant.length === 0) return invalidated
-      const discard = (matches: (identity: string) => boolean) => forgetsOnChange
-        ? cache.removeMatching(matches)
-        : cache.invalidateMatching(matches)
-      discard((identity) => {
+      for (const identity of cache.identities()) {
         const entry = { identity, snapshot: cache.getSnapshot(identity) }
         const key = keyIn(scope, entry)
-        if (!key || !relevant.some((change) => affectedBy(change, key, entry))) return false
+        if (!key || !relevant.some((change) => affectedBy(change, key, entry))) continue
         onInvalidate?.(identity)
         invalidated = true
-        return true
-      })
+        if (forgetsOnChange) cache.remove(identity)
+        else cache.invalidate(identity, coalesceOnChange?.(relevant, key))
+      }
       return invalidated
     },
   }

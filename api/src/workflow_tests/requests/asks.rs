@@ -49,22 +49,27 @@ async fn request_presentation_of_a_released_draft_stays_private_without_a_revisi
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn request_presentation_follows_the_visible_revision_and_rejects_stale_edits() {
+async fn request_presentation_tracks_revisions_and_merge_requires_current_head_and_access() {
     let native = asked_draft().await;
     let app = &native.app;
     let author = owner();
+    let reviewer = add_test_member(
+        &native.state,
+        ("user_reviewer", "reviewer", "reviewer@example.com"),
+        member_permissions(true, false),
+    )
+    .await;
     let path = "/v1/repos/owner/repo/requests/r-1/presentation";
     let revise = async |bytes: &[u8]| {
         native
             .revise_files(("public", &author), "req_asked", &[("/retry.md", bytes)])
             .await
-            .revision_id
     };
     let first = revise(b"one").await;
     let mut events = native.state.repo_events.subscribe(TEST_REPO_ID);
     let mut edit = json!({
         "expected_version": app.get(path, &author).ok().await["version"],
-        "expected_revision_id": first,
+        "expected_revision_id": first.revision_id,
         "presentation": {
             "html": "<scope-demo name=\"retry\"/>",
             "demos": {"retry": "<script>retry()</script>"},
@@ -86,14 +91,14 @@ async fn request_presentation_follows_the_visible_revision_and_rejects_stale_edi
 
     let second = revise(b"two").await;
     let stale = app.get(path, None).ok().await;
-    assert_eq!(stale["revision_id"], second);
+    assert_eq!(stale["revision_id"], second.revision_id);
     assert_eq!(stale["version"], published["version"]);
     assert!(stale["presentation"].is_null());
     edit["expected_version"] = stale["version"].clone();
     app.put(path, &author, &edit)
         .expect_status(StatusCode::CONFLICT)
         .await;
-    edit["expected_revision_id"] = json!(second);
+    edit["expected_revision_id"] = json!(second.revision_id);
     let updated = app.put(path, &author, &edit).ok().await;
     edit["expected_version"] = updated["version"].clone();
     edit["presentation"] = json!(null);
@@ -101,6 +106,40 @@ async fn request_presentation_follows_the_visible_revision_and_rejects_stale_edi
     let cleared = app.get(path, None).ok().await;
     assert!(cleared["presentation"].is_null());
     assert_ne!(cleared["version"], updated["version"]);
+
+    native.state.check_refreshes.settled().await;
+    let main_before = native_main_oid(&native.state).await;
+    let merge = |actor: &str, head: &str| {
+        app.post(
+            "/v1/repos/owner/repo/requests/req_asked/merge",
+            actor,
+            json!({"expected_head_oid": head}),
+        )
+    };
+    merge(&reviewer, &first.head_oid)
+        .expect_status(StatusCode::CONFLICT)
+        .await;
+    assert_eq!(native_main_oid(&native.state).await, main_before);
+
+    let current = app
+        .get("/v1/repos/owner/repo/requests/r-1", &reviewer)
+        .ok()
+        .await;
+    assert_eq!(current["request"]["permissions"]["can_merge"], true);
+    let reviewer_id = scope_postgres::db::scope_user_id_for_auth_identity("clerk", "user_reviewer");
+    app.delete(
+        format!("/v1/repos/owner/repo/members/{reviewer_id}"),
+        &author,
+    )
+    .ok()
+    .await;
+    merge(&reviewer, &second.head_oid)
+        .expect_status(StatusCode::FORBIDDEN)
+        .await;
+    assert_eq!(native_main_oid(&native.state).await, main_before);
+
+    merge(&author, &second.head_oid).ok().await;
+    assert_eq!(native.main_file("/retry.md").await, Some(b"two".to_vec()));
 }
 
 #[tokio::test]

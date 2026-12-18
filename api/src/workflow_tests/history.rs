@@ -1,3 +1,4 @@
+use super::native_vcs::requests::paths;
 use super::*;
 use crate::vcs::seed::{SeedCommit, SeedFiles, commit_main, seed_change_id};
 use serde_json::Value;
@@ -63,11 +64,23 @@ async fn read(state: &AppState, uri: &str, owner: bool) -> Value {
     state.get(uri, bearer.as_deref()).ok().await
 }
 
+async fn assert_files(state: &AppState, owner: bool, step: &str, expected: &[&str]) {
+    let viewer = if owner { "owner" } else { "public" };
+    let files = read(state, "/v1/repos/owner/repo/files", owner).await;
+    let actual = paths(&files);
+    assert_eq!(
+        actual.len(),
+        expected.len(),
+        "{viewer} file count at {step}"
+    );
+    assert_eq!(actual, expected, "{viewer} file paths at {step}");
+}
+
 #[tokio::test]
-async fn latest_history_metadata_and_revision_ignore_private_only_activity() {
+async fn public_files_and_history_follow_visibility_across_commits_and_revocation() {
     let state = test_state_with_repo();
     cache_test_jwks(&state);
-    private_except(&state, &["/README.md"]).await;
+    private_except(&state, &["/README.md", "/guide.md"]).await;
     let first = ("push 1", 1_700_000_000);
     commit_as(
         &state,
@@ -77,6 +90,7 @@ async fn latest_history_metadata_and_revision_ignore_private_only_activity() {
     )
     .await;
     let all = format!("{HISTORY}?feed=all");
+    assert_files(&state, false, "baseline", &["/README.md"]).await;
     let before = read(&state, &all, false).await;
     assert_eq!(before["view"], "public");
     assert_eq!(before["entries"][0]["occurred_at_unix"], 1_700_000_000_i64);
@@ -106,8 +120,16 @@ async fn latest_history_metadata_and_revision_ignore_private_only_activity() {
     )
     .await;
 
+    assert_files(
+        &state,
+        true,
+        "private addition",
+        &["/README.md", "/secret.txt"],
+    )
+    .await;
+    assert_files(&state, false, "private addition", &["/README.md"]).await;
     let public = read(&state, &all, false).await;
-    assert_eq!(public, before);
+    assert_eq!(public, before, "public history after private addition");
     let owner = read(&state, &all, true).await;
     assert_eq!(owner["view"], "private");
     assert_eq!(owner["entries"][0]["message"], "Secret change");
@@ -115,6 +137,49 @@ async fn latest_history_metadata_and_revision_ignore_private_only_activity() {
     assert_eq!(owner["entries"][0]["occurred_at_unix"], 1_800_000_000_i64);
     assert_eq!(owner["head_oid"], change_id("Secret change"));
     assert_ne!(owner["head_oid"], before["head_oid"]);
+
+    let mixed = "Publish guide and revise secret";
+    commit_as(
+        &state,
+        &test_owner_id(),
+        (mixed, 1_900_000_000),
+        &[("/guide.md", "guide"), ("/secret.txt", "revised")],
+    )
+    .await;
+    assert_files(&state, false, "mixed commit", &["/README.md", "/guide.md"]).await;
+    let public = read(&state, &all, false).await;
+    assert_eq!(
+        source_ids(&public),
+        [change_id(mixed), change_id("push 1")],
+        "public history after mixed commit"
+    );
+    let entry = &public["entries"][0];
+    assert_eq!(
+        entry["file_change_count"], 1,
+        "public mixed commit: changed files"
+    );
+    assert!(
+        !entry["message"].as_str().unwrap().contains("secret"),
+        "public mixed commit exposed private message"
+    );
+
+    publish_only(&state, &["/README.md"]).await;
+    assert_files(&state, false, "guide revoked", &["/README.md"]).await;
+    let public = read(&state, &all, false).await;
+    assert_eq!(public, before, "public history after guide revocation");
+    let detail = format!("{HISTORY}/{}", change_id(mixed));
+    assert_eq!(
+        status(&state, &detail, false).await,
+        StatusCode::NOT_FOUND,
+        "public history detail after guide revocation"
+    );
+    assert_files(
+        &state,
+        true,
+        "guide revoked",
+        &["/README.md", "/guide.md", "/secret.txt"],
+    )
+    .await;
 }
 
 fn changed_files(detail: &Value) -> Vec<(&str, &str, &str)> {

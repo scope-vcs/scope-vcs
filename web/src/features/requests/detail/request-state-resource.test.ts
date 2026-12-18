@@ -4,7 +4,7 @@ import type { RepoChangeEvent, RequestLinksResponse, RequestStackNavigationRespo
 import { invalidateRepoResources, topicsOf } from '../../repo-detail/repo-resource'
 import { resetViewerState } from '../../../lib/viewer-state'
 import { deferred } from '../discussion/request-discussion-test-fixtures'
-import { currentRequestChecks, loadRequestStateValue, requestStateIdentity, requestStateResource } from './request-state-resource'
+import { type RequestStateValue, currentRequestChecks, loadRequestStateValue, loadStackChild, requestStateIdentity, requestStateResource } from './request-state-resource'
 
 const identity = requestStateIdentity('viewer-access', 'request')
 const event = (kind: RepoChangeEvent['kind']): RepoChangeEvent => ({ repo_id: 'repo', incarnation_id: 'incarnation', kind, version: 2 })
@@ -23,7 +23,7 @@ test('navigation and reopening share the complete request snapshot in the viewer
   assert.equal(requestStateResource.peek(requestStateIdentity('other-access', 'request')), null)
   requestStateResource.invalidate(identity)
   const retained = await loadRequestStateValue(identity, async () => { throw new Error('offline') })
-  assert.equal(retained.state?.detail.request.change?.head_oid, 'head')
+  assert.equal(retained?.state?.detail.request.change?.head_oid, 'head')
   assert.equal((requestStateResource.getSnapshot(identity).error as Error).message, 'offline')
 })
 
@@ -38,12 +38,14 @@ test('a presentation survives a failed lookup only for the same visible revision
   next.auto_merge.revision_id = 'next'
   requestStateResource.invalidate(identity)
   const changed = await loadRequestStateValue(identity, async () => ({ state: next, presentation: undefined }))
+  assert.ok(changed)
   assert.equal(changed.presentation, undefined)
 
+  assert.ok(original)
   requestStateResource.write(identity, original)
   requestStateResource.invalidate(identity)
   const cleared = await loadRequestStateValue(identity, async () => ({ state: state(), presentation: null }))
-  assert.equal(cleared.presentation, null)
+  assert.equal(cleared?.presentation, null)
 })
 
 for (const kind of [
@@ -101,6 +103,55 @@ for (const place of ['resolves', 'resolved_by', 'close_named'] as const) {
     assert.equal(requestStateResource.getSnapshot(other).stale, false)
   })
 }
+
+test('unrelated activity lets a pending request load finish before refreshing', async () => {
+  const response = deferred<RequestStateValue>()
+  const loading = loadRequestStateValue(identity, () => response.promise)
+  await Promise.resolve()
+  invalidateRepoResources('viewer-access', topicsOf(event('GitHubWorkflowRunsChanged')))
+  invalidateRepoResources('viewer-access', topicsOf(event({ RequestStateChanged: { request_id: 'other', view: 'public' } })))
+  response.resolve({ state: state() })
+  assert.equal((await loading)?.state?.checks.head_oid, 'head')
+  assert.equal(requestStateResource.getSnapshot(identity).stale, true)
+  const refreshed = await loadRequestStateValue(identity, async () => ({ state: state('updated') }))
+  assert.equal(refreshed?.state?.checks.head_oid, 'updated')
+})
+
+test('a late request load cannot restore the previous presentation or passing checks', async () => {
+  const previous = state('first')
+  previous.checks.outcome = 'clear'
+  const response = deferred<RequestStateValue>()
+  const loading = loadRequestStateValue(identity, () => response.promise)
+  await Promise.resolve()
+  const next = state('second')
+  next.auto_merge.revision_id = 'second-revision'
+  invalidateRepoResources('viewer-access', topicsOf(event({ RequestStateChanged: { request_id: 'request', view: 'public' } })))
+  const refresh = deferred<RequestStateValue>()
+  const refreshing = loadRequestStateValue(identity, () => refresh.promise)
+  response.resolve({ state: previous, presentation: { html: '<p>First revision</p>', demos: {} } })
+  assert.equal(await loading, null)
+  assert.equal(requestStateResource.peek(identity), null)
+  refresh.resolve({ state: next, presentation: null })
+  const result = await refreshing
+  assert.ok(result)
+  assert.equal(result.presentation, null)
+  assert.equal(result.state?.checks.head_oid, 'second')
+  assert.equal(result.state.checks.outcome, 'pending')
+  assert.equal(requestStateResource.peek(identity), result)
+})
+
+test('stack continuation rechecks a changed child and propagates a real load failure', async () => {
+  const response = deferred<RequestStateValue>()
+  const load = mock.fn(async (): Promise<RequestStateValue> => ({ state: state('second') }))
+  load.mock.mockImplementationOnce(() => response.promise)
+  const child = loadStackChild(identity, () => true, load)
+  await Promise.resolve()
+  invalidateRepoResources('viewer-access', topicsOf(event({ RequestStateChanged: { request_id: 'request', view: 'public' } })))
+  response.resolve({ state: state('first') })
+  assert.equal((await child)?.change?.head_oid, 'second')
+  requestStateResource.invalidate(identity)
+  await assert.rejects(loadStackChild(identity, () => true, async () => { throw new Error('offline') }), /offline/)
+})
 
 test('viewer reset prevents a late navigation response from publishing retained data', async () => {
   const response = deferred<{ state: RequestStateResponse }>()

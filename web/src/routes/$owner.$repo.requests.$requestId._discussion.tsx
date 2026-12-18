@@ -27,7 +27,7 @@ import { requestRatingsResource } from '@/features/requests/detail/request-ratin
 import { getCurrentViewerId } from '@/lib/viewer-state'
 import { RequestStackChoices } from '@/features/requests/detail/request-stack-context'
 import { afterStackMerge } from '@/features/requests/detail/request-stack-model'
-import { reconcileRequestState, requestStateIdentity, requestStateResource } from '@/features/requests/detail/request-state-resource'
+import { loadStackChild, reconcileRequestState, requestStateIdentity, requestStateResource } from '@/features/requests/detail/request-state-resource'
 import { RequestDetailPage } from '@/features/requests/detail/request-detail-page'
 import { RequestDetailPagePending } from '@/features/requests/detail/request-page-pending'
 import { loadRequestStateForViewer, runRequestAction } from '@/routes/-request-state-actions'
@@ -120,11 +120,10 @@ function RequestDiscussionLayout() {
         }
         await router.invalidate({ sync: true })
         if (!following?.requests.length) return result
-        const continuation = await afterStackMerge(following, stillHere, async (id) => {
+        const continuation = await afterStackMerge(following, stillHere, (id) => {
           const identity = requestStateIdentity(page.scope, id)
           const data = { ...repoParams, request_id: id }
-          const loaded = await requestStateResource.load(identity, '', (signal) => loadRequestStateForViewer(data, page.viewerId, signal))
-          return loaded.state?.detail.request
+          return loadStackChild(identity, stillHere, (signal) => loadRequestStateForViewer(data, page.viewerId, signal))
         })
         if (continuation?.next) {
           await navigate({

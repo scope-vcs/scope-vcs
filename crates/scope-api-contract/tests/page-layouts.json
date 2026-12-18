@@ -1,0 +1,29 @@
+[
+  {
+    "name": "review desk",
+    "page": "home",
+    "html": "<section><h1>Review desk</h1><scope-requests filter=\"needs-me\"/><nav><a href=\"scope:requests\">All requests</a><a href=\"scope:updates\">Updates</a></nav></section>",
+    "accept": true,
+    "controls": ["scope-requests", "scope:requests", "scope:updates"]
+  },
+  {
+    "name": "retry demo and native review actions",
+    "page": "request",
+    "html": "<section><h1>Does the delivery retry?</h1><scope-demo name=\"example\"/><footer><scope-status/><scope-merge/></footer></section>",
+    "demos": { "example": "<p>Retry in 5 seconds</p>" },
+    "accept": true,
+    "controls": ["demo:example", "scope-status", "scope-merge"]
+  },
+  { "name": "ten nested containers", "page": "home", "html": "<div><div><div><div><div><div><div><div><div><div>Visible</div></div></div></div></div></div></div></div></div></div>", "accept": true, "controls": [] },
+  { "name": "action beyond the depth limit", "page": "request", "html": "<div><div><div><div><div><div><div><div><div><div><scope-merge/></div></div></div></div></div></div></div></div></div></div>", "accept": false },
+  { "name": "shared components on Home", "page": "home", "html": "<div><scope-clone/><scope-projection/></div>", "accept": true, "controls": ["scope-clone", "scope-projection"] },
+  { "name": "shared components on a request", "page": "request", "html": "<div><scope-clone/><scope-projection/></div>", "accept": true, "controls": ["scope-clone", "scope-projection"] },
+  { "name": "forced view", "page": "home", "html": "<scope-requests view=\"private\"/>", "accept": false },
+  { "name": "link wraps live content", "page": "home", "html": "<a href=\"scope:code\"><scope-updates/></a>", "accept": false },
+  { "name": "external link", "page": "home", "html": "<a href=\"https://example.com\">Open</a>", "accept": false },
+  { "name": "request action on Home", "page": "home", "html": "<scope-merge/>", "accept": false },
+  { "name": "duplicate review action", "page": "request", "html": "<scope-merge/><footer><scope-merge/></footer>", "accept": false },
+  { "name": "authored status", "page": "request", "html": "<scope-status value=\"ready\"/>", "accept": false },
+  { "name": "missing demo", "page": "request", "html": "<scope-demo name=\"retry\"/>", "accept": false },
+  { "name": "checks with custom colors", "page": "request", "html": "<scope-checks style=\"color:var(--accent)\"/>", "accept": false }
+]

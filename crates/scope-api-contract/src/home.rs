@@ -19,7 +19,7 @@ pub const MAX_HOME_BYTES: usize = 32 * 1024;
 pub const HOME_GUIDE: &str = r#"Write a repository home as an index.html fragment, up to 32 KiB, 512 elements and 10 levels.
 Before publishing, preview the rendered home and refine the layout to fit the repository’s style and what the reader comes here to do.
 Personal overrides the shared repository home for your account. Scope keeps the last five versions. Clearing removes the saved layouts for that target and reveals the next home, then Scope's standard view.
-Repository layouts and their literal text are visible to EVERY reader, including public visitors. Never include secrets, private titles or account details. Use native components for live, viewer-specific content.
+Every reader, including public visitors, can see shared home text and link targets. Draft them using only public inputs. Never include secrets, private titles or account details. Use native components for live, viewer-specific content.
 Use literal text and paired section article div header footer nav h1 h2 h3 p small strong em span ul ol li tags. Use <hr/> for a divider.
 Link with <a href="scope:requests">Review work</a>. Destinations: scope:code, scope:requests, scope:updates (search), scope:runs. Append /ID to requests, updates or runs for one item. Runs require access.
 Optional inline style="display:flex;gap:12px". Use display:block|flex|grid, flex-direction:row|column, justify-content:start|center|end|space-between, align-items:start|center|end|stretch, text-align:left|center|right, font-weight:400|500|600|700, font-size:12px through 64px, gap, padding, margin-top, margin-bottom, border-radius (0px through 64px). Flex wraps. Use double quotes. No scripts, external URLs, forms, images or stylesheets.

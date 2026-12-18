@@ -73,10 +73,10 @@ export function createCachedResource<T extends object>({ retainAcrossViewers = f
   }
   const identities = () => new Set([...entries.keys(), ...attempts.keys(), ...visible.keys(), ...handoff ? [handoff.identity] : []])
 
-  function invalidate(identity: string) {
+  function invalidate(identity: string, coalesce = coalesceInvalidations) {
     const current = getSnapshot(identity)
     const attempt = attempts.get(identity)
-    if (coalesceInvalidations && attempt) {
+    if (coalesce && attempt) {
       attempt.snapshot = inFlightSnapshot(attempt.version, true)
       publish(identity, { ...current, error: null, stale: true })
       return
@@ -158,6 +158,8 @@ export function createCachedResource<T extends object>({ retainAcrossViewers = f
       return attempts.get(identity)?.version === version || (!snapshot.stale && snapshot.error === null && snapshot.version === version)
     },
     getServerSnapshot: (): ResourceSnapshot<T> => emptySnapshot,
+    identities,
+    remove,
     invalidate,
     invalidateMatching(matches: (identity: string) => boolean) {
       for (const identity of identities()) if (matches(identity)) invalidate(identity)

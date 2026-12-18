@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   assertCurrentRepoSection,
+  assertNoHorizontalOverflow,
   repoPath,
   requestRepoPath,
   waitForClientHydration,
@@ -21,6 +22,24 @@ test('public repository requests route is anonymously readable', async () => {
     assert.equal(await page.getByRole('button', { name: /Unclaimed/ }).count(), 0)
     assert.equal(await page.getByRole('button', { name: /Done/ }).count(), 0)
   })
+})
+
+test('a failed demo leaves the native request status and standard view available', async () => {
+  await withPage(`${requestRepoPath}/requests/req_demo_ready?preview=presentation`, async page => {
+    const chooser = page.getByLabel('Local preview')
+    await waitForClientHydration(chooser)
+    const file = (name, html) => ({ name, mimeType: 'text/html', buffer: Buffer.from(html) })
+    await chooser.setInputFiles([
+      file('index.html', '<h1>Retry demo</h1><scope-demo name="wide"/>'),
+      file('wide.html', '<div style="width:5000px">Too wide</div>'),
+    ])
+    await page.getByRole('alert').filter({ hasText: /wider than this view/ }).waitFor()
+    await page.getByText('Awaiting maintainer', { exact: true }).waitFor()
+    await assertNoHorizontalOverflow(page)
+    await page.getByRole('button', { name: 'More options' }).press('Enter')
+    await page.getByRole('button', { name: 'Standard view' }).press('Enter')
+    await page.getByRole('heading', { name: 'Add bounded retry timing' }).waitFor()
+  }, { viewport: { width: 375, height: 760 } })
 })
 
 test('one retry from the collapsed Requests sidebar recovers the queue and its filter', async () => {

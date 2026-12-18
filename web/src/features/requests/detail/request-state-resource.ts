@@ -7,6 +7,7 @@ export type RequestStateValue = { presentation?: RequestPresentation | null; sta
 
 export const requestStateResource = createRepoResource<RequestStateValue>({
   invalidatedBy: ['request', 'requestTimeline', 'requestDiscussion', 'checks'],
+  coalesceOnChange: (changes, [id]) => !changes.some(change => change.topic === 'request' && change.requestId === id),
   affectedBy: ({ requestId, topic, workflowRunsOnly }, key, { snapshot }) => {
     if (workflowRunsOnly && !snapshot.pending) {
       return Boolean(snapshot.value?.state?.checks.checks.some(check => check.status !== null))
@@ -20,7 +21,6 @@ export const requestStateResource = createRepoResource<RequestStateValue>({
   maxEntries: 16,
   maxWeight: 2 * 1024 * 1024,
   weightOf: value => JSON.stringify(value).length * 2,
-  coalesceInvalidations: true,
 })
 
 function requestsShownWith({ links, stack_navigation: navigation }: RequestDetailResponse) {
@@ -45,10 +45,26 @@ export async function loadRequestStateValue(
   try {
     return await requestStateResource.load(identity, '', (signal) => reloadRequestStateValue(identity, load, loadChildren, signal))
   } catch (error) {
-    const retained = requestStateResource.peek(identity)
-    if (retained) return retained
+    const { value, version, pending, stale } = requestStateResource.getSnapshot(identity)
+    if (value) return value
+    if (version !== null && (pending || stale)) return null
     throw error
   }
+}
+
+export async function loadStackChild(
+  identity: string,
+  stillHere: () => boolean,
+  load: (signal: AbortSignal) => Promise<RequestStateValue>,
+) {
+  while (stillHere()) {
+    const value = await requestStateResource.ensure(identity, '', load)
+    if (value) return value.state?.detail.request
+    const { error, version } = requestStateResource.getSnapshot(identity)
+    if (error !== null) throw error instanceof Error ? error : new Error('Could not load the next request.', { cause: error })
+    if (version === null) break
+  }
+  return undefined
 }
 
 export async function reloadRequestStateValue(identity: string, load: (signal: AbortSignal) => Promise<RequestStateValue>, loadChildren: ((cursor: string, signal: AbortSignal) => Promise<RequestChildrenPageResponse>) | undefined, signal: AbortSignal) {

@@ -17,9 +17,9 @@ test('only known components and literal content reach the application renderer',
   assert.ok(heading && typeof heading !== 'string' && 'tag' in heading)
   assert.deepEqual(heading.style, { color: 'var(--theme-accent)', backgroundColor: 'var(--surface)' })
   for (const extra of [
-    '<scope-checks style="color:var(--accent)"/>', '<div style="color:#123456"></div>',
+    '<div style="color:#123456"></div>',
     '<p style="color:var(--theme-accent)">Private token</p>', '<p style="color:var(--accent);display:none">Hidden</p>',
-    '<img src="/private"/>', '<div hidden></div>', '<scope-merge/>', '<scope-demo name="constructor"/>', '<script>draw()</script>', '<scope-status value="ready"/>', '<ul><li>one<li>two</li></li></ul>',
+    '<img src="/private"/>', '<div hidden></div>', '<scope-demo name="constructor"/>', '<script>draw()</script>', '<ul><li>one<li>two</li></li></ul>',
   ]) {
     assert.throws(() => parseLayout({ html: html + extra, demos }))
   }
