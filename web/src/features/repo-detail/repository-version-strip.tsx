@@ -1,10 +1,10 @@
 import type { RepoParams } from '@/api/types'
-import type { RepoSummaryResponse } from '@/api/types.generated'
+import type { RepoSummaryResponse, ViewId } from '@/api/types.generated'
 import { DiffStatSummary } from '@/components/diff-stat'
 import { RelativeTimestamp } from '@/components/timestamp'
 import { Badge } from '@/components/ui/badge'
 import { historyEntryCacheKey, historyEntryResource } from '@/features/history/history-resource-cache'
-import { reloadRequestStateValue, requestStateIdentity, requestStateResource } from '@/features/requests/detail/request-state-resource'
+import { loadRequestStateValue, reloadRequestStateValue, requestStateIdentity, requestStateResource } from '@/features/requests/detail/request-state-resource'
 import { requestMergeabilityLabel, requestMergeabilityTone } from '@/features/requests/detail/request-labels'
 import { diffStatWithChanges } from '@/lib/diff-stat'
 import { selectedRouteFilePath } from '@/lib/route-file'
@@ -16,12 +16,41 @@ import { useAuth } from '@clerk/tanstack-react-start'
 import { Link } from '@tanstack/react-router'
 import { useCallback, type ReactNode } from 'react'
 import { repoResourceScope } from './repo-resource-scope'
+import type { RepositoryVersion } from './repository-version'
 import { useViewingAs } from './use-viewing-as'
 import { viewingAsSearch } from './viewing-as'
 import { useRepoScope } from './repo-layout-context'
 
 const STRIP = 'flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 text-xs'
 const LINK = 'shrink-0 rounded font-medium underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-ring'
+
+function requestStripLoads(params: RepoParams, requestId: string, viewerId: string | null) {
+  const request = { ...params, request_id: requestId }
+  return {
+    state: (signal: AbortSignal) => loadRequestStateForViewer(request, viewerId, signal),
+    children: (cursor: string, signal: AbortSignal) => loadRequestChildrenForViewer({ ...request, cursor }, viewerId, signal),
+  }
+}
+
+async function loadUpdateEntry({ owner, repo }: RepoParams, entryId: string, view: ViewId, signal: AbortSignal) {
+  const { entry } = await loadHistoryEntry({ data: { entry: entryId, owner, repo, view }, signal })
+  return entry
+}
+
+export function preloadVersionStrip(params: RepoParams, version: RepositoryVersion, scope: string, view: ViewId, viewerId: string | null) {
+  if (version.kind === 'request') {
+    const { state, children } = requestStripLoads(params, version.id, viewerId)
+    return loadRequestStateValue(requestStateIdentity(scope, version.id), state, children).catch(() => null)
+  }
+  if (version.kind === 'update') {
+    return historyEntryResource.ensure(
+      historyEntryCacheKey({ entry: version.id, scope, view }),
+      '',
+      (signal) => loadUpdateEntry(params, version.id, view, signal),
+    )
+  }
+  return null
+}
 
 export function RepositoryRequestStrip({
   params,
@@ -38,13 +67,8 @@ export function RepositoryRequestStrip({
   const identity = scope ? requestStateIdentity(scope, requestId) : null
   const load = useCallback((signal: AbortSignal) => {
     if (identity === null) throw new Error('Request state scope is unavailable.')
-    const request = { ...params, request_id: requestId }
-    return reloadRequestStateValue(
-      identity,
-      (stateSignal) => loadRequestStateForViewer(request, viewerId, stateSignal),
-      (cursor, childSignal) => loadRequestChildrenForViewer({ ...request, cursor }, viewerId, childSignal),
-      signal,
-    )
+    const { state, children } = requestStripLoads(params, requestId, viewerId)
+    return reloadRequestStateValue(identity, state, children, signal)
   }, [identity, params, requestId, viewerId])
   const current = useCachedResource({
     fallbackError: 'Request details are unavailable.',
@@ -88,13 +112,10 @@ export function RepositoryUpdateStrip({
 }) {
   const { reader, view } = useViewingAs()
   const scope = useRepoScope(repo)
-  const load = useCallback(async (signal: AbortSignal) => {
-    const { entry } = await loadHistoryEntry({
-      data: { entry: entryId, owner: params.owner, repo: params.repo, view },
-      signal,
-    })
-    return entry
-  }, [entryId, params.owner, params.repo, view])
+  const load = useCallback(
+    (signal: AbortSignal) => loadUpdateEntry({ owner: params.owner, repo: params.repo }, entryId, view, signal),
+    [entryId, params.owner, params.repo, view],
+  )
   const current = useCachedResource({
     fallbackError: 'Update details are unavailable.',
     identity: scope ? historyEntryCacheKey({ entry: entryId, scope, view }) : null,

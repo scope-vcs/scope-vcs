@@ -1,11 +1,11 @@
 import type { RepoParams } from '@/api/types'
-import type { RepoSummaryResponse } from '@/api/types.generated'
+import type { RepoSummaryResponse, ViewId } from '@/api/types.generated'
 import { PendingSurface } from '@/components/pending-surface'
 import { RelativeTimestamp } from '@/components/timestamp'
 import { TextSkeleton } from '@/components/ui/skeleton'
 import { useCachedResource } from '@/lib/use-cached-resource'
-import { useAuth } from '@clerk/tanstack-react-start'
 import { loadRepositoryLatestActivity } from '@/routes/-repo-activity-actions'
+import { useAuth } from '@clerk/tanstack-react-start'
 import { Link } from '@tanstack/react-router'
 import { useCallback } from 'react'
 import { cn } from '@/lib/utils'
@@ -16,6 +16,19 @@ import { viewingAsSearch } from './viewing-as'
 
 const STRIP = 'flex min-w-0 flex-1 items-center text-xs'
 
+function loadLatestActivity({ owner, repo }: RepoParams, view: ViewId, signal: AbortSignal) {
+  return loadRepositoryLatestActivity({ data: { owner, repo, view }, signal })
+}
+
+export function preloadLatestActivity(params: RepoParams, repo: RepoSummaryResponse, scope: string, view: ViewId) {
+  if (repo.lifecycle_state !== 'Ready') return null
+  return repositoryActivityResource.ensure(
+    repositoryActivityIdentity(scope, view),
+    String(repo.content_version),
+    (signal) => loadLatestActivity(params, view, signal),
+  )
+}
+
 export function RepositoryLatestActivity({ params, repo }: { params: RepoParams; repo: RepoSummaryResponse }) {
   const { isLoaded, userId } = useAuth()
   const ready = repo.lifecycle_state === 'Ready'
@@ -23,9 +36,10 @@ export function RepositoryLatestActivity({ params, repo }: { params: RepoParams;
   const identity = ready && isLoaded
     ? repositoryActivityIdentity(repoResourceScope(repo, userId ?? null), selectedView)
     : null
-  const load = useCallback((signal: AbortSignal) => loadRepositoryLatestActivity({
-    data: { owner: params.owner, repo: params.repo, view: selectedView }, signal,
-  }), [params.owner, params.repo, selectedView])
+  const load = useCallback(
+    (signal: AbortSignal) => loadLatestActivity({ owner: params.owner, repo: params.repo }, selectedView, signal),
+    [params.owner, params.repo, selectedView],
+  )
   const current = useCachedResource({
     identity,
     load,

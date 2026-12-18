@@ -139,6 +139,29 @@ test('retention evicts least recently read resources by entry and weight limits'
   assert.deepEqual(store.stats(), { entries: 1, totalWeight: 5 })
 })
 
+test('a preload too heavy to retain reaches the first view that subscribes', async () => {
+  const store = createCachedResource<Value>({ maxEntries: 2, maxWeight: 4, weightOf: (item) => item.text.length })
+  let requests = 0
+  const load = async () => {
+    requests++
+    return value('oversized')
+  }
+  await store.ensure('repo', '1', load)
+  const leave = store.subscribe('repo', () => {})
+  assert.deepEqual(store.getSnapshot('repo').value, value('oversized'))
+  await store.ensure('repo', '1', load)
+  assert.equal(requests, 1)
+  leave()
+})
+
+test('a newer value replaces a heavy handoff, which never returns after eviction', () => {
+  const store = createCachedResource<Value>({ maxEntries: 1, maxWeight: 4, weightOf: (item) => item.text.length })
+  store.write('repo', value('oversized'))
+  store.write('repo', value('new'))
+  store.write('other', value('x'))
+  assert.equal(store.peek('repo'), null)
+})
+
 test('writing authoritative data cancels and supersedes a pending load', async () => {
   const store = resource()
   const old = deferred<Value>()

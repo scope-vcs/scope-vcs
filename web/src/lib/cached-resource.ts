@@ -49,11 +49,15 @@ export function createCachedResource<T extends object>({ retainAcrossViewers = f
   const attempts = new Map<string, ResourceAttempt<T>>()
   const listeners = new Map<string, Set<() => void>>()
   const visible = new Map<string, ResourceSnapshot<T>>()
+  let handoff: { identity: string; snapshot: ResourceSnapshot<T> } | null = null
 
-  const getSnapshot = (identity: string): ResourceSnapshot<T> => visible.get(identity) ?? entries.peek(identity) ?? attempts.get(identity)?.snapshot ?? emptySnapshot
+  const getSnapshot = (identity: string): ResourceSnapshot<T> => visible.get(identity) ?? entries.peek(identity)
+    ?? (handoff?.identity === identity ? handoff.snapshot : undefined) ?? attempts.get(identity)?.snapshot ?? emptySnapshot
   const publish = (identity: string, snapshot: ResourceSnapshot<T>) => {
     entries.set(identity, snapshot)
+    if (handoff?.identity === identity) handoff = null
     if (listeners.has(identity)) visible.set(identity, snapshot)
+    else if (snapshot.value !== null && entries.peek(identity) !== snapshot) handoff = { identity, snapshot }
     for (const listener of listeners.get(identity) ?? []) listener()
   }
   const cancel = (identity: string) => {
@@ -62,11 +66,12 @@ export function createCachedResource<T extends object>({ retainAcrossViewers = f
   }
   const remove = (identity: string) => {
     cancel(identity)
+    if (handoff?.identity === identity) handoff = null
     entries.delete(identity)
     visible.delete(identity)
     for (const listener of listeners.get(identity) ?? []) listener()
   }
-  const identities = () => new Set([...entries.keys(), ...attempts.keys(), ...visible.keys()])
+  const identities = () => new Set([...entries.keys(), ...attempts.keys(), ...visible.keys(), ...handoff ? [handoff.identity] : []])
 
   function invalidate(identity: string) {
     const current = getSnapshot(identity)
@@ -127,6 +132,7 @@ export function createCachedResource<T extends object>({ retainAcrossViewers = f
 
   function clear() {
     for (const identity of attempts.keys()) cancel(identity)
+    handoff = null
     entries.clear()
     visible.clear()
     for (const subscribers of listeners.values()) {
@@ -178,6 +184,7 @@ export function createCachedResource<T extends object>({ retainAcrossViewers = f
       if (!subscribers) listeners.set(identity, subscribers = new Set())
       subscribers.add(listener)
       visible.set(identity, getSnapshot(identity))
+      if (handoff?.identity === identity) handoff = null
       return () => {
         subscribers.delete(listener)
         if (subscribers.size === 0) {

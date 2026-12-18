@@ -3,14 +3,12 @@ import { CopyableCodeBlock } from '@/components/copyable-code-block'
 import { PageContent } from '@/components/page-header'
 import { Button } from '@/components/ui/button'
 import { useRepositorySearch } from '@/features/repo-search/repository-search-context'
-import { loadRepoHome } from '@/routes/-repo-summary-actions'
 import { Link } from '@tanstack/react-router'
 import { ArrowRight } from 'lucide-react'
 import { createElement, useCallback, useState, type ReactNode } from 'react'
 import { useCachedResource, useRetryOnReconnect } from '@/lib/use-cached-resource'
 import { homeResource } from './repo-appearance-resources'
-import { repoResourceKey } from './repo-resource'
-import { fetchRepoResource } from './repo-resource-fetch'
+import { homeIdentity, loadHomeLayout, standardHome } from './repo-home-data'
 import { HomeComponent, Retry } from './home-components'
 import { maxHomeBytes, parseHome, type HomeElement } from './home-layout'
 import { useRepoScope, useRepoViews } from './repo-layout-context'
@@ -19,7 +17,6 @@ import { ViewingAsStatus } from './viewing-as-picker'
 import './home.css'
 
 type HomeProps = { params: RepoParams; repo: ReadableRepoSummary; preview: boolean }
-const standardHome = parseHome('<scope-description/><scope-shortcuts/><scope-requests filter="needs-me"/><scope-updates/><a href="scope:requests">All requests</a><scope-readme/>')
 
 export function RepoHomePage({ params, repo, preview }: HomeProps) {
   const scope = useRepoScope(repo)
@@ -51,14 +48,10 @@ function RepositoryOverview({ params, repo, preview }: HomeProps) {
   const { owner, repo: name } = params
   const shared = reader !== view
   const home = useCachedResource({
-    identity: !preview && scope ? repoResourceKey(scope, view) : null,
+    identity: !preview && scope ? homeIdentity(scope, view) : null,
     resource: homeResource,
     fallbackError: 'Custom home unavailable.',
-    load: useCallback(async (signal: AbortSignal) => {
-      const result = await loadRepoHome({ data: { owner, repo: name, shared }, signal, fetch: fetchRepoResource })
-      if (!result) throw new Error('Home unavailable.')
-      return { layout: result.html ? parseHome(result.html) : null }
-    }, [owner, name, shared]),
+    load: useCallback((signal: AbortSignal) => loadHomeLayout({ owner, repo: name }, shared, signal), [owner, name, shared]),
   })
   useRetryOnReconnect(home)
   const layout = preview ? local : home.value?.layout

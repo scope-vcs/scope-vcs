@@ -29,6 +29,10 @@ export async function refreshRequestBacklog(key: string, load: LoadRequestBacklo
   return replaceEqualDeep(requestBacklogResource.peek(key), page)
 }
 
+export function warmRequestBacklog(key: string, version: string, load: LoadRequestBacklogPage) {
+  return requestBacklogResource.ensure(key, version, (signal) => refreshRequestBacklog(key, load, signal))
+}
+
 export async function loadMoreRequestBacklog(key: string, load: LoadRequestBacklogPage) {
   const snapshot = requestBacklogResource.getSnapshot(key)
   const current = snapshot.value

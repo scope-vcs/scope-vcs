@@ -2,7 +2,7 @@ import { TextSkeleton, type TextSkeletonLength } from '@/components/ui/skeleton'
 import { useHydrated } from '@/lib/use-hydrated'
 import { cn } from '@/lib/utils'
 import { useRouter } from '@tanstack/react-router'
-import { createContext, use, useCallback, useEffect, useState, type ReactNode } from 'react'
+import { createContext, use, useCallback, useEffect, useState, type CSSProperties, type ReactNode } from 'react'
 import { enterRef } from './entrance'
 
 const DEFAULT_ROWS: { id: string; length: TextSkeletonLength }[] = [
@@ -40,6 +40,7 @@ export function PendingSurface({
   const hydrated = useHydrated()
   const router = useRouter()
   const [routeFallback] = useState(() => router.state.status === 'pending')
+  const firstLoad = useFirstLoadReveal()
   const [since] = useState(() => routeFallback ? navigationSince(router) : Date.now())
   const [slow, restartSlow] = useSlow(!nested, since)
   const retryLoad = onRetry ?? (routeFallback ? () => void router.invalidate() : undefined)
@@ -55,12 +56,13 @@ export function PendingSurface({
       <div
         aria-busy="true"
         className={cn(
-          'scope-pending-enter relative block min-h-full w-full',
-          hydrated && !routeFallback && 'scope-pending-delayed',
+          'relative block min-h-full w-full',
+          firstLoad ? firstLoad.className : ['scope-pending-enter', hydrated && !routeFallback && 'scope-pending-delayed'],
           className,
         )}
         data-slot="pending-surface"
-        ref={enterRef}
+        style={firstLoad?.style}
+        ref={firstLoad ? undefined : enterRef}
       >
         {slow ? <SlowNote label={label} onRetry={retry} /> : null}
         {children ?? <DefaultPageSkeleton />}
@@ -68,6 +70,30 @@ export function PendingSurface({
     </NestedSurface>
   )
 }
+
+const FIRST_LOAD_DELAY_MS = 900
+let firstLoadResolved = false
+
+export function endFirstLoad() {
+  firstLoadResolved = true
+}
+
+type FirstLoadReveal = { className: string; style?: CSSProperties; hidden: boolean }
+
+export function useFirstLoadReveal(): FirstLoadReveal | null {
+  const hydrated = useHydrated()
+  const [reveal] = useState((): FirstLoadReveal | null => {
+    if (!hydrated) return { className: FIRST_LOAD_REVEAL, hidden: true }
+    if (firstLoadResolved) return null
+    const remaining = FIRST_LOAD_DELAY_MS - performance.now()
+    return remaining > 0
+      ? { className: FIRST_LOAD_REVEAL, style: { animationDelay: `${remaining}ms` }, hidden: true }
+      : { className: '', hidden: false }
+  })
+  return reveal
+}
+
+const FIRST_LOAD_REVEAL = 'scope-pending-enter scope-pending-first-load'
 
 function useSlow(enabled: boolean, since: number) {
   const [startedAt, setStartedAt] = useState(since)

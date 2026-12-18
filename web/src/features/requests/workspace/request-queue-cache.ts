@@ -53,7 +53,7 @@ export async function refreshRequestQueue(
 }
 
 export function warmRequestQueue(key: string, version: string, loaders: RequestQueueLoaders) {
-  void requestQueueResource.ensure(key, version, (signal) => refreshRequestQueue(key, loaders, signal))
+  return requestQueueResource.ensure(key, version, (signal) => refreshRequestQueue(key, loaders, signal))
 }
 
 export async function loadMoreRequestQueue(key: string, section: RequestQueueSection, loaders: RequestQueueLoaders) {

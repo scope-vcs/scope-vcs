@@ -15,13 +15,31 @@ function themeValue(response: ThemeResponse, target: Target) {
   return { ...response, loadedAt: Date.now(), layer: response.theme ? parseTheme(response.theme, target) : undefined }
 }
 
+const THEME_TARGETS = ['account', 'repository', 'personal'] as const satisfies readonly Target[]
+
+function themeLayerIdentity(target: Target, repo: RepoSummaryResponse | undefined, userId: string | null) {
+  if (target === 'account') return userId ? 'appearance:' + userId : null
+  return repo && (userId || target === 'repository') ? repoResourceKey(repoResourceScope(repo, userId), target) : null
+}
+
+async function loadThemeLayer(target: Target, owner: string | undefined, name: string | undefined, signal: AbortSignal) {
+  const result = await loadTheme({ data: { owner, repo: name, target }, signal, fetch: fetchRepoResource })
+  if (!result) throw new Error('Theme unavailable.')
+  return themeValue(result, target)
+}
+
+export function preloadThemeLayers(repo: RepoSummaryResponse, userId: string | null) {
+  return Promise.all(THEME_TARGETS.flatMap((target) => {
+    const identity = themeLayerIdentity(target, repo, userId)
+    return identity ? [resource.ensure(identity, '', (signal) => loadThemeLayer(target, repo.owner_handle, repo.name, signal))] : []
+  }))
+}
+
 function useLayer(target: Target, repo?: RepoSummaryResponse) {
   const { userId, isLoaded } = useAuth()
   const owner = repo?.owner_handle
   const name = repo?.name
-  const identity = !isLoaded ? null : target === 'account'
-    ? userId ? 'appearance:' + userId : null
-    : repo && (userId || target === 'repository') ? repoResourceKey(repoResourceScope(repo, userId ?? null), target) : null
+  const identity = isLoaded ? themeLayerIdentity(target, repo, userId ?? null) : null
   useEffect(() => {
     if (!identity) return
     const refresh = () => {
@@ -45,11 +63,7 @@ function useLayer(target: Target, repo?: RepoSummaryResponse) {
   }, [identity, target])
   return useCachedResource({
     resource, identity, fallbackError: 'Theme unavailable.',
-    load: useCallback(async (signal: AbortSignal) => {
-      const result = await loadTheme({ data: { owner, repo: name, target }, signal, fetch: fetchRepoResource })
-      if (!result) throw new Error('Theme unavailable.')
-      return themeValue(result, target)
-    }, [target, owner, name]),
+    load: useCallback((signal: AbortSignal) => loadThemeLayer(target, owner, name, signal), [target, owner, name]),
   })
 }
 

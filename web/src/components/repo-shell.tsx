@@ -2,12 +2,13 @@ import type { RepoParams } from '@/api/types'
 import type { RepoSummaryResponse } from '@/api/types.generated'
 import { ApplicationTopbar, type TopbarItem } from '@/components/application-topbar'
 import { AppShell } from '@/components/app-shell'
-import { BlockSkeleton } from '@/components/ui/skeleton'
+import { Button } from '@/components/ui/button'
 import { repoResourceScope } from '@/features/repo-detail/repo-resource-scope'
 import { RepositoryTools } from '@/features/repo-detail/repository-tools'
-import { RepositorySearch } from '@/features/repo-search/repository-search'
+import { RepositorySearch, RepositorySearchPlaceholder } from '@/features/repo-search/repository-search'
 import { RepositorySearchProvider } from '@/features/repo-search/repository-search-context'
 import { useAuth } from '@clerk/tanstack-react-start'
+import { Ellipsis } from 'lucide-react'
 import { Link, useLocation, useRouter, useSearch } from '@tanstack/react-router'
 import { type ReactNode, useState } from 'react'
 
@@ -76,8 +77,10 @@ export function RepoShell({
                 }]}
             items={items}
             repository={params}
-            search={repo ? <RepositorySearch params={params} repo={repo} /> : <BlockSkeleton className="h-8 w-full" />}
-            tools={repo ? <RepositoryTools params={params} /> : <BlockSkeleton className="size-8 shrink-0" />}
+            search={repo ? <RepositorySearch params={params} repo={repo} /> : <RepositorySearchPlaceholder />}
+            tools={repo ? <RepositoryTools params={params} /> : (
+              <Button aria-label="Repository tools" disabled size="icon-sm" type="button" variant="ghost"><Ellipsis /></Button>
+            )}
           />
         }
       >
