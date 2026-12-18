@@ -7,9 +7,11 @@ import type { RequestPresentation, RequestSummaryResponse } from '@/api/types.ge
 import { PresentationNavigation } from './presentation-navigation'
 import { demosEnabled, RequestDemo, useDemoPlayback } from './demo'
 import { parseLayout, type ComponentName, type LayoutNode } from './layout'
+import { SharedLayoutComponent } from '../../repo-detail/shared-layout-component'
+import { isSharedLayoutComponent, type SharedLayoutComponentName } from '../../repo-detail/shared-layout-components'
 import './presentation.css'
 
-type Slots = Record<Exclude<ComponentName, 'feedback'>, ReactNode>
+type Slots = Record<Exclude<ComponentName, 'feedback' | SharedLayoutComponentName>, ReactNode>
 
 async function loadFiles(files: File[]) {
   const index = files.find(file => file.name === 'index.html')
@@ -141,6 +143,7 @@ export function PresentationView({ focusedDiscussionId, presentation, preview, s
       <RequestDemo key={node.demo} name={node.demo} source={layout?.demos[node.demo] ?? ''} featured={featured === node.demo ? playback : undefined} />
     )
     const name = node.component
+    if (isSharedLayoutComponent(name)) return <SharedLayoutComponent key={key} name={name} />
     if (name === 'feedback') {
       if (!canAsk) return null
       return <Button key={key} className="text-muted-foreground" size="sm" variant="ghost" onClick={() => revealDiscussion(true)}>

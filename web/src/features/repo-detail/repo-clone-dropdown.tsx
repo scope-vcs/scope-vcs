@@ -1,7 +1,10 @@
+import { apiPath } from '@/api/paths'
+import { ApiRouteTemplates } from '@/api/types.generated'
 import { CopyableCodeBlock } from '@/components/copyable-code-block'
 import { Button } from '@/components/ui/button'
 import { Popover } from '@/components/ui/popover'
-import { useRepoViews } from './repo-layout-context'
+import { useRepoLayout, useRepoViews } from './repo-layout-context'
+import { useViewingAs } from './use-viewing-as'
 import { pushImpact } from './repo-member-permission-model'
 import { cn } from '@/lib/utils'
 import { ChevronDown } from 'lucide-react'
@@ -55,6 +58,24 @@ export function RepoCloneCommands({ cloneRemoteUrl, repo, view, viewName }: Clon
   )
 }
 
+export function repoCloneRemoteUrl(apiUrl: string, owner: string, repo: string, view: ViewId) {
+  return apiUrl + apiPath(ApiRouteTemplates.gitRepo, { view, org: owner, repo })
+}
+
+export function RepoCloneCommand() {
+  const { api_url, repo } = useRepoLayout()
+  const { view } = useViewingAs()
+  const [command] = cloneCommands({
+    actor: repo.access.actor,
+    owner: repo.owner_handle,
+    readerView: repo.access.view,
+    remoteUrl: repoCloneRemoteUrl(api_url, repo.owner_handle, repo.name, view),
+    repo: repo.name,
+    view,
+  })
+  return <CopyableCodeBlock className="w-full max-w-md" copyLabel={command.copyLabel} value={command.value} />
+}
+
 export function CloneButton(props: ComponentProps<typeof Button>) {
   return (
     <Button size="sm" type="button" variant="secondary" {...props}>
@@ -89,7 +110,7 @@ function cloneCommands({
   remoteUrl: string
   repo: string
   view: ViewId
-}): CloneCommand[] {
+}): [CloneCommand, ...CloneCommand[]] {
   if (actor === 'Public') {
     return [{ copyLabel: 'Copy Git clone command', label: 'Git over HTTPS', value: `git clone ${remoteUrl}` }]
   }

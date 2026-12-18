@@ -6,8 +6,8 @@ test('only known components and literal content reach the application renderer',
   const demos = { inspect: '<script>draw()</script>' }
   const html = `<article style="color:var(--background)">
     <h1 style="color:var(--accent);background-color:var(--surface)">Inspect</h1>
-    <footer><scope-merge/></footer>
-  </article><scope-demo name="inspect"/>`
+    <footer><scope-clone/><scope-merge/></footer>
+  </article><scope-projection/><scope-demo name="inspect"/>`
   const { nodes } = parseLayout({ html, demos })
   assert.ok(!JSON.stringify(nodes).includes('draw()'))
   const [article] = nodes
