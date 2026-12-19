@@ -12,6 +12,26 @@ inputs:
     description: Comma-separated compilation targets.
     required: false
     default: ''
+  cache-key:
+    description: Shared Cargo and compiler cache key. Leave empty to skip caching.
+    required: false
+    default: ''
+  workspace:
+    description: Cargo workspace to cache.
+    required: false
+    default: '.'
+  save-cache:
+    description: Allow this job to populate the cache on main.
+    required: false
+    default: 'true'
+  cache-on-failure:
+    description: Keep dependencies even if the build fails.
+    required: false
+    default: 'false'
+outputs:
+  cache-hit:
+    description: Whether the exact Cargo cache was restored.
+    value: ${{ steps.cache.outputs.cache-hit }}
 runs:
   using: composite
   steps:
@@ -33,3 +53,22 @@ runs:
           echo "::error::Expected only Rust $TOOLCHAIN after pruning, found: ${installed//$'\n'/, }"
           exit 1
         fi
+
+    - name: Cache Rust dependencies and compiler outputs
+      if: inputs.cache-key != ''
+      id: cache
+      uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      with:
+        cache-bin: false
+        cache-directories: ${{ runner.temp }}/sccache
+        shared-key: ${{ inputs.cache-key }}
+        workspaces: ${{ inputs.workspace }}
+        cache-on-failure: ${{ inputs.cache-on-failure }}
+        save-if: ${{ inputs.save-cache == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+
+    - name: Install sccache
+      if: inputs.cache-key != ''
+      continue-on-error: true
+      uses: ./.github/actions/install-rust/sccache
+      env:
+        CACHE_DIR: ${{ runner.temp }}/sccache

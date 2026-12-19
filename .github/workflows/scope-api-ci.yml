@@ -35,17 +35,12 @@ jobs:
           node-version: 26
 
       - name: Install Rust
+        id: cache
         uses: ./.github/actions/install-rust
         with:
           toolchain: 1.100.0
-
-      - name: Cache Rust dependencies
-        id: cache
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          cache-bin: false
-          shared-key: backend-deploy
-          save-if: ${{ inputs.warm_cache && github.ref == 'refs/heads/main' }}
+          cache-key: backend-deploy
+          save-cache: ${{ inputs.warm_cache }}
 
       - name: Build and check deployment binaries
         if: inputs.build_release_artifact || !inputs.warm_cache || steps.cache.outputs.cache-hit != 'true'

@@ -24,13 +24,7 @@ jobs:
         with:
           toolchain: 1.100.0
           components: rustfmt, clippy
-
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          cache-bin: false
-          shared-key: workspace-lint
-          save-if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+          cache-key: workspace-lint
 
       - name: Install cargo tools
         run: ./dev/install-cargo-tools.sh
@@ -60,13 +54,8 @@ jobs:
         uses: ./.github/actions/install-rust
         with:
           toolchain: 1.100.0
-
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          cache-bin: false
-          shared-key: workspace-tests-${{ matrix.lane == 'workspace' && 'workspace' || 'api' }}
-          save-if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && (matrix.lane == 'workspace' || matrix.lane == 'api') }}
+          cache-key: workspace-tests-${{ matrix.lane == 'workspace' && 'workspace' || 'api' }}
+          save-cache: ${{ matrix.lane == 'workspace' || matrix.lane == 'api' }}
 
       - name: Install PostgreSQL test server
         uses: ./.github/actions/install-test-postgres

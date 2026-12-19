@@ -11,5 +11,10 @@
   "cargoShear": {
     "version": "1.13.5",
     "linuxMuslSha256": "cbf2fe2e1335b20b2f2b7c5b1e07e1597b5fac6b6d40ddcd9fa134beb899f09c"
+  },
+  "sccache": {
+    "version": "0.21.0",
+    "linuxMuslSha256": "178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80",
+    "windowsMsvcSha256": "70c0123db19dca4599c572908846b974c4e1a24525e34a311ce2c6476504ca22"
   }
 }

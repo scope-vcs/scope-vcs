@@ -81,6 +81,8 @@ jobs:
         with:
           toolchain: 1.100.0
           components: rustfmt, clippy
+          cache-key: workspace-tests-workspace
+          save-cache: 'false'
       - name: Install PostgreSQL test server
         uses: ./.github/actions/install-test-postgres
       - name: Check operations

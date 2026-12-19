@@ -56,14 +56,8 @@ jobs:
         with:
           toolchain: 1.100.0
           components: rustfmt, clippy
-
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          cache-bin: false
-          shared-key: cli-checks
-          save-if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
-          workspaces: cli
+          cache-key: cli-checks
+          workspace: cli
 
       - name: Install cargo tools
         run: ./dev/install-cargo-tools.sh
@@ -90,14 +84,9 @@ jobs:
         uses: ./.github/actions/install-rust
         with:
           toolchain: 1.100.0
-
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          cache-bin: false
-          shared-key: cli-checks
-          save-if: false
-          workspaces: cli
+          cache-key: cli-checks
+          workspace: cli
+          save-cache: 'false'
 
       - name: Check host bundle and installer
         run: ./dev/checks/cli-bundle
@@ -156,15 +145,8 @@ jobs:
         with:
           toolchain: 1.100.0
           targets: ${{ matrix.target }}
-
-      - name: Cache Rust dependencies
-        if: matrix.profile != 'release'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          cache-bin: false
-          shared-key: cli-build-${{ matrix.profile }}-${{ matrix.target }}
-          save-if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
-          workspaces: cli
+          cache-key: ${{ matrix.builder == 'cargo' && matrix.profile != 'release' && format('cli-build-{0}-{1}', matrix.profile, matrix.target) || '' }}
+          workspace: cli
 
       - name: Install cross
         if: matrix.builder == 'cross'
