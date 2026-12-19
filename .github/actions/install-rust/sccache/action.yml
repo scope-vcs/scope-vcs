@@ -1,0 +1,6 @@
+name: Install sccache
+description: Enable the pinned compiler cache when available and report its use after the build.
+runs:
+  using: node24
+  main: install.mjs
+  post: stats.mjs

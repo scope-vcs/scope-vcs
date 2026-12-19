@@ -46,14 +46,8 @@ jobs:
         uses: ./.github/actions/install-rust
         with:
           toolchain: 1.100.0
-
-      - name: Cache Rust dependencies for the local stack
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          cache-bin: false
-          cache-on-failure: true
-          shared-key: web-smoke
-          save-if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+          cache-key: web-smoke
+          cache-on-failure: 'true'
 
       - name: Build local stack binaries
         run: |
@@ -87,14 +81,9 @@ jobs:
         uses: ./.github/actions/install-rust
         with:
           toolchain: 1.100.0
-
-      - name: Restore CLI dependencies
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          cache-bin: false
-          shared-key: cli-checks
-          save-if: false
-          workspaces: cli
+          cache-key: cli-checks
+          workspace: cli
+          save-cache: 'false'
 
       - name: Build scope-cli
         run: |
@@ -199,15 +188,9 @@ jobs:
         uses: ./.github/actions/install-rust
         with:
           toolchain: 1.100.0
-
-      - name: Restore CLI dependencies
-        if: inputs.run_cli
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          cache-bin: false
-          shared-key: cli-checks
-          save-if: false
-          workspaces: cli
+          cache-key: cli-checks
+          workspace: cli
+          save-cache: 'false'
 
       - name: Install Node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
