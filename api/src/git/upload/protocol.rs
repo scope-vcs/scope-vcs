@@ -1,6 +1,7 @@
 use super::{UploadPackPacket, upload_pack_oid, upload_pack_packets};
 use crate::{
     error::ApiError,
+    git::fetch_timing,
     vcs::git_bridge::{GitRead, MainNegotiation, RequestRefs},
 };
 use axum::http::HeaderMap;
@@ -44,6 +45,7 @@ impl GitProtocol {
         match (self, command) {
             (Self::V0, _) | (Self::V2, Some(FETCH_COMMAND)) => self.fetch(&packets),
             (Self::V2, Some(LS_REFS_COMMAND)) => {
+                fetch_timing::reason("ls_refs");
                 let named_refs = packets
                     .iter()
                     .filter_map(|packet| packet.payload.strip_prefix(REF_PREFIX))
@@ -60,7 +62,7 @@ impl GitProtocol {
     }
 
     fn fetch(self, packets: &[UploadPackPacket<'_>]) -> Result<GitRead, ApiError> {
-        let mut negotiating = self == Self::V2;
+        let mut fallback = (self == Self::V0).then_some("v0");
         let mut want = None;
         let mut haves = BTreeSet::new();
         let mut anchor_hints = Vec::new();
@@ -68,16 +70,16 @@ impl GitProtocol {
             let line = packet.payload;
             if let Some(raw) = line.strip_prefix(b"want ") {
                 if want.replace(upload_pack_oid(raw)?).is_some() {
-                    negotiating = false;
+                    fallback.get_or_insert("multiple_wants");
                 }
                 continue;
             }
-            if line.starts_with(b"done")
-                || line.starts_with(b"deepen")
-                || line.starts_with(b"want-ref ")
-                || line.starts_with(b"shallow ")
-            {
-                negotiating = false;
+            if line.starts_with(b"done") {
+                fallback.get_or_insert("done");
+            } else if line.starts_with(b"want-ref ") {
+                fallback.get_or_insert("want_ref");
+            } else if line.starts_with(b"deepen") || line.starts_with(b"shallow ") {
+                fallback.get_or_insert("shallow");
             }
             let Some(raw) = line
                 .strip_prefix(b"have ")
@@ -87,15 +89,22 @@ impl GitProtocol {
             };
             let oid = upload_pack_oid(raw)?;
             if haves.len() == MAX_NEGOTIATION_HAVES {
-                negotiating = false;
+                fallback.get_or_insert("have_limit");
                 continue;
             }
             if haves.insert(oid.clone()) && anchor_hints.len() < MAX_ANCHOR_HINTS {
                 anchor_hints.push(oid);
             }
         }
+        fetch_timing::reason(fallback.unwrap_or(if haves.is_empty() {
+            "no_haves"
+        } else if want.is_none() {
+            "no_want"
+        } else {
+            "negotiate_main"
+        }));
         let negotiation = want
-            .filter(|_| negotiating && !haves.is_empty())
+            .filter(|_| fallback.is_none() && !haves.is_empty())
             .map(|want| MainNegotiation { want, haves });
         Ok(GitRead::Fetch {
             anchor_hints,

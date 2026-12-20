@@ -1,4 +1,5 @@
 pub(crate) mod command;
+pub(crate) mod fetch_timing;
 pub(crate) mod http_backend;
 mod native;
 mod native_push;
@@ -239,18 +240,33 @@ pub(crate) async fn git_upload_pack_rpc(
     Path((view, org, repo_name)): Path<(String, String, String)>,
     request: Request,
 ) -> Response {
+    fetch_timing::trace(
+        &headers,
+        upload_pack_rpc(state, &headers, (view, org, repo_name), request),
+    )
+    .await
+}
+
+async fn upload_pack_rpc(
+    state: AppState,
+    headers: &HeaderMap,
+    (view, org, repo_name): (String, String, String),
+    request: Request,
+) -> Response {
     let view = match git_view(&view) {
         Ok(view) => view,
         Err(error) => return git_upload_pack_error(error.into_public_message()),
     };
-    let read = match authorized_git_read(&state, &headers, &org, &repo_name, &view).await {
+    let read = match authorized_git_read(&state, headers, &org, &repo_name, &view).await {
         Ok(read) => read,
         Err(error) => return git_error_response(error),
     };
+    fetch_timing::phase(fetch_timing::Phase::Admission);
     let permit = match state.runtime_budgets.admit_upload_pack().await {
         Ok(permit) => permit,
         Err(error) => return git_upload_pack_error(error.into_public_message()),
     };
+    fetch_timing::phase(fetch_timing::Phase::Request);
     let body = match tokio::time::timeout(
         state.runtime_budgets.git_command_timeout(),
         to_bytes(request.into_body(), MAX_UPLOAD_PACK_BYTES),
@@ -263,6 +279,7 @@ pub(crate) async fn git_upload_pack_rpc(
         }
         Err(_) => return git_upload_pack_error("Git upload-pack body read timed out; retry fetch"),
     };
+    fetch_timing::wire_bytes(body.len());
     let decode_headers = headers.clone();
     let (body, permit) = match run_blocking(move || {
         decode_git_request_body(&decode_headers, body, MAX_UPLOAD_PACK_BYTES)
@@ -274,7 +291,7 @@ pub(crate) async fn git_upload_pack_rpc(
         Err(error) => return git_upload_pack_error(error.into_public_message()),
     };
 
-    let protocol = GitProtocol::of(&headers);
+    let protocol = GitProtocol::of(headers);
     native::upload_pack(&state, read, &view, (body, protocol), permit).await
 }
 

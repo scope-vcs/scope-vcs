@@ -1,6 +1,10 @@
 pub(super) use super::slab_reads::open_slab;
 use super::{access::NativeRepo, objects::ZoneObjects};
-use crate::{error::ApiError, state::AppState};
+use crate::{
+    error::ApiError,
+    git::fetch_timing::{self, Phase},
+    state::AppState,
+};
 use axum::body::Bytes;
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use scope_domain::views::ZoneId;
@@ -471,6 +475,7 @@ pub(super) async fn load_zone_objects(
         return Err(too_large(max_bytes));
     }
     let located = locate(state, repo, chosen.into_values().collect(), published_only).await?;
+    fetch_timing::slabs(located.slabs.len());
     let mut loaded = located.inline;
     let mut reads = stream::iter(located.slabs)
         .map(|(slab, wanted)| async move { open_slab(state, repo, &slab, wanted, false).await })
@@ -478,6 +483,7 @@ pub(super) async fn load_zone_objects(
     while let Some(objects) = reads.try_next().await? {
         loaded.extend(objects);
     }
+    fetch_timing::phase(Phase::Metadata);
     Ok(loaded)
 }
 

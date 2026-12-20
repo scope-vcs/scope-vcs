@@ -8,6 +8,7 @@ use crate::{
     error::ApiError,
     git::{
         command::git_is_ancestor,
+        fetch_timing,
         http_backend::{ReceivePackRun, git_receive_pack_advertisement, receive_pack},
         run_blocking,
         upload::{
@@ -46,7 +47,9 @@ async fn export_read(
     view: &ViewId,
     wanted: GitRead,
 ) -> Result<HeldExport, ApiError> {
+    fetch_timing::phase(fetch_timing::Phase::Admission);
     let permit = state.runtime_budgets.admit_native_vcs_read().await?;
+    fetch_timing::phase(fetch_timing::Phase::Request);
     let reader = NativeGitReader::new(read.source, read.viewer_user_id, view);
     let exported = git_bridge::export_for_read(state, &reader, wanted).await?;
     Ok(HeldExport {
