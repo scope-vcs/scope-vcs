@@ -4,10 +4,14 @@ use opentelemetry::{
 };
 use opentelemetry_sdk::logs::{SdkLogger, SdkLoggerProvider};
 use serde_json::Value;
-use tracing::{Event, Level, Subscriber};
-use tracing_subscriber::{Layer, layer::Context};
+use tracing::{
+    Event, Level, Subscriber,
+    field::{Field, Visit},
+    span::{Attributes, Id},
+};
+use tracing_subscriber::{Layer, layer::Context, registry::LookupSpan};
 
-use super::stdout_format::event_fields;
+use super::{FETCH_IDS, GIT_FETCH_SPAN, stdout_format::event_fields};
 
 const OPAQUE_TEXT_FIELDS: [&str; 14] = [
     "attachment_id",
@@ -38,8 +42,31 @@ impl ExportedLogs {
     }
 }
 
-impl<S: Subscriber> Layer<S> for ExportedLogs {
-    fn on_event(&self, event: &Event<'_>, _context: Context<'_, S>) {
+#[derive(Default)]
+struct FetchIds(Vec<(&'static str, AnyValue)>);
+
+impl Visit for FetchIds {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        if FETCH_IDS.contains(&field.name()) {
+            self.0.push((field.name(), value.to_owned().into()));
+        }
+    }
+
+    fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
+}
+
+impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for ExportedLogs {
+    fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, context: Context<'_, S>) {
+        if attrs.metadata().name() == GIT_FETCH_SPAN
+            && let Some(span) = context.span(id)
+        {
+            let mut ids = FetchIds::default();
+            attrs.record(&mut ids);
+            span.extensions_mut().insert(ids);
+        }
+    }
+
+    fn on_event(&self, event: &Event<'_>, context: Context<'_, S>) {
         let metadata = event.metadata();
         let severity = severity(*metadata.level());
         if !self
@@ -53,6 +80,13 @@ impl<S: Subscriber> Layer<S> for ExportedLogs {
         record.set_event_name(metadata.name());
         record.set_severity_number(severity);
         record.set_severity_text(metadata.level().as_str());
+        if let Some(span) = context
+            .event_scope(event)
+            .and_then(|mut scope| scope.find(|span| span.name() == GIT_FETCH_SPAN))
+            && let Some(ids) = span.extensions().get::<FetchIds>()
+        {
+            record.add_attributes(ids.0.iter().cloned());
+        }
         for (name, value) in event_fields(event) {
             let value = match value {
                 Value::String(text) if name == "message" => {

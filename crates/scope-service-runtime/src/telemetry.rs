@@ -46,6 +46,8 @@ const INJECTED_EXPORTER_HEADERS: [&str; 3] = [
     "OTEL_EXPORTER_OTLP_LOGS_HEADERS",
 ];
 const UNTRACED_PATHS: [&str; 2] = ["/healthz", "/readyz"];
+const GIT_FETCH_SPAN: &str = "git_fetch";
+const FETCH_IDS: [&str; 2] = ["fetch_id", "railway_request_id"];
 const EXPORTED_ATTRIBUTES: [&str; 21] = [
     "db.operation.name",
     "db.system.name",
@@ -319,8 +321,11 @@ impl<E: SpanExporter> SpanExporter for AllowedAttributes<E> {
 }
 
 fn keep_allowed_attributes(span: &mut SpanData) {
-    span.attributes
-        .retain(|attribute| EXPORTED_ATTRIBUTES.contains(&attribute.key.as_str()));
+    let fetch = span.name == GIT_FETCH_SPAN;
+    span.attributes.retain(|attribute| {
+        let name = attribute.key.as_str();
+        EXPORTED_ATTRIBUTES.contains(&name) || (fetch && FETCH_IDS.contains(&name))
+    });
     span.events = SpanEvents::default();
     if matches!(span.status, Status::Error { .. }) {
         span.status = Status::error("");
@@ -472,6 +477,66 @@ mod tests {
                     AnyValue::from("err_1".to_owned())
                 ),
             ]
+        );
+    }
+
+    #[test]
+    fn exported_slab_and_timing_logs_share_only_the_enclosing_fetch_ids() {
+        let logs = InMemoryLogExporter::default();
+        let spans = opentelemetry_sdk::trace::InMemorySpanExporter::default();
+        let exporters = Exporters {
+            tracer: SdkTracerProvider::builder()
+                .with_simple_exporter(AllowedAttributes(spans.clone()))
+                .build(),
+            ..exporters(&logs)
+        };
+        let subscriber = subscriber(
+            EnvFilter::new("info"),
+            Some(&exporters),
+            Captured::default(),
+            StdoutFormat::Json,
+        );
+        tracing::subscriber::with_default(subscriber, || {
+            let fetch = tracing::info_span!(target: "api", "git_fetch",
+                fetch_id = Some("fetch-1"), railway_request_id = Some("edge-1"),
+                repo_id = "acme/private-app");
+            fetch.in_scope(|| {
+                tracing::info_span!(target: "api", "storage").in_scope(|| {
+                    tracing::info!(target: "api", "native VCS slab read");
+                });
+            });
+            fetch.in_scope(|| tracing::info!(target: "api", "Git upload-pack timing"));
+            tracing::info!(target: "api", "unrelated read");
+        });
+        let emitted = logs.get_emitted_logs().unwrap();
+        assert_eq!(emitted.len(), 3);
+        for log in &emitted[..2] {
+            let attrs: HashMap<_, _> = log
+                .record
+                .attributes_iter()
+                .map(|(key, value)| (key.as_str(), value.clone()))
+                .collect();
+            assert_eq!(
+                attrs,
+                HashMap::from([
+                    ("fetch_id", AnyValue::from("fetch-1")),
+                    ("railway_request_id", AnyValue::from("edge-1")),
+                ])
+            );
+        }
+        assert_eq!(emitted[2].record.attributes_iter().count(), 0);
+        let spans = spans.get_finished_spans().unwrap();
+        let fetch = spans.iter().find(|s| s.name == "git_fetch").unwrap();
+        assert_eq!(fetch.attributes.len(), 2);
+        assert!(
+            fetch
+                .attributes
+                .contains(&KeyValue::new("fetch_id", "fetch-1"))
+        );
+        assert!(
+            fetch
+                .attributes
+                .contains(&KeyValue::new("railway_request_id", "edge-1"))
         );
     }
 

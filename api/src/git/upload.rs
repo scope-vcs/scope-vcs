@@ -164,7 +164,9 @@ pub(crate) async fn reachable_upload_pack_response(
             (CONTENT_TYPE, "application/x-git-upload-pack-result"),
             (CACHE_CONTROL, "no-cache"),
         ],
-        Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(receiver)),
+        Body::from_stream(super::fetch_timing::observe_first_byte(
+            tokio_stream::wrappers::ReceiverStream::new(receiver),
+        )),
     )
         .into_response())
 }

@@ -4,6 +4,7 @@ use super::{
 };
 use crate::{
     error::ApiError,
+    git::fetch_timing::{self, Phase},
     state::AppState,
     vcs::{access::NativeRepo, rebuild::ensure_current_policy},
 };
@@ -108,7 +109,10 @@ async fn advertised(
     let path = dir.path().join(BARE_REPO);
     let anchors = chain.iter().map(|anchor| anchor.commit.clone()).collect();
     let timeout = state.runtime_budgets.git_command_timeout();
+    fetch_timing::path("anchors");
+    fetch_timing::phase(Phase::Materialize);
     crate::git::run_blocking(move || fast_import::advertise(&path, anchors, timeout)).await?;
+    fetch_timing::phase(Phase::Metadata);
     Ok(Some(ExportedRepo {
         repo: dir.path().join(BARE_REPO),
         _dir: dir,
@@ -142,6 +146,7 @@ pub(in crate::vcs) async fn negotiate_main(
     round: &MainNegotiation,
     anchor_hints: &[String],
 ) -> Result<Option<ExportedRepo>, ApiError> {
+    fetch_timing::phase(Phase::Negotiation);
     ensure_current_policy(state, repo).await?;
     let target = repo.git_anchor_target();
     let found = state
@@ -158,9 +163,19 @@ pub(in crate::vcs) async fn negotiate_main(
         .iter()
         .any(|anchor| round.haves.contains(&anchor.git_oid));
     if !wants_main || has_common_commit {
+        fetch_timing::reason(if !wants_main {
+            "unmatched_tip"
+        } else {
+            "common_commit"
+        });
         return Ok(None);
     }
-    advertised(state, repo, &found).await
+    fetch_timing::reason("no_common_commit");
+    let result = advertised(state, repo, &found).await?;
+    if result.is_none() {
+        fetch_timing::reason("stale_tip");
+    }
+    Ok(result)
 }
 
 pub(crate) async fn export_anchored(
@@ -192,6 +207,13 @@ pub(crate) async fn export_anchored(
         && let Some(exported) = advertised(state, &repo, &found).await?
     {
         return Ok(exported);
+    }
+    if haves.is_none() {
+        fetch_timing::reason(if requests.is_empty() {
+            "ls_refs_no_current_anchor"
+        } else {
+            "ls_refs_request_tips"
+        });
     }
     let mut anchors = anchors_of(&found);
     let exported = export(state, &repo, (requests, &anchors)).await?;

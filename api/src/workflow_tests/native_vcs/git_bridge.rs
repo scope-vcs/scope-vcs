@@ -388,9 +388,8 @@ async fn negotiating_unrelated_history_does_not_read_file_contents() {
     }
     let request = |bearer: String, common: bool| {
         let mut body = body.clone();
-        if common {
-            body.extend(pkt_line(format!("have {parent}\n").as_bytes()));
-        }
+        let last = if common { &parent } else { &"f".repeat(40) };
+        body.extend(pkt_line(format!("have {last}\n").as_bytes()));
         body.extend(b"0000");
         Request::builder()
             .method("POST")

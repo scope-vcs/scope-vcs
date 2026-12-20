@@ -1,5 +1,9 @@
 use super::{access::NativeRepo, storage};
-use crate::{error::ApiError, state::AppState};
+use crate::{
+    error::ApiError,
+    git::fetch_timing::{self, Phase},
+    state::AppState,
+};
 use fast_import::materialize;
 use plan::PlannedRequest;
 use scope_domain::{policy::ScopePath, views::ZoneId};
@@ -476,6 +480,7 @@ async fn export(
     (requests, anchors): (&[RequestTip], &Anchors),
 ) -> Result<ExportedRepo, ApiError> {
     let repo = repo.clone();
+    fetch_timing::path("full");
     let (snapshot, mut plan) = plan_main_of(state, &repo, anchors).await?;
     let zone_heads = snapshot
         .zones
@@ -514,6 +519,7 @@ async fn export(
                 requests.push(request);
             }
             Err(reason) => {
+                fetch_timing::phase(Phase::Metadata);
                 tracing::warn!(git_ref, %reason, "skipping a Git request ref that cannot be exported");
             }
         }
@@ -525,11 +531,13 @@ async fn export(
     let dir = repo_dir(state)?;
     let root = dir.path().to_path_buf();
     let timeout = state.runtime_budgets.git_command_timeout();
+    fetch_timing::phase(Phase::Materialize);
     let (plan, (oids, invalid)) = crate::git::run_blocking(move || {
         let materialized = materialize(&root, &plan, blobs, timeout)?;
         Ok((plan, materialized))
     })
     .await?;
+    fetch_timing::phase(Phase::Metadata);
     let mut ref_heads = BTreeMap::new();
     if let Some(main) = plan.main_tip {
         ref_heads.insert(MAIN_GIT_REF.to_string(), oids[main].clone());

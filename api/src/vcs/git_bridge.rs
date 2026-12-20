@@ -5,7 +5,12 @@ use super::{
     requests, write,
 };
 use crate::{
-    error::ApiError, git::git_read_scope_user, state::AppState,
+    error::ApiError,
+    git::{
+        fetch_timing::{self, Phase},
+        git_read_scope_user,
+    },
+    state::AppState,
     use_cases::request_base_publication::RequestBasePublicationHeaders,
 };
 use axum::http::{HeaderMap, header::AUTHORIZATION};
@@ -337,6 +342,7 @@ async fn export_with_requests(
     viewer: (&RepositoryAccess, Option<&str>),
     (refs, haves): (&RequestRefs, Option<&[String]>),
 ) -> Result<ExportedRepo, ApiError> {
+    fetch_timing::phase(Phase::Metadata);
     let tips = request_tips(state, repo, viewer, refs).await?;
     let target = repo.git_anchor_target();
     let config = || (repo.repo_config.clone(), &repo.view);
