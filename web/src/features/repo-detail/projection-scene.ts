@@ -9,6 +9,7 @@ export type ProjectionPhase = 'repo' | 'public' | 'request' | 'merged'
 export type ProjectionScene = { jump(time: number): void; setPlaying(playing: boolean): void; refresh(): void; dispose(): void }
 type Options = { label: string; onPhase: (phase: ProjectionPhase) => void }
 type Pin = 'repo' | 'priv' | 'view' | 'req'
+const PINS = ['repo', 'priv', 'view', 'req'] as const
 
 const LOOP = 10
 const STATIC_TIME = 6.2
@@ -112,15 +113,26 @@ function shadowTexture() {
   return new CanvasTexture(canvas)
 }
 
-export function mountProjection(stage: HTMLElement, { label, onPhase }: Options): ProjectionScene {
+export function mountProjection(stage: HTMLElement, options: Options): ProjectionScene {
   const renderer = new WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'low-power' })
+  try {
+    return buildProjection(stage, renderer, options)
+  } catch (error) {
+    renderer.dispose()
+    renderer.forceContextLoss()
+    renderer.domElement.remove()
+    throw error
+  }
+}
+
+function buildProjection(stage: HTMLElement, renderer: WebGLRenderer, { label, onPhase }: Options): ProjectionScene {
   renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.5))
   renderer.outputColorSpace = SRGBColorSpace
   const canvas = renderer.domElement
   canvas.setAttribute('role', 'img')
   canvas.setAttribute('aria-label', label)
   stage.prepend(canvas)
-  const pins = Object.fromEntries((['repo', 'priv', 'view', 'req'] as const).map(key => [key, stage.querySelector<HTMLElement>(`[data-pin="${key}"]`)])) as Record<Pin, HTMLElement | null>
+  const pins = Object.fromEntries(PINS.map(key => [key, stage.querySelector<HTMLElement>(`[data-pin="${key}"]`)])) as Record<Pin, HTMLElement | null>
   pins.repo?.classList.add('on')
 
   const scene = new Scene()
@@ -392,6 +404,7 @@ export function mountProjection(stage: HTMLElement, { label, onPhase }: Options)
   let dragging = false, userMoved = false, lastX = 0, lastY = 0
   const projected = new Vector3()
   const pinTransforms: Partial<Record<Pin, string>> = {}
+  const pinSizes: Partial<Record<Pin, readonly [number, number]>> = {}
 
   function placeCamera() {
     camera.position.set(
@@ -403,11 +416,11 @@ export function mountProjection(stage: HTMLElement, { label, onPhase }: Options)
   }
 
   function placePins() {
-    for (const key of ['repo', 'priv', 'view', 'req'] as const) {
+    for (const key of PINS) {
       const el = pins[key]
       if (!el) continue
       projected.copy(anchors[key]).project(camera)
-      const w = el.offsetWidth || 72, h = el.offsetHeight || 22
+      const [w, h] = pinSizes[key] ?? [72, 22]
       const x = Math.max(8, Math.min(width - w - 8, (projected.x * 0.5 + 0.5) * width + (key === 'req' ? 10 : -w - 6)))
       const y = Math.max(8, Math.min(height - h - 54, (-projected.y * 0.5 + 0.5) * height - h / 2))
       const transform = `translate3d(${Math.round(x)}px,${Math.round(y)}px,0)`
@@ -493,7 +506,15 @@ export function mountProjection(stage: HTMLElement, { label, onPhase }: Options)
     else if (!was) resume()
   })
   intersection.observe(stage)
-  const resize = new ResizeObserver(() => {
+  const resize = new ResizeObserver(entries => {
+    for (const key of PINS) {
+      const el = pins[key]
+      if (el) pinSizes[key] = [el.offsetWidth, el.offsetHeight]
+    }
+    if (!entries.some(entry => entry.target === stage)) {
+      placePins()
+      return
+    }
     const rect = stage.getBoundingClientRect()
     width = Math.max(1, rect.width)
     height = Math.max(1, rect.height)
@@ -504,6 +525,7 @@ export function mountProjection(stage: HTMLElement, { label, onPhase }: Options)
     render(timeAt(now()))
   })
   resize.observe(stage)
+  for (const el of Object.values(pins)) if (el) resize.observe(el)
   requestAnimationFrame(() => canvas.classList.add('ready'))
   schedule()
 
@@ -530,7 +552,7 @@ export function mountProjection(stage: HTMLElement, { label, onPhase }: Options)
       const next = reducedMotion()
       if (next !== reduced) {
         reduced = next
-        offset = timeAt(now())
+        offset = staticTime
         start = now()
       }
       render(timeAt(now()))
