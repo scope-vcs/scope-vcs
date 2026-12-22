@@ -41,6 +41,8 @@ struct Exports {
 pub(super) struct Fake {
     git_root: PathBuf,
     pub(super) requests: Arc<Mutex<BTreeMap<String, Value>>>,
+    visibility: Arc<Mutex<Value>>,
+    pub(super) config: Arc<Mutex<Value>>,
     pub(super) seen: Arc<Mutex<Vec<String>>>,
     pub(super) reject_reparent: Arc<Mutex<bool>>,
     exports: Arc<Mutex<Exports>>,
@@ -312,18 +314,55 @@ async fn repository(State(fake): State<Fake>, headers: HeaderMap) -> Json<Value>
 
 async fn repo_config(State(fake): State<Fake>) -> Json<Value> {
     fake.record("GET config".into());
-    let parsed = scope_domain::repo_config::RepoConfig::parse_json(
-        &serde_json::to_vec(&config_json()).unwrap(),
-    )
-    .unwrap();
+    let config = fake.config.lock().unwrap().clone();
+    let parsed: scope_domain::repo_config::RepoConfig =
+        serde_json::from_value(config.clone()).unwrap();
     Json(json!({
-        "config": config_json(),
+        "config": config,
         "config_hash": scope_domain::repo_config::repo_config_fingerprint(&parsed).unwrap(),
         "lifecycle_state": "Ready",
         "access": access(),
         "head_oid": null,
         "vcs_backend": "native",
     }))
+}
+
+async fn propose_visibility(
+    State(fake): State<Fake>,
+    OriginalUri(uri): OriginalUri,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    fake.record(format!(
+        "POST visibility {}",
+        uri.query().unwrap_or_default()
+    ));
+    let request = json!({
+        "id": "vis_test", "reason": body["reason"], "author": "owner", "needs_another_reviewer":false,
+        "created_at_unix": 1, "status": "open", "changes": [], "stale": false,
+        "before": fake.config.lock().unwrap()["files"], "after": body["files"],
+    });
+    *fake.visibility.lock().unwrap() = request.clone();
+    Json(request)
+}
+
+async fn read_visibility(State(fake): State<Fake>, OriginalUri(uri): OriginalUri) -> Json<Value> {
+    let request = fake.visibility.lock().unwrap();
+    if uri.query() == Some("id=vis_test") {
+        Json(json!({"requests":[],"detail":*request}))
+    } else {
+        Json(json!({"requests":[*request]}))
+    }
+}
+
+async fn decide_visibility(State(fake): State<Fake>, Json(body): Json<Value>) -> Json<Value> {
+    let mut request = fake.visibility.lock().unwrap();
+    request["status"] = if body["approve"] == true {
+        "approved"
+    } else {
+        "declined"
+    }
+    .into();
+    Json(request.clone())
 }
 
 async fn start(State(fake): State<Fake>, Json(body): Json<Value>) -> Json<Value> {
@@ -423,6 +462,8 @@ impl Native {
         let fake = Fake {
             git_root,
             requests: Arc::default(),
+            visibility: Arc::default(),
+            config: Arc::new(Mutex::new(config_json())),
             seen: Arc::default(),
             reject_reparent: Arc::default(),
             exports: Arc::default(),
@@ -442,6 +483,16 @@ impl Native {
                 )
                 .route(repo, get(repository))
                 .route(&format!("{repo}/config"), get(repo_config))
+                .route(
+                    &format!("{repo}/visibility-requests"),
+                    get(read_visibility).post(propose_visibility),
+                )
+                .route(&format!("{repo}/visibility-requests/preview"),post(|State(fake):State<Fake>, Json(body):Json<Value>|async move{
+                    Json(json!({"preview_id":"preview1","can_publish":true,"require_independent_review":false,"changes":[],
+                    "before":fake.config.lock().unwrap()["files"],"after":body["files"]}))
+                }))
+                .route(&format!("{repo}/visibility-requests/vis_test/decision"),post(decide_visibility))
+                .route(&format!("{repo}/visibility-policy"),get(||async {Json(json!({"require_independent_review":false}))}).put(|body:Json<Value>|async move{body}))
                 .route(&format!("{repo}/push-intents"), post(refuse))
                 .route(&format!("{repo}/requests"), post(start))
                 .route(&format!("{repo}/requests/{{reference}}"), get(show))

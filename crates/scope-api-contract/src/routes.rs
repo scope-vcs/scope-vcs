@@ -44,6 +44,10 @@ routes! {
         REPO_HOME = "/v1/repos/{owner}/{repo}/home/{target}" => "repoHome", repo_home(owner, repo, target);
         REPO_THEME = "/v1/repos/{owner}/{repo}/theme/{target}" => "repoTheme", repo_theme(owner, repo, target);
         REPO_CONFIG = "/v1/repos/{owner}/{repo}/config" => "repoConfig", repo_config(owner, repo);
+        REPO_VISIBILITY_POLICY = "/v1/repos/{owner}/{repo}/visibility-policy" => "repoVisibilityPolicy", repo_visibility_policy(owner, repo);
+        REPO_VISIBILITY_PREVIEW = "/v1/repos/{owner}/{repo}/visibility-requests/preview" => "repoVisibilityPreview", repo_visibility_preview(owner, repo);
+        REPO_VISIBILITY_REQUESTS = "/v1/repos/{owner}/{repo}/visibility-requests" => "repoVisibilityRequests", repo_visibility_requests(owner, repo);
+        REPO_VISIBILITY_DECISION = "/v1/repos/{owner}/{repo}/visibility-requests/{request_id}/decision" => "repoVisibilityDecision", repo_visibility_decision(owner, repo, request_id);
         REPO_METADATA = "/v1/repos/{owner}/{repo}/metadata" => "repoMetadata";
         REPO_GITHUB = "/v1/repos/{owner}/{repo}/github" => "repoGitHub";
         REPO_GITHUB_AUTHORIZE = "/v1/repos/{owner}/{repo}/github/authorize" => "repoGitHubAuthorize";

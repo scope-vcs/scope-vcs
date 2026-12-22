@@ -39,6 +39,14 @@ pub(super) fn write_bodies(params: &BTreeMap<&'static str, String>) -> WriteBodi
         "POST /v1/github/setup": { "state": "unheld", "code": "unheld" },
     });
     let repository = json!({
+        "PUT /visibility-policy": { "require_independent_review": true },
+        "POST /visibility-requests/preview": {
+            "config_hash": "unheld", "files": {"default": "private"}, "reason": "isolation"
+        },
+        "POST /visibility-requests": {
+            "config_hash": "unheld", "files": {"default": "private"}, "reason": "isolation"
+        },
+        "POST /visibility-requests/{request_id}/decision": { "approve": true },
         "PUT /theme/{target}": { "expected_version": 0, "theme": null },
         "PUT /home/{target}": { "expected_version": 0, "html": "<p>Isolation</p>" },
         "POST /github": {

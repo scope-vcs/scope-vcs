@@ -13,10 +13,11 @@ use crate::{
     login::session_from_cache_or_browser,
     push::DEFAULT_SCOPE_BRANCH,
     repo_config::{
-        WorktreeRepoConfigPresence, WorktreeRepoConfigSync, load_synced_worktree_scope_repo_config,
-        sync_missing_worktree_scope_repo_config, worktree_scope_repo_config_presence,
+        DIVERGED_VISIBILITY, WorktreeRepoConfigPresence, WorktreeRepoConfigSync,
+        load_synced_worktree_scope_repo_config, sync_worktree_scope_repo_config,
+        worktree_scope_repo_config_presence,
     },
-    repository_views::reader_repo_config,
+    repository_views::{reader_repo_config, reads_full_view},
 };
 use crate::{error::CliError, execution::emit};
 use anyhow::{Context, bail};
@@ -67,6 +68,10 @@ pub fn run(explicit_remote: Option<&str>) -> anyhow::Result<()> {
         let mut lines = ref_change_lines(&remote, &before, &after);
         if visibility_sync == WorktreeRepoConfigSync::Created {
             lines.push("Loaded this worktree's visibility config from Scope.".into());
+        } else if visibility_sync == WorktreeRepoConfigSync::Refreshed {
+            lines.push("Updated local visibility rules from Scope.".into());
+        } else if visibility_sync == WorktreeRepoConfigSync::Diverged {
+            lines.push(DIVERGED_VISIBILITY.into());
         } else if visibility_sync == WorktreeRepoConfigSync::BaseRecovered {
             lines.push("Recovered this worktree's visibility sync base.".into());
         }
@@ -100,7 +105,10 @@ pub fn run(explicit_remote: Option<&str>) -> anyhow::Result<()> {
         )
     })();
     result.map_err(|error| {
-        if visibility_sync == WorktreeRepoConfigSync::Unchanged {
+        if matches!(
+            visibility_sync,
+            WorktreeRepoConfigSync::Unchanged | WorktreeRepoConfigSync::Diverged
+        ) {
             error
         } else {
             visibility_setup_error(error, visibility_sync, &target, &remote, &branch)
@@ -133,12 +141,14 @@ fn sync_pull_visibility(
     target: &ScopeRemote,
     summary: &RepoSummaryResponse,
 ) -> anyhow::Result<WorktreeRepoConfigSync> {
-    if worktree_scope_repo_config_presence(&repo.root)? == WorktreeRepoConfigPresence::Complete {
+    if !reads_full_view(summary)?
+        && worktree_scope_repo_config_presence(&repo.root)? == WorktreeRepoConfigPresence::Complete
+    {
         load_synced_worktree_scope_repo_config(&repo.root)?;
         return Ok(WorktreeRepoConfigSync::Unchanged);
     }
     let config = reader_repo_config(api, &target.owner, &target.repo, summary)?;
-    sync_missing_worktree_scope_repo_config(&repo.root, &config)
+    sync_worktree_scope_repo_config(&repo.root, &config)
 }
 
 fn tracked_branch(repo: &GitRepo, remote: &str, branch: &str) -> anyhow::Result<Option<String>> {

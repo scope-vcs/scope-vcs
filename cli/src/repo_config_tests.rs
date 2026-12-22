@@ -84,16 +84,16 @@ fn invalid_partial_worktree_state_is_preserved() {
     let paths = repo_state_paths(dir.path()).unwrap();
     fs::create_dir(&paths.directory).unwrap();
     fs::write(&paths.config, "not JSON").unwrap();
-    let error = sync_missing_worktree_scope_repo_config(dir.path(), &default_scope_repo_config())
-        .unwrap_err();
+    let error =
+        sync_worktree_scope_repo_config(dir.path(), &default_scope_repo_config()).unwrap_err();
     assert!(error.to_string().contains("parse Scope repo config"));
     assert_eq!(fs::read_to_string(&paths.config).unwrap(), "not JSON");
     assert!(!paths.state.exists());
 
     fs::remove_file(&paths.config).unwrap();
     fs::write(&paths.state, "not JSON").unwrap();
-    let error = sync_missing_worktree_scope_repo_config(dir.path(), &default_scope_repo_config())
-        .unwrap_err();
+    let error =
+        sync_worktree_scope_repo_config(dir.path(), &default_scope_repo_config()).unwrap_err();
     assert!(
         error
             .to_string()

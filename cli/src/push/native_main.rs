@@ -13,9 +13,9 @@ use scope_domain::repo_config::{RepoConfig, repo_config_fingerprint};
 use serde_json::json;
 use std::path::Path;
 
-pub(super) fn config_edits_error(target: &ScopeRemote, config_path: &Path) -> anyhow::Error {
+fn config_edits_error(target: &ScopeRemote, config_path: &Path) -> anyhow::Error {
     CliError::conflict(format!(
-        "{} has visibility edits, but {}/{} uses native Scope VCS, where scope push does not publish visibility config. Change visibility in the repository settings on Scope, discard the local edits, then rerun scope push --main.",
+        "{} has local edits. In {}/{}, run scope visibility preview, then scope visibility publish or scope visibility request --reason \"why access should change\". After approval, run scope pull, then retry scope push --main.",
         config_path.display(),
         target.owner,
         target.repo

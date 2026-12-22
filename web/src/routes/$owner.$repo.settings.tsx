@@ -141,19 +141,29 @@ const deleteRepoInvite = createServerFn({ method: 'POST' })
   .handler(({ data }) => deleteRepoInviteForRequest(data))
 
 export const Route = createFileRoute('/$owner/$repo/settings')({
-  validateSearch: (search: Record<string, unknown>): { section?: SettingsSectionId } => {
+  validateSearch: (search: Record<string, unknown>): { section?: SettingsSectionId; visibility_id?: string; before?: string } => {
     const section = settingsSection(search.section)
-    return section ? { section } : {}
+    const selected = section === 'visibility' ? visibilityId(search.visibility_id) : undefined
+    return {
+      section,
+      visibility_id: selected,
+      before: section === 'visibility' && !selected ? visibilityId(search.before) : undefined,
+    }
   },
   errorComponent: RepoContentError,
   pendingComponent: RepoSettingsPending,
   component: RepoSettingsRoute,
 })
 
+function visibilityId(value: unknown) {
+  return typeof value === 'string' && /^vis_[a-zA-Z0-9_-]{1,124}$/.test(value.trim()) ? value.trim() : undefined
+}
+
 function settingsSection(value: unknown): SettingsSectionId | undefined {
   switch (value) {
     case 'ci': return 'github'
     case 'views':
+    case 'visibility':
     case 'history':
     case 'people':
     case 'invite':

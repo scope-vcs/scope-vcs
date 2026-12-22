@@ -18,9 +18,11 @@ use std::time::Duration;
 mod history;
 mod request_attachments;
 mod requests;
+mod visibility;
 pub(crate) use history::*;
 pub(crate) use request_attachments::*;
 pub(crate) use requests::*;
+pub(crate) use visibility::VisibilityClient;
 
 pub(crate) const DEFAULT_API_URL: &str = "https://api.scopevcs.com";
 

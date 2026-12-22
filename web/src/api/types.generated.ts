@@ -220,6 +220,22 @@ export type DeleteRepoResponse = { id: string, deleted: boolean, };
 
 export type RepoInitResponse = { repo: RepoSummaryResponse, git_remote_url: string, remote_name: string, push_branch: string, };
 
+export type CreateVisibilityRequest = { config_hash: string, files: RepoConfigFiles, reason: string, };
+
+export type DecideVisibilityRequest = { approve: boolean, };
+
+export type VisibilityReviewPolicy = { require_independent_review: boolean, };
+
+export type VisibilityPreview = { preview_id: string, require_independent_review: boolean, can_publish: boolean, before: RepoConfigFiles, after: RepoConfigFiles, changes: Array<VisibilityPathChange>, };
+
+export type VisibilityPathChange = { path: string, before_zone: ZoneId, after_zone: ZoneId, gained: Array<string>, lost: Array<string>, history_only: boolean, };
+
+export type VisibilityRequestSummary = { id: string, reason: string, author: string, created_at_unix: number, status: string, decided_by: string | null, decided_at_unix: number | null, stale: boolean, };
+
+export type VisibilityRequestResponse = { needs_another_reviewer: boolean, id: string, reason: string, author: string, created_at_unix: number, status: string, decided_by: string | null, decided_at_unix: number | null, before: RepoConfigFiles, after: RepoConfigFiles, changes: Array<VisibilityPathChange>, stale: boolean, };
+
+export type VisibilityRequestListResponse = { requests: Array<VisibilityRequestSummary>, detail: VisibilityRequestResponse | null, next_before: string | null, };
+
 export type RepoConfigResponse = { config: RepoConfig, config_hash: string, lifecycle_state: RepoLifecycleState, access: RepositoryAccessResponse, head_oid: string | null, vcs_backend: VcsBackend, };
 
 export type RepoFileResponse = { path: string, oid: string, tracked: boolean, label: ZoneId, };
@@ -637,6 +653,10 @@ export const ApiRouteTemplates = {
   repoHome: "/v1/repos/{owner}/{repo}/home/{target}",
   repoTheme: "/v1/repos/{owner}/{repo}/theme/{target}",
   repoConfig: "/v1/repos/{owner}/{repo}/config",
+  repoVisibilityPolicy: "/v1/repos/{owner}/{repo}/visibility-policy",
+  repoVisibilityPreview: "/v1/repos/{owner}/{repo}/visibility-requests/preview",
+  repoVisibilityRequests: "/v1/repos/{owner}/{repo}/visibility-requests",
+  repoVisibilityDecision: "/v1/repos/{owner}/{repo}/visibility-requests/{request_id}/decision",
   repoMetadata: "/v1/repos/{owner}/{repo}/metadata",
   repoGitHub: "/v1/repos/{owner}/{repo}/github",
   repoGitHubAuthorize: "/v1/repos/{owner}/{repo}/github/authorize",

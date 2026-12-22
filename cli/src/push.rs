@@ -10,15 +10,15 @@ use crate::{
     login::session_from_cache_or_browser_with_progress,
     progress::PreparationProgress,
     repo_config::{
-        ensure_scope_repo_config_exists, load_worktree_scope_repo_config,
-        load_worktree_scope_repo_config_base_hash, mark_worktree_scope_repo_config_synced,
-        repo_config_path, write_worktree_scope_repo_config_with_base,
+        DIVERGED_VISIBILITY, WorktreeRepoConfigSync, ensure_scope_repo_config_exists,
+        load_worktree_scope_repo_config, load_worktree_scope_repo_config_base_hash,
+        refresh_worktree_scope_repo_config, repo_config_path,
+        write_worktree_scope_repo_config_with_base,
     },
     review::{ensure_review_terminal_available, run_push_review},
 };
 use scope_api_contract::{ErrorCode, ErrorResponse};
 use scope_domain::{
-    repo_config::repo_config_fingerprint,
     repository::access::{MainPushMode, RepositoryAccess},
     views::{ViewId, Views},
 };
@@ -111,34 +111,29 @@ pub(super) fn push_to_main(
         let _pause = progress.pause();
         eprintln!("Created {}", config_path.display());
     } else {
-        let local_config_hash = repo_config_fingerprint(&config)?;
         let base_hash = load_worktree_scope_repo_config_base_hash(&git_repo.root);
-        if local_config_hash != push_context.config_hash
-            && base_hash.as_ref().ok() != Some(&local_config_hash)
-        {
-            return Err(native_main::config_edits_error(target, &config_path));
+        let sync = refresh_worktree_scope_repo_config(
+            &git_repo.root,
+            &config,
+            base_hash.as_deref().ok(),
+            &push_context.config,
+        )?;
+        if sync == WorktreeRepoConfigSync::Diverged {
+            let message = match base_hash {
+                Ok(_) => DIVERGED_VISIBILITY.to_owned(),
+                Err(error) => format!("{error:#}. Your draft is intact."),
+            };
+            return Err(CliError::conflict(message).into());
         }
-        match base_hash {
-            Ok(hash) if hash == push_context.config_hash => {}
-            Ok(_) | Err(_) if local_config_hash == push_context.config_hash => {
-                mark_worktree_scope_repo_config_synced(&git_repo.root, &config)?;
-            }
-            Ok(hash) if hash == local_config_hash => {
-                write_worktree_scope_repo_config_with_base(&git_repo.root, &push_context.config)?;
-                config = push_context.config.clone();
-                let _pause = progress.pause();
-                eprintln!(
-                    "Scope repo config changed; refreshed {}",
-                    config_path.display()
-                );
-            }
-            Ok(_) => return Err(CliError::conflict(format!(
-                "Scope repo config changed, and local {} has unsynced edits. Run scope visibility edit, resolve the config, then retry scope push --main.", config_path.display()
-            )).into()),
-            Err(error) => return Err(CliError::conflict(format!(
-                "{error}. Local {} has unsynced edits, so Scope will not overwrite it.", config_path.display()
-            )).into()),
+        if sync == WorktreeRepoConfigSync::Refreshed {
+            config = push_context.config.clone();
+            let _pause = progress.pause();
+            eprintln!(
+                "Scope repo config changed; refreshed {}",
+                config_path.display()
+            );
         }
+        native_main::reject_config_edits(target, &config, &push_context.config_hash, &config_path)?;
     }
     if push_context.lifecycle_state == RepoLifecycleState::Ready {
         progress.set_stage("Refreshing Scope main…")?;

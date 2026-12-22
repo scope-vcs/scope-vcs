@@ -79,6 +79,8 @@ mod stores;
 #[cfg(any(test, feature = "seeding"))]
 mod test_support;
 mod themes;
+mod visibility;
+pub use visibility::{VisibilityChange, VisibilityDecision, VisibilityProposal, VisibilityRequest};
 
 pub use crate::migrations::{MigrationLimits, MigrationPlan, PendingMigration};
 pub use account_deletion::{AccountDeletionChange, AccountDeletionError, DeletedAccount};

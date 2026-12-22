@@ -1,5 +1,8 @@
 use super::super::fake_github::{github_api, github_json};
-use super::super::native_vcs::{member, requests::KEY};
+use super::super::native_vcs::{
+    member,
+    requests::{KEY, repo_uri},
+};
 use super::carrier_pull_requests::{opted_in_request, pull_request_pass};
 use super::*;
 use crate::use_cases::github::pull_requests::run_due_github_pull_requests;
@@ -77,6 +80,35 @@ async fn an_authorized_main_push_reaches_github_main_only_while_publishing_is_on
     let private_key = github_file(fake, "refs/heads/main", "secret/key.txt");
     assert_eq!(private_key.unwrap().as_bytes(), KEY);
     let first_github_main = fake.branch_head("main").unwrap();
+
+    let app = &main.native.app;
+    let config = app.get(repo_uri("config"), &owner()).ok().await;
+    let mut files = config["config"]["files"].clone();
+    files["rules"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"path": "/future/**", "zone": "private"}));
+    let proposed = app
+        .post(
+            repo_uri("visibility-requests"),
+            &owner(),
+            serde_json::json!({
+                "config_hash": config["config_hash"], "files": files, "reason": "Restrict future plans",
+            }),
+        )
+        .ok()
+        .await;
+    assert_eq!(proposed["changes"], serde_json::json!([]));
+    let id = proposed["id"].as_str().unwrap();
+    app.post(
+        repo_uri(&format!("visibility-requests/{id}/decision")),
+        &owner(),
+        serde_json::json!({"approve": true}),
+    )
+    .ok()
+    .await;
+    assert_eq!(push_pass(state, unix_now()).await, 0);
+    assert_eq!(publication(state).await["latest"], latest);
 
     set_publication(state, false).ok().await;
     main.push("after publishing\n").await;

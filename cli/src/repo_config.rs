@@ -42,8 +42,10 @@ pub(crate) enum WorktreeRepoConfigPresence {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum WorktreeRepoConfigSync {
+    Diverged,
     Created,
     BaseRecovered,
+    Refreshed,
     Unchanged,
 }
 
@@ -52,6 +54,8 @@ impl WorktreeRepoConfigSync {
         match self {
             Self::Created => "created",
             Self::BaseRecovered => "base_recovered",
+            Self::Refreshed => "refreshed",
+            Self::Diverged => "diverged",
             Self::Unchanged => "unchanged",
         }
     }
@@ -86,7 +90,7 @@ pub(crate) fn worktree_scope_repo_config_presence(
     })
 }
 
-pub(crate) fn sync_missing_worktree_scope_repo_config(
+pub(crate) fn sync_worktree_scope_repo_config(
     git_root: &Path,
     server_config: &RepoConfig,
 ) -> anyhow::Result<WorktreeRepoConfigSync> {
@@ -112,11 +116,38 @@ pub(crate) fn sync_missing_worktree_scope_repo_config(
             bail!("Scope repo config state exists without a local visibility config");
         }
         WorktreeRepoConfigPresence::Complete => {
-            load_synced_worktree_scope_repo_config(git_root)?;
-            Ok(WorktreeRepoConfigSync::Unchanged)
+            let local = load_synced_worktree_scope_repo_config(git_root)?;
+            refresh_worktree_scope_repo_config(
+                git_root,
+                &local.config,
+                Some(&local.base_hash),
+                server_config,
+            )
         }
     }
 }
+
+pub(crate) fn refresh_worktree_scope_repo_config(
+    git_root: &Path,
+    local: &RepoConfig,
+    base_hash: Option<&str>,
+    server: &RepoConfig,
+) -> anyhow::Result<WorktreeRepoConfigSync> {
+    if base_hash == Some(&repo_config_fingerprint(server)?) {
+        return Ok(WorktreeRepoConfigSync::Unchanged);
+    }
+    if local == server {
+        mark_worktree_scope_repo_config_synced(git_root, server)?;
+        return Ok(WorktreeRepoConfigSync::BaseRecovered);
+    }
+    if base_hash == Some(&repo_config_fingerprint(local)?) {
+        write_worktree_scope_repo_config_with_base(git_root, server)?;
+        return Ok(WorktreeRepoConfigSync::Refreshed);
+    }
+    Ok(WorktreeRepoConfigSync::Diverged)
+}
+
+pub(crate) const DIVERGED_VISIBILITY: &str = "Visibility changed on Scope. Your draft is intact. Reapply your edits in a fresh checkout before requesting review.";
 
 fn discard_outdated_worktree_scope_repo_config(paths: &RepoStatePaths) -> anyhow::Result<()> {
     let bytes = match fs::read(&paths.config) {

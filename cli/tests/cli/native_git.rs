@@ -65,6 +65,134 @@ fn native_git_checkouts_pull_requests_and_push_main_without_push_intents() {
 }
 
 #[test]
+fn visibility_publish_requires_confirmed_preview_and_review_works_from_the_cli() {
+    let native = Native::start();
+    let work = native.checkout("publish");
+    native.scope(&work, ["pull"]);
+    let path = scope_cli::repo_config::repo_config_path(&work).unwrap();
+    let mut draft: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    draft["files"]["default"] = json!("public");
+    fs::write(&path, draft.to_string()).unwrap();
+    let preview = native.scope(&work, ["visibility", "preview"]);
+    assert_eq!(preview["result"]["after"], draft["files"]);
+    native.scope_error(&work, ["visibility", "publish"]);
+    native.scope_error(&work, ["visibility", "publish", "--yes"]);
+    native.scope_error(
+        &work,
+        ["visibility", "publish", "--expected-preview", "preview1"],
+    );
+    let proposed = || {
+        native
+            .fake
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry.starts_with("POST visibility"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert!(proposed().is_empty());
+    let published = native.scope(
+        &work,
+        [
+            "visibility",
+            "publish",
+            "--yes",
+            "--expected-preview",
+            preview["result"]["preview_id"].as_str().unwrap(),
+        ],
+    );
+    assert_eq!(proposed(), ["POST visibility expected_preview=preview1"]);
+    assert_eq!(published["result"]["status"], "approved");
+    assert_eq!(
+        native.scope(&work, ["visibility", "list"])["result"]["requests"][0]["id"],
+        "vis_test"
+    );
+    for (verb, expected) in [("decline", "declined"), ("approve", "approved")] {
+        native.scope(&work, ["visibility", "request", "--reason", "Share docs"]);
+        native.scope_error(&work, ["visibility", verb, "vis_test"]);
+        assert_eq!(
+            native.scope(&work, ["visibility", "show", "vis_test"])["result"]["status"],
+            "open"
+        );
+        assert_eq!(
+            native.scope(&work, ["visibility", verb, "vis_test", "--yes"])["result"]["status"],
+            expected
+        );
+    }
+    native.scope_error(&work, ["visibility", "policy", "independent"]);
+    assert_eq!(
+        native.scope(&work, ["visibility", "policy", "independent", "--yes"])["result"]["require_independent_review"],
+        true
+    );
+}
+
+#[test]
+fn visibility_request_preserves_the_draft_and_requires_the_original_sync_base() {
+    let native = Native::start();
+    let work = native.checkout("visibility");
+    native.scope(&work, ["pull"]);
+    let path = scope_cli::repo_config::repo_config_path(&work).unwrap();
+    let state = path.with_file_name("repo-state.json");
+    let base = fs::read(&state).unwrap();
+    let live = fs::read(&path).unwrap();
+    let mut draft: serde_json::Value = serde_json::from_slice(&live).unwrap();
+    draft["files"]["rules"] = json!([{"path":"/docs/**","zone":"public"}]);
+    fs::write(&path, draft.to_string()).unwrap();
+    let args = ["visibility", "request", "--reason", "Publish docs"];
+    let result = native.scope(&work, args);
+    assert_eq!(result["result"]["request"]["after"], draft["files"]);
+    assert_eq!(fs::read(&state).unwrap(), base);
+    assert_eq!(
+        native.scope_error(&work, ["push", "--main", "--no-review"])["code"],
+        "conflict"
+    );
+
+    fs::write(&state, "malformed").unwrap();
+    let broken = native.scope_error(&work, ["push", "--main", "--no-review"]);
+    assert_eq!(broken["code"], "conflict");
+    assert!(
+        broken["message"]
+            .as_str()
+            .unwrap()
+            .contains("parse Scope repo config state"),
+        "{broken}"
+    );
+    assert_eq!(fs::read(&state).unwrap(), b"malformed");
+    fs::write(&state, &base).unwrap();
+
+    *native.fake.config.lock().unwrap() = draft.clone();
+    native.scope(&work, ["pull"]);
+    let approved_base = fs::read(&state).unwrap();
+    assert_ne!(approved_base, base);
+    fs::write(&path, &live).unwrap();
+    let revert = ["visibility", "request", "--reason", "Restrict docs"];
+    native.scope(&work, revert);
+
+    native.fake.config.lock().unwrap()["files"]["default"] = "public".into();
+    let pulled = native.scope(&work, ["pull"]);
+    assert_eq!(pulled["result"]["visibility_setup"], "diverged");
+    let conflict = native.scope_error(&work, ["push", "--main", "--no-review"]);
+    let declined = native.scope_error(&work, revert);
+    assert_eq!(declined["code"], "conflict");
+    assert!(
+        declined["message"]
+            .as_str()
+            .unwrap()
+            .contains("draft is intact")
+    );
+    assert_eq!(conflict["message"], declined["message"]);
+    assert_eq!(fs::read(&path).unwrap(), live);
+    assert_eq!(fs::read(&state).unwrap(), approved_base);
+
+    fs::write(&path, draft.to_string()).unwrap();
+    native.scope(&work, ["pull"]);
+    let refreshed: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(refreshed, *native.fake.config.lock().unwrap());
+}
+
+#[test]
 fn request_start_compares_with_scope_when_origin_has_different_history() {
     let native = Native::start();
     let work = native.checkout("work");

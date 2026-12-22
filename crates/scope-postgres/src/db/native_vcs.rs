@@ -27,10 +27,10 @@ pub use anchors::{
     NativeZoneSeqs, native_state_key,
 };
 pub use archive::{NativeArchiveLocation, NativeHistoryCoverage, NativeHistorySegment};
-pub(super) use commit::commit_in;
 pub use commit::{
     NativeCommit, NativeObjectPayload, NativeObjectWrite, NativeSlabWrite, NativeZoneCommit,
 };
+pub(super) use commit::{commit_in, lock_repository as lock_commit};
 pub use deltas::{NativeDeltaPage, NativeDeltaPageLimit, NativeDeltaSource};
 pub use git_export::{NativeExportSnapshot, NativeExportZone};
 pub use github::NativeMainState;

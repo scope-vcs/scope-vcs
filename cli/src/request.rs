@@ -55,7 +55,7 @@ use args::{
     RequestDiscussionStartArgs, RequestStartArgs, RequestTargetArgs,
 };
 use branches::*;
-use confirm::require_confirmation;
+pub(crate) use confirm::require_confirmation;
 pub(crate) use local::REQUEST_REMOTE_KEY;
 use local::{
     load_context, load_context_and_request_id, maybe_request_id_for_context,

@@ -1,11 +1,13 @@
 use super::rows::NativeRowExt;
 use super::{
     anchors::forget_view_anchors,
-    commit::{NativeCommit, commit_zones, fence_repository, lock_repository, write_slab_rows},
+    commit::{NativeCommit, commit_zones, fence_repository, lock_repository, publish_objects},
     manifests::{ManifestEdit, edit_manifest},
-    object_rows::{commit_ops, require_zone_objects, write_objects},
 };
-use crate::db::sql::{PgConnExt, RowExt};
+use crate::db::{
+    dependency_analysis::enqueue_current_dependency_analysis,
+    sql::{PgConnExt, RowExt},
+};
 use crate::{db::NativeVcsStore, error::PostgresError};
 use scope_domain::{policy::ScopePath, views::ZoneId};
 use scope_vcs::CommittedZone;
@@ -18,6 +20,7 @@ impl NativeVcsStore {
         &self,
         rebuild: NativeCommit,
         purged: BTreeMap<ZoneId, Vec<ScopePath>>,
+        decision: Option<&crate::db::VisibilityDecision<'_>>,
     ) -> Result<BTreeMap<ZoneId, CommittedZone>, PostgresError> {
         let views = rebuild.repo_config.views();
         let stale = views
@@ -31,7 +34,20 @@ impl NativeVcsStore {
             })
             .map(|view| view.as_str().to_string())
             .collect::<Vec<_>>();
-        let tx = self.begin_locked(&rebuild.repo_id, "rebuild").await?;
+        let access = decision.map(|_| crate::db::locks::RepositoryLock::MainWrite);
+        let tx = self
+            .begin_locked_with(&rebuild.repo_id, "rebuild", access)
+            .await?;
+        if let Some(decision) = decision {
+            if decision.repo.repository_id() != rebuild.repo_id
+                || decision.repo.incarnation_id() != rebuild.incarnation_id
+            {
+                return Err(PostgresError::conflict(
+                    "visibility request belongs to another repository",
+                ));
+            }
+            decision.record(&tx, Some(&rebuild.repo_config)).await?;
+        }
         fence_repository(
             &tx,
             &rebuild.repo_id,
@@ -73,15 +89,7 @@ impl NativeVcsStore {
             forget_view_anchors(&*tx, &rebuild.repo_id, stale).await?;
         }
         let heads = commit_zones(&tx, &rebuild).await?;
-        write_slab_rows(
-            &tx,
-            (&rebuild.repo_id, &rebuild.incarnation_id),
-            &rebuild.slabs,
-            &heads,
-        )
-        .await?;
-        write_objects(&tx, &rebuild.repo_id, &rebuild.objects).await?;
-        require_zone_objects(&tx, &rebuild.repo_id, commit_ops(&rebuild)).await?;
+        publish_objects(&tx, &rebuild, &heads).await?;
         for (zone, ids) in dropped {
             drop_unreferenced_objects(&tx, (&rebuild.repo_id, zone), ids, false).await?;
         }
@@ -102,7 +110,7 @@ impl NativeVcsStore {
             ],
         )
         .await?;
-        if !heads.is_empty() {
+        if !heads.is_empty() || decision.is_some() {
             tx.pg_exec(
                 "UPDATE scope_repositories
                  SET change_version = change_version + 1,
@@ -112,7 +120,11 @@ impl NativeVcsStore {
             )
             .await?;
             let now_unix = u64::try_from(rebuild.occurred_at_unix).unwrap_or_default();
-            super::advance_main(&tx, &rebuild.repo_id, now_unix).await?;
+            if heads.is_empty() {
+                enqueue_current_dependency_analysis(&*tx, &rebuild.repo_id, now_unix).await?;
+            } else {
+                super::advance_main(&tx, &rebuild.repo_id, now_unix).await?;
+            }
         }
         tx.commit().await?;
         Ok(heads)

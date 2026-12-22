@@ -4,6 +4,110 @@ use super::{
     *,
 };
 
+use serde_json::json;
+
+const REQUESTS: &str = "/v1/repos/owner/repo/visibility-requests";
+const CONFIG: &str = "/v1/repos/owner/repo/config";
+
+#[tokio::test]
+async fn visibility_requires_fresh_review_and_separate_authority() {
+    let native = native_with(RepoLifecycleState::AwaitingFirstPush).await;
+    let writer = add_test_member(
+        &native.state,
+        ("visibility-writer", "writer", "writer@example.com"),
+        member_permissions(true, false),
+    )
+    .await;
+    let app = &native.app;
+    native
+        .sql("UPDATE scope_repositories SET repo_config = repo_config - 'history'")
+        .await;
+    let config = app.get(CONFIG, &owner()).ok().await;
+    let mut proposal = json!({
+        "config_hash": config["config_hash"], "reason": "Keep unmatched files private",
+        "files": config["config"]["files"],
+    });
+    app.post(REQUESTS, &owner(), &proposal)
+        .expect_status(StatusCode::BAD_REQUEST)
+        .await;
+    proposal["files"]["default"] = json!("private");
+    let initial = app.post(REQUESTS, &owner(), &proposal).ok().await;
+    let decision = |request: &serde_json::Value| {
+        format!("{REQUESTS}/{}/decision", request["id"].as_str().unwrap())
+    };
+    let approve = json!({"approve": true});
+    app.post(decision(&initial), &owner(), &approve).ok().await;
+    app.post(REQUESTS, &owner(), &proposal)
+        .expect_status(StatusCode::CONFLICT)
+        .await;
+    native
+        .push_files("private", &owner(), &[("/new.txt", b"restricted")])
+        .await;
+    let updated = app.get(CONFIG, &owner()).ok().await;
+    proposal["config_hash"] = updated["config_hash"].clone();
+    proposal["files"]["default"] = json!("public");
+    proposal["reason"] = json!("Publish unmatched files");
+    let preview = app
+        .post(format!("{REQUESTS}/preview"), &owner(), &proposal)
+        .ok()
+        .await;
+    let publish = format!(
+        "{REQUESTS}?expected_preview={}",
+        preview["preview_id"].as_str().unwrap()
+    );
+    app.post(&publish, &writer, &proposal)
+        .expect_status(StatusCode::FORBIDDEN)
+        .await;
+    let request = app.post(REQUESTS, &writer, &proposal).ok().await;
+    assert_eq!(request["changes"][0]["gained"], json!(["Public"]));
+    let uri = decision(&request);
+    app.post(&uri, &writer, &approve)
+        .expect_status(StatusCode::FORBIDDEN)
+        .await;
+    app.get(REQUESTS, &member())
+        .expect_status(StatusCode::FORBIDDEN)
+        .await;
+    native
+        .push_files("private", &owner(), &[("/unreviewed.txt", b"also private")])
+        .await;
+    app.post(&publish, &owner(), &proposal)
+        .expect_status(StatusCode::CONFLICT)
+        .await;
+    app.post(&uri, &owner(), &approve)
+        .expect_status(StatusCode::CONFLICT)
+        .await;
+    let declined = app
+        .post(&uri, &owner(), json!({"approve": false}))
+        .ok()
+        .await;
+    assert_eq!(declined["status"], "declined");
+    native.sql(
+        "INSERT INTO scope_visibility_requests (id, incarnation_id, base_version, proposal, created_at_unix)
+         SELECT 'older_' || n, incarnation_id, base_version, proposal, 0
+         FROM (SELECT * FROM scope_visibility_requests LIMIT 1) seed CROSS JOIN generate_series(1, 49) n"
+    ).await;
+    let page = app.get(REQUESTS, &owner()).ok().await;
+    let rows = page["requests"].as_array().unwrap();
+    assert_eq!(rows.len(), 50);
+    assert!(rows[0].get("changes").is_none());
+    assert_eq!(page["next_before"], rows[49]["id"]);
+    let cursor = page["next_before"].as_str().unwrap();
+    let last = app
+        .get(format!("{REQUESTS}?before={cursor}"), &owner())
+        .ok()
+        .await;
+    assert_eq!(last["requests"].as_array().unwrap().len(), 1);
+    assert_ne!(last["requests"][0]["id"], cursor);
+    assert!(last["next_before"].is_null());
+    app.post(&uri, &owner(), &approve)
+        .expect_status(StatusCode::CONFLICT)
+        .await;
+    assert_eq!(
+        app.get(CONFIG, &owner()).ok().await["config_hash"],
+        updated["config_hash"]
+    );
+}
+
 #[tokio::test]
 async fn native_vcs_rebuild_moves_reclassified_paths_into_their_new_zone() {
     let native = native().await;
@@ -14,12 +118,42 @@ async fn native_vcs_rebuild_moves_reclassified_paths_into_their_new_zone() {
         .push_files(
             "private",
             &owner(),
-            &[("/README.md", &readme), ("/docs/secret.txt", &secret)],
+            &[
+                ("/README.md", &readme),
+                ("/docs/secret.txt", &secret),
+                ("/docs/old.txt", b"retired"),
+            ],
         )
         .await;
     native
-        .push_files("private", &owner(), &[("/docs/big.bin", &big)])
+        .push(
+            "private",
+            &owner(),
+            &[
+                upsert("/docs/big.bin", &big),
+                DeltaOp::Delete {
+                    path: ScopePath::parse("/docs/old.txt").unwrap(),
+                },
+            ],
+            vec![upload(&big)],
+        )
         .await;
+    let draft = large(300 * 1024, 13);
+    let other = native
+        .start_request_id(&owner(), "unrelated", "private")
+        .await;
+    native
+        .revise_files(
+            ("private", &owner()),
+            &other,
+            &[
+                ("/other.txt", b"unrelated"),
+                ("/secret/duplicate.bin", &big),
+                ("/secret/draft.bin", &draft),
+            ],
+        )
+        .await;
+    native.changes(&owner(), &other, "").await;
     let before = native.sync("public", &member(), true).await;
     assert!(before.objects.iter().any(|object| object.bytes == secret));
     let slab_id = before.published_slabs[0].slab_id.clone();
@@ -30,13 +164,93 @@ async fn native_vcs_rebuild_moves_reclassified_paths_into_their_new_zone() {
         [frame(&big)]
     );
 
-    native
-        .set_rules(&[
-            ("/secret/**", "private"),
-            ("/docs/secret.txt", "private"),
-            ("/docs/big.bin", "private"),
-        ])
+    let app = &native.app;
+    let cli = cli_bearer(app).await;
+    let config = app.get(CONFIG, &cli).ok().await;
+    let proposal = json!({
+        "config_hash": config["config_hash"], "reason": "Restrict internal docs",
+        "files": { "default": "public", "rules": [
+            {"path": "/secret/**", "zone": "private"},
+            {"path": "/docs/**", "zone": "private"}
+        ] }
+    });
+    let preview = app
+        .post(format!("{REQUESTS}/preview"), &cli, &proposal)
+        .ok()
         .await;
+    assert_eq!(preview["can_publish"], true);
+    assert_eq!(app.get(REQUESTS, &cli).ok().await["requests"], json!([]));
+    let publish = format!(
+        "{REQUESTS}?expected_preview={}",
+        preview["preview_id"].as_str().unwrap()
+    );
+    let mut different = proposal.clone();
+    different["files"]["default"] = json!("private");
+    app.post(&publish, &cli, &different)
+        .expect_status(StatusCode::CONFLICT)
+        .await;
+    let request = app.post(&publish, &cli, &proposal).ok().await;
+    assert_eq!(request["changes"], preview["changes"]);
+    let changes = request["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 3);
+    for change in changes {
+        if change["path"] == "/docs/old.txt" {
+            assert_eq!(change["history_only"], true);
+            assert_eq!(change["lost"], json!([]));
+        } else {
+            assert_eq!(change["lost"], json!(["Public"]));
+        }
+    }
+    assert_eq!(
+        app.post(REQUESTS, &cli, &proposal).ok().await["id"],
+        request["id"]
+    );
+    let id = request["id"].as_str().unwrap();
+    let uri = format!("{REQUESTS}/{id}/decision");
+    let approve = json!({"approve": true});
+
+    assert_eq!(
+        native.sync("public", &member(), false).await.frontier,
+        before.frontier
+    );
+    native
+        .sql("ALTER TABLE scope_vcs_zone_frontiers ADD CONSTRAINT interrupt_rebuild CHECK (false) NOT VALID")
+        .await;
+    app.post(&uri, &owner(), &approve)
+        .expect_status(StatusCode::INTERNAL_SERVER_ERROR)
+        .await;
+    native
+        .sql("ALTER TABLE scope_vcs_zone_frontiers DROP CONSTRAINT interrupt_rebuild")
+        .await;
+    assert_eq!(
+        app.get(CONFIG, &owner()).ok().await["config_hash"],
+        config["config_hash"]
+    );
+    assert_eq!(
+        app.get(format!("{REQUESTS}?id={id}"), &owner()).ok().await["detail"],
+        request
+    );
+    assert_eq!(
+        native.sync("public", &member(), true).await.frontier,
+        before.frontier
+    );
+    let approved = app.post(&uri, &cli, &approve).ok().await;
+    assert_eq!(approved["status"], "approved");
+    assert!(approved["decided_by"].is_string());
+    assert_eq!(app.post(&uri, &owner(), &approve).ok().await, approved);
+    assert_eq!(
+        app.get(format!("{REQUESTS}?id={id}"), &owner()).ok().await["detail"],
+        approved
+    );
+    let (status, body) = native
+        .json(
+            "GET",
+            &requests::request_uri(&other, "/changes"),
+            &owner(),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_public_reads_hide(&native, "/docs/secret.txt", &secret, Some(&slab_id)).await;
     assert_public_reads_hide(&native, "/docs/big.bin", &big, Some(&slab_id)).await;
 
@@ -53,12 +267,20 @@ async fn native_vcs_rebuild_moves_reclassified_paths_into_their_new_zone() {
     let full_open: OpenResponse = native
         .ok("open", "private", &owner(), &OpenRequest::head(true))
         .await;
-    assert!(
-        full_open
-            .published_slabs
-            .iter()
-            .any(|slab| slab.zone == zone("private"))
-    );
+    let mut served = Vec::new();
+    for slab in full_open
+        .published_slabs
+        .iter()
+        .filter(|slab| slab.zone == zone("private"))
+    {
+        let objects = native
+            .slab_objects("private", &owner(), "private", &slab.slab_id)
+            .await;
+        assert!(!objects.is_empty());
+        served.extend(objects.into_iter().map(|(id, _)| id));
+    }
+    assert!(served.contains(&blob_id(&big)));
+    assert!(!served.contains(&blob_id(&draft)));
 
     let mut stale = SyncRequest {
         snapshot_id: None,
@@ -154,4 +376,78 @@ async fn native_vcs_rebuild_moves_reclassified_paths_into_their_new_zone() {
             .iter()
             .any(|object| object.bytes == merged_readme)
     );
+}
+
+#[tokio::test]
+async fn independent_visibility_review_follows_the_identity_across_clients() {
+    let native = native().await;
+    let app = &native.app;
+    let reviewer = add_test_member(
+        &native.state,
+        ("reviewer", "reviewer", "reviewer@example.com"),
+        member_permissions(true, true),
+    )
+    .await;
+    let cli = cli_bearer(app).await;
+    let policy = "/v1/repos/owner/repo/visibility-policy";
+    let independent = json!({"require_independent_review":true});
+    let direct = json!({"require_independent_review":false});
+    assert_eq!(app.get(policy, &cli).ok().await, direct);
+    app.put(policy, &reviewer, &independent)
+        .expect_status(StatusCode::FORBIDDEN)
+        .await;
+    let config = app.get(CONFIG, &cli).ok().await;
+    let proposal = json!({"config_hash":config["config_hash"], "reason":"Make new files private",
+        "files":{"default":"private"}});
+    let before = app.post(REQUESTS, &cli, &proposal).ok().await;
+    assert_eq!(app.put(policy, &cli, &independent).ok().await, independent);
+    let preview = app
+        .post(format!("{REQUESTS}/preview"), &cli, &proposal)
+        .ok()
+        .await;
+    assert_eq!(preview["can_publish"], false);
+    app.post(
+        format!(
+            "{REQUESTS}?expected_preview={}",
+            preview["preview_id"].as_str().unwrap()
+        ),
+        &cli,
+        &proposal,
+    )
+    .expect_status(StatusCode::FORBIDDEN)
+    .await;
+    let decision =
+        |r: &serde_json::Value| format!("{REQUESTS}/{}/decision", r["id"].as_str().unwrap());
+    let approve = json!({"approve":true});
+    app.post(decision(&before), &reviewer, &approve)
+        .expect_status(StatusCode::CONFLICT)
+        .await;
+    let pending = app.post(REQUESTS, &cli, &proposal).ok().await;
+    assert_eq!(pending["needs_another_reviewer"], true);
+    let uri = decision(&pending);
+    app.post(&uri, &owner(), &approve)
+        .expect_status(StatusCode::FORBIDDEN)
+        .await;
+    app.post(&uri, &cli, &approve)
+        .expect_status(StatusCode::FORBIDDEN)
+        .await;
+    app.put(policy, &reviewer, &direct)
+        .expect_status(StatusCode::FORBIDDEN)
+        .await;
+    assert_eq!(
+        app.get(CONFIG, &cli).ok().await["config_hash"],
+        config["config_hash"]
+    );
+    let approved = app.post(&uri, &reviewer, &approve).ok().await;
+    assert_eq!(approved["decided_by"], "reviewer");
+    let id = pending["id"].as_str().unwrap();
+    assert_eq!(
+        app.get(format!("{REQUESTS}?id={id}"), &cli).ok().await["detail"],
+        approved
+    );
+    assert_eq!(
+        app.get(CONFIG, &cli).ok().await["config"]["files"]["default"],
+        "private"
+    );
+    assert_eq!(app.put(policy, &owner(), &direct).ok().await, direct);
 }

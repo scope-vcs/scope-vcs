@@ -53,7 +53,7 @@ enum CommandKind {
     Push(PushArgs),
     #[command(about = "Fetch visible branches and fast-forward the tracked local branch")]
     Pull(PullArgs),
-    #[command(about = "Edit, inspect, explain, and preview file visibility")]
+    #[command(about = "Preview, publish, and review file visibility changes")]
     Visibility(VisibilityArgs),
     #[command(about = "List, add, rename, remove, and include repository views")]
     View(scope_cli::view::ViewArgs),
@@ -126,7 +126,7 @@ struct PushArgs {
     remote: Option<String>,
     #[arg(
         long,
-        help = "Skip the TUI and use the local per-worktree visibility config"
+        help = "Skip the editor. Publish local visibility edits separately with scope visibility publish."
     )]
     no_review: bool,
 }
