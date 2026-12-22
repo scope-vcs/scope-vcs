@@ -31,7 +31,7 @@ export function contentSecurityPolicy({ clerkOrigin, nonce, production, presenta
   ]
   const clerkFrames = clerkOrigin ? [CLERK_CHALLENGE_ORIGIN, CLERK_PROTECTION_HOSTS] : []
   const clerkConnections = clerkOrigin ? [`${CLERK_PROTECTION_HOSTS}:*`] : []
-  const demo = runnerOrigin(presentationOrigin)
+  const visuals = runnerOrigin(presentationOrigin)
   const directives = [
     ["default-src", "'self'"],
     ["script-src", ...scripts],
@@ -41,7 +41,7 @@ export function contentSecurityPolicy({ clerkOrigin, nonce, production, presenta
     ["font-src", "'self'", 'data:'],
     ["connect-src", "'self'", 'https:', ...clerkConnections, ...local],
     ["worker-src", "'self'", 'blob:'],
-    ["frame-src", "'self'", ...clerkFrames, ...demo ? [demo] : []],
+    ["frame-src", "'self'", ...clerkFrames, ...visuals ? [visuals] : []],
     ["form-action", "'self'"],
     ["frame-ancestors", "'none'"],
     ["object-src", "'none'"],

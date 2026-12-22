@@ -10,7 +10,7 @@ use crate::{
 };
 use clap::{Args, Subcommand};
 use scope_api_contract::{
-    MAX_PRESENTATION_DEMO_BYTES, MAX_PRESENTATION_DEMOS, MAX_PRESENTATION_HTML_BYTES,
+    MAX_PRESENTATION_HTML_BYTES, MAX_PRESENTATION_VISUAL_BYTES, MAX_PRESENTATION_VISUALS,
     PublishRequestPresentation, REQUEST_PRESENTATION_GUIDE, RequestPresentation,
     RequestPresentationResponse, validate_request_presentation,
 };
@@ -23,9 +23,9 @@ use std::{
 
 #[derive(Subcommand)]
 pub(super) enum Command {
-    #[command(about = "Print the layout guide, native components and demo limits offline")]
+    #[command(about = "Print the layout guide, native components and visual limits offline")]
     Components,
-    #[command(about = "Check index.html and sibling demo files offline")]
+    #[command(about = "Check index.html and sibling visual files offline")]
     Validate { directory: PathBuf },
     #[command(
         about = "Validate locally and print the Scope preview link without uploading files. Set SCOPE_APP_ORIGIN if the web app and API use different origins."
@@ -38,7 +38,7 @@ pub(super) enum Command {
     #[command(about = "Show the current version and revision. Use --json for the full source")]
     Show(RequestTargetArgs),
     #[command(
-        about = "Publish index.html and its demos against the version and revision from show"
+        about = "Publish index.html and its visuals against the version and revision from show"
     )]
     Publish {
         directory: PathBuf,
@@ -195,15 +195,15 @@ fn guards(response: &RequestPresentationResponse) -> String {
 #[derive(Serialize)]
 struct Summary {
     index_bytes: usize,
-    demo_bytes: BTreeMap<String, usize>,
+    visual_bytes: BTreeMap<String, usize>,
 }
 
 impl Summary {
     fn new(bundle: &RequestPresentation) -> Self {
         Self {
             index_bytes: bundle.html.len(),
-            demo_bytes: bundle
-                .demos
+            visual_bytes: bundle
+                .visuals
                 .iter()
                 .map(|(name, html)| (name.clone(), html.len()))
                 .collect(),
@@ -212,7 +212,7 @@ impl Summary {
 
     fn lines(&self) -> Vec<String> {
         let mut lines = vec![format!("index.html ({} bytes)", self.index_bytes)];
-        for (name, bytes) in &self.demo_bytes {
+        for (name, bytes) in &self.visual_bytes {
             lines.push(format!("{}.html ({bytes} bytes)", terminal_text(name)));
         }
         lines
@@ -221,27 +221,27 @@ impl Summary {
 
 fn load(directory: &Path) -> anyhow::Result<RequestPresentation> {
     let html = read_text(&directory.join("index.html"), MAX_PRESENTATION_HTML_BYTES)?;
-    let mut demos = BTreeMap::new();
-    let mut remaining = MAX_PRESENTATION_DEMO_BYTES;
+    let mut visuals = BTreeMap::new();
+    let mut remaining = MAX_PRESENTATION_VISUAL_BYTES;
     for entry in fs::read_dir(directory)? {
         let path = entry?.path();
         if path.extension().is_none_or(|ext| ext != "html") || path.ends_with("index.html") {
             continue;
         }
-        if demos.len() >= MAX_PRESENTATION_DEMOS {
+        if visuals.len() >= MAX_PRESENTATION_VISUALS {
             return Err(
-                CliError::usage(format!("Use at most {MAX_PRESENTATION_DEMOS} demos")).into(),
+                CliError::usage(format!("Use at most {MAX_PRESENTATION_VISUALS} visuals")).into(),
             );
         }
         let name = path
             .file_stem()
             .and_then(|s| s.to_str())
-            .ok_or_else(|| CliError::usage("Demo file names must be UTF-8"))?;
-        let demo = read_text(&path, remaining)?;
-        remaining -= demo.len();
-        demos.insert(name.to_owned(), demo);
+            .ok_or_else(|| CliError::usage("Visual file names must be UTF-8"))?;
+        let visual = read_text(&path, remaining)?;
+        remaining -= visual.len();
+        visuals.insert(name.to_owned(), visual);
     }
-    let bundle = RequestPresentation { html, demos };
+    let bundle = RequestPresentation { html, visuals };
     validate_request_presentation(&bundle)
         .map_err(|error| CliError::usage(terminal_text(&error)))?;
     Ok(bundle)

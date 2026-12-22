@@ -45,37 +45,58 @@ async function checkPresentationRunner(page, api, origin) {
   await page.goto(new URL('/dev/update-demo/requests/req_demo_ready?preview=presentation', page.url()).href)
   await page.waitForFunction(() => Boolean(globalThis.__TSR_ROUTER__?.state.resolvedLocation))
   const runnerUrl = origin + '/index.html'
-  const preload = page.waitForEvent('framenavigated', frame => frame.url() === runnerUrl)
-  const file = (name, html) => ({ name, mimeType: 'text/html', buffer: Buffer.from(html) })
-  await page.getByLabel('Local preview').setInputFiles([
-    file('index.html', '<main><scope-demo name="sample"/><scope-title/></main>'),
-    file('sample.html', '<button>Replay</button><script>document.querySelector("button").onclick = e => e.target.textContent = self.origin + ":" + innerWidth</script>'),
-  ])
-  const run = page.getByRole('button', { name: 'Run demo' })
-  await run.waitFor()
-  const runner = await preload
-  await runner.waitForLoadState()
-  assert.equal(await runner.getByRole('button', { includeHidden: true }).count(), 0)
-  const player = page.locator('iframe[title="sample demo"]')
-  const replay = player.contentFrame().getByRole('button')
-  await run.click()
-  await replay.click({ timeout: 5000 })
-  await page.getByRole('button', { name: 'More options' }).click()
-  await page.getByRole('button', { name: 'Stop demo' }).click()
-  await run.waitFor()
   const held = Promise.withResolvers()
   await page.route(runnerUrl, route => held.resolve(route), { times: 1 })
-  const title = page.getByRole('heading', { name: 'Add bounded retry timing' })
-  const before = await title.boundingBox()
-  await run.click()
+  const file = (name, html) => ({ name, mimeType: 'text/html', buffer: Buffer.from(html) })
+  await page.getByLabel('Local preview').setInputFiles([
+    file('index.html', '<main><scope-title/><scope-visual name="sample"/><scope-changes/></main>'),
+    file('sample.html', `<button>Measure</button><p></p><script>
+      onmessage = e => document.querySelector('p').append(e.data)
+      document.querySelector('p').append(typeof RTCPeerConnection)
+      const blank = document.createElement('iframe')
+      blank.style.width = 0
+      document.body.append(blank)
+      try { document.querySelector('p').append(typeof blank.contentWindow.RTCPeerConnection) } catch {}
+      const connect = 'parent.postMessage(typeof RTCPeerConnection, "*")'
+      const blob = URL.createObjectURL(new Blob([connect], { type: 'text/javascript' }))
+      for (const script of ['<script>' + connect, '<script src="' + blob + '">']) {
+        const nested = document.createElement('iframe')
+        nested.srcdoc = script + '<\\/script>'
+        nested.style.width = 0
+        document.body.append(nested)
+      }
+      document.querySelector('button').onclick = e => e.target.textContent = self.origin + ':' + innerWidth
+    </script>`),
+  ])
   const route = await held.promise
-  assert.equal((await title.boundingBox()).y, before.y, 'the request stays in place while the runner loads')
+  const title = page.getByRole('heading', { name: 'Add bounded retry timing' })
+  const changes = page.locator('.presentation [data-control=changes] a').first()
+  const before = await title.boundingBox()
+  assert.equal(await changes.isVisible(), false, 'controls after a loading visual wait for its height')
   await route.continue()
+  const visual = page.locator('iframe[title="sample"]')
+  const button = visual.contentFrame().getByRole('button')
   for (const width of [390, 1280]) {
     await page.setViewportSize({ width, height: 800 })
-    await replay.click({ timeout: 5000 })
-    assert.equal(await replay.textContent(), `null:${(await player.boundingBox()).width}`)
+    await button.click({ timeout: 5000 })
+    assert.equal(await button.textContent(), `null:${(await visual.boundingBox()).width}`)
   }
+  assert.equal((await title.boundingBox()).y, before.y, 'the request stays in place while the visual loads')
+  await changes.waitFor()
+  assert.equal(await visual.contentFrame().locator('p').textContent(), 'undefined', 'author code cannot open peer connections, even from a nested frame')
+  let reached = 0
+  const outside = createHttpServer((_, response) => { reached += 1; response.end() })
+  await new Promise(resolve => outside.listen(0, '127.0.0.1', resolve))
+  const outsideUrl = `http://127.0.0.1:${outside.address().port}/`
+  await api.get(outsideUrl)
+  assert.equal(reached, 1)
+  await page.getByLabel('Local preview').setInputFiles([
+    file('index.html', '<scope-visual name="leaves"/>'),
+    file('leaves.html', `<p>Leaving</p><script>setTimeout(() => location = '${outsideUrl}', 200)</script>`),
+  ])
+  await page.getByRole('alert').filter({ hasText: /tried to leave the page/ }).waitFor()
+  await close(outside)
+  assert.equal(reached, 1, 'a visual cannot take the reader to another host')
 }
 
 test('compiled web server accepts same-origin HTTPS and rejects hostile origins behind TLS termination', { timeout: 90_000 }, async () => {

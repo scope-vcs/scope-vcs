@@ -100,13 +100,13 @@ test('the Clerk script origin comes from the publishable key and malformed keys 
   }
 })
 
-test('a configured demo host can only supply frames', () => {
-  const presentationOrigin = 'https://demo.example.org'
+test('a configured visual host can only supply frames', () => {
+  const presentationOrigin = 'https://visuals.example.org'
   const original = contentSecurityPolicy(security)
   const policy = contentSecurityPolicy({ ...security, presentationOrigin })
   assert.ok(directives(policy).get('frame-src')?.includes(presentationOrigin))
   assert.equal(policy.replace(' ' + presentationOrigin, ''), original)
-  for (const invalid of ['http://demo.example.org', 'https://demo.example.org; script-src *', 'https://app.example.org:99999']) {
+  for (const invalid of ['http://visuals.example.org', 'https://visuals.example.org; script-src *', 'https://app.example.org:99999']) {
     assert.equal(contentSecurityPolicy({ ...security, presentationOrigin: invalid }), original)
   }
 })

@@ -293,7 +293,7 @@ async fn presentation_writes_require_separate_consent_and_an_explicit_replacemen
     let mut args = target.clone();
     args["expected_version"] = current["structuredContent"]["version"].clone();
     args["expected_revision_id"] = current["structuredContent"]["revision_id"].clone();
-    args["presentation"] = json!({ "html": "<scope-title/>", "demos": {} });
+    args["presentation"] = json!({ "html": "<scope-title/>", "visuals": {} });
 
     let denied = rpc(&app, Some(OWNER_AGENT), legacy_call(PUBLISH, args.clone())).await;
     assert_eq!(denied.status(), StatusCode::FORBIDDEN);

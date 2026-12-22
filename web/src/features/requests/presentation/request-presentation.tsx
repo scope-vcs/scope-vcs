@@ -8,7 +8,7 @@ import { RequestAttachmentMedia } from '../attachments/request-attachment-media'
 import { requestAttachmentLabels } from '../attachments/request-attachment-reference'
 import { RestoreDiscussionScrollContext } from '../discussion/request-discussion-scroll-context'
 import { PresentationNavigation } from './presentation-navigation'
-import { demosEnabled, RequestDemo, useDemoPlayback } from './demo'
+import { RequestVisual, visualsEnabled } from './visual'
 import { parseLayout, type ComponentName, type LayoutNode } from './layout'
 import { SharedLayoutComponent } from '../../repo-detail/shared-layout-component'
 import { isSharedLayoutComponent, type SharedLayoutComponentName } from '../../repo-detail/shared-layout-components'
@@ -19,16 +19,16 @@ type Slots = Record<Exclude<ComponentName, 'feedback' | SharedLayoutComponentNam
 async function loadFiles(files: File[]) {
   const index = files.find(file => file.name === 'index.html')
   if (!index || files.length > 5 || files.reduce((n, file) => n + file.size, 0) > 288 * 1024) {
-    throw new Error('Select index.html and up to four HTML demos from the same folder.')
+    throw new Error('Select index.html and up to four HTML visuals from the same folder.')
   }
-  const demos: Record<string, string> = {}
+  const visuals: Record<string, string> = {}
   for (const file of files) {
     if (file === index) continue
     const key = /^([a-z0-9_-]{1,48})\.html$/.exec(file.name)?.[1]
-    if (!key || Object.hasOwn(demos, key)) throw new Error('Invalid or duplicate demo filename.')
-    Object.defineProperty(demos, key, { value: await file.text(), enumerable: true })
+    if (!key || Object.hasOwn(visuals, key)) throw new Error('Invalid or duplicate visual filename.')
+    Object.defineProperty(visuals, key, { value: await file.text(), enumerable: true })
   }
-  const layout = { html: await index.text(), demos }
+  const layout = { html: await index.text(), visuals }
   parseLayout(layout)
   return layout
 }
@@ -41,13 +41,6 @@ function prefersStandard() {
   } catch {
     return false
   }
-}
-
-function firstDemo(nodes: LayoutNode[]): string | undefined {
-  const first = nodes[0]
-  if (!first || typeof first === 'string') return
-  if ('demo' in first) return first.demo
-  return 'tag' in first ? firstDemo(first.children) : undefined
 }
 
 export function PresentationView({ focusedDiscussionId, presentation, preview, slots, params, request, notices, showChecks, children }: {
@@ -74,13 +67,11 @@ export function PresentationView({ focusedDiscussionId, presentation, preview, s
   const opener = useRef<HTMLElement | null>(null)
   const layout = preview ? local : presentation
   const parsed = useMemo(() => {
-    if (!layout || (!demosEnabled && Object.keys(layout.demos).length > 0)) return null
+    if (!layout || (!visualsEnabled && Object.keys(layout.visuals).length > 0)) return null
     try { return parseLayout(layout) } catch { return null }
   }, [layout])
   const labels = useMemo(() => requestAttachmentLabels(request.description_markdown), [request.description_markdown])
   const standard = (useHydrated() && preferredStandard) || !parsed
-  const featured = !standard && layout && Object.keys(layout.demos).length === 1 ? firstDemo(parsed.nodes) : undefined
-  const playback = useDemoPlayback(featured ? layout?.demos[featured] : undefined)
   const inlineDiscussion = parsed?.has('discussion') ?? false
   const open = expanded === undefined ? inlineDiscussion || Boolean(focusedDiscussionId) : Boolean(expanded)
   const canAsk = request.permissions.can_open_discussion && request.state !== 'Closed' && request.state !== 'Merged'
@@ -143,9 +134,10 @@ export function PresentationView({ focusedDiscussionId, presentation, preview, s
   function render(node: LayoutNode, key: number): ReactNode {
     if (typeof node === 'string') return node
     if ('tag' in node) return createElement(node.tag, { key, className: 'presentation-element', style: node.style }, ...node.children.map(render))
-    if ('demo' in node) return (
-      <RequestDemo key={node.demo} name={node.demo} source={layout?.demos[node.demo] ?? ''} featured={featured === node.demo ? playback : undefined} />
-    )
+    if ('visual' in node) {
+      const source = layout?.visuals[node.visual] ?? ''
+      return <RequestVisual key={node.visual + source} name={node.visual} source={source} />
+    }
     if ('media' in node) {
       const label = labels.get(node.media)
       return label === undefined
@@ -174,8 +166,6 @@ export function PresentationView({ focusedDiscussionId, presentation, preview, s
           request={request}
           standard={standard}
           toggleView={parsed ? toggleView : undefined}
-          enlargeDemo={featured && playback.playing ? () => playback.setEnlarged(true) : undefined}
-          stopDemo={featured && playback.playing ? playback.stop : undefined}
           discussionOpen={open}
           onDiscussion={() => open ? setExpanded(false) : revealDiscussion(false)}
         />
@@ -194,7 +184,7 @@ export function PresentationView({ focusedDiscussionId, presentation, preview, s
           }}/>
         </label>}
         {preview && <p className="pb-2 text-sm text-muted-foreground" role="status">
-          {error || (local && !parsed ? 'Interactive previews are disabled on this server.' : 'Select index.html and its demos together. Files stay on this device.')}
+          {error || (local && !parsed ? 'Visuals are disabled on this server.' : 'Select index.html and its visuals together. Files stay on this device.')}
         </p>}
         {!standard && layout && (
           <div className="presentation">

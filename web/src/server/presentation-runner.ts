@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { presentationOrigin } from '../lib/presentation-origin'
 
 export function presentationRunnerResponse(
@@ -17,11 +18,20 @@ export function presentationRunnerResponse(
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return new Response(null, { status: 405, headers: { allow: 'GET, HEAD' } })
   }
-  return new Response(request.method === 'HEAD' ? null : html, { headers: {
+  return runnerResponse(html, parent, request.method === 'HEAD')
+}
+
+export function runnerResponse(html: string, ancestor: string, head = false) {
+  return new Response(head ? null : html, { headers: {
     'content-type': 'text/html; charset=utf-8',
-    'content-security-policy': `sandbox allow-scripts; frame-ancestors ${parent}; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src data:; font-src data:; base-uri 'none'; form-action 'none'`,
+    'content-security-policy': `sandbox allow-scripts; frame-ancestors ${ancestor}; default-src 'none'; script-src ${onlyInlineScript(html)} blob:; style-src 'unsafe-inline'; img-src data:; media-src data:; font-src data:; worker-src 'none'; base-uri 'none'; form-action 'none'`,
     'referrer-policy': 'no-referrer',
     'x-content-type-options': 'nosniff',
     'cache-control': 'no-store',
   } })
+}
+
+function onlyInlineScript(html: string) {
+  const script = /<script>([\s\S]*)<\/script>/.exec(html)?.[1] ?? ''
+  return `'sha256-${createHash('sha256').update(script).digest('base64')}'`
 }

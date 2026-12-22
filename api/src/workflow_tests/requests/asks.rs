@@ -71,10 +71,19 @@ async fn request_presentation_tracks_revisions_and_merge_requires_current_head_a
         "expected_version": app.get(path, &author).ok().await["version"],
         "expected_revision_id": first.revision_id,
         "presentation": {
-            "html": "<scope-demo name=\"retry\"/>",
-            "demos": {"retry": "<script>retry()</script>"},
+            "html": "<scope-visual name=\"retry\"/>",
+            "visuals": {"retry": "<script>retry()</script>"},
         },
     });
+    let mut loose = edit.clone();
+    loose["presentation"]["html"] =
+        json!("<scope-visual name=\"retry\"/><scope-media id=\"att_loose\"/>");
+    app.put(path, &author, &loose)
+        .expect_status(StatusCode::BAD_REQUEST)
+        .await;
+    app.put(path, &reviewer, &loose)
+        .expect_status(StatusCode::NOT_FOUND)
+        .await;
     let published = app.put(path, &author, &edit).ok().await;
     assert!(matches!(
         events.try_recv().unwrap().event.kind,

@@ -3,11 +3,12 @@ import { test } from 'node:test'
 import { presentationRunnerResponse } from './presentation-runner'
 import { contentSecurityPolicy } from './security-headers'
 
+const html = '<script>run()</script>'
 const runner = 'https://runner.test'
 const parent = 'https://scope.test'
 
 function serve(url: string, method = 'GET', app = parent) {
-  return presentationRunnerResponse(new Request(url, { method }), 'runner', runner, app)
+  return presentationRunnerResponse(new Request(url, { method }), html, runner, app)
 }
 
 test('the app can frame the separate runner without allowing inline app scripts', async () => {
@@ -18,10 +19,11 @@ test('the app can frame the separate runner without allowing inline app scripts'
   assert.equal(serve(runner + '.other.test/index.html'), null)
   const response = serve('http://runner.test/index.html')
   assert.ok(response)
-  assert.equal(await response.text(), 'runner')
+  assert.equal(await response.text(), html)
   const csp = response.headers.get('content-security-policy') ?? ''
   assert.ok(csp.includes(`sandbox allow-scripts; frame-ancestors ${parent}; default-src 'none'`))
   assert.doesNotMatch(csp, /allow-same-origin/)
+  assert.match(csp, /; script-src 'sha256-[^']+' blob:;/)
   assert.equal(response.headers.get('set-cookie'), null)
   assert.equal(response.headers.get('referrer-policy'), 'no-referrer')
   assert.equal(serve(runner + '/index.html', 'HEAD')?.body, null)

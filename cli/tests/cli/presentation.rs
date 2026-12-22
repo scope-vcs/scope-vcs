@@ -9,11 +9,11 @@ use std::{
 
 #[cfg(unix)]
 #[test]
-fn offline_validation_rejects_a_demo_linked_outside_the_bundle() {
+fn offline_validation_rejects_a_visual_linked_outside_the_bundle() {
     let temp = TempDir::new("presentation");
     let dir = temp.path().join("bundle");
     fs::create_dir(&dir).unwrap();
-    fs::write(dir.join("index.html"), r#"<scope-demo name="stack"/>"#).unwrap();
+    fs::write(dir.join("index.html"), r#"<scope-visual name="stack"/>"#).unwrap();
     let outside = temp.path().join("notes");
     fs::write(&outside, "private notes").unwrap();
     std::os::unix::fs::symlink(outside, dir.join("stack.html")).unwrap();
@@ -62,10 +62,10 @@ fn preview_keeps_source_local_and_publish_does_not_refresh_stale_guards() {
             ),
     );
     let temp = TempDir::new("presentation");
-    let index = r#"<scope-demo name="stack"/>"#;
-    let demo = "<script>privateDraft()</script>";
+    let index = r#"<scope-visual name="stack"/>"#;
+    let visual = "<script>privateDraft()</script>";
     fs::write(temp.path().join("index.html"), index).unwrap();
-    fs::write(temp.path().join("stack.html"), demo).unwrap();
+    fs::write(temp.path().join("stack.html"), visual).unwrap();
     let command = |action: &str| {
         let mut command = server.command(temp.path());
         command
@@ -102,7 +102,7 @@ fn preview_keeps_source_local_and_publish_does_not_refresh_stale_guards() {
         *writes.lock().unwrap(),
         [json!({
             "expected_version": 6, "expected_revision_id": "rev_old",
-            "presentation": {"html": index, "demos": {"stack": demo}}
+            "presentation": {"html": index, "visuals": {"stack": visual}}
         })]
     );
 }

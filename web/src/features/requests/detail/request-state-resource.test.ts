@@ -28,7 +28,7 @@ test('navigation and reopening share the complete request snapshot in the viewer
 })
 
 test('a presentation survives a failed lookup only for the same visible revision', async () => {
-  const presentation = { html: '<section>Review</section>', demos: {} }
+  const presentation = { html: '<section>Review</section>', visuals: {} }
   const original = await loadRequestStateValue(identity, async () => ({ state: state(), presentation }))
   requestStateResource.invalidate(identity)
   const retained = await loadRequestStateValue(identity, async () => ({ state: state(), presentation: undefined }))
@@ -128,7 +128,7 @@ test('a late request load cannot restore the previous presentation or passing ch
   invalidateRepoResources('viewer-access', topicsOf(event({ RequestStateChanged: { request_id: 'request', view: 'public' } })))
   const refresh = deferred<RequestStateValue>()
   const refreshing = loadRequestStateValue(identity, () => refresh.promise)
-  response.resolve({ state: previous, presentation: { html: '<p>First revision</p>', demos: {} } })
+  response.resolve({ state: previous, presentation: { html: '<p>First revision</p>', visuals: {} } })
   assert.equal(await loading, null)
   assert.equal(requestStateResource.peek(identity), null)
   refresh.resolve({ state: next, presentation: null })

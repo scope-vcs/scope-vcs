@@ -13,7 +13,7 @@ use scope_api_contract::{PublishRequestPresentation, RequestPresentation};
 use scope_domain::{account::UserAccount, requests::RequestState};
 
 const ORDER_RETRIES: &str = r#"<section>
-  <scope-demo name="receipts"/>
+  <scope-visual name="receipts"/>
   <footer>
     <scope-status/>
     <scope-feedback/>
@@ -25,7 +25,7 @@ const TIMING: &str = r#"<section>
   <small>Retry timing</small>
   <h1>How long until the next attempt?</h1>
   <p>The base delay grows by 250 ms per attempt. Select a bar and vary the jitter to see why the wait can exceed two seconds.</p>
-  <scope-demo name="timing"/>
+  <scope-visual name="timing"/>
   <footer>
     <scope-status/>
     <scope-feedback/>
@@ -40,7 +40,7 @@ const HEADERS: &str = r#"<article>
   </header>
   <h1>Which order is a duplicate?</h1>
   <p>Two customers paid for different orders. The first receipt went missing, so Relay sends order 42 again. Try each header as the unique key at the receiver.</p>
-  <scope-demo name="headers"/>
+  <scope-visual name="headers"/>
   <h2>One handler, two orders</h2>
   <p>Route both payments to the same handler with <strong>webhook-event</strong>. Store the <strong>idempotency-key</strong> with each order so a replay can be acknowledged safely.</p>
   <footer>
@@ -55,7 +55,7 @@ const DELIVERY: &str = r#"<main>
     <scope-merge/>
   </header>
   <p>Choose the responses for a single webhook. Try returning a 400 after a 503, then see what happens if every attempt gets a 503.</p>
-  <scope-demo name="delivery"/>
+  <scope-visual name="delivery"/>
   <scope-feedback/>
 </main>"#;
 
@@ -107,7 +107,7 @@ pub(super) async fn seed(state: &AppState, owner: &UserAccount) -> Result<(), Ap
   <small>Delivery trace</small>
   <h1>What happened before the ping arrived?</h1>
   <p>A final 204 can hide a struggling receiver. Switch between outcomes to see the sequence returned by traceDelivery.</p>
-  <scope-demo name="trace"/>
+  <scope-visual name="trace"/>
   <footer><scope-status/><scope-changes/><scope-feedback/></footer>
 </section>"#,
             include_str!("relay-presentations/trace.html"),
@@ -151,7 +151,7 @@ pub(super) async fn seed(state: &AppState, owner: &UserAccount) -> Result<(), Ap
             expected_revision_id: current.revision_id,
             presentation: Some(RequestPresentation {
                 html: layout.into(),
-                demos: [(name.into(), source.into())].into(),
+                visuals: [(name.into(), source.into())].into(),
             }),
         };
         let Json(_) =

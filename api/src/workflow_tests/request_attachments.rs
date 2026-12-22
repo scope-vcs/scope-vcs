@@ -204,7 +204,7 @@ async fn public_attachment_requires_a_published_binding_and_exact_repository_pat
         "expected_revision_id": current["revision_id"],
         "presentation": {
             "html": format!("<scope-media id=\"{}\"/>", prepared.attachment.id),
-            "demos": {},
+            "visuals": {},
         },
     });
     state

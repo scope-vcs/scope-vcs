@@ -139,9 +139,13 @@
 .presentation-discussion .request-section-mark { display: none; }
 .presentation-discussion .request-discussion-thread { content-visibility: visible; }
 
-.scope-demo { min-width: 0; flex-basis: 100%; }
-.scope-demo figcaption { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-block: 6px; color: var(--muted-foreground); font-size: 12px; overflow-wrap: anywhere; }
-.scope-demo iframe { display: block; width: 100%; height: 18rem; border: none; }
+.scope-visual { min-width: 0; flex-basis: 100%; }
+.scope-visual figcaption { display: flex; justify-content: end; margin-top: 4px; color: var(--muted-foreground); }
+.scope-visual iframe { display: block; width: 100%; height: 18rem; border: none; }
+.scope-visual > p { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--muted-foreground); font-size: 13px; }
+
+.presentation :is(.evidence-loading, :has(.evidence-loading)) ~ :not(.presentation-discussion) { animation: keep-controls-still-while-loading 1s step-end !important; }
+@keyframes keep-controls-still-while-loading { from { visibility: hidden; } }
 
 @container review (width < 36rem) {
   .presentation footer.presentation-element { padding-top: 14px; gap: 8px 5px; }

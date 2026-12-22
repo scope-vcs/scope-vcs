@@ -448,7 +448,7 @@ export type ThemeResponse = { version: number, theme: string | null, };
 
 export type PublishTheme = { expected_version: number, theme: string | null, };
 
-export type RequestPresentation = { html: string, demos: { [key in string]: string }, };
+export type RequestPresentation = { html: string, visuals: { [key in string]: string }, };
 
 export type RequestPresentationResponse = { version: number, revision_id: string | null, presentation: RequestPresentation | null, };
 

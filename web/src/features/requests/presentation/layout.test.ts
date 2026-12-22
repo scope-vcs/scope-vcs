@@ -3,12 +3,12 @@ import { test } from 'node:test'
 import { parseLayout } from './layout'
 
 test('only known components and literal content reach the application renderer', () => {
-  const demos = { inspect: '<script>draw()</script>' }
+  const visuals = { inspect: '<script>draw()</script>' }
   const html = `<article style="color:var(--background)">
     <h1 style="color:var(--accent);background-color:var(--surface)">Inspect</h1>
     <footer><scope-clone/><scope-merge/></footer>
-  </article><scope-projection/><scope-demo name="inspect"/>`
-  const { nodes } = parseLayout({ html, demos })
+  </article><scope-projection/><scope-visual name="inspect"/>`
+  const { nodes } = parseLayout({ html, visuals })
   assert.ok(!JSON.stringify(nodes).includes('draw()'))
   const [article] = nodes
   assert.ok(article && typeof article !== 'string' && 'tag' in article)
@@ -19,8 +19,8 @@ test('only known components and literal content reach the application renderer',
   for (const extra of [
     '<div style="color:#123456"></div>',
     '<p style="color:var(--theme-accent)">Private token</p>', '<p style="color:var(--accent);display:none">Hidden</p>',
-    '<img src="/private"/>', '<div hidden></div>', '<scope-demo name="constructor"/>', '<script>draw()</script>', '<ul><li>one<li>two</li></li></ul>',
+    '<img src="/private"/>', '<div hidden></div>', '<scope-visual name="constructor"/>', '<script>draw()</script>', '<ul><li>one<li>two</li></li></ul>',
   ]) {
-    assert.throws(() => parseLayout({ html: html + extra, demos }))
+    assert.throws(() => parseLayout({ html: html + extra, visuals }))
   }
 })
