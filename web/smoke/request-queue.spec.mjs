@@ -42,6 +42,28 @@ test('a failed demo leaves the native request status and standard view available
   }, { viewport: { width: 375, height: 760 } })
 })
 
+test('enlarging a demo keeps what the reviewer did in it, and Escape from inside puts it back', async () => {
+  await withPage(`${requestRepoPath}/requests/req_demo_ready?preview=presentation`, async page => {
+    const chooser = page.getByLabel('Local preview')
+    await waitForClientHydration(chooser)
+    const file = (name, html) => ({ name, mimeType: 'text/html', buffer: Buffer.from(html) })
+    await chooser.setInputFiles([
+      file('index.html', '<h1>Count</h1><scope-demo name="count"/>'),
+      file('count.html', '<button onclick="this.textContent = Number(this.textContent) + 1">0</button>'),
+    ])
+    const count = page.frameLocator('iframe[title="count demo"]').getByRole('button')
+    await count.click()
+    await page.getByRole('button', { name: 'Enlarge count demo' }).click()
+    const enlarged = page.getByRole('dialog', { name: 'count' })
+    await enlarged.waitFor()
+    await count.click()
+    assert.equal(await count.textContent(), '2')
+    await count.press('Escape')
+    await enlarged.waitFor({ state: 'detached' })
+    assert.equal(await count.textContent(), '2')
+  })
+})
+
 test('a presentation adds no space above its first line, whatever element wraps it', async () => {
   await withPage(`${requestRepoPath}/requests/req_demo_ready?preview=presentation`, async page => {
     const chooser = page.getByLabel('Local preview')

@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router'
-import { ArrowLeft, CirclePlay, Ellipsis, FileText, GitPullRequest, MessageSquare, PanelLeft, PanelsTopLeft, Square } from 'lucide-react'
+import { ArrowLeft, CirclePlay, Ellipsis, FileText, GitPullRequest, Maximize2, MessageSquare, PanelLeft, PanelsTopLeft, Square } from 'lucide-react'
 import { useCallback, useSyncExternalStore, type ReactNode } from 'react'
 import type { RepoParams } from '@/api/types'
 import type { RequestSummaryResponse } from '@/api/types.generated'
@@ -26,13 +26,14 @@ function DiscussionCount({ requestId }: { requestId: string }) {
 }
 
 export function PresentationNavigation({
-  author, params, request, standard, toggleView, stopDemo, onDiscussion, discussionOpen,
+  author, params, request, standard, toggleView, enlargeDemo, stopDemo, onDiscussion, discussionOpen,
 }: {
   author: ReactNode
   params: RepoParams
   request: RequestSummaryResponse
   standard: boolean
   toggleView?: () => void
+  enlargeDemo?: () => void
   stopDemo?: () => void
   onDiscussion: () => void
   discussionOpen: boolean
@@ -54,6 +55,11 @@ export function PresentationNavigation({
             <span className="truncate" title={typeof author === 'string' ? author : undefined}>{author}</span>
             <RelativeTimestamp value={request.submitted_at_unix ?? request.created_at_unix} />
           </span>}
+          {enlargeDemo && (
+            <Button aria-label="Enlarge demo" className="pointer-coarse:min-h-11" onClick={enlargeDemo} size="icon-sm" title="Enlarge demo" variant="ghost">
+              <Maximize2 />
+            </Button>
+          )}
           <Button
             aria-expanded={discussionOpen}
             aria-label="Discussion"
