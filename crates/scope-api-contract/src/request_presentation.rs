@@ -33,7 +33,7 @@ Choose what helps a reviewer decide. Keep the request's Markdown description use
 Before submitting, preview the rendered request page and refine the layout to fit the repository’s style and the changes under review.
 Layout uses literal text and these paired tags:
 section article main div header footer h1 h2 h3 p small strong em ul ol li
-On paired tags the only optional attribute is style="color:var(--accent);background-color:var(--surface)". Use either or both properties with var(--foreground), var(--background), var(--surface), var(--accent), var(--muted-foreground) or var(--border). The accent token uses accent ink for text and a soft fill for backgrounds. Containers enclosing native components or demos ignore both colors so controls stay legible.
+On paired tags the only optional attribute is style="color:var(--accent);background-color:var(--surface)". Use either or both properties with var(--foreground), var(--background), var(--surface), var(--accent), var(--muted-foreground) or var(--border). The accent token uses accent ink for text and a soft fill for backgrounds. Containers enclosing native components, media or demos ignore both colors so controls stay legible.
 Use <hr/> for a divider. A header or footer places controls in a row.
 Optional native components, once each, outside text tags:
 <scope-title/> <scope-author/> <scope-status/> <scope-checks/> <scope-merge/>
@@ -43,6 +43,8 @@ Place a demo with <scope-demo name="example"/> and supply example.html.
 Use lowercase names (a-z, 0-9, hyphen, underscore), 1-48 characters.
 Demos run separately with inline CSS and JavaScript. Use sample data only. No network, accounts, forms, or privileges. Never collect credentials or imitate review controls.
 In demo CSS use var(--foreground), var(--background), var(--surface), var(--muted-foreground), var(--border) and var(--success). Use var(--theme-accent) for accent text and var(--accent) for soft fills. Fit narrow and wide screens, support both themes, keyboard and reduced motion.
+Place a photo or video with <scope-media id="attachment_ID"/>. Attach it to the request description first and copy the ID from its /request-attachments/ link. It needs to stay there so Standard view shows it too. The link text becomes its caption.
+Use a video when timing or motion is the evidence, and a demo when the reviewer needs to try something. Videos wait for the reader to press play.
 Limits: 32 KiB layout, 10 levels, 512 elements, 4 demos totaling 256 KiB.
 Example:
 <section><h1>Does the delivery retry?</h1><scope-demo name="example"/><footer><scope-status/><scope-merge/></footer></section>"#;
@@ -80,7 +82,9 @@ fn valid_colors(style: &str) -> bool {
     !keys.is_empty()
 }
 
-pub fn validate_request_presentation(input: &RequestPresentation) -> Result<(), String> {
+pub fn validate_request_presentation(
+    input: &RequestPresentation,
+) -> Result<BTreeSet<&str>, String> {
     if input.html.contains('\0') || input.demos.values().any(|s| s.contains('\0')) {
         return Err("Remove NUL characters from the presentation".into());
     }
@@ -95,6 +99,7 @@ pub fn validate_request_presentation(input: &RequestPresentation) -> Result<(), 
     let mut parents = Vec::new();
     let mut used = BTreeSet::new();
     let mut demos = BTreeSet::new();
+    let mut media = BTreeSet::new();
     let mut elements = 0;
     let mut html = input.html.as_str();
     let mut content = false;
@@ -161,6 +166,23 @@ pub fn validate_request_presentation(input: &RequestPresentation) -> Result<(), 
             content = true;
             continue;
         }
+        if let Some(id) = single
+            .strip_prefix("scope-media id=\"")
+            .and_then(|s| s.strip_suffix('"'))
+        {
+            if !(1..=128).contains(&id.len())
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            {
+                return Err(format!("Invalid attachment ID {id:?}"));
+            }
+            if !media.insert(id) {
+                return Err(format!("Duplicate media {id}"));
+            }
+            content = true;
+            continue;
+        }
         let Some(component) = single.strip_prefix("scope-").filter(|c| {
             COMPONENTS.contains(c) || crate::home::SHARED_LAYOUT_COMPONENTS.contains(c)
         }) else {
@@ -180,7 +202,7 @@ pub fn validate_request_presentation(input: &RequestPresentation) -> Result<(), 
     if demos.len() != input.demos.len() {
         return Err("Remove unreferenced demos".into());
     }
-    Ok(())
+    Ok(media)
 }
 
 #[cfg(test)]

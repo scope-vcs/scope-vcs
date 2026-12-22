@@ -24,7 +24,7 @@ fn published_layouts_agree_with_browser_previews() -> Result<(), serde_json::Err
     for case in cases {
         let result = match case.layout {
             Layout::Home { html } => validate_home(&html),
-            Layout::Request(input) => validate_request_presentation(&input),
+            Layout::Request(input) => validate_request_presentation(&input).map(drop),
         };
         assert_eq!(result.is_ok(), case.accept, "{}: {result:?}", case.name);
     }

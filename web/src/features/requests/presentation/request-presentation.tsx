@@ -4,6 +4,8 @@ import { Button } from '@/components/ui/button'
 import type { RepoParams } from '@/api/types'
 import { useHydrated } from '@/lib/use-hydrated'
 import type { RequestPresentation, RequestSummaryResponse } from '@/api/types.generated'
+import { RequestAttachmentMedia } from '../attachments/request-attachment-media'
+import { requestAttachmentLabels } from '../attachments/request-attachment-reference'
 import { RestoreDiscussionScrollContext } from '../discussion/request-discussion-scroll-context'
 import { PresentationNavigation } from './presentation-navigation'
 import { demosEnabled, RequestDemo, useDemoPlayback } from './demo'
@@ -75,6 +77,7 @@ export function PresentationView({ focusedDiscussionId, presentation, preview, s
     if (!layout || (!demosEnabled && Object.keys(layout.demos).length > 0)) return null
     try { return parseLayout(layout) } catch { return null }
   }, [layout])
+  const labels = useMemo(() => requestAttachmentLabels(request.description_markdown), [request.description_markdown])
   const standard = (useHydrated() && preferredStandard) || !parsed
   const featured = !standard && layout && Object.keys(layout.demos).length === 1 ? firstDemo(parsed.nodes) : undefined
   const playback = useDemoPlayback(featured ? layout?.demos[featured] : undefined)
@@ -143,6 +146,12 @@ export function PresentationView({ focusedDiscussionId, presentation, preview, s
     if ('demo' in node) return (
       <RequestDemo key={node.demo} name={node.demo} source={layout?.demos[node.demo] ?? ''} featured={featured === node.demo ? playback : undefined} />
     )
+    if ('media' in node) {
+      const label = labels.get(node.media)
+      return label === undefined
+        ? <p key={node.media} className="text-sm text-muted-foreground">This media isn’t in the request description.</p>
+        : <RequestAttachmentMedia key={node.media} attachmentId={node.media} expanded label={label} priority />
+    }
     const name = node.component
     if (isSharedLayoutComponent(name)) return <SharedLayoutComponent key={key} name={name} />
     if (name === 'feedback') {

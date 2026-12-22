@@ -25,5 +25,10 @@
   { "name": "duplicate review action", "page": "request", "html": "<scope-merge/><footer><scope-merge/></footer>", "accept": false },
   { "name": "authored status", "page": "request", "html": "<scope-status value=\"ready\"/>", "accept": false },
   { "name": "missing demo", "page": "request", "html": "<scope-demo name=\"retry\"/>", "accept": false },
+  { "name": "evidence beside review actions", "page": "request", "html": "<main><scope-media id=\"attachment_clip.1\"/><p>Playback continues.</p><scope-merge/></main>", "accept": true, "controls": ["media:attachment_clip.1", "scope-merge"] },
+  { "name": "duplicate media", "page": "request", "html": "<scope-media id=\"attachment_clip\"/><scope-media id=\"attachment_clip\"/>", "accept": false },
+  { "name": "media from another path", "page": "request", "html": "<scope-media id=\"../original\"/>", "accept": false },
+  { "name": "media with extra attributes", "page": "request", "html": "<scope-media id=\"attachment_clip\" autoplay/>", "accept": false },
+  { "name": "media inside text", "page": "request", "html": "<p><scope-media id=\"attachment_clip\"/></p>", "accept": false },
   { "name": "checks with custom colors", "page": "request", "html": "<scope-checks style=\"color:var(--accent)\"/>", "accept": false }
 ]

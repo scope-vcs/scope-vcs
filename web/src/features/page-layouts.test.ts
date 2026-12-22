@@ -17,6 +17,7 @@ function controls(nodes: (HomeElement | LayoutNode)[]): string[] {
     if (typeof node === 'string') return []
     if ('component' in node) return [`scope-${node.component}`]
     if ('demo' in node) return [`demo:${node.demo}`]
+    if ('media' in node) return [`media:${node.media}`]
     if ('destination' in node) return [`scope:${node.destination}`]
     if (node.tag.startsWith('scope-')) return [node.tag]
     return controls(node.children)

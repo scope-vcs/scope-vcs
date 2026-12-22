@@ -46,14 +46,19 @@ type MarkdownNode = {
   type: string
   url?: string
   identifier?: string
+  alt?: string | null
+  value?: string
   children?: MarkdownNode[]
 }
 
-export function requestAttachmentIdsInMarkdown(text: string): string[] {
+function labelOf(node: MarkdownNode): string {
+  return node.alt ?? node.value ?? (node.children ?? []).map(labelOf).join('')
+}
+
+export function requestAttachmentLabels(text: string): ReadonlyMap<string, string> {
   const root = fromMarkdown(text)
   const definitions = new Map<string, string>()
-  const ids: string[] = []
-  const seen = new Set<string>()
+  const labels = new Map<string, string>()
   function visit(node: MarkdownNode, read: (node: MarkdownNode) => void) {
     read(node)
     for (const child of node.children ?? []) visit(child, read)
@@ -70,12 +75,13 @@ export function requestAttachmentIdsInMarkdown(text: string): string[] {
         ? definitions.get(node.identifier.toUpperCase())
         : undefined
     const id = requestAttachmentIdFromUrl(url)
-    if (id && !seen.has(id)) {
-      seen.add(id)
-      ids.push(id)
-    }
+    if (id && !labels.has(id)) labels.set(id, labelOf(node))
   })
-  return ids
+  return labels
+}
+
+export function requestAttachmentIdsInMarkdown(text: string): string[] {
+  return [...requestAttachmentLabels(text).keys()]
 }
 
 export function requestAttachmentContentCount(
