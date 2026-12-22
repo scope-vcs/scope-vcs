@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button'
 import type { RepoParams } from '@/api/types'
 import { useHydrated } from '@/lib/use-hydrated'
 import type { RequestPresentation, RequestSummaryResponse } from '@/api/types.generated'
+import { RestoreDiscussionScrollContext } from '../discussion/request-discussion-scroll-context'
 import { PresentationNavigation } from './presentation-navigation'
 import { demosEnabled, RequestDemo, useDemoPlayback } from './demo'
 import { parseLayout, type ComponentName, type LayoutNode } from './layout'
@@ -132,7 +133,7 @@ export function PresentationView({ focusedDiscussionId, presentation, preview, s
           <X />
         </Button>
       </div>
-      {slots.discussion}
+      <RestoreDiscussionScrollContext value={!expanded}>{slots.discussion}</RestoreDiscussionScrollContext>
     </section>
   )
 
