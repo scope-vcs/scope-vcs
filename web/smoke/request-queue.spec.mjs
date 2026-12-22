@@ -42,6 +42,22 @@ test('a failed demo leaves the native request status and standard view available
   }, { viewport: { width: 375, height: 760 } })
 })
 
+test('a presentation adds no space above its first line, whatever element wraps it', async () => {
+  await withPage(`${requestRepoPath}/requests/req_demo_ready?preview=presentation`, async page => {
+    const chooser = page.getByLabel('Local preview')
+    await waitForClientHydration(chooser)
+    for (const root of ['section', 'article', 'main']) {
+      const html = `<${root}><h2>Starts with ${root}</h2></${root}>`
+      await chooser.setInputFiles({ name: 'index.html', mimeType: 'text/html', buffer: Buffer.from(html) })
+      const heading = page.getByRole('heading', { name: `Starts with ${root}` })
+      await heading.waitFor()
+      const offset = await heading.evaluate(element =>
+        element.getBoundingClientRect().top - element.closest('.presentation').getBoundingClientRect().top)
+      assert.equal(offset, 0, `<${root}> adds space above the presentation`)
+    }
+  })
+})
+
 test('one retry from the collapsed Requests sidebar recovers the queue and its filter', async () => {
   const query = 'no-such-title'
   const isQueue = (request) => serverFunctionName(request).startsWith('loadRequestQueueBootstrap')

@@ -4,7 +4,7 @@ import { mainScrollContainer } from '@/components/main-content'
 import { Button } from '@/components/ui/button'
 import { CircleAlert, LoaderCircle, MessagesSquare } from 'lucide-react'
 import { useSearch } from '@tanstack/react-router'
-import { useCallback, useEffect, useEffectEvent, useState, type ReactNode } from 'react'
+import { use, useCallback, useEffect, useEffectEvent, useState, type ReactNode } from 'react'
 import {
   readRequestDiscussionScroll,
   requestDiscussionCacheKey,
@@ -12,6 +12,7 @@ import {
   type RequestDiscussionState,
 } from './request-discussion-cache'
 import { RequestDiscussionComposer } from './request-discussion-composer'
+import { RestoreDiscussionScrollContext } from './request-discussion-scroll-context'
 import type { RequestDiscussionActions } from './request-discussion-store'
 import { useRequestDiscussionState, useRequestDiscussionStore } from './request-discussion-store'
 import { RequestDiscussionThread } from './request-discussion-thread'
@@ -67,7 +68,8 @@ function RetainedRequestDiscussion({
   }, [])
 
   const stackOpen = useSearch({ strict: false, select: (search) => search.stack })
-  const shouldRestore = useEffectEvent(() => !stackOpen && !focusedDiscussionId)
+  const restoreScroll = use(RestoreDiscussionScrollContext)
+  const shouldRestore = useEffectEvent(() => restoreScroll && !stackOpen && !focusedDiscussionId)
   useEffect(() => {
     const scrollContainer = mainScrollContainer()
     if (!scrollContainer) return

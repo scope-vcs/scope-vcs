@@ -65,8 +65,6 @@
   font-size: 15px;
 }
 
-.presentation > main { padding-top: 3cqw; }
-
 .presentation :where(h1, h2, h3).presentation-element {
   font-weight: 600;
   font-size: 19px;
@@ -139,6 +137,7 @@
 }
 .presentation-discussion .request-section { padding-left: 0; box-shadow: none; }
 .presentation-discussion .request-section-mark { display: none; }
+.presentation-discussion .request-discussion-thread { content-visibility: visible; }
 
 .scope-demo { min-width: 0; flex-basis: 100%; }
 .scope-demo figcaption { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-block: 6px; color: var(--muted-foreground); font-size: 12px; overflow-wrap: anywhere; }
