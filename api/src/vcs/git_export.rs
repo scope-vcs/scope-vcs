@@ -1,10 +1,11 @@
-use super::{access::NativeRepo, storage};
+use super::access::NativeRepo;
 use crate::{
     error::ApiError,
     git::fetch_timing::{self, Phase},
     state::AppState,
 };
-use fast_import::materialize;
+use blob_packs::{Packs, packed};
+use fast_import::{import_blobs, materialize};
 use plan::PlannedRequest;
 use scope_domain::{policy::ScopePath, views::ZoneId};
 use scope_postgres::db::{NativeExportSnapshot, NativeRequestRevision};
@@ -12,14 +13,17 @@ use scope_vcs::{ObjectId, ZoneEntry};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 mod anchored;
+mod blob_packs;
 mod fast_import;
 mod plan;
 
 pub(super) use anchored::negotiate_main;
 pub(crate) use anchored::{export_anchored, record_anchors};
+pub(crate) use blob_packs::BlobPacks;
 
 const MAX_EXPORT_CHANGES: usize = 256;
 pub(crate) const MAIN_GIT_REF: &str = "refs/heads/main";
@@ -345,62 +349,31 @@ fn total_bytes<'a>(sizes: impl IntoIterator<Item = &'a u64>) -> u64 {
         .fold(0_u64, |total, size| total.saturating_add(*size))
 }
 
-async fn load_main_blobs(
+async fn request_packs(
     state: &AppState,
     repo: &NativeRepo,
-    plan: &Plan,
-) -> Result<Blobs, ApiError> {
-    let sizes = plan.sizes();
-    if total_bytes(sizes.values()) > MAX_EXPORT_BYTES {
-        return Err(too_large());
-    }
-    let ids = sizes.keys().copied().collect::<Vec<_>>();
-    if ids.is_empty() {
-        return Ok(Blobs::new());
-    }
-    let blobs = storage::load_objects(state, repo, &ids, MAX_EXPORT_BYTES, true).await?;
-    if let Some(missing) = ids.iter().find(|id| !blobs.contains_key(id)) {
-        return Err(ApiError::internal_message(format!(
-            "native object {missing} is missing from storage"
-        )));
-    }
-    Ok(blobs)
-}
-
-async fn load_request_blobs(
-    state: &AppState,
-    repo: &NativeRepo,
-    request: &PlannedRequest,
-    blobs: &Blobs,
-) -> Result<Blobs, String> {
-    let sizes = request.sizes();
-    let extra = request.blobs.clone();
-    let wanted = sizes
+    (request_id, request): (&str, &PlannedRequest),
+    held: &mut BTreeMap<ObjectId, u64>,
+) -> Result<Arc<Packs>, String> {
+    let extra = request
+        .blobs
         .iter()
-        .filter(|(id, _)| !blobs.contains_key(*id))
+        .map(|(id, bytes)| (*id, bytes.len() as u64));
+    let mut wanted = request.sizes();
+    wanted.retain(|id, _| !held.contains_key(id));
+    let added = wanted
+        .iter()
+        .map(|(id, size)| (*id, *size))
+        .chain(extra)
         .collect::<BTreeMap<_, _>>();
-    let loaded_bytes = blobs
-        .values()
-        .chain(extra.values())
-        .map(|bytes| bytes.len() as u64)
-        .sum::<u64>();
-    if loaded_bytes.saturating_add(total_bytes(wanted.values().copied())) > MAX_EXPORT_BYTES {
+    if total_bytes(held.values()).saturating_add(total_bytes(added.values())) > MAX_EXPORT_BYTES {
         return Err("the request would exceed the Git export size limit".to_string());
     }
-    let ids = wanted.keys().map(|id| **id).collect::<Vec<_>>();
-    if ids.is_empty() {
-        return Ok(extra);
-    }
-    let mut loaded = storage::load_objects(state, repo, &ids, MAX_EXPORT_BYTES, false)
+    let packs = packed(state, repo, Some(request_id), wanted)
         .await
         .map_err(|error| error.operator_diagnostic().to_string())?;
-    match ids.iter().find(|id| !loaded.contains_key(id)) {
-        Some(missing) => Err(format!("native object {missing} is missing from storage")),
-        None => {
-            loaded.extend(extra);
-            Ok(loaded)
-        }
-    }
+    held.extend(added);
+    Ok(packs)
 }
 
 async fn credit_authors(state: &AppState, plan: &mut Plan) -> Result<(), ApiError> {
@@ -453,8 +426,11 @@ async fn plan_main_of(
 pub(crate) const GIT_EXPORT_DIR: &str = "git-export";
 
 fn repo_dir(state: &AppState) -> Result<tempfile::TempDir, ApiError> {
-    let root = state.data_dir.join(GIT_EXPORT_DIR);
-    crate::persistence::ensure_private_dir(&root)?;
+    private_temp_dir(&state.data_dir.join(GIT_EXPORT_DIR))
+}
+
+fn private_temp_dir(root: &Path) -> Result<tempfile::TempDir, ApiError> {
+    crate::persistence::ensure_private_dir(root)?;
     tempfile::Builder::new()
         .prefix("scope-native-git-")
         .tempdir_in(root)
@@ -480,14 +456,19 @@ async fn export(
     (requests, anchors): (&[RequestTip], &Anchors),
 ) -> Result<ExportedRepo, ApiError> {
     let repo = repo.clone();
-    fetch_timing::path("full");
+    fetch_timing::path("packed");
     let (snapshot, mut plan) = plan_main_of(state, &repo, anchors).await?;
     let zone_heads = snapshot
         .zones
         .iter()
         .map(|(zone, export)| (zone.clone(), export.head.head_seq))
         .collect::<ZoneSeqs>();
-    let mut blobs = load_main_blobs(state, &repo, &plan).await?;
+    let mut held = plan.sizes();
+    if total_bytes(held.values()) > MAX_EXPORT_BYTES {
+        return Err(too_large());
+    }
+    let mut packs = vec![packed(state, &repo, None, held.clone()).await?];
+    let mut extra = Blobs::new();
     let mut tips = requests.iter().collect::<Vec<_>>();
     tips.sort_by_cached_key(|tip| (stack_depth(tip, requests), tip.git_ref.clone()));
     let mut refs = BTreeSet::from([MAIN_GIT_REF]);
@@ -511,9 +492,11 @@ async fn export(
         let Some(request) = plan::plan_request(state, &repo, planned, tip, parent).await? else {
             continue;
         };
-        match load_request_blobs(state, &repo, &request, &blobs).await {
+        let request_id = tip.revision.request_id.as_str();
+        match request_packs(state, &repo, (request_id, &request), &mut held).await {
             Ok(loaded) => {
-                blobs.extend(loaded);
+                packs.push(loaded);
+                extra.extend(request.blobs.clone());
                 refs.insert(git_ref);
                 planned_tips.insert(&tip.revision.request_id, tip);
                 requests.push(request);
@@ -533,7 +516,14 @@ async fn export(
     let timeout = state.runtime_budgets.git_command_timeout();
     fetch_timing::phase(Phase::Materialize);
     let (plan, (oids, invalid)) = crate::git::run_blocking(move || {
-        let materialized = materialize(&root, &plan, blobs, timeout)?;
+        let repo = root.join(BARE_REPO);
+        crate::git::command::init_bare(&repo, timeout)?;
+        let mut blobs = import_blobs(&repo, extra, timeout)?;
+        for packs in packs {
+            packs.link_into(&repo)?;
+            blobs.extend(packs.oids().iter().map(|(id, oid)| (*id, oid.clone())));
+        }
+        let materialized = materialize(&repo, &plan, &blobs, timeout)?;
         Ok((plan, materialized))
     })
     .await?;

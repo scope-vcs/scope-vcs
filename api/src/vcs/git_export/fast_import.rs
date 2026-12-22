@@ -1,4 +1,4 @@
-use super::{Anchor, BARE_REPO, Blobs, Content, InvalidAnchor, Plan, Planned, SYSTEM_IDENTITY};
+use super::{Anchor, Blobs, Content, InvalidAnchor, Plan, Planned, SYSTEM_IDENTITY};
 use crate::{
     error::ApiError,
     git::command::{
@@ -12,7 +12,7 @@ use scope_git_process::{ProcessLimits, run_with_stdin_reader};
 use scope_vcs::{ObjectId, ZoneEntry};
 use sha1::{Digest, Sha1};
 use std::{
-    collections::{BTreeMap, VecDeque, btree_map},
+    collections::{BTreeMap, VecDeque},
     io::{Cursor, Read, Write},
     path::Path,
     process::Command,
@@ -62,11 +62,10 @@ fn commit_text(commit: &Planned) -> (String, i64, String) {
 
 fn commit_stream(
     plan: &Plan,
-    marks: &BTreeMap<ObjectId, usize>,
+    blobs: &BTreeMap<ObjectId, String>,
     known: &BTreeMap<usize, String>,
     bridges: bool,
 ) -> Vec<u8> {
-    let commit_mark = |index: usize| marks.len() + 1 + index;
     let mut stream = String::with_capacity(plan.commits.len() * 256);
     for (index, commit) in plan.commits.iter().enumerate() {
         let known_parent = commit.parent.and_then(|parent| known.get(&parent));
@@ -105,9 +104,9 @@ fn commit_stream(
         }
         let mut modify = |path: &ScopePath, entry: Option<&ZoneEntry>| match entry {
             Some(entry) => {
-                let mark = marks.get(&entry.object_id).copied().unwrap_or_default();
+                let blob = blobs.get(&entry.object_id).map_or("", String::as_str);
                 let mode = entry.mode.bits();
-                stream.push_str(&format!("M {mode:o} :{mark} {}\n", quote_path(path)));
+                stream.push_str(&format!("M {mode:o} {blob} {}\n", quote_path(path)));
             }
             None => stream.push_str(&format!("D {}\n", quote_path(path))),
         };
@@ -141,25 +140,17 @@ fn commit_stream(
     stream.into_bytes()
 }
 
-pub(super) struct FastImport {
-    blobs: btree_map::IntoIter<ObjectId, Vec<u8>>,
+const fn commit_mark(index: usize) -> usize {
+    index + 1
+}
+
+struct BlobStream {
+    blobs: std::vec::IntoIter<Vec<u8>>,
     mark: usize,
     pending: VecDeque<Cursor<Vec<u8>>>,
-    commits: Option<Vec<u8>>,
 }
 
-impl FastImport {
-    fn new(commits: Vec<u8>, blobs: Blobs) -> Self {
-        Self {
-            commits: Some(commits),
-            blobs: blobs.into_iter(),
-            mark: 0,
-            pending: VecDeque::new(),
-        }
-    }
-}
-
-impl Read for FastImport {
+impl Read for BlobStream {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         if buffer.is_empty() {
             return Ok(0);
@@ -170,18 +161,76 @@ impl Read for FastImport {
                     0 => self.pending.pop_front(),
                     read => return Ok(read),
                 };
-            } else if let Some((_, bytes)) = self.blobs.next() {
+            } else if let Some(bytes) = self.blobs.next() {
                 self.mark += 1;
                 let header = format!("blob\nmark :{}\ndata {}\n", self.mark, bytes.len());
                 self.pending
                     .extend([header.into_bytes(), bytes, b"\n".to_vec()].map(Cursor::new));
-            } else if let Some(commits) = self.commits.take() {
-                self.pending.push_back(Cursor::new(commits));
+                if self.blobs.len() == 0 {
+                    self.pending.push_back(Cursor::new(b"done\n".to_vec()));
+                }
             } else {
                 return Ok(0);
             }
         }
     }
+}
+
+const IMPORT_SHARD_BYTES: usize = 8 * 1024 * 1024;
+const MAX_IMPORT_SHARDS: usize = 4;
+
+pub(super) fn import_blobs(
+    repo: &Path,
+    blobs: Blobs,
+    timeout: Duration,
+) -> Result<BTreeMap<ObjectId, String>, ApiError> {
+    let total = blobs.values().map(Vec::len).sum::<usize>();
+    let shard_bytes = (total / MAX_IMPORT_SHARDS).max(IMPORT_SHARD_BYTES);
+    let mut shards = Vec::<(Vec<ObjectId>, Vec<Vec<u8>>)>::new();
+    let mut filled = shard_bytes;
+    for (id, bytes) in blobs {
+        if filled >= shard_bytes {
+            shards.push(Default::default());
+            filled = 0;
+        }
+        filled += bytes.len();
+        if let Some((ids, contents)) = shards.last_mut() {
+            ids.push(id);
+            contents.push(bytes);
+        }
+    }
+    let import_shard = |(ids, contents): (Vec<ObjectId>, Vec<Vec<u8>>)| {
+        let stream = BlobStream {
+            blobs: contents.into_iter(),
+            mark: 0,
+            pending: VecDeque::new(),
+        };
+        let oids = import(repo, stream, timeout)?;
+        ids.into_iter()
+            .enumerate()
+            .map(|(index, id)| {
+                let oid = oids.get(&(index + 1)).cloned();
+                oid.map(|oid| (id, oid))
+                    .ok_or_else(|| ApiError::internal_message("git fast-import lost a blob"))
+            })
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let span = tracing::Span::current();
+    let imported = std::thread::scope(|scope| {
+        let running = shards
+            .into_iter()
+            .map(|shard| scope.spawn(|| span.in_scope(|| import_shard(shard))))
+            .collect::<Vec<_>>();
+        running
+            .into_iter()
+            .map(|shard| {
+                shard
+                    .join()
+                    .map_err(|_| ApiError::internal_message("a git blob import panicked"))?
+            })
+            .collect::<Result<Vec<_>, _>>()
+    })?;
+    Ok(imported.into_iter().flatten().collect())
 }
 
 pub(super) fn write_object(repo: &Path, kind: &str, body: &[u8]) -> Result<String, ApiError> {
@@ -241,22 +290,18 @@ pub(super) fn advertise(
 }
 
 fn import(
-    root: &Path,
-    stream: FastImport,
-    continues: bool,
+    repo: &Path,
+    stream: impl Read + Send + 'static,
     timeout: Duration,
 ) -> Result<BTreeMap<usize, String>, ApiError> {
-    let repo = root.join(BARE_REPO);
-    let marks_file = root.join("marks");
+    let marks_file = tempfile::NamedTempFile::new_in(repo).map_err(ApiError::internal)?;
     let mut command = Command::new("git");
     command
         .arg("--git-dir")
-        .arg(&repo)
+        .arg(repo)
+        .args(["-c", "fastimport.unpackLimit=0"])
         .args(["fast-import", "--quiet", "--done"])
-        .arg(format!("--export-marks={}", marks_file.display()));
-    if continues {
-        command.arg(format!("--import-marks-if-exists={}", marks_file.display()));
-    }
+        .arg(format!("--export-marks={}", marks_file.path().display()));
     let span = prepare_git_subprocess(&mut command)?;
     let output = {
         let _entered = span.enter();
@@ -275,11 +320,8 @@ fn import(
         ));
     }
     let malformed = || ApiError::internal_message("git fast-import wrote malformed marks");
-    let marks = match std::fs::read_to_string(&marks_file) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        read => read.map_err(ApiError::internal)?,
-    };
-    marks
+    std::fs::read_to_string(marks_file.path())
+        .map_err(ApiError::internal)?
         .lines()
         .map(|line| {
             let (mark, oid) = line
@@ -363,7 +405,6 @@ fn invalid_anchors(
     plan: &Plan,
     scratch: &BTreeMap<usize, String>,
     trees: &BTreeMap<String, String>,
-    commit_mark: impl Fn(usize) -> usize,
 ) -> Vec<InvalidAnchor> {
     plan.commits
         .iter()
@@ -383,37 +424,19 @@ fn invalid_anchors(
 }
 
 pub(super) fn materialize(
-    root: &Path,
+    repo: &Path,
     plan: &Plan,
-    blobs: Blobs,
+    blobs: &BTreeMap<ObjectId, String>,
     timeout: Duration,
 ) -> Result<(Vec<String>, Vec<InvalidAnchor>), ApiError> {
-    let repo = root.join(BARE_REPO);
-    init_bare(&repo, timeout)?;
-    let marks = blobs
-        .keys()
-        .enumerate()
-        .map(|(index, id)| (*id, index + 1))
-        .collect::<BTreeMap<_, _>>();
-    let commit_mark = |index: usize| marks.len() + 1 + index;
-    let mut known = existing_commits(&repo, plan)?;
-    let mut blobs = Some(blobs);
+    let mut known = existing_commits(repo, plan)?;
     let mut invalid = Vec::new();
     if !known.is_empty() {
-        let stream = commit_stream(plan, &marks, &known, true);
-        let scratch = import(
-            root,
-            FastImport::new(stream, blobs.take().unwrap_or_default()),
-            false,
-            timeout,
-        )?;
-        let commits = scratch
-            .iter()
-            .filter(|(mark, _)| **mark > marks.len())
-            .map(|(_, oid)| oid)
-            .collect::<Vec<_>>();
-        let trees = trees_of(&repo, &commits, timeout)?;
-        invalid = invalid_anchors(plan, &scratch, &trees, commit_mark);
+        let stream = commit_stream(plan, blobs, &known, true);
+        let scratch = import(repo, Cursor::new(stream), timeout)?;
+        let commits = scratch.values().collect::<Vec<_>>();
+        let trees = trees_of(repo, &commits, timeout)?;
+        invalid = invalid_anchors(plan, &scratch, &trees);
         let scratch_refs = (0..plan.commits.len())
             .filter(|index| scratch.contains_key(&commit_mark(*index)))
             .map(|index| format!("delete refs/scope/bridges/{index}\n"))
@@ -421,7 +444,7 @@ pub(super) fn materialize(
         git_command_output_with_timeout(
             Command::new("git")
                 .arg("--git-dir")
-                .arg(&repo)
+                .arg(repo)
                 .args(["update-ref", "--stdin"]),
             Some(scratch_refs.into_bytes()),
             timeout,
@@ -447,17 +470,11 @@ pub(super) fn materialize(
                 .ok_or_else(|| {
                     ApiError::internal_message("git fast-import lost a bridged commit")
                 })?;
-            known.insert(index, bridge(&repo, plan, (index, &parent), tree)?);
+            known.insert(index, bridge(repo, plan, (index, &parent), tree)?);
         }
     }
-    let stream = commit_stream(plan, &marks, &known, false);
-    let continues = blobs.is_none();
-    let marks_out = import(
-        root,
-        FastImport::new(stream, blobs.unwrap_or_default()),
-        continues,
-        timeout,
-    )?;
+    let stream = commit_stream(plan, blobs, &known, false);
+    let marks_out = import(repo, Cursor::new(stream), timeout)?;
     let oids = (0..plan.commits.len())
         .map(|index| {
             known

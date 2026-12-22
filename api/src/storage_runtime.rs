@@ -23,6 +23,8 @@ use tokio::sync::Semaphore;
 const NATIVE_KEYS: &str = "SCOPE_NATIVE_VCS_KEYS";
 const NATIVE_ACTIVE_KEY_VERSION: &str = "SCOPE_NATIVE_VCS_ACTIVE_KEY_VERSION";
 const ROTATE_INLINE: &str = "SCOPE_NATIVE_VCS_ROTATE_INLINE";
+const GIT_BLOB_PACK_BYTES: &str = "SCOPE_GIT_BLOB_PACK_BYTES";
+const DEFAULT_GIT_BLOB_PACK_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_MEDIA_STORAGE_OPERATIONS_ENV: &str = "SCOPE_MEDIA_MAX_STORAGE_OPERATIONS";
 const MAX_MEDIA_CONCURRENT_UPLOADS_ENV: &str = "SCOPE_MEDIA_MAX_CONCURRENT_UPLOADS";
 const MAX_MEDIA_CONCURRENT_READS_ENV: &str = "SCOPE_MEDIA_MAX_CONCURRENT_READS";
@@ -96,6 +98,7 @@ pub(crate) struct NativeVcsRuntime {
     pub(crate) master_keys: Arc<MasterKeyRing>,
     pub(crate) rotate_inline: bool,
     pub(crate) slab_range_reads: bool,
+    pub(crate) git_blob_pack_bytes: u64,
     pub(crate) object_backend: Arc<dyn ObjectBackend>,
     pub(crate) history_window: NativeHistoryWindow,
 }
@@ -178,6 +181,8 @@ impl StorageRuntime {
             master_keys: Arc::new(native_vcs_key_ring_from_env(&raw_key)?),
             slab_range_reads: env::parse(env::var, "SCOPE_NATIVE_VCS_SLAB_RANGE_READS")?
                 .unwrap_or(false),
+            git_blob_pack_bytes: env::parse(env::var, GIT_BLOB_PACK_BYTES)?
+                .unwrap_or(DEFAULT_GIT_BLOB_PACK_BYTES),
             rotate_inline: env::parse(env::var, ROTATE_INLINE)?.unwrap_or(false),
             object_backend: backend,
             history_window,
@@ -212,6 +217,7 @@ impl StorageRuntime {
                 master_keys: Arc::new(native_vcs_key_ring(&[7; 32], |_| Ok(None)).unwrap()),
                 rotate_inline: false,
                 slab_range_reads: true,
+                git_blob_pack_bytes: u64::MAX,
                 object_backend: object_backend.clone(),
                 history_window: NativeHistoryWindow::default(),
             },

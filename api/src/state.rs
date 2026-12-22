@@ -43,6 +43,7 @@ pub struct AppState {
     pub(crate) dependency_cache: Arc<DependencyCache>,
     pub(crate) retargets: Arc<crate::http::request_state::RetargetCache>,
     pub(crate) slab_reads: Arc<crate::vcs::SlabReads>,
+    pub(crate) blob_packs: Arc<crate::vcs::BlobPacks>,
     pub(crate) native_rollout: Arc<crate::native_rollout::NativeRollout>,
     pub(crate) native_vcs_history: crate::config::NativeHistoryWindow,
     pub(crate) vcs_master_keys: Arc<scope_vcs::MasterKeyRing>,
@@ -183,6 +184,9 @@ impl AppState {
             slab_reads: Arc::new(crate::vcs::SlabReads::new(
                 storage.native_vcs.slab_range_reads,
             )),
+            blob_packs: Arc::new(crate::vcs::BlobPacks::new(
+                storage.native_vcs.git_blob_pack_bytes,
+            )),
             native_rollout: storage.native_vcs.rollout,
             native_vcs_history: storage.native_vcs.history_window,
             vcs_master_keys: storage.native_vcs.master_keys,
@@ -240,6 +244,7 @@ impl AppState {
             dependency_cache: Arc::default(),
             retargets: Arc::default(),
             slab_reads: Arc::new(crate::vcs::SlabReads::new(true)),
+            blob_packs: Arc::new(crate::vcs::BlobPacks::new(u64::MAX)),
             data_dir: Arc::new(data_dir),
             _test_data_dir: Some(test_data_dir),
             ..self.clone()
