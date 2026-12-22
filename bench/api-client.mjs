@@ -2,15 +2,12 @@ export function repoPath(fixture) {
   return `/v1/repos/${encodeURIComponent(fixture.owner)}/${encodeURIComponent(fixture.repo)}`;
 }
 
-export function authEnvironment(url, token, extraHeaders = []) {
-  const headers = [`Authorization: Bearer ${token}`, ...extraHeaders];
-  return Object.fromEntries([
-    ['GIT_CONFIG_COUNT', String(headers.length)],
-    ...headers.flatMap((header, index) => [
-      [`GIT_CONFIG_KEY_${index}`, `http.${url}.extraHeader`],
-      [`GIT_CONFIG_VALUE_${index}`, header],
-    ]),
-  ]);
+export function authEnvironment(url, token) {
+  return {
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: `http.${url}.extraHeader`,
+    GIT_CONFIG_VALUE_0: `Authorization: Bearer ${token}`,
+  };
 }
 
 export async function apiJson(endpoint, token, path, { method, body, timeoutMs, detailBytes }) {

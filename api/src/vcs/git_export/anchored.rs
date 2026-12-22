@@ -374,20 +374,59 @@ pub(in crate::vcs) async fn narrowed(
     for anchor in chain_of(&known.found.chain) {
         missing.remove(&anchor.commit.oid);
     }
-    let chosen = known
+    let mut chosen = known
         .commits
         .iter()
         .filter(|(_, commit)| missing.remove(&commit.oid))
         .map(|(id, _)| id.clone())
         .collect::<BTreeSet<_>>();
-    if wants.is_empty() || !missing.is_empty() {
+    if wants.is_empty() {
         return Ok(tips);
+    }
+    let mut tips = tips;
+    for oid in missing {
+        let Some(id) = restore_listed(state, (repo, &known), &mut tips, &oid).await? else {
+            return Ok(tips);
+        };
+        chosen.insert(id);
     }
     let chosen = with_ancestors(&tips, chosen);
     Ok(tips
         .into_iter()
         .filter(|tip| chosen.contains(&tip.revision.request_id))
         .collect())
+}
+
+async fn restore_listed(
+    state: &AppState,
+    (repo, known): (&NativeRepo, &Known),
+    tips: &mut [RequestTip],
+    oid: &str,
+) -> Result<Option<String>, ApiError> {
+    let Some(listed) = state.request_tips.listed(repo, oid) else {
+        return Ok(None);
+    };
+    let Some(tip) = tips
+        .iter_mut()
+        .find(|tip| tip.revision.request_id == listed.request_id)
+    else {
+        return Ok(None);
+    };
+    let revision = state
+        .metadata
+        .native_vcs()
+        .request_revision(&listed.request_id, &listed.revision_id)
+        .await?
+        .filter(|revision| revision.authorized(&repo.repo_config, &repo.view));
+    let Some(revision) = revision else {
+        return Ok(None);
+    };
+    let current_parent = tip.parent.as_ref().and_then(|id| known.commits.get(id));
+    if current_parent.is_none_or(|parent| parent.oid != listed.parent_oid) {
+        tip.parent = None;
+    }
+    tip.revision = revision;
+    Ok(Some(listed.request_id))
 }
 
 pub(in crate::vcs) async fn negotiate_main(

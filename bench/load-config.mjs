@@ -2,7 +2,7 @@ import { resolve } from 'node:path';
 
 import { ROUTING_MODES, createEndpointRouter, parseApiUrls } from './endpoint-routing.mjs';
 import {
-  boundedNumber, enumValue, nonEmpty, nonNegativeNumber, positiveInteger, positiveNumber, required,
+  boundedNumber, nonEmpty, nonNegativeNumber, positiveInteger, positiveNumber, required,
 } from './env.mjs';
 import { CONTENTION_WORKLOADS, validateRepositoryMode } from './repository-mode.mjs';
 import { assertRailwayPreview, validateTargetKind } from './target-safety.mjs';
@@ -61,7 +61,6 @@ export function configuration() {
     landingFileBytes,
     changedFileCounts,
     changedFileBytes: positiveInteger('SCOPE_LOAD_CHANGED_FILE_BYTES', 4096),
-    pushPath: enumValue('SCOPE_LOAD_PUSH_PATH', 'focused', new Set(['focused', 'aggregate'])),
     pushBaselineP95Ms: process.env.SCOPE_LOAD_PUSH_BASELINE_P95_MS
       ? positiveNumber('SCOPE_LOAD_PUSH_BASELINE_P95_MS', 1)
       : null,

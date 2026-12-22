@@ -8,6 +8,14 @@ worktree_tmp "$PWD"
 case "${1:-}" in
   web) cd web; pnpm test:smoke ;;
   cli) cargo test --manifest-path cli/Cargo.toml --test contribution_flow --locked -- --ignored --nocapture ;;
+  git-load)
+    : "${SCOPE_BENCH_API_URL:?SCOPE_BENCH_API_URL must name the running stack}"
+    export SCOPE_BENCH_AUTH_TOKEN="${SCOPE_BENCH_AUTH_TOKEN:-$(curl -fsS -X POST "$SCOPE_BENCH_API_URL/v1/dev/bench/cli-session" | jq -er '.session_token')}"
+    SCOPE_BENCH_RUN_LABEL=git-load-smoke SCOPE_AGENT_COUNT=8 SCOPE_AGENT_STAGES=1,4 SCOPE_AGENT_STAGE_SECONDS=5 \
+      SCOPE_AGENT_SEED_FILES=200 SCOPE_AGENT_MAX_ERROR_RATE=0 node bench/agent-load.mjs
+    SCOPE_BENCH_RUN_LABEL=git-merge-smoke SCOPE_AGENT_MODE=merge SCOPE_AGENT_COUNT=4 SCOPE_AGENT_STAGES=2 \
+      SCOPE_AGENT_MERGES_PER_STAGE=4 SCOPE_AGENT_COMMITS=1 SCOPE_AGENT_MAX_ERROR_RATE=0 node bench/agent-load.mjs
+    ;;
   journey)
     if [[ "${GITHUB_ACTIONS:-}" == true && -n "${SCOPE_DEV_PREBUILT_DIR:-}" ]]; then
       SCOPE_CLI="$SCOPE_DEV_PREBUILT_DIR/scope"
@@ -21,5 +29,5 @@ case "${1:-}" in
     export CLERK_SECRET_KEY="${CLERK_SECRET_KEY:-$(read_dotenv_value "$web_env" CLERK_SECRET_KEY)}"
     export VITE_CLERK_PUBLISHABLE_KEY="${VITE_CLERK_PUBLISHABLE_KEY:-$(read_dotenv_value "$web_env" VITE_CLERK_PUBLISHABLE_KEY)}"
     cd web; SCOPE_CLI="$SCOPE_CLI" pnpm test:journey ;;
-  *) echo "usage: integration web|cli|journey (against an already running stack)" >&2; exit 2 ;;
+  *) echo "usage: integration web|cli|git-load|journey (against an already running stack)" >&2; exit 2 ;;
 esac

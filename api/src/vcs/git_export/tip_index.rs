@@ -14,6 +14,7 @@ struct TipKey {
     incarnation_id: String,
     view: String,
     policy_digest: String,
+    request_id: String,
     revision_id: String,
     parent_oid: String,
     author: String,
@@ -22,6 +23,7 @@ struct TipKey {
 #[derive(Default)]
 struct Entries {
     commits: HashMap<TipKey, Anchor>,
+    by_oid: HashMap<String, TipKey>,
     order: VecDeque<TipKey>,
     bytes: usize,
 }
@@ -30,6 +32,12 @@ struct Entries {
 pub(crate) struct TipIndex {
     entries: Mutex<Entries>,
     building: KeyedLocks,
+}
+
+pub(super) struct Listed {
+    pub(super) request_id: String,
+    pub(super) revision_id: String,
+    pub(super) parent_oid: String,
 }
 
 pub(super) struct TipParents<'a> {
@@ -45,6 +53,7 @@ impl TipParents<'_> {
             incarnation_id: self.repo.incarnation_id.clone(),
             view: self.repo.view.as_str().to_string(),
             policy_digest: self.repo.policy_digest.clone(),
+            request_id: tip.revision.request_id.clone(),
             revision_id: tip.revision.revision_id.clone(),
             parent_oid: parent_oid.to_string(),
             author: self
@@ -95,6 +104,20 @@ impl TipIndex {
         known
     }
 
+    pub(super) fn listed(&self, repo: &NativeRepo, oid: &str) -> Option<Listed> {
+        let entries = self.entries();
+        let key = entries.by_oid.get(oid)?;
+        let current = key.repo_id == repo.repo_id
+            && key.incarnation_id == repo.incarnation_id
+            && key.view == repo.view.as_str()
+            && key.policy_digest == repo.policy_digest;
+        current.then(|| Listed {
+            request_id: key.request_id.clone(),
+            revision_id: key.revision_id.clone(),
+            parent_oid: key.parent_oid.clone(),
+        })
+    }
+
     pub(super) fn remember(&self, parents: &TipParents<'_>, tip: &RequestTip, commit: Anchor) {
         let Some(parent_oid) = commit.first_parent() else {
             return;
@@ -107,12 +130,14 @@ impl TipIndex {
         }
         entries.bytes += size(&commit);
         entries.order.push_back(key.clone());
+        entries.by_oid.insert(commit.oid.clone(), key.clone());
         entries.commits.insert(key, commit);
         while entries.bytes > MAX_BYTES {
             let Some(oldest) = entries.order.pop_front() else {
                 break;
             };
             if let Some(evicted) = entries.commits.remove(&oldest) {
+                entries.by_oid.remove(&evicted.oid);
                 entries.bytes = entries.bytes.saturating_sub(size(&evicted));
             }
         }

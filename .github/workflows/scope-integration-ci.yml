@@ -209,6 +209,12 @@ jobs:
           SCOPE_API_URL: http://localhost:8080
         run: ./dev/checks/integration cli
 
+      - name: Push, fetch and merge over Git with several agents
+        if: inputs.run_cli && !cancelled() && steps.stack.outcome == 'success'
+        env:
+          SCOPE_BENCH_API_URL: http://localhost:8080
+        run: ./dev/checks/integration git-load
+
       - name: Run media smoke
         if: inputs.run_media_smoke && !cancelled() && steps.stack.outcome == 'success'
         shell: bash
