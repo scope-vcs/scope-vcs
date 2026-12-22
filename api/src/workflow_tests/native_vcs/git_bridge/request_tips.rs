@@ -202,3 +202,59 @@ async fn requests_sharing_contents_load_them_once_and_survive_a_failed_load() {
         assert_eq!(size, shared.len().to_string());
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_listed_revision_stays_fetchable_after_a_newer_push_only_for_its_readers() {
+    let bridge = ViewRepo::serve(native().await).await;
+    let (owner, member) = (owner(), member());
+    bridge.native.seed_main().await;
+    let native = &bridge.native;
+    let request = native.start_request_id(&owner, "busy", "private").await;
+    native
+        .revise_files(("private", &owner), &request, &[("/busy", b"one\n")])
+        .await;
+    let listed = bridge.listed(Some(&owner), "private").await;
+    let first = listed
+        .lines()
+        .find(|line| line.ends_with("refs/requests/busy"))
+        .and_then(|line| line.split_whitespace().next())
+        .unwrap()
+        .to_string();
+    native
+        .revise_files(("private", &owner), &request, &[("/busy", b"two\n")])
+        .await;
+    assert!(
+        !bridge
+            .listed(Some(&owner), "private")
+            .await
+            .contains(&first)
+    );
+
+    bridge.clone_ok("private", Some(&owner), "reader").await;
+    let private = bridge.url("private");
+    bridge
+        .ok(
+            "reader",
+            Some(&owner),
+            &["fetch", "--quiet", &private, &first],
+        )
+        .await;
+    let shown = bridge
+        .ok("reader", None, &["show", "FETCH_HEAD:busy"])
+        .await;
+    assert_eq!(shown, "one");
+
+    bridge.clone_ok("public", Some(&member), "outside").await;
+    let public = bridge.url("public");
+    let refused = bridge
+        .git("outside", Some(&member), &["fetch", &public, &first])
+        .await;
+    assert!(!refused.status.success(), "{}", text(&refused));
+    native.submit(&owner, &request).await;
+    native.close(&request).await;
+    bridge.clone_ok("private", Some(&owner), "late").await;
+    let closed = bridge
+        .git("late", Some(&owner), &["fetch", &private, &first])
+        .await;
+    assert!(!closed.status.success(), "{}", text(&closed));
+}

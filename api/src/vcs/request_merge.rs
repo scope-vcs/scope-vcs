@@ -1,6 +1,7 @@
 use super::{
     access::{NativeRepo, NativeWriter},
     compaction,
+    keyed_locks::KeyedLocks,
     merge::{MERGE_ATTEMPTS, MergeInput, Planned, native_commit, plan_commit},
     objects::Uploads,
     rebuild, storage, write,
@@ -17,6 +18,8 @@ use scope_postgres::{
 };
 use scope_product_analytics::ProductEvent;
 use scope_vcs::MergeConflict;
+use std::sync::{Arc, OnceLock};
+use tokio::sync::Mutex;
 
 pub(crate) struct NativeMergeCommand<'a> {
     pub(crate) request: &'a Request,
@@ -125,6 +128,8 @@ pub(crate) async fn merge_request(
         base_overlay: Some(&revision.base_ops),
         message: &message,
     };
+    let turn = merge_turn(&writer.repo.repo_id);
+    let _turn = turn.lock().await;
     while attempts.take() {
         let prepared = change_version(state, &writer.repo.repo_id).await?;
         let (commit, merged_slabs) = match plan_commit(state, &input).await? {
@@ -186,6 +191,11 @@ pub(crate) async fn merge_request(
     Err(RequestMergeFailure::Settled(ApiError::conflict(
         "main kept moving during the merge; retry",
     )))
+}
+
+fn merge_turn(repo_id: &str) -> Arc<Mutex<()>> {
+    static TURNS: OnceLock<KeyedLocks> = OnceLock::new();
+    TURNS.get_or_init(KeyedLocks::default).get(repo_id)
 }
 
 async fn change_version(state: &AppState, repo_id: &str) -> Result<u64, ApiError> {

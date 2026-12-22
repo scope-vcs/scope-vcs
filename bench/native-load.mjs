@@ -47,11 +47,16 @@ export async function seedNativeFixture(config, endpoint, fixture, writeView) {
   for (const [index, changes] of batches.entries()) {
     await expectPushed(writer.push({ changes, message: `Seed native fixture ${index + 1}/${batches.length}` }));
   }
+  await pushNativeHistory(config, endpoint, fixture, writeView);
+  fixture.native = { writeView, readView: NATIVE_READ_VIEW };
+  return fixture;
+}
+
+export async function pushNativeHistory(config, endpoint, fixture, writeView) {
+  const writer = nativeClient(config, endpoint, fixture, writeView);
   for (let sequence = 2; sequence <= fixture.historyDepth; sequence += 1) {
     await expectPushed(writer.push({ changes: [{ path: '/history.txt', bytes: `${sequence}\n` }], message: `History ${sequence}` }));
   }
-  fixture.native = { writeView, readView: NATIVE_READ_VIEW };
-  return fixture;
 }
 
 async function expectPushed(pending) {

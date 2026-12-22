@@ -9,11 +9,10 @@ import { pathToFileURL } from 'node:url';
 import { apiJson as requestJson, authEnvironment, ready, repoPath } from './api-client.mjs';
 import { FixtureCleanup } from './fixture-cleanup.mjs';
 import { execute, trapInterrupts } from './subprocess.mjs';
-import { writeLinearHistoryStream } from './git-history.mjs';
 import { directoryBytes, message } from './host.mjs';
 import { configuration, publicConfig } from './load-config.mjs';
 import {
-  NATIVE_WORKLOADS, createNativeFetchClients, nativeOperationFor, nativeProtocol, nativePush, seedNativeFixture,
+  NATIVE_WORKLOADS, createNativeFetchClients, nativeOperationFor, nativeProtocol, nativePush, pushNativeHistory, seedNativeFixture,
 } from './native-load.mjs';
 import { multiZoneFixture, runContention } from './native-contention.mjs';
 import { persistReport } from './load-report.mjs';
@@ -422,7 +421,7 @@ export function failureBreakdown(samples) {
 export function capacityRejectionBreakdown(samples) {
   const rejections = new Map();
   for (const entry of samples.filter(({ ok }) => !ok)) {
-    const match = (entry.error || '').match(/(Git receive-pack|Git upload-pack|Git materialization|object store (?:read|write|delete)) capacity is exhausted/i);
+    const match = (entry.error || '').match(/(Git receive-pack|Git upload-pack|Native VCS (?:write|object read)|object store (?:read|write|delete)) capacity is exhausted/i);
     if (!match) continue;
     rejections.set(match[1], (rejections.get(match[1]) || 0) + 1);
   }
@@ -453,9 +452,13 @@ export async function seedRepository(config, cleanup, runRoot, label, bytes, his
     for (const args of [['init'], ['symbolic-ref', 'HEAD', 'refs/heads/main'], ['config', 'user.email', 'loadtest@scope.local'], ['config', 'user.name', 'Scope Load Test']]) await checkedGit(config, args, fixture.dir);
     await checkedGit(config, ['add', '--all'], fixture.dir);
     await checkedGit(config, ['commit', '-m', `Seed ${label}`], fixture.dir);
-    if (historyDepth > 1) await addFixtureHistory(config, fixture.dir, historyDepth - 1);
     const initialPush = await pushCurrentHead(config, fixture);
     if (!initialPush.ok) throw new Error(initialPush.error || 'initial fixture push failed');
+    if (historyDepth > 1) {
+      await pushNativeHistory(config, endpointFor(config, fixture), fixture, remoteView(fixture.pushRemotePath));
+      await followLandedMain(config, fixture);
+      await checkedGit(config, ['reset', '--quiet', '--hard'], fixture.dir);
+    }
     return fixture;
   } catch (error) {
     if (attempt < 3 && /(?:HTTP |error: )5\d\d/i.test(message(error))) {
@@ -464,17 +467,6 @@ export async function seedRepository(config, cleanup, runRoot, label, bytes, his
       return seedRepository(config, cleanup, runRoot, label, bytes, historyDepth, writeDeltaBytes, landingFileBytes, changedFileCount, attempt + 1);
     }
     throw error;
-  }
-}
-
-async function addFixtureHistory(config, repo, count) {
-  const streamPath = join(repo, '.git', 'scope-bench-history.fast-import');
-  const base = await checkedGit(config, ['rev-parse', 'HEAD'], repo, { capture: true });
-  await writeLinearHistoryStream(streamPath, base, count);
-  try {
-    await checkedGit(config, ['fast-import', '--quiet'], repo, { stdinPath: streamPath });
-  } finally {
-    await rm(streamPath, { force: true });
   }
 }
 
@@ -548,25 +540,23 @@ async function updateAndPush(config, fixture, iteration, scheduledAt = performan
 }
 
 async function pushCurrentHead(config, fixture, started = performance.now(), routeKey = null) {
-  const endpoint = endpointFor(config, fixture, routeKey);
-  const repoConfig = await apiJson(config, `${repoPath(fixture)}/config`, { endpoint });
-  const head = await checkedGit(config, ['rev-parse', 'HEAD'], fixture.dir, { capture: true });
-  const proposedConfig = config.pushPath === 'aggregate'
-    ? toggleBenchmarkVisibilityRule(repoConfig.config)
-    : repoConfig.config;
-  const intent = await apiJson(config, `${repoPath(fixture)}/push-intents`, {
-    endpoint,
-    method: 'POST',
-    body: { head_oid: head, base_config_hash: repoConfig.config_hash, config: proposedConfig, view: remoteView(fixture.pushRemotePath) },
-  });
-  const destination = pushRemoteUrl(endpoint, fixture);
-  return command(
+  const destination = pushRemoteUrl(endpointFor(config, fixture, routeKey), fixture);
+  const pushed = await command(
     config,
     ['git', '-c', 'push.recurseSubmodules=no', 'push', destination, `HEAD:${fixture.branch}`],
     fixture.dir,
-    authEnvironment(destination, fixture.pushToken, [`X-Scope-Push-Intent: ${intent.token}`]),
+    authEnvironment(destination, fixture.pushToken),
     started,
   );
+  if (pushed.ok) await followLandedMain(config, fixture);
+  return pushed;
+}
+
+async function followLandedMain(config, fixture) {
+  const source = pushRemoteUrl(endpointFor(config, fixture), fixture);
+  const fetched = await command(config, ['git', 'fetch', '--quiet', source, fixture.branch], fixture.dir, authEnvironment(source, fixture.pushToken));
+  if (!fetched.ok) throw new Error(fetched.error || 'could not follow the landed main');
+  await checkedGit(config, ['reset', '--quiet', '--soft', 'FETCH_HEAD'], fixture.dir);
 }
 
 async function gitFetch(config, pair, scheduledAt = performance.now(), routeKey = null) {
@@ -719,15 +709,6 @@ function apiJson(config, path, options = {}) {
 function sample(ok, started, status, bytes, error, ttfbMs = null) {
   const durationMs = performance.now() - started;
   return { ok, durationMs, completionMs: durationMs, ttfbMs: ttfbMs ?? durationMs, status, bytes, error };
-}
-
-export function toggleBenchmarkVisibilityRule(repoConfig) {
-  const config = structuredClone(repoConfig);
-  const path = '/load-files/**';
-  const index = config.files.rules.findIndex((rule) => rule.path === path);
-  if (index === -1) config.files.rules.push({ path, zone: config.files.default });
-  else config.files.rules.splice(index, 1);
-  return config;
 }
 
 export function consistencyStats(samples) {

@@ -204,3 +204,31 @@ async fn native_history_survives_both_maintenance_paths_by_default() {
     );
     assert_eq!(native.prune_public().await.floor_seq, 1);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn requests_merged_at_the_same_time_all_land() {
+    let native = native().await;
+    native.seed_main().await;
+    let mut requests = Vec::new();
+    for index in 0..8 {
+        let id = native
+            .start_request_id(&owner(), &format!("merge-{index}"), "private")
+            .await;
+        let path = format!("/merged-{index}");
+        native
+            .revise_files(("private", &owner()), &id, &[(&path, path.as_bytes())])
+            .await;
+        native.submit(&owner(), &id).await;
+        requests.push((id, path));
+    }
+    let merges = requests.iter().map(|(id, _)| native.merge_request(id));
+    for (status, body) in futures_util::future::join_all(merges).await {
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    for (_, path) in &requests {
+        assert_eq!(
+            native.main_file(path).await.as_deref(),
+            Some(path.as_bytes())
+        );
+    }
+}

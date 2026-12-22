@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 import { randomBytes } from 'node:crypto';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
-import { fetchRefspec, fetchedTipError, readerRef } from './agent-fetch.mjs';
+import { fetchRefspec, fetchedTipError, readerRef, requestRef } from './agent-fetch.mjs';
 import { agentBranchName, parseMarks, slug, writeAgentHistoryStream, writeSeedStream } from './agent-fixtures.mjs';
-import { configuration, mergeBatchSize } from './agent-load-config.mjs';
+import { configuration, exceedsErrorBudget, mergeBatchSize } from './agent-load-config.mjs';
 import { nativeFetchAndVerify, nativePushNext, prepareNativeAgents, seedNativeMain } from './agent-native.mjs';
 import { latencySummary, persistReport, reportPath, stageRow } from './agent-load-report.mjs';
 import { apiJson, authEnvironment, ready, repoPath } from './api-client.mjs';
@@ -51,6 +51,10 @@ async function main() {
   } finally {
     report.cleanup = await cleanup.run();
     if (report.cleanup.failed.length || context.interrupted) process.exitCode = 1;
+    if (exceedsErrorBudget(report.stages, config.maxErrorRate)) {
+      console.error(`a stage failed more than ${config.maxErrorRate * 100}% of its operations or completed none`);
+      process.exitCode = 1;
+    }
     report.completedAt = new Date().toISOString();
     await persistReport(report, path);
     console.log(`results: ${path}`);
@@ -75,7 +79,8 @@ async function openRepository(context, cleanup, root, report) {
     });
     repository = describeRepository(config, created.repo.owner_handle, created.repo.name, new URL(created.init.git_remote_url).pathname);
     cleanup.repository({ owner: repository.owner, repo: repository.name });
-    report.seed = await seedMain(context, repository, root, base);
+    report.seed = await seedMain(context, repository, root);
+    await git(['clone', '-q', '--bare', repository.pushUrl, base], { cwd: root, env: authEnvironment(repository.pushUrl, config.token) });
   }
   repository.mainOid = await git(['rev-parse', 'refs/heads/main'], { cwd: base });
   repository.base = base;
@@ -94,7 +99,7 @@ function describeRepository(config, owner, name, remotePath) {
   };
 }
 
-async function seedMain(context, repository, root, base) {
+async function seedMain(context, repository, root) {
   const { config } = context;
   const seedDirectory = join(root, 'seed');
   const streamPath = join(root, 'seed.fast-import');
@@ -104,18 +109,12 @@ async function seedMain(context, repository, root, base) {
   await git(['fast-import', '--quiet'], { env: { GIT_DIR: seedDirectory }, stdinPath: streamPath });
   const head = await git(['rev-parse', 'refs/heads/main'], { cwd: seedDirectory });
   const generatedMs = Math.round(performance.now() - started);
-  const repoConfig = await api(config, `${repository.apiPath}/config`);
-  const intent = await api(config, `${repository.apiPath}/push-intents`, {
-    method: 'POST',
-    body: { head_oid: head, base_config_hash: repoConfig.config_hash, config: repoConfig.config, view: repository.view },
-  });
   const pushStarted = performance.now();
   await git(['push', '-q', repository.pushUrl, `${head}:refs/heads/main`], {
     cwd: seedDirectory,
-    env: authEnvironment(repository.pushUrl, config.token, [`X-Scope-Push-Intent: ${intent.token}`]),
+    env: authEnvironment(repository.pushUrl, config.token),
   });
   const pushMs = Math.round(performance.now() - pushStarted);
-  await git(['clone', '-q', '--bare', seedDirectory, base], { cwd: root });
   console.log(`seeded main ${head.slice(0, 12)} with ${config.seedFiles} file(s): generated in ${generatedMs} ms, pushed in ${pushMs} ms`);
   return { existing: false, files: config.seedFiles, fileBytes: config.seedFileBytes, generatedMs, pushMs };
 }
@@ -143,7 +142,27 @@ async function prepareAgents(context, repository, root, report) {
     ms: Math.round(performance.now() - started),
   };
   console.log(`prepared ${agents.length} agents x ${config.commits} commits in ${report.preparation.ms} ms`);
+  const pushStarted = performance.now();
+  await mapConcurrent(agents, config.prepConcurrency, (agent) => pushFirstHead(repository, agent, config.token));
+  report.preparation.openRequests = agents.length;
+  report.preparation.pushMs = Math.round(performance.now() - pushStarted);
+  console.log(`opened ${agents.length} requests with a first push in ${report.preparation.pushMs} ms`);
   return agents;
+}
+
+async function pushFirstHead(repository, agent, token) {
+  for (let attempt = 1; ; attempt += 1) {
+    const result = await pushNext(repository, agent, token);
+    if (result.ok) return;
+    if (attempt === SETUP_PUSH_ATTEMPTS) throw new Error(`first push of ${agent.name} failed ${attempt} times: ${result.error}`);
+    await sleep(SETUP_PUSH_RETRY_MS * 2 ** (attempt - 1));
+  }
+}
+
+async function borrowBase(repository, directory) {
+  await writeFile(join(directory, 'objects', 'info', 'alternates'), `${join(repository.base, 'objects')}\n`);
+  try { await copyFile(join(repository.base, 'shallow'), join(directory, 'shallow')); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
 }
 
 async function prepareAgent(context, repository, root, index) {
@@ -156,16 +175,18 @@ async function prepareAgent(context, repository, root, index) {
   const streamPath = join(root, `agent-${index}.fast-import`);
   const marksPath = join(root, `agent-${index}.marks`);
   await git(['init', '-q', '--bare', directory]);
-  await writeFile(join(directory, 'objects', 'info', 'alternates'), `${join(repository.base, 'objects')}\n`);
+  await borrowBase(repository, directory);
   await writeAgentHistoryStream(streamPath, { name, baseOid: repository.mainOid, commits: config.commits, deltaBytes: config.deltaBytes });
   await git(['fast-import', '--quiet', `--export-marks=${marksPath}`], {
     env: { GIT_DIR: directory }, stdinPath: streamPath,
   });
+  const commits = parseMarks(await readFile(marksPath, 'utf8'), config.commits);
+  const trees = await git(['rev-parse', ...commits.map((oid) => `${oid}^{tree}`)], { env: { GIT_DIR: directory } });
   return {
-    index, name, directory, ref: `refs/heads/${name}`,
+    index, name, directory, ref: requestRef(name),
     requestId: request.request.id,
-    commits: parseMarks(await readFile(marksPath, 'utf8'), config.commits),
-    next: 0, remoteHead: repository.mainOid,
+    commits, trees: trees.split('\n'),
+    next: 0,
     firstAttempts: new Map(), readers: new Map(),
   };
 }
@@ -176,21 +197,13 @@ async function pushNext(repository, agent, token) {
   const started = performance.now();
   if (!agent.firstAttempts.has(oid)) agent.firstAttempts.set(oid, started);
   const result = await attempt(
-    ['-c', 'push.recurseSubmodules=no', 'push', '-q', `--force-with-lease=${agent.ref}:${agent.remoteHead}`, repository.pushUrl, `${oid}:${agent.ref}`],
+    ['-c', 'push.recurseSubmodules=no', 'push', '-q', repository.pushUrl, `+${oid}:${agent.ref}`],
     { env: environment },
   );
   const durationMs = performance.now() - started;
   if (result.ok) {
-    agent.remoteHead = oid;
     agent.next += 1;
     return { ok: true, durationMs, oid, position: agent.next - 1, firstAttemptMs: agent.firstAttempts.get(oid) };
-  }
-  const listing = await attempt(['ls-remote', repository.pushUrl, agent.ref], { env: environment });
-  const remote = listing.stdout.split('\t')[0];
-  if (remote) {
-    agent.remoteHead = remote;
-    const position = agent.commits.indexOf(remote);
-    if (position >= 0) agent.next = position + 1;
   }
   return { ok: false, durationMs, error: result.error };
 }
@@ -200,7 +213,7 @@ async function readerRepository(repository, agent, readerIndex) {
     agent.readers.set(readerIndex, (async () => {
       const directory = join(repository.root, `reader-${agent.index}-${readerIndex}`);
       await git(['init', '-q', '--bare', directory]);
-      await writeFile(join(directory, 'objects', 'info', 'alternates'), `${join(repository.base, 'objects')}\n`);
+      await borrowBase(repository, directory);
       return directory;
     })());
   }
@@ -220,7 +233,7 @@ async function fetchAndVerify(context, repository, agent, push, readerIndex) {
     );
     const fetchMs = performance.now() - started;
     const reader = (args) => attempt(args, { env: { GIT_DIR: directory } });
-    const error = fetched.ok ? await fetchedTipError(reader, localRef, push.oid) : fetched.error;
+    const error = fetched.ok ? await fetchedTipError(reader, localRef, agent.trees, push.position) : fetched.error;
     const verifiedMs = performance.now();
     sample = {
       fetch: { ok: !error, durationMs: fetchMs, ...(error && { error }) },
@@ -275,27 +288,12 @@ async function runPushStages(context, repository, agents, report) {
 
 async function runMergeStages(context, repository, agents, report) {
   const { config } = context;
-  const pushStarted = performance.now();
-  const pushed = [];
-  await mapConcurrent(agents, config.prepConcurrency, async (agent) => {
-    for (let attempt = 1; ; attempt += 1) {
-      const result = await pushNext(repository, agent, config.token);
-      if (result.ok || agent.next > 0) {
-        pushed.push(agent);
-        return;
-      }
-      if (attempt === SETUP_PUSH_ATTEMPTS) {
-        console.log(`push failed for ${agent.name} after ${attempt} attempts: ${result.error}`);
-        return;
-      }
-      await sleep(SETUP_PUSH_RETRY_MS * 2 ** (attempt - 1));
-    }
-  });
   const submitStarted = performance.now();
   const ready = [];
-  await mapConcurrent(pushed, config.prepConcurrency, async (agent) => {
+  await mapConcurrent(agents, config.prepConcurrency, async (agent) => {
     try {
-      await api(config, `${repository.apiPath}/requests/${agent.requestId}/submit`, { method: 'POST', body: {} });
+      const submitted = await api(config, `${repository.apiPath}/requests/${agent.requestId}/submit`, { method: 'POST', body: {} });
+      agent.headOid = submitted.request.change.head_oid;
       ready.push(agent);
     } catch (error) {
       console.log(`submit failed for ${agent.name}: ${message(error).slice(0, 200)}`);
@@ -303,10 +301,9 @@ async function runMergeStages(context, repository, agents, report) {
   });
   report.preparation = {
     ...report.preparation,
-    pushedHeads: pushed.length, pushMs: Math.round(submitStarted - pushStarted),
     submitted: ready.length, submitMs: Math.round(performance.now() - submitStarted),
   };
-  console.log(`pushed ${pushed.length} request heads in ${report.preparation.pushMs} ms, submitted ${ready.length} in ${report.preparation.submitMs} ms`);
+  console.log(`submitted ${ready.length} requests in ${report.preparation.submitMs} ms`);
   ready.sort((left, right) => left.index - right.index);
   let cursor = 0;
   for (const concurrency of config.stages) {
@@ -320,7 +317,7 @@ async function runMergeStages(context, repository, agents, report) {
       const operationStarted = performance.now();
       try {
         await api(config, `${repository.apiPath}/requests/${agent.requestId}/merge`, {
-          method: 'POST', body: { expected_head_oid: agent.remoteHead },
+          method: 'POST', body: { expected_head_oid: agent.headOid },
         });
         samples.push({ ok: true, durationMs: performance.now() - operationStarted });
       } catch (error) {
