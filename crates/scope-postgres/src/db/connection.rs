@@ -66,7 +66,7 @@ pub(super) async fn connect_postgres_store_with_options(
         config.max_connections,
     )
     .await?;
-    if let Err(error) = crate::migrations::assert_exact_state(&db).await {
+    if let Err(error) = crate::migrations::assert_runnable_state(&db).await {
         db.close().await?;
         return Err(error.into());
     }

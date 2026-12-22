@@ -6,7 +6,7 @@ use sea_orm::Database;
 impl AdminStore {
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "readiness_check"))]
     pub async fn readiness_check(&self) -> Result<(), PostgresError> {
-        crate::migrations::assert_exact_state(self.db.as_ref())
+        crate::migrations::assert_runnable_state(self.db.as_ref())
             .await
             .map_err(PostgresError::from)
     }

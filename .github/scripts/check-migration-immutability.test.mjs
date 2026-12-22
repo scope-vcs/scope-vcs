@@ -15,9 +15,28 @@ const locked = Object.fromEntries(Object.entries(sources).map(([path, contents])
 
 test('unchanged definitions and appended migrations pass', () => {
   assert.deepEqual(checkMigrationSources(sources, locked, locked), []);
-  const next = 'm0148_update_example.rs';
+  const next = 'm0158_breaking_example.rs';
   assert.deepEqual(checkMigrationSources({ ...sources, [next]: 'ALTER TABLE example;' },
     { ...locked, [next]: migrationDigest('ALTER TABLE example;') }, locked), []);
+});
+
+test('a new migration declares whether the running release survives it, and cannot claim so falsely', () => {
+  const append = (next, sql) => checkMigrationSources({ ...sources, [next]: sql }, { ...locked, [next]: migrationDigest(sql) }, locked).join('\n');
+  assert.match(append('m0158_example.rs', 'CREATE TABLE other (id text);'), /name new migrations/);
+  for (const sql of [
+    'CREATE TABLE other (id text NOT NULL REFERENCES example(id) ON DELETE CASCADE, by text REFERENCES users ON DELETE SET NULL);',
+    'ALTER TABLE example ADD COLUMN note text, ADD COLUMN flag boolean NOT NULL DEFAULT false;',
+    'CREATE INDEX example_state ON example (state);',
+  ]) assert.equal(append('m0158_additive_example.rs', sql), '', sql);
+  for (const sql of [
+    'ALTER TABLE example DROP COLUMN state;', 'ALTER TABLE example RENAME COLUMN state TO status;',
+    'ALTER TABLE example ADD COLUMN flag boolean NOT NULL;', 'ALTER TABLE example ALTER COLUMN state SET NOT NULL;',
+    'ALTER TABLE example ADD CONSTRAINT known CHECK (state <> $$x$$);', 'CREATE UNIQUE INDEX one ON example (state);',
+    'CREATE TABLE other (id text REFERENCES example(id));', 'UPDATE example SET state = NULL;', 'manager.drop_table(table)',
+  ]) {
+    assert.match(append('m0158_additive_example.rs', sql), /can break the running release/, sql);
+    assert.equal(append('m0158_breaking_example.rs', sql), '', sql);
+  }
 });
 
 test('editing an applied definition or the frozen baseline fails', () => {
