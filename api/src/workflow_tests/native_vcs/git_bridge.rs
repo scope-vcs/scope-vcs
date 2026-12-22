@@ -1,4 +1,5 @@
 use super::*;
+mod blob_packs;
 mod restore;
 mod stacks;
 

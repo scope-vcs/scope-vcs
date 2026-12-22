@@ -72,6 +72,7 @@ tokio::task_local! {
     pub(crate) static AFTER_CHECKOUT_SNAPSHOT: std::cell::Cell<Option<futures_util::future::BoxFuture<'static, ()>>>;
 }
 
+pub(crate) use git_export::BlobPacks;
 pub(crate) use merge::retargeted_child_conflicts;
 pub(crate) use requests::{child_facts as stack_child_facts, current_policy};
 pub(crate) use slab_reads::SlabReads;

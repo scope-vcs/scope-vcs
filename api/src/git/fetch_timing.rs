@@ -1,13 +1,30 @@
 use axum::{body::Bytes, http::HeaderMap, response::Response};
 use futures_util::{Stream, StreamExt as _};
 use std::{
-    cell::RefCell,
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 use tracing::{Instrument as _, Span};
 
 tokio::task_local! {
-    static FETCH: RefCell<Option<Timing>>;
+    static FETCH: Shared;
+}
+
+#[derive(Clone, Default)]
+struct Shared(Arc<Mutex<Option<Timing>>>);
+
+impl Shared {
+    fn with<T>(&self, change: impl FnOnce(&mut Option<Timing>) -> T) -> T {
+        change(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+struct Finish(Shared);
+
+impl Drop for Finish {
+    fn drop(&mut self) {
+        drop(self.0.with(Option::take));
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -97,8 +114,10 @@ pub(super) async fn trace(headers: &HeaderMap, work: impl Future<Output = Respon
         slabs: 0,
         wire_bytes: None,
     };
+    let shared = Shared(Arc::new(Mutex::new(Some(timing))));
+    let _finish = Finish(shared.clone());
     FETCH
-        .scope(RefCell::new(Some(timing)), async {
+        .scope(shared, async {
             let response = work.await;
             update(|timer| timer.outcome = "early_response");
             response
@@ -109,12 +128,13 @@ pub(super) async fn trace(headers: &HeaderMap, work: impl Future<Output = Respon
 
 fn update(change: impl FnOnce(&mut Timing)) {
     FETCH
-        .try_with(|cell| {
-            if let Some(timer) = cell.borrow_mut().as_mut() {
-                change(timer);
-            }
-        })
+        .try_with(|shared| shared.with(|timing| timing.as_mut().map(change)))
+        .map(drop)
         .unwrap_or_default();
+}
+
+pub(crate) fn inherit<T>(work: impl Future<Output = T>) -> impl Future<Output = T> {
+    FETCH.scope(FETCH.try_with(Shared::clone).unwrap_or_default(), work)
 }
 
 pub(super) fn wire_bytes(bytes: usize) {
@@ -147,7 +167,10 @@ pub(super) fn observe_first_byte<S, E>(stream: S) -> impl Stream<Item = Result<B
 where
     S: Stream<Item = Result<Bytes, E>>,
 {
-    let mut timing = FETCH.try_with(RefCell::take).ok().flatten();
+    let mut timing = FETCH
+        .try_with(|shared| shared.with(Option::take))
+        .ok()
+        .flatten();
     if let Some(timer) = &mut timing {
         timer.enter(Phase::UploadPack);
         timer.outcome = "closed_before_data";
