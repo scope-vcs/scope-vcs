@@ -42,7 +42,8 @@
       "os": "macos",
       "arch": "arm64",
       "label": "macOS Apple Silicon",
-      "runner": "macos-15",
+      "runner": "macos-26",
+      "retry_runner": "macos-15",
       "executable": "scope",
       "builder": "cargo",
       "smoke": true

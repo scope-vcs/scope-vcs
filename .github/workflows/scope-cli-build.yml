@@ -99,7 +99,7 @@ jobs:
       CROSS_CONFIG: ${{ github.workspace }}/Cross.toml
     needs: prepare
     if: inputs.validate_targets
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ github.run_attempt == 2 && matrix.retry_runner || matrix.runner }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
