@@ -165,6 +165,7 @@ export function PresentationView({ focusedDiscussionId, presentation, preview, s
           request={request}
           standard={standard}
           toggleView={parsed ? toggleView : undefined}
+          enlargeDemo={featured && playback.playing ? () => playback.setEnlarged(true) : undefined}
           stopDemo={featured && playback.playing ? playback.stop : undefined}
           discussionOpen={open}
           onDiscussion={() => open ? setExpanded(false) : revealDiscussion(false)}

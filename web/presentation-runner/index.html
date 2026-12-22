@@ -24,6 +24,9 @@ if (self !== parent && self.origin === 'null') {
     document.addEventListener('click', e => {
       if (e.target.closest?.('a,area')) e.preventDefault()
     }, true)
+    addEventListener('keydown', e => {
+      if (e.key === 'Escape' && !e.defaultPrevented) port.postMessage('escape')
+    })
     const demo = new DOMParser().parseFromString(source, 'text/html')
     document.head.append(...demo.head.querySelectorAll('style'))
     document.body.replaceWith(demo.body)

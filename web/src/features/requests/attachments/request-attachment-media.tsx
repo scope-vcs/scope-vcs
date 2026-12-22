@@ -3,10 +3,12 @@ import type {
   RequestAttachmentResponse,
 } from '@/api/types.generated'
 import { Button } from '@/components/ui/button'
+import { PopOut } from '@/components/ui/pop-out'
 import { formatBytes } from '@/lib/format-bytes'
+import { cn } from '@/lib/utils'
 import { resourceErrorMessage } from '@/lib/use-cached-resource'
 import { useClerk } from '@clerk/tanstack-react-start'
-import { CircleAlert, Download, ImageIcon, LoaderCircle, Play, RotateCcw, X } from 'lucide-react'
+import { CircleAlert, Download, ImageIcon, LoaderCircle, Maximize2, Play, RotateCcw, X } from 'lucide-react'
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { repoResourceKey } from '../../repo-detail/repo-resource'
 import { useRequestAttachments } from './request-attachment-context'
@@ -55,6 +57,7 @@ function ReadyAttachment({
   priority: boolean
 }) {
   const [open, setOpen] = useState(false)
+  const [enlarged, setEnlarged] = useState(false)
   const [failed, setFailed] = useState(false)
   const { attempt, handleError, retry } = useMediaSessionRetry(() => setFailed(false), () => setFailed(true))
   const video = attachment.kind === 'Video'
@@ -101,31 +104,40 @@ function ReadyAttachment({
         <figure className="mt-2 min-w-0 rounded-md bg-muted/40 p-3">
           <div className="mb-2 flex items-center justify-between gap-2">
             <span className="min-w-0 text-sm font-semibold [overflow-wrap:anywhere]">{attachment.filename}</span>
-            <Button aria-label={`Close ${attachment.filename}`} onClick={close} size="icon-sm" type="button" variant="ghost">
-              <X />
-            </Button>
+            <span className="flex shrink-0">
+              <Button aria-label={`Enlarge ${attachment.filename}`} onClick={() => setEnlarged(true)} size="icon-sm" title="Enlarge" type="button" variant="ghost">
+                <Maximize2 />
+              </Button>
+              <Button aria-label={`Close ${attachment.filename}`} onClick={close} size="icon-sm" type="button" variant="ghost">
+                <X />
+              </Button>
+            </span>
           </div>
-          {video ? (
-            <VideoAttachment attachment={attachment} label={alt} poster={preview} />
-          ) : !derivative || !preview ? (
-            <AttachmentStatus icon={<CircleAlert />}>Photo preview is unavailable.</AttachmentStatus>
-          ) : failed ? (
-            <AttachmentStatus icon={<CircleAlert />}>
-              Couldn’t load image.
-              <Button onClick={retry} size="sm" type="button" variant="secondary">Retry</Button>
-            </AttachmentStatus>
-          ) : (
-            <img
-              alt={alt}
-              className="mx-auto max-h-[75dvh] max-w-full object-contain"
-              decoding="async"
-              height={derivative.height ?? undefined}
-              key={attempt}
-              onError={handleError}
-              src={preview}
-              width={derivative.width ?? undefined}
-            />
-          )}
+          <PopOut label={attachment.filename} onOpenChange={setEnlarged} open={enlarged}>
+            {video ? (
+              <VideoAttachment attachment={attachment} label={alt} poster={preview} />
+            ) : !derivative || !preview ? (
+              <AttachmentStatus icon={<CircleAlert />}>Photo preview is unavailable.</AttachmentStatus>
+            ) : failed ? (
+              <AttachmentStatus icon={<CircleAlert />}>
+                Couldn’t load image.
+                <Button onClick={retry} size="sm" type="button" variant="secondary">Retry</Button>
+              </AttachmentStatus>
+            ) : (
+              <img
+                alt={alt}
+                className={cn('mx-auto max-h-[75dvh] max-w-full cursor-zoom-in object-contain group-open/pop-out:h-auto group-open/pop-out:cursor-auto group-open/pop-out:max-h-none', largestWidthInPopOut)}
+                decoding="async"
+                height={derivative.height ?? undefined}
+                key={attempt}
+                onClick={() => setEnlarged(true)}
+                onError={handleError}
+                src={preview}
+                style={ratioStyle(derivative.width, derivative.height)}
+                width={derivative.width ?? undefined}
+              />
+            )}
+          </PopOut>
           <AttachmentCaption attachment={attachment} />
         </figure>
       )}
@@ -169,7 +181,7 @@ function VideoAttachment({
 
   return (
     <div
-      className="relative mx-auto max-w-full overflow-hidden rounded bg-black"
+      className={cn('relative mx-auto w-(--inline-width) max-w-full overflow-hidden rounded bg-black', largestWidthInPopOut)}
       style={frameStyle(playback.width ?? attachment.video?.width, playback.height ?? attachment.video?.height)}
     >
       {failed ? (
@@ -347,19 +359,18 @@ function AttachmentStatus({ children, icon }: { children: ReactNode; icon: React
   return <div className="my-3 flex flex-wrap items-center gap-2 border-y border-border py-3 text-sm text-muted-foreground">{icon}<span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">{children}</span></div>
 }
 
-function frameStyle(
-  width: number | null | undefined,
-  height: number | null | undefined,
-): CSSProperties {
-  if (width && width > 0 && height && height > 0) {
-    return {
-      aspectRatio: `${width} / ${height}`,
-      width: `min(100%, ${width}px, calc(38rem * ${width} / ${height}))`,
-    }
-  }
+const largestWidthInPopOut = 'group-open/pop-out:w-[min(100vw-2rem,(100dvh-4.75rem)*var(--media-ratio))]'
+
+function ratioStyle(width: number | null | undefined, height: number | null | undefined) {
+  return { '--media-ratio': width && height ? width / height : 16 / 9 } as CSSProperties
+}
+
+function frameStyle(width: number | null | undefined, height: number | null | undefined) {
   return {
-    aspectRatio: '16 / 9',
-  }
+    ...ratioStyle(width, height),
+    '--inline-width': width && height ? `min(${width}px, 38rem * var(--media-ratio))` : '100%',
+    aspectRatio: 'var(--media-ratio)',
+  } as CSSProperties
 }
 
 function attachmentMediaBase(params: RequestParams, attachmentId: string) {
