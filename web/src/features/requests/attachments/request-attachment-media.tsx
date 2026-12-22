@@ -12,10 +12,7 @@ import { CircleAlert, Download, ImageIcon, LoaderCircle, Maximize2, Play, Rotate
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { repoResourceKey } from '../../repo-detail/repo-resource'
 import { useRequestAttachments } from './request-attachment-context'
-import {
-  requestAttachmentResource,
-  requestAttachmentResourceIdentity,
-} from './request-attachment-resource'
+import { retainRetriedAttachment } from './request-attachment-resource'
 import type { RequestParams } from '@/api/types'
 
 const SESSION_REFRESH_COOLDOWN_MS = 60_000
@@ -315,12 +312,7 @@ function AttachmentNotReady({ attachment }: { attachment: RequestAttachmentRespo
       attachment_id: attachment.id,
       operation_id: crypto.randomUUID(),
     }).then((updated) => {
-      const identity = requestAttachmentResourceIdentity(environment.accessScope, environment.requestId)
-      const current = requestAttachmentResource.peek(identity)
-      if (current) requestAttachmentResource.write(identity, {
-        ...current,
-        attachments: current.attachments.map((value) => value.id === updated.id ? updated : value),
-      })
+      retainRetriedAttachment(environment.accessScope, environment.requestId, updated)
     }).catch((error: unknown) => {
       setRetryError(resourceErrorMessage(error, 'Processing could not be retried.'))
     }).finally(() => setRetrying(false))

@@ -45,6 +45,10 @@ export function RequestDiscussionWorkbench(props: RequestDiscussionWorkbenchProp
   return discussion.status === 'failed' ? props.unavailable : props.pending
 }
 
+function pushIdentityAcrossRepeatedHeads({ head_oid, pushed_at_unix }: NonNullable<RequestDiscussionWorkbenchProps['request']['change']>) {
+  return `${head_oid}@${pushed_at_unix ?? ''}`
+}
+
 function RetainedRequestDiscussion({
   actions,
   actor,
@@ -59,7 +63,8 @@ function RetainedRequestDiscussion({
     actor,
     cacheKey,
     params,
-    requestHead: request.change?.head_oid ?? null,
+    requestActivityVersion: request.activity_version,
+    latestPush: request.change && pushIdentityAcrossRepeatedHeads(request.change),
     state,
   })
   const [activeComposer, setActiveComposer] = useState<string | null>(null)

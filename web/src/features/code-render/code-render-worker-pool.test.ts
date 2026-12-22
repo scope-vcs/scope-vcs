@@ -11,6 +11,7 @@ const workerCode = `
     if (input.text === 'spin') while (true) {}
     if (input.text === 'crash') throw new Error('fixture crash');
     if (input.text === 'exit') process.exit(0);
+    if (input.text === 'crash later') setTimeout(() => { throw new Error('fixture crash') }, 60);
     setTimeout(() => parentPort.postMessage({
       kind: 'html', html: threadId + ':' + (++count)
     }), 20);
@@ -70,6 +71,22 @@ test('terminates timed out, canceled and failed tasks and replaces their workers
   }
   assert.equal((await render(input(), UNPRESSURED_DEADLINE_MS)).kind, 'html')
   assert.equal(workers.length, 5)
+})
+
+test('a worker that crashes while idle gets no more work before its exit is reported', async (t) => {
+  const workers: Worker[] = []
+  const render = createCodeRenderWorkerPool(() => {
+    const worker = new Worker(workerCode, { eval: true })
+    workers.push(worker)
+    return worker
+  }, 2)
+  t.after(() => Promise.all(workers.map((worker) => worker.terminate())))
+  await render(input('crash later'), UNPRESSURED_DEADLINE_MS)
+  const next = await new Promise((resolve, reject) => {
+    workers[0]?.once('error', () => { render(input(), UNPRESSURED_DEADLINE_MS).then(resolve, reject) })
+  })
+  assert.equal((next as { kind: string }).kind, 'html')
+  assert.equal(workers.length, 2)
 })
 
 test('separates bounded worker startup from the render deadline', async (t) => {

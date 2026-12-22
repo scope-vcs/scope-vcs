@@ -4,8 +4,7 @@ import { useCachedResource } from '@/lib/use-cached-resource'
 import { loadHistoryPage } from '@/routes/-repo-history-actions'
 import { requestBacklogPageLoader, requestQueueLoaders } from '@/routes/-request-workspace-actions'
 import { useCallback, useMemo } from 'react'
-import { appendHistoryPage } from '../history/history-pagination'
-import { historyFeedResource } from '../history/history-resource-cache'
+import { historyFeedResource, loadMoreHistory } from '../history/history-resource-cache'
 import { repoResourceKey } from '../repo-detail/repo-resource'
 import { loadMoreRequestBacklog, requestBacklogIdentity } from '../requests/backlog/request-backlog-resource'
 import { useRequestBacklog } from '../requests/backlog/use-request-backlog'
@@ -92,17 +91,7 @@ export function useRepositorySearchResults({
   }
 
   async function loadOlderHistory() {
-    if (!historyIdentity) return
-    const snapshot = historyFeedResource.getSnapshot(historyIdentity)
-    const before = snapshot.value?.next_cursor
-    if (!snapshot.value || !before) return
-    const page = await loadHistory(before)
-    historyFeedResource.writeIfUnchanged(
-      historyIdentity,
-      snapshot,
-      appendHistoryPage(snapshot.value, page, before),
-      snapshot.version ?? '',
-    )
+    if (historyIdentity) await loadMoreHistory(historyIdentity, loadHistory)
   }
 
   return {

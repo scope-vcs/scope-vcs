@@ -6,6 +6,7 @@ import { resourceErrorMessage, useCachedResource } from '../../../lib/use-cached
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useRef,
 } from 'react'
 import {
@@ -26,6 +27,7 @@ import {
   mergeDiscussion,
   orderedDiscussions,
   reconcileDiscussionMutation,
+  restoreDiscussionUnread,
   type DiscussionCollection,
 } from './request-discussion-model'
 import type {
@@ -68,14 +70,16 @@ export function useRequestDiscussionStore({
   actor,
   cacheKey: key,
   params,
-  requestHead,
+  requestActivityVersion,
+  latestPush,
   state,
 }: {
   actions: RequestDiscussionActions
   actor: RequestActorSummaryResponse
   cacheKey: string
   params: RequestParams
-  requestHead: string | null
+  requestActivityVersion: number
+  latestPush: string | null
   state: RequestDiscussionState
 }) {
   const { collection, epoch, error, loadingMore } = state
@@ -123,10 +127,11 @@ export function useRequestDiscussionStore({
       setLoadingMore(false)
     }
   }, [epoch, key, read, setError, setLoadingMore, updateCollection])
+  const activityVersion = useEffectEvent(() => requestActivityVersion)
   useEffect(() => {
-    if (requestHead === null) return
-    void syncRequestDiscussionProjections(key, epoch, requestHead, (page) => actions.load({ ...params, ...page }))
-  }, [actions, epoch, key, params, requestHead])
+    if (latestPush === null) return
+    void syncRequestDiscussionProjections(key, epoch, { activityVersion: activityVersion(), push: latestPush }, (page) => actions.load({ ...params, ...page }))
+  }, [actions, epoch, key, params, latestPush])
 
   const onRepoChange = useCallback(
     (event: RepoChangeEvent) => {
@@ -242,20 +247,7 @@ export function useRequestDiscussionStore({
           through_position: discussion.last_activity_position,
         })
       } catch {
-        updateCollection((current) => {
-          const existing = current.byId.get(discussion.id)
-          if (
-            !existing ||
-            existing.last_activity_position !==
-              discussion.last_activity_position
-          ) {
-            return current
-          }
-          return mergeDiscussion(current, {
-            ...existing,
-            unread_count: discussion.unread_count,
-          })
-        })
+        updateCollection((current) => restoreDiscussionUnread(current, discussion))
       }
     },
     [actions, params, updateCollection],
