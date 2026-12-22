@@ -37,9 +37,9 @@ impl RuntimeBudgetConfig {
             positive(name, default).map(|secs| Duration::from_secs(secs as u64))
         };
         Ok(Self {
-            receive_pack_concurrency: positive("SCOPE_GIT_RECEIVE_PACK_CONCURRENCY", 8)?,
+            receive_pack_concurrency: positive("SCOPE_GIT_RECEIVE_PACK_CONCURRENCY", 16)?,
             upload_pack_concurrency: positive("SCOPE_GIT_UPLOAD_PACK_CONCURRENCY", 16)?,
-            native_vcs_write_concurrency: positive("SCOPE_NATIVE_VCS_WRITE_CONCURRENCY", 4)?,
+            native_vcs_write_concurrency: positive("SCOPE_NATIVE_VCS_WRITE_CONCURRENCY", 16)?,
             native_vcs_read_concurrency: positive("SCOPE_NATIVE_VCS_READ_CONCURRENCY", 16)?,
             git_command_timeout: secs("SCOPE_GIT_COMMAND_TIMEOUT_SECS", 30)?,
             git_transfer_limits: GitTransferLimits {

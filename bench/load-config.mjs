@@ -81,10 +81,10 @@ export function configuration() {
 }
 
 export const DEFAULT_API_PERMIT_LIMITS = Object.freeze({
-  receivePack: 8,
+  receivePack: 16,
   uploadPack: 16,
   objectStore: 32,
-  nativeVcsWrite: 4,
+  nativeVcsWrite: 16,
   nativeVcsRead: 16,
 });
 

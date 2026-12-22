@@ -1,5 +1,6 @@
 use super::{
     access::NativeRepo,
+    keyed_locks::KeyedLocks,
     objects::{References, ZoneObjects},
     storage::{self, StagedObjects},
     write::{notify_repo_change, random_change_id, unix_now},
@@ -12,8 +13,8 @@ use scope_postgres::{
 };
 use scope_vcs::{DeltaOp, ObjectId, ZoneManifest};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
-    sync::{Arc, OnceLock, Weak},
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, OnceLock},
 };
 use tokio::sync::Mutex;
 
@@ -32,18 +33,8 @@ impl NativeRepo {
 }
 
 pub(crate) fn repo_rebuild_lock(repo_id: &str) -> Arc<Mutex<()>> {
-    static LOCKS: OnceLock<std::sync::Mutex<HashMap<String, Weak<Mutex<()>>>>> = OnceLock::new();
-    let mut locks = LOCKS
-        .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(existing) = locks.get(repo_id).and_then(Weak::upgrade) {
-        return existing;
-    }
-    locks.retain(|_, lock| lock.strong_count() > 0);
-    let lock = Arc::new(Mutex::new(()));
-    locks.insert(repo_id.to_string(), Arc::downgrade(&lock));
-    lock
+    static LOCKS: OnceLock<KeyedLocks> = OnceLock::new();
+    LOCKS.get_or_init(KeyedLocks::default).get(repo_id)
 }
 
 enum RebuildError {

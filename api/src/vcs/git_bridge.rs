@@ -344,22 +344,17 @@ async fn export_with_requests(
 ) -> Result<ExportedRepo, ApiError> {
     fetch_timing::phase(Phase::Metadata);
     let tips = request_tips(state, repo, viewer, refs).await?;
-    let target = repo.git_anchor_target();
-    let config = || (repo.repo_config.clone(), &repo.view);
-    let exported = git_export::export_anchored(state, target, config(), &tips, haves).await?;
-    if !git_export::record_anchors(state, target, &exported).await? {
-        return Ok(exported);
+    match haves {
+        None => git_export::list_refs(state, repo, tips).await,
+        Some(_) => git_export::export_recorded(state, repo, &tips, haves).await,
     }
-    tracing::info!(view = %repo.view, "another export anchored this state first; re-exporting");
-    let exported = git_export::export_anchored(state, target, config(), &tips, haves).await?;
-    git_export::record_anchors(state, target, &exported).await?;
-    Ok(exported)
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum GitRead {
     List(RequestRefs),
     Fetch {
+        wants: BTreeSet<String>,
         anchor_hints: Vec<String>,
         negotiation: Option<MainNegotiation>,
     },
@@ -371,22 +366,33 @@ pub(crate) async fn export_for_read(
     wanted: GitRead,
 ) -> Result<ExportedRepo, ApiError> {
     let viewer = (&reader.access, reader.viewer_user_id.as_deref());
-    let (refs, haves) = match wanted {
-        GitRead::List(refs) => (refs, None),
+    let repo = &reader.repo;
+    let (wants, haves) = match wanted {
+        GitRead::List(refs) => {
+            return export_with_requests(state, repo, viewer, (&refs, None)).await;
+        }
         GitRead::Fetch {
+            wants,
             anchor_hints,
             negotiation,
         } => {
             if let Some(round) = negotiation
                 && let Some(exported) =
-                    git_export::negotiate_main(state, &reader.repo, &round, &anchor_hints).await?
+                    git_export::negotiate_main(state, repo, &round, &anchor_hints).await?
             {
                 return Ok(exported);
             }
-            (RequestRefs::Every, Some(anchor_hints))
+            (wants, anchor_hints)
         }
     };
-    export_with_requests(state, &reader.repo, viewer, (&refs, haves.as_deref())).await
+    fetch_timing::phase(Phase::Metadata);
+    let tips = if git_export::wants_only_main(state, repo, &wants, &haves).await? {
+        Vec::new()
+    } else {
+        let every = request_tips(state, repo, viewer, &RequestRefs::Every).await?;
+        git_export::narrowed(state, repo, every, (&wants, &haves)).await?
+    };
+    git_export::export_recorded(state, repo, &tips, Some(&haves)).await
 }
 
 pub(crate) async fn export_for_push(

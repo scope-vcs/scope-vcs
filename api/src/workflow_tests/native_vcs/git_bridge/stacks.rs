@@ -2,7 +2,7 @@ use super::*;
 use serde_json::json;
 
 impl ViewRepo {
-    async fn start_stacked_on(&self, parent_id: &str, name: &str) -> String {
+    pub(super) async fn start_stacked_on(&self, parent_id: &str, name: &str) -> String {
         let native = &self.native;
         native.submit(&owner(), parent_id).await;
         let parent = native

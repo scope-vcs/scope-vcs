@@ -15,6 +15,8 @@ use scope_postgres::db::{NativeChange, NativeExportSnapshot, native_state_key};
 use scope_vcs::{DeltaOp, ObjectId, ZoneEntry};
 use std::collections::BTreeMap;
 
+pub(super) type BaseTrees = BTreeMap<String, Option<Tree>>;
+
 enum Parent {
     Commit(Option<usize>),
     Snapshot(Planned),
@@ -330,7 +332,7 @@ pub(super) async fn tree_at(
 pub(super) async fn plan_request(
     state: &AppState,
     repo: &NativeRepo,
-    (plan, snapshot, anchors): (&Plan, &NativeExportSnapshot, &Anchors),
+    (plan, snapshot, anchors, trees): (&Plan, &NativeExportSnapshot, &Anchors, &mut BaseTrees),
     tip: &RequestTip,
     stacked_on: Option<&RequestTip>,
 ) -> Result<Option<PlannedRequest>, ApiError> {
@@ -361,8 +363,15 @@ pub(super) async fn plan_request(
 
     let base = normalized(repo, tip.base());
     let parent = plan.base_of(&base);
-    let tree = if stacked_on.is_some() || parent.is_none_or(|p| plan.is_existing(p)) {
-        let Some(tree) = tree_at(state, repo, snapshot, (git_ref, &base)).await? else {
+    let tree = if stacked_on.is_some()
+        || parent.is_none_or(|p| plan.is_existing(p) && !plan.rebuilds(p))
+    {
+        let key = native_state_key(&base);
+        if !trees.contains_key(&key) {
+            let tree = tree_at(state, repo, snapshot, (git_ref, &base)).await?;
+            trees.insert(key.clone(), tree);
+        }
+        let Some(tree) = trees.get(&key).cloned().flatten() else {
             return Ok(None);
         };
         Some(tree)

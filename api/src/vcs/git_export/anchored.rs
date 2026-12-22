@@ -1,6 +1,7 @@
 use super::{
     Anchor, Anchors, BARE_REPO, Chain, ExportedRepo, MAIN_GIT_REF, MAX_EXPORT_CHANGES, MainAnchor,
-    MainNegotiation, RequestTip, ZoneSeqs, commit_objects, export, fast_import, repo_dir,
+    MainNegotiation, RequestTip, ZoneSeqs, commit_objects, export, fast_import, refs_conflict,
+    repo_dir, stack_depth, tip_index::TipParents,
 };
 use crate::{
     error::ApiError,
@@ -17,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const CHAIN_WINDOW: usize = MAX_EXPORT_CHANGES / 2;
 const MAX_CHAIN: usize = 1024;
+const MAX_PARALLEL_TIP_BUILD: usize = 16;
 
 fn main_anchor(found: &NativeGitAnchor) -> MainAnchor {
     MainAnchor {
@@ -89,6 +91,7 @@ async fn advertised(
     state: &AppState,
     repo: &NativeRepo,
     found: &NativeGitAnchors,
+    tips: Vec<(String, Anchor)>,
 ) -> Result<Option<ExportedRepo>, ApiError> {
     let chain = chain_of(&found.chain);
     let Some(latest) = chain.first() else {
@@ -111,7 +114,7 @@ async fn advertised(
     let timeout = state.runtime_budgets.git_command_timeout();
     fetch_timing::path("anchors");
     fetch_timing::phase(Phase::Materialize);
-    crate::git::run_blocking(move || fast_import::advertise(&path, anchors, timeout)).await?;
+    crate::git::run_blocking(move || fast_import::advertise(&path, anchors, tips, timeout)).await?;
     fetch_timing::phase(Phase::Metadata);
     Ok(Some(ExportedRepo {
         repo: dir.path().join(BARE_REPO),
@@ -138,6 +141,253 @@ impl NativeRepo {
             scope: NativeAnchorScope::View(self.view.as_str()),
         }
     }
+}
+
+async fn view_anchors(
+    state: &AppState,
+    repo: &NativeRepo,
+    bases: &[ZoneSeqs],
+    haves: &[String],
+) -> Result<NativeGitAnchors, ApiError> {
+    ensure_current_policy(state, repo).await?;
+    let target = repo.git_anchor_target();
+    Ok(state
+        .metadata
+        .native_vcs()
+        .git_anchors(target, query(target.scope, bases, haves))
+        .await?)
+}
+
+struct Known {
+    found: NativeGitAnchors,
+    handles: BTreeMap<String, String>,
+    base_oids: BTreeMap<String, String>,
+    commits: BTreeMap<String, Anchor>,
+}
+
+async fn known_tips(
+    state: &AppState,
+    repo: &NativeRepo,
+    tips: &[RequestTip],
+    haves: &[String],
+) -> Result<Known, ApiError> {
+    let bases = tips
+        .iter()
+        .map(|tip| tip.base().clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    let found = view_anchors(state, repo, &bases, haves).await?;
+    let authors = tips
+        .iter()
+        .map(|tip| tip.author_id.clone())
+        .filter(|author| !author.is_empty())
+        .collect::<BTreeSet<_>>();
+    let handles = state
+        .metadata
+        .auth()
+        .users_by_ids(authors)
+        .await?
+        .into_iter()
+        .map(|(id, user)| (id, user.handle))
+        .collect();
+    let base_oids = found
+        .exact
+        .iter()
+        .map(|anchor| (native_state_key(&anchor.zone_seqs), anchor.git_oid.clone()))
+        .collect();
+    let mut known = Known {
+        found,
+        handles,
+        base_oids,
+        commits: BTreeMap::new(),
+    };
+    known.commits = state.request_tips.resolve(&known.parents(repo), tips);
+    Ok(known)
+}
+
+impl Known {
+    fn missing(&self, tips: &[RequestTip]) -> BTreeSet<String> {
+        tips.iter()
+            .map(|tip| tip.revision.request_id.clone())
+            .filter(|id| !self.commits.contains_key(id))
+            .collect()
+    }
+
+    fn parents<'a>(&'a self, repo: &'a NativeRepo) -> TipParents<'a> {
+        TipParents {
+            repo,
+            handles: &self.handles,
+            base_oids: &self.base_oids,
+        }
+    }
+}
+
+fn with_ancestors(tips: &[RequestTip], mut chosen: BTreeSet<String>) -> BTreeSet<String> {
+    let mut pending = chosen.iter().cloned().collect::<Vec<_>>();
+    while let Some(id) = pending.pop() {
+        let tip = tips.iter().find(|tip| tip.revision.request_id == id);
+        if let Some(parent) = tip.and_then(|tip| tip.parent.clone())
+            && chosen.insert(parent.clone())
+        {
+            pending.push(parent);
+        }
+    }
+    chosen
+}
+
+fn listing(tips: &[RequestTip], known: &BTreeMap<String, Anchor>) -> Vec<(String, Anchor)> {
+    let mut ordered = tips.iter().collect::<Vec<_>>();
+    ordered.sort_by_cached_key(|tip| (stack_depth(tip, tips), tip.git_ref.clone()));
+    let mut listed = Vec::<(String, Anchor)>::new();
+    for tip in ordered {
+        let conflicts = refs_conflict(MAIN_GIT_REF, &tip.git_ref)
+            || listed
+                .iter()
+                .any(|(kept, _)| refs_conflict(kept, &tip.git_ref));
+        if let Some(commit) = known.get(&tip.revision.request_id)
+            && !conflicts
+        {
+            listed.push((tip.git_ref.clone(), commit.clone()));
+        }
+    }
+    listed
+}
+
+async fn remember_tips(
+    state: &AppState,
+    (repo, known): (&NativeRepo, &Known),
+    tips: &[RequestTip],
+    exported: &ExportedRepo,
+) -> Result<(), ApiError> {
+    let built = tips
+        .iter()
+        .filter_map(|tip| {
+            let exported = exported.request_tips.get(&tip.revision.request_id)?;
+            Some((tip, exported.oid.clone()))
+        })
+        .collect::<Vec<_>>();
+    let oids = built.iter().map(|(_, oid)| oid.clone()).collect::<Vec<_>>();
+    let path = exported.repo.clone();
+    let timeout = state.runtime_budgets.git_command_timeout();
+    let objects = crate::git::run_blocking(move || {
+        let oids = oids.iter().map(String::as_str).collect::<Vec<_>>();
+        commit_objects(&path, &oids, timeout)
+    })
+    .await?;
+    for ((tip, oid), object) in built.into_iter().zip(objects) {
+        let commit = Anchor { oid, object };
+        state
+            .request_tips
+            .remember(&known.parents(repo), tip, commit);
+    }
+    Ok(())
+}
+
+pub(in crate::vcs) async fn list_refs(
+    state: &AppState,
+    repo: &NativeRepo,
+    tips: Vec<RequestTip>,
+) -> Result<ExportedRepo, ApiError> {
+    let mut known = known_tips(state, repo, &tips, &[]).await?;
+    let lock = state.request_tips.building(repo);
+    let mut building = None;
+    if known.missing(&tips).len() > MAX_PARALLEL_TIP_BUILD {
+        building = Some(lock.lock().await);
+        known.commits = state.request_tips.resolve(&known.parents(repo), &tips);
+    }
+    let unknown = known.missing(&tips);
+    if unknown.is_empty() {
+        drop(building.take());
+        let listed = listing(&tips, &known.commits);
+        if let Some(advertised) = advertised(state, repo, &known.found, listed).await? {
+            return Ok(advertised);
+        }
+    }
+    fetch_timing::reason(if unknown.is_empty() {
+        "ls_refs_no_current_anchor"
+    } else {
+        "ls_refs_request_tips"
+    });
+    let needed = with_ancestors(&tips, unknown);
+    let (built, rest) = tips
+        .into_iter()
+        .partition::<Vec<_>, _>(|tip| needed.contains(&tip.revision.request_id));
+    let exported = export_recorded(state, repo, &built, None).await?;
+    remember_tips(state, (repo, &known), &built, &exported).await?;
+    drop(building);
+    if rest.is_empty() {
+        return Ok(exported);
+    }
+    let tips = built.into_iter().chain(rest).collect::<Vec<_>>();
+    let known = known_tips(state, repo, &tips, &[]).await?;
+    let listed = listing(&tips, &known.commits);
+    match advertised(state, repo, &known.found, listed).await? {
+        Some(advertised) => Ok(advertised),
+        None => export_recorded(state, repo, &tips, None).await,
+    }
+}
+
+pub(in crate::vcs) async fn export_recorded(
+    state: &AppState,
+    repo: &NativeRepo,
+    tips: &[RequestTip],
+    haves: Option<&[String]>,
+) -> Result<ExportedRepo, ApiError> {
+    let target = repo.git_anchor_target();
+    let config = || (repo.repo_config.clone(), &repo.view);
+    let exported = export_anchored(state, target, config(), tips, haves).await?;
+    if !record_anchors(state, target, &exported).await? {
+        return Ok(exported);
+    }
+    tracing::info!(view = %repo.view, "another export anchored this state first; re-exporting");
+    let exported = export_anchored(state, target, config(), tips, haves).await?;
+    record_anchors(state, target, &exported).await?;
+    Ok(exported)
+}
+
+pub(in crate::vcs) async fn wants_only_main(
+    state: &AppState,
+    repo: &NativeRepo,
+    wants: &BTreeSet<String>,
+    haves: &[String],
+) -> Result<bool, ApiError> {
+    if wants.is_empty() {
+        return Ok(false);
+    }
+    let found = view_anchors(state, repo, &[], haves).await?;
+    let main = chain_of(&found.chain)
+        .into_iter()
+        .map(|anchor| anchor.commit.oid)
+        .collect::<BTreeSet<_>>();
+    Ok(wants.is_subset(&main))
+}
+
+pub(in crate::vcs) async fn narrowed(
+    state: &AppState,
+    repo: &NativeRepo,
+    tips: Vec<RequestTip>,
+    (wants, haves): (&BTreeSet<String>, &[String]),
+) -> Result<Vec<RequestTip>, ApiError> {
+    let known = known_tips(state, repo, &tips, haves).await?;
+    let mut missing = wants.clone();
+    for anchor in chain_of(&known.found.chain) {
+        missing.remove(&anchor.commit.oid);
+    }
+    let chosen = known
+        .commits
+        .iter()
+        .filter(|(_, commit)| missing.remove(&commit.oid))
+        .map(|(id, _)| id.clone())
+        .collect::<BTreeSet<_>>();
+    if wants.is_empty() || !missing.is_empty() {
+        return Ok(tips);
+    }
+    let chosen = with_ancestors(&tips, chosen);
+    Ok(tips
+        .into_iter()
+        .filter(|tip| chosen.contains(&tip.revision.request_id))
+        .collect())
 }
 
 pub(in crate::vcs) async fn negotiate_main(
@@ -171,7 +421,7 @@ pub(in crate::vcs) async fn negotiate_main(
         return Ok(None);
     }
     fetch_timing::reason("no_common_commit");
-    let result = advertised(state, repo, &found).await?;
+    let result = advertised(state, repo, &found, Vec::new()).await?;
     if result.is_none() {
         fetch_timing::reason("stale_tip");
     }
@@ -202,19 +452,6 @@ pub(crate) async fn export_anchored(
         .native_vcs()
         .git_anchors(target, query)
         .await?;
-    if haves.is_none()
-        && requests.is_empty()
-        && let Some(exported) = advertised(state, &repo, &found).await?
-    {
-        return Ok(exported);
-    }
-    if haves.is_none() {
-        fetch_timing::reason(if requests.is_empty() {
-            "ls_refs_no_current_anchor"
-        } else {
-            "ls_refs_request_tips"
-        });
-    }
     let mut anchors = anchors_of(&found);
     let exported = export(state, &repo, (requests, &anchors)).await?;
     let main_invalid = exported
