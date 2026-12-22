@@ -35,8 +35,14 @@ if jq -e 'has("maintenanceSha256")' "$prepared_release" >/dev/null; then
     bash deploy/scripts/railway-private-maintenance.sh "$production_environment_id" "$1"
   }
   run_maintenance plan >/dev/null
-  run_maintenance apply
-  run_maintenance verify
+  if [[ "${SCOPE_DEFER_API:-}" != true ]]; then
+    run_maintenance apply
+    run_maintenance verify
+  fi
+fi
+if [[ "${SCOPE_DEFER_API:-}" == true ]]; then
+  echo 'Database, media worker, API and web changes wait for CLI publication.'
+  exit 0
 fi
 
 export RAILWAY_PROJECT_ID="$project_id"
@@ -46,9 +52,6 @@ handover="$(mktemp -d)"
 trap 'rm -rf -- "$handover"' EXIT
 
 for component in "${components[@]}"; do
-  if [[ "${SCOPE_DEFER_API:-}" == true && ( "$component" == api || "$component" == web ) ]]; then
-    continue
-  fi
   service="$(jq -er --arg component "$component" '.services[$component].id' "$manifest_path")"
   artifact_kind="$(jq -er --arg component "$component" '.services[$component].deployment.artifact.kind' "$manifest_path")"
   export SCOPE_DEPLOYMENT_COMPONENT="$component"

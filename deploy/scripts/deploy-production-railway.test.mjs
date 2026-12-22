@@ -106,18 +106,17 @@ test('a release activates only the services its plan selected, and still migrate
   assert.deepEqual([...new Set(result.events.slice(4).map((event) => event.split('|')[0]))], selected);
 });
 
-test('a protocol transition activates the media worker but holds web and API for CLI publication', (t) => {
+test('a protocol transition leaves the database and every service alone until CLI publication', (t) => {
   const prepared = ['media-worker', 'api', 'web'];
   const result = release(t, prepared, {
     selected: [...prepared, 'cli-release'], env: { SCOPE_DEFER_API: 'true' },
   });
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(result.events.slice(0, 4), [
+  assert.deepEqual(result.events, [
     `|railway-artifact.mjs validate prepared.json ${sourceSha} ${prepared.join(' ')}`,
-    ...['plan', 'apply', 'verify'].map(step => `|railway-private-maintenance.sh ${production} ${step}`),
+    `|railway-private-maintenance.sh ${production} plan`,
   ]);
-  assert.ok(result.events.slice(4).every(event => event.startsWith('media-worker|')));
-  assert.deepEqual(result.evidence, ['media-worker']);
+  assert.deepEqual(result.evidence, []);
 });
 
 test('a release without backend images activates without touching the database', (t) => {

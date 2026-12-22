@@ -394,6 +394,7 @@ jobs:
     uses: ./.github/workflows/publish-cli.yml
     with:
       defer_api: ${{ needs.plan.outputs.defer_api == 'true' }}
+      components: ${{ needs.plan.outputs.selected }}
     secrets: inherit
 
   agent-permissions:
