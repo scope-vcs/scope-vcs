@@ -6,6 +6,9 @@ on:
       defer_api:
         type: boolean
         required: true
+      components:
+        type: string
+        required: true
 
 permissions:
   actions: read
@@ -61,6 +64,19 @@ jobs:
           name: prepared-release-${{ github.sha }}
           path: artifacts
 
+      - name: Download maintenance binary
+        if: inputs.defer_api
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: backend-release-${{ github.sha }}
+          path: artifacts
+
+      - name: Extract maintenance binary
+        if: inputs.defer_api
+        run: |
+          mkdir -p artifacts/backend
+          python3 deploy/scripts/extract-railway-release.py backend artifacts/backend-release.tar.gz artifacts/backend
+
       - name: Validate the prepared pair before publishing a protocol change
         if: inputs.defer_api
         env:
@@ -98,7 +114,10 @@ jobs:
       - name: Stage the CLI, switch any deferred API and verify both installers
         env:
           SCOPE_DEFER_API: ${{ inputs.defer_api }}
+          SCOPE_RELEASE_COMPONENTS: ${{ inputs.components }}
+          SCOPE_MAINTENANCE_BINARY: artifacts/backend/scope-maintenance
           RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+          SCOPE_RAILWAY_SSH_PRIVATE_KEY: ${{ secrets.SCOPE_RAILWAY_SSH_PRIVATE_KEY }}
           SCOPE_RAILWAY_REGISTRY_USERNAME: ${{ secrets.RAILWAY_REGISTRY_USERNAME }}
           SCOPE_RAILWAY_REGISTRY_PASSWORD: ${{ secrets.RAILWAY_REGISTRY_PASSWORD }}
         run: node deploy/scripts/activate-cli-release.mjs
