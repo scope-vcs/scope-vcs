@@ -28,6 +28,7 @@ export function createRequestDiscussionSync(
   let stopped = true
   let target = 0
   let lagged = false
+  let asks = 0
   let inFlight: { generation: number; promise: Promise<void> } | null = null
 
   const isActive = (issuedGeneration: number) =>
@@ -78,6 +79,7 @@ export function createRequestDiscussionSync(
       target = Math.max(target, input.target)
     }
     if (input.lagged) lagged = true
+    asks += 1
     if (inFlight?.generation === generation) return inFlight.promise
 
     const issuedGeneration = generation
@@ -92,6 +94,7 @@ export function createRequestDiscussionSync(
   async function drain(issuedGeneration: number) {
     try {
       while (isActive(issuedGeneration)) {
+        const answering = asks
         const after = options.getCollection().snapshotVersion
         const changes = await options.loadChanges(after)
         if (!isActive(issuedGeneration)) return
@@ -104,6 +107,8 @@ export function createRequestDiscussionSync(
         )
         options.setCollection(next)
 
+        const answerMayPredateLatestAsk = asks > answering
+        if (answerMayPredateLatestAsk && (lagged || next.snapshotVersion < target)) continue
         const progressed = changes.through_position > after
         if (changes.has_more && progressed) continue
         if (lagged && changes.discussions.length > 0 && progressed) continue

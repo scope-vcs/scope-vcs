@@ -7,7 +7,10 @@ import {
   collectionFromPage,
   includeFocusedDiscussion,
   insertOptimisticDiscussion,
+  markDiscussionRead,
   mergeDiscussion,
+  mergeRefreshedDiscussionPage,
+  restoreDiscussionUnread,
 } from './request-discussion-model'
 
 test('includes an explicitly focused discussion beyond the first page', () => {
@@ -76,3 +79,17 @@ test('mutation responses do not advance the authoritative catch-up cursor', () =
   assert.equal(patched.byId.get('one')?.last_activity_position, 9)
 })
 
+
+test('a load answered before a discussion was read cannot mark it unread again', () => {
+  const unread = discussion('one', 5, { read_through_position: 4, unread_count: 1 })
+  const beforeRead = discussionPage([unread], 5)
+  const read = markDiscussionRead(collectionFromPage(beforeRead), 'one')
+  assert.equal(mergeRefreshedDiscussionPage(read, beforeRead).byId.get('one')?.unread_count, 0)
+
+  const replied = discussion('one', 6, { read_through_position: 5, unread_count: 1 })
+  assert.equal(mergeDiscussion(read, replied).byId.get('one')?.unread_count, 1, 'new activity is still unread')
+
+  const restored = restoreDiscussionUnread(read, unread)
+  assert.equal(restored.byId.get('one')?.unread_count, 1, 'a read the server refused is undone')
+  assert.equal(markDiscussionRead(restored, 'one').byId.get('one')?.unread_count, 0)
+})

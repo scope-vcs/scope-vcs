@@ -43,7 +43,10 @@ export function createCodeRenderWorkerPool(
       worker = createWorker()
       workers.set(worker, false)
       const created = worker
-      created.on('error', () => { void discard(created).catch(() => {}) })
+      created.on('error', () => {
+        workers.set(created, true)
+        void discard(created).catch(() => {})
+      })
       created.on('exit', () => workers.delete(created))
     }
     workers.set(worker, true)

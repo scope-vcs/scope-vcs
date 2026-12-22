@@ -74,6 +74,17 @@ export function warmRequestAttachments(identity: string, load: (signal: AbortSig
   void requestAttachmentResource.ensure(identity, '', load)
 }
 
+export function retainRetriedAttachment(accessScope: string, requestId: string, updated: RequestAttachmentResponse) {
+  const identity = requestAttachmentResourceIdentity(accessScope, requestId)
+  const current = requestAttachmentResource.peek(identity)
+  if (!current) return
+  requestAttachmentResource.write(identity, {
+    ...current,
+    attachments: current.attachments.map((value) => value.id === updated.id ? updated : value),
+  })
+  refreshRequestAttachments(accessScope, requestId)
+}
+
 export function refreshRequestAttachments(accessScope: string, requestId: string) {
   requestAttachmentResource.invalidate(
     requestAttachmentResourceIdentity(accessScope, requestId),

@@ -1,12 +1,13 @@
 import type { ReviewFileDiff } from '@/api/types'
 import type {
   HistoryEntryDetailResponse,
+  HistoryPageResponse,
   ViewId,
 } from '@/api/types.generated'
 import { createBoundedCache } from '../../lib/bounded-cache'
 import { createRepoResource, repoResourceKey } from '../repo-detail/repo-resource'
 import { onViewerChange } from '../../lib/viewer-state'
-import type { LoadedHistory } from './history-pagination'
+import { appendHistoryPage, type LoadedHistory } from './history-pagination'
 
 const MAX_ENTRY_ENTRIES = 48
 const MAX_ENTRY_BYTES = 4 * 1024 * 1024
@@ -19,6 +20,15 @@ export const historyFeedResource = createRepoResource<LoadedHistory>({
   maxWeight: 2 * 1024 * 1024,
   weightOf: (value) => JSON.stringify(value).length * 2,
 })
+
+export async function loadMoreHistory(key: string, load: (before: string) => Promise<HistoryPageResponse>) {
+  const snapshot = historyFeedResource.getSnapshot(key)
+  const current = snapshot.value
+  const before = current?.next_cursor
+  if (!current || !before || snapshot.pending || snapshot.stale) return
+  const page = await load(before)
+  historyFeedResource.writeIfUnchanged(key, snapshot, appendHistoryPage(current, page, before), snapshot.version ?? '')
+}
 
 export const historyEntryResource = createRepoResource<HistoryEntryDetailResponse>({
   invalidatedBy: ['repository'],

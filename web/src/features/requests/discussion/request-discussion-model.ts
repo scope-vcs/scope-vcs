@@ -197,7 +197,26 @@ export function markDiscussionRead(
 ): DiscussionCollection {
   const existing = collection.byId.get(discussionId)
   if (!existing || existing.unread_count === 0) return collection
-  return mergeDiscussion(collection, { ...existing, unread_count: 0 })
+  return mergeDiscussion(collection, {
+    ...existing,
+    read_through_position: existing.last_activity_position,
+    unread_count: 0,
+  })
+}
+
+export function restoreDiscussionUnread(
+  collection: DiscussionCollection,
+  before: RequestDiscussion,
+): DiscussionCollection {
+  const existing = collection.byId.get(before.id)
+  if (!existing || existing.last_activity_position !== before.last_activity_position) return collection
+  const byId = new Map(collection.byId)
+  byId.set(before.id, {
+    ...existing,
+    read_through_position: before.read_through_position,
+    unread_count: before.unread_count,
+  })
+  return { ...collection, byId }
 }
 
 export function orderedDiscussions(collection: DiscussionCollection) {
@@ -230,6 +249,13 @@ function preserveDiscussionUi(
   }
   if (current?.pending !== undefined && merged.pending === undefined) {
     merged.pending = current.pending
+  }
+  const answeredBeforeViewerRead =
+    current?.last_activity_position === incoming.last_activity_position &&
+    current.read_through_position > incoming.read_through_position
+  if (answeredBeforeViewerRead) {
+    merged.read_through_position = current.read_through_position
+    merged.unread_count = current.unread_count
   }
   return merged
 }

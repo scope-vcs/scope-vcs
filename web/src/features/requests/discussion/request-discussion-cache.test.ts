@@ -4,9 +4,12 @@ import {
   consumeFreshRequestDiscussion,
   loadRequestDiscussionState,
   markRequestDiscussionFresh,
+  requestDiscussionResource,
+  syncRequestDiscussionProjections,
 } from './request-discussion-cache'
 import { invalidateRepoResources } from '../../repo-detail/repo-resource'
-import { discussion } from './request-discussion-test-fixtures'
+import { deferred, discussion } from './request-discussion-test-fixtures'
+import type { RequestDiscussionPage } from './request-discussion-types'
 
 const page = { discussions: [discussion('one', 1)], next_cursor: 'older', snapshot_version: 1 }
 
@@ -43,4 +46,53 @@ test('a view that unmounts caught up skips catch-up on a quick remount until the
   markRequestDiscussionFresh(state.epoch, 3_000)
   invalidateRepoResources('scope', [{ topic: 'requestDiscussion', requestId: 'request-1' }])
   assert.equal(consumeFreshRequestDiscussion(state.epoch, 3_500), false, 'activity while unmounted is caught up')
+})
+
+function projectedPage(revision: string, version: number): RequestDiscussionPage {
+  return {
+    discussions: [discussion('one', 1, {
+      anchor: {
+        revision_id: 'rev-1',
+        revision_position: 1,
+        commit_oid: null,
+        path: '/app.ts',
+        lines: { side: 'new', start_line: 1, end_line: 1 },
+        latest: { kind: 'outdated', revision_id: revision },
+      },
+    })],
+    next_cursor: null,
+    snapshot_version: version,
+  }
+}
+
+async function openDiscussion(key: string, version: number) {
+  const { epoch } = await requestDiscussionResource.load(key, '', () =>
+    loadRequestDiscussionState(async () => projectedPage('rev-a', version)))
+  return { epoch, shown: () => requestDiscussionResource.peek(key)?.collection.byId.get('one')?.anchor?.latest?.revision_id }
+}
+
+test('line positions loaded before a push are reloaded when the discussion first opens', async () => {
+  let loads = 0
+  const load = async () => {
+    loads += 1
+    return projectedPage('rev-b', 2)
+  }
+  const current = await openDiscussion('current', 2)
+  await syncRequestDiscussionProjections('current', current.epoch, { activityVersion: 2, push: 'a' }, load)
+  assert.equal(loads, 0, 'a page as new as the request needs no second load')
+
+  const stale = await openDiscussion('stale', 1)
+  await syncRequestDiscussionProjections('stale', stale.epoch, { activityVersion: 2, push: 'b' }, load)
+  assert.equal(stale.shown(), 'rev-b')
+})
+
+test('a slower reload for an earlier push cannot replace the positions of the latest push', async () => {
+  const { epoch, shown } = await openDiscussion('returned', 1)
+  await syncRequestDiscussionProjections('returned', epoch, { activityVersion: 1, push: 'a' }, async () => projectedPage('unused', 1))
+  const abandoned = deferred<RequestDiscussionPage>()
+  const toB = syncRequestDiscussionProjections('returned', epoch, { activityVersion: 2, push: 'b' }, () => abandoned.promise)
+  await syncRequestDiscussionProjections('returned', epoch, { activityVersion: 3, push: 'a' }, async () => projectedPage('rev-c', 3))
+  abandoned.resolve(projectedPage('rev-b', 2))
+  await toB
+  assert.equal(shown(), 'rev-c')
 })

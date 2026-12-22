@@ -7,8 +7,9 @@ export type RequestDiscussionState = {
   collection: DiscussionCollection
   epoch: number
   error: string | null
+  loadedVersion: number
   loadingMore: boolean
-  projectedHead: string | null
+  projectedPush: string | null
   scrollTop: number
 }
 
@@ -26,7 +27,7 @@ export const requestDiscussionResource = createRepoResource<RequestDiscussionSta
 
 let epochs = 0
 const freshLoads = new Map<number, { loadedAtMs: number; timeline: number }>()
-const projectionRequests = new Map<string, { epoch: number; head: string }>()
+const projectionRequests = new Map<string, { epoch: number; push: string }>()
 
 export function requestDiscussionCacheKey({ repoId, requestId, viewerId }: {
   repoId: string
@@ -42,8 +43,9 @@ function requestDiscussionState(page: RequestDiscussionPage): RequestDiscussionS
     collection: collectionFromPage(page),
     epoch: epochs,
     error: null,
+    loadedVersion: page.snapshot_version,
     loadingMore: false,
-    projectedHead: null,
+    projectedPush: null,
     scrollTop: 0,
   }
 }
@@ -105,21 +107,24 @@ export function updateRequestDiscussionCollection(
 export async function syncRequestDiscussionProjections(
   key: string,
   epoch: number,
-  requestHead: string,
+  request: { activityVersion: number; push: string },
   load: LoadProjectionPage,
 ) {
   const retained = requestDiscussionResource.peek(key)
-  if (retained?.epoch !== epoch || requestHead === retained.projectedHead) return
-  const requested = projectionRequests.get(key)
-  if (requested?.epoch === epoch && requested.head === requestHead) return
-  const { collection } = retained
-  if (retained.projectedHead === null || !collection.order.some((id) => collection.byId.get(id)?.anchor?.lines)) {
-    updateRequestDiscussion(key, epoch, { projectedHead: requestHead })
+  if (retained?.epoch !== epoch) return
+  const { activityVersion, push } = request
+  const loading = projectionRequests.get(key)
+  if ((loading?.epoch === epoch ? loading.push : retained.projectedPush) === push) return
+  const { collection, loadedVersion, projectedPush } = retained
+  const loadedAfterPush = projectedPush === null && loadedVersion >= activityVersion
+  if (loadedAfterPush || !collection.order.some((id) => collection.byId.get(id)?.anchor?.lines)) {
+    projectionRequests.delete(key)
+    updateRequestDiscussion(key, epoch, { projectedPush: push })
     return
   }
-  const request = { epoch, head: requestHead }
-  projectionRequests.set(key, request)
-  const current = () => projectionRequests.get(key) === request && requestDiscussionResource.peek(key)?.epoch === epoch
+  const started = { epoch, push }
+  projectionRequests.set(key, started)
+  const current = () => projectionRequests.get(key) === started && requestDiscussionResource.peek(key)?.epoch === epoch
   try {
     const pages: RequestDiscussionPage[] = []
     let cursor: string | undefined
@@ -135,7 +140,7 @@ export async function syncRequestDiscussionProjections(
       (next, page) => mergeRefreshedDiscussionPage(next, page),
       latest,
     ))
-    updateRequestDiscussion(key, epoch, { projectedHead: requestHead })
+    updateRequestDiscussion(key, epoch, { projectedPush: push })
   } catch (error) {
     if (current()) {
       updateRequestDiscussion(key, epoch, {
@@ -143,7 +148,7 @@ export async function syncRequestDiscussionProjections(
       })
     }
   } finally {
-    if (projectionRequests.get(key) === request) projectionRequests.delete(key)
+    if (projectionRequests.get(key) === started) projectionRequests.delete(key)
   }
 }
 
