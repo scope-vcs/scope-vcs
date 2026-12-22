@@ -7,12 +7,12 @@
     "controls": ["scope-requests", "scope:requests", "scope:updates"]
   },
   {
-    "name": "retry demo and native review actions",
+    "name": "retry visual and native review actions",
     "page": "request",
-    "html": "<section><h1>Does the delivery retry?</h1><scope-demo name=\"example\"/><footer><scope-status/><scope-merge/></footer></section>",
-    "demos": { "example": "<p>Retry in 5 seconds</p>" },
+    "html": "<section><h1>Does the delivery retry?</h1><scope-visual name=\"example\"/><footer><scope-status/><scope-merge/></footer></section>",
+    "visuals": { "example": "<p>Retry in 5 seconds</p>" },
     "accept": true,
-    "controls": ["demo:example", "scope-status", "scope-merge"]
+    "controls": ["visual:example", "scope-status", "scope-merge"]
   },
   { "name": "ten nested containers", "page": "home", "html": "<div><div><div><div><div><div><div><div><div><div>Visible</div></div></div></div></div></div></div></div></div></div>", "accept": true, "controls": [] },
   { "name": "action beyond the depth limit", "page": "request", "html": "<div><div><div><div><div><div><div><div><div><div><scope-merge/></div></div></div></div></div></div></div></div></div></div>", "accept": false },
@@ -24,7 +24,7 @@
   { "name": "request action on Home", "page": "home", "html": "<scope-merge/>", "accept": false },
   { "name": "duplicate review action", "page": "request", "html": "<scope-merge/><footer><scope-merge/></footer>", "accept": false },
   { "name": "authored status", "page": "request", "html": "<scope-status value=\"ready\"/>", "accept": false },
-  { "name": "missing demo", "page": "request", "html": "<scope-demo name=\"retry\"/>", "accept": false },
+  { "name": "missing visual", "page": "request", "html": "<scope-visual name=\"retry\"/>", "accept": false },
   { "name": "evidence beside review actions", "page": "request", "html": "<main><scope-media id=\"attachment_clip.1\"/><p>Playback continues.</p><scope-merge/></main>", "accept": true, "controls": ["media:attachment_clip.1", "scope-merge"] },
   { "name": "duplicate media", "page": "request", "html": "<scope-media id=\"attachment_clip\"/><scope-media id=\"attachment_clip\"/>", "accept": false },
   { "name": "media from another path", "page": "request", "html": "<scope-media id=\"../original\"/>", "accept": false },

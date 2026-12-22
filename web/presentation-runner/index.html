@@ -1,17 +1,18 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src data:; font-src data:; form-action 'none'; base-uri 'none'; frame-src 'none'; connect-src 'none'; worker-src 'none'">
-<meta name="referrer" content="no-referrer">
-<title>Scope demo</title>
+<title>Scope visual</title>
 <script>
 if (self !== parent && self.origin === 'null') {
-  addEventListener('message', event => {
+  // No content policy covers WebRTC. Author code runs on page load, so it could reveal who opened the request.
+  for (const name of Object.getOwnPropertyNames(self)) if (name.includes('RTC')) delete self[name]
+  addEventListener('message', async function start(event) {
     if (event.source !== parent || !event.ports[0]) return
+    removeEventListener('message', start)
     const port = event.ports[0]
     const {source, style} = event.data
     const palette = document.createElement('style')
-    palette.textContent = ':root{' + style + '}body{margin:0;display:flow-root}'
+    palette.textContent = ':root{' + style + '}html{overflow:hidden}body{margin:0;display:flow-root}'
     document.head.append(palette)
     let failed = false
     const fail = () => {
@@ -27,25 +28,38 @@ if (self !== parent && self.origin === 'null') {
     addEventListener('keydown', e => {
       if (e.key === 'Escape' && !e.defaultPrevented) port.postMessage('escape')
     })
-    const demo = new DOMParser().parseFromString(source, 'text/html')
-    document.head.append(...demo.head.querySelectorAll('style'))
-    document.body.replaceWith(demo.body)
-    document.body.prepend(...demo.head.querySelectorAll('script'))
-    for (const script of document.body.querySelectorAll('script')) {
+    const visual = new DOMParser().parseFromString(source, 'text/html')
+    document.head.append(...visual.head.querySelectorAll('style'))
+    document.body.replaceWith(visual.body)
+    document.body.prepend(...visual.head.querySelectorAll('script'))
+    const scripts = [...document.body.querySelectorAll('script')]
+    const deferred = script => Number(script.type === 'module')
+    for (const script of scripts.sort((a, b) => deferred(a) - deferred(b))) {
+      if (!script.isConnected) continue
       if (script.src) return fail()
       if (script.type && !['module', 'text/javascript', 'application/javascript'].includes(script.type)) continue
+      // The policy allows this file and blobs from this document. Remote scripts and nested frames stay blocked.
       const executable = document.createElement('script')
       executable.type = script.type
-      executable.textContent = script.textContent
+      executable.src = URL.createObjectURL(new Blob([script.textContent], {type: 'text/javascript'}))
+      const ran = new Promise(resolve => {
+        executable.onload = resolve
+        executable.onerror = () => resolve(fail())
+      })
       script.replaceWith(executable)
+      await ran
+      if (failed) return
     }
-    if (failed) return
-    new ResizeObserver(() => {
+    const report = () => {
       const width = document.documentElement.clientWidth
-      port.postMessage(document.documentElement.scrollWidth > width + 1
-        ? 'overflow' : Math.ceil(document.body.getBoundingClientRect().height))
-    }).observe(document.body)
-  }, {once: true})
+      const height = Math.ceil(document.body.getBoundingClientRect().height)
+      if (document.documentElement.scrollWidth > width + 1) port.postMessage('overflow')
+      else if (height) port.postMessage(height)
+    }
+    // Browsers pause observers in background tabs and offscreen frames.
+    report()
+    new ResizeObserver(report).observe(document.body)
+  })
 }
 </script>
 </html>

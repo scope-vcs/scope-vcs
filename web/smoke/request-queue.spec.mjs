@@ -24,16 +24,16 @@ test('public repository requests route is anonymously readable', async () => {
   })
 })
 
-test('a failed demo leaves the native request status and standard view available', async () => {
+test('a failed visual leaves the native request status and standard view available', async () => {
   await withPage(`${requestRepoPath}/requests/req_demo_ready?preview=presentation`, async page => {
     const chooser = page.getByLabel('Local preview')
     await waitForClientHydration(chooser)
     const file = (name, html) => ({ name, mimeType: 'text/html', buffer: Buffer.from(html) })
     await chooser.setInputFiles([
-      file('index.html', '<h1>Retry demo</h1><scope-demo name="wide"/>'),
+      file('index.html', '<h1>Retry timing</h1><scope-visual name="wide"/>'),
       file('wide.html', '<div style="width:5000px">Too wide</div>'),
     ])
-    await page.getByRole('alert').filter({ hasText: /wider than this view/ }).waitFor()
+    await page.getByRole('alert').filter({ hasText: /wider than the page/ }).waitFor()
     await page.getByText('Awaiting maintainer', { exact: true }).waitFor()
     await assertNoHorizontalOverflow(page)
     await page.getByRole('button', { name: 'More options' }).press('Enter')
@@ -42,18 +42,18 @@ test('a failed demo leaves the native request status and standard view available
   }, { viewport: { width: 375, height: 760 } })
 })
 
-test('enlarging a demo keeps what the reviewer did in it, and Escape from inside puts it back', async () => {
+test('enlarging a visual keeps what the reviewer did in it, and Escape from inside puts it back', async () => {
   await withPage(`${requestRepoPath}/requests/req_demo_ready?preview=presentation`, async page => {
     const chooser = page.getByLabel('Local preview')
     await waitForClientHydration(chooser)
     const file = (name, html) => ({ name, mimeType: 'text/html', buffer: Buffer.from(html) })
     await chooser.setInputFiles([
-      file('index.html', '<h1>Count</h1><scope-demo name="count"/>'),
-      file('count.html', '<button onclick="this.textContent = Number(this.textContent) + 1">0</button>'),
+      file('index.html', '<h1>Count</h1><scope-visual name="count"/>'),
+      file('count.html', '<button>0</button><script>document.querySelector("button").onclick = e => e.target.textContent++</script>'),
     ])
-    const count = page.frameLocator('iframe[title="count demo"]').getByRole('button')
+    const count = page.frameLocator('iframe[title="count"]').getByRole('button')
     await count.click()
-    await page.getByRole('button', { name: 'Enlarge count demo' }).click()
+    await page.getByRole('button', { name: 'Enlarge count' }).click()
     const enlarged = page.getByRole('dialog', { name: 'count' })
     await enlarged.waitFor()
     await count.click()

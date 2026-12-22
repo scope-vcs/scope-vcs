@@ -8,9 +8,12 @@ use crate::{
     },
     error::PostgresError,
 };
-use scope_domain::requests::{RequestViewer, request_policy};
+use scope_domain::requests::{
+    RequestViewer, attachments::request_attachment_references, request_policy,
+};
 use sea_orm::DatabaseTransaction;
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 #[derive(Default)]
 pub struct RequestPresentationRead {
@@ -92,6 +95,7 @@ impl RequestTransaction {
         expected_version: u64,
         expected_revision_id: Option<&str>,
         presentation: Option<Value>,
+        media: &BTreeSet<&str>,
         now_unix: u64,
     ) -> Result<u64, PostgresError> {
         let policy = self.actor().policy(&self.request, &self.actor_user_id);
@@ -102,6 +106,14 @@ impl RequestTransaction {
             return Err(PostgresError::permission_denied(
                 "request edit access required",
             ));
+        }
+        if !media.is_empty() {
+            let kept = request_attachment_references(&self.request.description_markdown)?;
+            if let Some(id) = media.iter().find(|id| !kept.contains(**id)) {
+                return Err(PostgresError::invalid_input(format!(
+                    "Add attachment {id} to the request description before placing it in the presentation"
+                )));
+            }
         }
         let latest = current(&self.tx, &self.request.id, false).await?;
         if latest.version != expected_version

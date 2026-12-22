@@ -5,7 +5,7 @@ contract_types! {
     pub struct RequestPresentation {
         pub html: String,
         #[serde(default)]
-        pub demos: BTreeMap<String, String>,
+        pub visuals: BTreeMap<String, String>,
     }
 
     pub struct RequestPresentationResponse {
@@ -25,29 +25,30 @@ contract_types! {
 }
 
 pub const MAX_PRESENTATION_HTML_BYTES: usize = 32 * 1024;
-pub const MAX_PRESENTATION_DEMOS: usize = 4;
-pub const MAX_PRESENTATION_DEMO_BYTES: usize = 256 * 1024;
+pub const MAX_PRESENTATION_VISUALS: usize = 4;
+pub const MAX_PRESENTATION_VISUAL_BYTES: usize = 256 * 1024;
 
-pub const REQUEST_PRESENTATION_GUIDE: &str = r#"Supply html (index.html) and demos (name to standalone HTML document, name.html on disk).
-Choose what helps a reviewer decide. Keep the request's Markdown description useful as a fallback.
+pub const REQUEST_PRESENTATION_GUIDE: &str = r#"Supply html (index.html) and visuals (name to standalone HTML document, name.html on disk).
+Show the evidence instead of describing it. Lead with the visual, photo or video that would change a reviewer's decision, add a short caption for the main risk or limit, then the review controls. The Markdown description is the fallback.
 Before submitting, preview the rendered request page and refine the layout to fit the repository’s style and the changes under review.
 Layout uses literal text and these paired tags:
 section article main div header footer h1 h2 h3 p small strong em ul ol li
-On paired tags the only optional attribute is style="color:var(--accent);background-color:var(--surface)". Use either or both properties with var(--foreground), var(--background), var(--surface), var(--accent), var(--muted-foreground) or var(--border). The accent token uses accent ink for text and a soft fill for backgrounds. Containers enclosing native components, media or demos ignore both colors so controls stay legible.
+On paired tags the only optional attribute is style="color:var(--accent);background-color:var(--surface)". Use either or both properties with var(--foreground), var(--background), var(--surface), var(--accent), var(--muted-foreground) or var(--border). The accent token uses accent ink for text and a soft fill for backgrounds. Containers enclosing native components, media or visuals ignore both colors so controls stay legible.
 Use <hr/> for a divider. A header or footer places controls in a row.
 Optional native components, once each, outside text tags:
 <scope-title/> <scope-author/> <scope-status/> <scope-checks/> <scope-merge/>
 <scope-changes/> <scope-description/> <scope-feedback/> <scope-discussion/>
 <scope-clone/> <scope-projection/> (shared with repository homes: the reader's clone command and an animated repository projection)
-Place a demo with <scope-demo name="example"/> and supply example.html.
+Place a visual with <scope-visual name="example"/> and supply example.html.
 Use lowercase names (a-z, 0-9, hyphen, underscore), 1-48 characters.
-Demos run separately with inline CSS and JavaScript. Use sample data only. No network, accounts, forms, or privileges. Never collect credentials or imitate review controls.
-In demo CSS use var(--foreground), var(--background), var(--surface), var(--muted-foreground), var(--border) and var(--success). Use var(--theme-accent) for accent text and var(--accent) for soft fills. Fit narrow and wide screens, support both themes, keyboard and reduced motion.
+Visuals appear in the page and start on load, so make the point before any interaction. Start motion when it scrolls into view and end on the full comparison.
+Visuals run separately with inline CSS and JavaScript. Attach event listeners in scripts, since on* attributes do not run. Show only data the request's audience may see. No network, accounts, forms, or privileges. Never collect credentials or imitate review controls.
+In visual CSS use var(--foreground), var(--background), var(--surface), var(--muted-foreground), var(--border) and var(--success). Use var(--theme-accent) for accent text and var(--accent) for soft fills. Fit narrow and wide screens, support both themes, keyboard and reduced motion.
 Place a photo or video with <scope-media id="attachment_ID"/>. Attach it to the request description first and copy the ID from its /request-attachments/ link. It needs to stay there so Standard view shows it too. The link text becomes its caption.
-Use a video when timing or motion is the evidence, and a demo when the reviewer needs to try something. Videos wait for the reader to press play.
-Limits: 32 KiB layout, 10 levels, 512 elements, 4 demos totaling 256 KiB.
+Use a video when timing or motion is the evidence, and a visual to draw a comparison or let the reviewer try something. Videos wait for the reader to press play.
+Limits: 32 KiB layout, 10 levels, 512 elements, 4 visuals totaling 256 KiB.
 Example:
-<section><h1>Does the delivery retry?</h1><scope-demo name="example"/><footer><scope-status/><scope-merge/></footer></section>"#;
+<section><h1>Does the delivery retry?</h1><scope-visual name="example"/><p>Each retry waits longer. The fifth failure still drops the event.</p><footer><scope-status/><scope-merge/></footer></section>"#;
 
 const STRUCTURE: &[&str] = &[
     "section", "article", "main", "div", "header", "footer", "ul", "ol", "li",
@@ -85,20 +86,20 @@ fn valid_colors(style: &str) -> bool {
 pub fn validate_request_presentation(
     input: &RequestPresentation,
 ) -> Result<BTreeSet<&str>, String> {
-    if input.html.contains('\0') || input.demos.values().any(|s| s.contains('\0')) {
+    if input.html.contains('\0') || input.visuals.values().any(|s| s.contains('\0')) {
         return Err("Remove NUL characters from the presentation".into());
     }
     if input.html.len() > MAX_PRESENTATION_HTML_BYTES {
         return Err("Layout exceeds 32 KiB".into());
     }
-    if input.demos.len() > MAX_PRESENTATION_DEMOS
-        || input.demos.values().map(String::len).sum::<usize>() > MAX_PRESENTATION_DEMO_BYTES
+    if input.visuals.len() > MAX_PRESENTATION_VISUALS
+        || input.visuals.values().map(String::len).sum::<usize>() > MAX_PRESENTATION_VISUAL_BYTES
     {
-        return Err("Use at most four demos totaling 256 KiB".into());
+        return Err("Use at most four visuals totaling 256 KiB".into());
     }
     let mut parents = Vec::new();
     let mut used = BTreeSet::new();
-    let mut demos = BTreeSet::new();
+    let mut visuals = BTreeSet::new();
     let mut media = BTreeSet::new();
     let mut elements = 0;
     let mut html = input.html.as_str();
@@ -146,7 +147,7 @@ pub fn validate_request_presentation(
             continue;
         }
         if let Some(key) = single
-            .strip_prefix("scope-demo name=\"")
+            .strip_prefix("scope-visual name=\"")
             .and_then(|s| s.strip_suffix('"'))
         {
             if !(1..=48).contains(&key.len())
@@ -154,14 +155,14 @@ pub fn validate_request_presentation(
                     b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')
                 })
                 || input
-                    .demos
+                    .visuals
                     .get(key)
                     .is_none_or(|source| source.trim().is_empty())
             {
-                return Err(format!("Invalid or missing demo {key:?}"));
+                return Err(format!("Invalid or missing visual {key:?}"));
             }
-            if !demos.insert(key) {
-                return Err(format!("Duplicate demo {key}"));
+            if !visuals.insert(key) {
+                return Err(format!("Duplicate visual {key}"));
             }
             content = true;
             continue;
@@ -199,8 +200,8 @@ pub fn validate_request_presentation(
     if !content && html.trim().is_empty() {
         return Err("Provide text or a component".into());
     }
-    if demos.len() != input.demos.len() {
-        return Err("Remove unreferenced demos".into());
+    if visuals.len() != input.visuals.len() {
+        return Err("Remove unreferenced visuals".into());
     }
     Ok(media)
 }
@@ -212,9 +213,9 @@ mod tests {
     #[test]
     fn layout_rejects_privileged_markup_and_unbound_documents() {
         let mut value = RequestPresentation {
-            html: r#"<section><h1 style="color:var(--accent);background-color:var(--surface)">Try</h1><scope-demo name="try"/><footer><scope-clone/><scope-merge/></footer><scope-projection/></section>"#
+            html: r#"<section><h1 style="color:var(--accent);background-color:var(--surface)">Try</h1><scope-visual name="try"/><footer><scope-clone/><scope-merge/></footer><scope-projection/></section>"#
                 .into(),
-            demos: BTreeMap::from([("try".into(), "<script>draw()</script>".into())]),
+            visuals: BTreeMap::from([("try".into(), "<script>draw()</script>".into())]),
         };
         assert!(validate_request_presentation(&value).is_ok());
         for extra in [
@@ -224,7 +225,7 @@ mod tests {
             r#"<div style="color:var(--accent);background-color:url(/log)"></div>"#,
             r#"<scope-checks style="color:var(--background)"/>"#,
             "<scope-merge/>",
-            "<scope-demo name=\"missing\"/>",
+            "<scope-visual name=\"missing\"/>",
             "<scope-status enabled/>",
             "</p>",
             "<ul><li>one<li>two</li></li></ul>",
