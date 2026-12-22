@@ -60,3 +60,30 @@ async fn migration_statement_timeout_rolls_back_schema_and_ledger() {
         .unwrap();
     migrations::assert_exact_state(db.as_ref()).await.unwrap();
 }
+
+#[tokio::test]
+async fn a_running_release_can_restart_only_when_every_newer_migration_is_additive() {
+    let (target, db, _lease) = isolated_database().await;
+    migrations::apply_in_maintenance(db.as_ref(), Default::default())
+        .await
+        .unwrap();
+    let connect = || connect_postgres_store(MetadataPoolConfig::new(target.schema_database_url()));
+    let running = connect().await.unwrap();
+
+    let additive = [LATEST_MIGRATIONS, &["m9998_additive_table"]].concat();
+    replace_ledger(db.as_ref(), &additive).await;
+    running.admin().readiness_check().await.unwrap();
+    connect().await.unwrap();
+    assert!(migrations::assert_exact_state(db.as_ref()).await.is_err());
+
+    let missing_known = [&LATEST_MIGRATIONS[1..], &["m9998_additive_table"]].concat();
+    for refused in [
+        [additive.as_slice(), &["m9999_breaking_column"]].concat(),
+        [LATEST_MIGRATIONS, &["m9999_undeclared"]].concat(),
+        missing_known,
+    ] {
+        replace_ledger(db.as_ref(), &refused).await;
+        assert!(running.admin().readiness_check().await.is_err());
+        assert!(connect().await.is_err());
+    }
+}

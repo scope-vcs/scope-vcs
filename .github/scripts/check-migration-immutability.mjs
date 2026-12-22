@@ -58,6 +58,26 @@ export const retiredLockEntries = new Set([
   'm0145_drop_legacy_cleanup_tables.rs'
 ]);
 
+const FIRST_DECLARED_MIGRATION = 158;
+const mustDeclareCompatibility = (name) => Number(/^m(\d+)_/.exec(name)?.[1]) >= FIRST_DECLARED_MIGRATION
+  && !/_(current_schema_baseline|bridged_ledger)\./.test(name);
+
+function breaksTheRunningRelease(source) {
+  const sql = String(source).replace(/REFERENCES\s+\w+\s*(\([^)]*\))?\s*ON\s+DELETE\s+(CASCADE|SET\s+NULL)/gi, '');
+  const requiresNewValue = [...sql.matchAll(/ADD\s+COLUMN[^,;"]*/gi)]
+    .some(([column]) => /NOT\s+NULL/i.test(column) && !/DEFAULT/i.test(column));
+  return requiresNewValue
+    || /drop|rename|truncate/i.test(sql)
+    || /\b(DELETE|UPDATE|INSERT|TRIGGER|REVOKE|REFERENCES|ALTER\s+COLUMN|SET\s+NOT\s+NULL|ADD\s+(CONSTRAINT|CHECK|UNIQUE|PRIMARY|FOREIGN)|CREATE\s+UNIQUE)\b/i.test(sql);
+}
+
+function checkDeclaredCompatibility(name, source) {
+  const declared = /^m\d+_(additive|breaking)_/.exec(name)?.[1];
+  if (!declared) return `${name}: name new migrations mNNNN_additive_* when the running release keeps working on the new schema, or mNNNN_breaking_*`;
+  if (declared === 'additive' && breaksTheRunningRelease(source)) return `${name}: this change can break the running release; name it mNNNN_breaking_*`;
+  return null;
+}
+
 export function checkMigrationSources(sources, locked, previous = {}) {
   const errors = [];
   for (const [name, digest] of Object.entries(previous)) {
@@ -71,6 +91,10 @@ export function checkMigrationSources(sources, locked, previous = {}) {
   }
   for (const name of Object.keys(sources)) {
     if (!(name in locked)) errors.push(`${name}: new migration needs a SHA-256 entry in ${lockPath}`);
+    if (mustDeclareCompatibility(name)) {
+      const error = checkDeclaredCompatibility(name, sources[name]);
+      if (error) errors.push(error);
+    }
   }
   return errors;
 }

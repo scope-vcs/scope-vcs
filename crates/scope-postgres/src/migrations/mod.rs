@@ -201,6 +201,25 @@ where
     Ok(())
 }
 
+pub(crate) async fn assert_runnable_state<C>(db: &C) -> Result<(), DbErr>
+where
+    C: ConnectionTrait,
+{
+    let actual = applied_migration_names(db).await?;
+    let only_additive_changes_are_newer = actual
+        .strip_prefix(migration_names().as_slice())
+        .is_some_and(|newer| newer.iter().all(|name| is_additive(name)));
+    if only_additive_changes_are_newer {
+        return Ok(());
+    }
+    assert_exact_state(db).await
+}
+
+fn is_additive(name: &str) -> bool {
+    name.split_once('_')
+        .is_some_and(|(_, change)| change.starts_with("additive_"))
+}
+
 async fn applied_migration_names<C>(db: &C) -> Result<Vec<String>, DbErr>
 where
     C: ConnectionTrait,
