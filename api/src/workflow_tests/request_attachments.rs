@@ -197,6 +197,20 @@ async fn public_attachment_requires_a_published_binding_and_exact_repository_pat
         "description_markdown": format!("![public photo](/request-attachments/{})", prepared.attachment.id),
         "expected_description_markdown": "",
     });
+    let presentation_path = "/v1/repos/owner/repo/requests/req_media/presentation";
+    let current = state.get(presentation_path, &bearer_header()).ok().await;
+    let presentation = serde_json::json!({
+        "expected_version": current["version"],
+        "expected_revision_id": current["revision_id"],
+        "presentation": {
+            "html": format!("<scope-media id=\"{}\"/>", prepared.attachment.id),
+            "demos": {},
+        },
+    });
+    state
+        .put(presentation_path, &bearer_header(), &presentation)
+        .expect_status(StatusCode::BAD_REQUEST)
+        .await;
     state
         .patch(
             "/v1/repos/owner/repo/requests/req_media",
@@ -208,6 +222,10 @@ async fn public_attachment_requires_a_published_binding_and_exact_repository_pat
     state
         .request("HEAD", &original_path, None, None)
         .expect_status(StatusCode::OK)
+        .await;
+    state
+        .put(presentation_path, &bearer_header(), &presentation)
+        .ok()
         .await;
 
     state

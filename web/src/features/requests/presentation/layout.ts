@@ -5,7 +5,7 @@ import { sharedLayoutComponents } from '../../repo-detail/shared-layout-componen
 const components = ['title', 'author', 'status', 'checks', 'merge', 'changes', 'description', 'feedback', 'discussion', ...sharedLayoutComponents] as const
 export type ComponentName = typeof components[number]
 type Container = { tag: string; children: LayoutNode[]; style?: Record<string, string> }
-export type LayoutNode = string | Container | { component: ComponentName } | { demo: string }
+export type LayoutNode = string | Container | { component: ComponentName } | { demo: string } | { media: string }
 const tags = new Set('section article main div header footer h1 h2 h3 p small strong em ul ol li'.split(' '))
 const textTags = new Set(['h1', 'h2', 'h3', 'p', 'small', 'strong', 'em'])
 
@@ -71,14 +71,17 @@ export function parseLayout({ html, demos }: RequestPresentation) {
     } else {
       const name = /^<scope-([a-z]+)\s*\/>$/.exec(token)?.[1]
       const demo = /^<scope-demo name="([a-z0-9_-]{1,48})"\s*\/>$/.exec(token)?.[1]
+      const media = /^<scope-media id="([A-Za-z0-9._-]{1,128})"\s*\/>$/.exec(token)?.[1]
       const component = components.find(c => c === name)
       if (component) {
         parent.children.push({ component })
       } else if (demo && Object.hasOwn(demos, demo) && demos[demo]?.trim()) {
         parent.children.push({ demo })
+      } else if (media) {
+        parent.children.push({ media })
       } else throw new Error(`Unknown tag or missing demo at ${token.slice(0, 80)}`)
       protectControlColors(stack)
-      const id = component ?? 'demo:' + demo
+      const id = component ?? (media ? 'media:' + media : 'demo:' + demo)
       if (seen.has(id)) throw new Error(`Remove duplicate ${token}`)
       seen.add(id)
       content = true

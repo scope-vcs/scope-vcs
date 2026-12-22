@@ -13,6 +13,7 @@ use axum::{
 use scope_api_contract::{
     PublishRequestPresentation, RequestPresentationResponse, validate_request_presentation,
 };
+use scope_domain::requests::attachments::request_attachment_references;
 
 pub(crate) async fn get_request_presentation(
     State(state): State<AppState>,
@@ -52,8 +53,10 @@ pub(crate) async fn put_request_presentation(
         .presentation
         .as_ref()
         .map(|presentation| {
-            validate_request_presentation(presentation).map_err(ApiError::bad_request)?;
-            serde_json::to_value(presentation).map_err(ApiError::internal)
+            let media =
+                validate_request_presentation(presentation).map_err(ApiError::bad_request)?;
+            let value = serde_json::to_value(presentation).map_err(ApiError::internal)?;
+            Ok::<_, ApiError>((media, value))
         })
         .transpose()?;
     let tx = state
@@ -64,6 +67,18 @@ pub(crate) async fn put_request_presentation(
     if tx.repository().incarnation() != repo.incarnation() {
         return Err(ApiError::not_found("request not found"));
     }
+    let presentation = match presentation {
+        Some((media, value)) => {
+            let described = request_attachment_references(&tx.request().description_markdown)?;
+            if let Some(missing) = media.iter().find(|id| !described.contains(**id)) {
+                return Err(ApiError::bad_request(format!(
+                    "Add attachment {missing} to the request description before placing it in the presentation"
+                )));
+            }
+            Some(value)
+        }
+        None => None,
+    };
     let version = tx
         .publish_presentation(
             input.expected_version,

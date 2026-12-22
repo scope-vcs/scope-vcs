@@ -22,10 +22,12 @@ const SESSION_REFRESH_COOLDOWN_MS = 60_000
 
 export function RequestAttachmentMedia({
   attachmentId,
+  expanded = false,
   label,
   priority = false,
 }: {
   attachmentId: string
+  expanded?: boolean
   label: string
   priority?: boolean
 }) {
@@ -44,15 +46,17 @@ export function RequestAttachmentMedia({
     return <AttachmentNotReady attachment={attachment} />
   }
   const mediaKey = repoResourceKey(environment.accessScope, attachment.id)
-  return <ReadyAttachment attachment={attachment} key={mediaKey} label={label} priority={priority} />
+  return <ReadyAttachment attachment={attachment} expanded={expanded} key={mediaKey} label={label} priority={priority} />
 }
 
 function ReadyAttachment({
   attachment,
+  expanded,
   label,
   priority,
 }: {
   attachment: RequestAttachmentResponse
+  expanded: boolean
   label: string
   priority: boolean
 }) {
@@ -70,6 +74,51 @@ function ReadyAttachment({
   function close() {
     setOpen(false)
     toggle.current?.focus()
+  }
+
+  const media = (
+    <PopOut label={attachment.filename} onOpenChange={setEnlarged} open={enlarged}>
+      {video ? (
+        <VideoAttachment attachment={attachment} label={alt} poster={preview} />
+      ) : !derivative || !preview ? (
+        <AttachmentStatus icon={<CircleAlert />}>Photo preview is unavailable.</AttachmentStatus>
+      ) : failed ? (
+        <AttachmentStatus icon={<CircleAlert />}>
+          Couldn’t load image.
+          <Button onClick={retry} size="sm" type="button" variant="secondary">Retry</Button>
+        </AttachmentStatus>
+      ) : (
+        <img
+          alt={alt}
+          className={cn('mx-auto max-h-[75dvh] max-w-full cursor-zoom-in object-contain group-open/pop-out:h-auto group-open/pop-out:cursor-auto group-open/pop-out:max-h-none', largestWidthInPopOut)}
+          decoding="async"
+          height={derivative.height ?? undefined}
+          key={attempt}
+          onClick={() => setEnlarged(true)}
+          onError={handleError}
+          src={preview}
+          style={ratioStyle(derivative.width, derivative.height)}
+          width={derivative.width ?? undefined}
+        />
+      )}
+    </PopOut>
+  )
+  const enlarge = (
+    <Button aria-label={`Enlarge ${attachment.filename}`} onClick={() => setEnlarged(true)} size="icon-sm" title="Enlarge" type="button" variant="ghost">
+      <Maximize2 />
+    </Button>
+  )
+
+  if (expanded) {
+    return (
+      <figure className="w-fit max-w-full">
+        {media}
+        <figcaption className="mt-1 flex w-0 min-w-full items-center justify-between gap-2 text-sm text-muted-foreground">
+          <span className="min-w-0 [overflow-wrap:anywhere]">{label === attachment.filename ? null : label}</span>
+          {enlarge}
+        </figcaption>
+      </figure>
+    )
   }
 
   return (
@@ -105,39 +154,13 @@ function ReadyAttachment({
           <div className="mb-2 flex items-center justify-between gap-2">
             <span className="min-w-0 text-sm font-semibold [overflow-wrap:anywhere]">{attachment.filename}</span>
             <span className="flex shrink-0">
-              <Button aria-label={`Enlarge ${attachment.filename}`} onClick={() => setEnlarged(true)} size="icon-sm" title="Enlarge" type="button" variant="ghost">
-                <Maximize2 />
-              </Button>
+              {enlarge}
               <Button aria-label={`Close ${attachment.filename}`} onClick={close} size="icon-sm" type="button" variant="ghost">
                 <X />
               </Button>
             </span>
           </div>
-          <PopOut label={attachment.filename} onOpenChange={setEnlarged} open={enlarged}>
-            {video ? (
-              <VideoAttachment attachment={attachment} label={alt} poster={preview} />
-            ) : !derivative || !preview ? (
-              <AttachmentStatus icon={<CircleAlert />}>Photo preview is unavailable.</AttachmentStatus>
-            ) : failed ? (
-              <AttachmentStatus icon={<CircleAlert />}>
-                Couldn’t load image.
-                <Button onClick={retry} size="sm" type="button" variant="secondary">Retry</Button>
-              </AttachmentStatus>
-            ) : (
-              <img
-                alt={alt}
-                className={cn('mx-auto max-h-[75dvh] max-w-full cursor-zoom-in object-contain group-open/pop-out:h-auto group-open/pop-out:cursor-auto group-open/pop-out:max-h-none', largestWidthInPopOut)}
-                decoding="async"
-                height={derivative.height ?? undefined}
-                key={attempt}
-                onClick={() => setEnlarged(true)}
-                onError={handleError}
-                src={preview}
-                style={ratioStyle(derivative.width, derivative.height)}
-                width={derivative.width ?? undefined}
-              />
-            )}
-          </PopOut>
+          {media}
           <AttachmentCaption attachment={attachment} />
         </figure>
       )}
@@ -368,7 +391,7 @@ function ratioStyle(width: number | null | undefined, height: number | null | un
 function frameStyle(width: number | null | undefined, height: number | null | undefined) {
   return {
     ...ratioStyle(width, height),
-    '--inline-width': width && height ? `min(${width}px, 38rem * var(--media-ratio))` : '100%',
+    '--inline-width': width && height ? `min(${width}px, 38rem * var(--media-ratio))` : '64rem',
     aspectRatio: 'var(--media-ratio)',
   } as CSSProperties
 }
