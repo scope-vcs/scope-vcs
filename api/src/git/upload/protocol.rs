@@ -63,13 +63,15 @@ impl GitProtocol {
 
     fn fetch(self, packets: &[UploadPackPacket<'_>]) -> Result<GitRead, ApiError> {
         let mut fallback = (self == Self::V0).then_some("v0");
-        let mut want = None;
+        let mut wants = BTreeSet::new();
+        let mut by_ref = false;
         let mut haves = BTreeSet::new();
         let mut anchor_hints = Vec::new();
         for packet in packets {
             let line = packet.payload;
             if let Some(raw) = line.strip_prefix(b"want ") {
-                if want.replace(upload_pack_oid(raw)?).is_some() {
+                wants.insert(upload_pack_oid(raw)?);
+                if wants.len() > 1 {
                     fallback.get_or_insert("multiple_wants");
                 }
                 continue;
@@ -77,6 +79,7 @@ impl GitProtocol {
             if line.starts_with(b"done") {
                 fallback.get_or_insert("done");
             } else if line.starts_with(b"want-ref ") {
+                by_ref = true;
                 fallback.get_or_insert("want_ref");
             } else if line.starts_with(b"deepen") || line.starts_with(b"shallow ") {
                 fallback.get_or_insert("shallow");
@@ -98,15 +101,23 @@ impl GitProtocol {
         }
         fetch_timing::reason(fallback.unwrap_or(if haves.is_empty() {
             "no_haves"
-        } else if want.is_none() {
+        } else if wants.is_empty() {
             "no_want"
         } else {
             "negotiate_main"
         }));
-        let negotiation = want
+        let negotiation = wants
+            .first()
             .filter(|_| fallback.is_none() && !haves.is_empty())
-            .map(|want| MainNegotiation { want, haves });
+            .map(|want| MainNegotiation {
+                want: want.clone(),
+                haves,
+            });
+        if by_ref {
+            wants.clear();
+        }
         Ok(GitRead::Fetch {
+            wants,
             anchor_hints,
             negotiation,
         })
@@ -161,6 +172,7 @@ mod tests {
         assert_eq!(
             v2.upload_pack_request(&fetch).unwrap(),
             GitRead::Fetch {
+                wants: BTreeSet::from([want.clone()]),
                 anchor_hints: vec![have.clone()],
                 negotiation: None,
             }
@@ -193,6 +205,7 @@ mod tests {
                 .upload_pack_request(&ls_refs)
                 .unwrap(),
             GitRead::Fetch {
+                wants: BTreeSet::new(),
                 anchor_hints: Vec::new(),
                 negotiation: None
             }

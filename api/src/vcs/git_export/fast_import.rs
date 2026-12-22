@@ -273,6 +273,7 @@ fn write_anchors<'a>(
 pub(super) fn advertise(
     repo: &Path,
     chain: Vec<Anchor>,
+    tips: Vec<(String, Anchor)>,
     timeout: Duration,
 ) -> Result<(), ApiError> {
     init_bare(repo, timeout)?;
@@ -282,8 +283,16 @@ pub(super) fn advertise(
         chain
             .iter()
             .enumerate()
-            .map(|(index, anchor)| (anchor, index == root)),
+            .map(|(index, anchor)| (anchor, index == root))
+            .chain(tips.iter().map(|(_, tip)| (tip, false))),
     )?;
+    for (git_ref, tip) in &tips {
+        let path = repo.join(git_ref);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(ApiError::internal)?;
+        }
+        std::fs::write(path, format!("{}\n", tip.oid)).map_err(ApiError::internal)?;
+    }
     let tip = chain.first().map(|anchor| format!("{}\n", anchor.oid));
     let main = repo.join("refs").join("heads").join("main");
     std::fs::write(main, tip.unwrap_or_default()).map_err(ApiError::internal)
@@ -459,7 +468,8 @@ pub(super) fn materialize(
             })
             .collect::<Vec<_>>();
         for (index, parent) in bridged {
-            if !matches!(plan.commits[index].content, Content::Full(_)) {
+            let rebuilt = plan.rebuilds(plan.commits[index].parent);
+            if !rebuilt && !matches!(plan.commits[index].content, Content::Full(_)) {
                 return Err(ApiError::internal_message(
                     "a bridged commit lacks its full tree",
                 ));
