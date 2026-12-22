@@ -243,6 +243,14 @@ pub(super) async fn lock_read_access(
     repo: &RepositoryIncarnation,
     user_id: &str,
 ) -> Result<RepositoryAccessContext, PostgresError> {
+    Ok(lock_read_policy(tx, repo, user_id).await?.context)
+}
+
+pub(super) async fn lock_read_policy(
+    tx: &DatabaseTransaction,
+    repo: &RepositoryIncarnation,
+    user_id: &str,
+) -> Result<RepositoryAccessRead, PostgresError> {
     lock_repository(tx, repo.repository_id(), RepositoryLock::Work).await?;
     tx.pg_one(
         "SELECT 1 FROM scope_repositories r CROSS JOIN scope_users u
@@ -262,7 +270,7 @@ pub(super) async fn lock_read_access(
     if !read.context.can_read(read.public_files_visible(tx).await?) {
         return Err(PostgresError::not_found("repo not found"));
     }
-    Ok(read.context)
+    Ok(read)
 }
 
 pub(super) async fn repository_access<C: ConnectionTrait>(
@@ -279,7 +287,7 @@ pub(super) async fn repository_access<C: ConnectionTrait>(
 
 pub(super) struct RepositoryAccessRead {
     pub context: RepositoryAccessContext,
-    repo_config: scope_domain::repo_config::RepoConfig,
+    pub(super) repo_config: scope_domain::repo_config::RepoConfig,
 }
 
 impl RepositoryAccessRead {

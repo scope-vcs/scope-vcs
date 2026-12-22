@@ -25,7 +25,8 @@ mod write;
 use crate::{
     error::ApiError, http::request_limits, runtime_budgets::RuntimePermit, state::AppState,
 };
-use access::{NativeRepo, NativeWriter, read_access, request_write_access, write_access};
+pub(crate) use access::NativeRepo;
+use access::{NativeWriter, read_access, request_write_access, write_access};
 use axum::{
     Json, Router,
     body::{Body, Bytes},
@@ -39,6 +40,7 @@ use axum::{
     routing::{get, post},
 };
 use futures_util::{TryStreamExt as _, stream};
+pub(crate) use rebuild::{apply_visibility, repo_rebuild_lock, visibility_changes};
 use scope_api_contract::routes;
 use scope_domain::views::ViewId;
 use scope_vcs::{

@@ -7,7 +7,7 @@ use super::{
 use crate::{error::ApiError, repo_events::RepoChangeReason, state::AppState};
 use scope_domain::{policy::ScopePath, views::ZoneId};
 use scope_postgres::{
-    db::{NativeCommit, NativePolicyRules, NativeZoneCommit},
+    db::{NativeCommit, NativePolicyRules, NativeZoneCommit, VisibilityChange, VisibilityDecision},
     error::{PostgresError, PostgresErrorKind},
 };
 use scope_vcs::{DeltaOp, ObjectId, ZoneManifest};
@@ -31,7 +31,7 @@ impl NativeRepo {
     }
 }
 
-fn repo_rebuild_lock(repo_id: &str) -> Arc<Mutex<()>> {
+pub(crate) fn repo_rebuild_lock(repo_id: &str) -> Arc<Mutex<()>> {
     static LOCKS: OnceLock<std::sync::Mutex<HashMap<String, Weak<Mutex<()>>>>> = OnceLock::new();
     let mut locks = LOCKS
         .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
@@ -84,7 +84,7 @@ pub(super) async fn ensure_current_policy(
             if misplaced.is_empty() {
                 return Ok(());
             }
-            match rebuild(&state, &repo, misplaced).await {
+            match rebuild(&state, &repo, misplaced,None).await {
                 Ok(()) => return Ok(()),
                 Err(RebuildError::Conflict(error)) if attempt == REBUILD_ATTEMPTS => {
                     return Err(error.into());
@@ -180,10 +180,66 @@ pub(super) async fn misplaced_in_zone(
     )
 }
 
+pub(crate) async fn visibility_changes(
+    state: &AppState,
+    repo: &NativeRepo,
+) -> Result<Vec<VisibilityChange>, ApiError> {
+    let mut changes = Vec::new();
+    let store = state.metadata.native_vcs();
+    let frontiers = store
+        .all_zone_frontiers(&repo.repo_id, &repo.all_zones())
+        .await?;
+    for (zone, frontier) in frontiers {
+        if frontier.head_seq == 0 {
+            continue;
+        }
+        let paths = misplaced_in_zone(state, repo, &zone).await?;
+        if paths.is_empty() {
+            continue;
+        }
+        let mut live = BTreeSet::new();
+        if let Some(bytes) = frontier.manifest {
+            let manifest = ZoneManifest::decode_canonical(&bytes).map_err(ApiError::internal)?;
+            live.extend(manifest.into_entries().into_iter().map(|entry| entry.path));
+        }
+        for path in paths {
+            changes.push(VisibilityChange {
+                before: zone.clone(),
+                after: repo.repo_config.label_for_path(&path),
+                history_only: !live.contains(&path),
+                path,
+            });
+        }
+    }
+    Ok(changes)
+}
+
+pub(crate) async fn apply_visibility(
+    state: &AppState,
+    repo: &NativeRepo,
+    changes: &[VisibilityChange],
+    decision: &VisibilityDecision<'_>,
+) -> Result<(), ApiError> {
+    let mut misplaced = Misplaced::new();
+    for change in changes {
+        misplaced
+            .entry(change.before.clone())
+            .or_default()
+            .insert(change.path.clone());
+    }
+    rebuild(state, repo, misplaced, Some(decision))
+        .await
+        .map_err(|error| match error {
+            RebuildError::Api(error) => error,
+            RebuildError::Conflict(error) => error.into(),
+        })
+}
+
 async fn rebuild(
     state: &AppState,
     repo: &NativeRepo,
     misplaced: Misplaced,
+    decision: Option<&VisibilityDecision<'_>>,
 ) -> Result<(), RebuildError> {
     let store = state.metadata.native_vcs();
     let frontiers = store
@@ -252,6 +308,7 @@ async fn rebuild(
                 .into_iter()
                 .map(|(zone, paths)| (zone, paths.into_iter().collect()))
                 .collect(),
+            decision,
         )
         .await;
     if let Err(error) = rebuilt {
@@ -278,14 +335,17 @@ async fn stage_moved(
     let present = state
         .metadata
         .native_vcs()
-        .published_objects_in(&repo.repo_id, &targets, &ids, None)
-        .await?;
+        .stored_objects(&repo.repo_id, &targets, &ids, false)
+        .await?
+        .into_iter()
+        .map(|object| (object.zone, object.object_id))
+        .collect::<BTreeSet<_>>();
     let mut batches = Vec::new();
     let mut batch = Vec::new();
     let mut batch_bytes = 0_u64;
     for (zone, ids) in moved {
         for (id, size_bytes) in ids {
-            if present.contains_key(&(zone.clone(), id)) {
+            if present.contains(&(zone.clone(), id)) {
                 continue;
             }
             if !batch.is_empty() && batch_bytes.saturating_add(size_bytes) > REBUILD_BATCH_BYTES {

@@ -3,10 +3,10 @@ import type { RequestQueueItemResponse, RequestQueueSection } from '@/api/types.
 import { PageContent } from '@/components/page-header'
 import { Button } from '@/components/ui/button'
 import { useAuth } from '@clerk/tanstack-react-start'
-import { useLocation, useNavigate, useParams } from '@tanstack/react-router'
+import { Link, useLocation, useNavigate, useParams } from '@tanstack/react-router'
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useStableCallback } from '@/lib/use-stable-callback'
-import { Search } from 'lucide-react'
+import { LockKeyhole, Search } from 'lucide-react'
 import { isTypingTarget, overlayIsOpen } from '@/lib/keyboard-target'
 import { RequestCreateDialog } from './request-create-dialog'
 import {
@@ -294,6 +294,15 @@ function RequestWorkspaceContent({
   }
 
   const canCreate = scope && isSignedIn && repo.lifecycle_state === 'Ready'
+  const fullView = useRepoViews().full
+  const visibility = canCreate && maintainer && repo.vcs_backend === 'native' && view === fullView ? (
+    <Button asChild size="sm" variant="ghost">
+      <Link params={params} to="/$owner/$repo/settings" search={{ section: 'visibility' }} title="Visibility requests">
+        <LockKeyhole aria-hidden />
+        <span className={sidebarVisible ? 'sr-only' : undefined}>Visibility requests</span>
+      </Link>
+    </Button>
+  ) : null
   const picker = options.length > 1 && <RepoViewingAsPicker compact />
   if (!sidebarVisible && !selectedId) {
     const failure = (queue.error ?? asks.error) && (
@@ -311,6 +320,7 @@ function RequestWorkspaceContent({
           {failure}
         </>}
         tools={<>
+          {visibility}
           {picker}
           {canCreate && !maintainer && <RequestCreateDialog kind="draft" params={params} scope={scope} view={view} />}
         </>}
@@ -382,9 +392,10 @@ function RequestWorkspaceContent({
           create={canCreate ? (
             <RequestCreateDialog compact kind={maintainer ? 'ask' : 'draft'} params={params} scope={scope} view={view} />
           ) : null}
-          footer={feedbackAction || options.length > 1 ? (
+          footer={feedbackAction || visibility || options.length > 1 ? (
             <>
               {picker}
+              {visibility}
               {feedbackAction}
             </>
           ) : null}

@@ -9,6 +9,8 @@ mod m0152_request_check_build_scripts;
 mod m0153_request_presentations;
 mod m0154_repository_homes;
 mod m0155_themes;
+mod m0156_visibility_requests;
+mod m0157_visibility_review;
 
 #[cfg(test)]
 pub(crate) use baseline::schema_inventory;
@@ -55,6 +57,8 @@ fn migration_registry() -> Vec<Box<dyn MigrationTrait>> {
         Box::new(m0153_request_presentations::Migration),
         Box::new(m0154_repository_homes::Migration),
         Box::new(m0155_themes::Migration),
+        Box::new(m0156_visibility_requests::Migration),
+        Box::new(m0157_visibility_review::Migration),
     ]
 }
 

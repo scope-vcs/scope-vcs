@@ -150,16 +150,7 @@ pub(super) async fn publish_commit(
             "path overlaps with an existing repository path",
         ));
     }
-    write_slab_rows(
-        tx,
-        (&commit.repo_id, &commit.incarnation_id),
-        &commit.slabs,
-        &heads,
-    )
-    .await?;
-    write_objects(tx, &commit.repo_id, &commit.objects).await?;
-    require_zone_objects(tx, &commit.repo_id, commit_ops(commit)).await?;
-    publish_slabs(tx, commit, &heads).await?;
+    publish_objects(tx, commit, &heads).await?;
     if !heads.is_empty() {
         tx.pg_exec(
             "UPDATE scope_repositories
@@ -177,6 +168,23 @@ pub(super) async fn publish_commit(
         super::advance_main(tx, &commit.repo_id, now_unix).await?;
     }
     Ok(heads)
+}
+
+pub(super) async fn publish_objects(
+    tx: &DatabaseTransaction,
+    commit: &NativeCommit,
+    heads: &BTreeMap<ZoneId, CommittedZone>,
+) -> Result<(), PostgresError> {
+    write_slab_rows(
+        tx,
+        (&commit.repo_id, &commit.incarnation_id),
+        &commit.slabs,
+        heads,
+    )
+    .await?;
+    write_objects(tx, &commit.repo_id, &commit.objects).await?;
+    require_zone_objects(tx, &commit.repo_id, commit_ops(commit)).await?;
+    publish_slabs(tx, commit, heads).await
 }
 
 pub(super) async fn commit_zones(
@@ -237,7 +245,7 @@ pub(super) async fn fence_repository(
 }
 
 #[tracing::instrument(name = "native_vcs_lock_wait", skip_all)]
-pub(super) async fn lock_repository(
+pub(in crate::db) async fn lock_repository(
     tx: &DatabaseTransaction,
     repo_id: &str,
 ) -> Result<(), PostgresError> {

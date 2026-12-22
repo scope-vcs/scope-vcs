@@ -1,5 +1,11 @@
 use super::commit::lock_repository;
-use crate::{db::NativeVcsStore, error::PostgresError};
+use crate::{
+    db::{
+        NativeVcsStore,
+        locks::{self, RepositoryLock},
+    },
+    error::PostgresError,
+};
 use sea_orm::{DatabaseTransaction, TransactionTrait};
 use std::{
     ops::Deref,
@@ -31,6 +37,15 @@ impl NativeVcsStore {
         repo_id: &'a str,
         operation: &'static str,
     ) -> Result<LockedTransaction<'a>, PostgresError> {
+        self.begin_locked_with(repo_id, operation, None).await
+    }
+
+    pub(super) async fn begin_locked_with<'a>(
+        &self,
+        repo_id: &'a str,
+        operation: &'static str,
+        access: Option<RepositoryLock>,
+    ) -> Result<LockedTransaction<'a>, PostgresError> {
         let mut db = self.db.as_ref().clone();
         let query_us = Arc::new(AtomicU64::new(0));
         let elapsed = query_us.clone();
@@ -52,6 +67,9 @@ impl NativeVcsStore {
             .inspect_err(|_| timing.outcome = "begin_failed")?;
         timing.waiting = Some(Instant::now());
         timing.outcome = "cancelled_waiting";
+        if let Some(access) = access {
+            locks::lock_repository(&tx, repo_id, access).await?;
+        }
         lock_repository(&tx, repo_id)
             .await
             .inspect_err(|_| timing.outcome = "lock_failed")?;

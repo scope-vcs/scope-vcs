@@ -24,6 +24,8 @@ const LATEST_MIGRATIONS: &[&str] = &[
     "m0153_request_presentations",
     "m0154_repository_homes",
     "m0155_themes",
+    "m0156_visibility_requests",
+    "m0157_visibility_review",
 ];
 const BRIDGED_LEDGER: &str = include_str!("../migrations/m0146_bridged_ledger.txt");
 
@@ -90,7 +92,8 @@ async fn representative_business_snapshot(db: &DatabaseConnection) -> String {
                 ),
                 'repositories', (
                     SELECT jsonb_agg(
-                        to_jsonb(item) - 'content_version' - 'vcs_backend'
+                        jsonb_build_object('require_visibility_review', false)
+                        || (to_jsonb(item) - 'content_version' - 'vcs_backend')
                         ORDER BY id
                     )
                     FROM scope_repositories item

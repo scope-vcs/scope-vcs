@@ -596,8 +596,78 @@ async fn native_vcs_mixed_changes_stay_redacted_after_a_purge_empties_their_sibl
     );
     rebuild.policy_digest = "policy-b".into();
     let purged = BTreeMap::from([(zone("private"), vec![path("/secret/plan.txt")])]);
-    vcs.rebuild_zones(rebuild, purged).await.unwrap();
+    vcs.rebuild_zones(rebuild, purged, None).await.unwrap();
     let public = other_zones(vcs, &[zone("public")]).await;
     let mixed = public.iter().find(|(message, _)| message == "mixed");
     assert_eq!(mixed, Some(&("mixed".to_string(), true)), "{public:?}");
+}
+
+#[tokio::test]
+async fn competing_decline_leaves_the_repository_row_free_for_approval() {
+    use crate::db::{
+        VisibilityDecision,
+        locks::{RepositoryLock, backend_pid, lock_repository, wait_for_transaction_waiter},
+    };
+    use scope_domain::repository::RepositoryIncarnation;
+    use sea_orm::TransactionTrait;
+
+    let store = store_with_repo().await;
+    store.db.execute_unprepared(
+        "INSERT INTO scope_visibility_requests (id, incarnation_id, base_version, created_at_unix, proposal)
+         VALUES ('vis_race', 'repoi_native', 1, 1, '{}')"
+    ).await.unwrap();
+    let approval = store.db.begin().await.unwrap();
+    lock_repository(&approval, REPO, RepositoryLock::MainWrite)
+        .await
+        .unwrap();
+    approval.execute_unprepared(
+        "UPDATE scope_visibility_requests SET approved = true, decided_at_unix = 2 WHERE id = 'vis_race'"
+    ).await.unwrap();
+    let repo = RepositoryIncarnation::new(REPO, INCARNATION).unwrap();
+    let decision = VisibilityDecision {
+        repo: &repo,
+        request_id: "vis_race",
+        reviewer_id: "owner",
+        now: 2,
+    };
+    let pid = backend_pid(&approval).await;
+    let finish = async {
+        wait_for_transaction_waiter(&store, pid).await;
+        approval.execute_unprepared("SELECT id FROM scope_repositories WHERE id = 'owner/repo' FOR NO KEY UPDATE NOWAIT").await.unwrap();
+        approval.commit().await.unwrap();
+    };
+    let repositories = store.repositories();
+    let (declined, ()) = tokio::join!(repositories.decline_visibility(&decision), finish);
+    assert_eq!(declined.unwrap_err().kind, PostgresErrorKind::Conflict);
+}
+
+#[tokio::test]
+async fn visibility_policy_change_leaves_the_repository_row_free_for_a_push() {
+    use crate::db::locks::{backend_pid, wait_for_transaction_waiter};
+    use scope_domain::repository::RepositoryIncarnation;
+    use sea_orm::TransactionTrait;
+
+    let store = store_with_repo().await;
+    let repo = RepositoryIncarnation::new(REPO, INCARNATION).unwrap();
+    let push = store.db.begin().await.unwrap();
+    commit::lock_repository(&push, REPO).await.unwrap();
+    commit::fence_repository(&push, REPO, INCARNATION, None)
+        .await
+        .unwrap();
+    let pid = backend_pid(&push).await;
+    let finish = async {
+        wait_for_transaction_waiter(&store, pid).await;
+        push.execute_unprepared(
+            "SELECT id FROM scope_repositories WHERE id = 'owner/repo' FOR NO KEY UPDATE NOWAIT",
+        )
+        .await
+        .unwrap();
+        push.commit().await.unwrap();
+    };
+    let repositories = store.repositories();
+    let (updated, ()) = tokio::join!(
+        repositories.set_visibility_review(&repo, "owner", true),
+        finish
+    );
+    updated.unwrap();
 }

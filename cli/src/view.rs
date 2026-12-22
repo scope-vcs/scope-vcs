@@ -17,7 +17,8 @@ use serde_json::json;
 use std::collections::BTreeSet;
 use unicode_width::UnicodeWidthStr;
 
-const PUBLISH_HINT: &str = "Publish it with scope push --main.";
+const PUBLISH_HINT: &str =
+    "View and zone definitions are local only. Visibility requests support file rules.";
 
 #[derive(Debug, Parser)]
 pub struct ViewArgs {

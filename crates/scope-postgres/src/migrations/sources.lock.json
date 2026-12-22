@@ -10,5 +10,7 @@
   "m0152_request_check_build_scripts.rs": "a15b9f3654628f8e6787e6880a483a05deafb1d572ea6de10d5e6a1b2447ed4c",
   "m0153_request_presentations.rs": "28d40cc876f3e9eca5ae7440d024d2c96d128e068ef05e89a6fdb1ba8d77da54",
   "m0154_repository_homes.rs": "8a2f59c3b716e101070c54357f6a05c59bcf32fceb76ed6b6742524b50070456",
-  "m0155_themes.rs": "6f6187930c525577b96a5a66c5dde986111af630c572e06580bc1df1bb85ac95"
+  "m0155_themes.rs": "6f6187930c525577b96a5a66c5dde986111af630c572e06580bc1df1bb85ac95",
+  "m0156_visibility_requests.rs": "f5adc93cfc76cd5f3ab1cd58d2eb58d62f6a526b1bf75df8bdbf8fc9fbd351fc",
+  "m0157_visibility_review.rs": "899ce0f5b54c224f252c6c2f7a5337cab6b8ee6484f45bbec9e58a804e3540c7"
 }

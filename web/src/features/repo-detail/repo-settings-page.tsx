@@ -1,3 +1,4 @@
+import { VisibilityRequests } from './visibility-requests'
 import { ThemeEditor } from '@/features/appearance/editor'
 import type { RepoParams, UpdateRepoMetadataInput } from '@/api/types'
 import type {
@@ -27,6 +28,7 @@ import { cn } from '@/lib/utils'
 
 const settingsSections = [
   ['views', 'File visibility'],
+  ['visibility', 'Visibility requests'],
   ['people', 'People'],
   ['github', 'GitHub'],
   ['appearance', 'Appearance'],
@@ -126,9 +128,10 @@ export function RepoSettingsPage({
     ? <ThemeEditor repo={repo} /> : <SettingsAccessNotice params={params} />
 
   const owner = repo.access.actor === 'Owner'
+  const showVisibility = readsFullView && repo.vcs_backend === 'native'
   const showGitHub = readsFullView && (github !== null || collaborationLoading)
-  const active = section === 'invite' ? 'people'
-    : section === 'history' || (section === 'github' && !showGitHub) ? 'views' : section
+  const enabled = (id: SettingsSectionId) => (id !== 'github' || showGitHub) && (id !== 'visibility' || showVisibility)
+  const active = section === 'invite' ? 'people' : section === 'history' || !enabled(section) ? 'views' : section
   const broken = closure.presentation?.kind === 'ready' ? closure.presentation.summary.crossingCount : 0
   return (
     <>
@@ -150,7 +153,7 @@ export function RepoSettingsPage({
             aria-label="Settings sections"
             className="mt-3 flex flex-wrap gap-x-2 border-b border-border text-xs font-medium max-[370px]:grid max-[370px]:grid-cols-3 min-[410px]:gap-x-4 min-[450px]:text-[13px] sm:gap-x-7 sm:text-sm lg:mt-5 lg:flex-col lg:gap-1 lg:border-0"
           >
-            {settingsSections.map(([id, label]) => id === 'github' && !showGitHub ? null : (
+            {settingsSections.map(([id, label]) => !enabled(id) ? null : (
               <Link
                 aria-current={active === id ? 'page' : undefined}
                 className={cn(
@@ -184,6 +187,7 @@ export function RepoSettingsPage({
               repo={repo}
             />
           </div>
+          {active === 'visibility' && <VisibilityRequests params={params} />}
           {active === 'people' && (owner ? (
             collaboration ? (
               <RepositoryMembersSection

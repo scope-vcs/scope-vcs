@@ -8,6 +8,7 @@ import { chromium } from 'playwright'
 import { assertNoHorizontalOverflow, baseUrl, waitForClientHydration } from '../smoke/browser-smoke.mjs'
 import { serverFunctionName } from '../smoke/server-functions-smoke.mjs'
 import { within } from '../smoke/within.mjs'
+import { reviewVisibility } from './visibility.mjs'
 import {
   apiFetch, cliActor, closeSession, collaborators, provisionClerkUsers, signIn, signInThroughForm,
 } from './actors.mjs'
@@ -680,4 +681,8 @@ test('a saved idea remains in Requests after a reload and opens as an ask', asyn
   const { request } = await apiFetch(cli.maintainer.token, requestApi(new URL(page.url()).pathname.split('/').at(-1)))
   assert.equal(request.state, 'Asked')
   assert.equal(request.title, title)
+})
+
+test('a visibility approval preserves a concurrent draft and blocks an outdated approval', async () => {
+  await reviewVisibility(web.maintainer.page, repoPath, runId)
 })

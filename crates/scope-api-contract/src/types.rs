@@ -1,3 +1,5 @@
+mod visibility_requests;
+pub use visibility_requests::*;
 mod request_asks;
 mod request_discussion_anchors;
 mod request_discussion_authors;

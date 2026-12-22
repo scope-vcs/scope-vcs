@@ -15,7 +15,7 @@ use scope_postgres::db::GitReadSource;
 use scope_vcs::policy_digest;
 
 #[derive(Clone)]
-pub(super) struct NativeRepo {
+pub(crate) struct NativeRepo {
     pub(super) repo_id: String,
     pub(super) incarnation_id: String,
     pub(super) repo_config: RepoConfig,
@@ -42,7 +42,7 @@ impl NativeRepo {
         }
     }
 
-    pub(super) fn from_record(record: &RepoRecord, repo_config: RepoConfig, view: &ViewId) -> Self {
+    pub(crate) fn from_record(record: &RepoRecord, repo_config: RepoConfig, view: &ViewId) -> Self {
         let (repo_id, incarnation_id) = (record.id.clone(), record.incarnation_id.clone());
         Self::new(repo_id, incarnation_id, repo_config, view)
     }

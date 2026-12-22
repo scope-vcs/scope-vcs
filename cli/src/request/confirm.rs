@@ -2,7 +2,7 @@ use crate::error::CliError;
 use scope_api_contract::{ErrorCode, ErrorResponse};
 use std::io::{self, Write};
 
-pub(super) fn require_confirmation(prompt: &str, yes: bool) -> anyhow::Result<()> {
+pub(crate) fn require_confirmation(prompt: &str, yes: bool) -> anyhow::Result<()> {
     if yes {
         return Ok(());
     }

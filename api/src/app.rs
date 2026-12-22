@@ -116,6 +116,10 @@ pub fn router(state: AppState) -> Router {
         REPO_HOME => get(homes::get_home).put(homes::put_home);
         REPO_THEME => get(themes::get_repo_theme).put(themes::put_repo_theme);
         REPO_CONFIG => get(repos::get_repo_config);
+        REPO_VISIBILITY_POLICY => get(visibility::review_policy).put(visibility::set_review_policy);
+        REPO_VISIBILITY_PREVIEW => post(visibility::preview);
+        REPO_VISIBILITY_REQUESTS => get(visibility::list).post(visibility::propose);
+        REPO_VISIBILITY_DECISION => post(visibility::decide);
         REPO_DEPENDENCY_FILE => get(dependencies::get_repository_dependency_file);
         REPO_DEPENDENCY_CLOSURE => get(dependencies::get_repository_dependency_closure);
         REPO_DEPENDENCY_REACHABILITY => get(dependencies::get_repository_dependency_reachability);

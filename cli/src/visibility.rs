@@ -23,41 +23,101 @@ use serde::Serialize;
 use std::{fs, path::PathBuf};
 
 mod log;
+mod request;
 
 #[derive(Debug, Parser)]
 pub struct VisibilityArgs {
+    #[arg(long, global = true, help = "Select a Scope remote in this checkout")]
+    pub remote: Option<String>,
     #[command(subcommand)]
     pub command: VisibilityCommand,
+}
+
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+pub enum PolicyMode {
+    Direct,
+    Independent,
+}
+
+#[derive(Debug, Parser)]
+pub struct Decision {
+    #[arg(value_name = "VIS_ID")]
+    pub id: String,
+    #[arg(
+        long,
+        help = "Confirm this exact request after reviewing it with the user"
+    )]
+    pub yes: bool,
 }
 
 #[derive(Debug, Subcommand)]
 pub enum VisibilityCommand {
     #[command(about = "Edit local visibility rules in an interactive terminal")]
     Edit,
-    #[command(about = "Show local rules and effective visibility for worktree files")]
-    Show,
+    #[command(about = "Show local file access or inspect a visibility request by ID")]
+    Show { id: Option<String> },
     #[command(about = "Explain the effective rule for a repository-relative path")]
     Explain { path: String },
     #[command(about = "Validate the local configuration without saving or publishing it")]
     Validate,
-    #[command(about = "Compare a proposed config with local config, offline, without saving it")]
+    #[command(about = "Preview the current draft against Scope, or compare offline with --config")]
     Preview {
         #[arg(
             long,
             value_name = "FILE",
             help = "Proposed repo config JSON file, compared against the current local config"
         )]
-        config: PathBuf,
+        config: Option<PathBuf>,
     },
-    #[command(about = "List visibility changes on Scope, newest first; requires scope login")]
-    Log {
+    #[command(about = "Propose local file rules for review without changing live access")]
+    Request {
+        #[arg(long, help = "Explain why file access should change")]
+        reason: String,
+    },
+    #[command(about = "Review and apply a local draft when allowed by repository policy")]
+    Publish {
+        #[arg(long, default_value = "Publish local visibility rules")]
+        reason: String,
         #[arg(
             long,
-            help = "Scope remote to use (or select a repository with global --repo)"
+            requires = "expected_preview",
+            help = "Confirm only after the user approves this preview"
         )]
-        remote: Option<String>,
+        yes: bool,
+        #[arg(
+            long,
+            requires = "yes",
+            help = "Preview ID from scope visibility preview"
+        )]
+        expected_preview: Option<String>,
+    },
+    #[command(flatten)]
+    Review(ReviewCommand),
+    #[command(about = "List visibility changes on Scope, newest first; requires scope login")]
+    Log {
         #[arg(long, help = "Continue from the cursor printed by a previous page")]
         before: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ReviewCommand {
+    #[command(about = "List visibility requests, newest first")]
+    List {
+        #[arg(long)]
+        before: Option<String>,
+    },
+    #[command(about = "Review and approve a pending visibility request")]
+    Approve(Decision),
+    #[command(about = "Review and decline a pending visibility request")]
+    Decline(Decision),
+    #[command(
+        about = "Show the review policy or set it as owner. Independent requires a different approver"
+    )]
+    Policy {
+        mode: Option<PolicyMode>,
+        #[arg(long, requires = "mode")]
+        yes: bool,
     },
 }
 
@@ -111,7 +171,7 @@ pub fn run(args: VisibilityArgs) -> Result<()> {
             }
             run_standalone_review(&discover_git_repo("scope visibility edit")?)
         }
-        VisibilityCommand::Show => {
+        VisibilityCommand::Show { id: None } => {
             let repo = discover_git_repo("scope visibility")?;
             show(&repo, load_config(&repo)?)
         }
@@ -133,11 +193,32 @@ pub fn run(args: VisibilityArgs) -> Result<()> {
                 vec!["Local visibility configuration is valid.".to_string()],
             )
         }
-        VisibilityCommand::Preview { config: candidate } => {
+        VisibilityCommand::Preview {
+            config: Some(candidate),
+        } => {
             let repo = discover_git_repo("scope visibility")?;
             preview(&repo, &load_config(&repo)?, candidate)
         }
-        VisibilityCommand::Log { remote, before } => log::run(remote.as_deref(), before.as_deref()),
+        VisibilityCommand::Log { before } => log::run(args.remote.as_deref(), before.as_deref()),
+        VisibilityCommand::Preview { config: None } => request::draft(
+            args.remote.as_deref(),
+            "Preview file visibility".into(),
+            request::Draft::Preview,
+        ),
+        VisibilityCommand::Request { reason } => {
+            request::draft(args.remote.as_deref(), reason, request::Draft::Request)
+        }
+        VisibilityCommand::Publish {
+            reason,
+            expected_preview,
+            ..
+        } => request::draft(
+            args.remote.as_deref(),
+            reason,
+            request::Draft::Publish(expected_preview),
+        ),
+        VisibilityCommand::Review(command) => request::run(args.remote.as_deref(), command),
+        VisibilityCommand::Show { id: Some(id) } => request::inspect(args.remote.as_deref(), id),
     }
 }
 
