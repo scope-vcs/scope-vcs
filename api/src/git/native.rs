@@ -9,6 +9,7 @@ use crate::{
     git::{
         command::git_is_ancestor,
         fetch_timing,
+        github_main::GitHubMainRepo,
         http_backend::{ReceivePackRun, git_receive_pack_advertisement, receive_pack},
         run_blocking,
         upload::{
@@ -26,6 +27,7 @@ use crate::{
 };
 use axum::{extract::Request, response::Response};
 use scope_domain::{requests::RequestBase, views::ViewId};
+use scope_postgres::db::NativeGitCommit;
 use std::path::Path;
 
 const RECEIVE_RESULT: &str = "application/x-git-receive-pack-result";
@@ -230,7 +232,20 @@ async fn settle(
                     "refs/heads/main only accepts fast-forward pushes; pull --rebase and push again",
                 ));
             }
-            native_push::read_change(&repo, old.as_deref(), &new, timeout)
+            let first_commit = match &old {
+                Some(_) => None,
+                None => GitHubMainRepo {
+                    path: &repo,
+                    timeout,
+                }
+                .commit(&new)?
+                .map(|commit| NativeGitCommit {
+                    oid: new.clone(),
+                    object: commit.object,
+                }),
+            };
+            let change = native_push::read_change(&repo, old.as_deref(), &new, timeout)?;
+            Ok((change, first_commit))
         })
         .await?;
         return git_bridge::push_main(state, pusher, exported, change).await;

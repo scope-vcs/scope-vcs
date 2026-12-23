@@ -65,8 +65,10 @@ impl GitProtocol {
         let mut fallback = (self == Self::V0).then_some("v0");
         let mut wants = BTreeSet::new();
         let mut by_ref = false;
+        let mut deepens = false;
         let mut haves = BTreeSet::new();
         let mut anchor_hints = Vec::new();
+        let mut fetched = Vec::new();
         for packet in packets {
             let line = packet.payload;
             if let Some(raw) = line.strip_prefix(b"want ") {
@@ -82,6 +84,7 @@ impl GitProtocol {
                 by_ref = true;
                 fallback.get_or_insert("want_ref");
             } else if line.starts_with(b"deepen") || line.starts_with(b"shallow ") {
+                deepens |= line.starts_with(b"deepen");
                 fallback.get_or_insert("shallow");
             }
             let Some(raw) = line
@@ -91,6 +94,9 @@ impl GitProtocol {
                 continue;
             };
             let oid = upload_pack_oid(raw)?;
+            if line.starts_with(b"have ") && fetched.len() < MAX_ANCHOR_HINTS {
+                fetched.push(oid.clone());
+            }
             if haves.len() == MAX_NEGOTIATION_HAVES {
                 fallback.get_or_insert("have_limit");
                 continue;
@@ -116,9 +122,13 @@ impl GitProtocol {
         if by_ref {
             wants.clear();
         }
+        if deepens {
+            fetched.clear();
+        }
         Ok(GitRead::Fetch {
             wants,
             anchor_hints,
+            fetched,
             negotiation,
         })
     }
@@ -153,10 +163,12 @@ mod tests {
         ]);
         let want = "a".repeat(40);
         let have = "b".repeat(40);
+        let boundary = "d".repeat(40);
         let fetch = request(&[
             "command=fetch",
             "0001",
             &format!("want {want}"),
+            &format!("shallow {boundary}"),
             &format!("have {have}"),
             "done",
             "0000",
@@ -173,7 +185,8 @@ mod tests {
             v2.upload_pack_request(&fetch).unwrap(),
             GitRead::Fetch {
                 wants: BTreeSet::from([want.clone()]),
-                anchor_hints: vec![have.clone()],
+                anchor_hints: vec![boundary, have.clone()],
+                fetched: vec![have.clone()],
                 negotiation: None,
             }
         );
@@ -207,6 +220,7 @@ mod tests {
             GitRead::Fetch {
                 wants: BTreeSet::new(),
                 anchor_hints: Vec::new(),
+                fetched: Vec::new(),
                 negotiation: None
             }
         );

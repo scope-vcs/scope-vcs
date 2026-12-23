@@ -125,7 +125,7 @@ impl<'a> GitHubMainClaim<'a> {
     }
 }
 
-async fn main_position(
+pub(super) async fn main_position(
     tx: &DatabaseTransaction,
     repo_id: &str,
 ) -> Result<NativeMainPosition, PostgresError> {

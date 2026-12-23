@@ -38,7 +38,7 @@ async fn git_first_push_initializes_native_repo_and_clones_respect_views() {
     let log = bridge
         .ok("private", None, &["log", "--format=%an|%s"])
         .await;
-    assert_eq!(log, "owner|Initial import");
+    assert_eq!(log, "View Tester|Initial import");
 
     bridge.clone_ok("public", None, "public").await;
     assert_eq!(
@@ -74,6 +74,88 @@ async fn git_first_push_initializes_native_repo_and_clones_respect_views() {
     let hidden = bridge.clone("public", None, "hidden").await;
     assert!(!hidden.status.success(), "{}", text(&hidden));
     assert!(bridge.read("hidden", "secret/key.txt").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_first_push_keeps_local_history_through_visibility_changes() {
+    let bridge = ViewRepo::serve(native_with(RepoLifecycleState::AwaitingFirstPush).await).await;
+    let (private, public) = (bridge.url("private"), bridge.url("public"));
+    bridge
+        .ok("", None, &["init", "--quiet", "-b", "main", "seed"])
+        .await;
+    bridge
+        .commit("seed", &[("README.md", "one\n")], "First")
+        .await;
+    bridge
+        .commit("seed", &[("README.md", "two\n")], "Second")
+        .await;
+    let local = bridge.ok("seed", None, &["rev-parse", "HEAD"]).await;
+    bridge
+        .push_ok("seed", &owner(), "private", "HEAD:refs/heads/main")
+        .await;
+    let main = ["ls-remote", &private, "refs/heads/main"];
+    let listed = bridge.ok("", Some(&owner()), &main).await;
+    assert!(listed.starts_with(&local), "{listed}");
+    let main = ["ls-remote", &public, "refs/heads/main"];
+    let listed = bridge.ok("", None, &main).await;
+    assert!(!listed.starts_with(&local), "{listed}");
+
+    let pull = ["pull", "--quiet", "--ff-only", &private, "main"];
+    bridge.clone_ok("private", Some(&owner()), "behind").await;
+    let guide = [("/guide.md", b"guide\n".as_slice())];
+    let native = &bridge.native;
+    native.push_files("private", &owner(), &guide).await;
+    bridge.ok("seed", Some(&owner()), &pull).await;
+    let log = bridge.ok("seed", None, &["log", "--format=%s"]).await;
+    assert_eq!(log.lines().skip(1).collect::<Vec<_>>(), ["Second", "First"]);
+    let before = bridge.ok("seed", None, &["rev-parse", "HEAD"]).await;
+
+    set_test_file_zones(&native.state, &[("/README.md", "private")]).await;
+    bridge.ok("seed", Some(&owner()), &pull).await;
+    let after = bridge.ok("seed", None, &["rev-parse", "HEAD"]).await;
+    assert_eq!(after, before);
+    let guide = [("/guide.md", b"newer guide\n".as_slice())];
+    native.push_files("private", &owner(), &guide).await;
+    bridge.ok("seed", Some(&owner()), &pull).await;
+    let parent = bridge.ok("seed", None, &["rev-parse", "HEAD~1"]).await;
+    assert_eq!(parent, before);
+
+    let log = bridge.ok("seed", None, &["log", "--format=%s"]).await;
+    assert!(log.ends_with("Second\nFirst"), "{log}");
+
+    let fetch = bridge.git("behind", Some(&owner()), &["fetch"]).await;
+    assert!(!fetch.status.success(), "{}", text(&fetch));
+    assert!(text(&fetch).contains("clone again"), "{}", text(&fetch));
+    let deep = ["fetch", "--depth=1000000", "origin"];
+    bridge.ok("behind", Some(&owner()), &deep).await;
+    bridge.ok("behind", Some(&owner()), &["fetch"]).await;
+    let head = bridge.ok("seed", None, &["rev-parse", "HEAD"]).await;
+    let caught_up = ["rev-parse", "origin/main"];
+    assert_eq!(bridge.ok("behind", None, &caught_up).await, head);
+
+    bridge.clone_ok("private", Some(&owner()), "ahead").await;
+    set_test_file_zones(&native.state, &[("/guide.md", "private")]).await;
+    bridge.ok("seed", Some(&owner()), &pull).await;
+    assert_eq!(bridge.ok("seed", None, &["rev-parse", "HEAD"]).await, head);
+    let commit = "alias.later=!GIT_COMMITTER_DATE='@4102444800 +0000' \
+                  git commit --quiet --allow-empty -m Local";
+    for _ in 0..20 {
+        bridge.ok("ahead", None, &["-c", commit, "later"]).await;
+    }
+    let newest = [("/guide.md", b"newest guide\n".as_slice())];
+    native.push_files("private", &owner(), &newest).await;
+    bridge.ok("ahead", Some(&owner()), &["fetch"]).await;
+
+    bridge.clone_ok("private", Some(&owner()), "fresh").await;
+    assert_eq!(bridge.read("fresh", "README.md").as_deref(), Some("two\n"));
+    bridge.clone_ok("public", None, "outside").await;
+    let public = bridge.read("outside", "README.md");
+    assert_eq!(public.as_deref(), Some("two\n"));
+    assert_eq!(bridge.read("outside", "guide.md"), None);
+    let log = bridge
+        .ok("outside", None, &["log", "--format=%an|%s"])
+        .await;
+    assert!(!log.contains("View Tester"), "{log}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

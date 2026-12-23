@@ -19,7 +19,7 @@ use scope_domain::{
     requests::{GitFetchCandidates, Request, RequestState, RequestViewer, request_readable_in_git},
     views::ViewId,
 };
-use scope_postgres::db::{GitReadSource, NativeRequestRevision};
+use scope_postgres::db::{GitReadSource, NativeGitCommit, NativeRequestRevision};
 use scope_product_analytics::EventSource;
 use scope_vcs::{DeltaOp, NativeRequestRevisionRequest, UploadedObject};
 use std::collections::BTreeSet;
@@ -356,6 +356,7 @@ pub(crate) enum GitRead {
     Fetch {
         wants: BTreeSet<String>,
         anchor_hints: Vec<String>,
+        fetched: Vec<String>,
         negotiation: Option<MainNegotiation>,
     },
 }
@@ -374,8 +375,13 @@ pub(crate) async fn export_for_read(
         GitRead::Fetch {
             wants,
             anchor_hints,
+            fetched,
             negotiation,
         } => {
+            if git_export::only_knows_retired_main(state, repo, &fetched, &anchor_hints).await? {
+                let every = request_tips(state, repo, viewer, &RequestRefs::Every).await?;
+                git_export::refuse_retired_main(state, repo, &every, &anchor_hints).await?;
+            }
             if let Some(round) = negotiation
                 && let Some(exported) =
                     git_export::negotiate_main(state, repo, &round, &anchor_hints).await?
@@ -408,7 +414,7 @@ pub(crate) async fn push_main(
     state: &AppState,
     pusher: &NativeGitPusher,
     exported: &ExportedRepo,
-    change: GitPushChange,
+    (change, first_commit): (GitPushChange, Option<NativeGitCommit>),
 ) -> Result<(), ApiError> {
     let writer = access::writer_for_user(
         state,
@@ -429,7 +435,7 @@ pub(crate) async fn push_main(
         &writer,
         change.message,
         (change.ops, uploads),
-        &exported.zone_heads,
+        (&exported.zone_heads, first_commit.as_ref()),
     )
     .await
 }

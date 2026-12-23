@@ -18,6 +18,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const CHAIN_WINDOW: usize = MAX_EXPORT_CHANGES / 2;
 const MAX_CHAIN: usize = 1024;
+const RETIRED_MAIN: &str = "file visibility changed after this clone last fetched, so the commits between are gone. \
+     Save your local work, then clone again, or run: git fetch --depth=1000000 <remote>";
 const MAX_PARALLEL_TIP_BUILD: usize = 16;
 
 fn main_anchor(found: &NativeGitAnchor) -> MainAnchor {
@@ -428,6 +430,39 @@ async fn restore_listed(
     }
     tip.revision = revision;
     Ok(Some(listed.request_id))
+}
+
+pub(in crate::vcs) async fn only_knows_retired_main(
+    state: &AppState,
+    repo: &NativeRepo,
+    fetched: &[String],
+    held: &[String],
+) -> Result<bool, ApiError> {
+    if fetched.is_empty() {
+        return Ok(false);
+    }
+    ensure_current_policy(state, repo).await?;
+    let store = state.metadata.native_vcs();
+    Ok(store
+        .only_knows_retired_main(repo.git_anchor_target(), fetched, held)
+        .await?)
+}
+
+pub(in crate::vcs) async fn refuse_retired_main(
+    state: &AppState,
+    repo: &NativeRepo,
+    tips: &[RequestTip],
+    held: &[String],
+) -> Result<(), ApiError> {
+    let known = known_tips(state, repo, tips, &[]).await?;
+    let holds_request = known
+        .commits
+        .values()
+        .any(|commit| held.contains(&commit.oid));
+    if holds_request {
+        return Ok(());
+    }
+    Err(ApiError::conflict(RETIRED_MAIN))
 }
 
 pub(in crate::vcs) async fn negotiate_main(

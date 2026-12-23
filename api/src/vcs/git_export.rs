@@ -24,7 +24,10 @@ mod plan;
 mod tip_index;
 
 pub(crate) use anchored::{export_anchored, record_anchors};
-pub(super) use anchored::{export_recorded, list_refs, narrowed, negotiate_main, wants_only_main};
+pub(super) use anchored::{
+    export_recorded, list_refs, narrowed, negotiate_main, only_knows_retired_main,
+    refuse_retired_main, wants_only_main,
+};
 pub(crate) use blob_packs::BlobPacks;
 pub(crate) use tip_index::TipIndex;
 

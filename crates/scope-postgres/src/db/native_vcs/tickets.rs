@@ -1,6 +1,9 @@
 use super::rows::NativeRowExt;
 use super::{
+    NativeAnchorScope, NativeAnchorTarget, NativeGitAnchor,
+    anchors::insert_anchors,
     commit::{NativeCommit, fence_repository, overlap_query, publish_commit},
+    github_sync::main_position,
     rows::zone_ids,
 };
 use crate::db::sql::{PgConnExt, RowExt};
@@ -28,6 +31,12 @@ pub struct NativePushAttempt<'a> {
 pub struct NativePushResult {
     pub response: ApplyResponse,
     pub replayed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeGitCommit {
+    pub oid: String,
+    pub object: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -141,6 +150,7 @@ impl NativeVcsStore {
         &self,
         commit: NativeCommit,
         attempt: Option<NativePushAttempt<'_>>,
+        git_commit: Option<&NativeGitCommit>,
     ) -> Result<NativePushResult, PostgresError> {
         let overlap = overlap_query(&commit);
         let tx = self.begin_locked(&commit.repo_id, "commit").await?;
@@ -192,7 +202,28 @@ impl NativeVcsStore {
                 ));
             }
         }
+        let first_commit = match git_commit {
+            Some(git_commit) if main_position(&tx, &commit.repo_id).await?.repo_seq == 0 => {
+                Some(git_commit)
+            }
+            _ => None,
+        };
         let committed_zones = publish_commit(&tx, &commit, overlap).await?;
+        if let Some(git_commit) = first_commit {
+            let position = main_position(&tx, &commit.repo_id).await?;
+            let target = NativeAnchorTarget {
+                repo_id: &commit.repo_id,
+                incarnation_id: &commit.incarnation_id,
+                scope: NativeAnchorScope::View(commit.repo_config.views().full().as_str()),
+            };
+            let anchor = NativeGitAnchor {
+                zone_seqs: position.zone_seqs,
+                repo_seq: position.repo_seq,
+                git_oid: git_commit.oid.clone(),
+                commit_object: git_commit.object.clone(),
+            };
+            insert_anchors(&*tx, target, &[anchor]).await?;
+        }
         let mut response = ApplyResponse {
             change_id: commit.change_id,
             frontier: BTreeMap::new(),
