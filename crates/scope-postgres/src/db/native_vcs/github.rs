@@ -13,7 +13,9 @@ use crate::{
     error::PostgresError,
 };
 use sea_orm::DatabaseTransaction;
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
+pub type GitHubMergeParents = BTreeSet<(u64, String)>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeMainState {
@@ -46,7 +48,8 @@ pub(in crate::db) async fn clear_github_commits(
     repo_id: &str,
 ) -> Result<(), PostgresError> {
     tx.pg_run(
-        "DELETE FROM scope_vcs_github_commits WHERE repo_id = $1",
+        "WITH merges AS (DELETE FROM scope_github_main_merges WHERE repo_id = $1)
+         DELETE FROM scope_vcs_github_commits WHERE repo_id = $1",
         vec![repo_id.into()],
     )
     .await
@@ -60,14 +63,18 @@ impl NativeVcsStore {
         github_repository_id: u64,
         full_view: &str,
         through: Option<u64>,
-    ) -> Result<BTreeMap<u64, String>, PostgresError> {
+    ) -> Result<GitHubMergeParents, PostgresError> {
         let Some(through) = through else {
-            return Ok(BTreeMap::new());
+            return Ok(GitHubMergeParents::new());
         };
         let rows = self
             .db
             .pg_all(
-                "SELECT main.repo_seq, checks.tested_oid
+                "WITH published AS (
+                     SELECT COALESCE(MAX(repo_seq), 0) AS repo_seq FROM scope_vcs_github_commits
+                     WHERE repo_id = $1 AND github_repository_id = $2 AND incarnation_id = $5
+                 )
+                 SELECT main.repo_seq, checks.tested_oid AS git_oid
                  FROM scope_vcs_main_states main
                  JOIN scope_requests request ON request.repo_id = main.repo_id
                       AND request.merged_main_oid = main.main_oid
@@ -79,13 +86,19 @@ impl NativeVcsStore {
                       AND carrier.intent_head_oid = checks.tested_oid
                  WHERE main.repo_id = $1 AND checks.github_repository_id = $2
                    AND request.audience = $3 AND main.repo_seq <= $4
-                   AND main.repo_seq > COALESCE((
-                       SELECT MAX(repo_seq) FROM scope_vcs_github_commits
-                       WHERE repo_id = $1 AND github_repository_id = $2 AND incarnation_id = $5
-                   ), 0)
+                   AND main.repo_seq > (SELECT repo_seq FROM published)
                    AND request.merged_onto_main_oid <> request.merged_main_oid
                    AND checks.check_private_main_oid IS NULL
-                   AND carrier.number IS NOT NULL AND carrier.state IN ('open', 'merged')",
+                   AND carrier.number IS NOT NULL AND carrier.state IN ('open', 'merged')
+                 UNION
+                 SELECT COALESCE(merge.repo_seq, main.repo_seq), merge.git_oid
+                 FROM scope_github_main_merges merge
+                 LEFT JOIN scope_requests request ON request.id = merge.request_id
+                 LEFT JOIN scope_vcs_main_states main ON main.repo_id = merge.repo_id
+                      AND main.main_oid = request.merged_main_oid
+                 WHERE merge.repo_id = $1 AND merge.github_repository_id = $2
+                   AND COALESCE(merge.repo_seq, main.repo_seq) <= $4
+                   AND COALESCE(merge.repo_seq, main.repo_seq) > (SELECT repo_seq FROM published)",
                 vec![
                     repo_id.into(),
                     seq_column(github_repository_id)?.into(),
@@ -96,8 +109,38 @@ impl NativeVcsStore {
             )
             .await?;
         rows.iter()
-            .map(|row| Ok((row.seq("repo_seq")?, row.col("tested_oid")?)))
+            .map(|row| Ok((row.seq("repo_seq")?, row.col("git_oid")?)))
             .collect()
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_unpublished_github_merge"))]
+    pub async fn unpublished_github_merge(
+        &self,
+        (repo_id, incarnation_id): (&str, &str),
+        github_repository_id: u64,
+    ) -> Result<Option<String>, PostgresError> {
+        self.db
+            .pg_one(
+                "SELECT merge.git_oid
+                 FROM scope_github_main_merges merge
+                 LEFT JOIN scope_requests request ON request.id = merge.request_id
+                 LEFT JOIN scope_vcs_main_states main ON main.repo_id = merge.repo_id
+                      AND main.main_oid = request.merged_main_oid
+                 WHERE merge.repo_id = $1 AND merge.github_repository_id = $2
+                   AND COALESCE(merge.repo_seq, main.repo_seq) > COALESCE((
+                       SELECT MAX(repo_seq) FROM scope_vcs_github_commits
+                       WHERE repo_id = $1 AND github_repository_id = $2 AND incarnation_id = $3
+                   ), 0)
+                 ORDER BY COALESCE(merge.repo_seq, main.repo_seq) DESC LIMIT 1",
+                vec![
+                    repo_id.into(),
+                    seq_column(github_repository_id)?.into(),
+                    incarnation_id.into(),
+                ],
+            )
+            .await?
+            .map(|row| row.col("git_oid"))
+            .transpose()
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_main_state"))]

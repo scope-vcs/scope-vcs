@@ -276,7 +276,7 @@ export type AcceptRepositoryInviteResponse = { repo: RepoSummaryResponse, member
 
 export type GitHubConnectionResponse = { configured: boolean, connection: GitHubConnectionDetailsResponse | null, required_checks: Array<string>, review_bots: Array<GitHubReviewBotResponse>, unlisted_review_bots: Array<GitHubUnlistedReviewBotResponse>, can_confirm_public: boolean, can_publish_main: boolean, run_import_count: number, run_import: GitHubRunImportResponse | null, issue_import_default_view: string | null, issue_import: GitHubIssueImportResponse | null, };
 
-export type GitHubConnectionDetailsResponse = { github_full_name: string, github_url: string, connected_by: RequestActorSummaryResponse | null, connected_at_unix: number, disconnected: GitHubDisconnectionResponse | null, public_on_github: boolean, public_confirmed: boolean, open_review_bot_pull_requests: boolean, review_request_comment: string | null, main_publication: GitHubMainPublicationResponse, };
+export type GitHubConnectionDetailsResponse = { github_full_name: string, github_url: string, connected_by: RequestActorSummaryResponse | null, connected_at_unix: number, disconnected: GitHubDisconnectionResponse | null, public_on_github: boolean, public_confirmed: boolean, open_review_bot_pull_requests: boolean, review_request_comment: string | null, main_publication: GitHubMainPublicationResponse, main_sync: GitHubMainSyncResponse | null, };
 
 export type GitHubDisconnectionResponse = { reason: GitHubDisconnectReasonResponse, at_unix: number, };
 
@@ -287,6 +287,10 @@ export type GitHubMainPushResponse = { state: GitHubMainPushStateResponse, commi
 export type GitHubMainPushStateResponse = "queued" | "running" | "succeeded" | "failed";
 
 export type SetGitHubMainPublicationRequest = { enabled: boolean, };
+
+export type GitHubMainSyncResponse = { state: GitHubImportStateResponse, error: string | null, conflict_request_id: string | null, finished_at_unix: number | null, };
+
+export type SetGitHubMainSyncRequest = { enabled: boolean, };
 
 export type GitHubDisconnectReasonResponse = "app_uninstalled" | "installation_suspended" | "repository_removed";
 
@@ -668,6 +672,7 @@ export const ApiRouteTemplates = {
   repoGitHubConnectionTest: "/v1/repos/{owner}/{repo}/github/connection-test",
   repoGitHubChecks: "/v1/repos/{owner}/{repo}/github/checks",
   repoGitHubMainPublication: "/v1/repos/{owner}/{repo}/github/main-publication",
+  repoGitHubMainSync: "/v1/repos/{owner}/{repo}/github/main-sync",
   repoGitHubWorkflowRuns: "/v1/repos/{owner}/{repo}/github/workflow-runs",
   repoGitHubWorkflowNames: "/v1/repos/{owner}/{repo}/github/workflow-names",
   repoGitHubWorkflowRun: "/v1/repos/{owner}/{repo}/github/workflow-runs/{run_id}",

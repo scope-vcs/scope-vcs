@@ -11,6 +11,7 @@ mod m0154_repository_homes;
 mod m0155_themes;
 mod m0156_visibility_requests;
 mod m0157_visibility_review;
+mod m0158_additive_github_main_sync;
 
 #[cfg(test)]
 pub(crate) use baseline::schema_inventory;
@@ -59,6 +60,7 @@ fn migration_registry() -> Vec<Box<dyn MigrationTrait>> {
         Box::new(m0155_themes::Migration),
         Box::new(m0156_visibility_requests::Migration),
         Box::new(m0157_visibility_review::Migration),
+        Box::new(m0158_additive_github_main_sync::Migration),
     ]
 }
 

@@ -265,13 +265,14 @@ pub(super) fn squash_main(
             credits.push(credit(repo, change, edits.len()));
         }
     }
+    let unpublished = !credits.is_empty() || anchor_tree.as_ref() != Some(&tree);
     let mut plan = Plan::default();
     let root = plan.push(existing_commit(MAIN_GIT_REF, &anchor.commit, anchor_tree));
     plan.main_tip = Some(root);
     let anchored = normalized(repo, &anchor.seqs);
     plan.states
         .push((anchored.clone(), anchor.repo_seq, plan.main_tip));
-    if seqs != anchored && !credits.is_empty() {
+    if seqs != anchored && unpublished {
         let credit = match credits.as_slice() {
             [only] if only.time.is_some() => credits.swap_remove(0),
             _ => Credit {

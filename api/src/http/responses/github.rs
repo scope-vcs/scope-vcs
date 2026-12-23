@@ -10,6 +10,7 @@ use scope_domain::{
     github::connection_test::{GitHubConnectionTestResult, GitHubConnectionTestStep},
     github::import::GitHubImportState,
     github::issue_import::GitHubIssueImport,
+    github::main_sync::GitHubMainSync,
     github::run_import::GitHubRunImport,
     github::workflow_jobs::GitHubWorkflowJob,
     requests::{GitHubPush, GitHubPushState},
@@ -165,6 +166,7 @@ api_structs! {
         open_review_bot_pull_requests: bool,
         review_request_comment: Option<String>,
         main_publication: GitHubMainPublicationResponse,
+        main_sync: Option<GitHubMainSyncResponse>,
     }
     Serialize GitHubMainPublicationResponse {
         enabled: bool,
@@ -177,6 +179,13 @@ api_structs! {
         updated_at_unix: u64,
     }
     Deserialize SetGitHubMainPublicationRequest { enabled: bool }
+    Serialize GitHubMainSyncResponse {
+        state: GitHubImportStateResponse,
+        error: Option<String>,
+        conflict_request_id: Option<String>,
+        finished_at_unix: Option<u64>,
+    }
+    Deserialize SetGitHubMainSyncRequest { enabled: bool }
     Serialize GitHubDisconnectionResponse { reason: GitHubDisconnectReasonResponse, at_unix: u64 }
     Serialize GitHubAuthorizeResponse { authorize_url: String }
     Deserialize GitHubSetupRequest { state: String, code: String }
@@ -325,6 +334,8 @@ pub(crate) struct GitHubConnectionParts {
     pub(crate) can_confirm_public: bool,
     pub(crate) can_publish_main: bool,
     pub(crate) main_push: Option<GitHubPush>,
+    pub(crate) main_sync: Option<GitHubMainSync>,
+    pub(crate) main_conflict_request: Option<String>,
     pub(crate) run_import_count: u32,
     pub(crate) run_import: Option<GitHubRunImport>,
     pub(crate) issue_import_default_view: Option<ViewId>,
@@ -353,6 +364,15 @@ pub(crate) fn github_connection_response(
     let main_push = parts
         .main_push
         .filter(|push| linked(push.destination.github_repository_id));
+    let main_sync = parts
+        .main_sync
+        .filter(|sync| linked(sync.github_repository_id))
+        .map(|sync| GitHubMainSyncResponse {
+            state: sync.state.into(),
+            error: sync.last_error,
+            conflict_request_id: parts.main_conflict_request,
+            finished_at_unix: sync.finished_at_unix,
+        });
     let connection = read.map(|read| {
         let connection = read.connection;
         let (public_on_github, public_confirmed) = match connection.visibility {
@@ -366,6 +386,7 @@ pub(crate) fn github_connection_response(
                 enabled: connection.publishes_main,
                 latest: main_push.map(github_main_push_response),
             },
+            main_sync,
             github_url: format!("https://github.com/{}", connection.github_full_name),
             github_full_name: connection.github_full_name,
             open_review_bot_pull_requests: connection.review_bots.open_pull_requests,

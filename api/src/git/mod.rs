@@ -1,5 +1,6 @@
 pub(crate) mod command;
 pub(crate) mod fetch_timing;
+pub(crate) mod github_main;
 pub(crate) mod http_backend;
 mod native;
 mod native_push;

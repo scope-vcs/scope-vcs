@@ -15,7 +15,13 @@ use scope_domain::{
     repository::RepositoryIncarnation,
     views::{ViewId, ZoneId},
 };
-use scope_postgres::db::{NativeCommit, NativePushAttempt, NativeUploadTicket, NativeZoneCommit};
+use scope_postgres::{
+    db::{
+        GitHubMainClaim, GitHubMainLanding, NativeCommit, NativeMainPosition, NativePushAttempt,
+        NativeSlabWrite, NativeUploadTicket, NativeZoneCommit,
+    },
+    error::PostgresError,
+};
 use scope_vcs::{
     ApplyRequest, ApplyResponse, ChangeId, DeltaOp, PrepareRequest, PrepareResponse, WriteTarget,
     ZoneDelta,
@@ -238,14 +244,27 @@ pub(super) async fn commit_git_push(
     state: &AppState,
     writer: &NativeWriter,
     message: String,
-    (ops, uploads): (Vec<DeltaOp>, Uploads),
+    files: (Vec<DeltaOp>, Uploads),
     expected_heads: &BTreeMap<ZoneId, u64>,
 ) -> Result<(), ApiError> {
-    let repo = &writer.repo;
-    validate_message(&message)?;
+    let content = main_zones(state, writer, &message, files, expected_heads).await?;
+    commit_zones(state, writer, (message, unix_now()?), content, None)
+        .await
+        .map(drop)
+}
+
+async fn main_zones(
+    state: &AppState,
+    writer: &NativeWriter,
+    message: &str,
+    (ops, uploads): (Vec<DeltaOp>, Uploads),
+    expected_heads: &BTreeMap<ZoneId, u64>,
+) -> Result<(Vec<NativeZoneCommit>, objects::ZoneObjects), ApiError> {
+    validate_message(message)?;
     let zone_ops = writer.main_ops(&ops)?;
     let to_store =
-        objects::verify_possession(state, (&repo.repo_id, None), &zone_ops, &uploads).await?;
+        objects::verify_possession(state, (&writer.repo.repo_id, None), &zone_ops, &uploads)
+            .await?;
     let zones = zone_ops
         .into_iter()
         .map(|(zone, ops)| NativeZoneCommit {
@@ -255,55 +274,86 @@ pub(super) async fn commit_git_push(
             ops,
         })
         .collect();
-    commit_zones(
-        state,
-        writer,
-        (message, unix_now()?),
-        (zones, to_store),
-        None,
-    )
-    .await
-    .map(drop)
+    Ok((zones, to_store))
+}
+
+pub(super) async fn commit_github_main(
+    state: &AppState,
+    writer: &NativeWriter,
+    message: String,
+    files: (Vec<DeltaOp>, Uploads),
+    (claim, expected, landing): (
+        GitHubMainClaim<'_>,
+        &BTreeMap<ZoneId, u64>,
+        GitHubMainLanding<'_>,
+    ),
+) -> Result<Option<NativeMainPosition>, ApiError> {
+    let repo = &writer.repo;
+    let content = main_zones(state, writer, &message, files, expected).await?;
+    let store = state.metadata.native_vcs();
+    let message = (message, unix_now()?);
+    let (landed, slabs) = stage_commit(state, writer, message, content, async |commit| {
+        store
+            .commit_github_main(claim, &commit, expected, landing)
+            .await
+    })
+    .await?;
+    let Some(landed) = landed else {
+        storage::discard(state, &slabs).await;
+        return Ok(None);
+    };
+    notify_repo_change(state, repo, RepoChangeReason::PushReceived).await;
+    compaction::schedule(state, repo, &landed.committed_zones);
+    Ok(Some(landed.position))
+}
+
+async fn stage_commit<T>(
+    state: &AppState,
+    writer: &NativeWriter,
+    (message, occurred_at_unix): (String, i64),
+    (zones, to_store): (Vec<NativeZoneCommit>, objects::ZoneObjects),
+    save: impl AsyncFnOnce(NativeCommit) -> Result<T, PostgresError>,
+) -> Result<(T, Vec<NativeSlabWrite>), ApiError> {
+    let repo = &writer.repo;
+    let change_id = random_change_id()?;
+    let staged = storage::stage(state, repo.incarnation(), to_store).await?;
+    let slabs = staged.slabs.clone();
+    let saved = save(NativeCommit {
+        repo_id: repo.repo_id.clone(),
+        incarnation_id: repo.incarnation_id.clone(),
+        repo_config: repo.repo_config.clone(),
+        change_id,
+        author_id: writer.author_id.clone(),
+        message,
+        occurred_at_unix,
+        policy_digest: repo.policy_digest.clone(),
+        zones,
+        slabs: staged.slabs,
+        objects: staged.objects,
+    })
+    .await;
+    match saved {
+        Ok(saved) => Ok((saved, slabs)),
+        Err(error) => {
+            storage::discard_unless_ambiguous(state, &slabs, &error).await;
+            Err(error.into())
+        }
+    }
 }
 
 async fn commit_zones(
     state: &AppState,
     writer: &NativeWriter,
-    (message, occurred_at_unix): (String, i64),
-    (zones, to_store): (Vec<NativeZoneCommit>, objects::ZoneObjects),
+    message: (String, i64),
+    content: (Vec<NativeZoneCommit>, objects::ZoneObjects),
     attempt: Option<NativePushAttempt<'_>>,
 ) -> Result<ApplyResponse, ApiError> {
     let repo = &writer.repo;
-    let change_id = random_change_id()?;
-    let staged = storage::stage(state, repo.incarnation(), to_store).await?;
-    let slabs = staged.slabs.clone();
-    let committed = state
-        .metadata
-        .native_vcs()
-        .commit_push(
-            NativeCommit {
-                repo_id: repo.repo_id.clone(),
-                incarnation_id: repo.incarnation_id.clone(),
-                repo_config: repo.repo_config.clone(),
-                change_id,
-                author_id: writer.author_id.clone(),
-                message,
-                occurred_at_unix,
-                policy_digest: repo.policy_digest.clone(),
-                zones,
-                slabs: staged.slabs,
-                objects: staged.objects,
-            },
-            attempt,
-        )
-        .await;
-    let result = match committed {
-        Ok(result) => result,
-        Err(error) => {
-            storage::discard_unless_ambiguous(state, &slabs, &error).await;
-            return Err(error.into());
-        }
-    };
+    let store = state.metadata.native_vcs();
+    let (result, slabs) = stage_commit(state, writer, message, content, async |commit| {
+        store.commit_push(commit, attempt).await
+    })
+    .await?;
     if result.replayed {
         storage::discard(state, &slabs).await;
     } else {

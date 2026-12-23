@@ -448,7 +448,10 @@ fn publish_failure(failure: GitHubPublishFailure) -> JobFailure {
     }
 }
 
-async fn installation_token(app: &GitHubApp, installation_id: u64) -> Result<String, JobFailure> {
+pub(super) async fn installation_token(
+    app: &GitHubApp,
+    installation_id: u64,
+) -> Result<String, JobFailure> {
     app.installation_token(installation_id)
         .await?
         .ok_or_else(|| {

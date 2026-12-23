@@ -21,6 +21,7 @@ use crate::{
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use scope_domain::{
+    github::main_sync::github_change_author_label,
     history::{FileChangeKind, HistoryEntryKind},
     policy::ScopePath,
     views::{ViewId, ZoneId},
@@ -291,6 +292,11 @@ impl VisibleChange {
         (!matches!(author, "" | REBUILD_AUTHOR)).then_some(author)
     }
 
+    fn author_label(&self, handles: &BTreeMap<String, String>) -> Option<String> {
+        let author = self.author()?;
+        github_change_author_label(author).or_else(|| handles.get(author).cloned())
+    }
+
     fn matches(&self, search: Option<&str>) -> bool {
         search.is_none_or(|search| {
             let message = self.change.message.to_lowercase();
@@ -422,7 +428,7 @@ pub(crate) async fn history_page(
                 source_id: change.id(),
                 parent_id: None,
                 kind: change.kind().into(),
-                author: change.author().and_then(|id| handles.get(id).cloned()),
+                author: change.author_label(&handles),
                 message: change.change.message.clone(),
                 file_change_count: change.file_count(),
                 visibility_summary: quiet_visibility(),
@@ -570,7 +576,7 @@ pub(crate) async fn history_entry(
         older_source_id: older.first().map(VisibleChange::id),
         newer_source_id: newer.first().map(VisibleChange::id),
         kind: change.kind().into(),
-        author: change.author().and_then(|id| handles.get(id).cloned()),
+        author: change.author_label(&handles),
         message: change.change.message.clone(),
         file_change_count: files.len(),
         visibility_summary: quiet_visibility(),

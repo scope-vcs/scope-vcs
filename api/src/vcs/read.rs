@@ -5,6 +5,7 @@ use super::{
 use crate::{error::ApiError, state::AppState};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hmac::{Hmac, KeyInit, Mac};
+use scope_domain::github::main_sync::github_change_author_label;
 use scope_domain::views::ZoneId;
 use scope_postgres::db::{
     NativeChange, NativeCheckoutSnapshot, NativeDeltaPageLimit, NativeDeltaSource,
@@ -573,6 +574,7 @@ pub(super) async fn handles(
     let ids = authors
         .into_iter()
         .filter(|author| !matches!(author.as_str(), "" | REBUILD_AUTHOR))
+        .filter(|author| github_change_author_label(author).is_none())
         .collect::<BTreeSet<_>>();
     Ok(state
         .metadata

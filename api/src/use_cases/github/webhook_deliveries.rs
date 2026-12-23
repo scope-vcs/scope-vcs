@@ -6,8 +6,8 @@ use crate::{
     repo_events::RepoChangeReason,
     state::AppState,
     use_cases::github::{
-        check_results, pull_requests, pushes, review_bot_statuses, review_imports, workflow_jobs,
-        workflow_runs,
+        check_results, main_sync, pull_requests, pushes, review_bot_statuses, review_imports,
+        workflow_jobs, workflow_runs,
     },
 };
 use scope_domain::github::webhook_delivery::{
@@ -152,6 +152,7 @@ async fn process(
         }],
         event @ (GitHubWebhookEvent::InstallationChanged { .. }
         | GitHubWebhookEvent::RepositoryVisibilityChanged { .. }
+        | GitHubWebhookEvent::MainPushed { .. }
         | GitHubWebhookEvent::ReviewActivity(_)
         | GitHubWebhookEvent::PullRequestChanged { .. }
         | GitHubWebhookEvent::ReviewStateCommented { .. }
@@ -234,6 +235,11 @@ async fn apply(state: &AppState, event: GitHubWebhookEvent) -> Result<(), ApiErr
                     "the Scope GitHub App no longer lists a connected repository"
                 );
             }
+        }
+        GitHubWebhookEvent::MainPushed {
+            github_repository_id,
+        } => {
+            main_sync::request_github_main_sync(state, github_repository_id).await?;
         }
         GitHubWebhookEvent::ReviewActivity(delivery) => {
             review_bot_statuses::note_review_bot_activity(

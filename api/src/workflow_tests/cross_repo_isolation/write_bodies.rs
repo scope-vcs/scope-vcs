@@ -57,6 +57,7 @@ pub(super) fn write_bodies(params: &BTreeMap<&'static str, String>) -> WriteBodi
         },
         "POST /github/issue-import": { "view": "private" },
         "PUT /github/main-publication": { "enabled": true },
+        "PUT /github/main-sync": { "enabled": true },
         "PUT /github/required-checks": { "names": ["isolation"] },
         "PUT /github/review-bot-pull-requests": { "enabled": true },
         "PUT /github/review-bots": { "bots": [{ "login": "isolation-bot", "required": false }] },

@@ -2,6 +2,7 @@ pub(super) mod check_runs;
 pub(super) mod connections;
 pub(super) mod import_queue;
 pub(super) mod issue_imports;
+pub(super) mod main_syncs;
 pub(super) mod pull_requests;
 pub(super) mod pushes;
 pub(super) mod read_queue;
@@ -24,6 +25,7 @@ async fn forget_github_link(
     super::native_vcs::clear_github_commits(tx, repo_id).await?;
     run_imports::delete_github_run_import(tx, repo_id).await?;
     issue_imports::delete_github_issue_import(tx, repo_id).await?;
+    main_syncs::delete_github_main_sync(tx, repo_id).await?;
     review_bots::delete_review_bots(tx, repo_id).await?;
     review_imports::delete_review_imports(tx, repo_id).await
 }

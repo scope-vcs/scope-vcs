@@ -22,6 +22,10 @@ static PENDING_REAPER_SIGNAL: AtomicI32 = AtomicI32::new(0);
 #[cfg(unix)]
 const REAPER_IDLE_POLL: Duration = Duration::from_millis(25);
 
+pub fn limit_file_size(command: &mut Command, max_bytes: u64) {
+    posix::limit_file_size(command, max_bytes);
+}
+
 pub fn install_pid1_reaper_if_needed() -> std::io::Result<()> {
     use std::os::unix::process::CommandExt;
 

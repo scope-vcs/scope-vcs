@@ -4,6 +4,7 @@ mod commit;
 mod deltas;
 mod git_export;
 mod github;
+mod github_sync;
 mod history;
 pub mod integrity;
 mod maintenance;
@@ -33,8 +34,9 @@ pub use commit::{
 pub(super) use commit::{commit_in, lock_repository as lock_commit};
 pub use deltas::{NativeDeltaPage, NativeDeltaPageLimit, NativeDeltaSource};
 pub use git_export::{NativeExportSnapshot, NativeExportZone};
-pub use github::NativeMainState;
+pub use github::{GitHubMergeParents, NativeMainState};
 pub(super) use github::{advance_main, clear_github_commits};
+pub use github_sync::{GitHubMainClaim, GitHubMainLanding, LandedGitHubMain, NativeMainPosition};
 pub use history::{
     NativeAuthorFilter, NativeChange, NativeChangeQuery, NativeChangeWindow, NativeChangeZone,
 };

@@ -145,8 +145,8 @@ impl BackgroundWork {
     fn start_global_workers(&mut self) {
         use github::{
             check_results::reconcile_github_checks_once, issue_imports::import_due_github_issues,
-            job_logs::read_due_github_job_logs, pull_requests::run_due_github_pull_requests,
-            pushes::push_due_github_branches,
+            job_logs::read_due_github_job_logs, main_sync::sync_due_github_main,
+            pull_requests::run_due_github_pull_requests, pushes::push_due_github_branches,
             review_bot_statuses::reconcile_due_review_bot_statuses,
             review_imports::import_due_github_reviews, run_imports::import_due_github_runs,
             webhook_deliveries::process_due_github_deliveries,
@@ -182,6 +182,7 @@ impl BackgroundWork {
             "GitHub pull request pass", 5, GitHubPullRequests => run_due_github_pull_requests;
             "GitHub run import pass", 10, GitHubRunImports => import_due_github_runs;
             "GitHub issue import pass", 10, GitHubIssueImports => import_due_github_issues;
+            "GitHub main sync pass", 15, GitHubMainSyncs => sync_due_github_main;
             "GitHub review import pass", 30, GitHubReviewImports => import_due_github_reviews;
             "GitHub review bot status pass", 30, GitHubReviewBotStatuses =>
                 reconcile_due_review_bot_statuses;

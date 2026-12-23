@@ -15,7 +15,8 @@ use scope_domain::{
     views::Views,
 };
 use scope_postgres::db::{
-    NativeAnchorScope, NativeAnchorTarget, NativeMainState, NativeRequestRevision,
+    NativeAnchorQuery, NativeAnchorScope, NativeAnchorTarget, NativeMainState,
+    NativeRequestRevision,
 };
 use scope_vcs::FileMode;
 
@@ -78,6 +79,30 @@ pub(crate) async fn record_published(
     git_export::record_anchors(state, target(record, github_repository_id), &exported)
         .await
         .map(drop)
+}
+
+pub(crate) async fn newest_known_github_main(
+    state: &AppState,
+    record: &RepoRecord,
+    github_repository_id: u64,
+) -> Result<Option<String>, ApiError> {
+    let store = state.metadata.native_vcs();
+    let repo = (record.id.as_str(), record.incarnation_id.as_str());
+    let merged = store
+        .unpublished_github_merge(repo, github_repository_id)
+        .await?;
+    if merged.is_some() {
+        return Ok(merged);
+    }
+    let target = target(record, github_repository_id);
+    let anchors = store
+        .git_anchors(target, NativeAnchorQuery::default())
+        .await?;
+    Ok(anchors
+        .chain
+        .into_iter()
+        .next()
+        .map(|anchor| anchor.git_oid))
 }
 
 pub(crate) async fn published_main_oids(

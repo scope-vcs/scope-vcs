@@ -5,7 +5,9 @@ mod runner;
 mod stdio;
 mod wakeup;
 
-pub use lifecycle::{configure_process_group, install_pid1_reaper_if_needed, kill_process_group};
+pub use lifecycle::{
+    configure_process_group, install_pid1_reaper_if_needed, kill_process_group, limit_file_size,
+};
 pub use runner::{
     ProcessCancellation, ProcessError, ProcessLimits, StreamedOutput, StreamingProcessError, run,
     run_cancellable, run_with_stdin_reader, run_with_stdout,

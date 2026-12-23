@@ -49,6 +49,9 @@ pub(crate) enum GitHubWebhookEvent {
     RepositoryVisibilityChanged {
         github_repository_id: u64,
     },
+    MainPushed {
+        github_repository_id: u64,
+    },
     ReviewActivity(GitHubReviewDelivery),
     PullRequestChanged {
         github_repository_id: u64,
@@ -69,6 +72,7 @@ impl GitHubWebhookEvent {
         if !matches!(
             event,
             "repository"
+                | "push"
                 | "pull_request"
                 | "issue_comment"
                 | "check_run"
@@ -91,6 +95,16 @@ impl GitHubWebhookEvent {
             ) {
                 ("publicized" | "privatized", Some(repository)) => {
                     Self::RepositoryVisibilityChanged {
+                        github_repository_id: repository.id,
+                    }
+                }
+                _ => Self::Ignored,
+            },
+            "push" => match payload.repository {
+                Some(repository)
+                    if payload.git_ref.as_deref() == Some(&GitHubBranch::Main.git_ref()) =>
+                {
+                    Self::MainPushed {
                         github_repository_id: repository.id,
                     }
                 }
@@ -225,6 +239,8 @@ pub(crate) async fn confirmed_installation_change(
 #[derive(Deserialize)]
 struct Payload {
     action: Option<String>,
+    #[serde(rename = "ref")]
+    git_ref: Option<String>,
     installation: Option<Id>,
     repository: Option<Id>,
     #[serde(default)]
