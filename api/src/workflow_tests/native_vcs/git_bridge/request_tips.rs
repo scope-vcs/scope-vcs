@@ -258,3 +258,45 @@ async fn a_listed_revision_stays_fetchable_after_a_newer_push_only_for_its_reade
         .await;
     assert!(!closed.status.success(), "{}", text(&closed));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fetching_requests_works_beside_a_branch_from_before_a_visibility_change() {
+    let bridge = ViewRepo::serve(native_with(RepoLifecycleState::AwaitingFirstPush).await).await;
+    let (native, owner) = (&bridge.native, owner());
+    let init = ["init", "--quiet", "-b", "main", "seed"];
+    bridge.ok("", None, &init).await;
+    let files = [("README.md", "one\n"), ("guide.md", "one\n")];
+    bridge.commit("seed", &files, "First").await;
+    let main = "HEAD:refs/heads/main";
+    bridge.push_ok("seed", &owner, "private", main).await;
+    bridge.clone_ok("private", Some(&owner), "reader").await;
+
+    for (round, hidden) in ["/README.md", "/guide.md"].into_iter().enumerate() {
+        let notes = format!("round {round}\n");
+        let notes = [("/notes.md", notes.as_bytes())];
+        native.push_files("private", &owner, &notes).await;
+        let work = format!("work-{round}");
+        bridge.clone_ok("private", Some(&owner), &work).await;
+        if round > 0 {
+            bridge.ok("reader", Some(&owner), &["fetch"]).await;
+        }
+        set_test_file_zones(&native.state, &[(hidden, "private")]).await;
+        if round == 0 {
+            let deep = ["fetch", "--depth=1000000", "origin"];
+            bridge.ok("reader", Some(&owner), &deep).await;
+        }
+        for name in ["first", "second"] {
+            let name = format!("{name}-{round}");
+            native.start_request_id(&owner, &name, "private").await;
+            let checkout = ["checkout", "--quiet", "-B", &name, "origin/main"];
+            bridge.ok(&work, None, &checkout).await;
+            let files = [(name.as_str(), "request\n")];
+            bridge.commit(&work, &files, &name).await;
+            let request = format!("HEAD:refs/requests/{name}");
+            bridge.push_ok(&work, &owner, "private", &request).await;
+            bridge
+                .fetch_requests("reader", Some(&owner), "private")
+                .await;
+        }
+    }
+}

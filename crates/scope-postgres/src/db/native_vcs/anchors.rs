@@ -1,3 +1,4 @@
+use super::NativeMainPosition;
 use super::rows::NativeRowExt;
 use super::rows::seq_column;
 use crate::db::{sql::IntColExt, sql::PgConnExt, sql::RowExt};
@@ -5,6 +6,8 @@ use crate::{db::NativeVcsStore, error::PostgresError};
 use scope_domain::views::ZoneId;
 use sea_orm::{ConnectionTrait, QueryResult, TransactionTrait, Value};
 use std::collections::{BTreeMap, BTreeSet};
+
+const RETIRED_VIEW_SUFFIX: &str = "/retired";
 
 pub type NativeZoneSeqs = BTreeMap<ZoneId, u64>;
 
@@ -160,11 +163,55 @@ pub(super) async fn insert_anchors(
     row.col("diverged")
 }
 
+pub(super) async fn carry_view_anchor(
+    conn: &impl ConnectionTrait,
+    (repo_id, incarnation_id, view): (&str, &str, &str),
+    (from, to): (&NativeMainPosition, &NativeMainPosition),
+) -> Result<bool, PostgresError> {
+    let to_seq = seq_column(to.repo_seq)?;
+    let carried = conn
+        .pg_exec(
+            "UPDATE scope_vcs_git_anchors SET zone_seqs = $5, repo_seq = $6
+             WHERE repo_id = $1 AND incarnation_id = $2 AND view_id = $3 AND zone_seqs = $4",
+            vec![
+                repo_id.into(),
+                incarnation_id.into(),
+                view.into(),
+                native_state_key(&from.zone_seqs).into(),
+                native_state_key(&to.zone_seqs).into(),
+                to_seq.into(),
+            ],
+        )
+        .await?;
+    if carried.rows_affected() == 0 {
+        return Ok(false);
+    }
+    conn.pg_run(
+        "UPDATE scope_vcs_git_anchors SET view_id = $5
+         WHERE repo_id = $1 AND incarnation_id = $2 AND view_id = $3 AND repo_seq < $4",
+        vec![
+            repo_id.into(),
+            incarnation_id.into(),
+            view.into(),
+            to_seq.into(),
+            retired(view).into(),
+        ],
+    )
+    .await?;
+    Ok(true)
+}
+
+fn retired(view: &str) -> String {
+    format!("{view}{RETIRED_VIEW_SUFFIX}")
+}
+
 pub(super) async fn forget_view_anchors(
     conn: &impl ConnectionTrait,
     repo_id: &str,
     views: Vec<String>,
 ) -> Result<(), PostgresError> {
+    let retired = views.iter().map(|view| retired(view)).collect::<Vec<_>>();
+    let views = views.into_iter().chain(retired).collect::<Vec<_>>();
     conn.pg_run(
         "DELETE FROM scope_vcs_git_anchors WHERE repo_id = $1 AND view_id = ANY($2::text[])",
         vec![repo_id.into(), views.into()],
@@ -246,9 +293,45 @@ impl NativeVcsStore {
             target.params()?,
         )
         .await?;
+        if let NativeAnchorScope::View(view) = target.scope {
+            forget_view_anchors(&tx, target.repo_id, vec![view.to_string()]).await?;
+        }
         let diverged = insert_anchors(&tx, target, anchors).await?;
         tx.commit().await?;
         Ok(diverged)
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_only_knows_retired_main"))]
+    pub async fn only_knows_retired_main(
+        &self,
+        target: NativeAnchorTarget<'_>,
+        fetched: &[String],
+        held: &[String],
+    ) -> Result<bool, PostgresError> {
+        let NativeAnchorScope::View(view) = target.scope else {
+            return Ok(false);
+        };
+        let mut values = target.params()?;
+        values.extend([
+            fetched.to_vec().into(),
+            retired(view).into(),
+            held.to_vec().into(),
+        ]);
+        let known = "SELECT 1 FROM scope_vcs_git_anchors
+                     WHERE repo_id = $1 AND incarnation_id = $2";
+        let row = self
+            .db
+            .pg_one(
+                &format!(
+                    "SELECT EXISTS ({known} AND view_id = $5 AND git_oid = ANY($4::text[]))
+                        AND NOT EXISTS ({known} AND view_id = $3
+                                        AND git_oid = ANY($6::text[])) AS retired_only"
+                ),
+                values,
+            )
+            .await?
+            .ok_or_else(|| PostgresError::internal_message("retired main check was empty"))?;
+        row.col("retired_only")
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_published_main_oids"))]

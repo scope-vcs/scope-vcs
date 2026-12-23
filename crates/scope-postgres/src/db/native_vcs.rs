@@ -57,7 +57,7 @@ pub use requests::{NativeRequestRevision, NativeRequestUpload, NativeZoneOps, co
 pub use retention::{NativeHistoryPrune, NativeHistoryRetention, NativeMergeHistory};
 pub use rotation::{NativeInlineCandidate, NativeInlineReplacement, NativeRotationCursor};
 pub use rows::NativeSlabRecord;
-pub use tickets::{NativePushAttempt, NativePushResult, NativeUploadTicket};
+pub use tickets::{NativeGitCommit, NativePushAttempt, NativePushResult, NativeUploadTicket};
 pub(super) use web_reads::{
     files_probe_columns, files_probe_values, files_visible_after_probe, live_entries,
     public_files_visible,

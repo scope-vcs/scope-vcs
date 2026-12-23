@@ -288,7 +288,7 @@ async fn agent_instruction_commit_rechecks_the_writer_before_publishing() {
         vec![inline("public", b"rules")],
     );
     change.author_id = "removed-member".into();
-    let error = vcs.commit_push(change, None).await.err().unwrap();
+    let error = vcs.commit_push(change, None, None).await.err().unwrap();
     assert_eq!(error.kind, PostgresErrorKind::PermissionDenied);
 }
 
@@ -376,8 +376,8 @@ async fn native_vcs_upload_tickets_serialize_retries_and_expire_receipts() {
         request_digest: "original".into(),
     };
     let (left, right) = tokio::join!(
-        vcs.commit_push(first, Some(attempt())),
-        vcs.commit_push(second, Some(attempt())),
+        vcs.commit_push(first, Some(attempt()), None),
+        vcs.commit_push(second, Some(attempt()), None),
     );
     let (left, right) = (left.unwrap(), right.unwrap());
     assert_ne!(left.replayed, right.replayed);

@@ -17,8 +17,8 @@ use scope_domain::{
 };
 use scope_postgres::{
     db::{
-        GitHubMainClaim, GitHubMainLanding, NativeCommit, NativeMainPosition, NativePushAttempt,
-        NativeSlabWrite, NativeUploadTicket, NativeZoneCommit,
+        GitHubMainClaim, GitHubMainLanding, NativeCommit, NativeGitCommit, NativeMainPosition,
+        NativePushAttempt, NativeSlabWrite, NativeUploadTicket, NativeZoneCommit,
     },
     error::PostgresError,
 };
@@ -235,7 +235,7 @@ pub(super) async fn apply(
         &writer,
         (request.message, unix_now()?),
         (zones, to_store),
-        Some(attempt),
+        (Some(attempt), None),
     )
     .await
 }
@@ -245,10 +245,11 @@ pub(super) async fn commit_git_push(
     writer: &NativeWriter,
     message: String,
     files: (Vec<DeltaOp>, Uploads),
-    expected_heads: &BTreeMap<ZoneId, u64>,
+    (expected_heads, git_commit): (&BTreeMap<ZoneId, u64>, Option<&NativeGitCommit>),
 ) -> Result<(), ApiError> {
     let content = main_zones(state, writer, &message, files, expected_heads).await?;
-    commit_zones(state, writer, (message, unix_now()?), content, None)
+    let origin = (None, git_commit);
+    commit_zones(state, writer, (message, unix_now()?), content, origin)
         .await
         .map(drop)
 }
@@ -346,12 +347,12 @@ async fn commit_zones(
     writer: &NativeWriter,
     message: (String, i64),
     content: (Vec<NativeZoneCommit>, objects::ZoneObjects),
-    attempt: Option<NativePushAttempt<'_>>,
+    (attempt, git_commit): (Option<NativePushAttempt<'_>>, Option<&NativeGitCommit>),
 ) -> Result<ApplyResponse, ApiError> {
     let repo = &writer.repo;
     let store = state.metadata.native_vcs();
     let (result, slabs) = stage_commit(state, writer, message, content, async |commit| {
-        store.commit_push(commit, attempt).await
+        store.commit_push(commit, attempt, git_commit).await
     })
     .await?;
     if result.replayed {

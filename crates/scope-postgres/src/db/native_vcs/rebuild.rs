@@ -1,7 +1,8 @@
 use super::rows::NativeRowExt;
 use super::{
-    anchors::forget_view_anchors,
+    anchors::{carry_view_anchor, forget_view_anchors},
     commit::{NativeCommit, commit_zones, fence_repository, lock_repository, publish_objects},
+    github_sync::main_position,
     manifests::{ManifestEdit, edit_manifest},
 };
 use crate::db::{
@@ -23,7 +24,7 @@ impl NativeVcsStore {
         decision: Option<&crate::db::VisibilityDecision<'_>>,
     ) -> Result<BTreeMap<ZoneId, CommittedZone>, PostgresError> {
         let views = rebuild.repo_config.views();
-        let stale = views
+        let mut stale = views
             .iter()
             .map(|definition| &definition.id)
             .filter(|view| {
@@ -85,10 +86,23 @@ impl NativeVcsStore {
                 purge_paths(&tx, &rebuild.repo_id, zone, paths, rebuild.occurred_at_unix).await?,
             );
         }
+        let before = main_position(&tx, &rebuild.repo_id).await?;
+        let heads = commit_zones(&tx, &rebuild).await?;
+        let after = main_position(&tx, &rebuild.repo_id).await?;
+        let full = views.full().as_str();
+        let target = (
+            rebuild.repo_id.as_str(),
+            rebuild.incarnation_id.as_str(),
+            full,
+        );
+        if stale.iter().any(|view| view == full)
+            && carry_view_anchor(&*tx, target, (&before, &after)).await?
+        {
+            stale.retain(|view| view != full);
+        }
         if !stale.is_empty() {
             forget_view_anchors(&*tx, &rebuild.repo_id, stale).await?;
         }
-        let heads = commit_zones(&tx, &rebuild).await?;
         publish_objects(&tx, &rebuild, &heads).await?;
         for (zone, ids) in dropped {
             drop_unreferenced_objects(&tx, (&rebuild.repo_id, zone), ids, false).await?;
