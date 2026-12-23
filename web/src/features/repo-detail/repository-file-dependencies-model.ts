@@ -123,7 +123,7 @@ const scopeLabels: Record<FileDependencyScope, {
     emptyBlastRadius: (hops) => `No files depend on this file ${hops}.`,
     emptyImportedBy: 'No files import this file.',
     emptyImports: 'Imports nothing.',
-    unsupported: 'This repository has no JS/TS files to map.',
+    unsupported: 'This repository has no files Scope can map.',
   },
   view: {
     emptyBlastRadius: () => 'No affected files in this view.',

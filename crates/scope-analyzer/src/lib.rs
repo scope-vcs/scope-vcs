@@ -1,3 +1,4 @@
+pub mod command;
 mod graph;
 mod js_ts;
 pub mod model;

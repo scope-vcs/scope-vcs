@@ -4,7 +4,10 @@ use scope_dependency_analyzer::{
     SNAPSHOT_MANIFEST_FILE, SnapshotManifest, SnapshotManifestEntry, is_snapshot_manifest_path,
     write_snapshot_manifest,
 };
-use scope_domain::dependency_analysis::is_snapshot_materialized_input;
+use scope_domain::{
+    content::SYMLINK_GIT_FILE_MODE,
+    dependency_analysis::{MAX_ANALYZER_FILE_BYTES, is_snapshot_materialized_input},
+};
 use std::{
     collections::BTreeMap,
     fs,
@@ -15,7 +18,6 @@ use std::{
 use tempfile::TempDir;
 
 const MAX_FILES: usize = 20_000;
-const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SOURCE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_PATH_BYTES: usize = 4096;
 const GIT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -145,9 +147,12 @@ fn parse_tree(bytes: &[u8]) -> anyhow::Result<Vec<File>> {
             .split_whitespace()
             .collect::<Vec<_>>();
         ensure!(header.len() == 4, "Invalid Git tree entry");
+        if header[0] == SYMLINK_GIT_FILE_MODE {
+            continue;
+        }
         ensure!(
             matches!(header[0], "100644" | "100755") && header[1] == "blob",
-            "Dependency snapshot contains a symbolic link or submodule"
+            "Dependency snapshot contains a submodule"
         );
         validate_commit(header[2])?;
         let path = std::str::from_utf8(&record[separator + 1..])
@@ -156,8 +161,8 @@ fn parse_tree(bytes: &[u8]) -> anyhow::Result<Vec<File>> {
         let size: u64 = header[3].parse().context("Invalid Git blob size")?;
         if is_snapshot_materialized_input(path, size) {
             ensure!(
-                size <= MAX_FILE_BYTES as u64,
-                "Dependency source exceeds {MAX_FILE_BYTES} bytes"
+                size <= MAX_ANALYZER_FILE_BYTES,
+                "Dependency source exceeds {MAX_ANALYZER_FILE_BYTES} bytes"
             );
             source_bytes = source_bytes
                 .checked_add(size)

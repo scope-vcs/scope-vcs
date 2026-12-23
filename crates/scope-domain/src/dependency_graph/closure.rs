@@ -129,7 +129,7 @@ impl DependencyGraph {
                 readable & !inherited
             })
             .collect::<Vec<_>>();
-        let (pairs, labels) = self.labeled_pairs(config)?;
+        let (pairs, labels) = self.labeled_pairs(views, |path| config.label_for_path(path))?;
         let cell = |source: usize, target: usize| {
             Some(
                 position.get(&labels[source].label)? * zones.len()

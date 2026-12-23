@@ -32,6 +32,7 @@ const UNRECORDED_LANDING: &str = "Dependency diff is unavailable because Scope d
 pub(crate) enum RequestDependencyDiff {
     Pending,
     Ready(DependencyGraphDiff),
+    Unavailable(&'static str),
     Failed(&'static str),
 }
 
@@ -193,7 +194,7 @@ pub(crate) async fn request_dependency_diff(
             }
             MainComparisonBase::LandedOnto(oid) => {
                 let Some(repo_seq) = store.main_state_seq(repo_id, oid).await? else {
-                    return Ok(RequestDependencyDiff::Failed(UNRECORDED_LANDING));
+                    return Ok(RequestDependencyDiff::Unavailable(UNRECORDED_LANDING));
                 };
                 let zones = views
                     .view_zones(views.full())
@@ -203,7 +204,7 @@ pub(crate) async fn request_dependency_diff(
                 (seqs, Some(oid.to_owned()))
             }
             MainComparisonBase::Unrecorded => {
-                return Ok(RequestDependencyDiff::Failed(UNRECORDED_LANDING));
+                return Ok(RequestDependencyDiff::Unavailable(UNRECORDED_LANDING));
             }
         }
     };
@@ -239,7 +240,7 @@ pub(crate) async fn request_dependency_diff(
     if floors.keys().any(|zone| pruned(zone, &seqs))
         || touched.any(|zone| pruned(zone, &revision.base_zone_seqs))
     {
-        return Ok(RequestDependencyDiff::Failed(PRUNED_HISTORY));
+        return Ok(RequestDependencyDiff::Unavailable(PRUNED_HISTORY));
     }
     let guard = match lookup {
         DiffLookup::Hit(diff) => return Ok(RequestDependencyDiff::Ready((*diff).clone())),

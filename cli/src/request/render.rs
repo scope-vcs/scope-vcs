@@ -19,6 +19,7 @@ use scope_domain::views::Views;
 mod auto_merge;
 mod checks;
 mod discussions;
+mod imports;
 mod links;
 mod navigation;
 mod review_bots;
@@ -28,6 +29,7 @@ pub(super) use auto_merge::{
 };
 pub(super) use checks::{github_delivery_lines, request_checks_lines};
 pub(super) use discussions::list_lines as discussion_list_lines;
+pub(super) use imports::import_change_lines;
 pub(super) use links::links_lines;
 pub(super) use navigation::parent_label;
 pub(super) use review_bots::detail_lines as review_bots_detail_lines;

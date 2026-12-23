@@ -1,6 +1,7 @@
 use crate::api::{
-    RepoSummaryResponse, RequestActivityPageResponse, RequestDiscussionReplyResponse,
-    RequestDiscussionSummaryResponse, RequestMutationResponse, RequestSummaryResponse,
+    RepoSummaryResponse, RepositoryRequestDependencyDiffResponse, RequestActivityPageResponse,
+    RequestDiscussionReplyResponse, RequestDiscussionSummaryResponse, RequestMutationResponse,
+    RequestSummaryResponse,
 };
 use serde::Serialize;
 
@@ -54,6 +55,8 @@ pub(super) struct DetailResult {
     pub(super) auto_merge: Option<crate::api::RequestAutoMergeResponse>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) review_bots: Option<Vec<crate::api::RequestReviewBotResponse>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) dependencies: Option<RepositoryRequestDependencyDiffResponse>,
 }
 
 #[derive(Serialize)]

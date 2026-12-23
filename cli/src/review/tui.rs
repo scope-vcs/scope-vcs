@@ -211,7 +211,7 @@ fn row_line(row: &ReviewRow, selected: bool, width: usize, config: &RepoConfig) 
             Line::from(Span::styled(
                 fit_cell(
                     &format!(
-                        "    Checked {analyzed_file_count} JS/TS file{}; {unsupported_file_count} other source file{} not checked",
+                        "    Checked {analyzed_file_count} file{}; {unsupported_file_count} other source file{} not checked",
                         if *analyzed_file_count == 1 { "" } else { "s" },
                         if *unsupported_file_count == 1 {
                             ""

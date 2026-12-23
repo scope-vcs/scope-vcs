@@ -1,5 +1,7 @@
 use super::*;
-use crate::api::ApiSession;
+use crate::api::{
+    ApiSession, RepositoryDependencyCheckStatus, RepositoryRequestDependencyDiffResponse,
+};
 use crate::display::terminal_text;
 pub(super) fn load_exact_request(
     git_repo: Option<&GitRepo>,
@@ -530,6 +532,19 @@ pub(super) fn full_request_activity(
     })
 }
 
+pub(super) fn check_imports(
+    api: ApiSession<'_>,
+    target: RequestTarget<'_>,
+) -> RepositoryRequestDependencyDiffResponse {
+    crate::api::request_dependencies(api, target).unwrap_or_else(|error| {
+        RepositoryRequestDependencyDiffResponse {
+            status: RepositoryDependencyCheckStatus::Failed,
+            diff: None,
+            error: Some(format!("{error:#}")),
+        }
+    })
+}
+
 pub(super) fn show_one_request(
     git_repo: Option<&GitRepo>,
     api: ApiSession<'_>,
@@ -544,8 +559,18 @@ pub(super) fn show_one_request(
     )?;
     let auto_merge = get_request_auto_merge(api, api_target(&context, &request_id))?;
     let checks = crate::api::request_checks(api, api_target(&context, &request_id))?;
+    let reads_imports = detail.request.change.is_some()
+        && detail.request.permissions.can_read_change
+        && crate::repository_views::reads_full_view(&context.repo)?;
+    let dependencies = reads_imports.then(|| check_imports(api, api_target(&context, &request_id)));
     let mut human_lines = request_detail_lines(&detail, &context.views);
     human_lines.extend(super::render::review_bots_detail_lines(&checks));
+    if let Some(dependencies) = &dependencies {
+        human_lines.extend(super::render::import_change_lines(
+            dependencies,
+            &context.views,
+        ));
+    }
     human_lines.extend(auto_merge_status_lines(&auto_merge));
     human_lines.extend(request_activity_lines_for_response(&activity));
     Ok(RequestCommandOutcome::new(
@@ -556,6 +581,7 @@ pub(super) fn show_one_request(
             activity: Some(activity),
             auto_merge: Some(auto_merge),
             review_bots: Some(checks.review_bots),
+            dependencies,
         },
         human_lines,
     ))

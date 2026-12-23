@@ -175,6 +175,14 @@ pub(crate) fn request_file_diff(
         .execute(params.target.ctx("inspect request file diff"))
 }
 
+pub(crate) fn request_dependencies(
+    api: ApiSession<'_>,
+    target: RequestTarget<'_>,
+) -> anyhow::Result<RepositoryRequestDependencyDiffResponse> {
+    api.get(target.route(routes::repo_request_dependencies))
+        .execute(target.ctx_in("check imports"))
+}
+
 pub(crate) fn request_checks(
     api: ApiSession<'_>,
     target: RequestTarget<'_>,
