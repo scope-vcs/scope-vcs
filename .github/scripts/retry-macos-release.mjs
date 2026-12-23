@@ -1,7 +1,9 @@
 const unassigned = 'The job was not acquired by Runner of type hosted even after multiple attempts';
 
+const MAX_ATTEMPTS = 8;
+
 export async function retryMacRelease(github, repository, run) {
-  if (![1, 2].includes(run.run_attempt)) return 'Automatic retry limit reached.';
+  if (run.run_attempt >= MAX_ATTEMPTS) return 'Automatic retry limit reached.';
   const { actions, checks, repos } = github.rest;
   const attempt = { ...repository, run_id: run.id, attempt_number: run.run_attempt };
   const jobs = await github.paginate(actions.listJobsForWorkflowRunAttempt, { ...attempt, per_page: 100 });

@@ -42,7 +42,9 @@ test('leaves an older revision, superseded release or manual retry alone', async
   assert.deepEqual(await retries({ main: 'def' }), []);
   assert.deepEqual(await retries({ latest: { ...run, id: 43 } }), []);
   assert.deepEqual(await retries({ latest: { ...run, run_attempt: 2 } }), []);
-  const exhausted = { ...run, run_attempt: 3 };
+  const waiting = { ...run, run_attempt: 7 };
+  assert.equal((await retries({ latest: waiting, attempt: waiting })).length, 1);
+  const exhausted = { ...run, run_attempt: 8 };
   assert.deepEqual(await retries({ latest: exhausted, attempt: exhausted }), []);
 });
 
