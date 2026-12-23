@@ -140,6 +140,7 @@ pub fn router(state: AppState) -> Router {
         REPO_GITHUB_CONNECTION_TEST => post(github::test_github_connection);
         REPO_GITHUB_CHECKS => get(github::get_github_checks);
         REPO_GITHUB_MAIN_PUBLICATION => put(github::set_github_main_publication);
+        REPO_GITHUB_MAIN_SYNC => put(github::set_github_main_sync);
         REPO_GITHUB_WORKFLOW_RUNS => get(github::get_github_workflow_runs);
         REPO_GITHUB_WORKFLOW_NAMES => get(github::get_github_workflow_names);
         REPO_GITHUB_WORKFLOW_RUN => get(github::runs::get_github_workflow_run);

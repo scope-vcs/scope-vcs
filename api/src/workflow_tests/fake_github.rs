@@ -254,7 +254,7 @@ impl FakeGitHub {
             client_secret: "client-secret".to_string(),
             webhook_secret: WEBHOOK_SECRET.to_string(),
         };
-        let git_url = fake.git_root.0.path().to_str().unwrap().to_string();
+        let git_url = format!("file://{}", fake.git_root.0.path().display());
         let client_clock_unix = fake.client_clock_unix.clone();
         state.github = Some(Arc::new(
             GitHubApp::new(config, &url, &url, &git_url)

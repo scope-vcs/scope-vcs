@@ -37,6 +37,7 @@ wakeups! {
     GitHubPushes => "github_pushes",
     GitHubReviewBotStatuses => "github_review_bot_statuses",
     GitHubIssueImports => "github_issue_imports",
+    GitHubMainSyncs => "github_main_syncs",
     GitHubReviewImports => "github_review_imports",
     GitHubRunImports => "github_run_imports",
     GitHubWebhookDeliveries => "github_webhook_deliveries",

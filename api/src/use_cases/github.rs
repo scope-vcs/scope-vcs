@@ -2,6 +2,7 @@ pub(crate) mod check_results;
 pub(crate) mod checks;
 pub(crate) mod issue_imports;
 pub(crate) mod job_logs;
+pub(crate) mod main_sync;
 pub(crate) mod pull_requests;
 pub(crate) mod pushes;
 pub(crate) mod review_bot_statuses;

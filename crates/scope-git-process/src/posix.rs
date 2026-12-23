@@ -1,4 +1,21 @@
-use std::io;
+use std::{io, os::unix::process::CommandExt as _, process::Command};
+
+pub(crate) fn limit_file_size(command: &mut Command, max_bytes: u64) {
+    let limit = libc::rlimit {
+        rlim_cur: max_bytes,
+        rlim_max: max_bytes,
+    };
+    unsafe {
+        command.pre_exec(move || {
+            if libc::signal(libc::SIGXFSZ, libc::SIG_IGN) == libc::SIG_ERR
+                || libc::setrlimit(libc::RLIMIT_FSIZE, &limit) == -1
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
 
 pub(crate) fn send_signal(process_id: libc::pid_t, signal: libc::c_int) -> io::Result<()> {
     if unsafe { libc::kill(process_id, signal) } == -1 {

@@ -1,5 +1,5 @@
 use crate::{
-    error::ApiError,
+    error::{ApiError, ErrorKind},
     git::{
         command::{git_process_output, git_stdout_text, truncated_git_stderr},
         upload::{pkt_line, pkt_line_length},
@@ -309,7 +309,7 @@ fn git(repo: &Path) -> Command {
     command
 }
 
-fn bounded(
+pub(super) fn bounded(
     repo: &Path,
     args: &[&str],
     (stdin, max_stdout): (Option<Vec<u8>>, usize),
@@ -319,7 +319,7 @@ fn bounded(
     git_process_output(git(repo).args(args), stdin, limits)
 }
 
-fn succeeded(output: Output) -> Result<Vec<u8>, ApiError> {
+pub(super) fn succeeded(output: Output) -> Result<Vec<u8>, ApiError> {
     if output.status.success() {
         return Ok(output.stdout);
     }
@@ -328,7 +328,7 @@ fn succeeded(output: Output) -> Result<Vec<u8>, ApiError> {
     ))
 }
 
-fn text(output: Vec<u8>) -> Result<String, ApiError> {
+pub(super) fn text(output: Vec<u8>) -> Result<String, ApiError> {
     String::from_utf8(output).map_err(|_| ApiError::bad_request("Git output is not UTF-8"))
 }
 
@@ -419,12 +419,23 @@ fn read_blobs(
         .map(|oid| format!("{oid}\n"))
         .collect::<String>();
     let max_stdout = MAX_PUSH_BLOB_BYTES.saturating_add(oids.len() * 128);
-    let output = succeeded(bounded(
-        repo,
-        &["cat-file", "--batch"],
-        (Some(input.into_bytes()), max_stdout),
-        timeout,
-    )?)?;
+    let output = succeeded(
+        bounded(
+            repo,
+            &["cat-file", "--batch"],
+            (Some(input.into_bytes()), max_stdout),
+            timeout,
+        )
+        .map_err(|error| {
+            if error.kind != ErrorKind::PayloadTooLarge {
+                return error;
+            }
+            ApiError::payload_too_large(format!(
+                "one change can add at most {} MiB of file contents",
+                MAX_PUSH_BLOB_BYTES / (1024 * 1024)
+            ))
+        })?,
+    )?;
     let malformed = || ApiError::internal_message("git cat-file returned malformed output");
     let mut blobs = BTreeMap::new();
     let mut rest = output.as_slice();
@@ -451,6 +462,25 @@ pub(super) fn read_change(
     repo: &Path,
     old: Option<&str>,
     new: &str,
+    timeout: Duration,
+) -> Result<GitPushChange, ApiError> {
+    let message = text(succeeded(bounded(
+        repo,
+        &["show", "-s", "--format=%B", new],
+        (None, MAX_MESSAGE_BYTES + MAX_OID_BYTES),
+        timeout,
+    )?)?)?;
+    let message = match message.trim_end() {
+        "" => DEFAULT_MESSAGE,
+        message => message,
+    };
+    read_files(repo, (old, new), message.to_string(), timeout)
+}
+
+pub(super) fn read_files(
+    repo: &Path,
+    (old, new): (Option<&str>, &str),
+    message: String,
     timeout: Duration,
 ) -> Result<GitPushChange, ApiError> {
     let old = old.unwrap_or(EMPTY_TREE);
@@ -507,24 +537,13 @@ pub(super) fn read_change(
         });
         uploads.entry(object_id).or_insert_with(|| bytes.clone());
     }
-    let message = text(succeeded(bounded(
-        repo,
-        &["show", "-s", "--format=%B", new],
-        (None, MAX_MESSAGE_BYTES + MAX_OID_BYTES),
-        timeout,
-    )?)?)?;
-    let message = message.trim_end();
     Ok(GitPushChange {
         ops,
         uploads: uploads
             .into_iter()
             .map(|(object_id, bytes)| UploadedObject { object_id, bytes })
             .collect(),
-        message: if message.is_empty() {
-            DEFAULT_MESSAGE.to_string()
-        } else {
-            message.to_string()
-        },
+        message,
     })
 }
 

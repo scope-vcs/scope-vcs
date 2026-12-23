@@ -9,7 +9,7 @@ use fast_import::{import_blobs, materialize};
 use futures_util::StreamExt as _;
 use plan::PlannedRequest;
 use scope_domain::{policy::ScopePath, views::ZoneId};
-use scope_postgres::db::{NativeExportSnapshot, NativeRequestRevision};
+use scope_postgres::db::{GitHubMergeParents, NativeExportSnapshot, NativeRequestRevision};
 use scope_vcs::{ObjectId, ZoneEntry};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -152,6 +152,7 @@ pub(crate) struct ExportedRepo {
     _dir: tempfile::TempDir,
     repo: PathBuf,
     pub(crate) zone_heads: ZoneSeqs,
+    pub(crate) head_repo_seq: u64,
     pub(crate) ref_heads: BTreeMap<String, String>,
     pub(crate) commit_seqs: BTreeMap<String, ZoneSeqs>,
     pub(crate) request_tips: BTreeMap<String, ExportedTip>,
@@ -163,7 +164,7 @@ pub(crate) struct ExportedRepo {
 impl ExportedRepo {
     pub(crate) fn attach_merge_parents(
         &mut self,
-        parents: &BTreeMap<u64, String>,
+        parents: &GitHubMergeParents,
         timeout: std::time::Duration,
     ) -> Result<(), ApiError> {
         let oids = self
@@ -172,9 +173,14 @@ impl ExportedRepo {
             .map(|(_, _, oid)| oid.as_str())
             .collect::<Vec<_>>();
         let commits = commit_objects(&self.repo, &oids, timeout)?;
+        let last_seqs = self
+            .main_states
+            .iter()
+            .map(|(_, seq, oid)| (oid.clone(), *seq))
+            .collect::<BTreeMap<_, _>>();
         let mut rewritten = BTreeMap::new();
         let mut pending = parents.iter().peekable();
-        for ((seqs, seq, oid), commit) in self.main_states.iter_mut().zip(commits) {
+        for ((seqs, _, oid), commit) in self.main_states.iter_mut().zip(commits) {
             if let Some(new) = rewritten.get(oid) {
                 *oid = String::clone(new);
                 continue;
@@ -196,7 +202,8 @@ impl ExportedRepo {
             if let Some(ancestor) = parent {
                 object.push_str(&format!("parent {ancestor}\n"));
             }
-            while let Some((_, head)) = pending.next_if(|(at, _)| **at <= *seq) {
+            let through = last_seqs.get(oid).copied().unwrap_or(0);
+            while let Some((_, head)) = pending.next_if(|(at, _)| *at <= through) {
                 object.push_str(&format!("parent {head}\n"));
             }
             object.push_str(rest);
@@ -618,6 +625,7 @@ async fn export(
         repo: dir.path().join(BARE_REPO),
         _dir: dir,
         zone_heads,
+        head_repo_seq: plan.states.last().map_or(0, |(_, repo_seq, _)| *repo_seq),
         ref_heads,
         commit_seqs,
         request_tips,

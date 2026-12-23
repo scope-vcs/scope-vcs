@@ -182,3 +182,20 @@ fn unwinding_after_spawn_kills_and_reaps_the_owned_process() {
     assert!(result.is_err());
     assert_process_reaped(pid);
 }
+
+#[test]
+fn a_file_size_limit_stops_a_child_from_filling_the_disk() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("large");
+    let write = |max_bytes: u64| {
+        let mut command = Command::new("dd");
+        command
+            .args(["if=/dev/zero", "bs=1024", "count=64"])
+            .arg(format!("of={}", path.display()));
+        crate::limit_file_size(&mut command, max_bytes);
+        command.output().unwrap().status.success()
+    };
+    assert!(write(64 * 1024));
+    assert!(!write(8 * 1024));
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 8 * 1024);
+}

@@ -77,6 +77,7 @@ pub(crate) fn export_api_contract(output_path: &Path, schema_output_path: &Path)
         AcceptRepositoryInviteResponse, GitHubConnectionResponse, GitHubConnectionDetailsResponse,
         GitHubDisconnectionResponse, GitHubMainPublicationResponse, GitHubMainPushResponse,
         GitHubMainPushStateResponse, SetGitHubMainPublicationRequest,
+        GitHubMainSyncResponse, SetGitHubMainSyncRequest,
         GitHubDisconnectReasonResponse, GitHubAuthorizeRequest, GitHubAuthorizeResponse,
         GitHubSetupRequest, GitHubSetupResponse, GitHubRepositoryResponse,
         ConnectGitHubRepositoryRequest, SetGitHubRequiredChecksRequest, GitHubReviewBotResponse,

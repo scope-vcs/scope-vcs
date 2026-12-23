@@ -4,6 +4,7 @@ pub mod connection;
 pub mod connection_test;
 pub mod import;
 pub mod issue_import;
+pub mod main_sync;
 pub mod review_bots;
 pub mod run_import;
 pub mod webhook_delivery;

@@ -66,6 +66,8 @@ routes! {
         REPO_GITHUB_CHECKS = "/v1/repos/{owner}/{repo}/github/checks" => "repoGitHubChecks";
         REPO_GITHUB_MAIN_PUBLICATION = "/v1/repos/{owner}/{repo}/github/main-publication"
             => "repoGitHubMainPublication";
+        REPO_GITHUB_MAIN_SYNC = "/v1/repos/{owner}/{repo}/github/main-sync"
+            => "repoGitHubMainSync";
         REPO_GITHUB_WORKFLOW_RUNS = "/v1/repos/{owner}/{repo}/github/workflow-runs"
             => "repoGitHubWorkflowRuns";
         REPO_GITHUB_WORKFLOW_NAMES = "/v1/repos/{owner}/{repo}/github/workflow-names"

@@ -2,6 +2,7 @@ use super::super::{
     RepositoryStore, acquire_aggregate_lock,
     entities::{decode_enum, encode_enum},
     github::issue_imports::delete_github_issue_import,
+    github::main_syncs::delete_github_main_sync,
     github::pushes::queue_current_main_publication,
     github::run_imports::{
         delete_github_run_import, queue_github_run_import, save_run_import_count,
@@ -175,6 +176,7 @@ impl RepositoryStore {
         }
         delete_review_imports(&tx, &connection.repository_id).await?;
         delete_github_issue_import(&tx, &connection.repository_id).await?;
+        delete_github_main_sync(&tx, &connection.repository_id).await?;
         invalidate_request_check_destinations(&tx, &connection).await?;
         requeue_started_github_evaluations(&tx, &connection).await?;
         save_run_import_count(&tx, &connection.repository_id, run_import_count).await?;
@@ -256,6 +258,9 @@ impl RepositoryStore {
             [repo_id.into(), connection.publishes_main.into()],
         )
         .await?;
+        if !connection.publishes_main {
+            delete_github_main_sync(&tx, repo_id).await?;
+        }
         let queued = queue_current_main_publication(&tx, repo_id, now_unix).await?;
         tx.commit().await?;
         Ok((context.incarnation(), queued))
@@ -397,7 +402,7 @@ impl RepositoryStore {
             .await
     }
 
-    async fn begin_github_change_under(
+    pub(in crate::db) async fn begin_github_change_under(
         &self,
         lock: RepositoryLock,
         repo_id: &str,
@@ -429,7 +434,11 @@ async fn save_visibility<C: ConnectionTrait>(
             connection.publishes_main.into(),
         ],
     )
-    .await
+    .await?;
+    if !connection.publishes_main {
+        delete_github_main_sync(conn, &connection.repository_id).await?;
+    }
+    Ok(())
 }
 
 async fn save_review_bots<C: ConnectionTrait>(

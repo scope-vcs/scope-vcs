@@ -1,7 +1,8 @@
 use super::{JobFailure, publish_failure, release_merges_in_main};
 use crate::{
-    github::push::GitHubPushRemote,
+    github::{GitHubPublishFailure, push::GitHubPushRemote},
     state::AppState,
+    use_cases::github::main_sync,
     use_cases::request_checks::{
         best_effort_evaluate_saved_head, renew_stale_check_commits_in_background,
         retarget_tested_commit,
@@ -9,11 +10,17 @@ use crate::{
     vcs::github_export::{self, ExportedTested},
 };
 use scope_domain::{
+    github::main_sync::GITHUB_MAIN_SYNCING_MESSAGE,
     repository::RepoRecord,
     requests::{GitHubPush, Request, RequestCheckEvaluation, RequestCheckEvaluationState},
     views::ViewId,
 };
 use std::path::Path;
+
+enum Refusal {
+    Job(JobFailure),
+    GitHub(GitHubPublishFailure),
+}
 
 type Claimed<'a> = (&'a GitHubPush, &'a str);
 
@@ -48,29 +55,58 @@ pub(super) async fn publish_main(
         .await?;
     let timeout = state.runtime_budgets.git_command_timeout();
     let git_ref = push.branch.git_ref();
-    let Some(exported) = crate::git::run_blocking(move || {
+    let repositories = state.metadata.repositories();
+    let synced = repositories.github_main_sync(&record.id).await?.is_some();
+    let already_on_github = synced && exported.main_states.is_empty();
+    let known = match synced {
+        true => {
+            github_export::newest_known_github_main(state, record, github_repository_id).await?
+        }
+        false => None,
+    };
+    let published = crate::git::run_blocking(move || {
         remote
             .fetch_merge_parents(exported.as_ref(), &mut parents)
             .map_err(crate::error::ApiError::infrastructure_unavailable)?;
         if !parents.is_empty() {
             exported.attach_merge_parents(&parents, timeout)?;
         }
-        let Some(oid) = exported.main_oid() else {
+        let Some(oid) = exported.main_oid().cloned() else {
             return Ok(Ok(None));
         };
-        Ok(check()
-            .and_then(|()| {
-                remote
-                    .publish(exported.as_ref(), oid, &git_ref)
-                    .map_err(publish_failure)
-            })
-            .map(|()| Some(exported)))
+        if already_on_github {
+            return Ok(Ok(Some(exported)));
+        }
+        let mut expected = None;
+        if let Some(known) = &known {
+            expected = remote
+                .main_scope_builds_on(exported.as_ref(), (known, &oid))
+                .map_err(crate::error::ApiError::infrastructure_unavailable)?;
+            if expected.is_none() {
+                return Ok(Err(Refusal::GitHub(GitHubPublishFailure::Diverged)));
+            }
+        }
+        Ok(check().map_err(Refusal::Job).and_then(|()| {
+            remote
+                .publish(exported.as_ref(), &oid, &git_ref, expected.as_deref())
+                .map_err(Refusal::GitHub)?;
+            Ok(Some(exported))
+        }))
     })
-    .await??
-    else {
-        return Ok(());
+    .await?;
+    let exported = match published {
+        Ok(Some(exported)) => exported,
+        Ok(None) => return Ok(()),
+        Err(Refusal::Job(failure)) => return Err(failure),
+        Err(Refusal::GitHub(GitHubPublishFailure::Diverged))
+            if main_sync::request_github_main_sync(state, github_repository_id).await? =>
+        {
+            return Err(JobFailure::GiveUp(GITHUB_MAIN_SYNCING_MESSAGE.to_string()));
+        }
+        Err(Refusal::GitHub(failure)) => return Err(publish_failure(failure)),
     };
     github_export::record_published(state, record, github_repository_id, exported).await?;
+    main_sync::retry_paused_github_main_sync(state, &record.id).await?;
     release_merges_in_main(state, push, async |merged: Vec<String>| {
         let published =
             github_export::published_main_oids(state, record, github_repository_id, &merged);

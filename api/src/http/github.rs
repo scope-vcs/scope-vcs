@@ -6,7 +6,7 @@ use super::responses::{
     GitHubChecksResponse, GitHubConnectionParts, GitHubConnectionResponse,
     GitHubConnectionTestResponse, GitHubSetupRequest, GitHubSetupResponse,
     GitHubWorkflowNamesResponse, GitHubWorkflowRunListResponse, GitHubWorkflowRunsResponse,
-    SetGitHubMainPublicationRequest, SetGitHubRequiredChecksRequest,
+    SetGitHubMainPublicationRequest, SetGitHubMainSyncRequest, SetGitHubRequiredChecksRequest,
     SetGitHubReviewBotPullRequestsRequest, SetGitHubReviewBotsRequest,
     SetGitHubReviewRequestCommentRequest, SetGitHubRunImportCountRequest,
     StartGitHubIssueImportRequest, github_checks_response, github_connection_response,
@@ -379,6 +379,24 @@ pub(crate) async fn set_github_main_publication(
     m.changed(&state, &incarnation).await
 }
 
+pub(crate) async fn set_github_main_sync(
+    State(state): State<AppState>,
+    WithBody(m, Json(input)): MaintainerJson<SetGitHubMainSyncRequest>,
+) -> ConnectionResult {
+    let incarnation = state
+        .metadata
+        .repositories()
+        .set_github_main_sync(m.repo_id(), &m.user_id, input.enabled, unix_now()?)
+        .await?;
+    if input.enabled {
+        state.after_commit([
+            AfterCommit::Wake(Wakeup::GitHubMainSyncs),
+            AfterCommit::Wake(Wakeup::GitHubPushes),
+        ]);
+    }
+    m.changed(&state, &incarnation).await
+}
+
 pub(crate) async fn start_github_run_import(
     State(state): State<AppState>,
     m: GitHubMaintainer,
@@ -586,7 +604,18 @@ async fn connection_response(
         .as_ref()
         .filter(|read| read.connection.is_connected())
         .map(|read| default_github_issue_import_view(&read.connection, &context.views));
+    let main_sync = repositories.github_main_sync(id).await?;
+    let main_conflict_request = match &main_sync {
+        Some(sync) => {
+            repositories
+                .github_main_conflict_request(id, sync.github_repository_id, None)
+                .await?
+        }
+        None => None,
+    };
     let parts = GitHubConnectionParts {
+        main_sync,
+        main_conflict_request,
         required_checks: repositories.github_required_checks(id).await?,
         review_bots: repositories.github_review_bots(id).await?,
         unlisted_review_bots: repositories.github_unlisted_review_bots(id).await?,
