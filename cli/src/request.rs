@@ -291,6 +291,7 @@ fn show_request_status(
                 activity: None,
                 auto_merge: None,
                 review_bots: None,
+                dependencies: None,
             },
             human_lines,
         ));

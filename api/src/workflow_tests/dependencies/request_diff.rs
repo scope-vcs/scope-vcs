@@ -227,6 +227,6 @@ async fn public_view_request_diff_sees_hidden_files_from_full_main() {
     assert!(!String::from_utf8_lossy(&denied).contains("internal/c.ts"));
     native.prune_public().await;
     let pruned = read().await;
-    assert_eq!(pruned["status"], "Failed");
+    assert_eq!(pruned["status"], "Unsupported");
     assert!(pruned["diff"].is_null());
 }

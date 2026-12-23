@@ -65,7 +65,7 @@ test("changes select the required deployment lanes", () => {
     ],
     [
       "dependency analyzer crate changes rebuild crate consumers and the CLI bundle",
-      ["crates/scope-dependency-analyzer/src/lib.rs"],
+      ["crates/scope-dependency-analyzer/src/lib.rs", "crates/scope-analyzer/src/lib.rs"],
       {
         "media-worker": true,
         api: true, web: true, "cli-release": true, "cli-distribution": true,

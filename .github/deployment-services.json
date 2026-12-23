@@ -298,6 +298,7 @@
       "prefixes": [
         "cli/distribution/",
         "cli/src/",
+        "crates/scope-analyzer/",
         "crates/scope-dependency-analyzer/"
       ]
     }

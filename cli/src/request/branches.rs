@@ -209,6 +209,7 @@ pub(super) fn push_request_branch(
         activity: None,
         auto_merge: None,
         review_bots: None,
+        dependencies: None,
     };
     Ok(RequestCommandOutcome::new(
         "request.push",

@@ -20,7 +20,6 @@ import {
 
 const highlightTones = {
   danger: 'text-danger-strong',
-  muted: 'text-muted-foreground',
   success: 'text-success-strong',
 } as const
 
@@ -116,7 +115,6 @@ export function RepositoryRequestDependencyDiffTrigger({
           <Network className="size-3.5" viewBox={FLUSH_LEFT_ICON_VIEW_BOX} />
         </span>
         <span className="shrink-0">Dependencies</span>
-        <span className="sr-only">{diff.presentation.edges}</span>
         <ChevronDown aria-hidden="true" />
       </button>
       {diff.presentation.highlights.map((item) => (
@@ -134,24 +132,9 @@ export function RepositoryRequestDependencyDiffPanel({
 }) {
   if (diff.presentation.kind !== 'diff' || !diff.open) return null
   return (
-    <div aria-label="Dependency changes" className="mt-2 max-w-4xl text-xs" id={diff.panelId} role="region">
-      <p className="mb-2 text-muted-foreground">{diff.presentation.edges}</p>
-      <CrossingList crossings={diff.presentation.newCrossings} title="New crossings" tone="danger" views={diff.views} />
-      <CrossingList crossings={diff.presentation.resolvedCrossings} title="Resolved crossings" tone="success" views={diff.views} />
-      {diff.presentation.unreferencedFiles.length > 0 && (
-        <div className="mt-3 first:mt-0">
-          <p className="font-medium text-foreground">Files with no known references after this change</p>
-          <ul aria-label="Files with no known references after this change" className="mt-1">
-            {diff.presentation.unreferencedFiles.map((path) => (
-              <li className="break-all border-t border-border py-1.5 font-mono text-muted-foreground" key={path}>{path}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-      {diff.presentation.newCrossings.length === 0 && diff.presentation.resolvedCrossings.length === 0
-        && diff.presentation.unreferencedFiles.length === 0 && (
-        <p className="text-muted-foreground">Imports changed; no files became hidden from their importers&apos; readers.</p>
-      )}
+    <div aria-label="Import changes" className="mt-2 max-w-4xl text-xs" id={diff.panelId} role="region">
+      <CrossingList crossings={diff.presentation.newCrossings} title="Breaks for some readers" tone="danger" views={diff.views} />
+      <CrossingList crossings={diff.presentation.resolvedCrossings} title="No longer broken" tone="success" views={diff.views} />
     </div>
   )
 }
@@ -202,11 +185,9 @@ type RequestDependencyDiffPresentation =
   | { kind: 'failed'; label: string }
   | {
     kind: 'diff'
-    edges: string
     newCrossings: RepositoryDependencyFindingResponse[]
     resolvedCrossings: RepositoryDependencyFindingResponse[]
-    unreferencedFiles: string[]
-    highlights: { label: string; tone: 'danger' | 'success' | 'muted' }[]
+    highlights: { label: string; tone: 'danger' | 'success' }[]
     meta: string | null
   }
 
@@ -222,34 +203,25 @@ function requestDependencyDiffPresentation({
   if (!response || response.status === 'Pending' || response.status === 'Unsupported') return { kind: 'hidden' }
   const failed = refreshError !== null || response.status === 'Failed'
   const diff = response.diff
-  if (!diff) {
+  if (!diff || (diff.new_crossing_count === 0 && diff.resolved_crossing_count === 0)) {
     return failed
       ? { kind: 'failed', label: refreshError === null && response.error ? response.error : 'Dependency changes unavailable' }
       : { kind: 'hidden' }
   }
-  const unchanged = diff.added_edge_count === 0 && diff.removed_edge_count === 0
-    && diff.new_crossing_count === 0 && diff.resolved_crossing_count === 0
-    && diff.newly_unreferenced_files.length === 0
-  if (unchanged) return { kind: 'hidden' }
   return {
-    edges: [diff.added_edge_count && `${diff.added_edge_count} added`, diff.removed_edge_count && `${diff.removed_edge_count} removed`].filter(Boolean).join(', '),
-    highlights: highlights(diff.new_crossing_count, diff.resolved_crossing_count, diff.newly_unreferenced_files.length),
+    highlights: highlights(diff.new_crossing_count, diff.resolved_crossing_count),
     kind: 'diff',
     meta: failed
       ? 'Update failed; showing earlier dependency changes'
       : refreshing || response.status === 'Updating' ? 'Updating…' : null,
     newCrossings: diff.new_crossings,
     resolvedCrossings: diff.resolved_crossings,
-    unreferencedFiles: diff.newly_unreferenced_files,
   }
 }
 
-function highlights(introduced: number, resolved: number, unreferenced: number) {
-  const items: { label: string; tone: 'danger' | 'success' | 'muted' }[] = []
-  if (introduced > 0) items.push({ label: `${introduced} new ${introduced === 1 ? 'crossing' : 'crossings'}`, tone: 'danger' })
-  if (resolved > 0) items.push({ label: `${resolved} resolved`, tone: 'success' })
-  if (unreferenced > 0) {
-    items.push({ label: `${unreferenced} ${unreferenced === 1 ? 'file' : 'files'} with no known references`, tone: 'muted' })
-  }
+function highlights(introduced: number, resolved: number) {
+  const items: { label: string; tone: 'danger' | 'success' }[] = []
+  if (introduced > 0) items.push({ label: `${introduced} new broken ${introduced === 1 ? 'import' : 'imports'}`, tone: 'danger' })
+  if (resolved > 0) items.push({ label: `${resolved} fixed`, tone: 'success' })
   return items
 }

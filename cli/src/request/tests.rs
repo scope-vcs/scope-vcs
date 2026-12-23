@@ -47,3 +47,24 @@ fn request_view_defaults_follow_repository_access() {
         );
     }
 }
+
+#[test]
+fn an_unreachable_import_check_is_reported_without_failing_the_request() {
+    let client = crate::api::http_client_builder().build().unwrap();
+    let api = crate::api::ApiSession::new(
+        &client,
+        "http://127.0.0.1:1",
+        crate::api::Bearer::Issued("token"),
+    );
+    let target = crate::api::RequestTarget {
+        owner: "owner",
+        repo: "repo",
+        request_id: "req_1",
+    };
+
+    let lines =
+        super::render::import_change_lines(&super::check_imports(api, target), &agent_views());
+
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].starts_with("  imports: not checked"), "{lines:?}");
+}

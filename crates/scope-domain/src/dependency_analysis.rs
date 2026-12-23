@@ -26,6 +26,7 @@ pub const GO_EXTRACTOR: &str = "go";
 pub const GO_EXTRACTOR_VERSION: &str = "scope-go-1";
 pub const PATH_REF_EXTRACTOR: &str = "path-refs";
 pub const PATH_REF_EXTRACTOR_VERSION: &str = "scope-path-refs-1";
+pub const POLYGLOT_FAILURE_GAP: &str = "Rust, Python, Go, and path reference dependency analysis did not finish, so only JavaScript and TypeScript dependencies are shown.";
 const POLYGLOT_EXTRACTOR_VERSIONS: [(&str, &str); 4] = [
     (RUST_EXTRACTOR, RUST_EXTRACTOR_VERSION),
     (PYTHON_EXTRACTOR, PYTHON_EXTRACTOR_VERSION),
@@ -497,9 +498,16 @@ pub(crate) struct LabeledPath {
 
 impl LabeledPath {
     pub(crate) fn new(config: &RepoConfig, path: &str) -> Result<Self, DependencyAnalysisError> {
+        Self::in_zone(config.views(), path, |path| config.label_for_path(path))
+    }
+
+    pub(crate) fn in_zone(
+        views: &Views,
+        path: &str,
+        zone_of: impl Fn(&ScopePath) -> ZoneId,
+    ) -> Result<Self, DependencyAnalysisError> {
         let scope_path = dependency_scope_path(path)?;
-        let views = config.views();
-        let label = config.label_for_path(&scope_path);
+        let label = zone_of(&scope_path);
         let readers = if is_repo_rules_path(&scope_path) {
             all_views_mask(views)
         } else {

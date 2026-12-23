@@ -178,8 +178,12 @@ struct InspectionArgs {
 }
 
 fn main() -> ExitCode {
-    if let Some(code) = scope_dependency_analyzer::run_requested_analysis(std::env::args_os()) {
-        return code;
+    let mut arguments = std::env::args_os().skip(1);
+    if arguments
+        .next()
+        .is_some_and(|command| command == scope_dependency_analyzer::ANALYZE_COMMAND)
+    {
+        return scope_analyzer::command::run(arguments);
     }
     let json_requested = std::env::args_os().any(|arg| arg == "--json");
     let matches = match Cli::command()

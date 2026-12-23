@@ -1,14 +1,12 @@
 use scope_domain::{
-    dependency_analysis::{
-        DependencyReport, StoredDependencyAnalysis, evaluate_dependency_analysis,
-    },
+    dependency_analysis::DependencyReport, dependency_graph::DependencyGraph,
     repo_config::RepoConfig,
 };
 
 #[derive(Clone, Debug)]
 pub(super) struct DependencyReview {
     expected_commit_oid: Option<String>,
-    analysis: Option<StoredDependencyAnalysis>,
+    analysis: Option<DependencyGraph>,
     status: DependencyStatus,
     expanded: bool,
 }
@@ -56,7 +54,7 @@ impl DependencyReview {
 
     pub(super) fn complete(
         &mut self,
-        result: Result<StoredDependencyAnalysis, String>,
+        result: Result<DependencyGraph, String>,
         config: &RepoConfig,
     ) {
         let analysis = result.ok().filter(|analysis| {
@@ -76,7 +74,9 @@ impl DependencyReview {
         let Some(analysis) = &self.analysis else {
             return;
         };
-        self.status = match evaluate_dependency_analysis(analysis, config) {
+        self.status = match analysis
+            .dependency_report(&analysis.extractor_versions.canonical_key(), config)
+        {
             Ok(report) if report.is_unsupported() => {
                 self.expanded = false;
                 DependencyStatus::Unsupported
@@ -128,7 +128,7 @@ impl DependencyReview {
         let (label, meta, expandable, warning) = match &self.status {
             DependencyStatus::Hidden => return None,
             DependencyStatus::Pending => (
-                "Checking JS/TS imports…".to_string(),
+                "Checking imports…".to_string(),
                 Some("P can continue push".to_string()),
                 false,
                 false,
@@ -176,11 +176,8 @@ impl DependencyReview {
                     }
                     label
                 };
-                let meta = if incomplete {
-                    Some("Check incomplete".to_string())
-                } else {
-                    Some("JS/TS only".to_string())
-                };
+                let meta = (incomplete && report.crossing_count > 0)
+                    .then(|| "Check incomplete".to_string());
                 (label, meta, true, report.crossing_count > 0 || incomplete)
             }
         };

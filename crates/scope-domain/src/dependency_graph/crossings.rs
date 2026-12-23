@@ -7,8 +7,9 @@ use crate::{
         DependencyAnalysisError, DependencyCrossingSeverity, DependencyFinding, DependencyReport,
         LabeledPath, anyone_mask, crossing_severity,
     },
+    policy::ScopePath,
     repo_config::RepoConfig,
-    views::Views,
+    views::{Views, ZoneId},
 };
 use serde::{Deserialize, Serialize};
 
@@ -55,8 +56,21 @@ impl DependencyGraph {
         config: &RepoConfig,
         max_findings: usize,
     ) -> Result<DependencyCrossings, DependencyAnalysisError> {
-        let crossing = CrossingRule::new(config.views());
-        let (pairs, labels) = self.labeled_pairs(config)?;
+        self.crossings_by_zone(
+            config.views(),
+            |path| config.label_for_path(path),
+            max_findings,
+        )
+    }
+
+    pub fn crossings_by_zone(
+        &self,
+        views: &Views,
+        zone_of: impl Fn(&ScopePath) -> ZoneId,
+        max_findings: usize,
+    ) -> Result<DependencyCrossings, DependencyAnalysisError> {
+        let crossing = CrossingRule::new(views);
+        let (pairs, labels) = self.labeled_pairs(views, zone_of)?;
         let mut crossing_count = 0;
         let mut anyone_crossing_count = 0;
         let mut affected_source_count = 0;
@@ -98,11 +112,15 @@ impl DependencyGraph {
 impl DependencyGraph {
     pub(super) fn labeled_pairs(
         &self,
-        config: &RepoConfig,
+        views: &Views,
+        zone_of: impl Fn(&ScopePath) -> ZoneId,
     ) -> Result<(FilePairs<'_>, Vec<LabeledPath>), DependencyAnalysisError> {
         let mut labels = Vec::new();
         let pairs = FilePairs::new(&[self], |path| {
-            Ok::<_, DependencyAnalysisError>(intern(&mut labels, LabeledPath::new(config, path)?))
+            Ok::<_, DependencyAnalysisError>(intern(
+                &mut labels,
+                LabeledPath::in_zone(views, path, &zone_of)?,
+            ))
         })?;
         Ok((pairs, labels))
     }

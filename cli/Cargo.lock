@@ -2414,6 +2414,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "scope-analyzer"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "proc-macro2",
+ "rayon",
+ "scope-dependency-analyzer",
+ "scope-domain",
+ "serde",
+ "serde_json",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "scope-api-contract"
 version = "0.1.0"
 dependencies = [
@@ -2444,6 +2458,7 @@ dependencies = [
  "ratatui",
  "reqwest",
  "rustls",
+ "scope-analyzer",
  "scope-api-contract",
  "scope-dependency-analyzer",
  "scope-domain",

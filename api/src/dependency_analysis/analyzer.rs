@@ -1,7 +1,8 @@
 use super::snapshot::Snapshot;
 use scope_domain::{
     dependency_analysis::{
-        AnalyzerOutput, DependencyGap, ExtractorVersions, StoredDependencyAnalysis,
+        AnalyzerOutput, DependencyGap, ExtractorVersions, POLYGLOT_FAILURE_GAP,
+        StoredDependencyAnalysis,
     },
     dependency_graph::DependencyGraph,
 };
@@ -22,7 +23,6 @@ const SCOPE_ANALYZER_BIN_ENV: &str = "SCOPE_ANALYZER_BIN";
 const SCOPE_ANALYZER_BINARY: &str = "scope-analyzer";
 #[cfg(not(test))]
 const POLYGLOT_LANGUAGES: &str = "js-ts,rust,python,go,path-refs";
-const POLYGLOT_FAILURE_GAP: &str = "Rust, Python, Go, and path reference dependency analysis did not finish, so only JavaScript and TypeScript dependencies are shown.";
 
 pub(super) fn analyze_snapshot(
     snapshot: &Snapshot,

@@ -3,7 +3,7 @@ use crate::{
     auth::cached_cli_session,
     error::CliError,
     execution::emit,
-    local_dependency_analysis::analyze_snapshot_with,
+    local_dependency_analysis::analyze_workspace,
     native_vcs::{
         CheckoutReport, LocalPolicyBlocked, NativeRemote, ViewDefinitionsChanged, Workspace,
         add_is_cached, add_workspace, list_workspaces, native_http_client, push_workspace,
@@ -15,6 +15,7 @@ use crate::{
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 use reqwest::blocking::Client;
+use scope_dependency_analyzer::SnapshotManifest;
 use scope_domain::views::ViewId;
 use std::path::{Path, PathBuf};
 
@@ -121,10 +122,8 @@ pub fn run(args: WorkspaceArgs) -> anyhow::Result<()> {
             emit("workspace.add", &report, checkout_lines("Added", &report))
         }
         WorkspaceCommand::Status => {
-            let analyze = |root: &Path| {
-                let executable =
-                    std::env::current_exe().context("Find the running Scope executable")?;
-                analyze_snapshot_with(&executable, root, &CancellationToken::new())
+            let analyze = |root: &Path, manifest: &SnapshotManifest| {
+                analyze_workspace(root, manifest, &CancellationToken::new())
             };
             let report = workspace_status(&mut workspace, &analyze)?;
             let lines = status_lines(&report);

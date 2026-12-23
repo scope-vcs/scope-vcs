@@ -315,6 +315,39 @@ fn workspace_status_reports_changes_protected_paths_and_leaks() {
 }
 
 #[test]
+fn workspace_status_follows_go_packages_and_skips_ignored_files() {
+    let harness = Harness::new();
+    harness.commit(&[
+        ("/.gitignore", Some("build/\n")),
+        ("/go.mod", Some("module example.com/app\n\ngo 1.22\n")),
+        ("/internal/keys/keys.go", Some("package keys\n")),
+    ]);
+    harness.clone_view("private", "private");
+    let private = harness.dir("private");
+    fs::create_dir_all(private.join("build")).unwrap();
+    fs::write(
+        private.join("build/out.ts"),
+        "import '../internal/secret';\n",
+    )
+    .unwrap();
+    fs::write(
+        private.join("src/main.go"),
+        "package main\n\nimport _ \"example.com/app/internal/keys\"\n",
+    )
+    .unwrap();
+
+    let status = harness.run(&private, &["workspace", "status"]);
+
+    assert_eq!(status["dependency_analysis"], "complete", "{status}");
+    assert_eq!(status["dependency_leak_count"], 1, "{status}");
+    assert_eq!(status["dependency_leaks"][0]["importer"], "/src/main.go");
+    assert_eq!(
+        status["dependency_leaks"][0]["target"],
+        "/internal/keys/keys.go"
+    );
+}
+
+#[test]
 fn workspace_sync_applies_a_remote_delta_in_one_round_trip() {
     let harness = Harness::new();
     let private = harness.clone_private();

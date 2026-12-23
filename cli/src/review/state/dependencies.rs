@@ -1,11 +1,8 @@
 use super::{ReviewItem, ReviewState};
-use scope_domain::dependency_analysis::StoredDependencyAnalysis;
+use scope_domain::dependency_graph::DependencyGraph;
 
 impl ReviewState {
-    pub(crate) fn complete_dependency_analysis(
-        &mut self,
-        result: Result<StoredDependencyAnalysis, String>,
-    ) {
+    pub(crate) fn complete_dependency_analysis(&mut self, result: Result<DependencyGraph, String>) {
         self.dependencies.complete(result, &self.config);
         self.rebuild_visible_items();
     }

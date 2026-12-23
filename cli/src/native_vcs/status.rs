@@ -1,12 +1,13 @@
 use super::{
     checkout::Workspace,
-    deps::{DependencyLeak, dependency_leaks},
+    deps::{DependencyLeak, DependencyLeaks, dependency_leaks, workspace_manifest},
     push::policy_rejection,
     registry::{self, RegisteredWorkspace},
     scan::{ChangeKind, LocalChange, scan},
 };
+use scope_dependency_analyzer::SnapshotManifest;
 use scope_domain::{
-    dependency_analysis::AnalyzerOutput,
+    dependency_graph::DependencyGraph,
     policy::ScopePath,
     views::{ViewId, ZoneId},
 };
@@ -28,12 +29,14 @@ pub(crate) struct StatusReport {
     pub changes: Vec<LocalChange>,
     pub protected_paths: Vec<ScopePath>,
     pub dependency_leaks: Vec<DependencyLeak>,
+    pub dependency_leak_count: usize,
     pub dependency_analysis: Option<String>,
     pub scanned_files: usize,
     pub hashed_files: usize,
 }
 
-pub(crate) type Analyzer<'a> = &'a dyn Fn(&Path) -> anyhow::Result<AnalyzerOutput>;
+pub(crate) type Analyzer<'a> =
+    &'a dyn Fn(&Path, &SnapshotManifest) -> anyhow::Result<DependencyGraph>;
 
 pub(crate) fn workspace_status(
     workspace: &mut Workspace,
@@ -61,21 +64,25 @@ pub(crate) fn workspace_status(
         .changes
         .iter()
         .any(|change| change.status != ChangeKind::Deleted);
-    let (dependency_leaks, dependency_analysis) = if needs_analysis {
-        match analyze(&workspace.root) {
-            Ok(output) => (
-                dependency_leaks(
-                    &output,
-                    &workspace.marker.files,
-                    &scanned.changes,
-                    &workspace.config,
-                ),
-                Some("complete".to_string()),
+    let (leaks, dependency_analysis) = if needs_analysis {
+        let files = &workspace.marker.files;
+        let checked = analyze(
+            &workspace.root,
+            &workspace_manifest(files, &scanned.changes),
+        )
+        .and_then(|graph| {
+            let leaks = dependency_leaks(&graph, files, &scanned.changes, &workspace.config)?;
+            Ok((leaks, analysis_label(&graph)))
+        });
+        match checked {
+            Ok((leaks, label)) => (leaks, Some(label)),
+            Err(error) => (
+                DependencyLeaks::default(),
+                Some(format!("failed: {error:#}")),
             ),
-            Err(error) => (Vec::new(), Some(format!("failed: {error:#}"))),
         }
     } else {
-        (Vec::new(), None)
+        (DependencyLeaks::default(), None)
     };
     Ok(StatusReport {
         workspace: workspace.root.clone(),
@@ -91,11 +98,19 @@ pub(crate) fn workspace_status(
             .map(|change| change.path.clone())
             .collect(),
         changes: scanned.changes,
-        dependency_leaks,
+        dependency_leaks: leaks.leaks,
+        dependency_leak_count: leaks.count,
         dependency_analysis,
         scanned_files: scanned.scanned_files,
         hashed_files: scanned.hashed_files,
     })
+}
+
+fn analysis_label(graph: &DependencyGraph) -> String {
+    graph.gaps.iter().find(|gap| gap.path == ".").map_or_else(
+        || "complete".to_string(),
+        |gap| format!("incomplete: {}", gap.reason),
+    )
 }
 
 #[derive(Debug, Serialize)]
@@ -153,10 +168,18 @@ pub(crate) fn status_lines(report: &StatusReport) -> Vec<String> {
                 .join(", ")
         ));
     }
+    let unlisted = report
+        .dependency_leak_count
+        .saturating_sub(report.dependency_leaks.len());
+    if unlisted > 0 {
+        lines.push(format!(
+            "warning: {unlisted} more imports point at files some readers cannot read"
+        ));
+    }
     if let Some(analysis) = report
         .dependency_analysis
         .as_deref()
-        .filter(|analysis| analysis.starts_with("failed"))
+        .filter(|analysis| *analysis != "complete")
     {
         lines.push(format!("warning: dependency analysis {analysis}"));
     }
