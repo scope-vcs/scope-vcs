@@ -47,6 +47,7 @@ pub struct RequestStateSnapshot {
     pub github_runs: HashMap<u64, GitHubWorkflowRunReference>,
     pub current_main_oid: Option<String>,
     pub view_mains: scope_domain::requests::RequestViewMains,
+    pub main_check: scope_domain::requests::RequestMainCheck,
 }
 
 impl RequestStateSnapshot {
@@ -316,5 +317,6 @@ async fn read_request_state(
         github_runs,
         current_main_oid,
         view_mains,
+        main_check: Default::default(),
     })
 }

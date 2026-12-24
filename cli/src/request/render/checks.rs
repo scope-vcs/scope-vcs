@@ -1,4 +1,4 @@
-use super::{mergeability_label, review_bots};
+use super::{conflict_lines, mergeability_label, review_bots};
 use crate::api::{
     GitHubCheckConclusion, GitHubCheckStatus, RequestCheckEvaluationState, RequestCheckResponse,
     RequestChecksOutcome, RequestChecksResponse, RequestGitHubPullRequestResponse,
@@ -6,7 +6,10 @@ use crate::api::{
 };
 use crate::display::{short_oid, terminal_text};
 
-pub(in crate::request) fn request_checks_lines(checks: &RequestChecksResponse) -> Vec<String> {
+pub(in crate::request) fn request_checks_lines(
+    checks: &RequestChecksResponse,
+    can_push: bool,
+) -> Vec<String> {
     let mut lines = vec![
         match &checks.head_oid {
             Some(head_oid) => format!(
@@ -43,6 +46,11 @@ pub(in crate::request) fn request_checks_lines(checks: &RequestChecksResponse) -
     lines.push(format!(
         "Mergeability: {}",
         mergeability_label(&checks.mergeability)
+    ));
+    lines.extend(conflict_lines(
+        &checks.mergeability,
+        &checks.request_id,
+        can_push,
     ));
     if checks.can_approve
         && let Some(head_oid) = &checks.head_oid

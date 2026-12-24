@@ -1,6 +1,6 @@
 use super::{
     extract::{ActorJson, WithBody},
-    responses::{git_oid_response, optional_git_oid_response},
+    responses::{RequestMains, optional_git_oid_response},
 };
 use crate::{
     after_commit::AfterCommit, auth::Viewer, error::ApiError, persistence::unix_now,
@@ -13,8 +13,7 @@ use axum::{
 use scope_api_contract::{
     ApproveRequestChecksRequest, RequestCheckResponse, RequestCheckRunResponse,
     RequestChecksResponse, RequestGitHubPullRequestResponse, RequestGitHubPullRequestState,
-    RequestGitHubPushResponse, RequestGitHubPushState, RequestMergeabilityResponse,
-    RequestReviewBotResponse,
+    RequestGitHubPushResponse, RequestGitHubPushState, RequestReviewBotResponse,
 };
 use scope_domain::{
     github::connection::GitHubRepositoryVisibility,
@@ -23,8 +22,8 @@ use scope_domain::{
     requests::{
         AuthorRecord, GitHubBranch, GitHubPullRequest, GitHubPullRequestStatus,
         GitHubPullRequestStatusState, GitHubPushStatus, RequestCheck, RequestCheckEvaluationState,
-        RequestCheckResults, RequestCheckReviewer, RequestViewer, request_actor_role,
-        request_checks_message, request_mergeability,
+        RequestCheckResults, RequestCheckReviewer, RequestMergeSubject, RequestViewer,
+        request_actor_role, request_checks_message, request_list_mergeability,
     },
 };
 use scope_postgres::db::GitHubWorkflowRunReference;
@@ -109,26 +108,25 @@ pub(crate) fn snapshot_response(
 ) -> Result<RequestChecksResponse, ApiError> {
     let request = &snapshot.request;
     let views = &snapshot.repository.views;
-    let current_main_oid = snapshot.current_main_oid.clone();
     let access = viewer.access.clone();
     let evaluation = &snapshot.evaluation;
     let results = &snapshot.results;
     let outcome = snapshot.checks_outcome();
-    let decision = request_mergeability(
-        request,
-        &snapshot.view_mains,
+    let decision = request_list_mergeability(
+        RequestMergeSubject::new(request, &snapshot.view_mains)
+            .checked_against(&snapshot.main_check),
         &viewer,
         views,
         outcome,
         snapshot.reviews_outcome(),
         snapshot.repository.record.lifecycle_state,
     );
-    let mergeability = RequestMergeabilityResponse {
-        status: decision.status.into(),
-        current_main_oid: current_main_oid.map(git_oid_response).transpose()?,
-        request_head_oid: optional_git_oid_response(request.head_oid())?,
-        reason: decision.reason.map(str::to_string),
-    };
+    let mergeability = RequestMains {
+        viewer_main_oid: snapshot.current_main_oid.as_deref(),
+        view_mains: &snapshot.view_mains,
+        check: &snapshot.main_check,
+    }
+    .mergeability_response(decision, request.head_oid())?;
     let github_connection = &snapshot.github_connection;
     let private_request_on_public_github = views.anyone() != Some(&request.view)
         && github_connection.as_ref().is_some_and(|connection| {

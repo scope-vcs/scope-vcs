@@ -328,6 +328,12 @@ contract_types! {
         )]
         pub request_head_oid: Option<GitOid>,
         pub reason: Option<String>,
+        pub conflicts: Option<RequestMainConflictsResponse>,
+    }
+
+    pub struct RequestMainConflictsResponse {
+        pub paths: Vec<String>,
+        pub total: u32,
     }
 
     pub struct RequestEventResponse {

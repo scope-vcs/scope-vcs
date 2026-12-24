@@ -28,7 +28,17 @@ const REASONS: Record<Exclude<RequestAttentionReason, 'authored'>, string> = {
   merged: 'Merged',
 }
 
+export function requestConflictsWithMain({ attention, request }: RequestQueueItemResponse) {
+  return attention.group !== 'set_aside' && request.mergeability.status === 'IntegrationConflict'
+}
+
 export function requestStatusLabel(item: RequestQueueItemResponse, hydrated: boolean) {
+  return requestConflictsWithMain(item)
+    ? requestMergeabilityLabel(item.request)
+    : requestAttentionLabel(item, hydrated)
+}
+
+function requestAttentionLabel(item: RequestQueueItemResponse, hydrated: boolean) {
   const { attention, claimer, request } = item
   if (attention.reason === 'authored') {
     const mergeability = requestMergeabilityLabel(request)

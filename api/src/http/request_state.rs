@@ -1,11 +1,11 @@
-mod retarget;
+mod main_check;
 use crate::{auth::Viewer, error::ApiError, persistence::unix_now, state::AppState};
 use axum::{
     Json,
     extract::{Path, Query, State},
     http::HeaderMap,
 };
-pub(crate) use retarget::{Retarget, RetargetCache};
+pub(crate) use main_check::{MainCheckTarget, MainChecks};
 use scope_api_contract::{
     RequestAskerResponse, RequestChildrenPageResponse, RequestDetailResponse, RequestLinksResponse,
     RequestResolutionRollupResponse, RequestStateResponse, RequestSummaryResponse,
@@ -88,7 +88,7 @@ pub(crate) async fn load(
         .requests()
         .request_state_snapshot(owner, repo_name, request_id, viewer_user_id)
         .await?;
-    retarget::check(state, &mut snapshot).await?;
+    main_check::check(state, &mut snapshot).await?;
     Ok(snapshot)
 }
 
@@ -242,6 +242,7 @@ pub(crate) fn summary_response(
         super::responses::RequestMains {
             viewer_main_oid: snapshot.current_main_oid.as_deref(),
             view_mains: &snapshot.view_mains,
+            check: &snapshot.main_check,
         },
         snapshot
             .invitees

@@ -518,9 +518,11 @@ export type LeaveRequestResponse = { invitee: RequestInviteeResponse, };
 
 export type RequestPermissionsResponse = { can_view_activity: boolean, can_open_discussion: boolean, can_reply_to_discussion: boolean, can_wait_after_reply: boolean, can_comment_on_change: boolean, can_edit_identity: boolean, can_read_change: boolean, can_pull_branch: boolean, can_push_branch: boolean, can_submit: boolean, can_start_work: boolean, can_release_work: boolean, can_attach_change: boolean, can_manage_invitees: boolean, can_leave_request: boolean, can_close: boolean, can_reopen: boolean, can_merge: boolean, };
 
-export type RequestMergeabilityStatus = "WaitingForParent" | "ParentRewritten" | "ParentClosed" | "AncestorBlocked" | "IntegrationConflict" | "NeedsMainUpdate" | "Ready" | "RepositoryNotReady" | "NoChangeYet" | "Draft" | "Closed" | "Merged" | "NotMaintainer" | "MissingRequestBranch" | "ChecksNotEvaluated" | "ChecksAwaitingApproval" | "ChecksPending" | "ChecksFailed" | "ChecksConfigurationError" | "ReviewsPending" | "ReviewFindingsOpen";
+export type RequestMergeabilityStatus = "WaitingForParent" | "ParentRewritten" | "ParentClosed" | "AncestorBlocked" | "IntegrationConflict" | "NeedsMainUpdate" | "ConflictsNotChecked" | "Ready" | "RepositoryNotReady" | "NoChangeYet" | "Draft" | "Closed" | "Merged" | "NotMaintainer" | "MissingRequestBranch" | "ChecksNotEvaluated" | "ChecksAwaitingApproval" | "ChecksPending" | "ChecksFailed" | "ChecksConfigurationError" | "ReviewsPending" | "ReviewFindingsOpen";
 
-export type RequestMergeabilityResponse = { status: RequestMergeabilityStatus, current_main_oid: GitOid | null, request_head_oid: GitOid | null, reason: string | null, };
+export type RequestMergeabilityResponse = { status: RequestMergeabilityStatus, current_main_oid: GitOid | null, request_head_oid: GitOid | null, reason: string | null, conflicts: RequestMainConflictsResponse | null, };
+
+export type RequestMainConflictsResponse = { paths: Array<string>, total: number, };
 
 export type RequestCheckEvaluationState = "no-checks" | "awaiting-approval" | "started" | "configuration-error";
 

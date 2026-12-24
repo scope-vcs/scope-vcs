@@ -81,11 +81,11 @@ impl RequestStore {
         super::native_vcs::view_mains(self.db.as_ref(), repo_id, config.views()).await
     }
 
-    pub async fn retarget_revisions(
+    pub async fn main_based_revisions(
         &self,
         repo_id: &str,
         candidates: Vec<(String, String, u64)>,
-    ) -> Result<BTreeMap<String, Option<String>>, PostgresError> {
+    ) -> Result<BTreeMap<String, String>, PostgresError> {
         let mut ids = Vec::new();
         let mut heads = Vec::new();
         let mut versions = Vec::new();
@@ -96,21 +96,20 @@ impl RequestStore {
         }
         self.db
             .pg_all(
-                "SELECT request.id, CASE WHEN revision.parent_request_id IS NOT NULL
-                                        THEN revision.id END AS stacked_revision
+                "SELECT request.id, revision.id AS revision_id
                  FROM unnest($1::text[], $2::text[], $3::bigint[]) AS candidate(id, head, version)
                  JOIN scope_requests request ON request.id = candidate.id AND request.repo_id = $4
                    AND request.head_oid = candidate.head AND request.base_version = candidate.version
                    AND request.parent_request_id IS NULL
                  JOIN LATERAL (
-                     SELECT id, new_head_oid, parent_request_id FROM scope_request_revisions
+                     SELECT id, new_head_oid FROM scope_request_revisions
                       WHERE request_id = request.id ORDER BY position DESC, id DESC LIMIT 1
                  ) revision ON revision.new_head_oid = request.head_oid",
                 [ids.into(), heads.into(), versions.into(), repo_id.into()],
             )
             .await?
             .iter()
-            .map(|row| Ok((row.col("id")?, row.col("stacked_revision")?)))
+            .map(|row| Ok((row.col("id")?, row.col("revision_id")?)))
             .collect()
     }
 

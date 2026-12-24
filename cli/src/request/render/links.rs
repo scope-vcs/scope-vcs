@@ -54,6 +54,7 @@ fn linked_status_label(status: RequestMergeabilityStatus) -> &'static str {
         RequestMergeabilityStatus::Merged => "merged",
         RequestMergeabilityStatus::Draft => "draft",
         RequestMergeabilityStatus::NoChangeYet => "no change yet",
+        RequestMergeabilityStatus::IntegrationConflict => "conflicts with main",
         RequestMergeabilityStatus::RepositoryNotReady
         | RequestMergeabilityStatus::NotMaintainer
         | RequestMergeabilityStatus::MissingRequestBranch
@@ -62,7 +63,7 @@ fn linked_status_label(status: RequestMergeabilityStatus) -> &'static str {
         | RequestMergeabilityStatus::ParentRewritten
         | RequestMergeabilityStatus::ParentClosed
         | RequestMergeabilityStatus::AncestorBlocked
-        | RequestMergeabilityStatus::IntegrationConflict
+        | RequestMergeabilityStatus::ConflictsNotChecked
         | RequestMergeabilityStatus::ChecksNotEvaluated
         | RequestMergeabilityStatus::ChecksAwaitingApproval
         | RequestMergeabilityStatus::ChecksPending

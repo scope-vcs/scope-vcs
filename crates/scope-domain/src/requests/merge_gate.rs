@@ -30,6 +30,7 @@ pub enum RequestMergeabilityStatus {
     AncestorBlocked,
     IntegrationConflict,
     NeedsMainUpdate,
+    ConflictsNotChecked,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +80,7 @@ pub struct RequestMergeSubject<'a> {
     pub has_pushed_head: bool,
     pub awaits_change: bool,
     pub stack_status: Option<super::RequestStackStatus>,
+    pub main_unchecked: bool,
 }
 
 impl<'a> RequestMergeSubject<'a> {
@@ -90,6 +92,15 @@ impl<'a> RequestMergeSubject<'a> {
             has_pushed_head: request.has_pushed_change(),
             awaits_change: request.awaits_change(),
             stack_status: request.stack_status_at(view_mains),
+            main_unchecked: false,
+        }
+    }
+
+    pub fn checked_against(self, check: &super::RequestMainCheck) -> Self {
+        Self {
+            stack_status: check.stack_status().or(self.stack_status),
+            main_unchecked: *check == super::RequestMainCheck::Unfinished,
+            ..self
         }
     }
 }
@@ -108,6 +119,7 @@ pub(super) fn evaluate_request_merge(
             readiness.status,
             RequestMergeabilityStatus::RepositoryNotReady
                 | RequestMergeabilityStatus::NeedsMainUpdate
+                | RequestMergeabilityStatus::IntegrationConflict
         )
     {
         return readiness;
@@ -224,6 +236,14 @@ pub(super) fn evaluate_request_readiness(
                 RequestMergeabilityStatus::ReviewsPending,
                 Some("a required review bot has not finished the latest commit"),
             ),
+            (RequestChecksOutcome::Clear, RequestReviewsOutcome::Clear)
+                if subject.main_unchecked =>
+            {
+                (
+                    RequestMergeabilityStatus::ConflictsNotChecked,
+                    Some("Scope has not finished checking for conflicts with main"),
+                )
+            }
             (RequestChecksOutcome::Clear, RequestReviewsOutcome::Clear) => {
                 (RequestMergeabilityStatus::Ready, None)
             }

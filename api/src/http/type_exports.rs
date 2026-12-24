@@ -116,6 +116,7 @@ pub(crate) fn export_api_contract(output_path: &Path, schema_output_path: &Path)
         RequestSummaryResponse, RequestInviteeResponse, AddRequestInviteeRequest,
         RemoveRequestInviteeRequest, RequestInviteeMutationResponse, LeaveRequestResponse,
         RequestPermissionsResponse, RequestMergeabilityStatus, RequestMergeabilityResponse,
+        RequestMainConflictsResponse,
         RequestCheckEvaluationState, RequestChecksOutcome, RequestAutoMergeIntentStatus,
         RequestAutoMergeStopReason, AuthorizeRequestAutoMergeRequest, CancelRequestAutoMergeRequest,
         RequestAutoMergeIntentResponse, RequestAutoMergeResponse, GitHubCheckStatus,

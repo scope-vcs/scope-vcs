@@ -11,7 +11,7 @@ export function authEnvironment(url, token) {
 }
 
 export async function apiJson(endpoint, token, path, { method, body, timeoutMs, detailBytes }) {
-  const headers = { accept: 'application/json', authorization: `Bearer ${token}`, 'x-scope-cli-protocol': '6' };
+  const headers = { accept: 'application/json', authorization: `Bearer ${token}`, 'x-scope-cli-protocol': '7' };
   if (body) headers['content-type'] = 'application/json';
   const verb = method || 'GET';
   const response = await fetch(`${endpoint}${path}`, {

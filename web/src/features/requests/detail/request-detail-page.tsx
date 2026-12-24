@@ -32,6 +32,7 @@ import type {
 } from '../checks/request-auto-merge-api'
 import { loadRequestChildrenForViewer } from '@/routes/-request-state-actions'
 import { RequestContribution } from './request-contribution'
+import { RequestMainConflicts } from './request-main-conflicts'
 import { currentRequestChecks, loadMoreRequestChildren } from './request-state-resource'
 import { RequestStackContext } from './request-stack-context'
 import { RequestChecksSection } from '../checks/request-checks-section'
@@ -260,6 +261,7 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
       onLoadChildren={() => { void loadChildren() }}
     />
   )
+  const conflicts = <RequestMainConflicts key={identity} request={request} />
   const ciApproval = sections.checks && matchingChecks && <RequestCiApproval controller={checks} detail={state.detail} key={identity} />
   const ciNotice = sections.checks && !matchingChecks && <p className="text-xs text-warning-strong">No CI results for this head.</p>
   const publicNote = sections.checks && matchingChecks && requestPublicChecksNote(matchingChecks)
@@ -291,6 +293,7 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
           params={params}
           showChecks={Boolean(showChecks)}
           notices={<>
+            {conflicts}
             {stack}
             {ciNotice}
             {!props.preview && ciApproval}
@@ -341,7 +344,8 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
             ownerInvitation={publicAsk !== null && isOwnerAsk(live.repo.owner_handle, publicAsk.origin, asker)}
             stateActions={
               <>
-                {state.viewer && (live.repo.access.actor === 'Public' || request.author_user_id === state.viewer.id) && (
+                {conflicts}
+                {state.viewer && !request.mergeability.conflicts && (live.repo.access.actor === 'Public' || request.author_user_id === state.viewer.id) && (
                   <RequestContribution detail={state.detail} params={params} scope={scope} viewer={state.viewer.id} />
                 )}
                 {stack}

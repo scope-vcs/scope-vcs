@@ -1,5 +1,5 @@
 use super::current_main_oid_for_context;
-use crate::http::request_state::Retarget;
+use crate::http::request_state::MainCheckTarget;
 use crate::{
     error::ApiError,
     http::responses::{RequestGateOutcomes, RequestListItemFacts, RequestMains},
@@ -15,8 +15,8 @@ use scope_domain::{
     github::connection::GitHubRepositoryVisibility,
     repository::access::RepositoryAccessContext,
     requests::{
-        DiffStat, RequestCheckReviewer, RequestChecksOutcome, RequestReviewsOutcome,
-        RequestStackParent, RequestStackStatus, RequestViewMains, RequestViewer,
+        DiffStat, RequestCheckReviewer, RequestChecksOutcome, RequestMainCheck,
+        RequestReviewsOutcome, RequestStackParent, RequestViewMains,
     },
     views::ViewId,
 };
@@ -30,7 +30,7 @@ pub(crate) struct RequestListReads {
     public_github: bool,
     reviews: HashMap<String, RequestReviewsOutcome>,
     parents: BTreeMap<String, RequestStackParent>,
-    retargets: HashMap<String, RequestStackStatus>,
+    main_checks: HashMap<String, RequestMainCheck>,
     diff_stats: BTreeMap<String, DiffStat>,
 }
 
@@ -83,7 +83,7 @@ impl RequestListReads {
             readable_request_diff_stats(state, repo, &request_ids),
         )?;
         let mut reads = Self {
-            retargets: HashMap::new(),
+            main_checks: HashMap::new(),
             current_main_oid,
             view_mains,
             checks,
@@ -92,30 +92,32 @@ impl RequestListReads {
             parents,
             diff_stats,
         };
-        let viewer = RequestViewer::new(repo.access.clone(), viewer_user_id, false);
-        let candidates = rows
+        let targets = rows
             .iter()
             .filter(|row| row.viewer_reads_change)
             .filter_map(|row| {
-                Retarget::candidate(
+                MainCheckTarget::new(
                     repo,
                     &row.id,
                     row.change.as_ref(),
                     super::request_list_row_subject(row, &reads.view_mains),
-                    &viewer,
-                    reads.outcomes(&row.id),
                 )
             })
             .collect();
-        reads.retargets =
-            Retarget::statuses(state, repo, reads.current_main_oid.as_deref(), candidates).await;
+        reads.main_checks =
+            MainCheckTarget::check_all(state, repo, reads.current_main_oid.as_deref(), targets)
+                .await;
         Ok(reads)
     }
 
-    pub(crate) fn mains(&self) -> RequestMains<'_> {
+    pub(crate) fn mains(&self, request_id: &str) -> RequestMains<'_> {
         RequestMains {
             viewer_main_oid: self.current_main_oid.as_deref(),
             view_mains: &self.view_mains,
+            check: self
+                .main_checks
+                .get(request_id)
+                .unwrap_or(&RequestMainCheck::NotNeeded),
         }
     }
 
@@ -160,10 +162,10 @@ impl RequestListReads {
 
     pub(crate) fn take_facts(&mut self, row: &mut RequestListRow) -> RequestListItemFacts {
         let request_id = row.id.as_str();
-        if let Some(status) = self.retargets.get(request_id).copied()
+        if let Some(check) = self.main_checks.get(request_id)
             && let Some(change) = &mut row.change
         {
-            change.stack_status = status;
+            change.apply_main_check(check);
         }
         RequestListItemFacts {
             outcomes: self.outcomes(request_id),

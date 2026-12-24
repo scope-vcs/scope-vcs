@@ -63,6 +63,7 @@ mod repo_visibility;
 mod request_attachments;
 mod request_auto_merge;
 mod request_discussions;
+mod request_main_conflicts;
 mod request_stacks_publication;
 mod requests;
 mod themes;

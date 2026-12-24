@@ -1,6 +1,6 @@
 use crate::{
     error::ApiError,
-    http::request_state::Retarget,
+    http::request_state::MainCheckTarget,
     http::responses::{RequestGateOutcomes, RequestMains, request_response},
     state::AppState,
 };
@@ -163,21 +163,28 @@ pub(super) async fn request_summary_for_user(
         .request_view_mains(&request.repo_id)
         .await?;
     let outcomes = RequestGateOutcomes { checks, reviews };
-    if policy.change_visible
-        && let Some(child) = Retarget::candidate(
-            repo,
-            &request.id,
-            request.change.as_ref(),
-            RequestMergeSubject::new(&request, &view_mains),
-            &viewer,
-            outcomes,
-        )
-        && let Some(status) =
-            Retarget::statuses(state, repo, current_main_oid.as_deref(), vec![child])
-                .await
-                .remove(&request.id)
-    {
-        request.change_mut()?.stack_status = status;
+    let target = policy
+        .change_visible
+        .then(|| {
+            MainCheckTarget::new(
+                repo,
+                &request.id,
+                request.change.as_ref(),
+                RequestMergeSubject::new(&request, &view_mains),
+            )
+        })
+        .flatten();
+    let check = MainCheckTarget::check_all(
+        state,
+        repo,
+        current_main_oid.as_deref(),
+        target.into_iter().collect(),
+    )
+    .await
+    .remove(&request.id)
+    .unwrap_or_default();
+    if let Some(change) = &mut request.change {
+        change.apply_main_check(&check);
     }
     request_response(
         request,
@@ -186,6 +193,7 @@ pub(super) async fn request_summary_for_user(
         RequestMains {
             viewer_main_oid: current_main_oid.as_deref(),
             view_mains: &view_mains,
+            check: &check,
         },
         invitees,
         outcomes,

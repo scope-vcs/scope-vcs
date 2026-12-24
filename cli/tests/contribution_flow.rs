@@ -6,6 +6,8 @@ mod ask_attention;
 mod git;
 #[path = "cli/support/git_output.rs"]
 mod git_output;
+#[path = "contribution_flow/main_conflicts.rs"]
+mod main_conflicts;
 #[path = "contribution_flow/private_auto_merge.rs"]
 mod private_auto_merge;
 #[path = "contribution_flow/private_stacks.rs"]
@@ -424,6 +426,7 @@ fn two_actor_contribution_flow_agrees_across_cli_api_and_git() {
     public_stacks::exercise(&contributor, &maintainer, &suffix);
     private_stacks::exercise(&contributor, &maintainer, &suffix);
     private_auto_merge::exercise(&contributor, &maintainer, &suffix);
+    main_conflicts::exercise(&maintainer, &suffix);
     ask_attention::exercise(&maintainer, &suffix);
 }
 

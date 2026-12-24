@@ -156,7 +156,9 @@ pub fn request_auto_merge_readiness(
 ) -> RequestAutoMergeReadiness {
     use super::RequestMergeabilityStatus;
     match decision.status {
-        RequestMergeabilityStatus::Ready => RequestAutoMergeReadiness::Ready,
+        RequestMergeabilityStatus::Ready | RequestMergeabilityStatus::ConflictsNotChecked => {
+            RequestAutoMergeReadiness::Ready
+        }
         RequestMergeabilityStatus::ChecksNotEvaluated => RequestAutoMergeReadiness::Waiting(
             RequestAutoMergeWaitingReason::CheckEvaluationMissing,
         ),
