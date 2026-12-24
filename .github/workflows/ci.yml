@@ -99,7 +99,8 @@ jobs:
     with:
       binaries_runner: >-
         ${{ github.event.pull_request.head.repo.full_name == github.repository &&
-        github.actor != 'dependabot[bot]' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
+        github.actor != 'dependabot[bot]' &&
+        (vars.API_BINARIES_RUNNER || 'blacksmith-4vcpu-ubuntu-2404') || 'ubuntu-24.04' }}
 
   media-worker:
     name: Media worker image
