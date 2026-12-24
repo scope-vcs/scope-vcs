@@ -151,6 +151,7 @@ jobs:
     uses: ./.github/workflows/scope-api-ci.yml
     with:
       warm_cache: true
+      binaries_runner: blacksmith-4vcpu-ubuntu-2404
 
   cli:
     needs: changed
