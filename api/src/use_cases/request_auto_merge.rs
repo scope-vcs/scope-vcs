@@ -1,6 +1,7 @@
 use crate::after_commit::{AfterCommit, Wakeup};
 use crate::{
     error::{ApiError, ErrorKind},
+    http::request_state::MainCheckTarget,
     persistence::generate_prefixed_id,
     persistence::unix_now,
     state::AppState,
@@ -10,11 +11,12 @@ use crate::{
     },
 };
 use scope_domain::{
-    repository::{RepoRecord, RepositoryIncarnation},
+    repository::{RepoRecord, RepositoryIncarnation, access::RepositoryAccessContext},
     requests::{
         Request, RequestActorRole, RequestAutoMergeIntent, RequestAutoMergeReadiness,
-        RequestAutoMergeStopReason, RequestState, RequestViewer, StoppedAutoMergeIntent,
-        request_auto_merge_readiness, request_policy,
+        RequestAutoMergeStopReason, RequestMainCheck, RequestMergeSubject, RequestState,
+        RequestViewMains, RequestViewer, StoppedAutoMergeIntent, request_auto_merge_readiness,
+        request_policy,
     },
 };
 use scope_postgres::db::{AuthorizeRequestAutoMergeCommand, CancelRequestAutoMergeCommand};
@@ -159,17 +161,16 @@ async fn reconcile_claim(
         Some(&claim.intent.actor_user_id),
         false,
     );
+    let view_mains = state
+        .metadata
+        .requests()
+        .request_view_mains(&request.repo_id)
+        .await?;
+    let main_check = main_check(state, &context, &request, &view_mains).await?;
     let gate =
         scope_domain::requests::evaluate_merge_gate(scope_domain::requests::MergeGateInput {
             repository_lifecycle: context.record.lifecycle_state,
-            subject: scope_domain::requests::RequestMergeSubject::new(
-                &request,
-                &state
-                    .metadata
-                    .requests()
-                    .request_view_mains(&request.repo_id)
-                    .await?,
-            ),
+            subject: RequestMergeSubject::new(&request, &view_mains).checked_against(&main_check),
             viewer: &viewer,
             views: &context.views,
             checks: checks.outcome,
@@ -235,6 +236,34 @@ async fn reconcile_claim(
             }
         }
     }
+}
+
+async fn main_check(
+    state: &AppState,
+    context: &RepositoryAccessContext,
+    request: &Request,
+    view_mains: &RequestViewMains,
+) -> Result<RequestMainCheck, ApiError> {
+    let main = state
+        .metadata
+        .repositories()
+        .repository_main_oid(context)
+        .await?;
+    let target = MainCheckTarget::new(
+        context,
+        &request.id,
+        request.change.as_ref(),
+        RequestMergeSubject::new(request, view_mains),
+    );
+    Ok(MainCheckTarget::check_all(
+        state,
+        context,
+        main.as_deref(),
+        target.into_iter().collect(),
+    )
+    .await
+    .remove(&request.id)
+    .unwrap_or_default())
 }
 
 async fn authorized_request(

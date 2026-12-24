@@ -18,7 +18,7 @@ const ALERTS: Partial<Record<RequestStackStatus, { label: string; variant: Badge
   parent_rewritten: { label: 'Earlier request rewritten', variant: 'warning' },
   parent_closed: { label: 'Earlier request closed', variant: 'danger' },
   ancestor_blocked: { label: 'Earlier request blocked', variant: 'warning' },
-  integration_conflict: { label: 'Merge conflict', variant: 'danger' },
+  integration_conflict: { label: 'Conflicts with main', variant: 'danger' },
   needs_main_update: { label: 'Update from main required', variant: 'warning' },
 }
 
@@ -43,7 +43,7 @@ export function RequestStackContext({ detail, params, childrenLoading = false, c
   const hasChildren = children.length > 0 || Boolean(moreChildren)
   const status = ALERTS[change.stack_status]
   const alert = status?.label === requestMergeabilityLabel(request) ? null : status
-  if (change.base.kind === 'main' && change.stack_status === 'main' && !hasChildren) return null
+  if (change.base.kind === 'main' && !hasChildren) return null
   const parent = navigation.parent?.kind === 'available' ? navigation.parent.request : null
   const pin = change.base.kind === 'request'
     ? [`Pinned at ${shortOid(change.base.head_oid)}`, ...(parent && parent.head_oid !== change.base.head_oid ? [`parent now at ${shortOid(parent.head_oid)}`] : [])]

@@ -311,7 +311,8 @@ pub(super) fn request_ci(
     } else {
         crate::api::request_checks(api, target)?
     };
-    let lines = super::render::request_checks_lines(&checks);
+    let lines =
+        super::render::request_checks_lines(&checks, detail.request.permissions.can_push_branch);
     Ok(RequestCommandOutcome::new(
         "request.ci",
         ChecksResult {

@@ -1,6 +1,6 @@
 use super::{
     extract::{ActorJson, WithBody},
-    request_state::Retarget,
+    request_state::MainCheckTarget,
     requests::referenced_request_ids,
     responses::RequestGateOutcomes,
 };
@@ -85,32 +85,30 @@ pub(crate) async fn response(
             .copied()
             .unwrap_or(RequestReviewsOutcome::Clear),
     };
-    let candidates = links
+    let targets = links
         .shown()
         .filter_map(|linked| {
             let request = linked.readable_change()?;
-            Retarget::candidate(
+            MainCheckTarget::new(
                 &snapshot.repository,
                 &request.id,
                 request.change.as_ref(),
                 RequestMergeSubject::new(request, &snapshot.view_mains),
-                &viewer(linked),
-                outcomes(&request.id),
             )
         })
         .collect();
-    let statuses = Retarget::statuses(
+    let checks_against_main = MainCheckTarget::check_all(
         state,
         &snapshot.repository,
         snapshot.current_main_oid.as_deref(),
-        candidates,
+        targets,
     )
     .await;
     let linked = |linked: &VisibleLinkedRequest| {
         let request = &linked.request;
         let mut subject = RequestMergeSubject::new(request, &snapshot.view_mains);
-        if let Some(status) = statuses.get(&request.id) {
-            subject.stack_status = Some(*status);
+        if let Some(check) = checks_against_main.get(&request.id) {
+            subject = subject.checked_against(check);
         }
         let outcomes = outcomes(&request.id);
         Ok::<_, ApiError>(LinkedRequestResponse {

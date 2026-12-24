@@ -157,7 +157,7 @@ impl RepositoryStore {
         })
     }
 
-    pub async fn retarget_main(
+    pub async fn main_to_check_against(
         &self,
         context: &RepositoryAccessContext,
         expected_main: Option<&str>,
@@ -191,7 +191,10 @@ impl RepositoryStore {
             .filter(|(zone, ..)| config.views().reads_zone(reader, zone))
             .collect::<Vec<_>>();
         let main = super::native_vcs::frontier_oid(&record.incarnation_id, &visible);
-        if main.as_deref() != expected_main || config.views() != &context.views {
+        let empty = scope_vcs::native_empty_main_oid(&record.incarnation_id);
+        if main.as_deref().unwrap_or(&empty) != expected_main.unwrap_or(&empty)
+            || config.views() != &context.views
+        {
             return Err(PostgresError::conflict(
                 "repository main or views changed during merge check",
             ));

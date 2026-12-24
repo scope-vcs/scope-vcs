@@ -168,16 +168,17 @@ fn queue_row_line(row: &QueueRow, now_unix: u64) -> String {
     } else {
         ' '
     };
-    let review_hold = match request.mergeability.status {
+    let merge_hold = match request.mergeability.status {
         RequestMergeabilityStatus::ReviewsPending
-        | RequestMergeabilityStatus::ReviewFindingsOpen => {
+        | RequestMergeabilityStatus::ReviewFindingsOpen
+        | RequestMergeabilityStatus::IntegrationConflict
+        | RequestMergeabilityStatus::ConflictsNotChecked => {
             format!(" · {}", render::mergeability_label(&request.mergeability))
         }
         RequestMergeabilityStatus::WaitingForParent
         | RequestMergeabilityStatus::ParentRewritten
         | RequestMergeabilityStatus::ParentClosed
         | RequestMergeabilityStatus::AncestorBlocked
-        | RequestMergeabilityStatus::IntegrationConflict
         | RequestMergeabilityStatus::NeedsMainUpdate
         | RequestMergeabilityStatus::Ready
         | RequestMergeabilityStatus::RepositoryNotReady
@@ -208,7 +209,7 @@ fn queue_row_line(row: &QueueRow, now_unix: u64) -> String {
         None => "ask · no change yet".to_string(),
     };
     format!(
-        "{marker}{:>5}  {} ({}) — {}{changes} · {} · {placement}{review_hold}",
+        "{marker}{:>5}  {} ({}) — {}{changes} · {} · {placement}{merge_hold}",
         render::wait_label(row.item.attention_at_unix, now_unix),
         terminal_text(&request.handle),
         terminal_text(&request.id),

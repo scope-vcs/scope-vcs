@@ -28,6 +28,8 @@ pub use bot_reviews::{
     REVIEW_BOT_START_DEADLINE_SECS, RequestBotReviews, RequestReviewsOutcome,
     github_review_bot_statuses, github_reviews_awaiting_import, request_reviews_outcome,
 };
+mod main_check;
+pub use main_check::{RequestMainCheck, RequestMainConflicts};
 pub mod merge_gate;
 pub use merge_gate::{
     GITHUB_CHECK_MERGE_FRESHNESS_SECS, MergeGateInput, RequestMergeSubject, RequestMergeability,
@@ -38,8 +40,7 @@ pub use access::{
     REQUEST_BRANCH_MUTABLE_STATES, RequestActor, RequestChangeSubject, RequestListPredicate,
     RequestPermissions, RequestPolicyDecision, RequestViewer, request_actor_role,
     request_change_predicate, request_change_visible, request_list_mergeability,
-    request_list_predicate, request_mergeability, request_policy,
-    request_visible_to_every_maintainer,
+    request_list_predicate, request_policy, request_visible_to_every_maintainer,
 };
 mod auto_merge;
 mod merge_decision;

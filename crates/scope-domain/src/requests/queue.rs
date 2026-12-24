@@ -154,6 +154,7 @@ fn next_step_for(
             Status::Ready
             | Status::RepositoryNotReady
             | Status::NotMaintainer
+            | Status::ConflictsNotChecked
             | Status::ChecksNotEvaluated
             | Status::ChecksAwaitingApproval
             | Status::ChecksPending

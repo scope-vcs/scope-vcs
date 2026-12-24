@@ -4,13 +4,15 @@ use scope_api_contract::{
     RequestActorSummaryResponse, RequestAskOriginResponse, RequestAskResponse,
     RequestAuthorRatingResponse, RequestAuthorRecordResponse, RequestChangeResponse,
     RequestDiffStatResponse, RequestEventResponse, RequestInviteeResponse, RequestListItemResponse,
-    RequestMergeabilityResponse, RequestPermissionsResponse, RequestSummaryResponse,
+    RequestMainConflictsResponse, RequestMergeabilityResponse, RequestPermissionsResponse,
+    RequestSummaryResponse,
 };
 use scope_domain::{
     requests::{
         AuthorRecord, DiffStat, Request, RequestAsk, RequestAskOrigin, RequestChange,
-        RequestChecksOutcome, RequestEvent, RequestMergeSubject, RequestViewMains, RequestViewer,
-        request_list_mergeability, request_mergeability, request_policy,
+        RequestChecksOutcome, RequestEvent, RequestMainCheck, RequestMergeSubject,
+        RequestMergeability, RequestViewMains, RequestViewer, request_list_mergeability,
+        request_policy,
     },
     views::Views,
 };
@@ -136,6 +138,7 @@ pub(crate) fn request_list_row_subject<'a>(
                 request.awaits_change,
             )
         }),
+        main_unchecked: false,
     }
 }
 
@@ -143,6 +146,7 @@ pub(crate) fn request_list_row_subject<'a>(
 pub(crate) struct RequestMains<'a> {
     pub(crate) viewer_main_oid: Option<&'a str>,
     pub(crate) view_mains: &'a RequestViewMains,
+    pub(crate) check: &'a RequestMainCheck,
 }
 
 impl RequestMains<'_> {
@@ -150,6 +154,26 @@ impl RequestMains<'_> {
         self.viewer_main_oid
             .map(|oid| git_oid_response(oid.to_string()))
             .transpose()
+    }
+
+    pub(crate) fn mergeability_response(
+        self,
+        decision: RequestMergeability,
+        request_head_oid: Option<&str>,
+    ) -> Result<RequestMergeabilityResponse, ApiError> {
+        Ok(RequestMergeabilityResponse {
+            status: decision.status.into(),
+            current_main_oid: self.viewer_main_oid_response()?,
+            request_head_oid: optional_git_oid_response(request_head_oid)?,
+            reason: decision.reason.map(str::to_string),
+            conflicts: self
+                .check
+                .conflicts()
+                .map(|conflicts| RequestMainConflictsResponse {
+                    paths: conflicts.paths.clone(),
+                    total: u32::try_from(conflicts.total).unwrap_or(u32::MAX),
+                }),
+        })
     }
 }
 
@@ -174,14 +198,15 @@ pub(crate) fn request_list_item_response(
     facts: RequestListItemFacts,
 ) -> Result<RequestListItemResponse, crate::error::ApiError> {
     let decision = request_list_mergeability(
-        request_list_row_subject(&request, mains.view_mains),
+        request_list_row_subject(&request, mains.view_mains).checked_against(mains.check),
         viewer,
         views,
         facts.outcomes.checks,
         facts.outcomes.reviews,
         repository_lifecycle,
     );
-    let request_head_oid = optional_git_oid_response(
+    let mergeability = mains.mergeability_response(
+        decision,
         request
             .change
             .as_ref()
@@ -209,12 +234,7 @@ pub(crate) fn request_list_item_response(
         state: request.state.into(),
         submitted_at_unix: request.submitted_at_unix,
         updated_at_unix: request.updated_at_unix,
-        mergeability: RequestMergeabilityResponse {
-            status: decision.status.into(),
-            current_main_oid: mains.viewer_main_oid_response()?,
-            request_head_oid,
-            reason: decision.reason.map(str::to_string),
-        },
+        mergeability,
     })
 }
 
@@ -304,21 +324,15 @@ pub(crate) fn request_response(
         can_reopen: decision.can_reopen,
         can_merge: decision.can_merge,
     };
-    let decision = request_mergeability(
-        &request,
-        mains.view_mains,
+    let decision = request_list_mergeability(
+        RequestMergeSubject::new(&request, mains.view_mains).checked_against(mains.check),
         &viewer,
         views,
         outcomes.checks,
         outcomes.reviews,
         repository_lifecycle,
     );
-    let mergeability = RequestMergeabilityResponse {
-        status: decision.status.into(),
-        current_main_oid: mains.viewer_main_oid_response()?,
-        request_head_oid: optional_git_oid_response(request.head_oid())?,
-        reason: decision.reason.map(str::to_string),
-    };
+    let mergeability = mains.mergeability_response(decision, request.head_oid())?;
     request_summary_response(
         request,
         invitees,

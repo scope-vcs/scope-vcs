@@ -18,7 +18,7 @@ const repository = value('--repo')
 const sourceSha = value('--source-sha', process.env.SCOPE_BUILD_COMMIT ?? '')
 const workingTree = args.includes('--working-tree')
 const token = process.env.SCOPE_MEDIA_SMOKE_TOKEN
-const authHeaders = { Authorization: `Bearer ${token}`, 'x-scope-cli-protocol': '6' }
+const authHeaders = { Authorization: `Bearer ${token}`, 'x-scope-cli-protocol': '7' }
 const receiptPath = value('--receipt')
 const timeoutSeconds = Number(value('--timeout-seconds', '300'))
 assert(/^[^/]+\/[^/]+$/.test(repository), '--repo must be owner/repository')

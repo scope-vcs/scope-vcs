@@ -385,6 +385,11 @@ pub(super) fn merge_request_command(
 ) -> anyhow::Result<RequestCommandOutcome> {
     let (context, request_id, before) = load_exact_request(git_repo, api, args.target)?;
     let head_oid = change::request_change(&before.request)?.head_oid.clone();
+    if !args.cancel_auto
+        && let Some(refusal) = super::render::conflict_refusal(&before.request)
+    {
+        return Err(crate::error::CliError::conflict(refusal).into());
+    }
     if args.auto || args.cancel_auto {
         return update_request_auto_merge(
             api,

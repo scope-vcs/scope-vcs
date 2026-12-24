@@ -264,8 +264,10 @@ impl<'a> QueueSectionReads<'a> {
                     Some(RequestStackParent::Available { request }) => Some(request.id.clone()),
                     _ => None,
                 };
+                let mains = reads.mains(&row.request.id);
                 let next_step = request_queue_next_step(
-                    request_list_row_subject(&row.request, reads.mains().view_mains),
+                    request_list_row_subject(&row.request, mains.view_mains)
+                        .checked_against(mains.check),
                     &viewer,
                     &repo.views,
                     facts.outcomes.checks,
@@ -285,7 +287,7 @@ impl<'a> QueueSectionReads<'a> {
                         row.request,
                         &viewer,
                         &repo.views,
-                        reads.mains(),
+                        mains,
                         repo.record.lifecycle_state,
                         facts,
                     )?,
@@ -407,7 +409,8 @@ pub(crate) async fn apply_attention(
         super::request_state::load(&state, Some(&user.id), &owner, &repo_name, &request_id).await?;
     let checks = snapshot.checks_outcome();
     let next_step = request_queue_next_step(
-        scope_domain::requests::RequestMergeSubject::new(&snapshot.request, &snapshot.view_mains),
+        scope_domain::requests::RequestMergeSubject::new(&snapshot.request, &snapshot.view_mains)
+            .checked_against(&snapshot.main_check),
         &super::request_state::viewer(&snapshot),
         &snapshot.repository.views,
         checks,

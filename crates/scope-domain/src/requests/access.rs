@@ -330,22 +330,3 @@ pub fn request_list_mergeability(
         reviews,
     )
 }
-
-pub fn request_mergeability(
-    request: &Request,
-    view_mains: &super::RequestViewMains,
-    viewer: &RequestViewer<'_>,
-    views: &Views,
-    checks: RequestChecksOutcome,
-    reviews: RequestReviewsOutcome,
-    repository_lifecycle: crate::repository::RepoLifecycleState,
-) -> RequestMergeability {
-    request_list_mergeability(
-        RequestMergeSubject::new(request, view_mains),
-        viewer,
-        views,
-        checks,
-        reviews,
-        repository_lifecycle,
-    )
-}

@@ -38,9 +38,8 @@ fn can_merge(request: &Request, access: RepositoryAccess, user_id: &str) -> bool
 }
 
 fn mergeability(request: &Request, viewer: &RequestViewer, views: &Views) -> RequestMergeability {
-    request_mergeability(
-        request,
-        &Default::default(),
+    request_list_mergeability(
+        RequestMergeSubject::new(request, &Default::default()),
         viewer,
         views,
         RequestChecksOutcome::Clear,

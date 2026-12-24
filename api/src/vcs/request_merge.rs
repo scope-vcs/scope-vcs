@@ -61,7 +61,7 @@ fn conflict(conflicts: &[MergeConflict]) -> RequestMergeFailure {
         .collect::<Vec<_>>()
         .join(", ");
     RequestMergeFailure::MergeConflict(ApiError::conflict(format!(
-        "request conflicts with main at {paths}; sync, resolve, and push a new revision"
+        "request conflicts with main at {paths}; run scope request restack on its branch to resolve"
     )))
 }
 

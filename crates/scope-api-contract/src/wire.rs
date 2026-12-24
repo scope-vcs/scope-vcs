@@ -166,6 +166,7 @@ wire_enum!(RequestMergeabilityStatus => DomainRequestMergeabilityStatus {
     AncestorBlocked,
     IntegrationConflict,
     NeedsMainUpdate,
+    ConflictsNotChecked,
     Ready,
     RepositoryNotReady,
     NoChangeYet,

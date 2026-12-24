@@ -95,11 +95,12 @@ pub(crate) async fn list_requests(
         .into_iter()
         .map(|mut request| {
             let facts = reads.take_facts(&mut request);
+            let mains = reads.mains(&request.id);
             request_list_item_response(
                 request,
                 &list_viewer,
                 &repo.views,
-                reads.mains(),
+                mains,
                 repo.record.lifecycle_state,
                 facts,
             )

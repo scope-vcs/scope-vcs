@@ -10,7 +10,7 @@ import { featuredAsk } from '../public-request-model'
 import { PublicRequestStart } from '../public-requests'
 import { REQUEST_QUEUE_SECTION_ORDER, type RequestQueuePages } from './request-list-model'
 import { RequestAgeLabel } from './request-age-label'
-import { REQUEST_NEXT_STEP_ACTIONS, requestStatusLabel } from './request-workspace-model'
+import { REQUEST_NEXT_STEP_ACTIONS, requestConflictsWithMain, requestStatusLabel } from './request-workspace-model'
 
 const row = '-mx-2 flex min-h-12 items-center gap-3 rounded-md px-2 py-2.5 text-sm transition-colors hover:bg-secondary focus-visible:outline-2 focus-visible:outline-ring [&>svg]:size-4 [&>svg]:shrink-0'
 const title = 'min-w-0 flex-1 [overflow-wrap:anywhere]'
@@ -30,13 +30,14 @@ export function RequestIndexRow({ params, item }: { params: RepoParams; item: Re
   const hydrated = useHydrated()
   const attentionNeeded = attention.group === 'needs_you'
   const Icon = attentionNeeded ? GitPullRequest : attention.group === 'done' ? CircleCheck : CircleDashed
-  const action = steps[step]
+  const conflicts = requestConflictsWithMain(item)
+  const action = conflicts ? requestStatusLabel(item, hydrated) : steps[step]
   return (
     <Link className={row} params={{ ...params, requestId: request.id }} preload={false} search={preserveView} to="/$owner/$repo/requests/$requestId">
       <Icon aria-hidden className={attentionNeeded ? 'text-success' : 'text-muted-foreground'} />
       <span className={title}>{request.title}</span>
       {attentionNeeded && action ? (
-        <span className={`flex max-w-[40%] items-center gap-1 text-right text-xs font-medium ${step === 'fix_checks' ? 'text-danger-strong' : 'text-success-strong'}`}>
+        <span className={`flex max-w-[40%] items-center gap-1 text-right text-xs font-medium ${step === 'fix_checks' || conflicts ? 'text-danger-strong' : 'text-success-strong'}`}>
           {action}<ChevronRight aria-hidden className="size-3.5 shrink-0" />
         </span>
       ) : <span className={meta}>{requestStatusLabel(item, hydrated)}</span>}

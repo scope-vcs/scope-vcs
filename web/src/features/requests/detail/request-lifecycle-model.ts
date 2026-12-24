@@ -5,7 +5,8 @@ import type {
 import type { RepoViews } from '../../../api/repo-views'
 
 export function canMergeRequest(request: RequestSummaryResponse) {
-  return request.permissions.can_merge && request.mergeability.status === 'Ready'
+  const { status } = request.mergeability
+  return request.permissions.can_merge && (status === 'Ready' || status === 'ConflictsNotChecked')
 }
 
 export function hasRequestLifecycleActions(request: RequestSummaryResponse) {

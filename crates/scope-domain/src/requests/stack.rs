@@ -73,7 +73,7 @@ impl RequestStackStatus {
             Self::ParentRewritten => Some("parent no longer contains the pinned revision"),
             Self::ParentClosed => Some("parent request is closed"),
             Self::AncestorBlocked => Some("an ancestor request is blocked"),
-            Self::IntegrationConflict => Some("request integration conflicts with main"),
+            Self::IntegrationConflict => Some("request conflicts with main"),
             Self::NeedsMainUpdate => Some("request must contain the latest view main"),
         }
     }

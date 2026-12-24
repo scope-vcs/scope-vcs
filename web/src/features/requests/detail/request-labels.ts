@@ -54,7 +54,8 @@ const MERGEABILITY = {
   ParentRewritten: { label: 'Earlier request rewritten', tone: 'warning' },
   ParentClosed: { label: 'Earlier request closed', tone: 'warning' },
   AncestorBlocked: { label: 'Earlier request blocked', tone: 'warning' },
-  IntegrationConflict: { label: 'Integration conflict', tone: 'danger' },
+  IntegrationConflict: { label: 'Conflicts with main', tone: 'danger' },
+  ConflictsNotChecked: { label: 'Not checked for conflicts yet', tone: 'info' },
   NeedsMainUpdate: { label: 'Update from main required', tone: 'warning' },
 } as const satisfies Record<
   RequestSummaryResponse['mergeability']['status'],

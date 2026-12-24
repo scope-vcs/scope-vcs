@@ -18,6 +18,7 @@ use scope_domain::views::Views;
 
 mod auto_merge;
 mod checks;
+mod conflicts;
 mod discussions;
 mod imports;
 mod links;
@@ -28,6 +29,7 @@ pub(super) use auto_merge::{
     receipt_lines as auto_merge_receipt_lines, status_lines as auto_merge_status_lines,
 };
 pub(super) use checks::{github_delivery_lines, request_checks_lines};
+pub(super) use conflicts::{conflict_lines, conflict_refusal};
 pub(super) use discussions::list_lines as discussion_list_lines;
 pub(super) use imports::import_change_lines;
 pub(super) use links::links_lines;
@@ -309,6 +311,15 @@ pub(super) fn request_detail_lines(detail: &RequestDetailResponse, views: &Views
         "  mergeability: {}",
         mergeability_label(&request.mergeability)
     ));
+    lines.extend(
+        conflict_lines(
+            &request.mergeability,
+            &request.id,
+            request.permissions.can_push_branch,
+        )
+        .into_iter()
+        .map(|line| format!("  {line}")),
+    );
     if let Some(merged_at) = request.merged_at_unix {
         lines.push(format!(
             "  merge: {} → {} · at {merged_at}",
@@ -496,11 +507,15 @@ pub(super) fn mergeability_label(mergeability: &RequestMergeabilityResponse) -> 
         RequestMergeabilityStatus::NeedsMainUpdate => {
             "request view main moved; restack onto main".to_string()
         }
+        RequestMergeabilityStatus::IntegrationConflict => conflicts::label(mergeability),
+        RequestMergeabilityStatus::ConflictsNotChecked => mergeability
+            .reason
+            .clone()
+            .unwrap_or_else(|| "not checked for conflicts with main yet".to_string()),
         RequestMergeabilityStatus::WaitingForParent
         | RequestMergeabilityStatus::ParentRewritten
         | RequestMergeabilityStatus::ParentClosed
-        | RequestMergeabilityStatus::AncestorBlocked
-        | RequestMergeabilityStatus::IntegrationConflict => mergeability
+        | RequestMergeabilityStatus::AncestorBlocked => mergeability
             .reason
             .clone()
             .unwrap_or_else(|| "request dependency blocks merge".to_string()),

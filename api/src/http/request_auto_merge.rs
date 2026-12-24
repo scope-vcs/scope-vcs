@@ -35,6 +35,17 @@ pub(crate) async fn authorize(
     State(state): State<AppState>,
     WithBody(actor, Json(input)): ActorJson<AuthorizeRequestAutoMergeRequest>,
 ) -> Result<Json<RequestAutoMergeResponse>, ApiError> {
+    if actor
+        .snapshot(&state)
+        .await?
+        .main_check
+        .conflicts()
+        .is_some()
+    {
+        return Err(ApiError::conflict(
+            "request conflicts with main; resolve the conflicts before enabling auto-merge",
+        ));
+    }
     request_auto_merge::authorize(
         &state,
         &actor.request.id,
@@ -81,7 +92,8 @@ pub(crate) fn snapshot_response(
                 subject: scope_domain::requests::RequestMergeSubject::new(
                     &snapshot.request,
                     &snapshot.view_mains,
-                ),
+                )
+                .checked_against(&snapshot.main_check),
                 viewer: actor,
                 views: &snapshot.repository.views,
                 checks: snapshot.checks_outcome(),

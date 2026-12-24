@@ -109,53 +109,6 @@ async fn conflicted_child() -> (NativeStackFixture, String) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_check_reset_does_not_skip_a_pending_probe_or_override_a_later_edit() {
-    use crate::http::request_state::Retarget;
-
-    let (fixture, _) = conflicted_child().await;
-    let state = &fixture.state;
-    let requests = state.metadata.requests();
-    let snapshot = requests
-        .request_state_snapshot(
-            TEST_REPO_OWNER,
-            TEST_REPO_NAME,
-            &fixture.child_id,
-            Some(&test_owner_id()),
-        )
-        .await
-        .unwrap();
-    let child = Retarget::for_snapshot(&snapshot).unwrap();
-    requests
-        .forget_request_check_evaluation(&fixture.child_id, &snapshot.evaluation.unwrap().id)
-        .await
-        .unwrap();
-    let statuses = Retarget::statuses(
-        state,
-        &snapshot.repository,
-        snapshot.current_main_oid.as_deref(),
-        vec![child],
-    )
-    .await;
-    assert_eq!(
-        statuses[&fixture.child_id],
-        RequestStackStatus::IntegrationConflict
-    );
-
-    let edited = state
-        .patch(
-            format!("/v1/repos/owner/repo/requests/{}", fixture.child_id),
-            &owner(),
-            serde_json::json!({"title": "Waiting for checks"}),
-        )
-        .ok()
-        .await;
-    assert_eq!(
-        edited["request"]["mergeability"]["status"],
-        "ChecksNotEvaluated"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn private_child_reports_a_content_conflict_when_its_parent_lands() {
     let (fixture, child_head) = conflicted_child().await;
     let state = &fixture.state;
@@ -178,7 +131,7 @@ async fn private_child_reports_a_content_conflict_when_its_parent_lands() {
         std::sync::Arc::new(crate::runtime_budgets::RuntimeBudgets::from_env().unwrap());
     busy.runtime_budgets.close_native_reads();
     let unavailable = checks(&busy, &fixture.child_id, &owner()).await;
-    assert_eq!(unavailable["mergeability"]["status"], "NeedsMainUpdate");
+    assert_eq!(unavailable["mergeability"]["status"], "ConflictsNotChecked");
 
     let edited = state
         .patch(

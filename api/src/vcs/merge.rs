@@ -6,7 +6,10 @@ use super::{
     write::ZoneOps,
     write::{random_change_id, unix_now},
 };
-use crate::{error::ApiError, state::AppState};
+use crate::{
+    error::{ApiError, ErrorKind},
+    state::AppState,
+};
 use scope_domain::{
     policy::ScopePath,
     repo_config::RepoConfig,
@@ -305,14 +308,20 @@ pub(super) async fn merge_onto(
     Ok(Ok((ops, blobs)))
 }
 
-pub(crate) async fn retargeted_child_conflicts(
+pub(crate) enum MainMerge {
+    Merges,
+    Conflicts(Vec<String>),
+    Outdated,
+}
+
+pub(crate) async fn merge_onto_main(
     state: &AppState,
     record: &RepoRecord,
     config: &RepoConfig,
     view: &ViewId,
     zones: &NativeZoneSeqs,
     (request_id, revision_id, head): (&str, &str, &str),
-) -> Result<bool, ApiError> {
+) -> Result<MainMerge, ApiError> {
     let _permit = state.runtime_budgets.admit_native_vcs_read().await?;
     let native = state
         .metadata
@@ -320,12 +329,31 @@ pub(crate) async fn retargeted_child_conflicts(
         .request_revision(request_id, revision_id)
         .await?
         .filter(|native| native.head_oid == head)
-        .ok_or_else(|| ApiError::conflict("request has no pushed revision to merge"))?;
-    super::request_merge::validate_zone_ops(config, view, &native.zone_ops)?;
-    let repo = NativeRepo::from_record(record, config.clone(), view);
-    let sides = (&native.base_zone_seqs, Some(&native.base_ops), Some(zones));
-    let merges = merge_at(state, &repo, &native.zone_ops, sides, &BTreeMap::new()).await?;
-    Ok(merges.values().any(|merge| !merge.conflicts.is_empty()))
+        .ok_or_else(|| ApiError::not_found("request has no pushed revision to merge"))?;
+    let merges = async {
+        super::request_merge::validate_zone_ops(config, view, &native.zone_ops)?;
+        let repo = NativeRepo::from_record(record, config.clone(), view);
+        let sides = (&native.base_zone_seqs, Some(&native.base_ops), Some(zones));
+        merge_at(state, &repo, &native.zone_ops, sides, &BTreeMap::new()).await
+    };
+    let merges = match merges.await {
+        Ok(merges) => merges,
+        Err(error) if error.kind == ErrorKind::Conflict => {
+            tracing::debug!(request_id, error = %error.operator_diagnostic(), "request revision needs the latest main");
+            return Ok(MainMerge::Outdated);
+        }
+        Err(error) => return Err(error),
+    };
+    let conflicts = merges
+        .values()
+        .flat_map(|merge| merge.conflicts.iter())
+        .map(|conflict| conflict.path.as_str().to_string())
+        .collect::<Vec<_>>();
+    Ok(if conflicts.is_empty() {
+        MainMerge::Merges
+    } else {
+        MainMerge::Conflicts(conflicts)
+    })
 }
 
 type MergeSides<'a> = (
