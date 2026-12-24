@@ -6,3 +6,4 @@ cd web
 pnpm test
 pnpm check
 pnpm build
+node --test smoke/clerk-token-prewarm.mjs
