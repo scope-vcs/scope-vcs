@@ -6,8 +6,9 @@ use super::{
 use anyhow::Context;
 use scope_domain::views::{ViewId, Views, ZoneId};
 use scope_vcs::{
-    ChangeId, HashDomain, MAIN_REF, ObjectId, OpenRequest, OpenResponse, PublishedSlabDescriptor,
-    SyncCheckout, SyncRequest, UnionEntry, WireObject, ZoneManifest, union_view_manifests,
+    ChangeId, DeltaOp, HashDomain, MAIN_REF, ObjectId, OpenRequest, OpenResponse,
+    PublishedSlabDescriptor, SyncCheckout, SyncRequest, SyncResponse, UnionEntry, WireObject,
+    ZoneManifest, union_view_manifests,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -206,6 +207,24 @@ impl ViewContext<'_> {
         Ok(())
     }
 
+    fn missing_delta_objects(&self, response: &SyncResponse) -> BTreeMap<ObjectId, u64> {
+        response
+            .deltas
+            .values()
+            .flatten()
+            .flat_map(|delta| &delta.ops)
+            .filter_map(|op| match op {
+                DeltaOp::Upsert {
+                    object_id,
+                    size_bytes,
+                    ..
+                } => Some((*object_id, *size_bytes)),
+                DeltaOp::Delete { .. } => None,
+            })
+            .filter(|(id, _)| !self.store.has_object(id))
+            .collect()
+    }
+
     fn install_objects<'b>(
         &self,
         objects: impl IntoIterator<Item = (&'b ObjectId, &'b [u8])>,
@@ -313,7 +332,12 @@ impl ViewContext<'_> {
                 return self.open(stats, Some(&checkout.policy_digest));
             }
             self.install_wire_objects(&response.objects, stats)?;
-            self.fetch_slabs(&response.published_slabs, stats)?;
+            if slabs_beat_objects(
+                &self.missing_delta_objects(&response),
+                &response.published_slabs,
+            ) {
+                self.fetch_slabs(&response.published_slabs, stats)?;
+            }
             for (zone, state) in &mut states {
                 if let Some(deltas) = response.deltas.get(zone) {
                     for delta in deltas {
@@ -432,6 +456,20 @@ pub(super) fn snapshot(
 
 pub(super) fn head_open_request() -> OpenRequest {
     OpenRequest::head(false)
+}
+
+fn slabs_beat_objects(
+    missing: &BTreeMap<ObjectId, u64>,
+    slabs: &[PublishedSlabDescriptor],
+) -> bool {
+    let missing_bytes = missing.values().copied().fold(0, u64::saturating_add);
+    let slab_bytes = slabs
+        .iter()
+        .map(|slab| slab.compressed_bytes)
+        .fold(0, u64::saturating_add);
+    let saves_requests = want_batches(missing).len() > slabs.len();
+    let mostly_missing = missing_bytes >= slab_bytes;
+    saves_requests && mostly_missing
 }
 
 fn want_batches(wanted: &BTreeMap<ObjectId, u64>) -> Vec<Vec<ObjectId>> {

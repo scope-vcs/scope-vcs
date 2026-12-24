@@ -1,4 +1,4 @@
-use super::{APP, Harness, clone_args, paths, read};
+use super::{APP, Harness, clone_args, paths, read, server::MAX_WANTED_OBJECTS};
 use scope_vcs::{NATIVE_PROTOCOL_VERSION, ObjectId, blob_id};
 use std::path::Path;
 
@@ -58,36 +58,69 @@ fn cold_clone_fetches_only_head_objects_through_the_want_list() {
 }
 
 #[test]
-fn sync_decodes_binary_slabs_named_by_the_server() {
+fn sync_downloads_only_missing_objects_and_a_rerun_finishes_a_cut_download() {
     let harness = Harness::new();
     let private = harness.clone_private();
-    harness.repo.lock().unwrap().commit(
-        &[
-            ("/internal/fresh.ts", Some("slabbed private\n")),
-            ("/README.md", Some("slabbed public\n")),
-        ],
-        true,
+    {
+        let mut repo = harness.repo.lock().unwrap();
+        repo.commit(
+            &[
+                ("/internal/fresh.ts", Some("slabbed private\n")),
+                ("/internal/renamed.ts", Some(SECRET)),
+                ("/internal/secret.ts", None),
+                ("/README.md", Some("slabbed public\n")),
+            ],
+            true,
+        );
+        repo.truncate_next_objects = true;
+    }
+    harness.take_log();
+
+    harness.failure(&private, &["workspace", "sync"]);
+    assert_eq!(read(private.join("README.md")), "hello\n");
+    assert_eq!(read(private.join("internal/secret.ts")), SECRET);
+
+    let synced = harness.run(&private, &["workspace", "sync"]);
+    let attempt = ["sync private", "objects private 2"];
+    assert_eq!(harness.take_log(), [attempt, attempt].concat());
+    let fresh = sorted(vec![
+        blob_id(b"slabbed private\n"),
+        blob_id(b"slabbed public\n"),
+    ]);
+    assert_eq!(harness.repo.lock().unwrap().wanted.last(), Some(&fresh));
+    assert_eq!(synced["objects_stored"], 2, "{synced}");
+    assert_eq!(
+        paths(&synced["written"]),
+        ["/README.md", "/internal/fresh.ts", "/internal/renamed.ts"]
     );
+    assert_eq!(paths(&synced["removed"]), ["/internal/secret.ts"]);
+    assert_eq!(read(private.join("README.md")), "slabbed public\n");
+    assert_eq!(read(private.join("internal/fresh.ts")), "slabbed private\n");
+    assert_eq!(read(private.join("internal/renamed.ts")), SECRET);
+}
+
+#[test]
+fn sync_downloads_a_slab_that_replaces_several_object_batches() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    let files = (0..=MAX_WANTED_OBJECTS)
+        .map(|index| (format!("/internal/bulk/{index}.txt"), index.to_string()))
+        .collect::<Vec<_>>();
+    let added = files
+        .iter()
+        .map(|(path, content)| (path.as_str(), Some(content.as_str())))
+        .collect::<Vec<_>>();
+    harness.repo.lock().unwrap().commit(&added, true);
     harness.take_log();
 
     let synced = harness.run(&private, &["workspace", "sync"]);
     assert_eq!(
         harness.take_log(),
-        [
-            "sync private",
-            "slab private slab-private-2",
-            "slab private slab-public-2"
-        ]
+        ["sync private", "slab private slab-private-2"]
     );
-    assert_eq!(synced["slabs_fetched"], 2, "{synced}");
-    assert_eq!(synced["objects_received"], 2, "{synced}");
-    assert_eq!(synced["objects_stored"], 2, "{synced}");
-    assert_eq!(
-        paths(&synced["written"]),
-        ["/README.md", "/internal/fresh.ts"]
-    );
-    assert_eq!(read(private.join("README.md")), "slabbed public\n");
-    assert_eq!(read(private.join("internal/fresh.ts")), "slabbed private\n");
+    assert_eq!(synced["slabs_fetched"], 1);
+    assert_eq!(synced["objects_stored"], files.len());
+    assert_eq!(read(private.join("internal/bulk/4096.txt")), "4096");
 }
 
 #[test]

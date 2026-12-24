@@ -26,7 +26,7 @@ use std::{
 
 pub(crate) const REPO_ID: &str = "adam/demo";
 pub(crate) const DEFAULT_INCARNATION: &str = "inc-1";
-const MAX_WANTED_OBJECTS: usize = 4096;
+pub(crate) const MAX_WANTED_OBJECTS: usize = 4096;
 type Reply<T> = Result<Json<T>, (StatusCode, String)>;
 type Frames = ([(axum::http::HeaderName, &'static str); 1], Vec<u8>);
 
@@ -61,6 +61,7 @@ pub(crate) struct FakeRepo {
     tickets: BTreeMap<String, BTreeMap<ZoneId, u64>>,
     latest: Option<ChangeId>,
     pub(crate) disconnect_after_apply: bool,
+    pub(crate) truncate_next_objects: bool,
     pub(crate) lost_apply: Option<(ApplyRequest, ApplyResponse)>,
     changes: u8,
     pub(crate) incarnation_id: Option<String>,
@@ -432,7 +433,11 @@ async fn objects(
                 .is_some_and(|owners| owners.iter().any(|zone| zones.contains(zone)))
         })
         .collect::<Vec<_>>();
-    Ok::<_, (StatusCode, String)>(frames(&repo, &headers, readable))
+    let mut reply = frames(&repo, &headers, readable);
+    if std::mem::take(&mut repo.truncate_next_objects) {
+        reply.1.truncate(reply.1.len() - 1);
+    }
+    Ok::<_, (StatusCode, String)>(reply)
 }
 
 async fn prepare(
