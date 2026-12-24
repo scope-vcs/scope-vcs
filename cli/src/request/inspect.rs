@@ -305,7 +305,8 @@ pub(super) fn request_ci(
                 .map(|oid| oid.as_str().to_string())
                 .context("Scope did not report a head to approve; pass --head")?,
         };
-        let expected_head_oid = crate::api::GitOid::try_from(head.as_str())
+        let expected_head_oid = head
+            .parse::<crate::api::GitOid>()
             .map_err(|error| anyhow::anyhow!("--head: {error}"))?;
         crate::api::approve_request_checks(api, target, expected_head_oid)?
     } else {

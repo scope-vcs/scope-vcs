@@ -117,7 +117,7 @@ jobs:
           fetch-depth: 0
       - uses: ./.github/actions/install-rust
         with:
-          toolchain: 1.100.0
+          toolchain: 1.101.0
           components: rustfmt, clippy
       - name: Check repository policy
         run: ./dev/checks/policy
@@ -134,7 +134,7 @@ jobs:
           fetch-depth: 1
       - uses: ./.github/actions/install-rust
         with:
-          toolchain: 1.100.0
+          toolchain: 1.101.0
           components: rustfmt, clippy
           cache-key: workspace-tests-workspace
           save-cache: 'false'
@@ -162,7 +162,7 @@ jobs:
       - name: Install Rust
         uses: ./.github/actions/install-rust
         with:
-          toolchain: 1.100.0
+          toolchain: 1.101.0
 
       - name: Enable pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0

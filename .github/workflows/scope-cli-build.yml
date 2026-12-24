@@ -55,7 +55,7 @@ jobs:
       - name: Install Rust
         uses: ./.github/actions/install-rust
         with:
-          toolchain: 1.100.0
+          toolchain: 1.101.0
           components: rustfmt, clippy
           cache-key: cli-checks
           workspace: cli
@@ -84,7 +84,7 @@ jobs:
       - name: Install Rust
         uses: ./.github/actions/install-rust
         with:
-          toolchain: 1.100.0
+          toolchain: 1.101.0
           cache-key: cli-checks
           workspace: cli
           save-cache: 'false'
@@ -144,7 +144,7 @@ jobs:
       - name: Install Rust
         uses: ./.github/actions/install-rust
         with:
-          toolchain: 1.100.0
+          toolchain: 1.101.0
           targets: ${{ matrix.target }}
           cache-key: ${{ matrix.builder == 'cargo' && matrix.profile != 'release' && format('cli-build-{0}-{1}', matrix.profile, matrix.target) || '' }}
           workspace: cli

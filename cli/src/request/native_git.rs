@@ -272,7 +272,8 @@ fn reparent_target(
 ) -> anyhow::Result<(SelectedBase, String)> {
     if onto == "main" {
         let tip = refresh_main_projection(repo, &context.target, &request.view, api.bearer)?;
-        let review_base_oid = crate::api::GitOid::try_from(tip.as_str())
+        let review_base_oid = tip
+            .parse::<crate::api::GitOid>()
             .map_err(|_| anyhow::anyhow!("main is not at a Git commit id: {tip}"))?;
         let base = RequestBase::Main { review_base_oid };
         let selected = SelectedBase {

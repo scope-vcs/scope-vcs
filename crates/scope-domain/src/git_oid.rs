@@ -1,5 +1,5 @@
 use serde::{Deserialize, Deserializer, Serialize, de};
-use std::{fmt, ops::Deref};
+use std::{fmt, ops::Deref, str::FromStr};
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize)]
 pub struct GitOid(String);
@@ -21,10 +21,10 @@ impl fmt::Display for GitOidParseError {
 
 impl std::error::Error for GitOidParseError {}
 
-impl TryFrom<&str> for GitOid {
-    type Error = GitOidParseError;
+impl FromStr for GitOid {
+    type Err = GitOidParseError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         if value.len() != 40 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(GitOidParseError);
         }
@@ -36,7 +36,7 @@ impl TryFrom<String> for GitOid {
     type Error = GitOidParseError;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::try_from(value.as_str())
+        value.parse()
     }
 }
 
