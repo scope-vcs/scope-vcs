@@ -218,6 +218,15 @@ jobs:
       validate_targets: ${{ needs.plan.outputs.cli == 'true' }}
       distribution_mode: release
 
+  cli-apple-silicon:
+    name: Apple Silicon CLI
+    needs: [plan, policy, ops, dependency-advisories]
+    if: needs.plan.outputs.cli == 'true'
+    uses: ./.github/workflows/scope-cli-build.yml
+    with:
+      validate_targets: true
+      distribution_mode: release-apple-silicon
+
   integration:
     name: Integration validation
     needs: [plan, policy, ops, dependency-advisories]
@@ -256,7 +265,7 @@ jobs:
 
   cli-preparation:
     name: Attest CLI artifacts
-    needs: [plan, cli-tag, cli]
+    needs: [plan, cli-tag, cli, cli-apple-silicon]
     if: needs.plan.outputs.cli == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -302,13 +311,12 @@ jobs:
 
   production-deploy:
     name: Deploy production
-    needs: [plan, policy, ops, dependency-advisories, cli, integration, cli-preparation, release-preparation]
+    needs: [plan, policy, ops, dependency-advisories, cli, integration, release-preparation]
     if: >-
       !cancelled() && github.ref == 'refs/heads/main' &&
       needs.plan.result == 'success' && needs.policy.result == 'success' &&
       needs.ops.result == 'success' && needs.dependency-advisories.result == 'success' &&
       (needs.plan.outputs.cli_validation != 'true' || needs.cli.result == 'success') &&
-      (needs.plan.outputs.cli != 'true' || needs.cli-preparation.result == 'success') &&
       needs.integration.result == 'success' && needs.release-preparation.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -383,9 +391,10 @@ jobs:
 
   cli-release:
     name: CLI release
-    needs: [plan, production-deploy]
+    needs: [plan, cli-preparation, production-deploy]
     if: >-
-      !cancelled() && needs.production-deploy.result == 'success' && needs.plan.outputs.cli == 'true'
+      !cancelled() && needs.production-deploy.result == 'success' &&
+      needs.plan.outputs.cli == 'true' && needs.cli-preparation.result == 'success'
     permissions:
       actions: read
       attestations: read
@@ -416,7 +425,7 @@ jobs:
 
   scheduled-failure-report:
     name: Report a failed scheduled release
-    needs: [plan, policy, ops, dependency-advisories, backend, media-worker, web, cli-tag, cli, integration, cli-preparation, release-preparation, production-deploy, cli-release, agent-permissions]
+    needs: [plan, policy, ops, dependency-advisories, backend, media-worker, web, cli-tag, cli, cli-apple-silicon, integration, cli-preparation, release-preparation, production-deploy, cli-release, agent-permissions]
     if: ${{ failure() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.scheduled) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

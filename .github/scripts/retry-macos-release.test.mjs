@@ -31,7 +31,8 @@ async function retries({ jobs = [job], annotations = [capacity], latest = run, m
 }
 
 test('retries the failed release jobs only when GitHub never assigned the Mac', async () => {
-  const jobs = [job, { conclusion: 'success' }, { conclusion: 'skipped' }];
+  const appleSilicon = { ...job, name: 'Apple Silicon CLI / macOS Apple Silicon / native checks', labels: ['macos-26'] };
+  const jobs = [job, appleSilicon, { conclusion: 'success' }, { conclusion: 'skipped' }];
   assert.deepEqual(await retries({ jobs }), [{ owner: 'test', repo: 'repo', run_id: 42 }]);
   assert.deepEqual(await retries({ annotations: [{ annotation_level: 'failure', message: 'Cancelled by user' }] }), []);
   assert.deepEqual(await retries({ jobs: [{ ...job, runner_id: 123, steps: [{ name: 'Checkout' }] }] }), []);

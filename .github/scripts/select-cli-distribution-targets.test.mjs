@@ -12,12 +12,14 @@ const configuration = JSON.parse(
   readFileSync(new URL("../../cli/distribution/targets.json", import.meta.url), "utf8"),
 );
 
-test("releases build every configured target", () => {
-  const plan = selectCliDistributionTargets(configuration, "release");
+test("releases build every configured target once, with Apple Silicon on its own", () => {
+  const appleSilicon = selectCliDistributionTargets(configuration, "release-apple-silicon");
+  assert.deepEqual(appleSilicon.include.map(({ target }) => target), ["aarch64-apple-darwin"]);
+  const plan = { include: [...selectCliDistributionTargets(configuration, "release").include, ...appleSilicon.include] };
 
   assert.deepEqual(
-    plan.include.map(({ target }) => target),
-    configuration.targets.map(({ triple }) => triple),
+    plan.include.map(({ target }) => target).sort(),
+    configuration.targets.map(({ triple }) => triple).sort(),
   );
   assert.equal(plan.include.filter(({ smoke }) => smoke).length, 4);
   assert.ok(plan.include.every(({ artifact }) => artifact.endsWith(".tar.gz")));

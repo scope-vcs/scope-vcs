@@ -8,21 +8,27 @@ const PULL_REQUEST_TARGETS = new Set([
   "x86_64-pc-windows-msvc",
 ]);
 
+const APPLE_SILICON_TARGET = "aarch64-apple-darwin";
+
+const TARGETS_BY_MODE = {
+  "pull-request": ({ triple }) => PULL_REQUEST_TARGETS.has(triple),
+  release: ({ triple }) => triple !== APPLE_SILICON_TARGET,
+  "release-apple-silicon": ({ triple }) => triple === APPLE_SILICON_TARGET,
+};
+
 export function selectCliDistributionTargets(configuration, mode) {
   if (!Array.isArray(configuration?.targets) || configuration.targets.length === 0) {
     throw new Error("CLI distribution configuration must contain a non-empty targets array");
   }
-  if (mode !== "pull-request" && mode !== "release") {
+  if (!Object.hasOwn(TARGETS_BY_MODE, mode)) {
     throw new Error(`Unknown CLI distribution mode: ${mode}`);
   }
 
-  const targets = mode === "release"
-    ? configuration.targets
-    : configuration.targets.filter(({ triple }) => PULL_REQUEST_TARGETS.has(triple));
+  const targets = configuration.targets.filter(TARGETS_BY_MODE[mode]);
   if (targets.length === 0) {
     throw new Error(`CLI distribution mode ${mode} selected no targets`);
   }
-  const profile = mode === "release" ? "release" : "release-check";
+  const profile = mode === "pull-request" ? "release-check" : "release";
 
   return {
     include: targets.map(({ triple, executable, ...target }) => ({
