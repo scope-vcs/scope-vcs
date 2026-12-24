@@ -1,12 +1,19 @@
 use super::*;
+use crate::after_commit::Wakeup;
 use crate::use_cases::github::pull_requests::run_due_github_pull_requests;
+use futures_util::FutureExt;
 use scope_domain::requests::review_request_comment_body;
 
 const REVIEW_COMMENT: &str = "@bot review";
 
 pub(super) async fn opted_in_request() -> OwnerRequest {
     let request = owner_request(&[REQUIRED_CHECK]).await;
-    let repositories = request.state.metadata.repositories();
+    opt_in(&request.state).await;
+    request
+}
+
+async fn opt_in(state: &AppState) {
+    let repositories = state.metadata.repositories();
     repositories
         .set_github_review_bot_pull_requests(TEST_REPO_ID, &test_owner_id(), true, unix_now())
         .await
@@ -15,7 +22,11 @@ pub(super) async fn opted_in_request() -> OwnerRequest {
         .set_github_review_request_comment(TEST_REPO_ID, &test_owner_id(), REVIEW_COMMENT)
         .await
         .unwrap();
-    request
+}
+
+fn take_pull_request_wake(state: &AppState) -> bool {
+    let wake = state.wakeups.get(Wakeup::GitHubPullRequests);
+    wake.notified().now_or_never().is_some()
 }
 
 pub(super) async fn pull_request_pass(state: &AppState) -> usize {
@@ -137,6 +148,25 @@ async fn a_pushed_request_gets_a_pull_request_while_open_commented_once_per_head
         comments(fake).last(),
         Some(&(2, review_request(&request.tested().await)))
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn submitting_an_already_pushed_request_wakes_the_job_that_opens_its_pull_request() {
+    let (native, fake) = connected_native(&[REQUIRED_CHECK]).await;
+    opt_in(&native.state).await;
+    let request = OwnerRequest::start(native, fake, ("private", owner()), "checks").await;
+    let (state, fake) = (&request.state, &request.fake);
+    request.revise("request work\n").await;
+    assert_eq!(push_pass(state, unix_now()).await, 1);
+    assert_eq!(pull_request_pass(state).await, 0);
+    take_pull_request_wake(state);
+
+    request.native.submit(&owner(), &request.request_id).await;
+    assert!(take_pull_request_wake(state));
+    assert_eq!(pull_request_pass(state).await, 1);
+    assert_eq!(pull_request_pass(state).await, 0);
+    assert_eq!(fake.pulls.pulls.lock().unwrap().len(), 1);
+    assert_eq!(fake.pulls.pull(1)["head"]["ref"], request.branch());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
