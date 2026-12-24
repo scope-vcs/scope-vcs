@@ -3,22 +3,49 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 source dev/check-prereqs.sh
-check_python
 
-python3 -m unittest discover -s dev/licensing -p test_generate.py
-python3 dev/licensing/generate.py --check
-python3 dev/legal/distribute.py --check
-node --test .github/scripts/check-migration-immutability.test.mjs
-node .github/scripts/check-migration-immutability.mjs
-node .github/scripts/check-source-size.mjs
-node .github/scripts/check-comments.mjs
-node .github/scripts/check-docs.mjs
-node .github/scripts/check-trust-exclusions.mjs
-node .github/scripts/check-test-waits.mjs
-node .github/scripts/check-rust-boundaries.mjs
-node --test media-worker/check-vendor-advisories.test.mjs
-python3 .github/scripts/check-workflow-timeouts.py
-node --test .github/scripts/scan-report.test.mjs
-bash -n .github/scripts/scan-image.sh .github/scripts/media-smoke-fixtures.sh .github/scripts/fetch-ci-history.sh dev/install-git.sh
-node --check dev/media-smoke.mjs
-python3 -m unittest dev/test_local_stack.py
+checks=(
+  "python3 -m unittest discover -s dev/licensing -p test_generate.py"
+  "python3 dev/licensing/generate.py --check"
+  "python3 dev/legal/distribute.py --check"
+  "node --test .github/scripts/check-migration-immutability.test.mjs"
+  "node .github/scripts/check-migration-immutability.mjs"
+  "node .github/scripts/check-source-size.mjs"
+  "node .github/scripts/check-comments.mjs"
+  "node .github/scripts/check-docs.mjs"
+  "node .github/scripts/check-trust-exclusions.mjs"
+  "node .github/scripts/check-test-waits.mjs"
+  "node .github/scripts/check-rust-boundaries.mjs"
+  "node --test media-worker/check-vendor-advisories.test.mjs"
+  "python3 .github/scripts/check-workflow-timeouts.py"
+  "node --test .github/scripts/scan-report.test.mjs"
+  "bash -n .github/scripts/scan-image.sh .github/scripts/media-smoke-fixtures.sh .github/scripts/fetch-ci-history.sh dev/install-git.sh"
+  "node --check dev/media-smoke.mjs"
+  "python3 -m unittest dev/test_local_stack.py"
+)
+
+logs="$(mktemp -d)"
+trap 'rm -rf "$logs"' EXIT
+pids=()
+for index in "${!checks[@]}"; do
+  ${checks[index]} >"$logs/$index" 2>&1 &
+  pids+=("$!")
+done
+
+failed=()
+for index in "${!checks[@]}"; do
+  if wait "${pids[index]}"; then
+    cat "$logs/$index"
+  else
+    failed+=("$index")
+  fi
+done
+(( ${#failed[@]} )) || exit 0
+
+for index in "${failed[@]}"; do
+  printf '\nFailed: %s\n' "${checks[index]}" >&2
+  cat "$logs/$index" >&2
+done
+printf '\n%d of %d policy checks failed.\n' "${#failed[@]}" "${#checks[@]}" >&2
+check_python || true
+exit 1

@@ -10,7 +10,7 @@ pub(super) fn checkout_request(
     api: ApiSession<'_>,
     args: RequestCheckoutArgs,
 ) -> anyhow::Result<RequestCommandOutcome> {
-    let (context, _, detail) = load_exact_request(Some(git_repo), api, args.target)?;
+    let (context, _, detail) = load_exact_request(Some(git_repo), api, args.target.into())?;
     change::request_change(&detail.request)?;
     if context.target.remote.is_empty() {
         return Err(crate::error::CliError::usage(
@@ -46,7 +46,7 @@ pub(super) fn diff_request(
     {
         return Err(crate::error::CliError::usage("--commit requires --comparison commit").into());
     }
-    let (context, request_id, detail) = load_exact_request(git_repo, api, args.target)?;
+    let (context, request_id, detail) = load_exact_request(git_repo, api, args.target.into())?;
     change::request_change(&detail.request)?;
     let target = api_target(&context, &request_id);
     let comparison_mode = args.comparison.unwrap_or(if args.commit.is_some() {
@@ -294,7 +294,7 @@ pub(super) fn request_ci(
     api: ApiSession<'_>,
     args: RequestCiArgs,
 ) -> anyhow::Result<RequestCommandOutcome> {
-    let (context, request_id, detail) = load_exact_request(git_repo, api, args.target)?;
+    let (context, request_id, detail) = load_exact_request(git_repo, api, args.target.into())?;
     change::request_change(&detail.request)?;
     let target = api_target(&context, &request_id);
     let checks = if args.approve {

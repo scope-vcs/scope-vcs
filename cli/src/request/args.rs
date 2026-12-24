@@ -46,7 +46,7 @@ pub(super) enum RequestCommand {
     #[command(subcommand, about = "Preview and publish a request presentation")]
     Presentation(super::presentation::Command),
     #[command(about = "Show one request")]
-    Show(RequestTargetArgs),
+    Show(InspectedRequestArgs),
     #[command(about = "Show the requests that need your attention")]
     List(RequestListArgs),
     #[command(about = "Become the reviewer of a request (maintainers)")]
@@ -175,6 +175,27 @@ pub(super) struct RequestTargetArgs {
         help = "Request handle such as r-42, branch name, or req_ ID (defaults to the current branch or request ref)"
     )]
     pub(super) request: Option<String>,
+}
+
+#[derive(Args)]
+pub(super) struct InspectedRequestArgs {
+    #[arg(
+        value_name = "REQUEST",
+        conflicts_with = "request",
+        help = "The request to inspect, same as --request"
+    )]
+    named: Option<String>,
+    #[command(flatten)]
+    target: RequestTargetArgs,
+}
+
+impl From<InspectedRequestArgs> for RequestTargetArgs {
+    fn from(InspectedRequestArgs { named, target }: InspectedRequestArgs) -> Self {
+        Self {
+            request: named.or(target.request),
+            remote: target.remote,
+        }
+    }
 }
 
 #[derive(Parser)]
@@ -426,7 +447,7 @@ pub(super) struct RequestDiscussionReplyArgs {
 #[derive(Parser)]
 pub(super) struct RequestDiscussionListArgs {
     #[command(flatten)]
-    pub(super) target: RequestTargetArgs,
+    pub(super) target: InspectedRequestArgs,
     #[arg(long, help = "Show only unresolved discussions")]
     pub(super) open: bool,
 }
@@ -470,7 +491,7 @@ pub(super) struct RequestSnoozeArgs {
 #[derive(Parser)]
 pub(super) struct RequestCheckoutArgs {
     #[command(flatten)]
-    pub(super) target: RequestTargetArgs,
+    pub(super) target: InspectedRequestArgs,
     #[arg(long, help = "Local branch name (defaults to the request's branch)")]
     pub(super) branch: Option<String>,
 }
@@ -478,7 +499,7 @@ pub(super) struct RequestCheckoutArgs {
 #[derive(Parser)]
 pub(super) struct RequestCiArgs {
     #[command(flatten)]
-    pub(super) target: RequestTargetArgs,
+    pub(super) target: InspectedRequestArgs,
     #[arg(
         long,
         help = "Allow CI for the current revision, then show its status (maintainers)"
@@ -501,7 +522,7 @@ pub(super) struct RequestDiffArgs {
     )]
     pub(super) comparison: Option<ComparisonArg>,
     #[command(flatten)]
-    pub(super) target: RequestTargetArgs,
+    pub(super) target: InspectedRequestArgs,
     #[arg(
         long,
         help = "Revision ID (defaults to the server-selected review revision)"
