@@ -13,7 +13,7 @@ pub(in crate::request) fn import_change_lines(
 ) -> Vec<String> {
     if response.status == RepositoryDependencyCheckStatus::Failed {
         return vec![format!(
-            "  imports: not checked · {}",
+            "Imports: not checked · {}",
             terminal_text(response.error.as_deref().unwrap_or("try again later"))
         )];
     }
@@ -38,21 +38,21 @@ pub(in crate::request) fn import_change_lines(
     if counts.is_empty() {
         return Vec::new();
     }
-    let mut lines = vec![format!("  imports: {}", counts.join(" · "))];
+    let mut lines = vec![format!("Imports: {}", counts.join(" · "))];
     let listed = diff.new_crossings.iter().take(LISTED_IMPORTS);
     lines.extend(listed.map(|finding| broken_import_line(finding, views)));
     let unlisted = diff
         .new_crossing_count
         .saturating_sub(diff.new_crossings.len().min(LISTED_IMPORTS));
     if unlisted > 0 {
-        lines.push(format!("    and {unlisted} more"));
+        lines.push(format!("  and {unlisted} more"));
     }
     lines
 }
 
 fn broken_import_line(finding: &RepositoryDependencyFindingResponse, views: &Views) -> String {
     format!(
-        "    {} → {} · hidden from {}",
+        "  {} → {} · hidden from {}",
         terminal_text(&finding.source_path),
         terminal_text(&finding.target_path),
         finding

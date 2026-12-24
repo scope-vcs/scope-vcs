@@ -562,17 +562,20 @@ pub(super) fn show_one_request(
     let reads_imports = detail.request.change.is_some()
         && detail.request.permissions.can_read_change
         && crate::repository_views::reads_full_view(&context.repo)?;
-    let dependencies = reads_imports.then(|| check_imports(api, api_target(&context, &request_id)));
     let mut human_lines = request_detail_lines(&detail, &context.views);
     human_lines.extend(super::render::review_bots_detail_lines(&checks));
-    if let Some(dependencies) = &dependencies {
-        human_lines.extend(super::render::import_change_lines(
-            dependencies,
-            &context.views,
-        ));
-    }
     human_lines.extend(auto_merge_status_lines(&auto_merge));
     human_lines.extend(request_activity_lines_for_response(&activity));
+    let dependencies = if reads_imports {
+        crate::execution::emit_human_lines(std::mem::take(&mut human_lines))?;
+        let mut progress = crate::progress::PreparationProgress::start("Checking imports…")?;
+        let dependencies = check_imports(api, api_target(&context, &request_id));
+        progress.finish()?;
+        human_lines = super::render::import_change_lines(&dependencies, &context.views);
+        Some(dependencies)
+    } else {
+        None
+    };
     Ok(RequestCommandOutcome::new(
         "request.show",
         DetailResult {

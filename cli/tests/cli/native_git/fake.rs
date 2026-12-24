@@ -16,6 +16,7 @@ use std::{
     process::{Command, Stdio},
     sync::{Arc, Mutex},
 };
+use tokio::sync::Semaphore;
 
 pub(super) const NATIVE_HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 pub(super) const VIEWS: [&str; 2] = ["private", "public"];
@@ -45,6 +46,7 @@ pub(super) struct Fake {
     pub(super) config: Arc<Mutex<Value>>,
     pub(super) seen: Arc<Mutex<Vec<String>>>,
     pub(super) reject_reparent: Arc<Mutex<bool>>,
+    pub(super) finished_import_checks: Arc<Semaphore>,
     exports: Arc<Mutex<Exports>>,
 }
 
@@ -399,6 +401,30 @@ async fn request_checks(UriPath(reference): UriPath<String>) -> Json<Value> {
     Json(checks(&reference))
 }
 
+async fn auto_merge(UriPath(reference): UriPath<String>) -> Json<Value> {
+    Json(
+        json!({"request_id": reference, "revision_id": null, "head_oid": null, "intent": null, "waiting_reason": null, "can_enable": false, "can_cancel": false}),
+    )
+}
+
+async fn import_check(State(fake): State<Fake>) -> Json<Value> {
+    fake.finished_import_checks
+        .acquire()
+        .await
+        .unwrap()
+        .forget();
+    let broken = json!({
+        "source_path": "src/a.ts", "target_path": "internal/c.ts", "source_label": "public",
+        "target_label": "private", "severity": "Anyone", "exposed_views": ["public"],
+    });
+    Json(json!({"status": "Ready", "error": null, "diff": {
+        "base_commit_oid": NATIVE_HEAD, "head_commit_oid": NATIVE_HEAD,
+        "added_edges": [], "removed_edges": [], "added_edge_count": 0, "removed_edge_count": 0,
+        "new_crossing_count": 1, "resolved_crossing_count": 0,
+        "new_crossings": [broken], "resolved_crossings": [], "newly_unreferenced_files": [],
+    }}))
+}
+
 async fn refuse(State(fake): State<Fake>, OriginalUri(uri): OriginalUri) -> Response {
     fake.record(format!("legacy {}", uri.path()));
     let body = json!({"code": "conflict", "message": "native Scope VCS does not take this call"});
@@ -466,6 +492,7 @@ impl Native {
             config: Arc::new(Mutex::new(config_json())),
             seen: Arc::default(),
             reject_reparent: Arc::default(),
+            finished_import_checks: Arc::new(Semaphore::new(0)),
             exports: Arc::default(),
         };
         for view in VIEWS {
@@ -503,6 +530,14 @@ impl Native {
                 .route(
                     &format!("{repo}/requests/{{reference}}/checks"),
                     get(request_checks),
+                )
+                .route(
+                    &format!("{repo}/requests/{{reference}}/auto-merge"),
+                    get(auto_merge),
+                )
+                .route(
+                    &format!("{repo}/requests/{{reference}}/dependencies"),
+                    get(import_check),
                 )
                 .route(
                     &format!("{repo}/requests/{{reference}}/revision-context"),
@@ -588,6 +623,10 @@ impl Native {
         run_git(&dir, ["config", "user.email", "scope@example.test"]);
         run_git(&dir, ["config", "user.name", "Scope Test"]);
         dir
+    }
+
+    pub(super) fn command(&self, dir: &Path) -> Command {
+        self.server.command(dir)
     }
 
     pub(super) fn scope<const N: usize>(&self, dir: &Path, args: [&str; N]) -> Value {

@@ -39,13 +39,19 @@ pub(crate) fn emit<T: Serialize>(
     result: &T,
     human_lines: Vec<String>,
 ) -> anyhow::Result<()> {
-    let mut output = io::stdout().lock();
     if json() {
+        let mut output = io::stdout().lock();
         serde_json::to_writer(&mut output, &CliSuccessEnvelope::new(command, result))
             .context("serialize command result")?;
         writeln!(output)?;
-    } else if !human_lines.is_empty() {
-        writeln!(output, "{}", human_lines.join("\n"))?;
+        return Ok(());
+    }
+    emit_human_lines(human_lines)
+}
+
+pub(crate) fn emit_human_lines(lines: Vec<String>) -> anyhow::Result<()> {
+    if !json() && !lines.is_empty() {
+        writeln!(io::stdout().lock(), "{}", lines.join("\n"))?;
     }
     Ok(())
 }
