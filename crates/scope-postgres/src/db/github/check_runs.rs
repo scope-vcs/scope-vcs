@@ -8,6 +8,7 @@ use scope_domain::requests::{
     GitHubCheckRun, Request, RequestCheckEvaluation, RequestChecksOutcome, request_checks_outcome,
 };
 use sea_orm::{ConnectionTrait, FromQueryResult, TransactionTrait, Value};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitHubCheckCommit {
@@ -124,49 +125,8 @@ impl RequestStore {
                 })
                 .collect::<Vec<_>>()
         };
-        let repository = commit.github_repository_id.to_i64("GitHub repository id")?;
         let started_at = started_at_unix.to_i64("GitHub check read time")?;
-        tx.pg_exec(
-            "DELETE FROM scope_github_check_runs
-              WHERE repo_id = $1 AND github_repository_id = $2 AND commit_oid = $3",
-            commit.key_values()?,
-        )
-        .await?;
-        for run in runs
-            .iter()
-            .filter(|run| run.commit_oid == commit.commit_oid)
-        {
-            let values: Vec<Value> = vec![
-                run.github_check_run_id
-                    .to_i64("GitHub check run id")?
-                    .into(),
-                commit.repo_id.clone().into(),
-                repository.into(),
-                commit.commit_oid.clone().into(),
-                run.name.clone().into(),
-                encode_enum(run.status)?.into(),
-                run.conclusion.map(encode_enum).transpose()?.into(),
-                run.details_url.clone().into(),
-                started_at.into(),
-                run.check_suite_id.to_i64("GitHub check suite id")?.into(),
-            ];
-            tx.pg_exec(
-                "INSERT INTO scope_github_check_runs (github_check_run_id, repo_id,
-                    github_repository_id, commit_oid, name, status, conclusion, details_url,
-                    updated_at_unix, check_suite_id)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-                 ON CONFLICT (github_check_run_id) DO UPDATE SET
-                    repo_id = EXCLUDED.repo_id,
-                    github_repository_id = EXCLUDED.github_repository_id,
-                    commit_oid = EXCLUDED.commit_oid, name = EXCLUDED.name,
-                    status = EXCLUDED.status, conclusion = EXCLUDED.conclusion,
-                    details_url = EXCLUDED.details_url,
-                    updated_at_unix = EXCLUDED.updated_at_unix,
-                    check_suite_id = EXCLUDED.check_suite_id",
-                values,
-            )
-            .await?;
-        }
+        store_commit_check_runs(&tx, commit, started_at, runs).await?;
         let mut values = commit.key_values()?;
         values.extend([read.to_i64("GitHub check read")?.into(), started_at.into()]);
         tx.pg_exec(
@@ -413,6 +373,74 @@ impl RequestStore {
             )
             .await
     }
+}
+
+async fn store_commit_check_runs<C: ConnectionTrait>(
+    conn: &C,
+    commit: &GitHubCheckCommit,
+    updated_at_unix: i64,
+    runs: &[GitHubCheckRun],
+) -> Result<(), PostgresError> {
+    let mut last_row_per_run = BTreeMap::new();
+    for run in runs
+        .iter()
+        .filter(|run| run.commit_oid == commit.commit_oid)
+    {
+        let id = run.github_check_run_id.to_i64("GitHub check run id")?;
+        last_row_per_run.insert(
+            id,
+            serde_json::json!({
+                "id": id,
+                "name": run.name,
+                "status": encode_enum(run.status)?,
+                "conclusion": run.conclusion.map(encode_enum).transpose()?,
+                "details_url": run.details_url,
+                "check_suite_id": run.check_suite_id.to_i64("GitHub check suite id")?,
+            }),
+        );
+    }
+    let (ids, rows): (Vec<i64>, Vec<serde_json::Value>) = last_row_per_run.into_iter().unzip();
+    let mut values = commit.key_values()?;
+    values.push(ids.into());
+    conn.pg_run(
+        "DELETE FROM scope_github_check_runs
+          WHERE repo_id = $1 AND github_repository_id = $2 AND commit_oid = $3
+            AND NOT (github_check_run_id = ANY($4::bigint[]))",
+        values,
+    )
+    .await?;
+    let mut values = commit.key_values()?;
+    values.extend([
+        updated_at_unix.into(),
+        serde_json::Value::Array(rows).into(),
+    ]);
+    conn.pg_run(
+        "INSERT INTO scope_github_check_runs AS stored (github_check_run_id, repo_id,
+            github_repository_id, commit_oid, name, status, conclusion, details_url,
+            updated_at_unix, check_suite_id)
+         SELECT run.id, $1, $2, $3, run.name, run.status, run.conclusion, run.details_url,
+                $4, run.check_suite_id
+           FROM jsonb_to_recordset($5) AS run(
+                id bigint, name text, status text, conclusion text, details_url text,
+                check_suite_id bigint
+           )
+         ON CONFLICT (github_check_run_id) DO UPDATE SET
+            repo_id = EXCLUDED.repo_id,
+            github_repository_id = EXCLUDED.github_repository_id,
+            commit_oid = EXCLUDED.commit_oid, name = EXCLUDED.name,
+            status = EXCLUDED.status, conclusion = EXCLUDED.conclusion,
+            details_url = EXCLUDED.details_url,
+            updated_at_unix = EXCLUDED.updated_at_unix,
+            check_suite_id = EXCLUDED.check_suite_id
+          WHERE (stored.repo_id, stored.github_repository_id, stored.commit_oid, stored.name,
+                 stored.status, stored.conclusion, stored.details_url, stored.check_suite_id)
+                IS DISTINCT FROM
+                (EXCLUDED.repo_id, EXCLUDED.github_repository_id, EXCLUDED.commit_oid,
+                 EXCLUDED.name, EXCLUDED.status, EXCLUDED.conclusion, EXCLUDED.details_url,
+                 EXCLUDED.check_suite_id)",
+        values,
+    )
+    .await
 }
 
 async fn current_github_evaluations_testing_in_tx<C: ConnectionTrait>(
