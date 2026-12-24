@@ -1,6 +1,12 @@
 use crate::{
     error::ApiError,
-    git::command::{git_command_output_with_timeout, prepare_git_subprocess, record_git_exit},
+    git::{
+        command::{
+            git_command_output_with_timeout, init_bare, prepare_git_subprocess, record_git_exit,
+        },
+        native_push::ZERO_OID,
+        upload::pkt_line,
+    },
     runtime_budgets::RuntimeBudgets,
     state::AppState,
 };
@@ -10,8 +16,10 @@ use axum::{
     response::Response,
 };
 use std::{
+    collections::BTreeMap,
     path::Path as FsPath,
     process::{Command, Stdio},
+    sync::OnceLock,
     time::Instant,
 };
 use tokio::{
@@ -56,6 +64,53 @@ pub(crate) fn git_receive_pack_advertisement(
         RuntimeBudgets::default_git_command_timeout(),
     )?;
     CgiResponse::parse(output)
+}
+
+static RECEIVE_CAPABILITIES: OnceLock<String> = OnceLock::new();
+
+fn receive_capabilities() -> Result<&'static str, ApiError> {
+    if let Some(capabilities) = RECEIVE_CAPABILITIES.get() {
+        return Ok(capabilities);
+    }
+    let folder = tempfile::Builder::new()
+        .prefix("scope-receive-capabilities-")
+        .tempdir()
+        .map_err(ApiError::internal)?;
+    let repo = folder.path().join("repo.git");
+    init_bare(&repo, RuntimeBudgets::default_git_command_timeout())?;
+    let advertised = git_receive_pack_advertisement(&repo, "scope")?;
+    let capabilities = String::from_utf8_lossy(&advertised.body)
+        .split_once('\0')
+        .and_then(|(_, rest)| rest.split_once('\n'))
+        .map(|(capabilities, _)| capabilities.to_string())
+        .ok_or_else(|| ApiError::internal_message("Git listed no receive-pack capabilities"))?;
+    Ok(RECEIVE_CAPABILITIES.get_or_init(|| capabilities))
+}
+
+pub(super) fn receive_pack_listing(
+    refs: &BTreeMap<String, String>,
+    shallow: Option<&str>,
+) -> Result<Vec<u8>, ApiError> {
+    let capabilities = receive_capabilities()?;
+    let mut body = pkt_line(b"# service=git-receive-pack\n");
+    body.extend_from_slice(b"0000");
+    let unborn = (refs.is_empty()).then_some(("capabilities^{}", ZERO_OID));
+    let listed = refs
+        .iter()
+        .map(|(git_ref, oid)| (git_ref.as_str(), oid.as_str()));
+    for (index, (git_ref, oid)) in unborn.into_iter().chain(listed).enumerate() {
+        let line = if index == 0 {
+            format!("{oid} {git_ref}\0{capabilities}\n")
+        } else {
+            format!("{oid} {git_ref}\n")
+        };
+        body.extend(pkt_line(line.as_bytes()));
+    }
+    if let Some(oid) = shallow {
+        body.extend(pkt_line(format!("shallow {oid}\n").as_bytes()));
+    }
+    body.extend_from_slice(b"0000");
+    Ok(body)
 }
 
 pub(super) struct ReceivePackRun<'a> {
@@ -340,6 +395,9 @@ pub(crate) fn find_header_end(bytes: &[u8]) -> Option<(usize, usize)> {
                 .map(|index| (index, 2))
         })
 }
+
+#[cfg(test)]
+mod listing_tests;
 
 #[cfg(all(test, target_os = "linux"))]
 mod process_tests {

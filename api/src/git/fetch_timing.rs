@@ -36,9 +36,16 @@ pub(crate) enum Phase {
     Slabs,
     Materialize,
     UploadPack,
+    ReceivePack,
+    Inspect,
+    Store,
+    Publish,
 }
 
+const PHASES: usize = Phase::Publish as usize + 1;
+
 struct Timing {
+    service: &'static str,
     span: Span,
     start: Instant,
     since: Instant,
@@ -46,7 +53,7 @@ struct Timing {
     reason: &'static str,
     path: &'static str,
     outcome: &'static str,
-    elapsed: [Duration; Phase::UploadPack as usize + 1],
+    elapsed: [Duration; PHASES],
     slabs: usize,
     wire_bytes: Option<usize>,
 }
@@ -80,15 +87,19 @@ impl Drop for Timing {
                 slab_us = us(Phase::Slabs),
                 materialize_us = us(Phase::Materialize),
                 upload_pack_us = us(Phase::UploadPack),
-                "Git upload-pack timing"
+                receive_pack_us = us(Phase::ReceivePack),
+                inspect_us = us(Phase::Inspect),
+                store_us = us(Phase::Store),
+                publish_us = us(Phase::Publish),
+                "Git {} timing",
+                self.service
             );
         });
     }
 }
 
-pub(super) async fn trace(headers: &HeaderMap, work: impl Future<Output = Response>) -> Response {
-    let start = Instant::now();
-    let edge_id = headers
+fn edge_id(headers: &HeaderMap) -> Option<&str> {
+    headers
         .get("x-railway-request-id")
         .and_then(|value| value.to_str().ok())
         .filter(|id| {
@@ -96,34 +107,60 @@ pub(super) async fn trace(headers: &HeaderMap, work: impl Future<Output = Respon
                 && id
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-        });
+        })
+}
+
+pub(super) async fn trace(headers: &HeaderMap, work: impl Future<Output = Response>) -> Response {
     let span = tracing::info_span!("git_fetch",
         fetch_id = scope_service_runtime::random_hex("", 12).ok(),
-        railway_request_id = edge_id,
+        railway_request_id = edge_id(headers),
         protocol = ?super::GitProtocol::of(headers),
     );
+    timed(("upload-pack", "unparsed"), span, async {
+        let response = work.await;
+        update(|timer| timer.outcome = "early_response");
+        response
+    })
+    .await
+}
+
+pub(super) async fn trace_push(
+    headers: &HeaderMap,
+    operation: &'static str,
+    work: impl Future<Output = Response>,
+) -> Response {
+    let span = tracing::info_span!("git_push", railway_request_id = edge_id(headers));
+    timed(("receive-pack", operation), span, async {
+        let response = work.await;
+        let succeeded = response.status().is_success();
+        update(|timer| timer.outcome = if succeeded { "completed" } else { "refused" });
+        response
+    })
+    .await
+}
+
+async fn timed(
+    (service, reason): (&'static str, &'static str),
+    span: Span,
+    work: impl Future<Output = Response>,
+) -> Response {
+    let start = Instant::now();
     let timing = Timing {
+        service,
         span: span.clone(),
         start,
         since: start,
         phase: Phase::Request,
-        reason: "unparsed",
+        reason,
         path: "undecided",
         outcome: "cancelled",
-        elapsed: [Duration::ZERO; Phase::UploadPack as usize + 1],
+        elapsed: [Duration::ZERO; PHASES],
         slabs: 0,
         wire_bytes: None,
     };
     let shared = Shared(Arc::new(Mutex::new(Some(timing))));
     let _finish = Finish(shared.clone());
-    FETCH
-        .scope(shared, async {
-            let response = work.await;
-            update(|timer| timer.outcome = "early_response");
-            response
-        })
-        .instrument(span)
-        .await
+    FETCH.scope(shared, work).instrument(span).await
 }
 
 fn update(change: impl FnOnce(&mut Timing)) {
@@ -223,15 +260,21 @@ mod tests {
             drop(response().await);
             let bytes = to_bytes(response().await.into_body(), 2).await.unwrap();
             assert_eq!(&bytes[..], b"ab");
+            trace_push(&headers, "push", async {
+                let work = inherit(async { reason("stacked_push") });
+                tokio::spawn(work.in_current_span()).await.unwrap();
+                Response::new(Body::empty())
+            })
+            .await;
         }
         .with_subscriber(subscriber)
         .await;
         let logs = std::fs::read_to_string(log.path()).unwrap();
         let events = logs
             .lines()
-            .filter(|line| line.contains("Git upload-pack timing"))
+            .filter(|line| line.contains("-pack timing"))
             .collect::<Vec<_>>();
-        assert_eq!(events.len(), 3, "{logs}");
+        assert_eq!(events.len(), 4, "{logs}");
         assert!(
             events[0].contains("cancelled") && events[0].contains("slabs=2"),
             "{logs}"
@@ -241,5 +284,8 @@ mod tests {
             events[2].contains("first_byte") && events[2].contains("edge-123"),
             "{logs}"
         );
+        for expected in ["Git receive-pack timing", "completed", "stacked_push"] {
+            assert!(events[3].contains(expected), "{logs}");
+        }
     }
 }

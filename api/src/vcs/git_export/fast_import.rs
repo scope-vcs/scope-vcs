@@ -1,4 +1,7 @@
-use super::{Anchor, Blobs, Content, InvalidAnchor, Plan, Planned, SYSTEM_IDENTITY};
+use super::{
+    Anchor, Blobs, Content, Edit, InvalidAnchor, Plan, Planned, SYSTEM_IDENTITY,
+    plan::existing_commit,
+};
 use crate::{
     error::ApiError,
     git::command::{
@@ -233,9 +236,14 @@ pub(super) fn import_blobs(
     Ok(imported.into_iter().flatten().collect())
 }
 
-pub(super) fn write_object(repo: &Path, kind: &str, body: &[u8]) -> Result<String, ApiError> {
+fn loose_object(kind: &str, body: &[u8]) -> Vec<u8> {
     let mut object = format!("{kind} {}\0", body.len()).into_bytes();
     object.extend_from_slice(body);
+    object
+}
+
+pub(super) fn write_object(repo: &Path, kind: &str, body: &[u8]) -> Result<String, ApiError> {
+    let object = loose_object(kind, body);
     let oid = hex::encode(Sha1::digest(&object));
     let dir = repo.join("objects").join(&oid[..2]);
     let path = dir.join(&oid[2..]);
@@ -363,17 +371,13 @@ fn existing_commits(repo: &Path, plan: &Plan) -> Result<BTreeMap<usize, String>,
         .collect())
 }
 
-fn bridge(
-    repo: &Path,
-    plan: &Plan,
-    (index, parent): (usize, &str),
-    tree: &str,
-) -> Result<String, ApiError> {
-    let (identity, time, message) = commit_text(&plan.commits[index]);
+pub(super) fn commit_anchor(commit: &Planned, parent: &str, tree: &str) -> Anchor {
+    let (identity, time, message) = commit_text(commit);
     let object = format!(
         "tree {tree}\nparent {parent}\nauthor {identity} {time} +0000\ncommitter {identity} {time} +0000\n\n{message}"
     );
-    write_object(repo, "commit", object.as_bytes())
+    let oid = hex::encode(Sha1::digest(loose_object("commit", object.as_bytes())));
+    Anchor { oid, object }
 }
 
 fn trees_of(
@@ -480,7 +484,11 @@ pub(super) fn materialize(
                 .ok_or_else(|| {
                     ApiError::internal_message("git fast-import lost a bridged commit")
                 })?;
-            known.insert(index, bridge(repo, plan, (index, &parent), tree)?);
+            let bridged = commit_anchor(&plan.commits[index], &parent, tree);
+            known.insert(
+                index,
+                write_object(repo, "commit", bridged.object.as_bytes())?,
+            );
         }
     }
     let stream = commit_stream(plan, blobs, &known, false);
@@ -497,6 +505,36 @@ pub(super) fn materialize(
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok((oids, invalid))
+}
+
+pub(super) fn tree_onto(
+    repo: &Path,
+    parent_oid: String,
+    (edits, blobs): (Vec<Edit>, &BTreeMap<ObjectId, String>),
+    timeout: Duration,
+) -> Result<String, ApiError> {
+    let parent = Anchor {
+        oid: parent_oid.clone(),
+        object: String::new(),
+    };
+    let scratch = existing_commit("refs/scope/pushed", &parent, None);
+    let mut plan = Plan::default();
+    let parent = plan.push(scratch);
+    let scratch = existing_commit("refs/scope/pushed", &Anchor::default(), None);
+    let index = plan.push(Planned {
+        parent: Some(parent),
+        content: Content::Edits(edits),
+        ..scratch
+    });
+    let known = BTreeMap::from([(parent, parent_oid)]);
+    let stream = commit_stream(&plan, blobs, &known, false);
+    let commits = import(repo, Cursor::new(stream), timeout)?;
+    commits
+        .get(&commit_mark(index))
+        .map(|commit| trees_of(repo, &[commit], timeout))
+        .transpose()?
+        .and_then(|trees| trees.into_values().next())
+        .ok_or_else(|| ApiError::internal_message("git fast-import lost a pushed tree"))
 }
 
 pub(super) fn parse_commit_batch(output: &[u8], count: usize) -> Result<Vec<String>, ApiError> {

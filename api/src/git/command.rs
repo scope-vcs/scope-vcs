@@ -3,6 +3,8 @@ use scope_git_process::{
     ProcessCancellation, ProcessLimits, STDERR_DIAGNOSTIC_BYTES, run_cancellable, truncated_stderr,
 };
 use std::{
+    fs::OpenOptions,
+    io::Write as _,
     path::Path as FsPath,
     process::{Command, ExitStatus, Output},
     time::Duration,
@@ -160,7 +162,14 @@ fn git_subcommand(command: &Command) -> &'static str {
 pub(crate) fn init_bare(repo: &FsPath, timeout: Duration) -> Result<(), ApiError> {
     let mut command = Command::new("git");
     command.args(["init", "--bare", "--quiet", "--initial-branch=main"]);
-    git_command_output_with_timeout(command.arg(repo), None, timeout).map(drop)
+    git_command_output_with_timeout(command.arg(repo), None, timeout)?;
+    let mut config = OpenOptions::new()
+        .append(true)
+        .open(repo.join("config"))
+        .map_err(ApiError::internal)?;
+    config
+        .write_all(b"[core]\n\tfsync = none\n")
+        .map_err(ApiError::internal)
 }
 
 pub(crate) fn git_command_output_with_timeout(

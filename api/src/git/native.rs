@@ -8,9 +8,11 @@ use crate::{
     error::ApiError,
     git::{
         command::git_is_ancestor,
-        fetch_timing,
+        fetch_timing::{self, Phase},
         github_main::GitHubMainRepo,
-        http_backend::{ReceivePackRun, git_receive_pack_advertisement, receive_pack},
+        http_backend::{
+            ReceivePackRun, git_receive_pack_advertisement, receive_pack, receive_pack_listing,
+        },
         run_blocking,
         upload::{
             AuthorizedGitRead, GitProtocol, git_advertisement_error, git_response,
@@ -21,8 +23,8 @@ use crate::{
     state::AppState,
     use_cases::request_base_publication::RequestBasePublicationHeaders,
     vcs::git_bridge::{
-        self, ExportedRepo, GitRead, MAIN_GIT_REF, NativeGitPusher, NativeGitReader,
-        REQUEST_GIT_REF_PREFIX, RequestRefs,
+        self, ExportedRepo, GitRead, MAIN_GIT_REF, NativeGitPusher, NativeGitReader, PushListing,
+        PushedCommit, REQUEST_GIT_REF_PREFIX, RequestRefs,
     },
 };
 use axum::{extract::Request, response::Response};
@@ -31,6 +33,7 @@ use scope_postgres::db::NativeGitCommit;
 use std::path::Path;
 
 const RECEIVE_RESULT: &str = "application/x-git-receive-pack-result";
+const RECEIVE_ADVERTISEMENT: &str = "application/x-git-receive-pack-advertisement";
 
 struct HeldExport {
     exported: ExportedRepo,
@@ -49,9 +52,9 @@ async fn export_read(
     view: &ViewId,
     wanted: GitRead,
 ) -> Result<HeldExport, ApiError> {
-    fetch_timing::phase(fetch_timing::Phase::Admission);
+    fetch_timing::phase(Phase::Admission);
     let permit = state.runtime_budgets.admit_native_vcs_read().await?;
-    fetch_timing::phase(fetch_timing::Phase::Request);
+    fetch_timing::phase(Phase::Request);
     let reader = NativeGitReader::new(read.source, read.viewer_user_id, view);
     let exported = git_bridge::export_for_read(state, &reader, wanted).await?;
     Ok(HeldExport {
@@ -111,11 +114,23 @@ pub(super) async fn upload_pack(
 
 pub(super) async fn receive_advertisement(state: AppState, pusher: NativeGitPusher) -> Response {
     let work = async move {
+        fetch_timing::phase(Phase::Admission);
         let receive = state.runtime_budgets.admit_receive_pack().await?;
         let read = state.runtime_budgets.admit_native_vcs_read().await?;
-        let wanted = (&RequestRefs::Editable, None);
-        let exported = git_bridge::export_for_push(&state, &pusher, wanted).await?;
+        let exported = match git_bridge::list_for_push(&state, &pusher).await? {
+            PushListing::Exported(exported) => exported,
+            PushListing::Current { refs, shallow } => {
+                fetch_timing::phase(Phase::ReceivePack);
+                return run_blocking(move || {
+                    let _permits = (receive, read);
+                    let body = receive_pack_listing(&refs, shallow.as_deref())?;
+                    Ok(git_response(RECEIVE_ADVERTISEMENT, body))
+                })
+                .await;
+            }
+        };
         let remote_user = pusher.user_id().to_string();
+        fetch_timing::phase(Phase::ReceivePack);
         run_blocking(move || {
             let _permits = (receive, read);
             let cgi = git_receive_pack_advertisement(exported.as_ref(), &remote_user)?;
@@ -145,8 +160,10 @@ async fn receive_push(
     pusher: &NativeGitPusher,
     request: Request,
 ) -> Result<Response, ApiError> {
+    fetch_timing::phase(Phase::Admission);
     let _receive = state.runtime_budgets.admit_receive_pack().await?;
     let _write = state.runtime_budgets.admit_native_vcs_write().await?;
+    fetch_timing::phase(Phase::Request);
     let selection = RequestBasePublicationHeaders::parse(request.headers())?;
     let input = ReceivePackBody::of(request)?;
     let timeout = state.runtime_budgets.git_command_timeout();
@@ -164,6 +181,7 @@ async fn receive_push(
     .await?;
     let wanted = (&refs, Some(commands.haves.as_slice()));
     let exported = git_bridge::export_for_push(state, pusher, wanted).await?;
+    fetch_timing::phase(Phase::ReceivePack);
     let cgi = receive_pack(
         state,
         ReceivePackRun {
@@ -223,6 +241,7 @@ async fn settle(
     let timeout = state.runtime_budgets.git_command_timeout();
     if update.refname == MAIN_GIT_REF {
         let old = update.old.clone();
+        fetch_timing::phase(Phase::Inspect);
         let change = run_blocking(move || {
             native_push::ensure_commit(&repo, &new)?;
             if let Some(old) = &old
@@ -248,6 +267,7 @@ async fn settle(
             Ok((change, first_commit))
         })
         .await?;
+        fetch_timing::phase(Phase::Metadata);
         return git_bridge::push_main(state, pusher, exported, change).await;
     }
     let branch = update
@@ -264,8 +284,8 @@ async fn settle(
         Some(selection) => &selection.base,
         None => &request.change()?.base,
     };
-    let parent = base.parent_request_id().map(str::to_string);
-    let parent = match parent {
+    let stacked_on = base.parent_request_id().map(str::to_string);
+    let parent = match stacked_on.clone() {
         Some(parent_id) => match exported.request_tips.get(&parent_id) {
             Some(tip) => Some(tip.clone()),
             None => return Err(git_bridge::unbuildable_parent(state, pusher, &parent_id).await),
@@ -297,7 +317,8 @@ async fn settle(
         .request_tips
         .get(&request.id)
         .map(|old| old.oid.clone());
-    let (base, change, kept) = run_blocking(move || {
+    fetch_timing::phase(Phase::Inspect);
+    let (base, mut change, kept) = run_blocking(move || {
         native_push::ensure_commit(&repo, &new)?;
         let base = native_push::merge_base(&repo, &tip, &new, timeout)?;
         let base = match (base, stacked_ref) {
@@ -333,6 +354,29 @@ async fn settle(
             None,
         ),
     };
+    let git_blobs = std::mem::take(&mut change.git_blobs);
+    let ops = change.ops.clone();
+    let building = git_bridge::pushed_tree(state, exported, &base, (ops, git_blobs));
     let pushed = (revision_base, change, kept);
-    git_bridge::push_request(state, pusher, request, pushed, selection).await
+    fetch_timing::phase(Phase::Metadata);
+    let saving = git_bridge::push_request(state, pusher, &request, pushed, selection);
+    let (tree, revision_id) = futures_util::future::join(building, saving).await;
+    let revision_id = revision_id?;
+    fetch_timing::phase(Phase::Materialize);
+    let remembered = async {
+        let pushed = PushedCommit {
+            revision_id,
+            parent_oid: base,
+            stacked_on,
+            tree: tree?,
+        };
+        git_bridge::remember_request_push(state, pusher, &request, pushed).await
+    };
+    if let Err(error) = remembered.await {
+        tracing::warn!(
+            error = error.operator_diagnostic(),
+            "the next ref listing rebuilds this pushed request"
+        );
+    }
+    Ok(())
 }

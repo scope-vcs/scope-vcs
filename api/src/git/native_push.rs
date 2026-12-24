@@ -22,7 +22,7 @@ const MAX_PUSH_BLOB_BYTES: usize = 48 * 1024 * 1024;
 const MAX_DIFF_BYTES: usize = 64 * 1024 * 1024;
 const MAX_OID_BYTES: usize = 1024;
 const MAX_PUSH_HAVES: usize = 1024;
-const ZERO_OID: &str = "0000000000000000000000000000000000000000";
+pub(super) const ZERO_OID: &str = "0000000000000000000000000000000000000000";
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const DEFAULT_MESSAGE: &str = "Push from Git";
 
@@ -525,10 +525,12 @@ pub(super) fn read_files(
     oids.dedup();
     let blobs = read_blobs(repo, &oids, timeout)?;
     let mut uploads = BTreeMap::new();
+    let mut git_blobs = BTreeMap::new();
     let mut ops = deletes;
     for (path, mode, oid) in upserts {
         let bytes = blobs.get(&oid).ok_or_else(malformed)?;
         let object_id = blob_id(bytes);
+        git_blobs.insert(object_id, oid);
         ops.push(DeltaOp::Upsert {
             path,
             mode,
@@ -543,6 +545,7 @@ pub(super) fn read_files(
             .into_iter()
             .map(|(object_id, bytes)| UploadedObject { object_id, bytes })
             .collect(),
+        git_blobs,
         message,
     })
 }

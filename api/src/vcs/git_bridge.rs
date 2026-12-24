@@ -21,12 +21,13 @@ use scope_domain::{
 };
 use scope_postgres::db::{GitReadSource, NativeGitCommit, NativeRequestRevision};
 use scope_product_analytics::EventSource;
-use scope_vcs::{DeltaOp, NativeRequestRevisionRequest, UploadedObject};
-use std::collections::BTreeSet;
+use scope_vcs::{DeltaOp, NativeRequestRevisionRequest, ObjectId, UploadedObject};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) use super::{write::MAX_MESSAGE_BYTES, write::MAX_OPS};
 pub(crate) use git_export::{
-    ExportedRepo, MAIN_GIT_REF, MainNegotiation, REQUEST_GIT_REF_PREFIX, ZoneSeqs,
+    ExportedRepo, MAIN_GIT_REF, MainNegotiation, PushListing, PushedTree, REQUEST_GIT_REF_PREFIX,
+    ZoneSeqs, pushed_tree,
 };
 
 const UNBUILDABLE_PARENT: &str =
@@ -71,6 +72,7 @@ impl NativeGitPusher {
 pub(crate) struct GitPushChange {
     pub(crate) ops: Vec<DeltaOp>,
     pub(crate) uploads: Vec<UploadedObject>,
+    pub(crate) git_blobs: BTreeMap<ObjectId, String>,
     pub(crate) message: String,
 }
 
@@ -401,6 +403,16 @@ pub(crate) async fn export_for_read(
     git_export::export_recorded(state, repo, &tips, Some(&haves)).await
 }
 
+pub(crate) async fn list_for_push(
+    state: &AppState,
+    pusher: &NativeGitPusher,
+) -> Result<PushListing, ApiError> {
+    fetch_timing::phase(Phase::Metadata);
+    let viewer = (&pusher.access, Some(pusher.user_id.as_str()));
+    let tips = request_tips(state, &pusher.repo, viewer, &RequestRefs::Editable).await?;
+    git_export::list_push_refs(state, &pusher.repo, tips).await
+}
+
 pub(crate) async fn export_for_push(
     state: &AppState,
     pusher: &NativeGitPusher,
@@ -504,14 +516,14 @@ pub(crate) async fn unbuildable_parent(
 pub(crate) async fn push_request(
     state: &AppState,
     pusher: &NativeGitPusher,
-    request: Request,
+    request: &Request,
     ((base_zone_seqs, base_revision_id), change, kept_old_tree): (
         (ZoneSeqs, Option<String>),
         GitPushChange,
         bool,
     ),
     selection: Option<&RequestBasePublicationHeaders>,
-) -> Result<(), ApiError> {
+) -> Result<String, ApiError> {
     if let Some(selection) = selection {
         let parent_version = match selection.base.parent_request_id() {
             Some(parent_id) => {
@@ -548,7 +560,40 @@ pub(crate) async fn push_request(
     };
     let selected = selection.map(|selection| selection.base.clone());
     let upload = (body, selected, kept_old_tree);
-    requests::upload_revision(state, author, upload, pusher.event_source)
-        .await
-        .map(drop)
+    let stored = requests::upload_revision(state, author, upload, pusher.event_source).await?;
+    Ok(stored.revision_id)
+}
+
+pub(crate) struct PushedCommit {
+    pub(crate) revision_id: String,
+    pub(crate) parent_oid: String,
+    pub(crate) stacked_on: Option<String>,
+    pub(crate) tree: PushedTree,
+}
+
+pub(crate) async fn remember_request_push(
+    state: &AppState,
+    pusher: &NativeGitPusher,
+    request: &Request,
+    pushed: PushedCommit,
+) -> Result<(), ApiError> {
+    let revision = state
+        .metadata
+        .native_vcs()
+        .request_revision(&request.id, &pushed.revision_id)
+        .await?;
+    let author_id = request.author_user_id.clone().unwrap_or_default();
+    let branch = request.change()?.branch_name.as_str();
+    let Some(tip) =
+        revision.and_then(|revision| RequestTip::for_branch(branch, author_id, revision))
+    else {
+        return Ok(());
+    };
+    git_export::remember_pushed(
+        state,
+        &pusher.repo,
+        &tip.stacked_on(pushed.stacked_on),
+        (&pushed.parent_oid, pushed.tree),
+    )
+    .await
 }

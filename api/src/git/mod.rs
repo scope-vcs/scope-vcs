@@ -95,10 +95,13 @@ pub(crate) async fn git_info_refs(
     };
     match query.service.as_deref() {
         Some(GIT_RECEIVE_PACK) => {
-            match crate::vcs::git_bridge::pusher(&state, &headers, &org, &repo, &view).await {
-                Ok(pusher) => native::receive_advertisement(state, pusher).await,
-                Err(error) => git_error_response(error),
-            }
+            fetch_timing::trace_push(&headers, "list", async {
+                match crate::vcs::git_bridge::pusher(&state, &headers, &org, &repo, &view).await {
+                    Ok(pusher) => native::receive_advertisement(state, pusher).await,
+                    Err(error) => git_error_response(error),
+                }
+            })
+            .await
         }
         Some(GIT_UPLOAD_PACK) => {
             let protocol = GitProtocol::of(&headers);
@@ -183,17 +186,20 @@ pub(crate) async fn git_receive_pack(
         Err(error) => return git_error_response(error),
     };
     let headers = request.headers().clone();
-    match crate::vcs::git_bridge::pusher(&state, &headers, &org, &repo, &view).await {
-        Ok(pusher) => native::receive(state, pusher, request).await,
-        Err(error) => git_error_response(error),
-    }
+    fetch_timing::trace_push(&headers, "push", async {
+        match crate::vcs::git_bridge::pusher(&state, &headers, &org, &repo, &view).await {
+            Ok(pusher) => native::receive(state, pusher, request).await,
+            Err(error) => git_error_response(error),
+        }
+    })
+    .await
 }
 
 async fn spawn_git_work(
     work: impl Future<Output = Result<Response, ApiError>> + Send + 'static,
     failure: &'static str,
 ) -> Response {
-    match tokio::spawn(work.in_current_span()).await {
+    match tokio::spawn(fetch_timing::inherit(work).in_current_span()).await {
         Ok(Ok(response)) => response,
         Ok(Err(error)) => git_error_response(error),
         Err(error) => git_error_response(ApiError::internal_message(format!("{failure}: {error}"))),
