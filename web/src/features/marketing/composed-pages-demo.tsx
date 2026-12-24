@@ -1,95 +1,157 @@
-import { ScopeMark } from '@/components/scope-logo'
-import { ArrowRight, ChevronRight, CircleCheck, CircleDashed, CircleX, FolderOpen, History, Sparkles } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { CircleCheck, CircleDashed, CircleX, GitMerge, RotateCw, Undo2 } from 'lucide-react'
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { folders, type Example, type FolderPath } from './example-repository'
 
-export type ComposedKind = 'request' | 'home'
+const pages = [
+  { id: 'request', label: 'Request' },
+  { id: 'home', label: 'Home' },
+] as const
 
-const captions: Record<ComposedKind, [string, string]> = {
-  request: ['Standard view', 'Author presentation'],
-  home: ['Standard home', 'Custom home'],
+const demos = { quickstart: QuickstartDemo, checkout: RetryDemo, limits: TokenBucket }
+
+export function ContributorPage({ example, merged, onMerge, onShare, shared }: {
+  example: Example
+  merged: boolean
+  onMerge: () => void
+  onShare: () => void
+  shared: readonly FolderPath[]
+}) {
+  const [page, setPage] = useState<(typeof pages)[number]['id']>('request')
+  const Demo = demos[example.id]
+  const visible = shared.includes(example.changed)
+  return (
+    <div className="landing-window">
+      <div className="landing-bar">
+        <span className="truncate font-mono text-xs text-muted-foreground">example/platform</span>
+        <Switch label="Page" onChange={setPage} options={pages} value={page} />
+      </div>
+      {page === 'home' && <CustomHome example={example} merged={merged} shared={shared} />}
+      {page === 'request' && (
+        <div className="landing-page">
+          <div>
+            <p className="text-[13px] text-muted-foreground">Request from the <span className="font-medium text-foreground">{example.person}</span></p>
+            <h3 className="mt-1.5 text-xl leading-snug font-semibold tracking-[-0.025em] text-balance">{example.ask}</h3>
+            {visible && <p className="mt-1.5 text-sm leading-6 text-pretty text-muted-foreground">{example.reply}</p>}
+          </div>
+          {visible ? (
+            <>
+              <Demo key={example.id} />
+              <div className="mt-auto flex items-center gap-4">
+                <Button className="h-10 px-4" onClick={onMerge} type="button" variant={merged ? 'secondary' : 'default'}>
+                  {merged ? <Undo2 aria-hidden /> : <GitMerge aria-hidden />} {merged ? 'Undo' : 'Merge'}
+                </Button>
+                <p className="text-sm text-success-strong" role="status">{merged && 'Merged'}</p>
+              </div>
+            </>
+          ) : (
+            <div className="flex flex-1 flex-col items-start justify-center gap-4 text-sm text-muted-foreground">
+              <p><code className="text-foreground">{example.changed}</code> is hidden from this view.</p>
+              <Button onClick={onShare} type="button" variant="secondary">Share {example.changed}</Button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
 }
 
-export function ComposedPagesDemo({ kind }: { kind: ComposedKind }) {
-  const [side, setSide] = useState<'standard' | 'composed'>('composed')
-  const crumb = kind === 'request' ? 'gateway  /  requests  /  #77' : 'gateway'
-  const [standardCaption, composedCaption] = captions[kind]
+function Switch<Value extends string>({ label, onChange, options, value }: {
+  label: string
+  onChange: (value: Value) => void
+  options: readonly { id: Value; label: string }[]
+  value: Value
+}) {
   return (
-    <div className="grid gap-x-6 gap-y-4 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
-      <div aria-label="Version" className="flex w-fit gap-1 rounded-md bg-secondary p-1 text-xs font-medium md:hidden" role="group">
-        {([['standard', standardCaption], ['composed', composedCaption]] as const).map(([value, label]) => (
-          <button
-            aria-pressed={side === value}
-            className="rounded-sm px-3 py-1.5 text-muted-foreground aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-(--shadow-card)"
-            key={value}
-            onClick={() => setSide(value)}
-            type="button"
-          >
-            {label}
-          </button>
+    <div aria-label={label} className="flex w-fit rounded-md bg-secondary p-0.5 text-xs font-medium" role="group">
+      {options.map(option => (
+        <button
+          aria-pressed={value === option.id}
+          className="min-h-8 rounded-sm px-3 text-muted-foreground hover:text-foreground aria-pressed:bg-border-strong aria-pressed:text-foreground"
+          key={option.id}
+          onClick={() => onChange(option.id)}
+          type="button"
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+const versions = [
+  { id: 'before', label: 'Before' },
+  { id: 'after', label: 'After' },
+] as const
+
+type Version = (typeof versions)[number]['id']
+
+function Step({ children, meta, ok }: { children: ReactNode; meta?: string; ok: boolean }) {
+  const Icon = ok ? CircleCheck : CircleX
+  return (
+    <li className="flex items-center gap-2.5 border-b border-border py-2.5 text-sm last:border-0">
+      <Icon aria-hidden className={`size-4 shrink-0 ${ok ? 'text-success-strong' : 'text-danger-strong'}`} />
+      {children}
+      {meta && <span className={`ml-auto text-xs ${ok ? 'text-muted-foreground' : 'text-danger-strong'}`}>{meta}</span>}
+    </li>
+  )
+}
+
+const maxAttempts = 3
+
+function RetryDemo() {
+  const [version, setVersion] = useState<Version>('after')
+  const [attempts, setAttempts] = useState(2)
+  const charges = version === 'after' ? 1 : attempts
+  const ok = charges === 1
+  return (
+    <div>
+      <div className="flex items-center justify-between gap-3">
+        <Switch label="Version" onChange={setVersion} options={versions} value={version} />
+        <Button onClick={() => setAttempts(attempts === maxAttempts ? 1 : attempts + 1)} size="sm" type="button" variant="secondary">
+          <RotateCw aria-hidden /> {attempts === maxAttempts ? 'Start over' : 'Retry'}
+        </Button>
+      </div>
+      <div aria-live="polite" className="mt-4 grid grid-cols-2 gap-4">
+        <Count label={attempts === 1 ? 'attempt' : 'attempts'} value={attempts} />
+        <Count label={ok ? 'charge' : 'charges'} tone={ok ? 'text-success-strong' : 'text-danger-strong'} value={charges} />
+      </div>
+      <ol className="mt-3 min-h-[7.75rem]">
+        {Array.from({ length: attempts }, (_, index) => index + 1).map(attempt => (
+          <Step key={attempt} meta={attempt === 1 ? 'Charged' : version === 'after' ? 'Same payment key' : 'Charged again'} ok={attempt === 1 || version === 'after'}>
+            Attempt {attempt}
+          </Step>
         ))}
-      </div>
-      <figure className={`flex min-w-0 flex-col ${side === 'composed' ? 'max-md:hidden' : ''}`}>
-        <figcaption className="mb-2 text-xs text-muted-foreground max-md:hidden">{standardCaption}</figcaption>
-        <Window crumb={crumb} dimmed>{kind === 'request' ? <StandardRequest /> : <StandardHome />}</Window>
-      </figure>
-      <ArrowRight aria-hidden className="mx-auto size-5 self-center text-muted-foreground max-md:hidden" />
-      <figure className={`flex min-w-0 flex-col ${side === 'standard' ? 'max-md:hidden' : ''}`}>
-        <figcaption className="mb-2 flex items-center gap-1.5 text-xs font-medium text-success-strong max-md:hidden">
-          <Sparkles aria-hidden className="size-3.5" />{composedCaption}
-        </figcaption>
-        <Window crumb={crumb} raised>{kind === 'request' ? <PresentedRequest /> : <CustomHome />}</Window>
-      </figure>
+      </ol>
     </div>
   )
 }
 
-function Window({ crumb, dimmed, raised, children }: { crumb: string; dimmed?: boolean; raised?: boolean; children: ReactNode }) {
+function Count({ label, tone = '', value }: { label: string; tone?: string; value: number }) {
   return (
-    <div className={`landing-mini-window flex-1 ${dimmed ? 'opacity-75' : ''}`} data-raised={raised ? true : undefined}>
-      <div className="landing-mini-bar"><span aria-hidden className="size-2 rounded-full bg-border-strong" />{crumb}</div>
-      <div className="landing-enter space-y-4 p-5 sm:p-6" key={crumb}>{children}</div>
+    <p className="flex items-baseline gap-2 text-sm text-muted-foreground">
+      <span className={`text-4xl leading-none font-semibold tracking-[-0.04em] tabular-nums ${tone || 'text-foreground'}`}>
+        <span className="landing-pop" key={value}>{value}</span>
+      </span>
+      {label}
+    </p>
+  )
+}
+
+function QuickstartDemo() {
+  const [version, setVersion] = useState<Version>('after')
+  const after = version === 'after'
+  return (
+    <div>
+      <Switch label="Version" onChange={setVersion} options={versions} value={version} />
+      <ol aria-live="polite" className="mt-3">
+        <Step ok>Create an account</Step>
+        {after && <Step ok>Create an API key</Step>}
+        <Step meta={after ? 'It ran' : 'Missing API key'} ok={after}>Run the example</Step>
+      </ol>
     </div>
   )
 }
-
-function PageTitle({ children }: { children: ReactNode }) {
-  return <h3 className="text-lg leading-snug font-semibold tracking-[-0.02em] text-balance">{children}</h3>
-}
-
-function RequestHeader() {
-  return (
-    <>
-      <PageTitle>Rate-limit API keys with a token bucket</PageTitle>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-xs">
-        <span className="flex items-center gap-1.5 font-medium text-success-strong"><CircleCheck aria-hidden className="size-3.5" />Ready to merge</span>
-        <span className="text-muted-foreground">7 checks passed</span>
-        <span className="ml-auto inline-flex h-7 items-center rounded-md bg-foreground px-3 font-medium text-background">Merge</span>
-      </div>
-    </>
-  )
-}
-
-function StandardRequest() {
-  return (
-    <>
-      <RequestHeader />
-      <div className="space-y-2 border-t border-border pt-4 text-[13px] leading-5 text-pretty">
-        <p>Replaces the fixed one-second window with a token bucket.</p>
-        <p>Each API key holds up to <strong>20 tokens</strong> and regains <strong>5 per second</strong>. A request spends one token. With none left, the gateway turns requests away until the bucket refills.</p>
-      </div>
-    </>
-  )
-}
-
-function PresentedRequest() {
-  return (
-    <>
-      <RequestHeader />
-      <TokenBucket />
-    </>
-  )
-}
-
 
 const capacity = 20
 const refillPerSecond = 5
@@ -171,7 +233,7 @@ function TokenBucket() {
   const status = bucketStatus(tokens, rate, limited)
   const over = rate > refillPerSecond
   return (
-    <div className="space-y-4 rounded-md border border-border p-4" ref={root}>
+    <div className="space-y-3" ref={root}>
       <div>
         <label className="flex items-baseline justify-between gap-3 text-xs" htmlFor="landing-request-rate">
           <span className="text-muted-foreground">Requests per second</span>
@@ -191,7 +253,7 @@ function TokenBucket() {
           type="range"
           value={rate}
         />
-        <div aria-hidden className="relative h-4 text-[10px] text-muted-foreground" data-optional>
+        <div aria-hidden className="relative h-4 text-[10px] text-muted-foreground">
           <span className="landing-range-mark flex flex-col items-center" style={{ '--at': (refillPerSecond - minRate) / (maxRate - minRate) } as CSSProperties}>
             <span className="h-1.5 w-px bg-border-strong" />refill
           </span>
@@ -226,109 +288,115 @@ function TokenBucket() {
   )
 }
 
+type Item = { title: string; state: 'done' | 'failed' | 'waiting'; meta?: string }
 
-function SectionHeading({ children, count }: { children: ReactNode; count?: number }) {
+const itemIcons = {
+  done: { Icon: CircleCheck, label: 'Done', tone: 'text-success-strong' },
+  failed: { Icon: CircleX, label: 'Failed', tone: 'text-danger-strong' },
+  waiting: { Icon: CircleDashed, label: 'Waiting', tone: 'text-muted-foreground' },
+}
+
+function HomeList({ items, title }: { items: readonly Item[]; title: string }) {
   return (
-    <div className="flex items-center gap-2 border-b border-border pb-1.5 text-xs font-semibold">
-      {children}{count !== undefined && <span className="font-normal text-muted-foreground">{count}</span>}
+    <section>
+      <h4 className="border-b border-border pb-1.5 text-xs font-semibold">{title}</h4>
+      <ul className="mt-1">
+        {items.map(({ meta, state, title: item }) => {
+          const { Icon, label, tone } = itemIcons[state]
+          return (
+            <li className="flex items-center gap-2 py-1.5 text-[13px]" key={item}>
+              <Icon aria-label={label} className={`size-3.5 shrink-0 ${tone}`} />
+              <span className="truncate">{item}</span>
+              {meta && <span className={`ml-auto shrink-0 text-xs ${state === 'failed' ? tone : 'text-muted-foreground'}`}>{meta}</span>}
+            </li>
+          )
+        })}
+      </ul>
+    </section>
+  )
+}
+
+type HomeProps = { merged: boolean; request: readonly Item[] }
+
+const homes = { quickstart: DocsHome, checkout: PaymentsHome, limits: OnCallHome }
+
+function CustomHome({ example, merged, shared }: { example: Example; merged: boolean; shared: readonly FolderPath[] }) {
+  const Home = homes[example.id]
+  const request: Item[] = shared.includes(example.changed)
+    ? [{ title: example.ask, state: merged ? 'done' : 'waiting', meta: merged ? 'Merged' : 'In review' }]
+    : []
+  return (
+    <div className="landing-page">
+      <p className="text-[13px] text-muted-foreground">Home for the <span className="font-medium text-foreground">{example.person}</span></p>
+      <Home merged={merged} request={request} />
+      <section className="mt-auto">
+        <h4 className="text-xs font-semibold">Folders</h4>
+        <ul className="mt-2 flex min-h-7 flex-wrap gap-1.5 font-mono text-xs">
+          {folders.filter(({ path }) => shared.includes(path)).map(({ path }) => (
+            <li className="rounded-md bg-secondary px-2.5 py-1.5" key={path}>{path}</li>
+          ))}
+          {!shared.length && <li className="py-1.5 font-sans text-muted-foreground">No folders shared</li>}
+        </ul>
+      </section>
     </div>
   )
 }
 
-function Row({ children, meta }: { children: ReactNode; meta?: string }) {
-  return (
-    <div className="flex items-baseline gap-3 py-1.5 text-xs">
-      {meta && <span className="w-12 shrink-0 text-[11px] text-muted-foreground">{meta}</span>}
-      <span className="min-w-0 truncate">{children}</span>
-    </div>
-  )
-}
-
-function NeedsMe({ items }: { items: string[] }) {
-  return (
-    <div>
-      <SectionHeading count={items.length}>Needs me</SectionHeading>
-      {items.map(item => <Row key={item}>{item}</Row>)}
-    </div>
-  )
-}
-
-function WhatChanged() {
-  return (
-    <div>
-      <SectionHeading>What changed</SectionHeading>
-      <Row meta="2h ago">Document the new limits</Row>
-      <Row meta="5h ago">Add a canary step to deploys</Row>
-    </div>
-  )
-}
-
-function StandardHome() {
-  const icon = 'flex size-9 items-center justify-center rounded-lg border border-border bg-card text-foreground'
+function DocsHome({ request }: HomeProps) {
   return (
     <>
-      <PageTitle>gateway</PageTitle>
-      <p className="text-[13px] leading-5">Public API gateway.</p>
-      <div aria-hidden className="grid grid-cols-3 justify-items-center text-[11px] text-muted-foreground">
-        <span className="flex flex-col items-center gap-1.5"><span className={icon}><FolderOpen className="size-4" /></span>48 files</span>
-        <span className="flex flex-col items-center gap-1.5"><span className="flex size-9 items-center justify-center rounded-lg bg-success"><ScopeMark className="size-4 bg-success-foreground" /></span>3 open requests</span>
-        <span className="flex flex-col items-center gap-1.5"><span className={icon}><History className="size-4" /></span>Updates</span>
+      <div className="rounded-lg bg-success-soft px-4 py-3">
+        <h3 className="text-xl font-semibold tracking-[-0.02em]">Release 2.4 ships Thursday</h3>
+        <p className="mt-0.5 text-[13px] text-success-strong">Finish the guides by Wednesday at 5pm.</p>
       </div>
-      <NeedsMe items={['Rate-limit API keys with a token bucket']} />
-      <WhatChanged />
-      <div className="flex items-center justify-between gap-3 text-xs">
-        <span className="inline-flex h-7 items-center gap-1.5 rounded-md bg-secondary px-2.5 font-medium">All requests <ArrowRight aria-hidden className="size-3" /></span>
-        <span className="flex items-center gap-1 text-muted-foreground"><ChevronRight aria-hidden className="size-3" />README</span>
-      </div>
+      <HomeList
+        items={[
+          ...request,
+          { title: 'Explain webhook signatures', state: 'done', meta: 'Merged' },
+          { title: 'Write the 2.4 release notes', state: 'waiting', meta: 'Not started' },
+        ]}
+        title="Guides for this release"
+      />
     </>
   )
 }
 
-const releaseStats = [
-  { value: 2, label: 'Need review', tone: 'text-foreground' },
-  { value: 1, label: 'Failing run', tone: 'text-danger-strong' },
-  { value: 5, label: 'Merged this week', tone: 'text-success-strong' },
-] as const
-
-const shipList = [
-  { item: 'Docs for the new limits', state: 'done' },
-  { item: 'Load test at 2× peak', state: 'done' },
-  { item: 'End-to-end tests', state: 'failed', meta: 'Failed' },
-  { item: 'Rate-limit API keys', state: 'waiting', meta: '#77 in review' },
-] as const
-
-function CustomHome() {
+function PaymentsHome({ request }: HomeProps) {
   return (
     <>
-      <PageTitle>gateway</PageTitle>
-      <div className="rounded-lg bg-success-soft px-4 py-3 text-success-strong">
-        <div className="flex items-center justify-between gap-3 text-[11px] font-semibold tracking-[0.12em] uppercase">
-          Release 2.4
-          <span className="rounded-full bg-success px-2 py-0.5 tracking-normal text-success-foreground normal-case">2 days left</span>
-        </div>
-        <div className="mt-1 text-xl font-semibold tracking-[-0.02em] text-foreground">Ships Thursday</div>
-        <div className="text-xs" data-optional>Main freezes Wednesday at 5pm.</div>
-      </div>
-      <div className="grid grid-cols-3 gap-2">
-        {releaseStats.map(({ value, label, tone }) => (
-          <div className="rounded-md border border-border px-2.5 py-2" key={label}>
-            <div className={`text-2xl leading-none font-semibold tabular-nums ${tone}`}>{value}</div>
-            <div className="mt-1 truncate text-[11px] text-muted-foreground">{label}</div>
-          </div>
-        ))}
-      </div>
       <div>
-        <SectionHeading>Ship list</SectionHeading>
-        {shipList.map(entry => (
-          <div className="flex items-center gap-2 py-1.5 text-xs max-md:py-1" key={entry.item}>
-            {entry.state === 'done' && <CircleCheck aria-label="Done" className="size-3.5 shrink-0 text-success-strong" />}
-            {entry.state === 'failed' && <CircleX aria-label="Failed" className="size-3.5 shrink-0 text-danger-strong" />}
-            {entry.state === 'waiting' && <CircleDashed aria-label="Waiting" className="size-3.5 shrink-0 text-muted-foreground" />}
-            <span className={entry.state === 'done' ? 'text-muted-foreground line-through decoration-border-strong' : ''}>{entry.item}</span>
-            {'meta' in entry && <span className={`ml-auto shrink-0 text-[11px] ${entry.state === 'failed' ? 'text-danger-strong' : 'text-muted-foreground'}`}>{entry.meta}</span>}
-          </div>
+        <h3 className="text-xl font-semibold tracking-[-0.02em]">Welcome to the payments work</h3>
+        <p className="mt-1 text-sm leading-6 text-pretty text-muted-foreground">Clone the repository, make your change, then send it as a request.</p>
+      </div>
+      <code className="block rounded-md bg-secondary px-3 py-2.5 text-xs">scope clone example/platform</code>
+      <HomeList items={[...request, { title: 'Show the card error next to the field', state: 'done', meta: 'Merged' }]} title="Your requests" />
+    </>
+  )
+}
+
+function OnCallHome({ merged, request }: HomeProps) {
+  const stats = [
+    { value: 1, label: 'Failing run', tone: 'text-danger-strong' },
+    { value: request.length && !merged ? 1 : 0, label: 'In review', tone: 'text-foreground' },
+    { value: request.length && merged ? 6 : 5, label: 'Merged this week', tone: 'text-success-strong' },
+  ]
+  return (
+    <>
+      <div className="grid grid-cols-3 gap-2">
+        {stats.map(({ label, tone, value }) => (
+          <p className="rounded-md border border-border px-3 py-2.5 text-xs text-muted-foreground" key={label}>
+            <span className={`mb-1 block text-3xl leading-none font-semibold tabular-nums ${tone}`}>{value}</span>{label}
+          </p>
         ))}
       </div>
+      <HomeList
+        items={[
+          { title: 'Nightly job retries', state: 'failed', meta: 'Failed 12m ago' },
+          { title: 'API tests', state: 'done', meta: 'Passed 1h ago' },
+        ]}
+        title="Runs"
+      />
+      {request.length > 0 && <HomeList items={request} title="Requests" />}
     </>
   )
 }
