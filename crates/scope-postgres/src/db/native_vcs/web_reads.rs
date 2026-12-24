@@ -216,10 +216,10 @@ pub(super) async fn zone_entries_at(
         .pg_all(
             "SELECT path, mode, object_id, size_bytes, deleted
              FROM (
-               SELECT DISTINCT ON (path) path, mode, object_id, size_bytes, deleted
+               SELECT DISTINCT ON (path COLLATE \"C\") path, mode, object_id, size_bytes, deleted
                FROM scope_vcs_path_versions
                WHERE repo_id = $1 AND zone_id = $2 AND zone_seq <= $3
-               ORDER BY path, zone_seq DESC
+               ORDER BY path COLLATE \"C\", zone_seq DESC
              ) AS version
              WHERE NOT deleted ORDER BY path COLLATE \"C\"",
             vec![

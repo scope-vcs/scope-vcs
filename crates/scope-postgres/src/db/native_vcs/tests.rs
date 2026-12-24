@@ -12,7 +12,7 @@ use scope_domain::{
     views::ViewId,
     views::ZoneId,
 };
-use scope_vcs::{ChangeId, CommittedZone, DeltaOp, FileMode, ZoneManifest, blob_id};
+use scope_vcs::{ChangeId, CommittedZone, DeltaOp, FileMode, ZoneEntry, ZoneManifest, blob_id};
 use sea_orm::ConnectionTrait;
 use std::collections::BTreeMap;
 
@@ -273,6 +273,51 @@ async fn native_vcs_commits_advance_each_zone_and_track_last_modified_paths() {
         vcs.inline_object_bytes(REPO, &wanted).await.unwrap(),
         BTreeMap::from([((zone("private"), blob_id(b"s1")), b"s1".to_vec())])
     );
+}
+
+#[tokio::test]
+async fn native_vcs_zone_entries_at_an_older_update_keep_byte_order_and_latest_versions() {
+    let store = store_with_repo().await;
+    let vcs = store.native_vcs();
+    let delete = |raw| DeltaOp::Delete { path: path(raw) };
+    let updates = [
+        vec![
+            upsert("/a.txt", b"a1"),
+            upsert("/a/b.txt", b"b1"),
+            upsert("/a-b.txt", b"c1"),
+            upsert("/ab.txt", b"d1"),
+            upsert("/B.txt", b"e1"),
+            upsert("/Z.txt", b"f1"),
+        ],
+        vec![
+            upsert("/a.txt", b"a2"),
+            delete("/a-b.txt"),
+            delete("/ab.txt"),
+        ],
+        vec![upsert("/a-b.txt", b"c3")],
+        vec![upsert("/a.txt", b"a4"), delete("/Z.txt")],
+    ];
+    for (head, ops) in (0..).zip(updates) {
+        vcs.commit(commit(vec![zone_commit("public", head, ops)], Vec::new()))
+            .await
+            .unwrap();
+    }
+
+    let entries = vcs.zone_entries_at(REPO, &zone("public"), 3).await.unwrap();
+    let expected = [
+        ("/B.txt", b"e1"),
+        ("/Z.txt", b"f1"),
+        ("/a-b.txt", b"c3"),
+        ("/a.txt", b"a2"),
+        ("/a/b.txt", b"b1"),
+    ]
+    .map(|(raw, contents)| ZoneEntry {
+        path: path(raw),
+        mode: FileMode::Regular,
+        object_id: blob_id(contents),
+        size_bytes: 2,
+    });
+    assert_eq!(entries, expected);
 }
 
 #[tokio::test]
