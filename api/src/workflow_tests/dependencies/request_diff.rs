@@ -110,6 +110,8 @@ async fn request_dependency_diff_reports_added_edges_and_new_crossings() {
     );
 
     assert_eq!(read(&blocked).await, ready);
+    seed(state, "move main", &[("src/other.ts", "export {};\n")]).await;
+    assert_eq!(read(&blocked).await, ready);
     set_test_file_zones(state, &[]).await;
     let relabeled = read(state).await;
     assert_eq!(finding_pairs(&relabeled["diff"]["new_crossings"]), []);
@@ -118,6 +120,13 @@ async fn request_dependency_diff_reports_added_edges_and_new_crossings() {
         .await;
     let updated = read(state).await;
     assert_eq!(updated["diff"]["head_commit_oid"], next.head_oid);
+    let (status, merged) = native.submit_and_merge(&request_id).await;
+    assert_eq!(status, StatusCode::OK, "{merged}");
+    assert_eq!(read(&blocked).await, updated);
+    native.prune_public().await;
+    let pruned = read(state).await;
+    assert_eq!(pruned["status"], "Unsupported");
+    assert!(pruned["diff"].is_null());
 
     let outsider = bearer_header_for("dependency_outsider", "dependency-outsider@example.com");
     let response = state.get(&uri, &outsider).expect(StatusCode::NOT_FOUND);
