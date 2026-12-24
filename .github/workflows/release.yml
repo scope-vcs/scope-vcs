@@ -182,7 +182,7 @@ jobs:
 
   backend:
     name: Backend validation
-    needs: [plan, policy, ops, dependency-advisories]
+    needs: plan
     if: needs.plan.outputs.backend_selected == 'true'
     uses: ./.github/workflows/scope-api-ci.yml
     with:
@@ -190,7 +190,7 @@ jobs:
 
   media-worker:
     name: Media worker image
-    needs: [plan, policy, ops, dependency-advisories]
+    needs: plan
     if: needs.plan.outputs.media_worker == 'true'
     permissions:
       contents: read
@@ -203,7 +203,7 @@ jobs:
 
   web:
     name: Web validation
-    needs: [plan, policy, ops, dependency-advisories]
+    needs: plan
     if: needs.plan.outputs.web == 'true'
     uses: ./.github/workflows/scope-web-ci.yml
     with:
@@ -211,7 +211,7 @@ jobs:
 
   cli:
     name: CLI validation
-    needs: [plan, policy, ops, dependency-advisories]
+    needs: plan
     if: needs.plan.outputs.cli_validation == 'true'
     uses: ./.github/workflows/scope-cli-build.yml
     with:
@@ -220,7 +220,7 @@ jobs:
 
   cli-macos:
     name: macOS CLI
-    needs: [plan, policy, ops, dependency-advisories]
+    needs: plan
     if: needs.plan.outputs.cli == 'true'
     uses: ./.github/workflows/scope-cli-build.yml
     with:
@@ -229,7 +229,7 @@ jobs:
 
   integration:
     name: Integration validation
-    needs: [plan, policy, ops, dependency-advisories]
+    needs: plan
     if: needs.plan.outputs.web == 'true' || needs.plan.outputs.cli_validation == 'true' || needs.plan.outputs.backend_selected == 'true'
     uses: ./.github/workflows/scope-integration-ci.yml
     with:
@@ -240,11 +240,12 @@ jobs:
 
   release-preparation:
     name: Prepare Railway artifacts
-    needs: [plan, backend, media-worker, web]
+    needs: [plan, policy, ops, dependency-advisories, backend, media-worker, web]
     if: >-
       !cancelled() &&
       github.ref == 'refs/heads/main' &&
-      needs.plan.result == 'success' &&
+      needs.plan.result == 'success' && needs.policy.result == 'success' &&
+      needs.ops.result == 'success' && needs.dependency-advisories.result == 'success' &&
       (needs.plan.outputs.backend_selected != 'true' || needs.backend.result == 'success') &&
       (needs.plan.outputs.media_worker != 'true' || needs.media-worker.result == 'success') &&
       (needs.plan.outputs.web != 'true' || needs.web.result == 'success') &&
@@ -265,7 +266,7 @@ jobs:
 
   cli-preparation:
     name: Attest CLI artifacts
-    needs: [plan, cli-tag, cli, cli-macos]
+    needs: [plan, policy, ops, dependency-advisories, cli-tag, cli, cli-macos]
     if: needs.plan.outputs.cli == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
