@@ -85,7 +85,7 @@ jobs:
         uses: ./.github/actions/install-rust
         with:
           toolchain: 1.100.0
-          cache-key: cli-checks
+          cache-key: cli-build-release-check-x86_64-unknown-linux-gnu
           workspace: cli
           save-cache: 'false'
 
