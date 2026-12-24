@@ -3,7 +3,7 @@ import test from 'node:test';
 import { retryMacRelease } from './retry-macos-release.mjs';
 
 const job = {
-  name: 'CLI validation / macOS Intel / native checks', labels: ['macos-15-intel'],
+  name: 'macOS CLI / macOS Intel / native checks', labels: ['macos-15-intel'],
   conclusion: 'cancelled', steps: [], runner_id: 0, check_run_url: 'https://api.github.com/repos/test/repo/check-runs/19',
 };
 const capacity = {
@@ -31,7 +31,7 @@ async function retries({ jobs = [job], annotations = [capacity], latest = run, m
 }
 
 test('retries the failed release jobs only when GitHub never assigned the Mac', async () => {
-  const appleSilicon = { ...job, name: 'Apple Silicon CLI / macOS Apple Silicon / native checks', labels: ['macos-26'] };
+  const appleSilicon = { ...job, name: 'macOS CLI / macOS Apple Silicon / native checks', labels: ['macos-26'] };
   const jobs = [job, appleSilicon, { conclusion: 'success' }, { conclusion: 'skipped' }];
   assert.deepEqual(await retries({ jobs }), [{ owner: 'test', repo: 'repo', run_id: 42 }]);
   assert.deepEqual(await retries({ annotations: [{ annotation_level: 'failure', message: 'Cancelled by user' }] }), []);
