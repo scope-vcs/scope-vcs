@@ -2,6 +2,7 @@ import { cn } from '@/lib/utils'
 import { clsx } from 'clsx'
 import { ChevronRight } from 'lucide-react'
 import {
+  memo,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -10,12 +11,14 @@ import {
   type CSSProperties,
   type ReactNode,
 } from 'react'
+import { flushSync } from 'react-dom'
 import type { AnsiTone, LogStyle } from './run-log-ansi'
 import { lineByNumber, visibleLogLines, type LogLine } from './run-log-lines'
 import { logLinePieces, type LogMatch } from './run-log-search'
 
 const LOG_LINE_HEIGHT_PX = 20
 const NO_MATCHES: readonly LogMatch[] = []
+const INHERITED_WRAP_CLASS = 'whitespace-pre-wrap break-words [overflow-wrap:anywhere]'
 
 const TONE_CLASS: Record<AnsiTone, string> = {
   black: 'text-muted-foreground',
@@ -65,6 +68,7 @@ export function RunLogText({
 }: RunLogTextProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const [openGroups, setOpenGroups] = useState<ReadonlySet<number>>(() => new Set())
+  const [printing, setPrinting] = useState(false)
   const forced = [currentMatch?.line, focus?.line, markedLine]
     .map((number) => (number === undefined || number === null ? null : lineByNumber(lines, number)?.group ?? null))
     .filter((group): group is number => group !== null)
@@ -75,6 +79,7 @@ export function RunLogText({
   )
   const blocks = useMemo(() => logBlocks(visibleLogLines(lines, shownGroups)), [lines, shownGroups])
   const eagerLines = [currentMatch?.line, focus?.line, markedLine]
+  const holdsEagerLine = (index: number) => blocks[index]?.lines.some((line) => eagerLines.includes(line.number)) ?? false
   const focusHere = focus !== null && lineByNumber(lines, focus.line) !== null
   const gutter = String(lines.at(-1)?.number ?? 1).length + 3
 
@@ -85,6 +90,17 @@ export function RunLogText({
     const frame = requestAnimationFrame(() => centerInScroller(line))
     return () => cancelAnimationFrame(frame)
   }, [focus])
+
+  useEffect(() => {
+    const updateMarksBeforePrint = () => flushSync(() => setPrinting(true))
+    const onPrinted = () => setPrinting(false)
+    window.addEventListener('beforeprint', updateMarksBeforePrint)
+    window.addEventListener('afterprint', onPrinted)
+    return () => {
+      window.removeEventListener('beforeprint', updateMarksBeforePrint)
+      window.removeEventListener('afterprint', onPrinted)
+    }
+  }, [])
 
   function toggleGroup(group: number) {
     setOpenGroups((current) => {
@@ -99,19 +115,20 @@ export function RunLogText({
   }
   return (
     <div
-      className={cn('overflow-x-auto py-1 font-mono text-xs leading-5 text-foreground', !wrap && 'whitespace-pre')}
+      className={cn('overflow-x-auto py-1 font-mono text-xs leading-5 text-foreground', wrap ? INHERITED_WRAP_CLASS : 'whitespace-pre')}
       ref={containerRef}
       style={{ '--log-gutter': `${gutter}ch` } as CSSProperties}
     >
       {blocks.map((block, index) => (
         <LogBlock
           currentMatch={currentMatch}
-          eager={(index === 0 && !focusHere) || block.lines.some((line) => eagerLines.includes(line.number))}
+          eager={(index === 0 && !focusHere) || holdsEagerLine(index)}
           key={block.start}
           lineId={lineId}
           lines={block.lines}
           markedLine={markedLine}
           matches={matches}
+          marksCanWait={!printing && !holdsEagerLine(index - 1) && !holdsEagerLine(index + 1)}
           onLinkLine={onLinkLine}
           onToggleGroup={toggleGroup}
           openGroups={shownGroups}
@@ -123,20 +140,19 @@ export function RunLogText({
   )
 }
 
-type LogBlockProps = Omit<RunLogTextProps, 'empty' | 'focus'> & {
-  eager: boolean
+type LogRowsProps = Omit<RunLogTextProps, 'empty' | 'focus' | 'wrap'> & {
   onToggleGroup: (group: number) => void
   openGroups: ReadonlySet<number>
 }
 
-function LogBlock({ eager, lines, wrap, ...rowProps }: LogBlockProps) {
+function LogBlock({ eager, marksCanWait, wrap, ...rowsProps }: LogRowsProps & { eager: boolean; marksCanWait: boolean; wrap: boolean }) {
+  const { lines } = rowsProps
   const blockRef = useRef<HTMLDivElement>(null)
   const [reached, setReached] = useState(eager)
+  const [skipped, setSkipped] = useState(false)
   if (eager && !reached) setReached(true)
-  const rendered = eager || reached
 
   useEffect(() => {
-    if (rendered) return
     const block = blockRef.current
     if (!block) return
     if (!('oncontentvisibilityautostatechange' in block)) {
@@ -144,11 +160,23 @@ function LogBlock({ eager, lines, wrap, ...rowProps }: LogBlockProps) {
       return
     }
     const onState = (event: Event) => {
-      if (!(event as Event & { skipped: boolean }).skipped) setReached(true)
+      const next = (event as Event & { skipped: boolean }).skipped
+      setSkipped(next)
+      if (!next) setReached(true)
     }
     block.addEventListener('contentvisibilityautostatechange', onState)
     return () => block.removeEventListener('contentvisibilityautostatechange', onState)
-  }, [rendered])
+  }, [])
+
+  useEffect(() => {
+    if (!reached || !skipped) return
+    const updateMarksBeforePaint = () => {
+      const box = blockRef.current?.getBoundingClientRect()
+      if (box && box.top < window.innerHeight && box.bottom > 0) flushSync(() => setSkipped(false))
+    }
+    document.addEventListener('scroll', updateMarksBeforePaint, { capture: true, passive: true })
+    return () => document.removeEventListener('scroll', updateMarksBeforePaint, { capture: true })
+  }, [reached, skipped])
 
   return (
     <div
@@ -157,15 +185,39 @@ function LogBlock({ eager, lines, wrap, ...rowProps }: LogBlockProps) {
       ref={blockRef}
       style={{ containIntrinsicBlockSize: `auto ${lines.length * LOG_LINE_HEIGHT_PX}px` }}
     >
-      {rendered ? (
-        <div>
-          {lines.map((line) => <LogRow key={line.number} line={line} wrap={wrap} {...rowProps} />)}
-        </div>
+      {eager || reached ? (
+        <LogRows {...rowsProps} skipped={skipped && !eager && marksCanWait} />
       ) : (
         <div style={{ height: lines.length * LOG_LINE_HEIGHT_PX }} />
       )}
     </div>
   )
+}
+
+type SkippableRowsProps = LogRowsProps & { skipped: boolean }
+
+const PROPS_SKIPPED_ROWS_CAN_WAIT_FOR: ReadonlySet<keyof SkippableRowsProps> = new Set([
+  'currentMatch',
+  'lineId',
+  'markedLine',
+  'matches',
+  'onLinkLine',
+  'onToggleGroup',
+  'openGroups',
+])
+
+const LogRows = memo(function LogRows({ lines, ...rowProps }: SkippableRowsProps) {
+  return (
+    <div>
+      {lines.map((line) => <LogRow key={line.number} line={line} {...rowProps} />)}
+    </div>
+  )
+}, rowsCanWait)
+
+function rowsCanWait(previous: SkippableRowsProps, next: SkippableRowsProps) {
+  return (Object.keys(next) as (keyof SkippableRowsProps)[]).every((key) => key === 'skipped'
+    || Object.is(previous[key], next[key])
+    || (next.skipped && PROPS_SKIPPED_ROWS_CAN_WAIT_FOR.has(key)))
 }
 
 function LogRow({
@@ -178,8 +230,7 @@ function LogRow({
   onToggleGroup,
   openGroups,
   times,
-  wrap,
-}: Omit<LogBlockProps, 'eager' | 'lines'> & { line: LogLine }) {
+}: Omit<LogRowsProps, 'lines'> & { line: LogLine }) {
   const id = lineId(line)
   const group = line.kind === 'group'
   const open = group && openGroups.has(line.number)
@@ -223,7 +274,7 @@ function LogRow({
         </span>
       ) : null}
       <span
-        className={clsx('min-w-0 pr-4', wrap ? 'whitespace-pre-wrap break-words [overflow-wrap:anywhere]' : 'whitespace-pre', group && 'cursor-pointer hover:text-foreground')}
+        className={clsx('min-w-0 pr-4', group && 'cursor-pointer hover:text-foreground')}
         onClick={group ? () => onToggleGroup(line.number) : undefined}
       >
         {pieces.map((piece) => (
