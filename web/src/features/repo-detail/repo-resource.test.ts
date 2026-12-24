@@ -9,7 +9,7 @@ import { homeResource, themeResource } from './repo-appearance-resources'
 import { parseHome } from './home-layout'
 import { resetViewerState } from '../../lib/viewer-state'
 import { SignInRequiredError } from '../../api/sign-in-required'
-import { repositoryDependencyClosureResource } from './repository-dependency-map-resources'
+import { repositoryDependencyClosureResource, repositoryRequestDependenciesResource } from './repository-dependency-map-resources'
 import { historyFeedResource } from '../history/history-resource-cache'
 import { repoContentCacheKey, repoContentResource } from './repo-content-cache'
 import { repoFileCacheKey, repoFileResource } from './repo-file-cache'
@@ -130,6 +130,32 @@ test('request changes target one request and leave latest repository activity re
   assert.equal(repositoryDependencyClosureResource.getSnapshot('viewer-a').stale, false)
   assert.equal(requestChangesResource.getSnapshot(requestChangesSelectionIdentity('viewer-a', 'one')).stale, false, 'discussion activity leaves revisions alone')
   assert.equal(requestAttachmentResource.getSnapshot(requestAttachmentResourceIdentity('viewer-a', 'one')).stale, false, 'attachment bindings publish their own event')
+})
+
+test('a finished main analysis leaves the request dependency diff loading, and a main change refreshes it', async () => {
+  seed()
+  repositoryRequestDependenciesResource.clear()
+  const key = repoResourceKey('viewer-a', 'request', 'one')
+  const diff = { status: 'Ready' as const, diff: null, error: null }
+  let finish = () => {}
+  let signal: AbortSignal | undefined
+  const loading = repositoryRequestDependenciesResource.ensure(key, '', (loadSignal) => {
+    signal = loadSignal
+    return new Promise((resolve) => { finish = () => resolve(diff) })
+  })
+  await Promise.resolve()
+  invalidate('viewer-a', event('DependenciesChanged'))
+  assert.equal(signal?.aborted, false)
+  assert.equal(repositoryDependencyClosureResource.getSnapshot('viewer-a').stale, true)
+  finish()
+  assert.equal(await loading, diff)
+  invalidate('viewer-a', event('DependenciesChanged'))
+  assert.equal(repositoryRequestDependenciesResource.getSnapshot(key).stale, false)
+  for (const reason of ['request-merged', 'push-received', 'config-applied']) {
+    repositoryRequestDependenciesResource.write(key, diff)
+    invalidate('viewer-a', event({ RepositoryChanged: { reason } }))
+    assert.equal(repositoryRequestDependenciesResource.getSnapshot(key).stale, true, reason)
+  }
 })
 
 test('refreshing a diff reloads the pages the reviewer opened with fresh cursors', async () => {
