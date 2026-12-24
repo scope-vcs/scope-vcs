@@ -71,6 +71,9 @@ pub(super) fn load_context_and_request_id(
     Ok((context, request_id))
 }
 
+pub(super) const REFRESH_FAILED: &str =
+    "refresh Scope Git remote failed; the request was not changed";
+
 pub(super) fn refresh_main_projection(
     git_repo: &GitRepo,
     target: &ScopeRemote,
@@ -98,8 +101,12 @@ fn fetch_main_projection(
         DEFAULT_SCOPE_BRANCH,
         bearer,
         None,
-        "refresh Scope Git remote failed; the request was not changed",
+        REFRESH_FAILED,
     )?;
+    fetched_main(git_repo, remote)
+}
+
+pub(super) fn fetched_main(git_repo: &GitRepo, remote: &str) -> anyhow::Result<String> {
     scope_remote_head_oid(git_repo, remote, DEFAULT_SCOPE_BRANCH)?
         .context("Scope main projection did not produce a local remote ref")
 }
