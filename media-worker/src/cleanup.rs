@@ -13,6 +13,7 @@ use scope_service_runtime::{random_hex, unix_now};
 use std::time::Duration;
 use tracing::Instrument as _;
 
+const CLEANUP_POLL_INTERVAL: Duration = Duration::from_secs(5);
 const EXPIRY_DISCOVERY_INTERVAL: Duration = Duration::from_secs(60);
 const _: () = assert!(MEDIA_PUT_TIMEOUT.as_secs() <= REQUEST_MEDIA_LATE_WRITE_GRACE_SECONDS);
 
@@ -28,7 +29,7 @@ pub(crate) async fn run(
         metadata: &metadata,
         storage: &storage,
         health: &health,
-        poll_interval: settings.poll_interval,
+        poll_interval: CLEANUP_POLL_INTERVAL,
     }
     .run(|| cleanup_next_job(&metadata, &storage, &settings, &health, &expiry_discovery))
     .await
