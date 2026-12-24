@@ -210,6 +210,7 @@ pub(crate) async fn request_dependency_diff(
     };
     let versions = active_extractor_versions();
     let request_base = &request.change()?.base;
+    let main_oid_if_diff_follows_main = main_oid.as_ref().filter(|_| !full);
     let key = Sha256::digest(
         serde_json::to_vec(&(
             incarnation,
@@ -219,7 +220,7 @@ pub(crate) async fn request_dependency_diff(
             &recorded.id,
             &recorded.base,
             &revision.head_oid,
-            &main_oid,
+            &main_oid_if_diff_follows_main,
             &seqs,
             repo_config,
             &versions,
@@ -289,7 +290,7 @@ pub(crate) async fn request_dependency_diff(
     };
     let inputs = DiffInputs {
         versions,
-        base_oid: match (&main_oid, stacked) {
+        base_oid: match (main_oid_if_diff_follows_main, stacked) {
             (Some(main_oid), false) => main_oid.clone(),
             _ => recorded.base.review_base_oid().to_owned(),
         },
@@ -297,7 +298,11 @@ pub(crate) async fn request_dependency_diff(
     };
     let cached_base = cached_dependency_graph(
         state,
-        main_graph.filter(|key| !stacked && main_oid.as_deref() == Some(key.head_oid.as_str())),
+        main_graph.filter(|key| {
+            !stacked
+                && main_oid.as_deref() == Some(key.head_oid.as_str())
+                && inputs.base_oid == key.head_oid
+        }),
     )
     .await?;
     let cancellation = ProcessCancellation::new();
