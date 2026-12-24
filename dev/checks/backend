@@ -7,7 +7,7 @@ export RUST_TEST_THREADS=4
 source dev/check-prereqs.sh
 case "${1:-all}" in
   all | api) check_postgres pg_dump pg_restore ;;
-  workspace | local-dev-features | smoke-seed-features) check_postgres ;;
+  workspace | api-features) check_postgres ;;
 esac
 
 lint() {
@@ -20,18 +20,16 @@ lint() {
 workspace() { cargo test --workspace --exclude api --locked; }
 api() { cargo test -p api --locked; }
 
-local-dev-features() { cargo test -p api --features local-dev --locked dev::; }
-
-smoke-seed-features() {
+api-features() {
   env -u SCOPE_OBJECT_ENCRYPTION_KEY -u SCOPE_BUCKET_ENDPOINT \
-    cargo test -p api --features smoke-seed --locked --lib smoke_seed::tests
+    cargo test -p api --features local-dev,smoke-seed --locked --lib -- dev:: smoke_seed::tests
 }
 
 case "${1:-all}" in
-  all) lint; workspace; api; local-dev-features; smoke-seed-features ;;
-  lint | workspace | api | local-dev-features | smoke-seed-features) "$1" ;;
+  all) lint; workspace; api; api-features ;;
+  lint | workspace | api | api-features) "$1" ;;
   *)
-    echo "usage: dev/checks/backend [all|lint|workspace|api|local-dev-features|smoke-seed-features]" >&2
+    echo "usage: dev/checks/backend [all|lint|workspace|api|api-features]" >&2
     exit 2
     ;;
 esac
