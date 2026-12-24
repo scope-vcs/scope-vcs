@@ -1,3 +1,5 @@
+mod git_validation;
+
 use crate::api::{
     ApiSession, AuthenticatedSession, Bearer, CliSessionRotation, cli_session_status,
     rotate_cli_session,
@@ -7,18 +9,19 @@ use anyhow::Context;
 #[cfg(any(target_os = "macos", windows))]
 use keyring_core::{Entry, Error as KeyringError};
 use reqwest::blocking::Client;
+use scope_api_contract::CliSessionStatusResponse;
 use scope_domain::account::cli_auth::{CLI_SESSION_TOKEN_SECRET_BYTES, CliSessionSecret};
+#[cfg(not(any(target_os = "macos", windows)))]
+use std::os::unix::fs::PermissionsExt;
 #[cfg(any(target_os = "macos", windows))]
 use std::sync::Once;
 use std::{
     env,
     ffi::OsString,
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     sync::Arc,
 };
-#[cfg(not(any(target_os = "macos", windows)))]
-use std::{io, os::unix::fs::PermissionsExt};
 
 #[cfg(any(target_os = "macos", windows))]
 const KEYCHAIN_SERVICE: &str = "scope-vcs";
@@ -36,6 +39,7 @@ pub(crate) trait SessionTokenSlots: Send + Sync {
     fn write(&self, slot: TokenSlot, token: &str) -> anyhow::Result<()>;
     fn delete(&self, slot: TokenSlot) -> anyhow::Result<()>;
     fn lock_rotation(&self) -> anyhow::Result<fs::File>;
+    fn validation_path(&self) -> anyhow::Result<PathBuf>;
 }
 
 struct OsSessionTokens {
@@ -67,6 +71,10 @@ impl SessionTokenSlots for OsSessionTokens {
 
     fn lock_rotation(&self) -> anyhow::Result<fs::File> {
         locked_file(&sessions_dir()?.join(format!("{}.lock", self.key(TokenSlot::Current))))
+    }
+
+    fn validation_path(&self) -> anyhow::Result<PathBuf> {
+        Ok(sessions_dir()?.join(format!("{}.validated", self.key(TokenSlot::Current))))
     }
 }
 
@@ -134,7 +142,8 @@ impl StoredCliSession {
     pub(crate) fn sign_out(&self) -> anyhow::Result<()> {
         let _rotation = self.tokens.lock_rotation()?;
         self.tokens.delete(TokenSlot::Pending)?;
-        self.tokens.delete(TokenSlot::Current)
+        self.tokens.delete(TokenSlot::Current)?;
+        self.forget_validation()
     }
 
     fn forget(&self, token: &str) -> anyhow::Result<()> {
@@ -192,6 +201,8 @@ impl StoredCliSession {
     }
 }
 
+pub(crate) use git_validation::git_session_token;
+
 pub(crate) fn cached_cli_session(
     client: &Client,
     api_url: &str,
@@ -205,20 +216,36 @@ fn validated_session(
     let Some(token) = credentials.stored_token()? else {
         return Ok(None);
     };
-    let Some(status) = cli_session_status(credentials.issued(&token))? else {
-        credentials.forget(&token)?;
+    Ok(
+        checked_status(&credentials, &token)?.map(|status| AuthenticatedSession {
+            credentials,
+            user: status.user,
+        }),
+    )
+}
+
+fn checked_status(
+    credentials: &StoredCliSession,
+    token: &str,
+) -> anyhow::Result<Option<CliSessionStatusResponse>> {
+    let Some(status) = cli_session_status(credentials.issued(token))? else {
+        credentials.forget(token)?;
         return Ok(None);
     };
     if status.token_rotation_due {
-        credentials.rotate(&token)?;
+        credentials.rotate(token)?;
         if !credentials.holds_token()? {
             return Ok(None);
         }
     }
-    Ok(Some(AuthenticatedSession {
-        credentials,
-        user: status.user,
-    }))
+    Ok(Some(status))
+}
+
+fn remove_if_present(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
 }
 
 fn new_session_token() -> anyhow::Result<String> {
@@ -300,14 +327,8 @@ fn write_token_entry(key: &str, session_token: &str) -> anyhow::Result<()> {
 
 #[cfg(not(any(target_os = "macos", windows)))]
 fn delete_token_entry(key: &str) -> anyhow::Result<()> {
-    let path = session_file_path(key)?;
-    match fs::remove_file(&path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => {
-            Err(error).with_context(|| session_file_error_context("delete Scope CLI session file"))
-        }
-    }
+    remove_if_present(&session_file_path(key)?)
+        .with_context(|| session_file_error_context("delete Scope CLI session file"))
 }
 
 #[cfg(any(target_os = "macos", windows))]
@@ -417,15 +438,15 @@ mod tests {
     use crate::{api::http_client_builder, test_support::TempDir};
     use std::{io::Write, net::TcpListener, sync::Mutex, thread};
 
-    const STATUS_DUE: &str = r#"{"user":{"id":"usr","handle":"owner","email":"owner@example.test","email_verified":true},"token_rotation_due":true}"#;
+    pub(super) const STATUS_DUE: &str = r#"{"user":{"id":"usr","handle":"owner","email":"owner@example.test","email_verified":true},"token_rotation_due":true}"#;
 
-    type Answer = Box<dyn FnOnce() -> Option<(u16, &'static str)> + Send>;
+    pub(super) type Answer = Box<dyn FnOnce() -> Option<(u16, &'static str)> + Send>;
 
-    fn answer(status: u16, body: &'static str) -> Answer {
+    pub(super) fn answer(status: u16, body: &'static str) -> Answer {
         Box::new(move || Some((status, body)))
     }
 
-    fn serve(answers: Vec<Answer>) -> (String, thread::JoinHandle<Vec<String>>) {
+    pub(super) fn serve(answers: Vec<Answer>) -> (String, thread::JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
@@ -449,7 +470,7 @@ mod tests {
         (format!("http://{address}"), server)
     }
 
-    fn bearer_of(request: &str) -> &str {
+    pub(super) fn bearer_of(request: &str) -> &str {
         let start = request
             .to_ascii_lowercase()
             .find("authorization: bearer ")
@@ -458,7 +479,7 @@ mod tests {
         request[start..].split("\r\n").next().unwrap()
     }
 
-    fn proposed_in(request: &str) -> String {
+    pub(super) fn proposed_in(request: &str) -> String {
         let body = request.split_once("\r\n\r\n").unwrap().1;
         serde_json::from_str::<serde_json::Value>(body).unwrap()["session_token"]
             .as_str()
@@ -466,14 +487,14 @@ mod tests {
             .to_string()
     }
 
-    struct MemorySlots {
+    pub(super) struct MemorySlots {
         current: Mutex<Option<String>>,
         pending: Mutex<Option<String>>,
         lock_dir: TempDir,
     }
 
     impl MemorySlots {
-        fn holding(token: &str) -> Arc<Self> {
+        pub(in crate::auth) fn holding(token: &str) -> Arc<Self> {
             Arc::new(Self {
                 current: Mutex::new(Some(token.to_string())),
                 pending: Mutex::new(None),
@@ -488,7 +509,7 @@ mod tests {
             }
         }
 
-        fn held(&self) -> (Option<String>, Option<String>) {
+        pub(in crate::auth) fn held(&self) -> (Option<String>, Option<String>) {
             (
                 self.slot(TokenSlot::Current).clone(),
                 self.slot(TokenSlot::Pending).clone(),
@@ -514,9 +535,13 @@ mod tests {
         fn lock_rotation(&self) -> anyhow::Result<fs::File> {
             locked_file(&self.lock_dir.path().join("rotation.lock"))
         }
+
+        fn validation_path(&self) -> anyhow::Result<PathBuf> {
+            Ok(self.lock_dir.path().join("validated"))
+        }
     }
 
-    fn process(api_url: &str, slots: &Arc<MemorySlots>) -> StoredCliSession {
+    pub(super) fn process(api_url: &str, slots: &Arc<MemorySlots>) -> StoredCliSession {
         StoredCliSession::with_slots(
             &http_client_builder().build().unwrap(),
             api_url,
