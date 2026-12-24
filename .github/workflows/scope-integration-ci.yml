@@ -19,6 +19,7 @@ on:
         required: false
 
 permissions:
+  actions: read
   contents: read
 
 env:
@@ -101,10 +102,13 @@ jobs:
 
   web-smoke:
     name: Seeded local stack browser smoke
-    needs: stack-build
-    if: inputs.run_web
+    if: >-
+      inputs.run_web &&
+      (github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     services:
       postgres: &postgres
         image: postgres:18.6@sha256:86c951e05bf56c93d95d397747fb8820ac76cc3bedb78f43abd83eedbe3666ae
@@ -162,10 +166,13 @@ jobs:
 
   cli-media:
     name: Seeded local stack CLI and media
-    needs: stack-build
-    if: inputs.run_cli || inputs.run_media_smoke
+    if: >-
+      (inputs.run_cli || inputs.run_media_smoke) &&
+      (github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     services:
       postgres: *postgres
     steps:
@@ -241,9 +248,9 @@ jobs:
 
   journey:
     name: Signed-in contribution journey
-    needs: [stack-build, journey-cli]
+    if: *same-repository-push
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     services:
       postgres: *postgres
     steps:

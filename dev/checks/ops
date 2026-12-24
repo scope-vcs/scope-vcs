@@ -22,6 +22,7 @@ node deploy/scripts/check-production-origins.mjs
 
 node --test \
   .github/scripts/retry-macos-release.test.mjs \
+  .github/scripts/wait-for-artifact.test.mjs \
   deploy/scripts/plan-production-deployment.test.mjs \
   deploy/scripts/release-history.test.mjs \
   deploy/scripts/preview-environment.test.mjs \
