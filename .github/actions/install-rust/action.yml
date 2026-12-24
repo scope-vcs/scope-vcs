@@ -64,7 +64,7 @@ runs:
         shared-key: ${{ inputs.cache-key }}
         workspaces: ${{ inputs.workspace }}
         cache-on-failure: ${{ inputs.cache-on-failure }}
-        save-if: ${{ inputs.save-cache == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+        save-if: ${{ inputs.save-cache == 'measure' || inputs.save-cache == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
 
     - name: Install sccache
       if: inputs.cache-key != ''
