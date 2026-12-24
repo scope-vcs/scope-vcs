@@ -96,6 +96,10 @@ jobs:
     needs: plan
     if: needs.plan.outputs.backend_selected == 'true'
     uses: ./.github/workflows/scope-api-ci.yml
+    with:
+      binaries_runner: >-
+        ${{ github.event.pull_request.head.repo.full_name == github.repository &&
+        github.actor != 'dependabot[bot]' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
 
   media-worker:
     name: Media worker image

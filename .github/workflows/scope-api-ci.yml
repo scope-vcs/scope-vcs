@@ -12,6 +12,10 @@ on:
       warm_cache:
         type: boolean
         default: false
+      binaries_runner:
+        description: Runner for the deployment binaries. Artifacts that ship must come from the default.
+        type: string
+        default: ubuntu-24.04
 
 permissions:
   contents: read
@@ -23,7 +27,7 @@ jobs:
 
   deployment-binaries:
     name: Build API deployment binaries
-    runs-on: ubuntu-24.04
+    runs-on: ${{ !inputs.build_release_artifact && inputs.binaries_runner || 'ubuntu-24.04' }}
     timeout-minutes: 20
     steps:
       - name: Checkout
