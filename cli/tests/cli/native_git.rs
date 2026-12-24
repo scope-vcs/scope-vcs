@@ -1,6 +1,11 @@
 use crate::support::*;
 use serde_json::json;
-use std::{fs, path::Path};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Read},
+    path::Path,
+    process::Stdio,
+};
 
 mod fake;
 #[cfg(unix)]
@@ -62,6 +67,41 @@ fn native_git_checkouts_pull_requests_and_push_main_without_push_intents() {
     assert_eq!(git_stdout(&work, ["rev-parse", "HEAD"]), exported);
     assert_eq!(config(&work, "branch.theirs.scopeRequestId"), "req_theirs");
     native.assert_native_only();
+}
+
+#[test]
+fn request_show_prints_the_request_before_the_import_check_finishes() {
+    let native = Native::start();
+    let work = native.checkout("work");
+    native.insert("mine", summary("mine", main_base(), "usr_test", "private"));
+    let mut show = native
+        .command(&work)
+        .args(["request", "show", "--request", "req_mine"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut output = BufReader::new(show.stdout.take().unwrap());
+    let mut first = String::new();
+    output.read_line(&mut first).unwrap();
+    assert!(first.contains("req_mine"), "{first}");
+
+    native.fake.finished_import_checks.add_permits(1);
+    let mut rest = String::new();
+    output.read_to_string(&mut rest).unwrap();
+    assert!(show.wait().unwrap().success());
+    assert!(
+        rest.ends_with(
+            "Imports: 1 new broken import\n  src/a.ts → internal/c.ts · hidden from Public\n"
+        ),
+        "{rest}"
+    );
+
+    native.fake.finished_import_checks.add_permits(1);
+    let shown = native.scope(&work, ["request", "show", "--request", "req_mine"]);
+    assert_eq!(
+        shown["result"]["dependencies"]["diff"]["new_crossing_count"],
+        1
+    );
 }
 
 #[test]

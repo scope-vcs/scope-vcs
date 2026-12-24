@@ -66,5 +66,5 @@ fn an_unreachable_import_check_is_reported_without_failing_the_request() {
         super::render::import_change_lines(&super::check_imports(api, target), &agent_views());
 
     assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(lines[0].starts_with("  imports: not checked"), "{lines:?}");
+    assert!(lines[0].starts_with("Imports: not checked"), "{lines:?}");
 }
