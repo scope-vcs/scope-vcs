@@ -10,6 +10,11 @@ repository = "https://github.com/adamblumoff/scope-vcs"
 default = []
 ts = ["dep:schemars", "dep:ts-rs"]
 
+[[bin]]
+name = "export-api-contract"
+path = "src/bin/export_api_contract.rs"
+required-features = ["ts"]
+
 [dependencies]
 scope_domain = { package = "scope-domain", path = "../scope-domain" }
 serde = { version = "1.0.228", features = ["derive"] }

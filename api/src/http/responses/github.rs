@@ -1,234 +1,35 @@
 use crate::github::GitHubRepository;
-use scope_api_contract::{GitHubCheckConclusion, GitHubCheckStatus, RequestActorSummaryResponse};
+use scope_api_contract::RequestActorSummaryResponse;
+pub(crate) use scope_api_contract::{
+    ConnectGitHubRepositoryRequest, GitHubAuthorizeRequest, GitHubAuthorizeResponse,
+    GitHubCatalogCheckResponse, GitHubCheckRunsResponse, GitHubCheckRunsVerdictResponse,
+    GitHubChecksResponse, GitHubConnectionDetailsResponse, GitHubConnectionResponse,
+    GitHubConnectionTestResponse, GitHubConnectionTestResultResponse, GitHubDisconnectionResponse,
+    GitHubIssueImportResponse, GitHubMainPublicationResponse, GitHubMainPushResponse,
+    GitHubMainSyncResponse, GitHubRepositoryResponse, GitHubReviewBotResponse,
+    GitHubRunImportResponse, GitHubSetupRequest, GitHubSetupResponse,
+    GitHubUnlistedReviewBotResponse, GitHubWorkflowJobLogResponse, GitHubWorkflowJobResponse,
+    GitHubWorkflowNamesResponse, GitHubWorkflowRunDetailResponse, GitHubWorkflowRunListResponse,
+    GitHubWorkflowRunResponse, GitHubWorkflowRunsResponse, GitHubWorkflowStepResponse,
+    GitHubWorkflowSummaryResponse, SetGitHubMainPublicationRequest, SetGitHubMainSyncRequest,
+    SetGitHubRequiredChecksRequest, SetGitHubReviewBotPullRequestsRequest,
+    SetGitHubReviewBotsRequest, SetGitHubReviewRequestCommentRequest,
+    SetGitHubRunImportCountRequest, StartGitHubIssueImportRequest,
+};
 use scope_domain::{
     github::check_catalog::{
         GitHubCatalogCheck, GitHubCheckCatalog, GitHubCheckRuns, GitHubWorkflowSummary,
     },
-    github::connection::{
-        GitHubConnectionStatus, GitHubDisconnectReason, GitHubRepositoryVisibility,
-    },
-    github::connection_test::{GitHubConnectionTestResult, GitHubConnectionTestStep},
-    github::import::GitHubImportState,
+    github::connection::{GitHubConnectionStatus, GitHubRepositoryVisibility},
+    github::connection_test::GitHubConnectionTestResult,
     github::issue_import::GitHubIssueImport,
     github::main_sync::GitHubMainSync,
     github::run_import::GitHubRunImport,
     github::workflow_jobs::GitHubWorkflowJob,
-    requests::{GitHubPush, GitHubPushState},
+    requests::GitHubPush,
     views::ViewId,
 };
 use scope_postgres::db::{GitHubConnectionRead, GitHubUnlistedReviewBot, GitHubWorkflowRunRead};
-use serde::{Deserialize, Serialize};
-
-response_enum!(GitHubImportStateResponse => GitHubImportState {
-    Queued, Running, Succeeded, Failed,
-});
-response_enum!(GitHubConnectionTestStepResponse => GitHubConnectionTestStep {
-    Installation, Repository, Permissions,
-});
-response_enum!(GitHubMainPushStateResponse => GitHubPushState {
-    Queued, Running, Succeeded, Failed,
-});
-response_enum!(GitHubDisconnectReasonResponse => GitHubDisconnectReason {
-    AppUninstalled, InstallationSuspended, RepositoryRemoved,
-});
-
-api_structs! {
-    Serialize GitHubConnectionResponse {
-        configured: bool,
-        connection: Option<GitHubConnectionDetailsResponse>,
-        required_checks: Vec<String>,
-        review_bots: Vec<GitHubReviewBotResponse>,
-        unlisted_review_bots: Vec<GitHubUnlistedReviewBotResponse>,
-        can_confirm_public: bool,
-        can_publish_main: bool,
-        run_import_count: u32,
-        run_import: Option<GitHubRunImportResponse>,
-        issue_import_default_view: Option<String>,
-        issue_import: Option<GitHubIssueImportResponse>,
-    }
-    Serialize GitHubIssueImportResponse {
-        state: GitHubImportStateResponse,
-        view: String,
-        imported_count: u32,
-        already_imported_count: u32,
-        skipped_count: u32,
-        error: Option<String>,
-        queued_at_unix: u64,
-        finished_at_unix: Option<u64>,
-    }
-    Deserialize StartGitHubIssueImportRequest { view: String }
-    Serialize GitHubRunImportResponse {
-        state: GitHubImportStateResponse,
-        run_count: u32,
-        imported_count: u32,
-        error: Option<String>,
-        queued_at_unix: u64,
-        finished_at_unix: Option<u64>,
-    }
-    Serialize GitHubConnectionTestResponse { results: Vec<GitHubConnectionTestResultResponse> }
-    Serialize GitHubConnectionTestResultResponse {
-        step: GitHubConnectionTestStepResponse,
-        passed: bool,
-        message: String,
-    }
-    Serialize GitHubCheckRunsResponse {
-        verdict: GitHubCheckRunsVerdictResponse,
-        reason: Option<String>,
-    }
-    Serialize GitHubChecksResponse {
-        workflows: Vec<GitHubWorkflowSummaryResponse>,
-        checks: Vec<GitHubCatalogCheckResponse>,
-    }
-    Serialize GitHubWorkflowSummaryResponse {
-        path: String,
-        name: String,
-        runs: GitHubCheckRunsResponse,
-        triggers: Vec<String>,
-        runtime_named_jobs: Vec<String>,
-    }
-    Serialize GitHubCatalogCheckResponse {
-        name: String,
-        workflow_path: Option<String>,
-        runs: Option<GitHubCheckRunsResponse>,
-        required_on_github: bool,
-        reported_on_main: bool,
-    }
-    Serialize GitHubWorkflowRunsResponse {
-        configured: bool,
-        github: Option<GitHubWorkflowRunListResponse>,
-    }
-    Serialize GitHubWorkflowRunListResponse {
-        actions_url: String,
-        workflow_runs: Vec<GitHubWorkflowRunResponse>,
-        next_cursor: Option<String>,
-    }
-    Serialize GitHubWorkflowNamesResponse { workflows: Vec<String> }
-    Serialize GitHubWorkflowRunResponse {
-        id: u64,
-        workflow_name: String,
-        branch: Option<String>,
-        head_oid: String,
-        event: String,
-        status: GitHubCheckStatus,
-        conclusion: Option<GitHubCheckConclusion>,
-        html_url: String,
-        run_started_at_unix: Option<u64>,
-        updated_at_unix: u64,
-        request_id: Option<String>,
-    }
-    Serialize GitHubWorkflowRunDetailResponse {
-        run: GitHubWorkflowRunResponse,
-        jobs: Vec<GitHubWorkflowJobResponse>,
-        jobs_not_read_yet: bool,
-        opening_job_id: Option<u64>,
-        opening_job_log: Option<GitHubWorkflowJobLogResponse>,
-    }
-    Serialize GitHubWorkflowJobResponse {
-        id: u64,
-        name: String,
-        status: GitHubCheckStatus,
-        conclusion: Option<GitHubCheckConclusion>,
-        started_at_unix: Option<u64>,
-        completed_at_unix: Option<u64>,
-        html_url: String,
-        steps: Vec<GitHubWorkflowStepResponse>,
-    }
-    Serialize GitHubWorkflowStepResponse {
-        number: u32,
-        name: String,
-        status: GitHubCheckStatus,
-        conclusion: Option<GitHubCheckConclusion>,
-        started_at_unix: Option<u64>,
-        completed_at_unix: Option<u64>,
-    }
-    Deserialize SetGitHubRunImportCountRequest { count: u32 }
-    Serialize GitHubReviewBotResponse { login: String, required: bool }
-    Serialize GitHubUnlistedReviewBotResponse {
-        login: String,
-        avatar_url: Option<String>,
-        review_count: u64,
-        pull_request_count: u64,
-        last_skipped_at_unix: u64,
-    }
-    Deserialize SetGitHubReviewBotsRequest { bots: Vec<GitHubReviewBotRequest> }
-    Deserialize GitHubReviewBotRequest { login: String, required: bool }
-    Deserialize SetGitHubReviewBotPullRequestsRequest { enabled: bool }
-    Deserialize SetGitHubReviewRequestCommentRequest { comment: String }
-    Deserialize SetGitHubRequiredChecksRequest { names: Vec<String> }
-    Serialize GitHubConnectionDetailsResponse {
-        github_full_name: String,
-        github_url: String,
-        connected_by: Option<RequestActorSummaryResponse>,
-        connected_at_unix: u64,
-        disconnected: Option<GitHubDisconnectionResponse>,
-        public_on_github: bool,
-        public_confirmed: bool,
-        open_review_bot_pull_requests: bool,
-        review_request_comment: Option<String>,
-        main_publication: GitHubMainPublicationResponse,
-        main_sync: Option<GitHubMainSyncResponse>,
-    }
-    Serialize GitHubMainPublicationResponse {
-        enabled: bool,
-        latest: Option<GitHubMainPushResponse>,
-    }
-    Serialize GitHubMainPushResponse {
-        state: GitHubMainPushStateResponse,
-        commit_oid: String,
-        error: Option<String>,
-        updated_at_unix: u64,
-    }
-    Deserialize SetGitHubMainPublicationRequest { enabled: bool }
-    Serialize GitHubMainSyncResponse {
-        state: GitHubImportStateResponse,
-        error: Option<String>,
-        conflict_request_id: Option<String>,
-        finished_at_unix: Option<u64>,
-    }
-    Deserialize SetGitHubMainSyncRequest { enabled: bool }
-    Serialize GitHubDisconnectionResponse { reason: GitHubDisconnectReasonResponse, at_unix: u64 }
-    Serialize GitHubAuthorizeResponse { authorize_url: String }
-    Deserialize GitHubSetupRequest { state: String, code: String }
-    Serialize GitHubSetupResponse {
-        owner_handle: String,
-        repo_name: String,
-        repositories: Vec<GitHubRepositoryResponse>,
-        install_url: String,
-        grant: String,
-        run_import_count: u32,
-    }
-    Serialize GitHubRepositoryResponse { id: u64, full_name: String, private: bool }
-    Deserialize ConnectGitHubRepositoryRequest {
-        grant: String,
-        github_repository_id: u64,
-        #[serde(default)] acknowledge_public: bool,
-        run_import_count: u32,
-    }
-}
-
-response_enum!(GitHubCheckRunsVerdictResponse { Yes, Maybe, No });
-
-#[derive(Debug, Serialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-#[cfg_attr(feature = "type-export", ts(tag = "state", rename_all = "snake_case"))]
-pub(crate) enum GitHubWorkflowJobLogResponse {
-    Kept {
-        text: String,
-        truncated: bool,
-        fetched: bool,
-    },
-    Expired,
-    NotRun,
-    Pending,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-pub(crate) struct GitHubAuthorizeRequest {
-    #[serde(default)]
-    pub(crate) web_origin: Option<String>,
-}
 
 pub(crate) fn github_connection_test_response(
     results: Vec<GitHubConnectionTestResult>,

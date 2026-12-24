@@ -1,10 +1,16 @@
 mod visibility_requests;
 pub use visibility_requests::*;
+mod github;
+mod repo_collaboration;
+mod repo_content;
 mod request_asks;
 mod request_discussion_anchors;
 mod request_discussion_authors;
 mod request_links;
 mod request_stacks;
+pub use github::*;
+pub use repo_collaboration::*;
+pub use repo_content::*;
 pub use request_asks::*;
 pub use request_discussion_anchors::*;
 pub use request_discussion_authors::*;

@@ -29,6 +29,4 @@ pub(crate) mod request_state;
 pub(crate) mod requests;
 pub(crate) mod responses;
 pub(crate) mod themes;
-#[cfg(feature = "type-export")]
-pub(crate) mod type_exports;
 pub(crate) mod visibility;

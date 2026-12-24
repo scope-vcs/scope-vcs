@@ -8,7 +8,7 @@ import standaloneCode from 'ajv/dist/standalone/index.js'
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const repoRoot = path.resolve(webRoot, '..')
-const apiManifest = path.join(repoRoot, 'api', 'Cargo.toml')
+const contractManifest = path.join(repoRoot, 'crates', 'scope-api-contract', 'Cargo.toml')
 const typesPath = process.env.SCOPE_API_TS_EXPORT_PATH
   ?? path.join(webRoot, 'src', 'api', 'types.generated.ts')
 const validatorsPath = process.env.SCOPE_API_VALIDATOR_EXPORT_PATH
@@ -26,8 +26,8 @@ async function generateApiContract() {
       'cargo',
       [
         'run',
-        '--manifest-path', apiManifest,
-        '--features', 'type-export',
+        '--manifest-path', contractManifest,
+        '--features', 'ts',
         '--bin', 'export-api-contract',
       ],
       {
