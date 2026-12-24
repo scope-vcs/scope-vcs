@@ -2,7 +2,7 @@ import type {
   RepositoryDependencyCheckStatus,
   RepoSummaryResponse,
 } from '../../api/types.generated'
-import { createRepoResource } from './repo-resource'
+import { createRepoResource, type RepoTopic } from './repo-resource'
 import { onViewerChange } from '../../lib/viewer-state'
 import { repoResourceScope } from './repo-resource-scope'
 
@@ -20,11 +20,13 @@ export function isUnfinishedDependencyStatus(status: RepositoryDependencyCheckSt
 export function createRepositoryDependencyResource<
   T extends DependencyStatusResponse = DependencyStatusResponse,
 >({
+  invalidatedBy = ['content', 'dependencies'],
   maxEntries = 16,
   retainsAcrossChanges = true,
   schedulePoll = browserPollScheduler,
   shouldPoll = (value: T) => isUnfinishedDependencyStatus(value.status),
 }: {
+  invalidatedBy?: readonly RepoTopic[]
   maxEntries?: number
   retainsAcrossChanges?: boolean
   schedulePoll?: PollScheduler
@@ -32,7 +34,7 @@ export function createRepositoryDependencyResource<
 } = {}) {
   const polls = new Map<string, () => void>()
   const cache = createRepoResource<T>({
-    invalidatedBy: ['content', 'dependencies'],
+    invalidatedBy,
     forgetsOnChange: !retainsAcrossChanges,
     dropsValueOn: () => !retainsAcrossChanges,
     onInvalidate: stopPoll,

@@ -44,7 +44,7 @@ export const repositoryDependencyReachabilityResource =
   createRepositoryDependencyResource<RepositoryDependencyReachabilityResponse>({ maxEntries: 4 })
 
 export const repositoryRequestDependenciesResource =
-  createRepositoryDependencyResource<RepositoryRequestDependencyDiffResponse>({ maxEntries: 32 })
+  createRepositoryDependencyResource<RepositoryRequestDependencyDiffResponse>({ invalidatedBy: ['content'], maxEntries: 32 })
 
 export const repositoryDependencyWhatIfResource =
   createRepositoryDependencyResource<RepositoryVisibilityWhatIfResponse>({ maxEntries: 16 })
