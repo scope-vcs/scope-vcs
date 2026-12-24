@@ -9,7 +9,7 @@ for attempt in 1 2; do
   if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then
     depth=(--unshallow)
   fi
-  if timeout --kill-after=5s 45s git fetch --no-tags --no-recurse-submodules --no-auto-maintenance \
+  if timeout --kill-after=5s 45s git fetch --filter=blob:none --no-tags --no-recurse-submodules --no-auto-maintenance \
     "${depth[@]}" origin "$checkout_sha" "$head_sha" +refs/heads/main:refs/remotes/origin/main; then
     exit 0
   fi
