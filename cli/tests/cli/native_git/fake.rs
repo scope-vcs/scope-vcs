@@ -46,6 +46,8 @@ pub(super) struct Fake {
     pub(super) config: Arc<Mutex<Value>>,
     pub(super) seen: Arc<Mutex<Vec<String>>>,
     pub(super) reject_reparent: Arc<Mutex<bool>>,
+    pub(super) fail_state: Arc<Mutex<bool>>,
+    pub(super) evaluating_checks: Arc<Mutex<bool>>,
     pub(super) finished_import_checks: Arc<Semaphore>,
     exports: Arc<Mutex<Exports>>,
 }
@@ -89,7 +91,7 @@ pub(super) fn summary(name: &str, base: Value, author: &str, view: &str) -> Valu
 }
 
 fn checks(id: &str) -> Value {
-    json!({"request_id": id, "head_oid": NATIVE_HEAD, "state": "started", "message": null, "outcome": "pending", "checks": [], "can_approve": false, "github_push": null, "changes_github_workflows": false, "changes_build_scripts": false, "private_request_on_public_github": false, "review_bots": [], "review_bots_enforced": false, "mergeability": {"status": "ChecksPending", "current_main_oid": NATIVE_HEAD, "request_head_oid": NATIVE_HEAD, "reason": null}})
+    json!({"request_id": id, "head_oid": NATIVE_HEAD, "state": "started", "message": null, "outcome": "pending", "checks": [], "can_approve": false, "github_push": {"state": "sending", "branch": format!("scope/requests/{id}"), "error": null}, "changes_github_workflows": false, "changes_build_scripts": false, "private_request_on_public_github": false, "review_bots": [], "review_bots_enforced": false, "mergeability": {"status": "ChecksPending", "current_main_oid": NATIVE_HEAD, "request_head_oid": NATIVE_HEAD, "reason": null}})
 }
 
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
@@ -385,6 +387,7 @@ async fn start(State(fake): State<Fake>, Json(body): Json<Value>) -> Json<Value>
 }
 
 async fn show(State(fake): State<Fake>, UriPath(reference): UriPath<String>) -> Response {
+    fake.record("GET request".into());
     match fake.find(&reference) {
         Some(request) => Json(request_detail(request)).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
@@ -392,11 +395,20 @@ async fn show(State(fake): State<Fake>, UriPath(reference): UriPath<String>) -> 
 }
 
 async fn request_state(State(fake): State<Fake>, UriPath(id): UriPath<String>) -> Response {
+    fake.record("GET state".into());
+    if *fake.fail_state.lock().unwrap() {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    let mut checks = checks(&id);
+    if std::mem::take(&mut *fake.evaluating_checks.lock().unwrap()) {
+        checks["state"] = Value::Null;
+        checks["github_push"] = Value::Null;
+    }
     match fake.find(&id).filter(|request| request["id"] == id) {
         Some(request) => Json(json!({
             "viewer": null,
             "detail": request_detail(request),
-            "checks": checks(&id),
+            "checks": checks,
             "auto_merge": {"request_id": id, "revision_id": null, "head_oid": null, "intent": null, "waiting_reason": null, "can_enable": false, "can_cancel": false},
         }))
         .into_response(),
@@ -410,7 +422,11 @@ async fn revisions(UriPath(reference): UriPath<String>) -> Json<Value> {
     )
 }
 
-async fn request_checks(UriPath(reference): UriPath<String>) -> Json<Value> {
+async fn request_checks(
+    State(fake): State<Fake>,
+    UriPath(reference): UriPath<String>,
+) -> Json<Value> {
+    fake.record("GET checks".into());
     Json(checks(&reference))
 }
 
@@ -480,6 +496,7 @@ async fn git_route(
         if receives {
             fake.select_base(&selection, &parent_head);
             fake.sync();
+            fake.record("push".into());
         }
         output
     })
@@ -499,6 +516,8 @@ impl Native {
             config: Arc::new(Mutex::new(config_json())),
             seen: Arc::default(),
             reject_reparent: Arc::default(),
+            fail_state: Arc::default(),
+            evaluating_checks: Arc::default(),
             finished_import_checks: Arc::new(Semaphore::new(0)),
             exports: Arc::default(),
         };
@@ -642,6 +661,12 @@ impl Native {
 
     pub(super) fn scope_error<const N: usize>(&self, dir: &Path, args: [&str; N]) -> Value {
         scope_json_error(self.server.command(dir).arg("--json").args(args))
+    }
+
+    pub(super) fn calls_after_push(&self) -> Vec<String> {
+        let seen = self.fake.seen.lock().unwrap();
+        let pushed = seen.iter().rposition(|entry| entry == "push").unwrap();
+        seen[pushed + 1..].to_vec()
     }
 
     pub(super) fn assert_native_only(&self) {

@@ -106,15 +106,15 @@ pub(super) fn start_request_branch(
     store_request_metadata(git_repo, &branch, &context, &response.request)
         .map_err(|error| recover("save_local_metadata", error))?;
     let request_head_oid = head_oid(git_repo).map_err(|error| recover("read_local_head", error))?;
-    native_git::publish_start(
+    let detail = native_git::publish_start(
         git_repo,
         api,
         &context,
         &response.request,
         (&branch, &base_oid, &request_head_oid),
     )
-    .map_err(|error| recover("push_request_head", error))?;
-    let detail = get_request(api, api_target(&context, &response.request.id)).map_err(|error| {
+    .map_err(|error| recover("push_request_head", error))?
+    .map_err(|error| {
         recovery::request_partial(
             &context,
             &response.request,
@@ -186,7 +186,7 @@ pub(super) fn push_request_branch(
         )
         .into());
     }
-    native_git::push_revision(
+    let pushed = native_git::push_revision(
         git_repo,
         api,
         &context,
@@ -196,10 +196,13 @@ pub(super) fn push_request_branch(
     let recover = |stage, error| {
         recovery::request_partial(&context, &detail.request, &branch, stage, true, error)
     };
-    let detail = get_request(api, api_target(&context, &request_id))
-        .map_err(|error| recover("refresh_request", error))?;
-    let checks = crate::api::request_checks(api, api_target(&context, &request_id))
-        .map_err(|error| recover("refresh_request", error))?;
+    let crate::api::RequestStateResponse {
+        detail, mut checks, ..
+    } = pushed.map_err(|error| recover("refresh_request", error))?;
+    if checks.state.is_none() && !crate::execution::json() {
+        checks = crate::api::request_checks(api, api_target(&context, &detail.request.id))
+            .map_err(|error| recover("refresh_request", error))?;
+    }
     let mut human_lines = repo_access_lines(&context.repo);
     human_lines.extend(request_detail_lines(&detail, &context.views));
     human_lines.extend(super::render::github_delivery_lines(&checks));

@@ -312,6 +312,43 @@ fn native_git_requests_push_to_request_refs_with_revision_guards() {
 }
 
 #[test]
+fn request_pushes_load_the_request_once_after_they_land() {
+    let native = Native::start();
+    let work = native.checkout("work");
+    native.scope(&work, ["request", "start", "feature"]);
+    let push = |contents: &str, evaluating: bool| {
+        commit(&work, "feature.txt", contents);
+        *native.fake.evaluating_checks.lock().unwrap() = evaluating;
+        let mut command = native.command(&work);
+        let output = command.args(["request", "push"]).output().unwrap();
+        assert_success(&output, "scope request push");
+        let shown = String::from_utf8(output.stdout).unwrap();
+        assert!(shown.contains("is queued for scope/requests/"), "{shown}");
+        native.calls_after_push()
+    };
+    assert_eq!(push("one\n", false), ["GET state"]);
+    assert_eq!(push("two\n", true), ["GET state", "GET checks"]);
+
+    commit(&work, "feature.txt", "three\n");
+    *native.fake.evaluating_checks.lock().unwrap() = true;
+    let pushed = native.scope(&work, ["request", "push"]);
+    assert_eq!(native.calls_after_push(), ["GET state"]);
+    assert!(pushed["result"].get("checks").is_none(), "{pushed}");
+
+    run_git(&work, ["switch", "--quiet", "-c", "ready", "scope/main"]);
+    commit(&work, "ready.txt", "ready\n");
+    let started = native.scope(&work, ["request", "start", "ready", "--current-branch"]);
+    assert_eq!(native.calls_after_push(), ["GET state"]);
+    let saved = native.fake.find("req_ready").unwrap();
+    assert_eq!(
+        started["result"]["request"]["change"]["head_oid"],
+        saved["change"]["head_oid"]
+    );
+    assert_ne!(saved["change"]["head_oid"], NATIVE_HEAD);
+    native.assert_native_only();
+}
+
+#[test]
 fn native_git_stacked_requests_restack_after_scope_reexports_the_child() {
     let native = Native::start();
     let work = native.checkout("work");
@@ -332,6 +369,7 @@ fn native_git_stacked_requests_restack_after_scope_reexports_the_child() {
     assert_eq!(git_stdout(&work, ["rev-parse", "HEAD"]), parent_v1);
     commit(&work, "child.txt", "child\n");
     native.scope(&work, ["request", "push"]);
+    assert_eq!(native.calls_after_push(), ["GET state"]);
     let child_v1 = native.remote_ref("refs/requests/child").unwrap();
     assert_eq!(
         native.remote_ref("refs/requests/child^").unwrap(),
@@ -367,6 +405,7 @@ fn native_git_stacked_requests_restack_after_scope_reexports_the_child() {
 
     let restacked = native.scope(&work, ["request", "restack"]);
     assert_eq!(restacked["result"]["status"], "pushed");
+    assert_eq!(native.calls_after_push(), ["GET state"]);
     let child_v2 = native.remote_ref("refs/requests/child").unwrap();
     assert_eq!(
         native.remote_ref("refs/requests/child^").unwrap(),
