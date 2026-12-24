@@ -1,5 +1,7 @@
+import { clerkApiTokenTemplate } from '@/api/client'
 import { forceSignedOut, signedOutPublishableKey } from '@/auth-mode'
 import { fetchServerFunction } from '@/lib/stale-build'
+import type { RequestAuth } from '@/server/clerk-api-token'
 import { publicRequestOrigin } from '@/server/public-origin'
 import { serverFunctionFailureResponse } from '@/server/server-function-failure'
 import { clerkMiddleware } from '@clerk/tanstack-react-start/server'
@@ -36,6 +38,16 @@ const serverFunctionFailureMiddleware = createMiddleware({ type: 'function' }).s
   }
 })
 
+const clerkApiTokenPrewarmMiddleware = createMiddleware().server(({ context, handlerType, next }) => {
+  if (handlerType === 'router') {
+    const { auth } = context as unknown as { auth: RequestAuth }
+    void import('@/server/clerk-api-token')
+      .then(({ readClerkApiToken }) => readClerkApiToken(clerkApiTokenTemplate(), auth))
+      .catch(() => {})
+  }
+  return next()
+})
+
 function isServerFunctionRequest() {
   const context: unknown = getGlobalStartContext()
   return typeof context === 'object' && context !== null
@@ -48,7 +60,7 @@ export const startInstance = createStart(() => {
     requestMiddleware: [
       serverFunctionRequestFailureMiddleware,
       serverFunctionCsrfMiddleware,
-      forceSignedOut ? signedOutAuthMiddleware : clerkMiddleware(),
+      ...(forceSignedOut ? [signedOutAuthMiddleware] : [clerkMiddleware(), clerkApiTokenPrewarmMiddleware]),
     ],
     serverFns: { fetch: fetchServerFunction },
   }
