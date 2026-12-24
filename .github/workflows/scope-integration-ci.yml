@@ -85,9 +85,9 @@ jobs:
           workspace: cli
           save-cache: 'false'
 
-      - name: Build scope-cli
+      - name: Build scope-cli with the cached test dependencies
         run: |
-          cargo build --manifest-path cli/Cargo.toml --locked --bin scope
+          cargo test --manifest-path cli/Cargo.toml --locked --test version --no-run
           strip --strip-debug cli/target/debug/scope
 
       - name: Upload journey CLI
