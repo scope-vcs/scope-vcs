@@ -1,4 +1,4 @@
-use crate::after_commit::AfterCommit;
+use crate::after_commit::{AfterCommit, Wakeup};
 use crate::{
     error::ApiError,
     operation_analytics::{ObservedId, ObservedOperation, request_stack_depth},
@@ -122,6 +122,7 @@ pub(crate) async fn submit_request(
             .with_source(source),
         ),
         AfterCommit::request_summary(&repo.incarnation(), RepoChangeReason::RequestSubmitted),
+        AfterCommit::Wake(Wakeup::GitHubPullRequests),
     ]);
     Ok(mutation)
 }
