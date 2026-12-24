@@ -1,6 +1,6 @@
 use crate::{
     api::{api_url, http_client},
-    auth::cached_cli_session,
+    auth::{StoredCliSession, git_session_token},
 };
 use anyhow::Context;
 use scope_domain::views::ViewId;
@@ -11,6 +11,7 @@ struct GitCredentialRequest {
     protocol: Option<String>,
     host: Option<String>,
     path: Option<String>,
+    password: Option<String>,
 }
 
 pub fn run_git_credential(operation: &str) -> anyhow::Result<()> {
@@ -25,29 +26,33 @@ fn write_git_credential_response(
     writer: impl Write,
 ) -> anyhow::Result<()> {
     let configured_api_url = api_url()?;
-    write_git_credential_response_with(operation, reader, writer, &configured_api_url, |api_url| {
-        cached_cli_session(&http_client()?, api_url)?
-            .map(|session| session.credentials.current_token())
-            .transpose()
-    })
+    let open_session = || anyhow::Ok(StoredCliSession::open(&http_client()?, &configured_api_url));
+    write_git_credential_response_with(
+        operation,
+        reader,
+        writer,
+        || git_session_token(&open_session()?),
+        |rejected| open_session()?.revalidate_rejected(rejected),
+    )
 }
 
 fn write_git_credential_response_with(
     operation: &str,
     reader: impl BufRead,
     mut writer: impl Write,
-    configured_api_url: &str,
-    read_token: impl FnOnce(&str) -> anyhow::Result<Option<String>>,
+    read_token: impl FnOnce() -> anyhow::Result<Option<String>>,
+    reject_token: impl FnOnce(&str) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     let request = parse_git_credential_request(reader)?;
-    if operation != "get" {
-        return Ok(());
-    }
-
     if !is_scope_authenticated_view_request(&request) {
         return Ok(());
     }
-    let Some(session_token) = read_token(configured_api_url.trim_end_matches('/'))? else {
+    match (operation, request.password.as_deref()) {
+        ("get", _) => {}
+        ("erase", Some(rejected)) => return reject_token(rejected),
+        _ => return Ok(()),
+    }
+    let Some(session_token) = read_token()? else {
         return Ok(());
     };
 
@@ -72,6 +77,7 @@ fn parse_git_credential_request(reader: impl BufRead) -> anyhow::Result<GitCrede
             "protocol" => request.protocol = Some(value.to_string()),
             "host" => request.host = Some(value.to_string()),
             "path" => request.path = Some(value.to_string()),
+            "password" => request.password = Some(value.to_string()),
             _ => {}
         }
     }
@@ -113,6 +119,7 @@ mod tests {
             protocol: Some("https".to_string()),
             host: Some("scope.example:8443".to_string()),
             path: Some(path.to_string()),
+            password: None,
         }
     }
 
@@ -152,8 +159,8 @@ mod tests {
             "store",
             Cursor::new("protocol=https\nhost=scope.example\npath=git/private/adam/repo\n\n"),
             &mut output,
-            "https://api.scope.example",
-            |_| panic!("store must not read a token"),
+            || panic!("store must not read a token"),
+            |_| panic!("store must not reject a token"),
         )
         .unwrap();
 
@@ -161,17 +168,14 @@ mod tests {
     }
 
     #[test]
-    fn get_returns_the_session_for_the_configured_api_url() {
+    fn get_returns_the_stored_session() {
         let mut output = Vec::new();
         write_git_credential_response_with(
             "get",
             Cursor::new("protocol=https\nhost=git.scope.example\npath=git/private/adam/repo\n\n"),
             &mut output,
-            "https://api.scope.example/",
-            |api_url| {
-                assert_eq!(api_url, "https://api.scope.example");
-                Ok(Some("scope_cli_secret".to_string()))
-            },
+            || Ok(Some("scope_cli_secret".to_string())),
+            |_| panic!("get must not reject a token"),
         )
         .unwrap();
 

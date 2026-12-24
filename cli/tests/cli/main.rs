@@ -1,4 +1,5 @@
 mod dependency_analysis;
+mod git_credential;
 mod home;
 mod native_git;
 mod native_vcs;
