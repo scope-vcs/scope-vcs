@@ -102,16 +102,12 @@ impl ZoneManifest {
         Ok(())
     }
 
-    pub fn apply_delta(&self, delta: &ZoneDelta) -> Result<Self, VcsError> {
+    pub fn apply_delta(mut self, delta: &ZoneDelta) -> Result<Self, VcsError> {
         delta.validate()?;
-        let mut merged = Vec::with_capacity(self.entries.len() + delta.ops.len());
-        let mut entries = self.entries.iter().peekable();
+        let mut added = Vec::new();
+        let mut deleted = Vec::new();
         for op in &delta.ops {
-            while let Some(entry) = entries.next_if(|entry| &entry.path < op.path()) {
-                merged.push(entry.clone());
-            }
-            let existing = entries.next_if(|entry| &entry.path == op.path());
-            match (op, existing) {
+            match (op, self.position(op.path())) {
                 (
                     DeltaOp::Upsert {
                         path,
@@ -119,29 +115,47 @@ impl ZoneManifest {
                         object_id,
                         size_bytes,
                     },
-                    _,
-                ) => merged.push(ZoneEntry {
-                    path: path.clone(),
-                    mode: *mode,
-                    object_id: *object_id,
-                    size_bytes: *size_bytes,
-                }),
-                (DeltaOp::Delete { .. }, Some(_)) => {}
-                (DeltaOp::Delete { path }, None) => {
+                    position,
+                ) => {
+                    let entry = ZoneEntry {
+                        path: path.clone(),
+                        mode: *mode,
+                        object_id: *object_id,
+                        size_bytes: *size_bytes,
+                    };
+                    match position {
+                        Ok(index) => self.entries[index] = entry,
+                        Err(_) => added.push(entry),
+                    }
+                }
+                (DeltaOp::Delete { .. }, Ok(index)) => deleted.push(index),
+                (DeltaOp::Delete { path }, Err(_)) => {
                     return Err(VcsError::InvalidDelta(format!(
                         "cannot delete missing {path}"
                     )));
                 }
             }
         }
-        merged.extend(entries.cloned());
-        let next = Self { entries: merged };
+        if !deleted.is_empty() {
+            let mut deleted = deleted.into_iter().peekable();
+            let mut index = 0;
+            self.entries.retain(|_| {
+                let kept = deleted.next_if_eq(&index).is_none();
+                index += 1;
+                kept
+            });
+        }
+        if !added.is_empty() {
+            self.entries.extend(added);
+            self.entries
+                .sort_by(|left, right| left.path.cmp(&right.path));
+        }
         for op in &delta.ops {
             if matches!(op, DeltaOp::Upsert { .. }) {
-                next.validate_path(op.path())?;
+                self.validate_path(op.path())?;
             }
         }
-        Ok(next)
+        Ok(self)
     }
 
     pub fn encode_canonical(&self) -> Vec<u8> {

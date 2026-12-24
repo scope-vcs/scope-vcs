@@ -114,21 +114,30 @@ impl ZoneState {
         })
     }
 
-    pub(crate) fn apply(&mut self, delta: &ZoneDelta, complete: bool) -> anyhow::Result<()> {
-        if delta.parent_seq != self.head_seq {
-            anyhow::bail!(
-                "zone delta {} does not follow the cached head {}; run scope workspace sync again",
-                delta.zone_seq,
-                self.head_seq
-            );
+    pub(crate) fn apply(&mut self, deltas: &[ZoneDelta], complete: bool) -> anyhow::Result<()> {
+        let mut manifest = None;
+        for delta in deltas {
+            if delta.parent_seq != self.head_seq {
+                anyhow::bail!(
+                    "zone delta {} does not follow the cached head {}; run scope workspace sync again",
+                    delta.zone_seq,
+                    self.head_seq
+                );
+            }
+            if !delta.ops.is_empty() {
+                let current = match manifest.take() {
+                    Some(manifest) => manifest,
+                    None => self.manifest()?,
+                };
+                manifest = Some(current.apply_delta(delta)?);
+            }
+            self.head_seq = delta.zone_seq;
+            self.complete &= complete;
+            self.last_change_id = Some(delta.change_id);
         }
-        if !delta.ops.is_empty() {
-            let next = self.manifest()?.apply_delta(delta)?;
-            self.entries = next.into_entries();
+        if let Some(manifest) = manifest {
+            self.entries = manifest.into_entries();
         }
-        self.head_seq = delta.zone_seq;
-        self.complete &= complete;
-        self.last_change_id = Some(delta.change_id);
         Ok(())
     }
 }

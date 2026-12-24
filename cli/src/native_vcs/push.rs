@@ -313,16 +313,7 @@ fn prepare_push(
             ops: staged.ops.clone(),
         },
     )?;
-    let mut refreshed = scanned
-        .refreshed
-        .into_iter()
-        .map(|file| (file.path.clone(), file))
-        .collect::<BTreeMap<_, _>>();
-    for file in &mut workspace.marker.files {
-        if let Some(current) = refreshed.remove(&file.path) {
-            *file = current;
-        }
-    }
+    workspace.marker.refresh_files(scanned.refreshed);
     Ok(PendingPush {
         author_id: author_id.to_owned(),
         ticket_id: prepared.ticket_id,
@@ -485,7 +476,7 @@ fn advance_store(
                 occurred_at_unix: 0,
                 ops: ZoneDelta::sorted_ops(ops),
             };
-            if state.apply(&delta, true).is_ok() {
+            if state.apply(&[delta], true).is_ok() {
                 Ok((Some(state), true))
             } else {
                 Ok((None, false))
