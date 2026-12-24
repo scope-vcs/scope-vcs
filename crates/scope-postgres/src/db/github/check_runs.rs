@@ -465,13 +465,13 @@ pub(in crate::db) async fn latest_github_check_runs<C: ConnectionTrait>(
           FROM scope_github_check_runs
          WHERE repo_id = $1
            AND github_repository_id = $2
-           AND commit_oid IN (SELECT jsonb_array_elements_text($3::jsonb))
+           AND commit_oid = ANY($3::text[])
          ORDER BY commit_oid, name, github_check_run_id DESC
         "#,
         vec![
             repo_id.into(),
             github_repository_id.to_i64("GitHub repository id")?.into(),
-            serde_json::json!(commit_oids).into(),
+            commit_oids.to_vec().into(),
         ],
     )
     .await?
@@ -493,3 +493,6 @@ pub(in crate::db) async fn latest_github_check_runs<C: ConnectionTrait>(
     })
     .collect()
 }
+
+#[cfg(test)]
+mod tests;
