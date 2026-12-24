@@ -1,6 +1,9 @@
 use super::*;
 use crate::{
-    api::{Bearer, RequestSummaryResponse},
+    api::{
+        Bearer, RequestDetailResponse, RequestStateResponse, RequestSummaryResponse,
+        get_request_state,
+    },
     display::terminal_text,
     error::CliError,
     git_repo::{
@@ -181,35 +184,69 @@ fn current_base(
     }
 }
 
+type PushedState = anyhow::Result<RequestStateResponse>;
+
+fn unchanged_since_last_push(
+    repo: &GitRepo,
+    branch: &str,
+    head_oid: &str,
+    fetched: Option<&str>,
+) -> anyhow::Result<bool> {
+    if let Some(seen) = branch_config_value(repo, branch, REVISION_KEY)? {
+        return Ok(seen == head_oid);
+    }
+    let pushed = branch_config_value(repo, branch, PUSHED_KEY)?;
+    let (Some(pushed), Some(fetched)) = (pushed, fetched) else {
+        return Ok(true);
+    };
+    let revision = |oid: &str| git_line(repo, &["show", "--no-patch", "--format=%T%n%B", oid]);
+    Ok(revision(&pushed)? == revision(fetched)?)
+}
+
 fn push_ref(
     repo: &GitRepo,
     api: ApiSession<'_>,
     (context, request): (&local::RequestContext, &RequestSummaryResponse),
     (branch, head, fork): (&str, &str, &str),
     headers: &[String],
-) -> anyhow::Result<()> {
+) -> anyhow::Result<PushedState> {
     let name = &change::request_change(request)?.branch_name;
-    let lease = fetch_request(repo, context, &request.view, name, api.bearer)?.unwrap_or_default();
+    let fetched = fetch_request(repo, context, &request.view, name, api.bearer)?;
     let fresh = get_request(api, api_target(context, &request.id))?.request;
-    let fresh_change = change::request_change(&fresh)?;
-    let seen = branch_config_value(repo, branch, REVISION_KEY)?;
-    if seen.is_some_and(|seen| seen != fresh_change.head_oid.as_str()) {
+    let fresh_head = change::request_change(&fresh)?.head_oid.as_str();
+    if !unchanged_since_last_push(repo, branch, fresh_head, fetched.as_deref())? {
         return Err(local::request_moved_on_server().into());
     }
     push_head_to_ref_with_bearer(
         &view_url(context, &request.view),
         head,
         &format!("refs/requests/{name}"),
-        &lease,
+        fetched.as_deref().unwrap_or_default(),
         api.bearer,
         headers,
     )
     .map_err(|error| local::request_push_error(error, &request.id))?;
+    Ok(record_push(
+        repo,
+        api,
+        (context, request),
+        (branch, head, fork),
+    ))
+}
+
+fn record_push(
+    repo: &GitRepo,
+    api: ApiSession<'_>,
+    (context, request): (&local::RequestContext, &RequestSummaryResponse),
+    (branch, head, fork): (&str, &str, &str),
+) -> PushedState {
     set_branch_config_value(repo, branch, PUSHED_KEY, head)?;
     set_branch_config_value(repo, branch, BASE_KEY, fork)?;
-    let pushed = get_request(api, api_target(context, &request.id))?.request;
-    let revision = &change::request_change(&pushed)?.head_oid;
-    set_branch_config_value(repo, branch, REVISION_KEY, revision.as_str())
+    unset_branch_config_value(repo, branch, REVISION_KEY)?;
+    let state = get_request_state(api, api_target(context, &request.id))?;
+    let revision = &change::request_change(&state.detail.request)?.head_oid;
+    set_branch_config_value(repo, branch, REVISION_KEY, revision.as_str())?;
+    Ok(state)
 }
 
 pub(super) fn publish_start(
@@ -218,15 +255,16 @@ pub(super) fn publish_start(
     context: &local::RequestContext,
     request: &RequestSummaryResponse,
     (branch, base, head): (&str, &str, &str),
-) -> anyhow::Result<()> {
+) -> anyhow::Result<anyhow::Result<RequestDetailResponse>> {
     let revision = &change::request_change(request)?.head_oid;
     set_branch_config_value(repo, branch, REVISION_KEY, revision.as_str())?;
     let fork = git_line(repo, &["merge-base", base, head])?;
     set_branch_config_value(repo, branch, BASE_KEY, &fork)?;
     if has_changes(repo, &fork, head)? {
-        push_ref(repo, api, (context, request), (branch, head, &fork), &[])?;
+        let pushed = push_ref(repo, api, (context, request), (branch, head, &fork), &[])?;
+        return Ok(pushed.map(|state| state.detail));
     }
-    Ok(())
+    Ok(get_request(api, api_target(context, &request.id)))
 }
 
 pub(super) fn push_revision(
@@ -235,14 +273,15 @@ pub(super) fn push_revision(
     context: &local::RequestContext,
     request: &RequestSummaryResponse,
     (branch, head): (&str, &str),
-) -> anyhow::Result<()> {
+) -> anyhow::Result<PushedState> {
     if let Some(target) = branch_config_value(repo, branch, RESTACK_BASE_KEY)? {
         let onto = branch_config_value(repo, branch, BASE_KEY)?.context(
             "this branch has no recorded request base; run scope request restack --onto again",
         )?;
         let pushed = (branch, head, onto.as_str());
-        push_reparented(repo, api, (context, request), pushed, &target)?;
-        return unset_branch_config_value(repo, branch, RESTACK_BASE_KEY);
+        let state = push_reparented(repo, api, (context, request), pushed, &target)?;
+        unset_branch_config_value(repo, branch, RESTACK_BASE_KEY)?;
+        return Ok(state);
     }
     let (base, parent) = current_base(repo, api, context, request)?;
     if let Some(parent) = &parent
@@ -297,7 +336,7 @@ fn push_reparented(
     (context, request): (&local::RequestContext, &RequestSummaryResponse),
     (branch, head, onto): (&str, &str, &str),
     target: &str,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<PushedState> {
     let (selected, tip) = reparent_target(repo, api, (context, request), target)?;
     if tip != onto {
         return Err(CliError::conflict(format!(
@@ -564,11 +603,15 @@ fn finish(
     (branch, original_head, backup_ref): (String, String, String),
 ) -> anyhow::Result<RequestCommandOutcome> {
     let head = head_oid(repo)?;
-    let pushed = push_revision(repo, api, context, request, (&branch, &head));
-    pushed.map_err(|error| {
+    let partial = |push_succeeded, error: anyhow::Error| {
+        let (failed_step, failure) = if push_succeeded {
+            ("refresh_request", "loading the pushed request")
+        } else {
+            ("push_request_head", "pushing it")
+        };
         CliError::partial(
             format!(
-                "restacked {branch} to {}, but pushing it failed: {error:#}. Run scope request push from {branch} to publish the restacked branch.",
+                "restacked {branch} to {}, but {failure} failed: {error:#}. Run scope request push from {branch} to finish the restack.",
                 short_oid(&head)
             ),
             serde_json::json!({
@@ -578,12 +621,17 @@ fn finish(
                 "head_oid": head,
                 "original_head_oid": original_head,
                 "backup_ref": backup_ref,
-                "failed_step": "push_request_head",
+                "failed_step": failed_step,
+                "remote_push_confirmed": push_succeeded,
                 "retry_command": ["scope", "request", "push", "--remote", context.target.remote, "--request", request.id],
             }),
         )
-    })?;
-    let published = get_request(api, api_target(context, &request.id))?.request;
+    };
+    let published = push_revision(repo, api, context, request, (&branch, &head))
+        .map_err(|error| partial(false, error))?
+        .map_err(|error| partial(true, error))?
+        .detail
+        .request;
     let selected = change::request_change(&published)?.base.clone();
     restack_outcome(
         context,
