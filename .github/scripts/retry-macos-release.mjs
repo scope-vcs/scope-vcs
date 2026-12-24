@@ -12,7 +12,7 @@ export async function retryMacRelease(github, repository, run) {
 
   for (const job of blocked) {
     if (job.conclusion !== 'cancelled' || job.runner_id !== 0 || job.steps?.length !== 0 ||
-        !job.name.startsWith('CLI validation / macOS ') || !job.labels.some(label => label.startsWith('macos-'))) {
+        !/^(CLI validation|Apple Silicon CLI) \/ macOS /.test(job.name) || !job.labels.some(label => label.startsWith('macos-'))) {
       return `Not a Mac capacity failure: ${job.name}.`;
     }
     const annotations = await github.paginate(checks.listAnnotations, {
