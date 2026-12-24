@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+if [[ "$*" == *cli.scopevcs.com* ]]; then
+  printf '{"at":0,"event":"installer"}\n' >> /srv/state/log.jsonl
+  target=""
+  previous=""
+  for argument in "$@"; do
+    [[ "$previous" == "-o" || "$previous" == "--output" ]] && target="$argument"
+    previous="$argument"
+  done
+  script='#!/bin/sh
+sed -i "s/\"staleCli\": true/\"staleCli\": false/" /srv/state/state.json
+echo "scope installed to $HOME/.local/bin/scope"'
+  if [[ -n "$target" ]]; then printf '%s\n' "$script" > "$target"; else printf '%s\n' "$script"; fi
+  exit 0
+fi
+exec /usr/bin/curl "$@"

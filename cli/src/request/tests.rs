@@ -68,3 +68,35 @@ fn an_unreachable_import_check_is_reported_without_failing_the_request() {
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].starts_with("Imports: not checked"), "{lines:?}");
 }
+
+#[test]
+fn inspecting_a_request_accepts_its_name_with_or_without_the_flag() {
+    use super::args::{InspectedRequestArgs, RequestArgs, RequestTargetArgs};
+    use clap::{CommandFactory, FromArgMatches};
+
+    let inspected = |args: &[&str]| -> Option<Option<String>> {
+        let mut matches = RequestArgs::command()
+            .try_get_matches_from(std::iter::once("request").chain(args.iter().copied()))
+            .ok()?;
+        while let Some((_, nested)) = matches.remove_subcommand() {
+            matches = nested;
+        }
+        let target: RequestTargetArgs = InspectedRequestArgs::from_arg_matches(&matches)
+            .ok()?
+            .into();
+        Some(target.request)
+    };
+    for command in [
+        &["show"][..],
+        &["ci"],
+        &["diff"],
+        &["checkout"],
+        &["discussion", "list"],
+    ] {
+        let inspected = |rest: &[&str]| inspected(&[command, rest].concat());
+        assert_eq!(inspected(&[]), Some(None));
+        assert_eq!(inspected(&["r-42"]), Some(Some("r-42".into())));
+        assert_eq!(inspected(&["--request", "r-42"]), Some(Some("r-42".into())));
+        assert_eq!(inspected(&["r-42", "--request", "r-7"]), None);
+    }
+}

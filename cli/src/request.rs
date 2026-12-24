@@ -216,7 +216,7 @@ fn run_git_request_command(
         }
         RequestCommand::Discussion(args) => run_request_discussion_command(git_repo, api, args),
         RequestCommand::Presentation(command) => presentation::run(git_repo, api, command),
-        RequestCommand::Show(args) => show_one_request(git_repo, api, args),
+        RequestCommand::Show(args) => show_one_request(git_repo, api, args.into()),
         RequestCommand::List(args) => list_request_queue(git_repo, api, args),
         RequestCommand::Claim(target) => {
             change_attention(git_repo, api, target, AttentionCommand::Claim)

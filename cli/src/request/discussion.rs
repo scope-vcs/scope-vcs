@@ -16,8 +16,9 @@ pub(super) fn list_request_discussions_command(
     api: ApiSession<'_>,
     args: args::RequestDiscussionListArgs,
 ) -> anyhow::Result<RequestCommandOutcome> {
+    let target: RequestTargetArgs = args.target.into();
     let (context, request_id) =
-        load_context_and_request_id(git_repo, api, args.target.remote, args.target.request)?;
+        load_context_and_request_id(git_repo, api, target.remote, target.request)?;
     let target = api_target(&context, &request_id);
     let discussions = collect_discussions(args.open, |cursor| {
         list_request_discussions(api, target, cursor)
