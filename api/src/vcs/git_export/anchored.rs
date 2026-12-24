@@ -89,12 +89,31 @@ fn query<'a>(
     }
 }
 
-async fn advertised(
+pub(crate) enum PushListing {
+    Current {
+        refs: BTreeMap<String, String>,
+        shallow: Option<String>,
+    },
+    Exported(ExportedRepo),
+}
+
+struct CurrentRefs {
+    chain: Vec<MainAnchor>,
+    heads: ZoneSeqs,
+    tips: Vec<(String, Anchor)>,
+}
+
+enum Listed {
+    Current(CurrentRefs),
+    Exported(ExportedRepo),
+}
+
+async fn current_refs(
     state: &AppState,
     repo: &NativeRepo,
     found: &NativeGitAnchors,
     tips: Vec<(String, Anchor)>,
-) -> Result<Option<ExportedRepo>, ApiError> {
+) -> Result<Option<CurrentRefs>, ApiError> {
     let chain = chain_of(&found.chain);
     let Some(latest) = chain.first() else {
         return Ok(None);
@@ -110,6 +129,36 @@ async fn advertised(
     if native_state_key(&heads) != native_state_key(&latest.seqs) {
         return Ok(None);
     }
+    Ok(Some(CurrentRefs { chain, heads, tips }))
+}
+
+impl CurrentRefs {
+    fn listing(self) -> PushListing {
+        fetch_timing::path("listing");
+        let main = self.chain.first().map(|main| main.commit.oid.clone());
+        let root = self.chain.last().filter(|root| root.commit.has_parent());
+        PushListing::Current {
+            shallow: root.map(|root| root.commit.oid.clone()),
+            refs: main
+                .map(|oid| (MAIN_GIT_REF.to_string(), oid))
+                .into_iter()
+                .chain(
+                    self.tips
+                        .into_iter()
+                        .map(|(git_ref, tip)| (git_ref, tip.oid)),
+                )
+                .collect(),
+        }
+    }
+}
+
+async fn advertised(state: &AppState, current: CurrentRefs) -> Result<ExportedRepo, ApiError> {
+    let CurrentRefs { chain, heads, tips } = current;
+    let ref_heads = chain
+        .first()
+        .map(|latest| (MAIN_GIT_REF.to_string(), latest.commit.oid.clone()))
+        .into_iter()
+        .collect();
     let dir = repo_dir(state)?;
     let path = dir.path().join(BARE_REPO);
     let anchors = chain.iter().map(|anchor| anchor.commit.clone()).collect();
@@ -118,22 +167,22 @@ async fn advertised(
     fetch_timing::phase(Phase::Materialize);
     crate::git::run_blocking(move || fast_import::advertise(&path, anchors, tips, timeout)).await?;
     fetch_timing::phase(Phase::Metadata);
-    Ok(Some(ExportedRepo {
+    Ok(ExportedRepo {
         repo: dir.path().join(BARE_REPO),
         _dir: dir,
-        ref_heads: BTreeMap::from([(MAIN_GIT_REF.to_string(), latest.commit.oid.clone())]),
+        ref_heads,
         commit_seqs: chain
             .iter()
             .rev()
             .map(|anchor| (anchor.commit.oid.clone(), anchor.seqs.clone()))
             .collect(),
         zone_heads: heads,
-        head_repo_seq: latest.repo_seq,
+        head_repo_seq: chain.first().map_or(0, |latest| latest.repo_seq),
         request_tips: BTreeMap::new(),
         main_states: Vec::new(),
         invalid: Vec::new(),
         rerooted: false,
-    }))
+    })
 }
 
 impl NativeRepo {
@@ -292,6 +341,28 @@ pub(in crate::vcs) async fn list_refs(
     repo: &NativeRepo,
     tips: Vec<RequestTip>,
 ) -> Result<ExportedRepo, ApiError> {
+    match listed(state, repo, tips).await? {
+        Listed::Current(current) => advertised(state, current).await,
+        Listed::Exported(exported) => Ok(exported),
+    }
+}
+
+pub(in crate::vcs) async fn list_push_refs(
+    state: &AppState,
+    repo: &NativeRepo,
+    tips: Vec<RequestTip>,
+) -> Result<PushListing, ApiError> {
+    Ok(match listed(state, repo, tips).await? {
+        Listed::Current(current) => current.listing(),
+        Listed::Exported(exported) => PushListing::Exported(exported),
+    })
+}
+
+async fn listed(
+    state: &AppState,
+    repo: &NativeRepo,
+    tips: Vec<RequestTip>,
+) -> Result<Listed, ApiError> {
     let mut known = known_tips(state, repo, &tips, &[]).await?;
     let lock = state.request_tips.building(repo);
     let mut building = None;
@@ -303,8 +374,8 @@ pub(in crate::vcs) async fn list_refs(
     if unknown.is_empty() {
         drop(building.take());
         let listed = listing(&tips, &known.commits);
-        if let Some(advertised) = advertised(state, repo, &known.found, listed).await? {
-            return Ok(advertised);
+        if let Some(current) = current_refs(state, repo, &known.found, listed).await? {
+            return Ok(Listed::Current(current));
         }
     }
     fetch_timing::reason(if unknown.is_empty() {
@@ -320,15 +391,17 @@ pub(in crate::vcs) async fn list_refs(
     remember_tips(state, (repo, &known), &built, &exported).await?;
     drop(building);
     if rest.is_empty() {
-        return Ok(exported);
+        return Ok(Listed::Exported(exported));
     }
     let tips = built.into_iter().chain(rest).collect::<Vec<_>>();
     let known = known_tips(state, repo, &tips, &[]).await?;
     let listed = listing(&tips, &known.commits);
-    match advertised(state, repo, &known.found, listed).await? {
-        Some(advertised) => Ok(advertised),
-        None => export_recorded(state, repo, &tips, None).await,
-    }
+    Ok(
+        match current_refs(state, repo, &known.found, listed).await? {
+            Some(current) => Listed::Current(current),
+            None => Listed::Exported(export_recorded(state, repo, &tips, None).await?),
+        },
+    )
 }
 
 pub(in crate::vcs) async fn export_recorded(
@@ -496,11 +569,13 @@ pub(in crate::vcs) async fn negotiate_main(
         return Ok(None);
     }
     fetch_timing::reason("no_common_commit");
-    let result = advertised(state, repo, &found, Vec::new()).await?;
-    if result.is_none() {
-        fetch_timing::reason("stale_tip");
+    match current_refs(state, repo, &found, Vec::new()).await? {
+        Some(current) => advertised(state, current).await.map(Some),
+        None => {
+            fetch_timing::reason("stale_tip");
+            Ok(None)
+        }
     }
-    Ok(result)
 }
 
 pub(crate) async fn export_anchored(

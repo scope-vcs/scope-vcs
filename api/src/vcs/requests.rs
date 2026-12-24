@@ -6,8 +6,12 @@ use super::{
     storage, write,
 };
 use crate::{
-    after_commit::AfterCommit, error::ApiError, operation_analytics::request_stack_depth,
-    repo_events::RepoChangeReason, state::AppState,
+    after_commit::AfterCommit,
+    error::ApiError,
+    git::fetch_timing::{self, Phase},
+    operation_analytics::request_stack_depth,
+    repo_events::RepoChangeReason,
+    state::AppState,
 };
 use scope_domain::{
     repository::{RepositoryIncarnation, access::RepositoryAccessContext},
@@ -401,7 +405,9 @@ pub(super) async fn upload_revision(
         }
     }
     let stack = (base_facts, children);
+    fetch_timing::phase(Phase::Store);
     let staged = storage::stage(state, repo.incarnation(), to_store).await?;
+    fetch_timing::phase(Phase::Publish);
     let slabs = staged.slabs.clone();
     let totals = diff_stat.totals();
     let recorded = state

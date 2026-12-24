@@ -60,7 +60,7 @@ impl PlannedRequest {
     }
 }
 
-fn edit(op: &DeltaOp) -> Edit {
+pub(super) fn edit(op: &DeltaOp) -> Edit {
     match op {
         DeltaOp::Upsert {
             path,
@@ -80,7 +80,7 @@ fn edit(op: &DeltaOp) -> Edit {
     }
 }
 
-fn visible_edits<'a>(
+pub(super) fn visible_edits<'a>(
     repo: &NativeRepo,
     zones: impl IntoIterator<Item = (&'a ZoneId, &'a Vec<DeltaOp>)>,
 ) -> Vec<Edit> {
@@ -139,7 +139,7 @@ fn snapshot_commit(git_ref: &str, tree: Tree) -> Planned {
     }
 }
 
-fn existing_commit(git_ref: &str, anchor: &Anchor, tree: Option<Tree>) -> Planned {
+pub(super) fn existing_commit(git_ref: &str, anchor: &Anchor, tree: Option<Tree>) -> Planned {
     Planned {
         git_ref: git_ref.to_string(),
         parent: None,
@@ -345,7 +345,7 @@ pub(super) async fn plan_request(
             git_ref: git_ref.to_string(),
             parent: None,
             author: tip.author_id.clone(),
-            time: i64::try_from(tip.revision.created_at_unix).unwrap_or(i64::MAX),
+            time: tip.created_at(),
             message: tip.revision.message.clone(),
             content,
         },

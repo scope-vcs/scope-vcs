@@ -300,3 +300,51 @@ async fn fetching_requests_works_beside_a_branch_from_before_a_visibility_change
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pushed_requests_are_listed_without_rebuilding_them() {
+    let bridge = ViewRepo::serve(native().await).await;
+    let bearer = owner();
+    bridge.native.seed_main().await;
+    let native = &bridge.native;
+    let parent = native.start_request_id(&bearer, "parent", "private").await;
+    bridge.clone_ok("private", Some(&bearer), "work").await;
+    let push = |refspec: &'static str| bridge.push_ok("work", &bearer, "private", refspec);
+    let large = "a line that is long enough to be stored outside the database\n".repeat(6000);
+
+    bridge
+        .commit("work", &[("large.txt", &large)], "Parent")
+        .await;
+    push("HEAD:refs/requests/parent").await;
+    let child = bridge.start_stacked_on(&parent, "child").await;
+    bridge
+        .fetch_requests("work", Some(&bearer), "private")
+        .await;
+    bridge
+        .ok(
+            "work",
+            None,
+            &["checkout", "--quiet", "-b", "child", "scope/parent"],
+        )
+        .await;
+    let changed = large.replace("long", "short");
+    bridge
+        .commit("work", &[("child.txt", &changed)], "Child\n\nWith a body")
+        .await;
+    bridge
+        .ok("work", None, &["mv", "large.txt", "moved.txt"])
+        .await;
+    bridge
+        .ok("work", None, &["update-index", "--chmod=+x", "child.txt"])
+        .await;
+    bridge
+        .ok("work", None, &["commit", "--quiet", "-m", "Move and chmod"])
+        .await;
+    push("HEAD:refs/requests/child").await;
+
+    let bare = ViewRepo::serve(Native::of(without_contents(bridge.state()))).await;
+    let listed = bare.listed(Some(&bearer), "private").await;
+    assert_eq!(listed, bridge.rebuilt(Some(&bearer), "private").await);
+    assert_eq!(listed.matches("refs/requests/").count(), 2, "{listed}");
+    assert_eq!(bridge.changed(&child).await.len(), 3);
+}

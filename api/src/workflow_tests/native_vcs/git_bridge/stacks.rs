@@ -29,7 +29,7 @@ impl ViewRepo {
         self.ok(dir, None, &["rev-parse", rev]).await
     }
 
-    async fn changed(&self, request_id: &str) -> Vec<String> {
+    pub(super) async fn changed(&self, request_id: &str) -> Vec<String> {
         requests::changed_paths(&self.native.changes(&owner(), request_id, "").await)
     }
 }

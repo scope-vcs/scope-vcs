@@ -21,14 +21,18 @@ mod anchored;
 mod blob_packs;
 mod fast_import;
 mod plan;
+mod pushed;
 mod tip_index;
 
+pub(crate) use anchored::PushListing;
 pub(crate) use anchored::{export_anchored, record_anchors};
 pub(super) use anchored::{
-    export_recorded, list_refs, narrowed, negotiate_main, only_knows_retired_main,
+    export_recorded, list_push_refs, list_refs, narrowed, negotiate_main, only_knows_retired_main,
     refuse_retired_main, wants_only_main,
 };
 pub(crate) use blob_packs::BlobPacks;
+pub(super) use pushed::remember_pushed;
+pub(crate) use pushed::{PushedTree, pushed_tree};
 pub(crate) use tip_index::TipIndex;
 
 const MAX_EXPORT_CHANGES: usize = 256;
@@ -68,7 +72,7 @@ pub(crate) struct ExportedTip {
     pub(crate) base_zone_seqs: ZoneSeqs,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Anchor {
     pub(crate) oid: String,
     pub(crate) object: String,
@@ -128,6 +132,10 @@ impl RequestTip {
 
     pub(crate) fn stacked_on(self, parent: Option<String>) -> Self {
         Self { parent, ..self }
+    }
+
+    fn created_at(&self) -> i64 {
+        i64::try_from(self.revision.created_at_unix).unwrap_or(i64::MAX)
     }
 
     pub(crate) fn with_blobs(self, blobs: Blobs) -> Self {
