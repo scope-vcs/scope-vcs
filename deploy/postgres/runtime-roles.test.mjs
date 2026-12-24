@@ -12,9 +12,10 @@ import { localClusterSkip, pgBin } from './test-cluster.mjs';
 
 const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url));
 const migrationTest = 'db::migration_tests::runtime_role_cluster::runtime_role_cluster_receives_the_production_migrations';
+const workspaceTestLaneBuild = ['--workspace', '--exclude', 'api', '--locked'];
 
 function applyProductionMigrations(dir, role) {
-  const migration = spawnSync('cargo', ['test', '-p', 'scope-postgres', '--lib',
+  const migration = spawnSync('cargo', ['test', ...workspaceTestLaneBuild, '--lib',
     migrationTest, '--', '--exact', '--nocapture'], {
     cwd: repositoryRoot,
     env: {
