@@ -8,12 +8,10 @@ const PULL_REQUEST_TARGETS = new Set([
   "x86_64-pc-windows-msvc",
 ]);
 
-const APPLE_SILICON_TARGET = "aarch64-apple-darwin";
-
 const TARGETS_BY_MODE = {
   "pull-request": ({ triple }) => PULL_REQUEST_TARGETS.has(triple),
-  release: ({ triple }) => triple !== APPLE_SILICON_TARGET,
-  "release-apple-silicon": ({ triple }) => triple === APPLE_SILICON_TARGET,
+  release: ({ os }) => os !== "macos",
+  "release-macos": ({ os }) => os === "macos",
 };
 
 export function selectCliDistributionTargets(configuration, mode) {

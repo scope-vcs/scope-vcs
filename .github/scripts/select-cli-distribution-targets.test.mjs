@@ -12,10 +12,10 @@ const configuration = JSON.parse(
   readFileSync(new URL("../../cli/distribution/targets.json", import.meta.url), "utf8"),
 );
 
-test("releases build every configured target once, with Apple Silicon on its own", () => {
-  const appleSilicon = selectCliDistributionTargets(configuration, "release-apple-silicon");
-  assert.deepEqual(appleSilicon.include.map(({ target }) => target), ["aarch64-apple-darwin"]);
-  const plan = { include: [...selectCliDistributionTargets(configuration, "release").include, ...appleSilicon.include] };
+test("releases build every configured target once, with both Macs on their own", () => {
+  const macs = selectCliDistributionTargets(configuration, "release-macos");
+  assert.deepEqual(macs.include.map(({ target }) => target), ["x86_64-apple-darwin", "aarch64-apple-darwin"]);
+  const plan = { include: [...selectCliDistributionTargets(configuration, "release").include, ...macs.include] };
 
   assert.deepEqual(
     plan.include.map(({ target }) => target).sort(),

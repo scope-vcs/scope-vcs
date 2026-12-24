@@ -218,14 +218,14 @@ jobs:
       validate_targets: ${{ needs.plan.outputs.cli == 'true' }}
       distribution_mode: release
 
-  cli-apple-silicon:
-    name: Apple Silicon CLI
+  cli-macos:
+    name: macOS CLI
     needs: [plan, policy, ops, dependency-advisories]
     if: needs.plan.outputs.cli == 'true'
     uses: ./.github/workflows/scope-cli-build.yml
     with:
       validate_targets: true
-      distribution_mode: release-apple-silicon
+      distribution_mode: release-macos
 
   integration:
     name: Integration validation
@@ -265,7 +265,7 @@ jobs:
 
   cli-preparation:
     name: Attest CLI artifacts
-    needs: [plan, cli-tag, cli, cli-apple-silicon]
+    needs: [plan, cli-tag, cli, cli-macos]
     if: needs.plan.outputs.cli == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -425,7 +425,7 @@ jobs:
 
   scheduled-failure-report:
     name: Report a failed scheduled release
-    needs: [plan, policy, ops, dependency-advisories, backend, media-worker, web, cli-tag, cli, cli-apple-silicon, integration, cli-preparation, release-preparation, production-deploy, cli-release, agent-permissions]
+    needs: [plan, policy, ops, dependency-advisories, backend, media-worker, web, cli-tag, cli, cli-macos, integration, cli-preparation, release-preparation, production-deploy, cli-release, agent-permissions]
     if: ${{ failure() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.scheduled) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

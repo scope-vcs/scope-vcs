@@ -39,7 +39,7 @@ jobs:
 
   checks:
     name: Check scope-cli
-    if: inputs.distribution_mode != 'release-apple-silicon'
+    if: inputs.distribution_mode != 'release-macos'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
