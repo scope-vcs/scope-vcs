@@ -99,6 +99,14 @@ pub(crate) fn get_request(
         .execute(target.ctx("load request"))
 }
 
+pub(crate) fn get_request_state(
+    api: ApiSession<'_>,
+    target: RequestTarget<'_>,
+) -> anyhow::Result<RequestStateResponse> {
+    api.get(target.route(routes::repo_request_state))
+        .execute(target.ctx("load request"))
+}
+
 pub(crate) fn get_request_presentation(
     api: ApiSession<'_>,
     target: RequestTarget<'_>,

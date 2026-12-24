@@ -73,7 +73,9 @@ fn native_git_checkouts_pull_requests_and_push_main_without_push_intents() {
 fn request_show_prints_the_request_before_the_import_check_finishes() {
     let native = Native::start();
     let work = native.checkout("work");
-    native.insert("mine", summary("mine", main_base(), "usr_test", "private"));
+    let mut mine = summary("mine", main_base(), "usr_test", "private");
+    mine["handle"] = json!("r-7");
+    native.insert("mine", mine);
     let mut show = native
         .command(&work)
         .args(["request", "show", "--request", "req_mine"])
@@ -97,11 +99,13 @@ fn request_show_prints_the_request_before_the_import_check_finishes() {
     );
 
     native.fake.finished_import_checks.add_permits(1);
-    let shown = native.scope(&work, ["request", "show", "--request", "req_mine"]);
-    assert_eq!(
-        shown["result"]["dependencies"]["diff"]["new_crossing_count"],
-        1
-    );
+    let shown = native.scope(&work, ["request", "show", "--request", "r-7"]);
+    let shown = &shown["result"];
+    assert_eq!(shown["dependencies"]["diff"]["new_crossing_count"], 1);
+    assert_eq!(shown["request"]["id"], "req_mine");
+    assert_eq!(shown["auto_merge"]["request_id"], "req_mine");
+    assert_eq!(shown["review_bots"], json!([]));
+    assert!(shown.get("viewer").is_none(), "{shown}");
 }
 
 #[test]
