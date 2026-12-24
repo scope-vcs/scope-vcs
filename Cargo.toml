@@ -41,6 +41,7 @@ debug = "line-tables-only"
 
 [profile.release]
 strip = "symbols"
+lto = "off"
 
 [workspace.package]
 version = "0.1.0"
