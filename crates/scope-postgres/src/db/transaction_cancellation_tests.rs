@@ -1,10 +1,12 @@
 use super::{
-    GitHubCheckCommit, connection::begin_metadata_read_snapshot, requests::tests::postgres_store,
+    GitHubCheckCommit, TestDatabaseTarget,
+    connection::{PING_AFTER_IDLE, begin_metadata_read_snapshot, connect_writer_database},
+    requests::tests::postgres_store,
 };
 use crate::db::sql::RowExt;
-use sea_orm::{ConnectionTrait, SqlxPostgresConnector, Statement, TransactionTrait};
-use sqlx::{Connection, postgres::PgPoolOptions};
-use std::{future::poll_fn, sync::Arc, task::Poll};
+use sea_orm::{ConnectionTrait, Statement, TransactionTrait};
+use sqlx::{Connection, PgConnection, PgPool};
+use std::{future::poll_fn, sync::Arc, task::Poll, time::Duration};
 
 #[tokio::test]
 async fn cancelled_begin_cannot_roll_back_the_next_borrowers_check_read() {
@@ -21,12 +23,15 @@ async fn cancelled_begin_cannot_roll_back_the_next_borrowers_check_read() {
         .col::<String>("name")
         .unwrap();
     let options = observer.get_postgres_connection_pool().connect_options();
-    let pool = PgPoolOptions::new()
-        .max_connections(1)
-        .connect_with((*options).clone().options([("search_path", schema)]))
-        .await
-        .unwrap();
-    store.db = Arc::new(SqlxPostgresConnector::from_sqlx_postgres_pool(pool.clone()));
+    let db = connect_writer_database(
+        (*options).clone().options([("search_path", schema)]),
+        1,
+        PING_AFTER_IDLE,
+    )
+    .await
+    .unwrap();
+    let pool = db.get_postgres_connection_pool().clone();
+    store.db = Arc::new(db);
     let commit = GitHubCheckCommit {
         repo_id: "owner/repo".into(),
         github_repository_id: 42,
@@ -84,4 +89,48 @@ async fn cancelled_begin_cannot_roll_back_the_next_borrowers_check_read() {
             .is_some()
     );
     pool.close().await;
+}
+
+#[tokio::test]
+async fn a_killed_backend_is_replaced_after_idling_and_costs_one_query_when_hot() {
+    let url = TestDatabaseTarget::required()
+        .unwrap()
+        .schema_database_url();
+    let mut admin = PgConnection::connect(&url).await.unwrap();
+
+    let idle = kill_pooled_backend(&url, Duration::from_millis(1), &mut admin).await;
+    backend_pid(&idle).await.unwrap();
+
+    let hot = kill_pooled_backend(&url, Duration::MAX, &mut admin).await;
+    assert!(backend_pid(&hot).await.is_err());
+    backend_pid(&hot).await.unwrap();
+}
+
+async fn kill_pooled_backend(
+    url: &str,
+    ping_after_idle: Duration,
+    admin: &mut PgConnection,
+) -> PgPool {
+    let db = connect_writer_database(url.parse().unwrap(), 1, ping_after_idle)
+        .await
+        .unwrap();
+    let pool = db.get_postgres_connection_pool().clone();
+    let pid = backend_pid(&pool).await.unwrap();
+    while pool.num_idle() == 0 {
+        tokio::task::yield_now().await;
+    }
+    let killed: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1, 10000)")
+        .bind(pid)
+        .fetch_one(admin)
+        .await
+        .unwrap();
+    assert!(killed);
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    pool
+}
+
+async fn backend_pid(pool: &PgPool) -> Result<i32, sqlx::Error> {
+    sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(pool)
+        .await
 }
