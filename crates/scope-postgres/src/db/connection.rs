@@ -1,13 +1,17 @@
 use super::MetadataStore;
 use crate::error::PostgresError;
 use sea_orm::{
-    AccessMode, ConnectOptions, DatabaseConnection, DatabaseTransaction, IsolationLevel,
-    SqlxPostgresConnector, TransactionTrait,
+    AccessMode, DatabaseConnection, DatabaseTransaction, IsolationLevel, SqlxPostgresConnector,
+    TransactionTrait,
 };
-use sqlx::postgres::PgConnectOptions;
-use std::sync::Arc;
+use sqlx::{
+    Connection,
+    postgres::{PgConnectOptions, PgPoolOptions},
+};
+use std::{sync::Arc, time::Duration};
 
 pub const DEFAULT_METADATA_POOL_MAX_CONNECTIONS: u32 = 24;
+pub(super) const PING_AFTER_IDLE: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub struct MetadataPoolConfig {
@@ -61,9 +65,9 @@ pub(super) async fn connect_postgres_store_with_options(
         );
     }
     let db = connect_writer_database(
-        &config.database_url,
         config.session_options(connection_options),
         config.max_connections,
+        PING_AFTER_IDLE,
     )
     .await?;
     if let Err(error) = crate::migrations::assert_runnable_state(&db).await {
@@ -82,15 +86,22 @@ pub(super) async fn connect_postgres_store_with_options(
 }
 
 pub(super) async fn connect_writer_database(
-    database_url: &str,
     connection_options: PgConnectOptions,
     max_connections: u32,
+    ping_after_idle: Duration,
 ) -> anyhow::Result<DatabaseConnection> {
-    let mut options = ConnectOptions::new(database_url.to_string());
-    options.min_connections(1);
-    options.max_connections(max_connections);
-    let pool = options
-        .sqlx_pool_options()
+    let pool = PgPoolOptions::new()
+        .min_connections(1)
+        .max_connections(max_connections)
+        .test_before_acquire(false)
+        .before_acquire(move |connection, meta| {
+            Box::pin(async move {
+                if meta.idle_for >= ping_after_idle {
+                    connection.ping().await?;
+                }
+                Ok(true)
+            })
+        })
         .connect_with(connection_options)
         .await?;
     Ok(SqlxPostgresConnector::from_sqlx_postgres_pool(pool))
