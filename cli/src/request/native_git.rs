@@ -7,15 +7,18 @@ use crate::{
     display::terminal_text,
     error::CliError,
     git_repo::{
-        active_rebase_branch, branch_config_value, current_branch, fetch_scope_ref_with_bearer,
-        git_line, git_output_in_repo, is_ancestor, push_head_to_ref_with_bearer, rebase_layer,
-        rebase_original_head, require_rebase_ready, resume_rebase, set_branch_config_value,
-        tree_oid, unset_branch_config_value,
+        active_rebase_branch, branch_config_value, current_branch, git_line, git_output_in_repo,
+        is_ancestor, push_head_to_ref_with_bearer, rebase_layer, rebase_original_head,
+        require_rebase_ready, resume_rebase, set_branch_config_value, tree_oid,
+        unset_branch_config_value,
     },
 };
 use outcome::{CheckoutResult, RestackResult};
 use scope_api_contract::{RequestBase, RequestState};
 use stack::SelectedBase;
+
+mod fetch;
+use fetch::{fetch_main_with_request, fetch_request, require_request, view_url};
 
 const BASE_KEY: &str = "scopeRequestBaseOid";
 const RESTACK_FROM_KEY: &str = "scopeRequestRestackFrom";
@@ -23,41 +26,6 @@ const RESTACK_ONTO_KEY: &str = "scopeRequestRestackOnto";
 const RESTACK_BASE_KEY: &str = "scopeRequestRestackBase";
 const REVISION_KEY: &str = "scopeRequestRevision";
 const PUSHED_KEY: &str = "scopePushedLocal";
-
-fn view_url(context: &local::RequestContext, view: &ViewId) -> String {
-    context.target.url_for_view(&view.clone().into())
-}
-
-fn fetch_request(
-    repo: &GitRepo,
-    context: &local::RequestContext,
-    view: &ViewId,
-    name: &str,
-    bearer: Bearer<'_>,
-) -> anyhow::Result<Option<String>> {
-    let source = format!("refs/requests/{name}");
-    let tracking = format!(
-        "refs/scope/requests/{}/{}/{name}",
-        context.target.remote,
-        view.as_str()
-    );
-    fetch_scope_ref_with_bearer(repo, &view_url(context, view), (&source, &tracking), bearer)
-}
-
-fn require_request(
-    repo: &GitRepo,
-    context: &local::RequestContext,
-    view: &ViewId,
-    name: &str,
-    bearer: Bearer<'_>,
-) -> anyhow::Result<String> {
-    fetch_request(repo, context, view, name, bearer)?.ok_or_else(|| {
-        CliError::conflict(format!(
-            "refs/requests/{name} is not on Scope yet; Git serves a request after its first pushed revision"
-        ))
-        .into()
-    })
-}
 
 fn has_changes(repo: &GitRepo, fork: &str, head: &str) -> anyhow::Result<bool> {
     Ok(!try_run_git_in_repo(
@@ -208,10 +176,18 @@ fn push_ref(
     api: ApiSession<'_>,
     (context, request): (&local::RequestContext, &RequestSummaryResponse),
     (branch, head, fork): (&str, &str, &str),
-    headers: &[String],
+    (fetched_tip, headers): (Option<String>, &[String]),
 ) -> anyhow::Result<PushedState> {
-    let name = &change::request_change(request)?.branch_name;
-    let fetched = fetch_request(repo, context, &request.view, name, api.bearer)?;
+    let change = change::request_change(request)?;
+    let name = &change.branch_name;
+    let first_push_onto_main = change.pushed_at_unix.is_none()
+        && matches!(change.base, RequestBase::Main { .. })
+        && headers.is_empty();
+    let fetched = if fetched_tip.is_some() || first_push_onto_main {
+        fetched_tip
+    } else {
+        fetch_request(repo, context, &request.view, name, api.bearer)?
+    };
     let fresh = get_request(api, api_target(context, &request.id))?.request;
     let fresh_head = change::request_change(&fresh)?.head_oid.as_str();
     if !unchanged_since_last_push(repo, branch, fresh_head, fetched.as_deref())? {
@@ -261,7 +237,13 @@ pub(super) fn publish_start(
     let fork = git_line(repo, &["merge-base", base, head])?;
     set_branch_config_value(repo, branch, BASE_KEY, &fork)?;
     if has_changes(repo, &fork, head)? {
-        let pushed = push_ref(repo, api, (context, request), (branch, head, &fork), &[])?;
+        let pushed = push_ref(
+            repo,
+            api,
+            (context, request),
+            (branch, head, &fork),
+            (None, &[]),
+        )?;
         return Ok(pushed.map(|state| state.detail));
     }
     Ok(get_request(api, api_target(context, &request.id)))
@@ -283,7 +265,14 @@ pub(super) fn push_revision(
         unset_branch_config_value(repo, branch, RESTACK_BASE_KEY)?;
         return Ok(state);
     }
-    let (base, parent) = current_base(repo, api, context, request)?;
+    let (base, parent, fetched_tip) =
+        match fetch_main_with_request(repo, context, request, api.bearer)? {
+            Some((main, tip)) => (main, None, Some(tip)),
+            None => {
+                let (base, parent) = current_base(repo, api, context, request)?;
+                (base, parent, None)
+            }
+        };
     if let Some(parent) = &parent
         && !is_ancestor(repo, &base, head)?
     {
@@ -300,7 +289,13 @@ pub(super) fn push_revision(
         )
         .into());
     }
-    push_ref(repo, api, (context, request), (branch, head, &fork), &[])
+    push_ref(
+        repo,
+        api,
+        (context, request),
+        (branch, head, &fork),
+        (fetched_tip, &[]),
+    )
 }
 
 fn reparent_target(
@@ -358,7 +353,7 @@ fn push_reparented(
         api,
         (context, request),
         (branch, head, &fork),
-        &headers,
+        (None, &headers),
     )
 }
 

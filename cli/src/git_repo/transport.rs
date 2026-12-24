@@ -121,6 +121,24 @@ pub(crate) fn fetch_scope_refspecs_with_bearer(
     })
 }
 
+pub(crate) fn fetch_existing_refspecs_with_bearer(
+    repo: &GitRepo,
+    destination: &str,
+    refspecs: &[String],
+    bearer: Bearer<'_>,
+    failure: &str,
+) -> anyhow::Result<bool> {
+    with_git_retries(|| {
+        let output = fetch_refspecs_output(repo, destination, refspecs, bearer)?;
+        if !output.status.success()
+            && String::from_utf8_lossy(&output.stderr).contains("couldn't find remote ref")
+        {
+            return Ok(false);
+        }
+        finish_git_plan_output(output, failure).map(|()| true)
+    })
+}
+
 pub(crate) fn fetch_scope_ref_with_bearer(
     repo: &GitRepo,
     destination: &str,
@@ -128,16 +146,8 @@ pub(crate) fn fetch_scope_ref_with_bearer(
     bearer: Bearer<'_>,
 ) -> anyhow::Result<Option<String>> {
     let refspecs = [format!("+{source}:{tracking}")];
-    let found = with_git_retries(|| {
-        let output = fetch_refspecs_output(repo, destination, &refspecs, bearer)?;
-        if !output.status.success()
-            && String::from_utf8_lossy(&output.stderr).contains("couldn't find remote ref")
-        {
-            return Ok(false);
-        }
-        finish_git_plan_output(output, "git fetch from Scope failed").map(|()| true)
-    })?;
-    if !found {
+    let failure = "git fetch from Scope failed";
+    if !fetch_existing_refspecs_with_bearer(repo, destination, &refspecs, bearer, failure)? {
         git_output_in_repo(repo, &["update-ref", "-d", tracking])?;
         return Ok(None);
     }
@@ -225,6 +235,10 @@ pub(crate) fn git_clone_auth_plan(
     )
 }
 
+pub(crate) fn scope_branch_refspec(remote: &str, branch: &str) -> String {
+    format!("+refs/heads/{branch}:refs/remotes/{remote}/{branch}")
+}
+
 pub(crate) fn git_fetch_auth_plan(
     destination: &str,
     remote: &str,
@@ -232,10 +246,9 @@ pub(crate) fn git_fetch_auth_plan(
     bearer_token: &str,
     inherited_config_count: Option<usize>,
 ) -> GitCommandPlan {
-    let refspec = format!("+refs/heads/{branch}:refs/remotes/{remote}/{branch}");
     git_fetch_refspecs_plan(
         destination,
-        &[refspec],
+        &[scope_branch_refspec(remote, branch)],
         bearer_token,
         inherited_config_count,
     )

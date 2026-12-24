@@ -196,6 +196,7 @@ impl Fake {
         exports.heads += 1;
         if let Some(request) = requests.get_mut(name) {
             request["change"]["head_oid"] = json!(format!("{:040x}", exports.heads));
+            request["change"]["pushed_at_unix"] = json!(1);
         }
     }
 
@@ -378,7 +379,8 @@ async fn start(State(fake): State<Fake>, Json(body): Json<Value>) -> Json<Value>
         body["base"].clone()
     };
     let view = body["view"].as_str().unwrap_or("private");
-    let request = summary(name, base, "usr_test", view);
+    let mut request = summary(name, base, "usr_test", view);
+    request["change"]["pushed_at_unix"] = Value::Null;
     fake.requests
         .lock()
         .unwrap()

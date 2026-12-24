@@ -312,6 +312,57 @@ fn native_git_requests_push_to_request_refs_with_revision_guards() {
 }
 
 #[test]
+fn a_request_that_looks_unpushed_never_overwrites_a_revision_someone_else_pushed() {
+    let native = Native::start();
+    let work = native.checkout("work");
+    native.scope(&work, ["request", "start", "feature"]);
+    let seed = native.dir("seed");
+    commit(&seed, "theirs.txt", "theirs\n");
+    native.publish("seed", "HEAD:refs/requests/feature");
+    let theirs = native.remote_ref("refs/requests/feature").unwrap();
+    commit(&work, "feature.txt", "mine\n");
+
+    for revision_recorded in [true, false] {
+        if !revision_recorded {
+            let key = "branch.feature.scopeRequestRevision";
+            run_git(&work, ["config", "--unset", key]);
+        }
+        let mut requests = native.fake.requests.lock().unwrap();
+        requests.get_mut("feature").unwrap()["change"]["pushed_at_unix"] = json!(null);
+        drop(requests);
+        let refused = native.scope_error(&work, ["request", "push"]);
+        assert!(
+            refused["message"]
+                .as_str()
+                .unwrap()
+                .contains("Someone else updated this request"),
+            "{refused}"
+        );
+        assert_eq!(native.remote_ref("refs/requests/feature").unwrap(), theirs);
+    }
+}
+
+#[test]
+fn a_pushed_request_whose_ref_is_missing_is_pushed_without_its_stale_tracking_ref() {
+    let native = Native::start();
+    let work = native.checkout("work");
+    native.scope(&work, ["request", "start", "feature"]);
+    for contents in ["one\n", "two\n"] {
+        commit(&work, "feature.txt", contents);
+        native.scope(&work, ["request", "push"]);
+    }
+    let tracking = "refs/scope/requests/scope/private/feature";
+    git_stdout(&work, ["rev-parse", "--verify", tracking]);
+    let remote_ref = "refs/requests/feature";
+    run_git(&native.bare(), ["update-ref", "-d", remote_ref]);
+
+    let head = commit(&work, "feature.txt", "three\n");
+    native.scope(&work, ["request", "push"]);
+    let exported = native.remote_ref(remote_ref).unwrap();
+    assert_eq!(tree(&work, &head), tree(&native.bare(), &exported));
+}
+
+#[test]
 fn request_pushes_load_the_request_once_after_they_land() {
     let native = Native::start();
     let work = native.checkout("work");
