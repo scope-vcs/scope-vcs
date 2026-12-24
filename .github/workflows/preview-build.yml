@@ -82,6 +82,7 @@ jobs:
     uses: ./.github/workflows/scope-media-worker-image.yml
     with:
       publish: true
+      read_cache: true
       source_sha: ${{ github.sha }}
 
   prepare:

@@ -9,6 +9,10 @@ on:
       scan:
         type: boolean
         default: false
+      read_cache:
+        description: Reuse layers cached by main in a published image. Production releases leave this off.
+        type: boolean
+        default: false
       source_sha:
         type: string
         required: true
@@ -64,7 +68,7 @@ jobs:
           file: media-worker/Dockerfile
           build-args: SCOPE_ANALYTICS_RELEASE=${{ inputs.source_sha }}
           platforms: linux/amd64
-          cache-from: ${{ !inputs.publish && 'type=registry,ref=ghcr.io/scope-vcs/scope-media-worker:buildcache' || '' }}
+          cache-from: ${{ (!inputs.publish || inputs.read_cache) && 'type=registry,ref=ghcr.io/scope-vcs/scope-media-worker:buildcache' || '' }}
           cache-to: ${{ !inputs.publish && github.ref == 'refs/heads/main' && 'type=registry,ref=ghcr.io/scope-vcs/scope-media-worker:buildcache,mode=max,image-manifest=true,oci-mediatypes=true' || '' }}
           provenance: false
           push: ${{ inputs.publish }}
