@@ -550,15 +550,20 @@ pub(super) fn show_one_request(
     api: ApiSession<'_>,
     target: RequestTargetArgs,
 ) -> anyhow::Result<RequestCommandOutcome> {
-    let (context, request_id, detail) = load_exact_request(git_repo, api, target)?;
+    let context = load_context(git_repo, api, target.remote.as_deref())?;
+    let request_id = request_id_for_context(api, &context, target.request)?;
+    let crate::api::RequestStateResponse {
+        detail,
+        checks,
+        auto_merge,
+        viewer: _,
+    } = crate::api::get_request_state(api, api_target(&context, &request_id))?;
     let activity = full_request_activity(
         api,
         api_target(&context, &request_id),
         0,
         detail.request.activity_version,
     )?;
-    let auto_merge = get_request_auto_merge(api, api_target(&context, &request_id))?;
-    let checks = crate::api::request_checks(api, api_target(&context, &request_id))?;
     let reads_imports = detail.request.change.is_some()
         && detail.request.permissions.can_read_change
         && crate::repository_views::reads_full_view(&context.repo)?;

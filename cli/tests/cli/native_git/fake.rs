@@ -391,6 +391,19 @@ async fn show(State(fake): State<Fake>, UriPath(reference): UriPath<String>) -> 
     }
 }
 
+async fn request_state(State(fake): State<Fake>, UriPath(id): UriPath<String>) -> Response {
+    match fake.find(&id).filter(|request| request["id"] == id) {
+        Some(request) => Json(json!({
+            "viewer": null,
+            "detail": request_detail(request),
+            "checks": checks(&id),
+            "auto_merge": {"request_id": id, "revision_id": null, "head_oid": null, "intent": null, "waiting_reason": null, "can_enable": false, "can_cancel": false},
+        }))
+        .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 async fn revisions(UriPath(reference): UriPath<String>) -> Json<Value> {
     Json(
         json!({"comparison": null, "review_revision_id": format!("rev_{reference}"), "revisions": [], "has_earlier_revisions": false}),
@@ -399,12 +412,6 @@ async fn revisions(UriPath(reference): UriPath<String>) -> Json<Value> {
 
 async fn request_checks(UriPath(reference): UriPath<String>) -> Json<Value> {
     Json(checks(&reference))
-}
-
-async fn auto_merge(UriPath(reference): UriPath<String>) -> Json<Value> {
-    Json(
-        json!({"request_id": reference, "revision_id": null, "head_oid": null, "intent": null, "waiting_reason": null, "can_enable": false, "can_cancel": false}),
-    )
 }
 
 async fn import_check(State(fake): State<Fake>) -> Json<Value> {
@@ -532,8 +539,8 @@ impl Native {
                     get(request_checks),
                 )
                 .route(
-                    &format!("{repo}/requests/{{reference}}/auto-merge"),
-                    get(auto_merge),
+                    &format!("{repo}/requests/{{reference}}/state"),
+                    get(request_state),
                 )
                 .route(
                     &format!("{repo}/requests/{{reference}}/dependencies"),
