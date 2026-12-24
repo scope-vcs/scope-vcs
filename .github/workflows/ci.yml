@@ -129,6 +129,9 @@ jobs:
     name: Integration validation
     needs: plan
     if: needs.plan.outputs.web == 'true' || needs.plan.outputs.cli_validation == 'true' || needs.plan.outputs.backend_selected == 'true'
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/scope-integration-ci.yml
     with:
       run_web: ${{ needs.plan.outputs.web == 'true' }}

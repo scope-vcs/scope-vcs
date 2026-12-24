@@ -1,5 +1,5 @@
 name: Start seeded local stack
-description: Download the prebuilt local stack, configure the seeded database and Clerk, start the stack, and wait for its seeded request projection.
+description: Wait for the prebuilt local stack, download it, configure the seeded database and Clerk, start the stack, and wait for its seeded request projection.
 inputs:
   up-args:
     description: Extra arguments for dev/scope-dev up.
@@ -24,15 +24,50 @@ inputs:
     description: Force the web app to render signed out.
     required: false
     default: 'false'
+  github-token:
+    description: Token that can read this run's artifacts and jobs.
+    required: false
+    default: ${{ github.token }}
 runs:
   using: composite
   steps:
-    - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+    - shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        WITH_CLI: ${{ inputs.with-cli }}
+      run: |
+        node .github/scripts/wait-for-artifact.mjs integration-stack 'Build local stack'
+        if [[ "$WITH_CLI" == true ]]; then
+          node .github/scripts/wait-for-artifact.mjs integration-cli 'Build journey CLI'
+        fi
+
+    - id: stack-download
+      continue-on-error: true
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
       with:
         name: integration-stack
         path: ${{ env.SCOPE_DEV_PREBUILT_DIR }}
 
-    - if: inputs.with-cli == 'true'
+    - id: cli-download
+      if: inputs.with-cli == 'true'
+      continue-on-error: true
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      with:
+        name: integration-cli
+        path: ${{ env.SCOPE_DEV_PREBUILT_DIR }}
+
+    - name: Wait for GitHub to serve a listed artifact
+      if: steps.stack-download.outcome == 'failure' || steps.cli-download.outcome == 'failure'
+      shell: bash
+      run: sleep 10
+
+    - if: steps.stack-download.outcome == 'failure'
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      with:
+        name: integration-stack
+        path: ${{ env.SCOPE_DEV_PREBUILT_DIR }}
+
+    - if: steps.cli-download.outcome == 'failure'
       uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
       with:
         name: integration-cli
