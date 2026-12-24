@@ -238,6 +238,35 @@ async fn native_history_hides_changes_and_files_outside_the_view() {
         .await;
     assert_eq!(diff["old_content"]["text"], "private key material\n");
     assert_eq!(diff["new_content"]["text"], "rotated private key\n");
+
+    let at = |change: &ApplyResponse, path: &str| {
+        let update = change.change_id.to_hex();
+        repo_uri(&format!("files/content?update={update}&path={path}"))
+    };
+    for (change, path, text) in [
+        (&first, "secret/key.txt", "private key material\n"),
+        (&hidden, "secret/key.txt", "rotated private key\n"),
+        (&last, "secret/key.txt", "rotated private key\n"),
+        (&hidden, "README.md", "# public readme\n"),
+        (&last, "README.md", "# edited public readme\n"),
+    ] {
+        let file = native.read_ok(&at(change, path), Some(&owner())).await;
+        assert_eq!(file["content"]["text"], text, "{path}");
+    }
+    for bearer in [Some(member()), None] {
+        let file = native
+            .read_ok(&at(&first, "README.md"), bearer.as_deref())
+            .await;
+        assert_eq!(file["content"]["text"], "# public readme\n");
+        for (change, path) in [
+            (&first, "secret/key.txt"),
+            (&last, "secret/key.txt"),
+            (&hidden, "README.md"),
+        ] {
+            let (status, body) = native.get_json(&at(change, path), bearer.as_deref()).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
+        }
+    }
 }
 
 #[tokio::test]
