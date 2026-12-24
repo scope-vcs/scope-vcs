@@ -22,7 +22,7 @@ use tracing::Instrument as _;
 
 const MAX_PACKS: usize = 16;
 const MAX_CONCURRENT_FILLS: usize = 8;
-const IDLE: Duration = Duration::from_secs(15 * 60);
+const IDLE: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Scope {
