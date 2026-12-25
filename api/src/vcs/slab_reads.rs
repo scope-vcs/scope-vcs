@@ -58,12 +58,16 @@ pub(super) enum SlabRead {
 
 impl SlabReads {
     pub(crate) fn new(range_reads: bool) -> Self {
+        Self::with_memory(range_reads, MAX_SEALED_BYTES)
+    }
+
+    pub(crate) fn with_memory(range_reads: bool, sealed_bytes: usize) -> Self {
         Self {
             range_reads,
             slots: Semaphore::new(8),
             unpacking: Arc::new(Semaphore::new(MAX_UNPACKING)),
             directories: Lru::new(MAX_DIRECTORY_BYTES, MAX_DIRECTORIES),
-            sealed: Lru::new(MAX_SEALED_BYTES, MAX_SEALED_SLABS),
+            sealed: Lru::new(sealed_bytes, MAX_SEALED_SLABS),
             downloads: Mutex::default(),
             sweeping: Mutex::default(),
         }

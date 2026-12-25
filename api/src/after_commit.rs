@@ -42,6 +42,7 @@ wakeups! {
     GitHubRunImports => "github_run_imports",
     GitHubWebhookDeliveries => "github_webhook_deliveries",
     InviteEmails => "invite_emails",
+    RequestDependencyDiffs => "request_dependency_diffs",
 }
 
 impl Wakeup {

@@ -6,7 +6,7 @@ use super::{
     storage, write,
 };
 use crate::{
-    after_commit::AfterCommit,
+    after_commit::{AfterCommit, Wakeup},
     error::ApiError,
     git::fetch_timing::{self, Phase},
     operation_analytics::request_stack_depth,
@@ -463,6 +463,7 @@ pub(super) async fn upload_revision(
             )),
             AfterCommit::request_summary(&incarnation, RepoChangeReason::RequestRevised),
             AfterCommit::request_state(&incarnation, &mutation.request),
+            AfterCommit::Wake(Wakeup::RequestDependencyDiffs),
         ]);
     }
     crate::use_cases::request_auto_merge::after_auto_merges_stopped(

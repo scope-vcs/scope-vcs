@@ -1,3 +1,4 @@
+use super::dependency_analysis::delete_request_dependency_diff;
 use super::request_rows::{
     delete_request_rows, insert_request_event_row, request_event_by_id, save_request_row,
 };
@@ -101,6 +102,7 @@ pub(super) async fn persist_deleted_draft(
             DeletedDraftEffect::DeleteRequestRows => {
                 super::native_vcs::release_request_objects(tx, (&request.repo_id, &request.id))
                     .await?;
+                delete_request_dependency_diff(tx, (&request.repo_id, &request.id)).await?;
                 delete_request_rows(tx, &request.id).await?;
             }
         }
@@ -129,6 +131,7 @@ pub(super) async fn persist_discarded_change(
                 super::request_invitees::delete_request_invitees(tx, &request.id).await?;
             }
             DiscardedChangeEffect::DeleteChangeRows => {
+                delete_request_dependency_diff(tx, (&request.repo_id, &request.id)).await?;
                 tx.pg_exec(
                     "WITH checks AS (
                               DELETE FROM scope_request_check_evaluations WHERE request_id = $1

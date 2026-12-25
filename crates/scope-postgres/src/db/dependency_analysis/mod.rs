@@ -23,6 +23,7 @@ mod files;
 mod graph_store;
 mod projections;
 mod reads;
+mod request_diffs;
 mod reuse;
 #[cfg(test)]
 mod tests;
@@ -33,6 +34,8 @@ pub use projections::{
     ProjectedViewGraphState, ViewDependencyProjectionRecord, ViewProjectionWriteInput,
 };
 pub use reads::{DependencyGraphCacheKey, MaintainerDependencyGraphState};
+pub use request_diffs::StoredRequestDependencyDiff;
+pub(in crate::db) use request_diffs::delete_request_dependency_diff;
 pub use reuse::ViewProjectionIdentity;
 
 #[derive(Clone, Debug, Eq, PartialEq)]

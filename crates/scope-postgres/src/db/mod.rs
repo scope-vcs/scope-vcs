@@ -100,8 +100,8 @@ pub use connection::{DEFAULT_METADATA_POOL_MAX_CONNECTIONS, MetadataPoolConfig};
 pub use dependency_analysis::{
     DependencyAnalysisClaim, DependencyCompletion, DependencyFailureKind, DependencyGraphCacheKey,
     DependencySnapshotFile, MaintainerDependencyGraphState, ProjectedViewGraphState,
-    ViewDependencyProjectionRecord, ViewProjectionIdentity, ViewProjectionWriteInput,
-    native_snapshot_files,
+    StoredRequestDependencyDiff, ViewDependencyProjectionRecord, ViewProjectionIdentity,
+    ViewProjectionWriteInput, native_snapshot_files,
 };
 use generated_ids::GeneratedIdKind;
 pub use git_push_reads::GitPushState;

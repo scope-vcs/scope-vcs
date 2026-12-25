@@ -1,6 +1,6 @@
 use super::{
     RETRYABLE_FAILURE, TERMINAL_FAILURE, analyzer,
-    snapshot::{self, DeterministicSnapshotError},
+    snapshot::{self, DeterministicSnapshotError, Snapshot},
 };
 use crate::state::AppState;
 use scope_domain::{
@@ -86,7 +86,7 @@ pub(crate) async fn projection_config(
 
 pub(crate) async fn run_view_projections(
     state: &AppState,
-    claim: &DependencyAnalysisClaim,
+    (claim, written): (&DependencyAnalysisClaim, Option<&Snapshot>),
     config: &RepoConfig,
     cancellation: &ProcessCancellation,
     now_unix: u64,
@@ -138,7 +138,7 @@ pub(crate) async fn run_view_projections(
         let outcome = match outcomes.get(&signature) {
             Some(outcome) => outcome.clone(),
             None => {
-                let outcome = analyze_view(state, claim, &visible, cancellation).await?;
+                let outcome = analyze_view(state, (claim, written), &visible, cancellation).await?;
                 if let ViewOutcome::Analyzed(analysis) = &outcome
                     && let Err(error) =
                         record_blob_extractions(state, claim, &visible, analysis, now_unix).await
@@ -207,11 +207,11 @@ async fn reusable_analysis(
 
 async fn analyze_view(
     state: &AppState,
-    claim: &DependencyAnalysisClaim,
+    (claim, written): (&DependencyAnalysisClaim, Option<&Snapshot>),
     visible: &[DependencySnapshotFile],
     cancellation: &ProcessCancellation,
 ) -> anyhow::Result<ViewOutcome> {
-    let result = analyzed_graph(state, claim, visible, cancellation.clone()).await;
+    let result = analyzed_graph(state, (claim, written), visible, cancellation.clone()).await;
     if cancellation.is_cancelled() {
         anyhow::bail!("dependency view projection was canceled");
     }
@@ -228,11 +228,12 @@ async fn analyze_view(
 
 async fn analyzed_graph(
     state: &AppState,
-    claim: &DependencyAnalysisClaim,
+    (claim, written): (&DependencyAnalysisClaim, Option<&Snapshot>),
     visible: &[DependencySnapshotFile],
     cancellation: ProcessCancellation,
 ) -> anyhow::Result<ViewAnalysis> {
-    let snapshot = snapshot::materialize_view(state, claim, visible, cancellation.clone()).await?;
+    let snapshot =
+        snapshot::materialize_view(state, claim, visible, written, cancellation.clone()).await?;
     let commit_oid = claim.head_oid.clone();
     let graph = tokio::task::spawn_blocking(move || {
         analyzer::analyze_snapshot(&snapshot, &commit_oid, &cancellation)
