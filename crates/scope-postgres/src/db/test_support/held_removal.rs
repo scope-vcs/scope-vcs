@@ -27,6 +27,18 @@ impl AdminStore {
         self.held(tx).await
     }
 
+    pub async fn hold_request_attachment_reads_for_tests(
+        &self,
+    ) -> Result<HeldRemoval, PostgresError> {
+        let tx = self.db.begin().await?;
+        tx.pg_run(
+            "LOCK TABLE scope_request_media_attachments IN ACCESS EXCLUSIVE MODE",
+            [],
+        )
+        .await?;
+        self.held(tx).await
+    }
+
     async fn held(&self, tx: DatabaseTransaction) -> Result<HeldRemoval, PostgresError> {
         let pid = tx
             .pg_one("SELECT pg_backend_pid() AS pid", [])

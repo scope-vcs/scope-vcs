@@ -2,13 +2,14 @@ use super::{
     MediaStore, RequestMediaObjectTarget,
     persistence::{
         attachments_for_request, bindings_for_request, live_attachment_with_bindings,
-        manifest_by_id,
+        live_attachments_with_bindings, manifest_by_id,
     },
 };
 use crate::db::sql::PgConnExt;
 use crate::{
     db::{
-        repository_access::repository_access, request_invitees::request_is_invitee,
+        repository_access::repository_access,
+        request_invitees::{request_is_invitee, request_policies},
         request_rows::request_by_id,
     },
     error::PostgresError,
@@ -32,6 +33,46 @@ impl MediaStore {
             authorized_attachment(&tx, request_id, attachment_id, viewer_user_id).await?;
         tx.commit().await?;
         Ok(attachment)
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "repository_attachments_for_viewer"))]
+    pub async fn repository_attachments_for_viewer(
+        &self,
+        repository_id: &str,
+        attachment_ids: Vec<String>,
+        viewer_user_id: Option<&str>,
+    ) -> Result<Vec<RequestAttachment>, PostgresError> {
+        if attachment_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let tx = crate::db::begin_metadata_read_snapshot(self.db.as_ref()).await?;
+        let Some(repo) = repository_access(&tx, repository_id, viewer_user_id).await? else {
+            return Ok(Vec::new());
+        };
+        let attachments = live_attachments_with_bindings(&tx, attachment_ids).await?;
+        let request_ids = attachments
+            .iter()
+            .map(|(attachment, _)| attachment.request_id.clone())
+            .collect();
+        let policies = request_policies(&tx, &repo, &request_ids, viewer_user_id).await?;
+        tx.commit().await?;
+        Ok(attachments
+            .into_iter()
+            .filter(|(attachment, bindings)| {
+                attachment.repository_id == repository_id
+                    && policies.get(&attachment.request_id).is_some_and(|policy| {
+                        policy.exact_visible
+                            && can_view_request_attachment(
+                                attachment,
+                                bindings,
+                                viewer_user_id,
+                                policy.exact_visible,
+                                policy.discussion_visible,
+                            )
+                    })
+            })
+            .map(|(attachment, _)| attachment)
+            .collect())
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "list_request_attachments_for_viewer"))]

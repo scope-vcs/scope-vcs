@@ -33,7 +33,7 @@ fn prepare_body(operation_id: &str) -> String {
     .to_string()
 }
 
-async fn prepare(state: &AppState, operation: &str) -> PrepareRequestAttachmentResponse {
+pub(super) async fn prepare(state: &AppState, operation: &str) -> PrepareRequestAttachmentResponse {
     state
         .post(
             format!("{ROOT}/prepare"),
@@ -44,7 +44,7 @@ async fn prepare(state: &AppState, operation: &str) -> PrepareRequestAttachmentR
         .await
 }
 
-async fn finish(
+pub(super) async fn finish(
     state: &AppState,
     prepared: &PrepareRequestAttachmentResponse,
 ) -> RequestAttachmentResponse {
@@ -100,7 +100,7 @@ async fn finish(
         .await
 }
 
-async fn validate_source(state: &AppState, attachment_id: &str) {
+pub(super) async fn validate_source(state: &AppState, attachment_id: &str) {
     use scope_postgres::db::ValidateRequestAttachmentSourceCommand;
     let now = crate::persistence::unix_now().unwrap();
     let media = state.metadata.media();

@@ -21,7 +21,11 @@ use scope_domain::{
     requests::{Request, RequestPolicyDecision, RequestViewer, request_policy},
 };
 use serde::Deserialize;
-use std::{convert::Infallible, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    convert::Infallible,
+    time::Duration,
+};
 use tokio::sync::{
     OnceCell,
     broadcast::{
@@ -152,7 +156,7 @@ impl RepoEventStreamState {
         let caught_up_ms = unix_now_ms();
         let mut initial = Vec::new();
         if let Some(since) = since {
-            match self
+            let missed = self
                 .state
                 .repo_events
                 .changes_since(&self.repo_id, since)
@@ -160,12 +164,13 @@ impl RepoEventStreamState {
                     missed
                         .iter()
                         .all(|event| event.incarnation_id == incarnation.incarnation_id())
-                }) {
-                Some(missed) => {
-                    for event in missed {
-                        initial.extend(self.deliver(event.into()).await?);
-                    }
-                }
+                });
+            let replayed = match missed {
+                Some(missed) => self.replay_if_unchanged(missed).await?,
+                None => None,
+            };
+            match replayed {
+                Some(replayed) => initial.extend(replayed),
                 None => initial.extend(event_for_access(&self.repo, lagged_event(&incarnation))),
             }
         }
@@ -175,6 +180,85 @@ impl RepoEventStreamState {
             synced_event(&incarnation, caught_up_ms),
         ));
         Ok(initial)
+    }
+
+    async fn replay_if_unchanged(
+        &mut self,
+        missed: Vec<RepoChangeEvent>,
+    ) -> Result<Option<Vec<RepoChangeEvent>>, ApiError> {
+        self.refresh_access_if_changed().await?;
+        let read_at = (
+            self.access_generation,
+            self.state.repo_events.request_generation(&self.repo_id),
+        );
+        let reads = self.replay_reads(&missed).await?;
+        let mut replayed = Vec::new();
+        for event in missed {
+            replayed.extend(
+                event_for_viewer(
+                    &self.state,
+                    &self.repo,
+                    self.user_id(),
+                    event,
+                    RequestReads::Replay(&reads),
+                )
+                .await?,
+            );
+        }
+        let events = &self.state.repo_events;
+        let still_current = events.access_generation(&self.repo_id) == read_at.0
+            && events.request_generation(&self.repo_id) == read_at.1;
+        Ok(still_current.then_some(replayed))
+    }
+
+    async fn replay_reads(&self, missed: &[RepoChangeEvent]) -> Result<ReplayReads, ApiError> {
+        let mut request_ids = BTreeSet::new();
+        let mut attachment_ids = BTreeSet::new();
+        for event in missed {
+            match event_for_access(&self.repo, event.clone()).map(|event| event.kind) {
+                Some(
+                    RepoChangeKind::RequestStateChanged { request_id, .. }
+                    | RepoChangeKind::RequestTimelineChanged { request_id, .. },
+                ) => {
+                    request_ids.insert(request_id);
+                }
+                Some(RepoChangeKind::RequestAttachmentChanged { attachment_id, .. }) => {
+                    attachment_ids.insert(attachment_id);
+                }
+                Some(
+                    RepoChangeKind::Synced { .. }
+                    | RepoChangeKind::Lagged
+                    | RepoChangeKind::HomeInvalidated { .. }
+                    | RepoChangeKind::ThemeInvalidated { .. }
+                    | RepoChangeKind::DependenciesChanged
+                    | RepoChangeKind::GitHubWorkflowRunsChanged
+                    | RepoChangeKind::GitHubWorkflowRunChanged { .. }
+                    | RepoChangeKind::GitHubWorkflowRunsExpired
+                    | RepoChangeKind::RepositoryChanged { .. },
+                )
+                | None => {}
+            }
+        }
+        let metadata = &self.state.metadata;
+        let requests = metadata
+            .requests()
+            .request_policies(&self.repo, &request_ids, self.user_id())
+            .await?;
+        let attachments = metadata
+            .media()
+            .repository_attachments_for_viewer(
+                &self.repo_id,
+                attachment_ids.into_iter().collect(),
+                self.user_id(),
+            )
+            .await?
+            .into_iter()
+            .map(|attachment| (attachment.request_id, attachment.id))
+            .collect();
+        Ok(ReplayReads {
+            requests,
+            attachments,
+        })
     }
 
     async fn reconcile(&mut self) -> Result<(), ApiError> {
@@ -243,7 +327,7 @@ impl RepoEventStreamState {
             &self.repo,
             self.user_id(),
             delivered.event,
-            &request,
+            RequestReads::Cached(&request),
         )
         .await
     }
@@ -279,7 +363,7 @@ async fn event_for_viewer(
     repo: &RepositoryAccessContext,
     user_id: Option<&str>,
     event: RepoChangeEvent,
-    cached: &OnceCell<Option<Request>>,
+    reads: RequestReads<'_>,
 ) -> Result<Option<RepoChangeEvent>, ApiError> {
     if let RepoChangeKind::HomeInvalidated { personal_user_id }
     | RepoChangeKind::ThemeInvalidated { personal_user_id } = &event.kind
@@ -308,7 +392,7 @@ async fn event_for_viewer(
         state,
         repo,
         user_id,
-        cached,
+        reads,
     };
     let visible = match &event.kind {
         RepoChangeKind::HomeInvalidated { .. } | RepoChangeKind::ThemeInvalidated { .. } => false,
@@ -326,12 +410,17 @@ async fn event_for_viewer(
             request_id,
             attachment_id,
             ..
-        } => state
-            .metadata
-            .media()
-            .request_attachment_for_viewer(request_id, attachment_id, user_id)
-            .await?
-            .is_some(),
+        } => match reads {
+            RequestReads::Cached(_) => state
+                .metadata
+                .media()
+                .request_attachment_for_viewer(request_id, attachment_id, user_id)
+                .await?
+                .is_some(),
+            RequestReads::Replay(replay) => replay
+                .attachments
+                .contains(&(request_id.clone(), attachment_id.clone())),
+        },
         RepoChangeKind::Synced { .. }
         | RepoChangeKind::Lagged
         | RepoChangeKind::DependenciesChanged
@@ -343,11 +432,22 @@ async fn event_for_viewer(
     Ok(visible.then_some(event))
 }
 
+struct ReplayReads {
+    requests: BTreeMap<String, RequestPolicyDecision>,
+    attachments: BTreeSet<(String, String)>,
+}
+
+#[derive(Clone, Copy)]
+enum RequestReads<'a> {
+    Cached(&'a OnceCell<Option<Request>>),
+    Replay(&'a ReplayReads),
+}
+
 struct RequestLookup<'a> {
     state: &'a AppState,
     repo: &'a RepositoryAccessContext,
     user_id: Option<&'a str>,
-    cached: &'a OnceCell<Option<Request>>,
+    reads: RequestReads<'a>,
 }
 
 impl RequestLookup<'_> {
@@ -356,9 +456,14 @@ impl RequestLookup<'_> {
         request_id: &str,
         flag: fn(RequestPolicyDecision) -> bool,
     ) -> Result<bool, ApiError> {
+        let cached = match self.reads {
+            RequestReads::Cached(cached) => cached,
+            RequestReads::Replay(replay) => {
+                return Ok(replay.requests.get(request_id).copied().is_some_and(flag));
+            }
+        };
         let requests = self.state.metadata.requests();
-        let Some(request) = self
-            .cached
+        let Some(request) = cached
             .get_or_try_init(|| async { requests.request_by_id(request_id).await })
             .await?
         else {

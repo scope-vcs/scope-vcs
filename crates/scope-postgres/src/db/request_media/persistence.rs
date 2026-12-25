@@ -110,10 +110,32 @@ pub(super) async fn live_attachment_with_bindings<C: ConnectionTrait>(
     conn: &C,
     attachment_id: &str,
 ) -> Result<Option<(RequestAttachment, Vec<RequestAttachmentBinding>)>, PostgresError> {
-    let Some(row) = conn
-        .pg_one(
-            format!(
-                "SELECT {ATTACHMENT_COLUMNS},
+    conn.pg_one(
+        live_attachments_sql("attachment.id = $1"),
+        [attachment_id.into()],
+    )
+    .await?
+    .map(|row| attachment_with_bindings(&row))
+    .transpose()
+}
+
+pub(super) async fn live_attachments_with_bindings<C: ConnectionTrait>(
+    conn: &C,
+    attachment_ids: Vec<String>,
+) -> Result<Vec<(RequestAttachment, Vec<RequestAttachmentBinding>)>, PostgresError> {
+    conn.pg_all(
+        live_attachments_sql("attachment.id = ANY($1::text[])"),
+        [attachment_ids.into()],
+    )
+    .await?
+    .iter()
+    .map(attachment_with_bindings)
+    .collect()
+}
+
+fn live_attachments_sql(selected: &str) -> String {
+    format!(
+        "SELECT {ATTACHMENT_COLUMNS},
                  COALESCE((
                      SELECT json_agg(derivative ORDER BY derivative.id)
                      FROM scope_request_media_derivatives derivative
@@ -125,14 +147,13 @@ pub(super) async fn live_attachment_with_bindings<C: ConnectionTrait>(
                      WHERE binding.attachment_id = attachment.id
                  ), '[]'::json) AS bindings_json
              FROM {ATTACHMENTS_WITH_ORIGINAL}
-             WHERE attachment.id = $1 AND {WITHOUT_CLEANUP_JOB}"
-            ),
-            [attachment_id.into()],
-        )
-        .await?
-    else {
-        return Ok(None);
-    };
+             WHERE {selected} AND {WITHOUT_CLEANUP_JOB}"
+    )
+}
+
+fn attachment_with_bindings(
+    row: &QueryResult,
+) -> Result<(RequestAttachment, Vec<RequestAttachmentBinding>), PostgresError> {
     let derivatives = row
         .json::<Vec<DerivativeRow>>("derivatives_json")?
         .into_iter()
@@ -143,8 +164,8 @@ pub(super) async fn live_attachment_with_bindings<C: ConnectionTrait>(
         .into_iter()
         .map(binding_from)
         .collect::<Result<_, _>>()?;
-    let attachment = attachment_from_row(AttachmentRow::from_query_result(&row, "")?, derivatives)?;
-    Ok(Some((attachment, bindings)))
+    let attachment = attachment_from_row(AttachmentRow::from_query_result(row, "")?, derivatives)?;
+    Ok((attachment, bindings))
 }
 
 pub(super) async fn attachments_for_request<C: ConnectionTrait>(

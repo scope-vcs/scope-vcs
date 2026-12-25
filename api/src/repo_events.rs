@@ -69,7 +69,7 @@ repo_change_reasons! {
     RequestIdentityEdited => "request-identity-edited",
     RequestWorkChanged => "request-work-changed",
     RequestLinksChanged => "request-links-changed",
-    RequestInviteeLeft => "request-invitee-left",
+    RequestInviteeLeft => "request-invitee-left" visibility,
     RequestRevised => "request-revised",
     RequestChecksUpdated => "request-checks-updated",
     RequestStackUpdated => "request-stack-updated",
@@ -84,7 +84,7 @@ repo_change_reasons! {
     RequestSubmitted => "request-submitted" visibility,
     RequestRated => "request-rated",
     RequestInviteeAdded => "request-invitee-added",
-    RequestInviteeRemoved => "request-invitee-removed",
+    RequestInviteeRemoved => "request-invitee-removed" visibility,
     RequestAttentionChanged => "request-attention-changed",
     GitHubConnectionChanged => "github-connection-changed",
 }
@@ -358,7 +358,7 @@ impl RepoChangeBus {
         })
     }
 
-    fn request_generation(&self, repo_id: &str) -> u64 {
+    pub(crate) fn request_generation(&self, repo_id: &str) -> u64 {
         self.channels().as_ref().map_or(u64::MAX, |channels| {
             channels.generation(repo_id, |channel| channel.request_generation)
         })

@@ -4,19 +4,20 @@ use super::{
 };
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, EntityTrait, FromQueryResult,
-    IntoActiveModel, QueryFilter, QueryOrder, QuerySelect, Select, TransactionTrait,
+    IntoActiveModel, Iterable, QueryFilter, QueryOrder, QuerySelect, Select, TransactionTrait,
     sea_query::{Expr, SimpleExpr},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use {
     crate::error::PostgresError,
     scope_domain::{
         account::UserAccount,
+        repository::access::RepositoryAccessContext,
         requests::{
             AddRequestInviteeInput, GitFetchCandidates, LeaveRequestInput,
             REQUEST_BRANCH_MUTABLE_STATES, RemoveRequestInviteeInput, Request, RequestInvitee,
-            RequestState, add_request_invitee as add_invitee, leave_request,
-            remove_request_invitee as remove_invitee,
+            RequestPolicyDecision, RequestState, RequestViewer, add_request_invitee as add_invitee,
+            leave_request, remove_request_invitee as remove_invitee, request_policy,
         },
     },
 };
@@ -312,22 +313,76 @@ fn is_invitee(user_id: &str) -> SimpleExpr {
     )
 }
 
-async fn requests_with_invitee_status(
-    store: &RequestStore,
+async fn requests_with_invitee_status<C: ConnectionTrait>(
+    conn: &C,
     query: Select<entities::request::Entity>,
     invitee: SimpleExpr,
 ) -> Result<Vec<(Request, bool)>, PostgresError> {
     query
         .column_as(invitee, "is_invitee")
         .into_model::<RequestWithInviteeRow>()
-        .all(store.db.as_ref())
+        .all(conn)
         .await?
         .into_iter()
         .map(|row| Ok((row.request.try_into_domain()?, row.is_invitee)))
         .collect()
 }
 
+pub(super) async fn request_policies<C: ConnectionTrait>(
+    conn: &C,
+    repo: &RepositoryAccessContext,
+    request_ids: &BTreeSet<String>,
+    viewer_user_id: Option<&str>,
+) -> Result<BTreeMap<String, RequestPolicyDecision>, PostgresError> {
+    use entities::request::{Column, Entity};
+    if request_ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let without_long_text = Entity::find()
+        .select_only()
+        .columns(Column::iter().filter(|column| {
+            !matches!(
+                column,
+                Column::DescriptionMarkdown | Column::AskTextMarkdown
+            )
+        }))
+        .column_as(
+            Expr::cust("left(scope_requests.description_markdown, 0)"),
+            "description_markdown",
+        )
+        .column_as(
+            Expr::cust("left(scope_requests.ask_text_markdown, 0)"),
+            "ask_text_markdown",
+        )
+        .filter(Expr::cust_with_values(
+            "scope_requests.id = ANY($1::text[])",
+            [request_ids.iter().cloned().collect::<Vec<_>>()],
+        ));
+    let invitee = viewer_user_id.map_or_else(|| Expr::val(false), is_invitee);
+    Ok(
+        requests_with_invitee_status(conn, without_long_text, invitee)
+            .await?
+            .into_iter()
+            .map(|(request, is_invitee)| {
+                let viewer = RequestViewer::new(repo.access.clone(), viewer_user_id, is_invitee);
+                let policy = request_policy(&request, viewer, &repo.views);
+                (request.id, policy)
+            })
+            .collect(),
+    )
+}
+
 impl RequestStore {
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "request_policies"))]
+    pub async fn request_policies(
+        &self,
+        repo: &RepositoryAccessContext,
+        request_ids: &BTreeSet<String>,
+        viewer_user_id: Option<&str>,
+    ) -> Result<BTreeMap<String, RequestPolicyDecision>, PostgresError> {
+        request_policies(self.db.as_ref(), repo, request_ids, viewer_user_id).await
+    }
+
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "branch_mutable_requests_with_invitee_status"))]
     pub async fn branch_mutable_requests_with_invitee_status(
         &self,
@@ -344,7 +399,7 @@ impl RequestStore {
             .filter(Column::RepoId.eq(repository_id))
             .filter(lifecycle)
             .order_by_asc(Column::Id);
-        requests_with_invitee_status(self, query, is_invitee(actor_user_id)).await
+        requests_with_invitee_status(self.db.as_ref(), query, is_invitee(actor_user_id)).await
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "git_fetch_requests"))]
@@ -388,11 +443,11 @@ impl RequestStore {
                     .add(Column::Id.is_in(advertised_request_ids.iter().cloned())),
             )
             .order_by_asc(Column::Name);
-        requests_with_invitee_status(self, query, invitee).await
+        requests_with_invitee_status(self.db.as_ref(), query, invitee).await
     }
 }
 
-fn name_has_any_prefix(prefixes: &std::collections::BTreeSet<String>) -> SimpleExpr {
+fn name_has_any_prefix(prefixes: &BTreeSet<String>) -> SimpleExpr {
     Expr::cust_with_values(
         "EXISTS (SELECT 1 FROM unnest($1::text[]) prefix
          WHERE starts_with(scope_requests.name, prefix))",
