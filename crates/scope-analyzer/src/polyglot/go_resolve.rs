@@ -5,10 +5,7 @@ use super::{
     go_manifest::{GoModule, GoWorkspace, imports_only_listed_vendor_packages},
     go_replace::{GoReplaceTarget, GoReplacementUse, module_prefixes},
     go_standard::is_standard_package,
-    go_vendor::{
-        GoVendorListing, GoVendorMode, vendor_listing_matches_module,
-        vendor_listing_matches_workspace,
-    },
+    go_vendor::{GoVendorMode, vendor_listing_matches_module, vendor_listing_matches_workspace},
     paths::{is_within, join_normalized, parent_directory},
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -50,12 +47,31 @@ impl GoIndex {
             .iter()
             .position(|module| is_within(&module.directory, directory))
     }
+
+    fn vendor_listing_matches(&self, context: GoContext) -> bool {
+        let root = match context {
+            GoContext::Module(main) => &self.modules[main].directory,
+            GoContext::Workspace(workspace) => &self.workspaces[workspace].directory,
+        };
+        let Some(GoVendorManifest::Listed(listing)) = self.vendor_manifests.get(root) else {
+            return true;
+        };
+        match context {
+            GoContext::Module(main) => vendor_listing_matches_module(listing, &self.modules[main]),
+            GoContext::Workspace(workspace) => vendor_listing_matches_workspace(
+                listing,
+                &self.workspaces[workspace],
+                &self.modules,
+            ),
+        }
+    }
 }
 
 pub(crate) struct GoResolver<'i> {
     index: &'i GoIndex,
     module_paths: HashMap<&'i str, Vec<&'i str>>,
     builds: GoBuilds<'i>,
+    inconsistent_vendor_listings: BTreeSet<GoContext>,
     resolved: HashMap<Option<usize>, HashMap<String, GoTarget>>,
 }
 
@@ -75,10 +91,18 @@ impl<'i> GoResolver<'i> {
         for directories in module_paths.values_mut() {
             directories.sort_unstable();
         }
+        let builds = GoBuilds::new(&index.modules, &index.workspaces, main_modules);
+        let inconsistent_vendor_listings = builds
+            .rules
+            .keys()
+            .copied()
+            .filter(|context| !index.vendor_listing_matches(*context))
+            .collect();
         Self {
             index,
             module_paths,
-            builds: GoBuilds::new(&index.modules, &index.workspaces, main_modules),
+            builds,
+            inconsistent_vendor_listings,
             resolved: HashMap::new(),
         }
     }
@@ -194,6 +218,7 @@ impl<'i> GoResolver<'i> {
     fn resolve_in_build(&self, context: GoContext, importer: usize, import: &str) -> GoTarget {
         let module = &self.index.modules[importer];
         let rules = &self.builds.rules[&context];
+        let listing_consistent = !self.inconsistent_vendor_listings.contains(&context);
         match context {
             GoContext::Module(main) => {
                 let main = &self.index.modules[main];
@@ -202,7 +227,7 @@ impl<'i> GoResolver<'i> {
                         self.vendored(
                             (&main.directory, GoVendorMode::Module, main.go_version),
                             main.requirements.is_empty() && main.replacements.is_empty(),
-                            |listing| vendor_listing_matches_module(listing, main),
+                            listing_consistent,
                             module,
                             import,
                             |directory| directory == main.directory,
@@ -220,9 +245,7 @@ impl<'i> GoResolver<'i> {
                         workspace.go_version,
                     ),
                     false,
-                    |listing| {
-                        vendor_listing_matches_workspace(listing, workspace, &self.index.modules)
-                    },
+                    listing_consistent,
                     module,
                     import,
                     |directory| workspace.modules.contains(directory),
@@ -236,7 +259,7 @@ impl<'i> GoResolver<'i> {
         &self,
         (root, mode, go_version): (&str, GoVendorMode, Option<(u32, u32)>),
         unlisted_consistent: bool,
-        listing_consistent: impl FnOnce(&GoVendorListing) -> bool,
+        listing_consistent: bool,
         importer: &GoModule,
         import: &str,
         main_module: impl Fn(&str) -> bool,
@@ -247,7 +270,7 @@ impl<'i> GoResolver<'i> {
                 return Some(GoTarget::UnreadableVendorManifest(label()));
             }
             GoVendorManifest::Listed(listing) if listing.mode == mode => {
-                if !listing_consistent(listing) {
+                if !listing_consistent {
                     return Some(GoTarget::InconsistentVendorManifest(label()));
                 }
                 Some(&listing.packages)
