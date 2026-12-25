@@ -16,7 +16,7 @@ use scope_postgres::db::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-const CHAIN_WINDOW: usize = MAX_EXPORT_CHANGES / 2;
+pub(crate) const RECENT_COMMITS: usize = MAX_EXPORT_CHANGES / 2;
 const MAX_CHAIN: usize = 1024;
 const RETIRED_MAIN: &str = "file visibility changed after this clone last fetched, so the commits between are gone. \
      Save your local work, then clone again, or run: git fetch --depth=1000000 <remote>";
@@ -33,7 +33,7 @@ fn main_anchor(found: &NativeGitAnchor) -> MainAnchor {
     }
 }
 
-fn chain_of(found: &[NativeGitAnchor]) -> Vec<MainAnchor> {
+pub(super) fn chain_of(found: &[NativeGitAnchor]) -> Vec<MainAnchor> {
     let Some(latest) = found.first().map(main_anchor) else {
         return Vec::new();
     };
@@ -70,7 +70,7 @@ fn anchors_of(found: &NativeGitAnchors) -> Anchors {
     }
 }
 
-fn query<'a>(
+pub(super) fn query<'a>(
     scope: NativeAnchorScope<'_>,
     bases: &'a [ZoneSeqs],
     haves: &'a [String],
@@ -83,7 +83,7 @@ fn query<'a>(
         NativeAnchorScope::View(_) => NativeAnchorQuery {
             bases,
             haves,
-            window: CHAIN_WINDOW,
+            window: RECENT_COMMITS,
             cap: MAX_CHAIN,
         },
     }
@@ -182,6 +182,7 @@ async fn advertised(state: &AppState, current: CurrentRefs) -> Result<ExportedRe
         main_states: Vec::new(),
         invalid: Vec::new(),
         rerooted: false,
+        lacks_older_commits: false,
     })
 }
 
@@ -602,20 +603,32 @@ pub(crate) async fn export_anchored(
         .native_vcs()
         .git_anchors(target, query)
         .await?;
-    let mut anchors = anchors_of(&found);
-    let exported = export(state, &repo, (requests, &anchors)).await?;
+    if let Some(exported) = export_onto(state, &repo, target, (requests, &found)).await? {
+        return Ok(exported);
+    }
+    tracing::warn!(
+        view = %view,
+        "a Git anchor no longer matches native history; exporting the view without anchors"
+    );
+    let mut exported = export(state, &repo, (requests, &Anchors::default())).await?;
+    exported.rerooted = true;
+    Ok(exported)
+}
+
+pub(super) async fn export_onto(
+    state: &AppState,
+    repo: &NativeRepo,
+    target: NativeAnchorTarget<'_>,
+    (requests, found): (&[RequestTip], &NativeGitAnchors),
+) -> Result<Option<ExportedRepo>, ApiError> {
+    let mut anchors = anchors_of(found);
+    let exported = export(state, repo, (requests, &anchors)).await?;
     let main_invalid = exported
         .invalid
         .iter()
         .any(|(git_ref, _)| git_ref == MAIN_GIT_REF);
     if main_invalid && matches!(target.scope, NativeAnchorScope::View(_)) {
-        tracing::warn!(
-            view = %view,
-            "a Git anchor no longer matches native history; exporting the view without anchors"
-        );
-        let mut exported = export(state, &repo, (requests, &Anchors::default())).await?;
-        exported.rerooted = true;
-        return Ok(exported);
+        return Ok(None);
     }
     let stale = exported
         .invalid
@@ -624,13 +637,13 @@ pub(crate) async fn export_anchored(
         .map(|(_, oid)| oid.as_str())
         .collect::<BTreeSet<_>>();
     if stale.is_empty() {
-        return Ok(exported);
+        return Ok(Some(exported));
     }
-    tracing::warn!(view = %view, "re-exporting request refs whose base anchors went stale");
+    tracing::warn!(view = %repo.view, "re-exporting request refs whose base anchors went stale");
     anchors
         .exact
         .retain(|_, anchor| !stale.contains(anchor.oid.as_str()));
-    export(state, &repo, (requests, &anchors)).await
+    export(state, repo, (requests, &anchors)).await.map(Some)
 }
 
 pub(crate) async fn record_anchors(

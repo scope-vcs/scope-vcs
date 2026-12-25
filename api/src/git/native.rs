@@ -16,7 +16,8 @@ use crate::{
         run_blocking,
         upload::{
             AuthorizedGitRead, GitProtocol, git_advertisement_error, git_response,
-            git_upload_pack_advertisement, git_upload_pack_error, reachable_upload_pack_response,
+            git_upload_pack_advertisement, git_upload_pack_error, partial_history_notice,
+            reachable_upload_pack_response,
         },
     },
     runtime_budgets::RuntimePermit,
@@ -98,16 +99,18 @@ pub(super) async fn upload_pack(
     (body, protocol): (Vec<u8>, GitProtocol),
     permit: RuntimePermit,
 ) -> Response {
-    let exported = match protocol.upload_pack_request(&body) {
-        Ok(wanted) => export_read(state, read, view, wanted).await,
-        Err(error) => Err(error),
+    let wanted = match protocol.upload_pack_request(&body) {
+        Ok(wanted) => wanted,
+        Err(error) => return git_upload_pack_error(error.into_public_message()),
     };
-    let held = match exported {
+    let reach = wanted.reach();
+    let held = match export_read(state, read, view, wanted).await {
         Ok(held) => held,
         Err(error) => return git_upload_pack_error(error.into_public_message()),
     };
+    let notice = partial_history_notice(reach).filter(|_| held.exported.lacks_older_commits);
     let limits = state.runtime_budgets.git_transfer_limits();
-    reachable_upload_pack_response(held, &body, protocol, limits, permit)
+    reachable_upload_pack_response(held, (&body, notice), protocol, limits, permit)
         .await
         .unwrap_or_else(|error| git_upload_pack_error(error.into_public_message()))
 }

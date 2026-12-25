@@ -2,7 +2,7 @@ use super::{UploadPackPacket, upload_pack_oid, upload_pack_packets};
 use crate::{
     error::ApiError,
     git::fetch_timing,
-    vcs::git_bridge::{GitRead, MainNegotiation, RequestRefs},
+    vcs::git_bridge::{GitRead, HistoryReach, MainNegotiation, RECENT_COMMITS, RequestRefs},
 };
 use axum::http::HeaderMap;
 use std::{collections::BTreeSet, process::Command};
@@ -11,6 +11,7 @@ const GIT_PROTOCOL_HEADER: &str = "git-protocol";
 const LS_REFS_COMMAND: &[u8] = b"command=ls-refs";
 const FETCH_COMMAND: &[u8] = b"command=fetch";
 const REF_PREFIX: &[u8] = b"ref-prefix ";
+const DEEPEN: &[u8] = b"deepen";
 const MAX_ANCHOR_HINTS: usize = 1024;
 const MAX_NEGOTIATION_HAVES: usize = 4096;
 
@@ -65,7 +66,7 @@ impl GitProtocol {
         let mut fallback = (self == Self::V0).then_some("v0");
         let mut wants = BTreeSet::new();
         let mut by_ref = false;
-        let mut deepens = false;
+        let mut depth = None;
         let mut haves = BTreeSet::new();
         let mut anchor_hints = Vec::new();
         let mut fetched = Vec::new();
@@ -83,8 +84,10 @@ impl GitProtocol {
             } else if line.starts_with(b"want-ref ") {
                 by_ref = true;
                 fallback.get_or_insert("want_ref");
-            } else if line.starts_with(b"deepen") || line.starts_with(b"shallow ") {
-                deepens |= line.starts_with(b"deepen");
+            } else if let Some(limit) = line.strip_prefix(DEEPEN) {
+                depth = depth.max(Some(requested_depth(limit)));
+                fallback.get_or_insert("shallow");
+            } else if line.starts_with(b"shallow ") {
                 fallback.get_or_insert("shallow");
             }
             let Some(raw) = line
@@ -112,6 +115,12 @@ impl GitProtocol {
         } else {
             "negotiate_main"
         }));
+        let reach = match (depth, self) {
+            (Some(depth), _) if depth > RECENT_COMMITS => HistoryReach::Full,
+            (None, Self::V2) if haves.is_empty() => HistoryReach::Full,
+            (None, Self::V0) if haves.is_empty() => HistoryReach::RecentFirst,
+            _ => HistoryReach::Recent,
+        };
         let negotiation = wants
             .first()
             .filter(|_| fallback.is_none() && !haves.is_empty())
@@ -122,7 +131,7 @@ impl GitProtocol {
         if by_ref {
             wants.clear();
         }
-        if deepens {
+        if depth.is_some() {
             fetched.clear();
         }
         Ok(GitRead::Fetch {
@@ -130,8 +139,16 @@ impl GitProtocol {
             anchor_hints,
             fetched,
             negotiation,
+            reach,
         })
     }
+}
+
+fn requested_depth(limit: &[u8]) -> usize {
+    std::str::from_utf8(limit)
+        .ok()
+        .and_then(|limit| limit.trim().parse().ok())
+        .unwrap_or(usize::MAX)
 }
 
 #[cfg(test)]
@@ -188,6 +205,7 @@ mod tests {
                 anchor_hints: vec![boundary, have.clone()],
                 fetched: vec![have.clone()],
                 negotiation: None,
+                reach: HistoryReach::Recent,
             }
         );
         let multiple_wants = request(&[
@@ -221,7 +239,8 @@ mod tests {
                 wants: BTreeSet::new(),
                 anchor_hints: Vec::new(),
                 fetched: Vec::new(),
-                negotiation: None
+                negotiation: None,
+                reach: HistoryReach::RecentFirst,
             }
         );
     }

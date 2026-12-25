@@ -27,8 +27,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) use super::{write::MAX_MESSAGE_BYTES, write::MAX_OPS};
 pub(crate) use git_export::{
-    ExportedRepo, MAIN_GIT_REF, MainNegotiation, PushListing, PushedTree, REQUEST_GIT_REF_PREFIX,
-    ZoneSeqs, pushed_tree,
+    ExportedRepo, MAIN_GIT_REF, MainNegotiation, PushListing, PushedTree, RECENT_COMMITS,
+    REQUEST_GIT_REF_PREFIX, ZoneSeqs, pushed_tree,
 };
 
 const UNBUILDABLE_PARENT: &str =
@@ -353,6 +353,13 @@ async fn export_with_requests(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HistoryReach {
+    Recent,
+    RecentFirst,
+    Full,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum GitRead {
     List(RequestRefs),
@@ -361,7 +368,17 @@ pub(crate) enum GitRead {
         anchor_hints: Vec<String>,
         fetched: Vec<String>,
         negotiation: Option<MainNegotiation>,
+        reach: HistoryReach,
     },
+}
+
+impl GitRead {
+    pub(crate) fn reach(&self) -> HistoryReach {
+        match self {
+            Self::List(_) => HistoryReach::Recent,
+            Self::Fetch { reach, .. } => *reach,
+        }
+    }
 }
 
 pub(crate) async fn export_for_read(
@@ -379,7 +396,7 @@ async fn exported_read(
 ) -> Result<ExportedRepo, ApiError> {
     let viewer = (&reader.access, reader.viewer_user_id.as_deref());
     let repo = &reader.repo;
-    let (wants, haves) = match wanted {
+    let (wants, haves, reach) = match wanted {
         GitRead::List(refs) => {
             return export_with_requests(state, repo, viewer, (&refs, None)).await;
         }
@@ -388,6 +405,7 @@ async fn exported_read(
             anchor_hints,
             fetched,
             negotiation,
+            reach,
         } => {
             if git_export::only_knows_retired_main(state, repo, &fetched, &anchor_hints).await? {
                 let every = request_tips(state, repo, viewer, &RequestRefs::Every).await?;
@@ -399,7 +417,7 @@ async fn exported_read(
             {
                 return Ok(exported);
             }
-            (wants, anchor_hints)
+            (wants, anchor_hints, reach)
         }
     };
     fetch_timing::phase(Phase::Metadata);
@@ -409,6 +427,9 @@ async fn exported_read(
         let every = request_tips(state, repo, viewer, &RequestRefs::Every).await?;
         git_export::narrowed(state, repo, every, (&wants, &haves)).await?
     };
+    if reach == HistoryReach::Full {
+        return git_export::export_full_history(state, repo, &tips, &haves).await;
+    }
     git_export::export_recorded(state, repo, &tips, Some(&haves)).await
 }
 

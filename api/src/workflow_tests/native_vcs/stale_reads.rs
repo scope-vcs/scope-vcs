@@ -5,15 +5,17 @@ use crate::{
     use_cases::request_revision_list::{RequestDiffRange, RequestRevisionSelection},
     vcs::{
         BlobPacks,
-        git_bridge::{self, GitRead, NativeGitReader, RequestRefs},
+        git_bridge::{self, GitRead, HistoryReach, NativeGitReader, RequestRefs},
         request_reads,
         web::{self, WebRepo},
     },
 };
+use axum::body::Bytes;
 use scope_postgres::db::{
     CreateRepositoryCommand, NativeAnchorScope, NativeAnchorTarget, NativeGitAnchor,
     native_state_key, scope_user_id_for_auth_identity,
 };
+use scope_storage::{BackendError, MultipartUpload, ObjectBackend, RemoteReader, UploadedPart};
 
 const NEW_SECRET: &str = "/secret/new-secret.txt";
 const NEW_MESSAGE: &str = "rotate the launch codes";
@@ -34,12 +36,75 @@ fn assert_all_refused(outcomes: &Outcomes, kind: ErrorKind) {
     assert!(answered.is_empty(), "expected {kind:?}: {answered:#?}");
 }
 
-fn fetch() -> GitRead {
+fn fetch(reach: HistoryReach, anchor_hints: &[&str]) -> GitRead {
     GitRead::Fetch {
         wants: Default::default(),
-        anchor_hints: Vec::new(),
+        anchor_hints: anchor_hints.iter().map(|oid| oid.to_string()).collect(),
         fetched: Vec::new(),
         negotiation: None,
+        reach,
+    }
+}
+
+fn git_reads(shallow: &str) -> [(&'static str, GitRead); 4] {
+    [
+        ("git list", GitRead::List(RequestRefs::Skip)),
+        ("git fetch", fetch(HistoryReach::Recent, &[])),
+        ("git clone", fetch(HistoryReach::Full, &[])),
+        ("git unshallow", fetch(HistoryReach::Full, &[shallow])),
+    ]
+}
+
+struct PausedReads {
+    stored: Arc<dyn ObjectBackend>,
+    reached: tokio::sync::Semaphore,
+    released: tokio::sync::Semaphore,
+}
+
+#[async_trait::async_trait]
+impl ObjectBackend for PausedReads {
+    async fn put(&self, key: &str, bytes: Bytes) -> Result<(), BackendError> {
+        self.stored.put(key, bytes).await
+    }
+
+    async fn begin(&self, key: &str) -> Result<MultipartUpload, BackendError> {
+        self.stored.begin(key).await
+    }
+
+    async fn upload_part(
+        &self,
+        upload: &MultipartUpload,
+        part_number: i32,
+        bytes: Bytes,
+    ) -> Result<UploadedPart, BackendError> {
+        self.stored.upload_part(upload, part_number, bytes).await
+    }
+
+    async fn complete(
+        &self,
+        upload: MultipartUpload,
+        parts: Vec<UploadedPart>,
+    ) -> Result<(), BackendError> {
+        self.stored.complete(upload, parts).await
+    }
+
+    async fn abort(&self, upload: MultipartUpload) -> Result<(), BackendError> {
+        self.stored.abort(upload).await
+    }
+
+    async fn abort_incomplete(&self, key: &str) -> Result<(), BackendError> {
+        self.stored.abort_incomplete(key).await
+    }
+
+    async fn read(&self, key: &str) -> Result<RemoteReader, BackendError> {
+        self.reached.add_permits(1);
+        self.released.acquire().await.unwrap().forget();
+        self.released.add_permits(1);
+        self.stored.read(key).await
+    }
+
+    async fn delete(&self, key: &str) -> Result<(), BackendError> {
+        self.stored.delete(key).await
     }
 }
 
@@ -54,10 +119,7 @@ impl DecidedReader<'_> {
         let (state, repo) = (self.state, &self.web);
         let path = &ScopePath::parse(path).unwrap();
         let history = web::history_page(state, repo, HistoryFeed::All, None, None);
-        let list = GitRead::List(RequestRefs::Skip);
-        let listed = git_bridge::export_for_read(state, &self.git, list).await;
-        let fetched = git_bridge::export_for_read(state, &self.git, fetch()).await;
-        vec![
+        let mut outcomes = vec![
             ("files", json(web::files(state, repo, None).await)),
             (
                 "files at update",
@@ -81,9 +143,12 @@ impl DecidedReader<'_> {
                 "history diff",
                 json(web::history_file_diff(state, repo, update, path).await),
             ),
-            ("git list", json(listed.map(|read| read.ref_heads))),
-            ("git fetch", json(fetched.map(|read| read.ref_heads))),
-        ]
+        ];
+        for (name, read) in git_reads(&"a".repeat(40)) {
+            let read = git_bridge::export_for_read(state, &self.git, read).await;
+            outcomes.push((name, json(read.map(|read| read.ref_heads))));
+        }
+        outcomes
     }
 }
 
@@ -326,13 +391,14 @@ impl Native {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn unfinished_git_reads_leave_the_recreated_repositorys_commits_alone() {
     let native = native().await;
+    let clone = || fetch(HistoryReach::Full, &[]);
     let mut stale = native.state.clone();
     stale.blob_packs = Arc::new(BlobPacks::new(u64::MAX));
     let files: &[(&str, &[u8])] = &[("/README.md", requests::README), ("/old.txt", b"new\n")];
     native.push_files("private", &owner(), files).await;
     let former = native.full_view_member().await;
     let reader = native.decide(Some(&former), "private").await;
-    let fetched = git_bridge::export_for_read(&stale, &reader.git, fetch()).await;
+    let fetched = git_bridge::export_for_read(&stale, &reader.git, clone()).await;
     assert!(fetched.is_ok());
     let old = native.incarnation().await;
     let loaded = native.recorded_commits(&old).await;
@@ -340,8 +406,8 @@ async fn unfinished_git_reads_leave_the_recreated_repositorys_commits_alone() {
 
     native.recreate("public", SAME_RULES).await;
     let new = native.incarnation().await;
-    let list = || GitRead::List(RequestRefs::Skip);
-    for (name, read) in [("list", list()), ("fetch", fetch())] {
+    let list = GitRead::List(RequestRefs::Skip);
+    for (name, read) in git_reads(&loaded[0].git_oid) {
         let refused = git_bridge::export_for_read(&stale, &reader.git, read).await;
         assert_eq!(refused.err().unwrap().kind, ErrorKind::NotFound, "{name}");
         assert!(native.recorded_commits(&old).await.is_empty(), "{name}");
@@ -349,12 +415,12 @@ async fn unfinished_git_reads_leave_the_recreated_repositorys_commits_alone() {
 
     let owner_id = test_owner_id();
     let current = native.decide(Some(&owner_id), "private").await;
-    let listed = git_bridge::export_for_read(&native.state, &current.git, list()).await;
+    let listed = git_bridge::export_for_read(&native.state, &current.git, list).await;
     assert!(listed.is_ok());
     let kept = native.recorded_commits(&new).await;
     assert_eq!(kept.len(), 1);
     native.hold_commit(&old, &loaded[0]).await;
-    for (name, read) in [("list", list()), ("fetch", fetch())] {
+    for (name, read) in git_reads(&loaded[0].git_oid) {
         let refused = git_bridge::export_for_read(&stale, &reader.git, read).await;
         assert_eq!(refused.err().unwrap().kind, ErrorKind::NotFound, "{name}");
         assert_eq!(native.recorded_commits(&new).await, kept, "{name}");
@@ -362,7 +428,45 @@ async fn unfinished_git_reads_leave_the_recreated_repositorys_commits_alone() {
     }
 
     native.hold_commit(&new, &loaded[0]).await;
-    let repaired = git_bridge::export_for_read(&native.state, &current.git, fetch()).await;
+    let repaired = git_bridge::export_for_read(&native.state, &current.git, clone()).await;
     assert!(repaired.is_ok());
     assert_eq!(native.recorded_commits(&new).await, kept);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_long_history_read_is_refused_when_the_repository_is_recreated_midway() {
+    let native = native().await;
+    let large = slabs::large(300 * 1024, 5);
+    let files = [("/large", large.as_slice())];
+    native.push_files("private", &owner(), &files).await;
+    for commit in 0..150 {
+        let line = format!("line {commit}\n");
+        let files = [("/log.txt", line.as_bytes())];
+        native.push_files("private", &owner(), &files).await;
+    }
+    let owner_id = test_owner_id();
+    let reader = native.decide(Some(&owner_id), "private").await;
+    let list = GitRead::List(RequestRefs::Skip);
+    let listed = git_bridge::export_for_read(&native.state, &reader.git, list).await;
+    assert_eq!(listed.unwrap().commit_seqs.len(), 151);
+    let old = native.incarnation().await;
+    let paused = Arc::new(PausedReads {
+        stored: native.state.object_backend.clone(),
+        reached: tokio::sync::Semaphore::new(0),
+        released: tokio::sync::Semaphore::new(0),
+    });
+    let mut state = native.state.clone();
+    state.object_backend = paused.clone();
+    state.blob_packs = Arc::new(BlobPacks::new(u64::MAX));
+
+    let clone = fetch(HistoryReach::Full, &[]);
+    let read = git_bridge::export_for_read(&state, &reader.git, clone);
+    let recreate = async {
+        paused.reached.acquire().await.unwrap().forget();
+        native.recreate("public", SAME_RULES).await;
+        paused.released.add_permits(1);
+    };
+    let (read, ()) = tokio::join!(read, recreate);
+    assert_eq!(read.err().unwrap().kind, ErrorKind::NotFound);
+    assert!(native.recorded_commits(&old).await.is_empty());
 }
