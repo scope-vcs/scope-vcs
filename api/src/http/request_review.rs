@@ -20,7 +20,8 @@ use axum::{
     extract::{Path, Query, State},
 };
 use scope_api_contract::{
-    RequestComparisonMode, RequestRevisionListResponse, RequestRevisionResponse,
+    RequestComparisonMode, RequestFileDiffPageResponse, RequestRevisionListResponse,
+    RequestRevisionResponse,
 };
 use scope_domain::{
     policy::ScopePath,
@@ -178,4 +179,44 @@ pub(crate) async fn get_request_revision_file_diff(
     )
     .await?;
     Ok(Json(formatted_file_diff(diff, input.format)))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RequestFileDiffPageRequest {
+    pub(crate) comparison: Option<RequestComparisonMode>,
+    pub(crate) commit: Option<String>,
+    pub(crate) after: Option<String>,
+}
+
+pub(crate) async fn get_request_revision_file_diffs(
+    State(state): State<AppState>,
+    Path((owner, repo_name, request_id, revision_id)): Path<(String, String, String, String)>,
+    Query(input): Query<RequestFileDiffPageRequest>,
+    viewer: Viewer,
+) -> Result<Json<RequestFileDiffPageResponse>, ApiError> {
+    let repo = read_policy(&state, &owner, &repo_name, viewer.user_id()).await?;
+    let mode = selected_mode(input.comparison, input.commit.is_some())?;
+    let (request, _) =
+        visible_request_change(&state, &repo.context, viewer.user_id(), &request_id).await?;
+    let revision = state
+        .metadata
+        .requests()
+        .request_revision(&request.id, &revision_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("request revision not found"))?;
+    let range = match (input.commit, mode) {
+        (Some(commit), _) => RequestDiffRange::Commit(canonical_commit_oid(commit)?),
+        (None, RequestComparisonMode::Push) => RequestDiffRange::Push,
+        (None, RequestComparisonMode::Request | RequestComparisonMode::Commit) => {
+            RequestDiffRange::Request
+        }
+    };
+    let after = input
+        .after
+        .as_deref()
+        .map(normalized_scope_path)
+        .transpose()?;
+    crate::vcs::request_reads::diff_page(&state, &repo, (&request, &revision), range, after)
+        .await
+        .map(Json)
 }

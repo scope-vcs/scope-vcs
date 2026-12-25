@@ -7,10 +7,7 @@ use super::{
 };
 use crate::{
     error::ApiError,
-    http::{
-        file_diffs::binary_content_response,
-        responses::{RepoFileContentResponse, RepoFileResponse, ReviewFileContentResponse},
-    },
+    http::responses::{RepoFileContentResponse, RepoFileResponse, ReviewFileContentResponse},
     state::AppState,
     use_cases::{
         request_revision_list::MAX_REQUEST_INSPECTION_PATHS,
@@ -41,6 +38,9 @@ use std::{
 
 const MAX_LISTED_REQUEST_REVISIONS: u64 = 50;
 const MAX_ANCHOR_TEXT_BYTES: u64 = 16 * MAX_RENDERED_TEXT_BYTES as u64;
+
+mod diffs;
+pub(crate) use diffs::diff_page;
 
 pub(crate) type AnchorTarget<'a> = (&'a RequestDiffRange, &'a ScopePath, Option<RequestDiffSide>);
 pub(crate) type AnchorText = Option<Option<Arc<str>>>;
@@ -531,53 +531,33 @@ async fn file_change(
     range: RequestDiffRange,
     path: &ScopePath,
 ) -> Result<Option<ReviewFileDiffResponse>, ApiError> {
+    let changes = range_changes(reader, revision, &range).await?;
+    let change = changes.iter().flatten().find(|change| &change.path == path);
+    let files = reader.diffs(change.as_slice()).await?;
+    Ok(files.into_iter().next())
+}
+
+async fn range_changes(
+    reader: &Reader<'_>,
+    revision: &RequestRevision,
+    range: &RequestDiffRange,
+) -> Result<Option<Vec<RevisionChange>>, ApiError> {
     let Some(native) = reader.revision(revision).await? else {
         return match range {
             RequestDiffRange::Commit(_) => Err(commit_not_found()),
             RequestDiffRange::Request | RequestDiffRange::Push => Ok(None),
         };
     };
-    if let RequestDiffRange::Commit(oid) = &range
+    if let RequestDiffRange::Commit(oid) = range
         && *oid != native.head_oid
     {
         return Err(commit_not_found());
     }
-    let inspected = reader.inspect(revision, &native, mode_of(&range)).await?;
-    let Some(change) = reader
-        .shown(&native, &range, &inspected)
-        .ok_or_else(commit_not_found)?
-        .iter()
-        .find(|change| &change.path == path)
-    else {
-        return Ok(None);
-    };
-    let entries = [&change.old, &change.new].into_iter().flatten();
-    let texts = reader
-        .texts(entries, 2 * MAX_RENDERED_TEXT_BYTES as u64)
-        .await?;
-    let content = |entry: &Option<ZoneEntry>| {
-        entry
-            .as_ref()
-            .map(|entry| match texts.get(&entry.object_id) {
-                Some(Some(text)) if entry.size_bytes <= MAX_RENDERED_TEXT_BYTES as u64 => {
-                    ReviewFileContentResponse::Text {
-                        text: text.to_string(),
-                    }
-                }
-                _ => binary_content_response(&entry.object_id.to_hex(), entry.size_bytes),
-            })
-    };
-    let file = request_change(change);
-    Ok(Some(ReviewFileDiffResponse {
-        path: file.path,
-        old_path: None,
-        kind: file.kind.into(),
-        old_mode: file.old_mode,
-        new_mode: file.new_mode,
-        old_content: content(&change.old),
-        new_content: content(&change.new),
-        patch: None,
-    }))
+    let inspected = reader.inspect(revision, &native, mode_of(range)).await?;
+    reader
+        .shown(&native, range, &inspected)
+        .ok_or_else(commit_not_found)?;
+    Ok(Some(inspected.0))
 }
 
 type Tree = BTreeMap<ScopePath, (ZoneId, ZoneEntry)>;

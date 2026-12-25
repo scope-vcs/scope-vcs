@@ -263,6 +263,8 @@ routes! {
         VCS_OBJECTS = "/vcs/v1/{view}/{owner}/{repo}/objects", vcs_objects(view, owner, repo);
         VCS_REQUEST_REVISIONS = "/vcs/v1/{view}/{owner}/{repo}/requests/{request_id}/revisions",
             vcs_request_revisions(view, owner, repo, request_id);
+        REPO_REQUEST_REVISION_FILE_DIFFS = "/v1/repos/{owner}/{repo}/requests/{request_id}/changes/{revision_id}/file-diffs",
+            repo_request_revision_file_diffs(owner, repo, request_id, revision_id);
         DEV_BENCH_CLI_SESSION = "/v1/dev/bench/cli-session";
         DEV_CLI_SESSION = "/v1/dev/cli-session/{handle}";
     }

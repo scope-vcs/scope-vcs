@@ -1,4 +1,4 @@
-use super::requests::{request_uri, revision};
+use super::requests::{paths, request_uri, revision};
 use super::*;
 use serde_json::{Value, json};
 
@@ -281,6 +281,120 @@ async fn native_request_file_diffs_return_unified_hunks_on_request() {
         )
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn native_request_file_diff_pages_match_single_files_and_reveal_nothing_hidden() {
+    let native = native().await;
+    native.seed_main().await;
+    let request_id = native.start_request_id(&member(), "pages", "public").await;
+    let big = "a line of text\n".repeat(45_000).into_bytes();
+    let bearer = member();
+    let author = ("public", bearer.as_str());
+    let files: [(&str, &[u8]); 6] = [
+        ("/docs/a.md", &big),
+        ("/docs/b.md", &big),
+        ("/docs/blob.bin", b"\xff\xfe\x00binary"),
+        ("/README.md", b"one\n2\nthree\n"),
+        ("/plans/middle.md", b"hidden later\n"),
+        ("/zz/last.md", b"hidden later\n"),
+    ];
+    let first = native.revise_files(author, &request_id, &files).await;
+    let pages_uri = request_uri(
+        &request_id,
+        &format!("/changes/{}/file-diffs", first.revision_id),
+    );
+    let (status, _) = native.json("GET", &pages_uri, &owner(), None).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "a draft stays with its author"
+    );
+    native.submit(&member(), &request_id).await;
+    native
+        .set_rules(&[
+            ("/secret/**", "private"),
+            ("/plans/**", "private"),
+            ("/zz/**", "private"),
+        ])
+        .await;
+
+    let member_bearer = member();
+    let owner_bearer = owner();
+    let visible = ["README.md", "docs/a.md", "docs/b.md", "docs/blob.bin"];
+    let everything = [&visible[..], &["plans/middle.md", "zz/last.md"]].concat();
+    let commit = format!("commit={}&comparison=commit", first.head_oid);
+    for (reader, expected) in [
+        (Some(owner_bearer.as_str()), &everything[..]),
+        (Some(member_bearer.as_str()), &visible[..]),
+        (None, &visible[..]),
+    ] {
+        for (range, single) in [
+            ("comparison=request", String::new()),
+            ("comparison=push", String::new()),
+            (commit.as_str(), format!("/commits/{}", first.head_oid)),
+        ] {
+            let get = |uri: String| {
+                let native = &native;
+                async move {
+                    let (status, body) = native.call("GET", &uri, reader, None::<String>).await;
+                    (status, String::from_utf8(body.to_vec()).unwrap())
+                }
+            };
+            if expected.len() == visible.len() && range == commit {
+                let (status, body) = get(format!("{pages_uri}?{range}")).await;
+                assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+                continue;
+            }
+            let mut found = Vec::new();
+            let mut pages = 0;
+            let mut after = String::new();
+            loop {
+                let (status, body) = get(format!("{pages_uri}?{range}{after}")).await;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                if expected.len() == visible.len() {
+                    assert!(!body.contains("plans") && !body.contains("zz"), "{range}");
+                }
+                let page: Value = serde_json::from_str(&body).unwrap();
+                found.extend(page["files"].as_array().unwrap().iter().cloned());
+                pages += 1;
+                if pages == 1 && reader == Some(owner_bearer.as_str()) && range.ends_with("request")
+                {
+                    native
+                        .revise_files(
+                            author,
+                            &request_id,
+                            &[("/docs/b.md", b"pushed between pages\n")],
+                        )
+                        .await;
+                }
+                match page["next_after"].as_str() {
+                    Some(next) => after = format!("&after={next}"),
+                    None => break,
+                }
+            }
+            assert_eq!(pages, 2, "{range}");
+            assert_eq!(paths(&json!(found)), expected, "{range}");
+            for file in &found {
+                let path = file["path"].as_str().unwrap();
+                let uri = request_uri(
+                    &request_id,
+                    &format!(
+                        "/changes/{}{single}/file-diff?path={path}",
+                        first.revision_id
+                    ),
+                );
+                let uri = if single.is_empty() {
+                    format!("{uri}&{range}")
+                } else {
+                    uri
+                };
+                let (status, body) = get(uri).await;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                assert_eq!(&serde_json::from_str::<Value>(&body).unwrap(), file);
+            }
+        }
+    }
 }
 
 #[tokio::test]

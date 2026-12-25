@@ -3,7 +3,10 @@ use crate::api::ApiSession;
 use crate::api::{RequestFileDiffParams, request_file_diff, request_revisions};
 use crate::display::terminal_text;
 use args::{RequestCheckoutArgs, RequestCiArgs, RequestDiffArgs};
-use scope_api_contract::{CommitFileResponse, RequestRevisionInspectionState};
+use scope_api_contract::{
+    CommitFileResponse, RequestRevisionInspectionState, ReviewFileDiffResponse,
+};
+use std::collections::HashMap;
 
 pub(super) fn checkout_request(
     git_repo: &GitRepo,
@@ -114,6 +117,21 @@ pub(super) fn diff_request(
                 DiffEntry::File { file, .. } => Some(*file),
                 DiffEntry::Line(_) | DiffEntry::Unlisted { .. } => None,
             }));
+        let mut together = match &revisions.comparison {
+            Some(comparison) if !args.stat && args.path.is_none() && entries.len() > 1 => {
+                file_diffs_together(
+                    api,
+                    target,
+                    DiffSource {
+                        revision: &comparison.revision_id,
+                        commit: args.commit.as_deref(),
+                    },
+                    comparison_mode,
+                    entries.len(),
+                )
+            }
+            _ => HashMap::new(),
+        };
         for entry in entries {
             let (source, commit_oid, path) = match entry {
                 DiffEntry::Line(line) => {
@@ -142,16 +160,19 @@ pub(super) fn diff_request(
                     path,
                 } => (source, commit_oid, path),
             };
-            let diff = request_file_diff(
-                api,
-                RequestFileDiffParams {
-                    target,
-                    revision: source.revision,
-                    commit: source.commit,
-                    comparison: comparison_mode.wire(),
-                    path,
-                },
-            )?;
+            let diff = match together.remove(path) {
+                Some(diff) => diff,
+                None => request_file_diff(
+                    api,
+                    RequestFileDiffParams {
+                        target,
+                        revision: source.revision,
+                        commit: source.commit,
+                        comparison: comparison_mode.wire(),
+                        path,
+                    },
+                )?,
+            };
             lines.extend(super::diff::file_diff_lines(&diff));
             files.push(InspectedFile { commit_oid, diff });
         }
@@ -171,6 +192,35 @@ pub(super) fn diff_request(
     ))
 }
 
+pub(super) fn file_diffs_together(
+    api: ApiSession<'_>,
+    target: crate::api::RequestTarget<'_>,
+    source: DiffSource<'_>,
+    comparison_mode: args::ComparisonArg,
+    listed: usize,
+) -> HashMap<String, ReviewFileDiffResponse> {
+    let mut diffs = HashMap::with_capacity(listed);
+    let mut after = None;
+    while diffs.len() < listed {
+        let query = crate::api::RequestFileDiffPageQuery {
+            comparison: comparison_mode.wire(),
+            commit: source.commit,
+            after: after.as_deref(),
+        };
+        let Ok(page) = crate::api::request_file_diff_page(api, target, source.revision, &query)
+        else {
+            break;
+        };
+        let known = diffs.len();
+        diffs.extend(page.files.into_iter().map(|diff| (diff.path.clone(), diff)));
+        after = page.next_after;
+        if after.is_none() || diffs.len() == known {
+            break;
+        }
+    }
+    diffs
+}
+
 #[derive(Clone, Copy)]
 struct DiffSelection<'a> {
     commit: Option<&'a str>,
@@ -178,9 +228,9 @@ struct DiffSelection<'a> {
 }
 
 #[derive(Clone, Copy)]
-struct DiffSource<'a> {
-    revision: &'a str,
-    commit: Option<&'a str>,
+pub(super) struct DiffSource<'a> {
+    pub(super) revision: &'a str,
+    pub(super) commit: Option<&'a str>,
 }
 
 enum DiffEntry<'a> {
