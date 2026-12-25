@@ -408,6 +408,7 @@ build_local_services() {
     LOCAL_BIN_DIR="$(cd "$ROOT" && ./dev/cargo-target-dir Cargo.toml)/debug"
     (
       cd "$ROOT"
+      ./dev/warm-cargo-target
       cargo build --locked --features api/local-dev "${packages[@]}"
     )
   fi

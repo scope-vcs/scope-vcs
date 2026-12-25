@@ -39,9 +39,9 @@ preflight() {
 }
 
 guardrails() { ./dev/checks/policy; }
-rust() { ./dev/checks/backend; }
-contract() { ./dev/checks/contract; }
-cli() { ./dev/checks/cli; ./dev/checks/cli-bundle; }
+rust() { ./dev/warm-cargo-target; ./dev/checks/backend; }
+contract() { ./dev/warm-cargo-target; ./dev/checks/contract; }
+cli() { ./dev/warm-cargo-target; ./dev/checks/cli; ./dev/checks/cli-bundle; }
 web() { ./dev/checks/web; }
 includes_operations() { [[ -d "$ROOT/deploy/scripts" ]]; }
 

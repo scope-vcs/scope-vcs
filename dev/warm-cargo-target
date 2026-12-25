@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+if (( $# > 0 )); then
+  cat <<'EOF'
+usage: ./dev/warm-cargo-target
+
+Give a new worktree compiled third-party crates, so its first Cargo build only
+compiles Scope's own crates. Copies them from another worktree of this
+repository that uses the same Rust version, preferring an identical Cargo.lock,
+then the latest build that has nearly every crate. Scope's own crates are
+never copied, and neither is a build that Git tracks or that sits behind a
+symlink. The copy shares disk space with the original, which needs a filesystem
+such as btrfs or XFS. Gives up after a minute, because Cargo cannot build in the
+other worktree during the copy. Does nothing once this worktree has a build.
+EOF
+  exit 2
+fi
+
+scope_packages() {
+  local manifest
+  for manifest in Cargo.toml cli/Cargo.toml; do
+    cargo metadata --manifest-path "$ROOT/$manifest" --locked --no-deps --format-version 1 |
+      node -e 'for (const item of JSON.parse(require("node:fs").readFileSync(0, "utf8")).packages) console.log(item.name)'
+  done
+}
+
+built_worktrees() {
+  local workspace="$1" lockfile="${1%target}Cargo.lock" worktree built same_lockfile tracked
+  git -C "$ROOT" worktree list --porcelain | sed -n 's/^worktree //p' |
+    while read -r worktree; do
+      built="$worktree/$workspace"
+      if [[ "$worktree" == "$ROOT" || ! -d "$built/debug/build" ]] ||
+        ! grep -qF -- "$RUSTC" "$built/.rustc_info.json" 2>/dev/null ||
+        [[ "$(realpath -e -- "$built/debug/build")" != "$(realpath -e -- "$worktree")/$workspace/debug/build" ]] ||
+        ! tracked="$(git -C "$worktree" ls-files -- "$workspace")" || [[ -n "$tracked" ]]; then
+        continue
+      fi
+      same_lockfile=0
+      if cmp -s "$ROOT/$lockfile" "$worktree/$lockfile"; then
+        same_lockfile=1
+      fi
+      printf '%s\t%s\t%s\t%s\n' "$same_lockfile" "$(find "$built/debug/build" -mindepth 1 -maxdepth 1 | wc -l)" \
+        "$(stat -c %Y "$built/debug/build")" "$built/debug"
+    done | sort -t $'\t' -k1,1nr -k2,2nr |
+    awk -F '\t' '$1 != lockfile { lockfile = $1; most = $2 } { print $1 FS ($2 >= most * 0.85) FS $3 FS $4 }' |
+    sort -t $'\t' -k1,1nr -k2,2nr -k3,3nr | cut -f4-
+}
+
+copy_dependencies() {
+  local source="$1" destination="$2"
+  mkdir "$destination"
+  find "$source" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' |
+    grep -vxF -- "$SCOPE_PACKAGES" |
+    (cd "$source" && timeout "$(( COPY_DEADLINE > SECONDS ? COPY_DEADLINE - SECONDS : 1 ))" \
+      xargs -d '\n' cp -a --reflink=always -t "$destination" --)
+}
+
+warm() (
+  workspace="$1"
+  target="$ROOT/$workspace/debug"
+  mkdir -p "$target"
+  exec {own_lock}>>"$target/.cargo-build-lock"
+  flock "$own_lock"
+  if [[ -d "$target/build" ]]; then
+    echo "$workspace: already built"
+    return
+  fi
+  partial="$target/build.partial"
+  trap 'rm -rf -- "$partial"' EXIT
+  while read -r source; do
+    exec {source_lock}<"$source/.cargo-build-lock" || continue
+    if flock --shared --nonblock "$source_lock"; then
+      rm -rf -- "$partial"
+      if copy_dependencies "$source/build" "$partial" 2>/dev/null; then
+        mv -T "$partial" "$target/build"
+        echo "$workspace: copied dependencies from $source"
+        return
+      fi
+      exec {source_lock}<&-
+      if (( SECONDS >= COPY_DEADLINE )); then
+        echo "$workspace: copying took too long, so the first build compiles every dependency" >&2
+        return
+      fi
+      echo "$workspace: could not copy from $source without duplicating it on disk" >&2
+    else
+      exec {source_lock}<&-
+    fi
+  done < <(built_worktrees "$workspace")
+  echo "$workspace: no idle built worktree to copy, so the first build compiles every dependency"
+)
+
+if [[ -n "${CARGO_TARGET_DIR:-}" ]] || ! command -v flock >/dev/null; then
+  exit
+fi
+
+cold=()
+for workspace in target cli/target; do
+  if [[ ! -d "$ROOT/$workspace/debug/build" ]]; then
+    cold+=("$workspace")
+  fi
+done
+if (( ${#cold[@]} == 0 )); then
+  exit
+fi
+
+COPY_DEADLINE=$((SECONDS + 60))
+RUSTC="$(cd "$ROOT" && rustc --version)"
+SCOPE_PACKAGES="$(scope_packages)"
+for workspace in "${cold[@]}"; do
+  warm "$workspace"
+done
