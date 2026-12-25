@@ -462,15 +462,8 @@ async fn plan_main_of(
     anchors: &Anchors,
 ) -> Result<(NativeExportSnapshot, Plan), ApiError> {
     let store = state.metadata.native_vcs();
-    for root in &anchors.roots {
-        let window = (root.repo_seq, MAX_EXPORT_CHANGES + anchors.chain.len());
-        let since = store
-            .export_snapshot_since(&repo.repo_id, &repo.zones, window)
-            .await?;
-        if let Some(snapshot) = since.filter(|snapshot| plan::replayable(snapshot, root)) {
-            let plan = plan::plan_main(repo, &snapshot, (Some(root), &anchors.chain));
-            return Ok((snapshot, plan));
-        }
+    if let Some(replayed) = plan::replay_published(state, repo, anchors).await? {
+        return Ok(replayed);
     }
     let snapshot = store
         .export_snapshot(&repo.repo_id, &repo.zones, MAX_EXPORT_CHANGES)
@@ -481,7 +474,7 @@ async fn plan_main_of(
             let tree = plan::tree_at(state, repo, &snapshot, at).await?;
             plan::squash_main(repo, &snapshot, (anchor, tree))
         }
-        None => plan::plan_main(repo, &snapshot, (None, &anchors.chain)),
+        None => plan::plan_main(repo, &snapshot),
     };
     Ok((snapshot, plan))
 }

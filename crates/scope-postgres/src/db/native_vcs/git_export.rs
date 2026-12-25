@@ -29,6 +29,13 @@ pub struct NativeExportSnapshot {
     pub changes: Vec<NativeChange>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct NativeReplayLimits {
+    pub changes: usize,
+    pub files_per_zone: usize,
+    pub message_bytes: usize,
+}
+
 const RETAINED: &str = "FROM scope_vcs_history log
      JOIN scope_vcs_zone_frontiers frontier
        ON frontier.repo_id = log.repo_id AND frontier.zone_id = log.zone_id
@@ -67,6 +74,49 @@ impl NativeVcsStore {
     ) -> Result<Option<NativeExportSnapshot>, PostgresError> {
         self.export_snapshot_from(repo_id, zones, (Some(since_repo_seq), max_changes))
             .await
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_oldest_replayable_seq"))]
+    pub async fn oldest_replayable_seq(
+        &self,
+        repo_id: &str,
+        zones: &[ZoneId],
+        limits: NativeReplayLimits,
+    ) -> Result<u64, PostgresError> {
+        let limit = |limit| i64::try_from(limit).unwrap_or(i64::MAX);
+        self.db
+            .pg_one(
+                &format!(
+                    "SELECT GREATEST(
+                       (SELECT MAX(repo_seq) FROM (
+                          SELECT log.repo_seq,
+                                 ROW_NUMBER() OVER newest AS changes,
+                                 SUM(SUM(octet_length(log.message))) OVER newest AS message_bytes
+                          {RETAINED}
+                          GROUP BY log.repo_seq
+                          WINDOW newest AS (ORDER BY log.repo_seq DESC)
+                        ) AS recent WHERE changes > $3 OR message_bytes > $5),
+                       (SELECT MAX((
+                          SELECT log.repo_seq FROM scope_vcs_delta_log log
+                          WHERE log.repo_id = $1 AND log.zone_id = zone.id AND log.zone_seq = (
+                            SELECT version.zone_seq FROM scope_vcs_path_versions version
+                            WHERE version.repo_id = $1 AND version.zone_id = zone.id
+                            ORDER BY version.zone_seq DESC OFFSET $4 LIMIT 1
+                          )
+                        )) FROM UNNEST($2::text[]) AS zone(id)),
+                       0
+                     ) AS repo_seq"
+                ),
+                vec![
+                    repo_id.into(),
+                    zone_ids(zones).into(),
+                    limit(limits.changes).into(),
+                    limit(limits.files_per_zone).into(),
+                    limit(limits.message_bytes).into(),
+                ],
+            )
+            .await?
+            .map_or(Ok(0), |row| row.seq("repo_seq"))
     }
 
     async fn export_snapshot_from(

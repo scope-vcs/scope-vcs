@@ -1,6 +1,6 @@
 use super::{
-    Anchor, Anchors, Blobs, Chain, Content, Edit, MAIN_GIT_REF, MainAnchor, Plan, Planned,
-    RequestTip, SNAPSHOT_MESSAGE, Tree, ZoneSeqs,
+    Anchor, Anchors, Blobs, Chain, Content, Edit, MAIN_GIT_REF, MAX_EXPORT_CHANGES, MainAnchor,
+    Plan, Planned, RequestTip, SNAPSHOT_MESSAGE, Tree, ZoneSeqs,
 };
 use crate::{
     error::ApiError,
@@ -10,10 +10,18 @@ use crate::{
         read::{Credit, credit},
     },
 };
-use scope_domain::views::ZoneId;
-use scope_postgres::db::{NativeChange, NativeExportSnapshot, native_state_key};
+use scope_domain::{policy::ScopePath, views::ZoneId};
+use scope_postgres::db::{
+    NativeChange, NativeExportSnapshot, NativeReplayLimits, native_state_key,
+};
 use scope_vcs::{DeltaOp, ObjectId, ZoneEntry};
 use std::collections::BTreeMap;
+
+const MAX_REPLAY: NativeReplayLimits = NativeReplayLimits {
+    changes: 16 * 1024,
+    files_per_zone: 100_000,
+    message_bytes: 16 * 1024 * 1024,
+};
 
 pub(super) type BaseTrees = BTreeMap<String, Option<Tree>>;
 
@@ -186,7 +194,7 @@ fn base_tree(repo: &NativeRepo, snapshot: &NativeExportSnapshot) -> Tree {
     visible_tree(repo, entries)
 }
 
-pub(super) fn replayable(snapshot: &NativeExportSnapshot, anchor: &MainAnchor) -> bool {
+fn replayable(snapshot: &NativeExportSnapshot, anchor: &MainAnchor) -> bool {
     anchor
         .seqs
         .iter()
@@ -197,29 +205,122 @@ pub(super) fn replayable(snapshot: &NativeExportSnapshot, anchor: &MainAnchor) -
             .all(|(zone, export)| export.base_seq == anchor.seqs.get(zone).copied().unwrap_or(0))
 }
 
-pub(super) fn plan_main(
-    repo: &NativeRepo,
-    snapshot: &NativeExportSnapshot,
-    (anchor, chain): (Option<&MainAnchor>, &Chain),
-) -> Plan {
+pub(super) fn plan_main(repo: &NativeRepo, snapshot: &NativeExportSnapshot) -> Plan {
     let mut plan = Plan::default();
-    let mut seqs = base_seqs(snapshot);
-    let mut pending = None;
-    if let Some(anchor) = anchor {
-        let tree = base_tree(repo, snapshot);
-        let root = existing_commit(MAIN_GIT_REF, &anchor.commit, Some(tree.clone()));
-        plan.main_tip = Some(plan.push(root));
-        pending = Some(tree);
-    } else if seqs.values().any(|seq| *seq > 0) {
+    if snapshot.zones.values().any(|export| export.base_seq > 0) {
         plan.main_tip = Some(plan.push(snapshot_commit(MAIN_GIT_REF, base_tree(repo, snapshot))));
     }
+    extend_main(repo, snapshot, plan, (None, 0, &Chain::new()))
+}
+
+pub(super) async fn replay_published(
+    state: &AppState,
+    repo: &NativeRepo,
+    anchors: &Anchors,
+) -> Result<Option<(NativeExportSnapshot, Plan)>, ApiError> {
+    let (Some(oldest), Some(latest)) = (anchors.roots.first(), anchors.roots.last()) else {
+        return Ok(None);
+    };
+    let usual = MAX_EXPORT_CHANGES + anchors.chain.len();
+    let replayed = replay_from(state, repo, (oldest, anchors), usual).await?;
+    if replayed.is_some() {
+        return Ok(replayed);
+    }
+    let store = state.metadata.native_vcs();
+    let start = store
+        .oldest_replayable_seq(&repo.repo_id, &repo.zones, MAX_REPLAY)
+        .await?;
+    let heads = store.zone_heads(&repo.repo_id, &repo.zones).await?;
+    let retained = |anchor: &&MainAnchor| {
+        let seq = |zone| anchor.seqs.get(zone).copied().unwrap_or(0);
+        anchor.repo_seq >= start
+            && heads
+                .iter()
+                .all(|(zone, head)| head.history_floor_seq <= seq(zone))
+    };
+    if let Some(root) = anchors.roots.iter().find(retained) {
+        let replayed = replay_from(state, repo, (root, anchors), MAX_REPLAY.changes).await?;
+        if replayed.is_some() {
+            return Ok(replayed);
+        }
+    }
+    replay_from(state, repo, (latest, anchors), usual).await
+}
+
+async fn replay_from(
+    state: &AppState,
+    repo: &NativeRepo,
+    (root, anchors): (&MainAnchor, &Anchors),
+    max_changes: usize,
+) -> Result<Option<(NativeExportSnapshot, Plan)>, ApiError> {
+    let window = (root.repo_seq, max_changes);
+    let snapshot = state
+        .metadata
+        .native_vcs()
+        .export_snapshot_since(&repo.repo_id, &repo.zones, window)
+        .await?
+        .filter(|snapshot| replayable(snapshot, root));
+    let Some(snapshot) = snapshot else {
+        return Ok(None);
+    };
+    let plan = replay_main(repo, &snapshot, (root, anchors));
+    Ok(plan.map(|plan| (snapshot, plan)))
+}
+
+fn replay_main(
+    repo: &NativeRepo,
+    snapshot: &NativeExportSnapshot,
+    (root, anchors): (&MainAnchor, &Anchors),
+) -> Option<Plan> {
+    let latest_seq = anchors.roots.last()?.repo_seq;
+    let unpublished = snapshot
+        .changes
+        .iter()
+        .filter(|change| change.repo_seq > latest_seq);
+    if unpublished.count() > MAX_EXPORT_CHANGES + anchors.chain.len() {
+        return None;
+    }
+    let mut plan = Plan::default();
+    let tree = base_tree(repo, snapshot);
+    let commit = existing_commit(MAIN_GIT_REF, &root.commit, Some(tree.clone()));
+    plan.main_tip = Some(plan.push(commit));
+    let published = (Some(tree), latest_seq, &anchors.chain);
+    let plan = extend_main(repo, snapshot, plan, published);
+    let reached = plan
+        .states
+        .iter()
+        .any(|(_, repo_seq, _)| *repo_seq == latest_seq);
+    reached.then_some(plan)
+}
+
+fn fold(folded: &mut BTreeMap<ScopePath, Option<ZoneEntry>>, edits: Vec<Edit>) {
+    let (deletes, upserts) = edits
+        .into_iter()
+        .partition::<Vec<_>, _>(|(_, entry)| entry.is_none());
+    folded.extend(deletes.into_iter().chain(upserts));
+}
+
+fn extend_main(
+    repo: &NativeRepo,
+    snapshot: &NativeExportSnapshot,
+    mut plan: Plan,
+    (mut pending, latest_seq, chain): (Option<Tree>, u64, &Chain),
+) -> Plan {
+    let mut seqs = base_seqs(snapshot);
+    let mut folded = BTreeMap::new();
     plan.states
         .push((seqs.clone(), snapshot.since_repo_seq, plan.main_tip));
     for change in &snapshot.changes {
         let edits = advance(repo, &mut seqs, change);
         let edits_len = edits.len();
-        if !edits.is_empty() {
-            let content = match (chained(&plan, chain, &seqs), pending.take()) {
+        fold(&mut folded, edits);
+        if !folded.is_empty() {
+            let found = chained(&plan, chain, &seqs);
+            if found.is_none() && change.repo_seq <= latest_seq {
+                continue;
+            }
+            let edits = std::mem::take(&mut folded).into_iter().collect::<Vec<_>>();
+            let content = match (found, pending.take()) {
                 (Some(found), mut tree) => {
                     tree.iter_mut().for_each(|tree| apply(tree, &edits));
                     pending = tree;
