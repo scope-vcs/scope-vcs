@@ -1,9 +1,9 @@
 use super::commit::{NativeCommit, NativeObjectPayload, NativeObjectWrite};
-use crate::db::{sql::IntColExt, sql::PgConnExt};
+use crate::db::{sql::IntColExt, sql::PgConnExt, sql::pg_statement};
 use crate::error::PostgresError;
 use scope_domain::views::ZoneId;
 use scope_vcs::DeltaOp;
-use sea_orm::DatabaseTransaction;
+use sea_orm::{ConnectionTrait, DatabaseTransaction, Statement};
 use std::collections::BTreeSet;
 
 pub(super) fn commit_ops(commit: &NativeCommit) -> impl Iterator<Item = (&ZoneId, &[DeltaOp])> {
@@ -31,29 +31,38 @@ pub(super) fn upserted_objects<'a>(
         .unzip()
 }
 
+pub(super) fn missing_object_query<'a>(
+    repo_id: &str,
+    zones: impl IntoIterator<Item = (&'a ZoneId, &'a [DeltaOp])>,
+) -> Option<Statement> {
+    let (zones, ids) = upserted_objects(zones);
+    if ids.is_empty() {
+        return None;
+    }
+    Some(pg_statement(
+        "SELECT 1 AS missing
+             FROM unnest($2::text[], $3::text[]) AS wanted(zone_id, object_id)
+             LEFT JOIN LATERAL (
+               SELECT 1 AS found FROM scope_vcs_objects object
+               WHERE object.repo_id = $1 AND object.zone_id = wanted.zone_id
+                 AND object.object_id = wanted.object_id
+               LIMIT 1
+             ) stored ON TRUE
+             WHERE stored.found IS NULL
+             LIMIT 1",
+        vec![repo_id.into(), zones.into(), ids.into()],
+    ))
+}
+
 pub(super) async fn require_zone_objects<'a>(
     tx: &DatabaseTransaction,
     repo_id: &str,
     zones: impl IntoIterator<Item = (&'a ZoneId, &'a [DeltaOp])>,
 ) -> Result<(), PostgresError> {
-    let (zones, ids) = upserted_objects(zones);
-    if ids.is_empty() {
+    let Some(query) = missing_object_query(repo_id, zones) else {
         return Ok(());
-    }
-    let missing = tx
-        .pg_one(
-            "SELECT 1 AS missing
-             FROM unnest($2::text[], $3::text[]) AS wanted(zone_id, object_id)
-             WHERE NOT EXISTS (
-               SELECT 1 FROM scope_vcs_objects object
-               WHERE object.repo_id = $1 AND object.zone_id = wanted.zone_id
-                 AND object.object_id = wanted.object_id
-             )
-             LIMIT 1",
-            vec![repo_id.into(), zones.into(), ids.into()],
-        )
-        .await?;
-    match missing {
+    };
+    match tx.query_one_raw(query).await? {
         Some(_) => Err(PostgresError::conflict(
             "an object this change reuses was pruned before it landed; retry",
         )),
