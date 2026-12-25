@@ -62,7 +62,7 @@ function RepoLayoutRoute() {
   const live = useRepoSummary({
     identity,
     load: useCallback((signal: AbortSignal) => loadRepoSummaryState({ owner, repo }, signal), [owner, repo]),
-    onRejected: useCallback(() => void router.invalidate(), [router]),
+    onRejected: useCallback(() => void router.invalidate({ forcePending: true }), [router]),
   }) ?? loaded
   const subscribe = useRepoLiveRefresh(live)
   return (
