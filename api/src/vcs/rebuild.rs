@@ -87,6 +87,10 @@ pub(super) async fn ensure_current_policy(
     rebuilt
 }
 
+pub(super) async fn is_current(state: &AppState, repo: &NativeRepo) -> Result<bool, ApiError> {
+    Ok(misplaced_paths(state, repo).await?.is_empty())
+}
+
 async fn rebuild_misplaced(state: &AppState, repo: &NativeRepo) -> Result<(), ApiError> {
     if misplaced_paths(state, repo).await?.is_empty() {
         return Ok(());

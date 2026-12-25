@@ -3,7 +3,7 @@ use super::rows::NativeRowExt;
 use super::rows::seq_column;
 use crate::db::{sql::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::{db::NativeVcsStore, error::PostgresError};
-use scope_domain::views::ZoneId;
+use scope_domain::views::{ViewId, ZoneId};
 use sea_orm::{ConnectionTrait, QueryResult, TransactionTrait, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -225,6 +225,49 @@ pub(super) async fn forget_view_anchors(
 }
 
 impl NativeVcsStore {
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_recent_git_views"))]
+    pub async fn recent_git_views(
+        &self,
+        since_unix: u64,
+        limit: u64,
+    ) -> Result<Vec<(String, String, ViewId, u64)>, PostgresError> {
+        self.db
+            .pg_all(
+                "WITH changed AS (
+                     SELECT repo_id, updated_at_unix AS at FROM scope_vcs_zone_frontiers
+                     WHERE updated_at_unix >= $1
+                     UNION ALL
+                     SELECT repo_id, pushed_at_unix FROM scope_requests WHERE pushed_at_unix >= $1
+                 ), recent AS (
+                     SELECT repo_id, max(at) AS at FROM changed GROUP BY repo_id
+                 )
+                 SELECT repo.owner_handle, repo.name, anchor.view_id, recent.at
+                 FROM recent
+                 JOIN scope_repositories repo ON repo.id = recent.repo_id
+                 CROSS JOIN LATERAL (
+                     SELECT view_id FROM scope_vcs_git_anchors
+                     WHERE repo_id = repo.id AND incarnation_id = repo.incarnation_id
+                       AND right(view_id, length($3)) <> $3
+                     ORDER BY repo_seq DESC LIMIT 1
+                 ) anchor
+                 ORDER BY recent.at DESC, repo.id LIMIT $2",
+                [
+                    since_unix.to_i64("recent change time")?.into(),
+                    limit.to_i64("recent repository limit")?.into(),
+                    RETIRED_VIEW_SUFFIX.into(),
+                ],
+            )
+            .await?
+            .iter()
+            .map(|row| {
+                let view = ViewId::parse(&row.col::<String>("view_id")?)
+                    .map_err(PostgresError::internal)?;
+                let changed_at = row.u64("at", "recent change time")?;
+                Ok((row.col("owner_handle")?, row.col("name")?, view, changed_at))
+            })
+            .collect()
+    }
+
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_git_anchors"))]
     pub async fn git_anchors(
         &self,

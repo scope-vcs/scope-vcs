@@ -27,6 +27,7 @@ async fn run() -> anyhow::Result<()> {
     let role = RuntimeRole::from_env()?;
     let state = app_state_from_env(role).await?;
 
+    drop(state.prepare_recent_repositories().await);
     serve(addr, state, role).await
 }
 

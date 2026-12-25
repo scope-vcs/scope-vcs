@@ -70,6 +70,18 @@ fn anchors_of(found: &NativeGitAnchors) -> Anchors {
     }
 }
 
+pub(super) async fn current_anchors(
+    state: &AppState,
+    repo: &NativeRepo,
+) -> Result<Anchors, ApiError> {
+    let target = repo.git_anchor_target();
+    let store = state.metadata.native_vcs();
+    let found = store
+        .git_anchors(target, query(target.scope, &[], &[]))
+        .await?;
+    Ok(anchors_of(&found))
+}
+
 pub(super) fn query<'a>(
     scope: NativeAnchorScope<'_>,
     bases: &'a [ZoneSeqs],

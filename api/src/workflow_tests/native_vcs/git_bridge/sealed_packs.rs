@@ -126,3 +126,67 @@ async fn damaged_idle_packs_are_rebuilt_and_never_served() {
         std::fs::remove_dir_all(bridge.dir("warm")).unwrap();
     }
 }
+
+fn restarted(state: &AppState) -> AppState {
+    let mut state = state.clone();
+    state.blob_packs = Arc::new(crate::vcs::BlobPacks::new(u64::MAX));
+    state.slab_reads = Arc::new(crate::vcs::SlabReads::new(false));
+    state
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_release_prepares_recent_repositories_once_and_leaves_only_encrypted_files() {
+    let limit = Duration::from_secs(30);
+    let bridge = ViewRepo::serve(native().await).await;
+    let owner = owner();
+    bridge.native.seed_main().await;
+    let asset = slabs::large(300 * 1024, 5);
+    bridge
+        .native
+        .push_files("private", &owner, &[("/asset", &asset)])
+        .await;
+    bridge.clone_ok("private", Some(&owner), "before").await;
+    let old = bridge.state();
+    wait_until(|| readable_packs(old) == 1).await;
+    assert!(old.blob_packs.expire(Duration::ZERO, Duration::MAX).await);
+
+    let damaged = vec![0xff; 4096].into();
+    let marker = "vcs/last-prepared-deployment";
+    old.object_backend.put(marker, damaged).await.unwrap();
+    let released = restarted(old);
+    assert_eq!(released.prepare_for_release("first", limit).await, 1);
+    assert_eq!(readable_packs(&released), 0);
+    let idle = without_storage(&released).await;
+    idle.clone_ok("private", Some(&owner), "prepared").await;
+    idle.ok("prepared", None, &["fsck", "--full", "--strict"])
+        .await;
+
+    let released = restarted(old);
+    assert_eq!(released.prepare_for_release("second", limit).await, 1);
+    bridge
+        .native
+        .push_files(
+            "private",
+            &owner,
+            &[("/late", b"pushed to the old server\n")],
+        )
+        .await;
+    let served = ViewRepo::serve(Native::of(released)).await;
+    served.clone_ok("private", Some(&owner), "moved").await;
+    assert_eq!(
+        served.read("moved", "late").as_deref(),
+        Some("pushed to the old server\n")
+    );
+
+    let crashed = restarted(old);
+    assert_eq!(crashed.prepare_for_release("second", limit).await, 0);
+    let too_slow = restarted(old);
+    let none = Duration::ZERO;
+    assert_eq!(too_slow.prepare_for_release("third", none).await, 0);
+    bridge
+        .native
+        .sql("UPDATE scope_vcs_zone_frontiers SET updated_at_unix = updated_at_unix - 90000")
+        .await;
+    let quiet = restarted(old);
+    assert_eq!(quiet.prepare_for_release("fourth", limit).await, 0);
+}
