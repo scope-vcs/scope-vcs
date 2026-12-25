@@ -21,6 +21,7 @@ mod request_hardening;
 mod request_parity;
 pub(super) mod requests;
 mod slabs;
+mod stale_reads;
 mod web;
 
 pub(super) const MEMBER_SUBJECT: &str = "user_native_member";

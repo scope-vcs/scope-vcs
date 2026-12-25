@@ -1,7 +1,7 @@
 use super::{
     access::{NativeRepo, web_read_access},
     read::{self, PROJECTED_MESSAGE, credit},
-    rebuild::{REBUILD_AUTHOR, ensure_current_policy},
+    rebuild::{REBUILD_AUTHOR, ensure_current_policy, read_unchanged},
     revisions::applied,
     storage,
 };
@@ -114,18 +114,20 @@ pub(crate) async fn files(
     repo: &WebRepo,
     update: Option<&str>,
 ) -> Result<Vec<RepoFileResponse>, ApiError> {
-    let entries = match update {
-        None => tree(state, &repo.0).await?,
-        Some(update) => tree_at(state, &repo.0, update).await?,
-    };
-    Ok(file_responses(entries))
+    let entries = read_unchanged(state, &repo.0, async {
+        match update {
+            None => tree(state, &repo.0).await,
+            Some(update) => tree_at(state, &repo.0, update).await,
+        }
+    });
+    Ok(file_responses(entries.await?))
 }
 
 pub(crate) async fn file_sizes(
     state: &AppState,
     repo: &WebRepo,
 ) -> Result<Vec<(String, u64)>, ApiError> {
-    Ok(tree(state, &repo.0)
+    Ok(read_unchanged(state, &repo.0, tree(state, &repo.0))
         .await?
         .into_iter()
         .map(|entry| {
@@ -183,6 +185,15 @@ async fn live_file(
 }
 
 pub(crate) async fn file_content(
+    state: &AppState,
+    repo: &WebRepo,
+    update: Option<&str>,
+    path: &ScopePath,
+) -> Result<RepoFileContentResponse, ApiError> {
+    read_unchanged(state, &repo.0, content_of(state, repo, update, path)).await
+}
+
+async fn content_of(
     state: &AppState,
     repo: &WebRepo,
     update: Option<&str>,
@@ -376,6 +387,16 @@ pub(crate) async fn history_page(
     search: Option<&str>,
 ) -> Result<HistoryPageResponse, ApiError> {
     let repo = &repo.0;
+    read_unchanged(state, repo, page_of(state, repo, feed, before, search)).await
+}
+
+async fn page_of(
+    state: &AppState,
+    repo: &NativeRepo,
+    feed: HistoryFeed,
+    before: Option<&str>,
+    search: Option<&str>,
+) -> Result<HistoryPageResponse, ApiError> {
     let before = before
         .map(|raw| parse_cursor(repo, feed, raw))
         .transpose()?;
@@ -544,6 +565,14 @@ pub(crate) async fn history_entry(
     entry_id: &str,
 ) -> Result<HistoryEntryDetailResponse, ApiError> {
     let repo = &repo.0;
+    read_unchanged(state, repo, entry_of(state, repo, entry_id)).await
+}
+
+async fn entry_of(
+    state: &AppState,
+    repo: &NativeRepo,
+    entry_id: &str,
+) -> Result<HistoryEntryDetailResponse, ApiError> {
     let change = visible_change(state, repo, entry_id).await?;
     let repo_seq = change.change.repo_seq;
     let older = scan(
@@ -625,6 +654,15 @@ pub(crate) async fn history_file_diff(
     path: &ScopePath,
 ) -> Result<ReviewFileDiffResponse, ApiError> {
     let repo = &repo.0;
+    read_unchanged(state, repo, entry_diff(state, repo, entry_id, path)).await
+}
+
+async fn entry_diff(
+    state: &AppState,
+    repo: &NativeRepo,
+    entry_id: &str,
+    path: &ScopePath,
+) -> Result<ReviewFileDiffResponse, ApiError> {
     let change = visible_change(state, repo, entry_id).await?;
     let (zone, op) = change
         .change

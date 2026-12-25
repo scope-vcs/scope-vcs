@@ -11,7 +11,7 @@ use crate::{
 };
 use scope_domain::{policy::ScopePath, repo_config::RepoConfig, views::ZoneId};
 use scope_vcs::{ChangeId, ObjectId, ZoneEntry};
-use sea_orm::DatabaseTransaction;
+use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -86,6 +86,16 @@ impl NativeCheckoutSnapshot {
 }
 
 impl NativeVcsStore {
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_ensure_repository_unchanged"))]
+    pub async fn ensure_repository_unchanged(
+        &self,
+        repo_id: &str,
+        incarnation: &str,
+        policy: &str,
+    ) -> Result<(), PostgresError> {
+        ensure_repository_unchanged(self.db.as_ref(), repo_id, incarnation, policy).await
+    }
+
     pub async fn checkout_snapshot(
         &self,
         repo_id: &str,
@@ -94,19 +104,7 @@ impl NativeVcsStore {
         zones: &[ZoneId],
     ) -> Result<NativeCheckoutSnapshot, PostgresError> {
         let tx = begin_metadata_read_snapshot(self.db.as_ref()).await?;
-        let row = tx
-            .pg_one(
-                "SELECT repo_config FROM scope_repositories WHERE id = $1 AND incarnation_id = $2",
-                vec![repo_id.into(), incarnation.into()],
-            )
-            .await?
-            .ok_or_else(|| PostgresError::not_found("repository not found"))?;
-        let config: RepoConfig = row.json("repo_config")?;
-        if policy.is_empty() || scope_vcs::policy_digest(&config) != policy {
-            return Err(PostgresError::conflict(
-                "repository visibility policy changed during checkout; retry",
-            ));
-        }
+        ensure_repository_unchanged(&tx, repo_id, incarnation, policy).await?;
         let mut heads = empty_heads(zones);
         let mut latest = None;
         for row in tx
@@ -506,6 +504,28 @@ impl NativeVcsStore {
             })
             .collect()
     }
+}
+
+async fn ensure_repository_unchanged(
+    conn: &impl ConnectionTrait,
+    repo_id: &str,
+    incarnation: &str,
+    policy: &str,
+) -> Result<(), PostgresError> {
+    let row = conn
+        .pg_one(
+            "SELECT repo_config FROM scope_repositories WHERE id = $1 AND incarnation_id = $2",
+            vec![repo_id.into(), incarnation.into()],
+        )
+        .await?
+        .ok_or_else(|| PostgresError::not_found("repository not found"))?;
+    let config: RepoConfig = row.json("repo_config")?;
+    if policy.is_empty() || scope_vcs::policy_digest(&config) != policy {
+        return Err(PostgresError::conflict(
+            "repository visibility policy changed during the read; retry",
+        ));
+    }
+    Ok(())
 }
 
 fn empty_heads(zones: &[ZoneId]) -> BTreeMap<ZoneId, NativeZoneHead> {

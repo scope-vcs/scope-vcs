@@ -1,5 +1,7 @@
 use super::{
-    access::NativeRepo, manifest_pages, rebuild::REBUILD_AUTHOR, rebuild::ensure_current_policy,
+    access::NativeRepo,
+    manifest_pages,
+    rebuild::{REBUILD_AUTHOR, ensure_current_policy, read_unchanged},
     storage,
 };
 use crate::{error::ApiError, state::AppState};
@@ -244,7 +246,8 @@ pub(super) async fn sync_with_limits(
     }
     snapshot.finish().await?;
     if request.include_objects {
-        add_sync_objects(state, &repo, &mut response, limits.max_inline_bytes).await?;
+        let objects = add_sync_objects(state, &repo, &mut response, limits.max_inline_bytes);
+        read_unchanged(state, &repo, objects).await?;
     }
     credit_deltas(state, &repo, &mut response.deltas).await?;
     Ok(response)
@@ -429,6 +432,16 @@ pub(super) async fn slab(
         return Err(not_found());
     }
     ensure_current_policy(state, &repo).await?;
+    read_unchanged(state, &repo, slab_objects(state, &repo, zone, slab_id)).await
+}
+
+async fn slab_objects(
+    state: &AppState,
+    repo: &NativeRepo,
+    zone: ZoneId,
+    slab_id: &str,
+) -> Result<BTreeMap<ObjectId, Vec<u8>>, ApiError> {
+    let not_found = || ApiError::not_found("slab not found");
     let store = state.metadata.native_vcs();
     let record = store
         .slab(&repo.repo_id, &repo.incarnation_id, &zone, slab_id)
@@ -461,7 +474,8 @@ pub(super) async fn objects(
     }
     ensure_current_policy(state, &repo).await?;
     let wanted = wanted.into_iter().collect::<Vec<_>>();
-    storage::load_objects(state, &repo, &wanted, MAX_FETCH_BYTES, true).await
+    let objects = storage::load_objects(state, &repo, &wanted, MAX_FETCH_BYTES, true);
+    read_unchanged(state, &repo, objects).await
 }
 
 fn pin(
