@@ -126,7 +126,11 @@ impl Synced {
     }
 
     async fn sync(&self) -> Value {
-        github::main_sync::sync_due_github_main(&self.state, unix_now())
+        self.sync_at(unix_now()).await
+    }
+
+    async fn sync_at(&self, now_unix: u64) -> Value {
+        github::main_sync::sync_due_github_main(&self.state, now_unix)
             .await
             .unwrap();
         self.status().await["error"].clone()
@@ -571,7 +575,11 @@ async fn a_push_larger_than_one_turn_is_brought_in_completely() {
     }
     synced.commit("Last", &[("last.txt", "last\n")]);
     synced.push();
-    assert_eq!(synced.notified_sync().await, Value::Null);
+    synced.notify().await;
+    synced
+        .sql("UPDATE scope_github_main_syncs SET next_attempt_at_unix = 0")
+        .await;
+    assert_eq!(synced.sync_at(unix_now() - 1).await, Value::Null);
     assert_eq!(synced.scope_file("/last.txt").await, None);
     assert_eq!(synced.sync().await, Value::Null);
     assert_eq!(
