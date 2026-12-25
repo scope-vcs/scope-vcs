@@ -35,6 +35,7 @@ const GLIDE_SECONDS = 0.15
 const GLIDE_LIMIT = 8
 const MIN_RATIO = 0.75
 const REFRESH_SAMPLES = 8
+const AT_REST = 0.01
 const LENS = 2 * Math.tan(MathUtils.degToRad(FOV / 2))
 const NIGHT = 0x161716
 const DAWN = 0x9fa7a1
@@ -415,6 +416,9 @@ function buildOpening(stage: HTMLElement, gates: Gates, renderer: WebGLRenderer,
   let lookY = 0
   let last = 0
   let elapsed = 0
+  let idle = 0
+  let pace = 1
+  let drift = 0
   let slowFrames = 0
   let refresh = 1 / 60
   let frame = 0
@@ -423,7 +427,6 @@ function buildOpening(stage: HTMLElement, gates: Gates, renderer: WebGLRenderer,
   let compiled = false
   let settled = false
   let walking = false
-  let active = 0
 
   function measure() {
     const track = stage.parentElement ?? stage
@@ -464,7 +467,7 @@ function buildOpening(stage: HTMLElement, gates: Gates, renderer: WebGLRenderer,
     const depth = height / (LENS * view.scale)
     const centred = (depth - (inside ? THRESHOLD : LANE)) / (depth + DEPTH / 2)
     if (still) walk.place(focus * mix * centred, inside, scale)
-    const walking = !still && walk.step(focus * mix * centred, inside, scale, elapsed, seconds)
+    const walking = !still && walk.step(focus * mix * centred, inside, scale, drift, seconds)
     figureAt.value.set(walk.x.at, walk.z.at)
     back.value = openness.reduce((sum, open, index) => sum + open * (1 - MathUtils.smoothstep(Math.abs(walk.x.at - doorX(index)), OPENING / 2 - 0.5, OPENING / 2 + 0.4)), 0)
     return walking
@@ -476,7 +479,7 @@ function buildOpening(stage: HTMLElement, gates: Gates, renderer: WebGLRenderer,
     const scale = Math.exp(MathUtils.lerp(Math.log(title.scale), Math.log(view.scale), mix)) * (1 - intro)
     lookX = MathUtils.damp(lookX, still ? 0 : pointerX, 2, seconds)
     lookY = MathUtils.damp(lookY, still ? 0 : pointerY, 2, seconds)
-    const x = lookX * 2.6 + (still ? 0 : Math.sin(elapsed * 0.17) * 0.5)
+    const x = lookX * 2.6 + (still ? 0 : Math.sin(drift * 0.17) * 0.5)
     const y = EYE - lookY * 0.35
     dawn.value.copy(morning).multiplyScalar(MathUtils.lerp(1, 0.36, mix))
     camera.position.set(x, y, height / (LENS * scale))
@@ -510,13 +513,16 @@ function buildOpening(stage: HTMLElement, gates: Gates, renderer: WebGLRenderer,
     last = now
     followScroll(seconds)
     elapsed += seconds
+    idle += seconds
+    pace = MathUtils.damp(pace, settled ? 0 : 1, 2, seconds)
+    drift += pace * seconds
     flare.value = still ? 0 : MathUtils.damp(flare.value, 0, 1.4, seconds)
     tint.value.copy(paper).lerp(green, Math.min(flare.value, 1) * 0.8)
     applyDoors(seconds)
     walking = placeFigure(seconds)
-    if (walking || shot.at !== goal) active = now
+    if (walking || shot.at !== goal) idle = 0
     placeCamera(seconds)
-    if (!still) dust.position.set(Math.sin(elapsed * 0.05) * 1.5, Math.sin(elapsed * 0.08) * 0.5, 0)
+    if (!still) dust.position.set(Math.sin(drift * 0.05) * 1.5, Math.sin(drift * 0.08) * 0.5, 0)
     for (const object of moving) object.updateMatrix()
     slowFrames = !settled && raw > refresh * 1.6 && raw < 0.5 ? slowFrames + 1 : Math.max(0, slowFrames - 1)
     if (slowFrames > 18 && ratio > MIN_RATIO && !walking && shot.at === goal) {
@@ -525,12 +531,14 @@ function buildOpening(stage: HTMLElement, gates: Gates, renderer: WebGLRenderer,
       renderer.setPixelRatio(ratio)
     }
     renderer.render(scene, camera)
-    settled = elapsed > 5 && now - active > 2200
-    if (!still) request()
+    settled = elapsed > 5 && idle > 2.2
+    if (still) return
+    if (settled && pace < AT_REST) last = 0
+    else request()
   }
 
   function wakeUp() {
-    active = performance.now()
+    idle = 0
     settled = false
     request()
   }
@@ -570,6 +578,7 @@ function buildOpening(stage: HTMLElement, gates: Gates, renderer: WebGLRenderer,
     wakeUp()
   }
   document.addEventListener('visibilitychange', wake)
+  renderer.domElement.addEventListener('webglcontextrestored', wake)
   if (!still) window.addEventListener('pointermove', move, { passive: true })
 
   void Promise.all([renderer.compileAsync(scene, camera), refreshInterval()]).then(([, interval]) => {
