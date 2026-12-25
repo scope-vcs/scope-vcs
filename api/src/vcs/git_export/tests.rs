@@ -1,7 +1,5 @@
-use super::{
-    fast_import::{git_identity, quote_path},
-    *,
-};
+use super::{fast_import::quote_path, *};
+use scope_domain::git_commit::git_identity;
 
 #[test]
 fn request_refs_reject_unsafe_names() {

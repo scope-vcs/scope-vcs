@@ -7,7 +7,11 @@ pub(super) fn view_url(context: &local::RequestContext, view: &ViewId) -> String
     context.target.url_for_view(&view.clone().into())
 }
 
-fn request_refs(context: &local::RequestContext, view: &ViewId, name: &str) -> (String, String) {
+pub(super) fn request_refs(
+    context: &local::RequestContext,
+    view: &ViewId,
+    name: &str,
+) -> (String, String) {
     let source = format!("refs/requests/{name}");
     let remote = &context.target.remote;
     let tracking = format!("refs/scope/requests/{remote}/{}/{name}", view.as_str());

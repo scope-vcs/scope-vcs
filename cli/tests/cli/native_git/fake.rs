@@ -100,12 +100,12 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
         .current_dir(dir)
         .args(args)
         .envs([
-            ("GIT_AUTHOR_NAME", "Scope"),
-            ("GIT_AUTHOR_EMAIL", "scope@example.test"),
-            ("GIT_AUTHOR_DATE", "1700000000 +0000"),
-            ("GIT_COMMITTER_NAME", "Scope"),
-            ("GIT_COMMITTER_EMAIL", "scope@example.test"),
-            ("GIT_COMMITTER_DATE", "1700000000 +0000"),
+            ("GIT_AUTHOR_NAME", "owner"),
+            ("GIT_AUTHOR_EMAIL", "owner@users.noreply.scopevcs.com"),
+            ("GIT_AUTHOR_DATE", "@1 +0000"),
+            ("GIT_COMMITTER_NAME", "owner"),
+            ("GIT_COMMITTER_EMAIL", "owner@users.noreply.scopevcs.com"),
+            ("GIT_COMMITTER_DATE", "@1 +0000"),
         ])
         .output()
         .unwrap();
@@ -473,6 +473,10 @@ async fn git_route(
     };
     let path_info = format!("/{}", uri.path().splitn(3, '/').nth(2).unwrap());
     let receives = uri.path().ends_with("/git-receive-pack");
+    if uri.path().ends_with("/git-upload-pack") {
+        let wanted = body.windows(5).filter(|line| line == b"want ").count();
+        (0..wanted).for_each(|_| fake.record("download".into()));
+    }
     let selection = header("scope-request-base");
     let parent_head = header("scope-request-parent-head");
     if receives && !selection.is_empty() {
@@ -683,6 +687,11 @@ impl Native {
         let seen = self.fake.seen.lock().unwrap();
         let pushed = seen.iter().rposition(|entry| entry == "push").unwrap();
         seen[pushed + 1..].to_vec()
+    }
+
+    pub(super) fn downloads(&self) -> usize {
+        let seen = self.fake.seen.lock().unwrap();
+        seen.iter().filter(|entry| *entry == "download").count()
     }
 
     pub(super) fn assert_native_only(&self) {

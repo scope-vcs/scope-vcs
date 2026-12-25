@@ -1,5 +1,7 @@
 use super::*;
 use crate::vcs::{BlobPacks, SlabReads, TipIndex};
+use scope_domain::git_commit::{CommitText, pushed_message};
+use sha1::{Digest, Sha1};
 
 impl ViewRepo {
     async fn listed(&self, bearer: Option<&str>, view: &str) -> String {
@@ -348,4 +350,27 @@ async fn pushed_requests_are_listed_without_rebuilding_them() {
     assert_eq!(listed, bridge.rebuilt(Some(&bearer), "private").await);
     assert_eq!(listed.matches("refs/requests/").count(), 2, "{listed}");
     assert_eq!(bridge.changed(&child).await.len(), 3);
+
+    for (id, pushed, base) in [
+        (&parent, "main", "origin/main"),
+        (&child, "child", "scope/parent"),
+    ] {
+        let read = async |args: &[&str]| bridge.ok("work", None, args).await;
+        let uri = requests::request_uri(id, "");
+        let detail = native.json_ok("GET", &uri, &bearer, None).await;
+        let message = read(&["show", "--no-patch", "--format=%B", pushed]).await;
+        let commit = CommitText::new(
+            detail["author"]["handle"].as_str().unwrap(),
+            detail["request"]["change"]["pushed_at_unix"]
+                .as_i64()
+                .unwrap(),
+            pushed_message(&message),
+        );
+        let base = read(&["merge-base", base, pushed]).await;
+        let tree = read(&["rev-parse", &format!("{pushed}^{{tree}}")]).await;
+        let object = commit.object(&base, &tree);
+        let object = format!("commit {}\0{object}", object.len());
+        let rebuilt = hex::encode(Sha1::digest(object));
+        assert!(listed.contains(&rebuilt), "{rebuilt} is not in {listed}");
+    }
 }
