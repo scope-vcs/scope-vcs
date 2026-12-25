@@ -5,6 +5,7 @@ import runner from '../../presentation-runner/index.html?raw'
 import distribution from '../../../cli/distribution/targets.json'
 import { forceSignedOut } from '../auth-mode'
 import { analyticsEndpointResponse } from './analytics-proxy'
+import { exitDespiteClerkKeyRefresh } from './clerk-key-refresh-shutdown'
 import { cliInstallerResponse } from './cli-installers'
 import { presentationRunnerResponse, runnerResponse } from './presentation-runner'
 import { readinessResponse } from './readiness'
@@ -39,5 +40,8 @@ export default definePlugin((nitroApp) => {
       production: process.env.NODE_ENV === 'production',
     })
   }
-  nitroApp.hooks.hook('close', shutdownTelemetry)
+  nitroApp.hooks.hook('close', async () => {
+    await shutdownTelemetry()
+    exitDespiteClerkKeyRefresh()
+  })
 })
