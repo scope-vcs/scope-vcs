@@ -101,7 +101,7 @@ impl NativeVcsStore {
             stale.retain(|view| view != full);
         }
         if !stale.is_empty() {
-            forget_view_anchors(&*tx, &rebuild.repo_id, stale).await?;
+            forget_view_anchors(&*tx, (target.0, target.1), stale).await?;
         }
         publish_objects(&tx, &rebuild, &heads).await?;
         for (zone, ids) in dropped {

@@ -8,6 +8,8 @@ use sea_orm::{ConnectionTrait, QueryResult, TransactionTrait, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 const RETIRED_VIEW_SUFFIX: &str = "/retired";
+const CURRENT_REPOSITORY: &str = "SELECT id FROM scope_repositories
+     WHERE id = $1 AND incarnation_id = $2 FOR KEY SHARE";
 
 pub type NativeZoneSeqs = BTreeMap<ZoneId, u64>;
 
@@ -131,11 +133,13 @@ pub(super) async fn insert_anchors(
     values.extend([states.into(), repo_seqs.into(), oids.into(), objects.into()]);
     conn.pg_exec(
         &format!(
-            "INSERT INTO {table} (
+            "WITH current AS ({CURRENT_REPOSITORY})
+             INSERT INTO {table} (
                 repo_id, incarnation_id, {key}, zone_seqs, repo_seq, git_oid, commit_object
              )
-             SELECT $1, $2, $3, state.zone_seqs, state.repo_seq, state.git_oid, state.object
-             FROM UNNEST($4::text[], $5::bigint[], $6::text[], $7::text[])
+             SELECT current.id, $2, $3, state.zone_seqs, state.repo_seq, state.git_oid,
+                    state.object
+             FROM current CROSS JOIN UNNEST($4::text[], $5::bigint[], $6::text[], $7::text[])
                AS state(zone_seqs, repo_seq, git_oid, object)
              WHERE NOT EXISTS (SELECT 1 FROM {filter} AND git_oid = state.git_oid)
              ON CONFLICT DO NOTHING"
@@ -207,14 +211,15 @@ fn retired(view: &str) -> String {
 
 pub(super) async fn forget_view_anchors(
     conn: &impl ConnectionTrait,
-    repo_id: &str,
+    (repo_id, incarnation_id): (&str, &str),
     views: Vec<String>,
 ) -> Result<(), PostgresError> {
     let retired = views.iter().map(|view| retired(view)).collect::<Vec<_>>();
     let views = views.into_iter().chain(retired).collect::<Vec<_>>();
     conn.pg_run(
-        "DELETE FROM scope_vcs_git_anchors WHERE repo_id = $1 AND view_id = ANY($2::text[])",
-        vec![repo_id.into(), views.into()],
+        "DELETE FROM scope_vcs_git_anchors
+         WHERE repo_id = $1 AND incarnation_id = $2 AND view_id = ANY($3::text[])",
+        vec![repo_id.into(), incarnation_id.into(), views.into()],
     )
     .await
 }
@@ -288,13 +293,18 @@ impl NativeVcsStore {
             return insert_anchors(self.db.as_ref(), target, anchors).await;
         }
         let tx = self.db.begin().await?;
+        let repository = (target.repo_id, target.incarnation_id);
+        let current = vec![repository.0.into(), repository.1.into()];
+        if tx.pg_one(CURRENT_REPOSITORY, current).await?.is_none() {
+            return Ok(false);
+        }
         tx.pg_exec(
             &format!("DELETE FROM {}", target.filter()),
             target.params()?,
         )
         .await?;
         if let NativeAnchorScope::View(view) = target.scope {
-            forget_view_anchors(&tx, target.repo_id, vec![view.to_string()]).await?;
+            forget_view_anchors(&tx, repository, vec![view.to_string()]).await?;
         }
         let diverged = insert_anchors(&tx, target, anchors).await?;
         tx.commit().await?;
