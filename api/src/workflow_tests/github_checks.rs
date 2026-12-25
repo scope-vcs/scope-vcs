@@ -8,7 +8,9 @@ use super::{
     *,
 };
 use crate::use_cases::{github, request_checks::checks_view};
-use scope_api_contract::routes::{repo_request_checks, repo_request_merge};
+use scope_api_contract::routes::{
+    repo_request_auto_merge, repo_request_checks, repo_request_merge,
+};
 use scope_domain::requests::{Request as ScopeRequest, RequestCheckEvaluation};
 use std::sync::{Mutex, atomic::Ordering};
 
@@ -62,6 +64,12 @@ pub(super) async fn checks(state: &AppState, request_id: &str, bearer: &str) -> 
 pub(super) async fn push_pass(state: &AppState, now_unix: u64) -> usize {
     state.check_refreshes.settled().await;
     github::pushes::push_due_github_branches(state, now_unix)
+        .await
+        .unwrap()
+}
+
+pub(super) async fn auto_merge_pass(state: &AppState, now_unix: u64) -> usize {
+    crate::use_cases::request_auto_merge::reconcile_once(state, now_unix)
         .await
         .unwrap()
 }
@@ -269,6 +277,24 @@ impl OwnerRequest {
         let tested = self.report(runs).await;
         deliver_check_run(&self.state, GITHUB_REPOSITORY_ID, &tested).await;
         tested
+    }
+
+    pub(super) async fn auto_merge(&self) -> serde_json::Value {
+        let route = repo_request_auto_merge(TEST_REPO_OWNER, TEST_REPO_NAME, &self.request_id);
+        self.state.get(route, &bearer_header()).ok().await
+    }
+
+    pub(super) async fn enable_auto_merge(&self) -> serde_json::Value {
+        let route = repo_request_auto_merge(TEST_REPO_OWNER, TEST_REPO_NAME, &self.request_id);
+        let body = serde_json::json!({
+            "expected_revision_id": self.auto_merge().await["revision_id"],
+            "expected_head_oid": self.head(),
+        });
+        self.native
+            .app
+            .post(route, &bearer_header(), body)
+            .ok()
+            .await
     }
 
     pub(super) fn approve(&self, bearer: &str) -> Call {

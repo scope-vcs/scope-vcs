@@ -6,7 +6,7 @@ use super::{
     request_revision_rows::latest_revision_for_request,
     request_rows::{insert_request_event_row, request_by_id, save_request_row},
 };
-use crate::db::sql::IntColExt;
+use crate::db::{sql::IntColExt, sql::PgConnExt};
 use crate::error::PostgresError;
 use scope_domain::requests::{
     AuthorizeRequestAutoMergeInput, CancelRequestAutoMergeInput, MergeGateInput, RequestActor,
@@ -20,7 +20,7 @@ use sea_orm::{
     ActiveValue::Set,
     ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait, ExprTrait, IntoActiveModel,
     QueryFilter, QueryOrder, QuerySelect, TransactionTrait,
-    sea_query::{LockBehavior, LockType},
+    sea_query::{Expr, Func, LockBehavior, LockType},
 };
 
 #[derive(Clone, Debug)]
@@ -237,6 +237,7 @@ impl RequestStore {
             let mut update = row.into_active_model();
             update.claim_token = Set(Some(claim_token.clone()));
             update.claim_expires_at_unix = Set(Some(lease_expires));
+            update.next_attempt_at_unix = Set(lease_expires);
             update.attempt = Set(i32::try_from(attempt).map_err(PostgresError::internal)?);
             update.update(&tx).await?;
             claimed.push(ClaimedRequestAutoMerge {
@@ -250,6 +251,11 @@ impl RequestStore {
         }
         tx.commit().await?;
         Ok(claimed)
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "make_request_auto_merge_due"))]
+    pub async fn make_request_auto_merge_due(&self, request_id: &str) -> Result<(), PostgresError> {
+        make_auto_merge_due(self.db.as_ref(), request_id).await
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "release_request_auto_merge_claim"))]
@@ -268,24 +274,15 @@ impl RequestStore {
             .to_i64("auto-merge next attempt time")?;
         let reset_attempt = command.last_error.is_none();
         let mut update = Entity::update_many()
-            .col_expr(
-                Column::ClaimToken,
-                sea_orm::sea_query::Expr::value(Option::<String>::None),
-            )
-            .col_expr(
-                Column::ClaimExpiresAtUnix,
-                sea_orm::sea_query::Expr::value(Option::<i64>::None),
-            )
+            .col_expr(Column::ClaimToken, Expr::value(Option::<String>::None))
+            .col_expr(Column::ClaimExpiresAtUnix, Expr::value(Option::<i64>::None))
             .col_expr(
                 Column::NextAttemptAtUnix,
-                sea_orm::sea_query::Expr::value(next),
+                Func::least([Expr::col(Column::NextAttemptAtUnix), Expr::value(next)]).into(),
             )
-            .col_expr(
-                Column::LastError,
-                sea_orm::sea_query::Expr::value(command.last_error),
-            );
+            .col_expr(Column::LastError, Expr::value(command.last_error));
         if reset_attempt {
-            update = update.col_expr(Column::Attempt, sea_orm::sea_query::Expr::value(0));
+            update = update.col_expr(Column::Attempt, Expr::value(0));
         }
         let result = update
             .filter(Column::Id.eq(command.intent_id))
@@ -368,6 +365,18 @@ pub(super) async fn lock_active_intent_for_request(
         .await?
         .map(StoredIntent::from_model)
         .transpose()
+}
+
+pub(super) async fn make_auto_merge_due(
+    conn: &impl ConnectionTrait,
+    request_id: &str,
+) -> Result<(), PostgresError> {
+    conn.pg_run(
+        "UPDATE scope_request_auto_merge_intents SET next_attempt_at_unix = 0
+          WHERE request_id = $1 AND status = 'Active'",
+        [request_id.into()],
+    )
+    .await
 }
 
 pub(super) async fn stop_auto_merges_for_revoked_actor(

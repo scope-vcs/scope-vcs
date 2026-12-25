@@ -106,6 +106,19 @@ async fn publish_change(state: &AppState, intent: &RequestAutoMergeIntent) -> Re
     Ok(())
 }
 
+pub(crate) async fn wake_waiting(state: &AppState, request_id: &str) {
+    if let Err(error) = state
+        .metadata
+        .requests()
+        .make_request_auto_merge_due(request_id)
+        .await
+    {
+        tracing::warn!(request_id, %error,
+            "could not make a waiting auto-merge due; the periodic pass picks it up");
+    }
+    state.after_commit([AfterCommit::Wake(Wakeup::AutoMerge)]);
+}
+
 const CLAIM_SECONDS: u64 = 10 * 60;
 const BATCH_SIZE: u64 = 8;
 const CHECK_AGAIN_SECONDS: u64 = 5;
