@@ -12,6 +12,8 @@ pub struct GitHubJobLogReadJob {
     pub attempts: u32,
 }
 
+const OPENED_LOG_HEAD_START_SECS: u64 = 60 * 60;
+
 #[derive(FromQueryResult)]
 struct LogReadRow {
     repo_id: String,
@@ -54,6 +56,27 @@ impl RepositoryStore {
                  ON CONFLICT DO NOTHING",
                 [
                     job_ids.into(),
+                    now_unix.to_i64("GitHub job log read time")?.into(),
+                ],
+            )
+            .await
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "move_github_job_log_read_ahead"))]
+    pub async fn move_github_job_log_read_ahead(
+        &self,
+        github_job_id: u64,
+        now_unix: u64,
+    ) -> Result<(), PostgresError> {
+        let ahead_at_unix = now_unix.saturating_sub(OPENED_LOG_HEAD_START_SECS);
+        self.db
+            .pg_run(
+                "UPDATE scope_github_workflow_job_log_reads SET next_attempt_at_unix = $2
+                  WHERE github_job_id = $1
+                    AND next_attempt_at_unix > $2 AND next_attempt_at_unix <= $3",
+                [
+                    github_job_id.to_i64("GitHub job id")?.into(),
+                    ahead_at_unix.to_i64("GitHub job log read time")?.into(),
                     now_unix.to_i64("GitHub job log read time")?.into(),
                 ],
             )

@@ -32,6 +32,7 @@ pub(crate) async fn job_log(
     state: &AppState,
     connection: &GitHubConnection,
     job: &GitHubWorkflowJob,
+    opened_by: Option<&str>,
     now_unix: u64,
 ) -> Result<GitHubJobLogRead, ApiError> {
     if !job.is_completed() {
@@ -52,7 +53,7 @@ pub(crate) async fn job_log(
         repo_id: &connection.repository_id,
     };
     let mut changes = state.repo_events.subscribe(&connection.repository_id);
-    queue(state, &[job.github_job_id], now_unix).await?;
+    queue_opened(state, job.github_job_id, opened_by, now_unix).await?;
     let landed =
         match tokio::time::timeout(JOB_LOG_WAIT, wait_for_log(state, &mut changes, job)).await {
             Ok(read) => read?,
@@ -151,6 +152,25 @@ pub(in crate::use_cases) async fn queue_readable_logs(
         .map(|job| job.github_job_id)
         .collect::<Vec<_>>();
     queue(state, &readable, now_unix).await
+}
+
+async fn queue_opened(
+    state: &AppState,
+    github_job_id: u64,
+    opened_by: Option<&str>,
+    now_unix: u64,
+) -> Result<(), ApiError> {
+    let repositories = state.metadata.repositories();
+    repositories
+        .queue_github_job_log_reads(&[github_job_id], now_unix)
+        .await?;
+    if state.opened_log_turns.admit(opened_by) {
+        repositories
+            .move_github_job_log_read_ahead(github_job_id, now_unix)
+            .await?;
+    }
+    state.after_commit([AfterCommit::Wake(Wakeup::GitHubJobLogs)]);
+    Ok(())
 }
 
 async fn queue(state: &AppState, github_job_ids: &[u64], now_unix: u64) -> Result<(), ApiError> {

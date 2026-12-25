@@ -2,9 +2,10 @@ use crate::db::github::workflow_runs::{
     GitHubWorkflowRunReference, github_workflow_runs_for_check_suites,
 };
 use crate::db::requests::tests::{postgres_store, start_public_request};
-use scope_domain::requests::GitHubCheckStatus;
+use scope_domain::requests::{GitHubCheckConclusion, GitHubCheckStatus};
 use scope_domain::{
-    github::workflow_jobs::GitHubJobsRead, github::workflow_runs::GitHubWorkflowRun,
+    github::workflow_jobs::{GitHubJobsRead, GitHubWorkflowJob},
+    github::workflow_runs::GitHubWorkflowRun,
 };
 
 const REPO: &str = "owner/repo";
@@ -172,4 +173,72 @@ async fn a_stale_reader_cannot_finish_a_recreated_jobs_read() {
             .read_id,
         current.read_id
     );
+}
+
+#[tokio::test]
+async fn an_opened_log_is_read_next_unless_it_is_being_read_or_waiting_to_retry() {
+    const NOW: u64 = 1_800_000_000;
+    let store = postgres_store();
+    start_public_request(&store).await;
+    let repositories = store.repositories();
+    repositories
+        .save_github_workflow_run(REPO, 42, &run("main"), NOW)
+        .await
+        .unwrap();
+    let jobs = [1, 2, 3, 4].map(|github_job_id| GitHubWorkflowJob {
+        github_job_id,
+        github_run_id: 9,
+        run_attempt: 2,
+        name: format!("job {github_job_id}"),
+        status: GitHubCheckStatus::Completed,
+        conclusion: Some(GitHubCheckConclusion::Success),
+        started_at_unix: Some(NOW),
+        completed_at_unix: Some(NOW),
+        html_url: String::new(),
+        steps: Vec::new(),
+    });
+    repositories
+        .save_github_workflow_jobs(REPO, 42, &jobs, NOW)
+        .await
+        .unwrap();
+    let claim = async |now_unix: u64| {
+        let claimed = repositories
+            .claim_due_github_job_log_reads(now_unix, now_unix + 300, 1)
+            .await
+            .unwrap();
+        claimed.into_iter().next()
+    };
+    let open = async |github_job_id: u64, now_unix: u64| {
+        repositories
+            .move_github_job_log_read_ahead(github_job_id, now_unix)
+            .await
+            .unwrap();
+    };
+
+    repositories
+        .queue_github_job_log_reads(&[1], NOW)
+        .await
+        .unwrap();
+    repositories
+        .queue_github_job_log_reads(&[2, 3, 4], NOW + 2)
+        .await
+        .unwrap();
+    open(4, NOW + 2).await;
+    open(3, NOW + 3).await;
+    open(4, NOW + 4).await;
+    let opened_first = claim(NOW + 4).await.unwrap();
+    assert_eq!(opened_first.github_job_id, 4);
+
+    open(4, NOW + 5).await;
+    assert_eq!(claim(NOW + 5).await.unwrap().github_job_id, 3);
+    repositories
+        .finish_github_job_log_read(&opened_first, Some(NOW + 36))
+        .await
+        .unwrap();
+    open(4, NOW + 6).await;
+    open(2, NOW + 3_601).await;
+    let waited_an_hour = claim(NOW + 6).await.unwrap();
+    assert_eq!(waited_an_hour.github_job_id, 1);
+    assert_eq!(claim(NOW + 6).await.unwrap().github_job_id, 2);
+    assert_eq!(claim(NOW + 6).await, None);
 }
