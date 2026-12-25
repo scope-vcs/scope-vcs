@@ -133,6 +133,14 @@ struct RevisionsQuery<'a> {
     revision: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     commit: Option<&'a str>,
+    files: RevisionFiles,
+}
+
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum RevisionFiles {
+    All,
+    Selected,
 }
 
 pub(crate) fn request_revisions(
@@ -141,12 +149,14 @@ pub(crate) fn request_revisions(
     revision: Option<&str>,
     commit: Option<&str>,
     comparison: Option<&str>,
+    files: RevisionFiles,
 ) -> anyhow::Result<RequestRevisionListResponse> {
     api.get(target.route(routes::repo_request_revisions))
         .query(&RevisionsQuery {
             comparison,
             revision,
             commit,
+            files,
         })
         .execute(target.ctx("inspect request revisions"))
 }
