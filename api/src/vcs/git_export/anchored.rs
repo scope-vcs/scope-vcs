@@ -62,11 +62,10 @@ fn anchors_of(found: &NativeGitAnchors) -> Anchors {
             .collect::<Chain>()
     };
     let exact = found.exact.iter().map(main_anchor).collect::<Vec<_>>();
-    let latest = chain.first().filter(|_| chain.len() > 1);
     Anchors {
-        roots: chain.last().into_iter().chain(latest).cloned().collect(),
         chain: keyed(&chain),
         exact: keyed(&exact),
+        roots: chain.into_iter().rev().collect(),
     }
 }
 
