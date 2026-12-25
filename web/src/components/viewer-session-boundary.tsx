@@ -3,6 +3,7 @@ import { useRouter } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
 import { activateRequestAttachmentDraftViewer } from '@/features/requests/attachments/request-attachment-drafts'
 import { routeHasPending, routeNeedsRetry, viewerSessionRefresh } from '@/lib/viewer-session-refresh'
+import { VIEWER_CHANGED_EVENT } from '@/lib/page-person'
 import { activateViewer, markSessionReady } from '@/lib/viewer-state'
 
 type Router = ReturnType<typeof useRouter>
@@ -21,6 +22,7 @@ export function ViewerSessionBoundary() {
     const previous = activateViewer(userId ?? null)
     if (previous !== undefined && previous !== (userId ?? null)) {
       activateRequestAttachmentDraftViewer(viewerId)
+      window.dispatchEvent(new Event(VIEWER_CHANGED_EVENT))
     }
     const refresh = viewerSessionRefresh({
       matches: router.state.matches,

@@ -1,4 +1,5 @@
 import { loadJson, stripTrailingSlash } from './http'
+import { untilPageEnds } from '../lib/page-loads'
 import { SignInRequiredError } from './sign-in-required'
 import type { ApiValidator } from './validators.generated'
 
@@ -52,7 +53,7 @@ export function createApiClient() {
         options.body === undefined ? undefined : JSON.stringify(options.body),
       headers,
       method,
-      signal: options.signal,
+      signal: untilPageEnds(options.signal),
     }, options.maxResponseBytes)
   }
 

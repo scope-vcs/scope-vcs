@@ -1,3 +1,4 @@
+import { useHydrated } from '@/lib/use-hydrated'
 import { useThemeType } from '@/lib/use-theme-type'
 import { displayRouteFilePath } from '@/lib/route-file'
 import { useMemo } from 'react'
@@ -21,6 +22,7 @@ export function RepositoryHtmlRenderer({
   source: string
 }) {
   const theme = useThemeType()
+  const hydrated = useHydrated()
   const document = useMemo(
     () => repositoryHtmlDocument(source, theme),
     [source, theme],
@@ -32,13 +34,15 @@ export function RepositoryHtmlRenderer({
   }
   return (
     <div className="h-[var(--preview-height,100cqh)] [container-type:inline-size] [&>div]:h-full">
-      <PersistentRepositoryHtmlPreview
-        className="block size-full border-0 bg-background [zoom:min(1,calc(100cqw/320px))]"
-        identity={previewIdentity}
-        key={previewIdentity}
-        srcDoc={document}
-        title={`${displayRouteFilePath(path)} preview`}
-      />
+      {hydrated && (
+        <PersistentRepositoryHtmlPreview
+          className="block size-full border-0 bg-background [zoom:min(1,calc(100cqw/320px))]"
+          identity={previewIdentity}
+          key={previewIdentity}
+          srcDoc={document}
+          title={`${displayRouteFilePath(path)} preview`}
+        />
+      )}
     </div>
   )
 }

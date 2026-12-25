@@ -19,6 +19,7 @@ type RepliesSession = DiscussionRepliesState & {
 }
 
 export const requestDiscussionRepliesResource = createRepoResource<RepliesSession>({
+  name: 'requestDiscussionReplies',
   invalidatedBy: [],
   maxEntries: 500,
   maxWeight: 4 * 1024 * 1024,

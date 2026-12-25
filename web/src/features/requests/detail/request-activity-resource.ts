@@ -2,6 +2,7 @@ import { affectsRequestKey, createRepoResource, repoResourceKey } from '../../re
 import type { RequestActivityPage } from '../discussion/request-discussion-types'
 
 export const requestActivityResource = createRepoResource<RequestActivityPage>({
+  name: 'requestActivity',
   invalidatedBy: ['requestTimeline', 'requestDiscussion'],
   affectedBy: affectsRequestKey,
   maxEntries: 16,

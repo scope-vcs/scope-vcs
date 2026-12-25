@@ -8,6 +8,7 @@ import { useViewingAs } from './use-viewing-as'
 import { useRepoScope } from './repo-layout-context'
 
 const repoLanguagesResource = createRepoResource<RepoLanguageResponse[]>({
+  name: 'repoLanguages',
   invalidatedBy: ['content'],
   maxEntries: 16,
 })

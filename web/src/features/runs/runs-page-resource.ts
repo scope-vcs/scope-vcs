@@ -9,6 +9,7 @@ export type RunsPage =
   | { kind: 'denied' }
 
 export const runsPageResource = createRepoResource<RunsPage>({
+  name: 'runsPage',
   invalidatedBy: ['repository'],
   maxEntries: 12,
   maxWeight: 2 * 1024 * 1024,

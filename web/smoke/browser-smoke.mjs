@@ -66,6 +66,10 @@ export async function withPage(path, run, { prepare, settle = true, ...pageOptio
   }, pageOptions)
 }
 
+export function loadPagesInBrowser(page) {
+  return page.context().addCookies([{ name: '__client_uat', value: '1', url: baseUrl }])
+}
+
 function visibleText(body) {
   return body
     .replace(/<head[\s\S]*?<\/head>|<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' ')
@@ -78,7 +82,6 @@ const SERVER_FUNCTION_QUIET_MS = 200
 
 function trackPageSettle(page) {
   const pending = new Set()
-  let summaries = 0
   let lastActivity = Date.now()
   page.on('request', request => {
     if (!request.url().includes('/_serverFn/')) return
@@ -87,18 +90,16 @@ function trackPageSettle(page) {
   })
   const finish = request => {
     if (!pending.delete(request)) return
-    if (serverFunctionName(request) === 'loadRepoLiveState_createServerFn_handler') summaries++
     lastActivity = Date.now()
   }
   page.on('requestfinished', finish)
   page.on('requestfailed', finish)
   return async () => {
     await page.waitForFunction(() => Boolean(globalThis.__TSR_ROUTER__?.state.resolvedLocation))
-    const repository = await page.evaluate(() =>
-      globalThis.__TSR_ROUTER__.state.matches.some(({ routeId }) => routeId === '/$owner/$repo'))
+    await page.waitForFunction(() => globalThis.__TSR_ROUTER__.state.matches.every(({ status }) => status !== 'pending'))
     const deadline = Date.now() + 30_000
-    while ((repository && summaries === 0) || pending.size || Date.now() - lastActivity < SERVER_FUNCTION_QUIET_MS) {
-      assert(Date.now() < deadline, `page did not settle: ${summaries} live-state summaries, pending ${[...pending].map(serverFunctionName).join(', ')}`)
+    while (pending.size || Date.now() - lastActivity < SERVER_FUNCTION_QUIET_MS) {
+      assert(Date.now() < deadline, `page did not settle: pending ${[...pending].map(serverFunctionName).join(', ')}`)
       await delay(50)
     }
     await page.waitForFunction(() => globalThis.__TSR_ROUTER__.state.status === 'idle')

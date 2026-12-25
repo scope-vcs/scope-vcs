@@ -15,6 +15,7 @@ import {
   setRequestAttachmentDraftText,
   subscribeRequestAttachmentDraft,
 } from './request-attachment-drafts'
+import '../../../lib/page-state-test-fixtures'
 
 test.beforeEach(resetRequestAttachmentDraftManager)
 

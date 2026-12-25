@@ -11,6 +11,7 @@ type RepositoryActivity = {
 }
 
 export const repositoryActivityResource = createRepoResource<RepositoryActivity>({
+  name: 'repositoryActivity',
   invalidatedBy: ['content'],
   maxEntries: 16,
   maxWeight: 1024 * 1024,

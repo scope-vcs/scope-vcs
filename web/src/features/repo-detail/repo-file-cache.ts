@@ -8,6 +8,7 @@ const MAX_CACHE_ENTRIES = 32
 const MAX_CACHE_BYTES = 24 * 1024 * 1024
 
 export const repoFileResource = createRepoResource<RepoFile>({
+  name: 'repoFile',
   invalidatedBy: ['content', 'requestHead'],
   affectedBy: (change, key) => change.topic !== 'requestHead'
     || change.requestId === undefined

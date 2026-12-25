@@ -16,6 +16,7 @@ import {
 } from '@/components/workspace-tab-model'
 import { formatBytes } from '@/lib/format-bytes'
 import type { CachedResource } from '@/lib/use-cached-resource'
+import { useTakeServerRendered } from '@/lib/use-hydrated'
 import { displayRouteFilePath, routeFileName, selectedRouteFilePath } from '@/lib/route-file'
 import { FileQuestion, Info, TriangleAlert, Code, Eye } from 'lucide-react'
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
@@ -240,11 +241,12 @@ function SourcePane({
     </>
   ) : undefined
 
+  const takeServerRendered = useTakeServerRendered()
   useLayoutEffect(() => {
-    if (contentRef.current) {
+    if (contentRef.current && !takeServerRendered()) {
       contentRef.current.scrollTop = readRepositorySourceScroll(scrollKey)
     }
-  }, [scrollKey])
+  }, [scrollKey, takeServerRendered])
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col">

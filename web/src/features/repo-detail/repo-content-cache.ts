@@ -4,6 +4,7 @@ import { createRepoResource, repoResourceKey } from './repo-resource'
 import { repositoryVersionKey, type RepositoryVersion } from './repository-version'
 
 export const repoContentResource = createRepoResource<RepoContent>({
+  name: 'repoContent',
   invalidatedBy: ['content', 'requestHead'],
   affectedBy: (change, key) => change.topic !== 'requestHead'
     || change.requestId === undefined

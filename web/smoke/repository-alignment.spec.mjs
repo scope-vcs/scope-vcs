@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { baseUrl, requestRepoPath, withPage } from './browser-smoke.mjs'
+import { baseUrl, loadPagesInBrowser, requestRepoPath, withPage } from './browser-smoke.mjs'
 
 async function assertAligned(page, selector) {
   const row = page.locator(selector).first()
@@ -37,5 +37,5 @@ test('repository content keeps the navbar edges while data loads and after it ar
       await page.locator('main [data-slot="pending-surface"]').first().waitFor({ state: 'hidden' })
       await assertAligned(page, ready)
     }
-  }, { viewport: { width: 1440, height: 900 } })
+  }, { prepare: loadPagesInBrowser, viewport: { width: 1440, height: 900 } })
 })

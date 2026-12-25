@@ -1,8 +1,12 @@
+import { servePagesFor } from './lib/page-state'
+import { getRequest } from '@tanstack/react-start/server'
 import {
   createServerEntry,
   createStartHandler,
   defaultStreamHandler,
 } from '@tanstack/react-start/server'
+
+servePagesFor(getRequest)
 
 export default createServerEntry({
   fetch: ignoreCancelledRequests(createStartHandler(defaultStreamHandler)),
