@@ -3,6 +3,8 @@ import { createIsomorphicFn } from '@tanstack/react-start'
 import { getRequestHeader } from '@tanstack/react-start/server'
 import { MAIN_CONTENT_ID } from './components/main-content'
 import { endFirstLoad, PendingSurface } from './components/pending-surface'
+import { handOverPageResources, receivePageResources, type HandedOverResources } from './lib/cached-resource'
+import { onServer } from './lib/page-state'
 import { checkRouteData } from './lib/route-data'
 import { routeTree } from './routeTree.gen'
 import { CSP_NONCE_HEADER } from './server/security-headers'
@@ -23,17 +25,24 @@ export function getRouter() {
     scrollRestoration: ({ location }) => {
       const entry = location.state.__TSR_key ?? location.href
       const entering = entry !== renderedEntry
+      const scrolledBeforeScripts = renderedEntry === undefined && visitorHasScrolled()
       renderedEntry = entry
-      return entering
+      return entering && !scrolledBeforeScripts
     },
     scrollToTopSelectors: [`#${MAIN_CONTENT_ID}`],
     ssr: { nonce: responseScriptNonce() },
+    dehydrate: () => ({ resources: handOverPageResources() }),
+    hydrate: ({ resources }: { resources: HandedOverResources }) => receivePageResources(resources),
   })
   const unsubscribe = router.subscribe('onResolved', () => {
     endFirstLoad()
     unsubscribe()
   })
   return router
+}
+
+function visitorHasScrolled() {
+  return !onServer && (window.scrollY > 0 || (document.getElementById(MAIN_CONTENT_ID)?.scrollTop ?? 0) > 0)
 }
 
 declare module '@tanstack/react-router' {

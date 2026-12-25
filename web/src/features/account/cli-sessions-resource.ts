@@ -1,13 +1,14 @@
 import type { CliSessionsResponse } from '@/api/types.generated'
 import { createCachedResource } from '../../lib/cached-resource'
 import { useCachedResource } from '../../lib/use-cached-resource'
+import { perPage } from '../../lib/page-state'
 import { onViewerChange } from '../../lib/viewer-state'
 import { useEffect, useMemo } from 'react'
 
-const cliSessionsResource = createCachedResource<CliSessionsResponse>({ maxEntries: 1 })
+const cliSessionsResource = createCachedResource<CliSessionsResponse>({ name: 'cliSessions', maxEntries: 1 })
 
-let revocationGeneration = 0
-onViewerChange(() => { revocationGeneration += 1 })
+const revocations = perPage(() => ({ generation: 0 }))
+onViewerChange(() => { revocations().generation += 1 })
 
 function cliSessionsIdentity(viewerId: string) {
   return `cli-sessions\0${viewerId}`
@@ -22,13 +23,13 @@ type CliSessionsHandoff = {
 export async function loadCliSessionsHandoff(
   load: () => Promise<{ viewerId: string | null; sessions: CliSessionsResponse }>,
 ): Promise<CliSessionsHandoff> {
-  const startedAtGeneration = revocationGeneration
+  const startedAtGeneration = revocations().generation
   return { ...await load(), revocationGeneration: startedAtGeneration }
 }
 
 function matchesCurrentViewer(viewerId: string | null, handoff: CliSessionsHandoff): viewerId is string {
   return viewerId !== null && handoff.viewerId === viewerId &&
-    handoff.revocationGeneration === revocationGeneration
+    handoff.revocationGeneration === revocations().generation
 }
 
 export function acceptCliSessionsHandoff(viewerId: string | null, handoff: CliSessionsHandoff) {
@@ -71,7 +72,7 @@ export function useCliSessionsResource({ viewerId, handoff, load }: {
 }
 
 export function retainRevokedCliSession(viewerId: string, sessionId: string) {
-  revocationGeneration += 1
+  revocations().generation += 1
   const identity = cliSessionsIdentity(viewerId)
   const current = cliSessionsResource.peek(identity)
   if (!current) return

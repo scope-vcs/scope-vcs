@@ -2,6 +2,7 @@ import type { RequestComparisonMode, RequestRevisionListResponse } from '../../.
 import { affectsRequestKey, createRepoResource, repoResourceKey } from '../../repo-detail/repo-resource'
 
 export const requestChangesResource = createRepoResource<RequestRevisionListResponse>({
+  name: 'requestChanges',
   invalidatedBy: ['requestTimeline'],
   affectedBy: affectsRequestKey,
   maxEntries: 48,
@@ -58,10 +59,9 @@ export function warmRequestChanges({
   if (signal?.aborted) return Promise.resolve()
   if (knownScope !== null) {
     const identity = identityFor(knownScope)
-    if (!requestChangesResource.isCurrent(identity)) {
-      void requestChangesResource.ensure(identity, '', (nextSignal) => load(nextSignal).then((loaded) => loaded.revisions))
-    }
-    return Promise.resolve()
+    return requestChangesResource.isCurrent(identity)
+      ? Promise.resolve()
+      : requestChangesResource.ensure(identity, '', (nextSignal) => load(nextSignal).then((loaded) => loaded.revisions))
   }
   const started = load(signal)
   void started.catch(() => {})
@@ -69,7 +69,7 @@ export function warmRequestChanges({
     if (signal?.aborted || target === null) return
     const identity = identityFor(target.scope)
     if (requestChangesResource.isCurrent(identity)) return
-    void requestChangesResource.ensure(identity, '', async (nextSignal) => {
+    return requestChangesResource.ensure(identity, '', async (nextSignal) => {
       if (unchanged()) {
         try {
           const loaded = await started

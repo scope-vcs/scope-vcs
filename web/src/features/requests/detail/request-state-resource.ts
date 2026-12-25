@@ -6,6 +6,7 @@ import { resourceErrorMessage } from '../../../lib/use-cached-resource'
 export type RequestStateValue = { presentation?: RequestPresentation | null; state: RequestStateResponse | null; childrenPages?: number; childrenError?: string | null }
 
 export const requestStateResource = createRepoResource<RequestStateValue>({
+  name: 'requestState',
   invalidatedBy: ['request', 'requestTimeline', 'requestDiscussion', 'checks'],
   coalesceOnChange: (changes, [id]) => !changes.some(change => change.topic === 'request' && change.requestId === id),
   affectedBy: ({ requestId, topic, workflowRunsOnly }, key, { snapshot }) => {

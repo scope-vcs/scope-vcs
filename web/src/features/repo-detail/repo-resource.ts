@@ -1,4 +1,5 @@
 import type { RepoChangeEvent } from '../../api/types.generated'
+import { perPage } from '../../lib/page-state'
 import { createCachedResource, type CachedResourceOptions, type CachedResourceStore } from '../../lib/cached-resource'
 
 const REPO_TOPICS = [
@@ -143,20 +144,19 @@ export function affectsRequestKey(change: RepoChange, key: string[]) {
   return change.requestId === undefined || key[0] === change.requestId
 }
 
-let changeGeneration = 0
-let timelineGeneration = 0
+const generations = perPage(() => ({ change: 0, timeline: 0 }))
 
 export function repoChangeGeneration() {
-  return changeGeneration
+  return generations().change
 }
 
 export function repoTimelineGeneration() {
-  return timelineGeneration
+  return generations().timeline
 }
 
 export function invalidateRepoResources(scope: string, changes: RepoChange[]) {
-  changeGeneration += 1
-  if (changes.some(({ topic }) => topic === 'requestTimeline' || topic === 'requestDiscussion')) timelineGeneration += 1
+  generations().change += 1
+  if (changes.some(({ topic }) => topic === 'requestTimeline' || topic === 'requestDiscussion')) generations().timeline += 1
   let remaining = changes
   for (const resource of repoResources) {
     if (resource.supersedes.length > 0 && resource.invalidateFor(scope, changes)) {

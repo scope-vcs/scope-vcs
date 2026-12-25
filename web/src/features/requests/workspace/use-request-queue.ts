@@ -56,7 +56,7 @@ export function useSelectedQueueItem(
   const current = useSyncExternalStore(
     useCallback((notify) => key ? requestStateResource.subscribe(key, notify) : () => {}, [key]),
     () => key ? requestStateResource.peek(key) : null,
-    () => null,
+    () => requestStateResource.getServerSnapshot(key).value,
   )
   const detail = current?.state?.detail
   const request = detail?.request

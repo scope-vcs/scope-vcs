@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { RequestBacklogItemResponse, RequestBacklogPageResponse } from '../../../api/types.generated'
 import { refreshRequestBacklog, requestBacklogResource, type LoadRequestBacklogPage } from './request-backlog-resource'
+import '../../../lib/page-state-test-fixtures'
 
 const item = (id: string, title: string) => ({ id, title }) as RequestBacklogItemResponse
 

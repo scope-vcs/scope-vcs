@@ -1,5 +1,6 @@
 import type { GitHubConnectionResponse, RepositoryCollaborationResponse } from '../../api/types.generated'
 import { createRepoResource } from './repo-resource'
+import { perPage } from '../../lib/page-state'
 import { onViewerChange } from '../../lib/viewer-state'
 import { applyCollaborationResult, type CollaborationResult } from './repo-collaboration-results'
 
@@ -9,6 +10,7 @@ export type RepoSettingsData = {
 }
 
 export const repoSettingsResource = createRepoResource<RepoSettingsData>({
+  name: 'repoSettings',
   invalidatedBy: ['repository'],
   maxEntries: 24,
   maxWeight: 4 * 1024 * 1024,
@@ -43,8 +45,8 @@ export function invalidateRepoSettings(repoId: string) {
   })
 }
 
-const refreshedForExpiry = new Map<string, number>()
-onViewerChange(() => refreshedForExpiry.clear())
+const refreshedForExpiry = perPage(() => new Map<string, number>())
+onViewerChange(() => refreshedForExpiry().clear())
 
 export function refreshWhenNextInviteExpires(
   scope: string,
@@ -55,9 +57,9 @@ export function refreshWhenNextInviteExpires(
     if (invite.state === 'Pending') next = Math.min(next, invite.expires_at_unix)
   }
   if (next === Infinity) return
-  if (refreshedForExpiry.get(scope) === next) return
+  if (refreshedForExpiry().get(scope) === next) return
   const timer = setTimeout(() => {
-    refreshedForExpiry.set(scope, next)
+    refreshedForExpiry().set(scope, next)
     repoSettingsResource.invalidate(scope)
   }, Math.max(0, next * 1000 - Date.now()))
   return () => clearTimeout(timer)

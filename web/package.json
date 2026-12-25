@@ -14,7 +14,7 @@
     "check:api-contract": "node scripts/check-api-contract.mjs",
     "check:client-bundle": "node scripts/check-client-bundle.mjs",
     "check:code-render-worker-bundle": "node scripts/check-code-render-worker-bundle.mjs",
-    "check:source-rules": "node scripts/check-source-rules.mjs",
+    "check:source-rules": "node --test scripts/page-state-boundary.test.mjs && node scripts/check-source-rules.mjs",
     "generate:api-contract": "node scripts/generate-api-contract.mjs",
     "test": "node scripts/prepare-test-output.mjs && tsc -p tsconfig.test.json && TZ=UTC node --test \".test-output/**/*.test.js\"",
     "test:smoke": "node --test \"smoke/*.spec.mjs\"",

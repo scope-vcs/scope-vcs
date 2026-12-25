@@ -2,7 +2,7 @@ import { createElement, useEffect, useMemo, useRef, useState, type ReactNode } f
 import { X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import type { RepoParams } from '@/api/types'
-import { useHydrated } from '@/lib/use-hydrated'
+import { readPreferenceCookie, savePreferenceCookie } from '@/lib/preference-cookie'
 import type { RequestPresentation, RequestSummaryResponse } from '@/api/types.generated'
 import { RequestAttachmentMedia } from '../attachments/request-attachment-media'
 import { requestAttachmentLabels } from '../attachments/request-attachment-reference'
@@ -33,15 +33,7 @@ async function loadFiles(files: File[]) {
   return layout
 }
 
-const VIEW_KEY = 'scope-request-view'
-
-function prefersStandard() {
-  try {
-    return localStorage.getItem(VIEW_KEY) === 'standard'
-  } catch {
-    return false
-  }
-}
+const VIEW_COOKIE = 'scope-request-view'
 
 export function PresentationView({ focusedDiscussionId, presentation, preview, slots, params, request, notices, showChecks, children }: {
   focusedDiscussionId?: string
@@ -54,7 +46,7 @@ export function PresentationView({ focusedDiscussionId, presentation, preview, s
   showChecks: boolean
   children: ReactNode
 }) {
-  const [preferredStandard, setStandard] = useState(() => !preview && prefersStandard())
+  const [preferredStandard, setStandard] = useState(() => !preview && readPreferenceCookie(VIEW_COOKIE) === 'standard')
   const [local, setLocal] = useState<RequestPresentation | null>(null)
   const [error, setError] = useState('')
   const [expanded, setExpanded] = useState<{ compose: boolean } | false>()
@@ -71,7 +63,7 @@ export function PresentationView({ focusedDiscussionId, presentation, preview, s
     try { return parseLayout(layout) } catch { return null }
   }, [layout])
   const labels = useMemo(() => requestAttachmentLabels(request.description_markdown), [request.description_markdown])
-  const standard = (useHydrated() && preferredStandard) || !parsed
+  const standard = preferredStandard || !parsed
   const inlineDiscussion = parsed?.has('discussion') ?? false
   const open = expanded === undefined ? inlineDiscussion || Boolean(focusedDiscussionId) : Boolean(expanded)
   const canAsk = request.permissions.can_open_discussion && request.state !== 'Closed' && request.state !== 'Merged'
@@ -79,11 +71,7 @@ export function PresentationView({ focusedDiscussionId, presentation, preview, s
   function toggleView() {
     setExpanded(undefined)
     setStandard(!standard)
-    if (preview) return
-    try {
-      if (standard) localStorage.removeItem(VIEW_KEY)
-      else localStorage.setItem(VIEW_KEY, 'standard')
-    } catch {}
+    if (!preview) savePreferenceCookie(VIEW_COOKIE, standard ? 'author' : 'standard')
   }
 
   function revealDiscussion(compose: boolean) {
