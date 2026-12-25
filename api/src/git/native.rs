@@ -1,6 +1,6 @@
 use super::{
     ReceivePackBody, ReceivePackProbe, answer_receive_pack_probe,
-    native_push::{self, RefUpdate},
+    native_push::{self, GitReport, RefUpdate, SavedPush},
     spawn_git_work,
 };
 use crate::{
@@ -28,7 +28,7 @@ use crate::{
         PushedCommit, REQUEST_GIT_REF_PREFIX, RequestRefs,
     },
 };
-use axum::{extract::Request, response::Response};
+use axum::{body::Body, extract::Request, response::Response};
 use scope_domain::{requests::RequestBase, views::ViewId};
 use scope_postgres::db::NativeGitCommit;
 use std::path::Path;
@@ -182,32 +182,51 @@ async fn receive_push(
     )
     .including_selected(state, pusher, selection.as_ref())
     .await?;
-    let wanted = (&refs, Some(commands.haves.as_slice()));
-    let exported = git_bridge::export_for_push(state, pusher, wanted).await?;
-    fetch_timing::phase(Phase::ReceivePack);
-    let cgi = receive_pack(
-        state,
-        ReceivePackRun {
+    let content_length = commands.content_length(input.content_length);
+    let unpack = async |refs: &RequestRefs, body: Body| {
+        let wanted = (refs, Some(commands.haves.as_slice()));
+        let exported = git_bridge::export_for_push(state, pusher, wanted).await?;
+        fetch_timing::phase(Phase::ReceivePack);
+        let run = ReceivePackRun {
             staging_repo: exported.as_ref(),
-            content_length: commands.content_length(input.content_length),
+            content_length,
             max_bytes: MAX_RECEIVE_PACK_BYTES,
-            content_type: input.content_type,
+            content_type: input.content_type.clone(),
             remote_user: pusher.user_id(),
-        },
-        commands.body,
-    )
-    .await?;
-    if !cgi.status.is_success() {
-        return Ok(cgi.into_response());
+        };
+        let unpacked = match receive_pack(state, run, body).await? {
+            None => Ok(GitReport::abandoned()),
+            Some(cgi) if !cgi.status.is_success() => Err(cgi.into_response()),
+            Some(cgi) => Ok(native_push::parse_report(&cgi.body).ok_or_else(|| {
+                ApiError::infrastructure_unavailable(
+                    "git receive-pack returned an unreadable report",
+                )
+            })?),
+        };
+        Ok::<_, ApiError>((exported, unpacked))
+    };
+    let (saved, body) = SavedPush::of(commands.body, &state.data_dir)?;
+    let (mut exported, mut unpacked) = unpack(&refs, body).await?;
+    if unpacked.as_ref().is_ok_and(GitReport::lacks_objects) {
+        tracing::info!("retrying a push beside every request its listing named");
+        drop(exported);
+        (exported, unpacked) = unpack(&refs.with_editable(), saved.replay().await?).await?;
     }
-    let report = native_push::parse_report(&cgi.body).ok_or_else(|| {
-        ApiError::infrastructure_unavailable("git receive-pack returned an unreadable report")
-    })?;
+    let report = match unpacked {
+        Ok(report) => report,
+        Err(response) => return Ok(response),
+    };
     let mut statuses = Vec::with_capacity(commands.updates.len());
     for update in &commands.updates {
         let landed = report.refs.get(&update.refname).cloned();
         let status = match landed {
-            _ if report.unpack != "ok" => Err(format!("unpack failed: {}", report.unpack)),
+            _ if report.unpack != "ok" => Err(format!(
+                "unpack failed: {}; fetch, then push again",
+                report.unpack
+            )),
+            Some(Err(reason)) if report.lacks_objects() => {
+                Err(format!("{reason}; fetch, then push again"))
+            }
             Some(Err(reason)) => Err(reason),
             None => Err("Git did not report this ref".to_string()),
             Some(Ok(())) if commands.updates.len() != 1 => {

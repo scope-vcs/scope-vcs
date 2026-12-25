@@ -17,11 +17,14 @@ use std::{
     process::{Command, Output},
     time::Duration,
 };
+use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _};
 
 const MAX_PUSH_BLOB_BYTES: usize = 48 * 1024 * 1024;
 const MAX_DIFF_BYTES: usize = 64 * 1024 * 1024;
 const MAX_OID_BYTES: usize = 1024;
 const MAX_PUSH_HAVES: usize = 1024;
+const REPLAY_CHUNK_BYTES: usize = 64 * 1024;
+const MISSING_OBJECTS: &str = "missing necessary objects";
 pub(super) const ZERO_OID: &str = "0000000000000000000000000000000000000000";
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const DEFAULT_MESSAGE: &str = "Push from Git";
@@ -46,6 +49,37 @@ pub(super) struct PushCommands {
     pub(super) body: Body,
     consumed: u64,
     rewritten: u64,
+}
+
+pub(super) struct SavedPush(std::fs::File);
+
+impl SavedPush {
+    pub(super) fn of(body: Body, folder: &Path) -> Result<(Self, Body), ApiError> {
+        let file = tempfile::tempfile_in(folder).map_err(ApiError::internal)?;
+        let copy = tokio::fs::File::from_std(file.try_clone().map_err(ApiError::internal)?);
+        let source = (body.into_data_stream(), copy);
+        let saving = stream::try_unfold(source, |(mut chunks, mut copy)| async move {
+            let Some(chunk) = chunks.next().await.transpose()? else {
+                copy.flush().await.map_err(axum::Error::new)?;
+                return Ok::<_, axum::Error>(None);
+            };
+            copy.write_all(&chunk).await.map_err(axum::Error::new)?;
+            Ok(Some((chunk, (chunks, copy))))
+        });
+        Ok((Self(file), Body::from_stream(saving)))
+    }
+
+    pub(super) async fn replay(self) -> Result<Body, ApiError> {
+        let mut saved = tokio::fs::File::from_std(self.0);
+        saved.rewind().await.map_err(ApiError::internal)?;
+        let chunks = stream::try_unfold(saved, |mut saved| async move {
+            let mut chunk = vec![0; REPLAY_CHUNK_BYTES];
+            let read = saved.read(&mut chunk).await?;
+            chunk.truncate(read);
+            Ok::<_, std::io::Error>((read > 0).then(|| (Bytes::from(chunk), saved)))
+        });
+        Ok(Body::from_stream(chunks))
+    }
 }
 
 impl PushCommands {
@@ -242,6 +276,20 @@ pub(super) async fn read_push_commands(
 pub(super) struct GitReport {
     pub(super) unpack: String,
     pub(super) refs: BTreeMap<String, Result<(), String>>,
+}
+
+impl GitReport {
+    pub(super) fn abandoned() -> Self {
+        Self {
+            unpack: "Git could not read the upload".to_string(),
+            refs: BTreeMap::new(),
+        }
+    }
+
+    pub(super) fn lacks_objects(&self) -> bool {
+        let missing = |status: &Result<(), String>| matches!(status, Err(reason) if reason == MISSING_OBJECTS);
+        self.unpack != "ok" || self.refs.values().any(missing)
+    }
 }
 
 pub(super) fn parse_report(body: &[u8]) -> Option<GitReport> {

@@ -3,6 +3,7 @@ mod blob_packs;
 mod full_history;
 mod request_tips;
 mod restore;
+mod shared_objects;
 mod stacks;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
