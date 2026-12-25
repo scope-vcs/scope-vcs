@@ -11,7 +11,7 @@ type AccountSessionLoader = (
 
 const retryDelays = [200, 800] as const
 export const accountSessionResource =
-  createCachedResource<AccountSessionResourceValue>({ maxEntries: 1 })
+  createCachedResource<AccountSessionResourceValue>({ name: 'accountSession', maxEntries: 1 })
 
 export function accountSessionIdentity(viewerId: string) {
   return `account-session\0${viewerId}`

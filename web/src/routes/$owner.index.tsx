@@ -31,6 +31,7 @@ export const Route = createFileRoute('/$owner/')({
   ),
   notFoundComponent: RouteNotFoundPage,
   pendingComponent: OwnerProfileRoutePending,
+  headers: () => ({ 'cache-control': 'private, no-store' }),
   component: OwnerProfileRoute,
 })
 

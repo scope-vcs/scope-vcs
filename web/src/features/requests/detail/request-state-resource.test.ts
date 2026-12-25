@@ -5,6 +5,7 @@ import { invalidateRepoResources, topicsOf } from '../../repo-detail/repo-resour
 import { resetViewerState } from '../../../lib/viewer-state'
 import { deferred } from '../discussion/request-discussion-test-fixtures'
 import { type RequestStateValue, currentRequestChecks, loadRequestStateValue, loadStackChild, requestStateIdentity, requestStateResource } from './request-state-resource'
+import '../../../lib/page-state-test-fixtures'
 
 const identity = requestStateIdentity('viewer-access', 'request')
 const event = (kind: RepoChangeEvent['kind']): RepoChangeEvent => ({ repo_id: 'repo', incarnation_id: 'incarnation', kind, version: 2 })

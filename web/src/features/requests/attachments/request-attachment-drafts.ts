@@ -1,3 +1,4 @@
+import { perPage } from '../../../lib/page-state'
 import { browserSessionStorage } from '../../../lib/session-storage'
 
 export type RequestAttachmentDraftTarget =
@@ -54,8 +55,8 @@ const MAX_DRAFTS = 16
 const MAX_RETAINED_FILE_BYTES = 1024 * 1024 * 1024
 const STORAGE_PREFIX = 'scope.request-attachment-draft.'
 const UNNAMED_ATTACHMENT_NAME = 'Pasted image'
-const entries = new Map<string, Entry>()
-const submissions = new Map<string, Promise<boolean>>()
+const entries = perPage(() => new Map<string, Entry>())
+const submissions = perPage(() => new Map<string, Promise<boolean>>())
 let cancelUploadsForDraft: (key: string) => void = () => {}
 
 export function requestAttachmentDraftKey(scope: RequestAttachmentDraftScope) {
@@ -81,8 +82,8 @@ export function subscribeRequestAttachmentDraft(
   return () => {
     entry.listeners.delete(listener)
     if (entry.listeners.size === 0 && !entry.draft.initialized && !entry.draft.attachments.length &&
-        !entry.draft.pending && entries.get(key) === entry) {
-      entries.delete(key)
+        !entry.draft.pending && entries().get(key) === entry) {
+      entries().delete(key)
     }
   }
 }
@@ -224,12 +225,12 @@ export function clearRequestAttachmentDraft(key: string) {
 }
 
 export function resetRequestAttachmentDraftManager() {
-  for (const entry of entries.values()) {
+  for (const entry of entries().values()) {
     for (const attachment of entry.draft.attachments) {
       revokePreviewUrl(attachment.previewUrl)
     }
   }
-  entries.clear()
+  entries().clear()
 }
 
 export function registerRequestAttachmentDraftUploadCanceller(
@@ -260,7 +261,7 @@ export function activateRequestAttachmentDraftViewer(viewerId: string) {
 }
 
 function knownDraftKeys() {
-  const keys = new Set(entries.keys())
+  const keys = new Set(entries().keys())
   const storage = browserSessionStorage()
   if (storage) {
     try {
@@ -275,9 +276,9 @@ function knownDraftKeys() {
 
 function discardDraftKey(key: string) {
   cancelUploadsForDraft(key)
-  const entry = entries.get(key)
+  const entry = entries().get(key)
   for (const attachment of entry?.draft.attachments ?? []) revokePreviewUrl(attachment.previewUrl)
-  entries.delete(key)
+  entries().delete(key)
   try {
     browserSessionStorage()?.removeItem(`${STORAGE_PREFIX}${key}`)
   } catch {}
@@ -288,7 +289,7 @@ export function requestAttachmentMarkdownReference(attachmentId: string) {
 }
 
 function entryFor(key: string) {
-  const current = entries.get(key)
+  const current = entries().get(key)
   if (current) {
     current.touchedAt = Date.now()
     return current
@@ -298,7 +299,7 @@ function entryFor(key: string) {
     listeners: new Set(),
     touchedAt: Date.now(),
   }
-  entries.set(key, created)
+  entries().set(key, created)
   evictIdleDrafts()
   return created
 }
@@ -317,15 +318,15 @@ function update(
 }
 
 function evictIdleDrafts() {
-  const retainedBytes = () => [...entries.values()].reduce(
+  const retainedBytes = () => [...entries().values()].reduce(
     (total, entry) => total + entry.draft.attachments.reduce(
       (draftTotal, attachment) => draftTotal + (attachment.file?.size ?? 0),
       0,
     ),
     0,
   )
-  if (entries.size <= MAX_DRAFTS && retainedBytes() <= MAX_RETAINED_FILE_BYTES) return
-  const candidates = [...entries]
+  if (entries().size <= MAX_DRAFTS && retainedBytes() <= MAX_RETAINED_FILE_BYTES) return
+  const candidates = [...entries()]
     .filter(([, entry]) =>
       entry.listeners.size === 0 &&
       !entry.draft.pending &&
@@ -333,7 +334,7 @@ function evictIdleDrafts() {
     )
     .sort((left, right) => left[1].touchedAt - right[1].touchedAt)
   for (const [key] of candidates) {
-    if (entries.size <= MAX_DRAFTS && retainedBytes() <= MAX_RETAINED_FILE_BYTES) break
+    if (entries().size <= MAX_DRAFTS && retainedBytes() <= MAX_RETAINED_FILE_BYTES) break
     discardDraftKey(key)
   }
 }
@@ -497,7 +498,7 @@ export function beginRequestAttachmentSubmission(key: string, payload: string) {
 }
 
 export function finishRequestAttachmentSubmission(id: string, posted: boolean) {
-  for (const [key, entry] of entries) {
+  for (const [key, entry] of entries()) {
     if (entry.draft.submission?.id !== id) continue
     if (posted) clearRequestAttachmentDraft(key)
     else update(key, (draft) => ({ ...draft, pending: false }))
@@ -505,9 +506,9 @@ export function finishRequestAttachmentSubmission(id: string, posted: boolean) {
 }
 
 export function runRequestContentSubmission(id: string, send: () => Promise<boolean>) {
-  const active = submissions.get(id)
+  const active = submissions().get(id)
   if (active) return active
-  for (const [key, entry] of entries) {
+  for (const [key, entry] of entries()) {
     if (entry.draft.submission?.id === id) {
       update(key, (draft) => ({ ...draft, pending: true }))
     }
@@ -518,7 +519,7 @@ export function runRequestContentSubmission(id: string, send: () => Promise<bool
   }, (error: unknown) => {
     finishRequestAttachmentSubmission(id, false)
     throw error
-  }).finally(() => submissions.delete(id))
-  submissions.set(id, operation)
+  }).finally(() => submissions().delete(id))
+  submissions().set(id, operation)
   return operation
 }

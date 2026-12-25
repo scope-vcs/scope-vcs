@@ -7,6 +7,7 @@ type AnalyticsBootstrap =
   | { client: null; eventContext: null }
 
 export const analyticsBootstrapResource = createCachedResource<AnalyticsBootstrap>({
+  name: 'analyticsBootstrap',
   maxEntries: 1,
   retainAcrossViewers: true,
 })

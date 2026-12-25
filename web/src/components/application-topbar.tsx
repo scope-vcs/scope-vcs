@@ -19,8 +19,8 @@ type TopbarFact = {
   semantic?: 'warning'
 }
 
-const EMPTY_ITEMS: TopbarItem[] = []
-const EMPTY_FACTS: TopbarFact[] = []
+const EMPTY_ITEMS: readonly TopbarItem[] = []
+const EMPTY_FACTS: readonly TopbarFact[] = []
 
 export function ApplicationTopbar({
   contextLabel,
@@ -31,8 +31,8 @@ export function ApplicationTopbar({
   tools,
 }: {
   contextLabel?: string
-  facts?: TopbarFact[]
-  items?: TopbarItem[]
+  facts?: readonly TopbarFact[]
+  items?: readonly TopbarItem[]
   repository?: { owner: string; repo: string }
   search?: ReactNode
   tools?: ReactNode

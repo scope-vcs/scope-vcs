@@ -13,6 +13,7 @@ import {
   removeUploadingRequestAttachment,
   uploadRequestAttachment,
 } from './request-attachment-upload'
+import '../../../lib/page-state-test-fixtures'
 
 const hashFile = async () => 'a'.repeat(64)
 const params = { owner: 'scope', repo: 'vcs', request_id: 'request-one' }

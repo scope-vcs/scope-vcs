@@ -14,6 +14,7 @@ import {
   type RequestAttachmentDraftTarget,
 } from './request-attachment-drafts'
 import { HttpError } from '../../../api/http'
+import { perPage } from '../../../lib/page-state'
 import { resourceErrorMessage } from '../../../lib/use-cached-resource'
 
 export type AttachmentUploadActions = {
@@ -24,7 +25,7 @@ export type AttachmentUploadActions = {
   }>
 }
 
-const activeUploads = new Map<string, AbortController>()
+const activeUploads = perPage(() => new Map<string, AbortController>())
 const MAX_TAB_PART_UPLOADS = 4
 const PART_RETRY_BUDGET_MS = 90_000
 const PART_RETRY_BASE_MS = 500
@@ -32,10 +33,10 @@ const PART_RETRY_CAP_MS = 10_000
 const partUploadSlots = createSlots(MAX_TAB_PART_UPLOADS)
 
 registerRequestAttachmentDraftUploadCanceller((draftKey) => {
-  for (const [key, controller] of activeUploads) {
+  for (const [key, controller] of activeUploads()) {
     if (!key.startsWith(`${draftKey}\0`)) continue
     controller.abort()
-    activeUploads.delete(key)
+    activeUploads().delete(key)
   }
 })
 
@@ -62,7 +63,7 @@ export async function uploadRequestAttachment({
   if (!attachment || !attachment.file || attachment.status === 'uploading') return
   const file = attachment.file
   const controller = new AbortController()
-  activeUploads.set(uploadKey(draftKey, localId), controller)
+  activeUploads().set(uploadKey(draftKey, localId), controller)
   patchRequestAttachmentDraftFile(draftKey, localId, {
     error: null,
     progress: 0,
@@ -137,8 +138,8 @@ export async function uploadRequestAttachment({
       })
     }
   } finally {
-    if (activeUploads.get(uploadKey(draftKey, localId)) === controller) {
-      activeUploads.delete(uploadKey(draftKey, localId))
+    if (activeUploads().get(uploadKey(draftKey, localId)) === controller) {
+      activeUploads().delete(uploadKey(draftKey, localId))
     }
   }
 }
@@ -147,8 +148,8 @@ export function removeUploadingRequestAttachment(
   draftKey: string,
   localId: string,
 ) {
-  activeUploads.get(uploadKey(draftKey, localId))?.abort()
-  activeUploads.delete(uploadKey(draftKey, localId))
+  activeUploads().get(uploadKey(draftKey, localId))?.abort()
+  activeUploads().delete(uploadKey(draftKey, localId))
   removeRequestAttachmentDraftFile(draftKey, localId)
 }
 

@@ -3,6 +3,7 @@ import { createRepoResource, repoResourceKey } from '../repo-detail/repo-resourc
 import { type GitHubWorkflowRunPages, mergeNextPage } from './github-workflow-run-model'
 
 export const githubWorkflowRunsResource = createRepoResource<GitHubWorkflowRunPages>({
+  name: 'githubWorkflowRuns',
   invalidatedBy: ['checks'],
   maxEntries: 12,
   maxWeight: 2 * 1024 * 1024,

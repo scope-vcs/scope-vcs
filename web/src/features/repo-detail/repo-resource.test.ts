@@ -20,6 +20,7 @@ import { repoGitHubChecksResource } from './repo-github-checks-resource'
 import { requestChangesResource, requestChangesSelectionIdentity } from '../requests/changes/request-changes-resource'
 import { requestAttachmentResource, requestAttachmentResourceIdentity } from '../requests/attachments/request-attachment-resource'
 import type { RequestAttachmentLimitsResponse } from '../../api/types.generated'
+import '../../lib/page-state-test-fixtures'
 
 const event = (kind: RepoChangeEvent['kind']): RepoChangeEvent => ({ repo_id: 'repo', incarnation_id: 'incarnation', kind, version: 2 })
 function invalidate(scope: string, change?: RepoChangeEvent, resync?: { versioned?: boolean }) {
@@ -67,7 +68,7 @@ test('repository changes refresh only the topics their reason can affect', () =>
 })
 
 test('repository caches require a positive retention budget', () => {
-  assert.throws(() => createRepoResource({ invalidatedBy: ['home'], maxEntries: 0 }), RangeError)
+  assert.throws(() => createRepoResource({ name: 'empty', invalidatedBy: ['home'], maxEntries: 0 }), RangeError)
 })
 
 test('saved home and theme survive navigation and offline refresh but not access loss or sign-out', async () => {

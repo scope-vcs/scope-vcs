@@ -6,6 +6,7 @@ import { repoResourceScopeRepoId } from './repo-resource-scope'
 export type RepoSummaryLoadResult = { live: RepoLiveState } | { unavailable: string }
 
 export const repoSummaryResource = createRepoResource<RepoLiveState>({
+  name: 'repoSummary',
   invalidatedBy: ['summary'],
   supersedes: ['requestList'],
   keyIn: (scope, { snapshot }) => {
