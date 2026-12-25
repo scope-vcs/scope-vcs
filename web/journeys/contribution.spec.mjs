@@ -552,6 +552,17 @@ test('Clerk sign-in returns a collaborator to the account settings they requeste
   }
 })
 
+test('a lapsed sign-in is renewed when a request is opened', async () => {
+  const { page } = web.maintainer
+  await page.goto(`${baseUrl}${repoPath}/requests`)
+  const request = page.locator('main a[href*="/requests/req_"]').first()
+  await waitForClientHydration(request)
+  const [title] = (await request.innerText()).split('\n')
+  await page.context().clearCookies({ name: /^__session/ })
+  await request.click()
+  await page.getByRole('heading', { level: 1, name: title, exact: true }).waitFor()
+})
+
 test('starting work keeps one selected queue row while other viewers still see the ask', async () => {
   const { page } = web.maintainer
   const title = 'Login times out after 30 seconds on slow connections'

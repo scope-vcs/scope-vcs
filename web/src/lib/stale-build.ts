@@ -1,7 +1,8 @@
+import { getToken } from '@clerk/tanstack-react-start'
 import { toast } from 'sonner'
 import { SIGN_IN_REQUIRED_HEADER, SignInRequiredError } from '../api/sign-in-required'
 import { withSessionRetry } from './session-retry-fetch'
-import { sessionReady, whenSessionReady } from './viewer-state'
+import { getCurrentViewerId, sessionReady, whenSessionReady } from './viewer-state'
 
 export const STALE_BUILD_HEADER = 'x-scope-stale-build'
 
@@ -18,7 +19,7 @@ let staleBuild = false
 
 const sendServerFunction = withSessionRetry(
   (input, init) => fetch(input, init),
-  { ready: sessionReady, whenReady: whenSessionReady },
+  { ready: sessionReady, renew: getToken, viewerId: getCurrentViewerId, whenReady: whenSessionReady },
 )
 
 export const fetchServerFunction: typeof fetch = async (input, init) => {

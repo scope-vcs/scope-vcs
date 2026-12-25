@@ -1,6 +1,7 @@
 import { loadCliInstallStateForRequest } from '@/api/cli-install'
 import { loadAuthenticatedAccountForRequest } from '@/api/profile'
 import { ApplicationPendingShell } from '@/components/application-pending-shell'
+import { RouteErrorPage } from '@/components/route-error-page'
 import { MarketingLandingPage } from '@/features/marketing/marketing-landing-page'
 import { createFileRoute, redirect } from '@tanstack/react-router'
 import { createServerFn } from '@tanstack/react-start'
@@ -21,6 +22,9 @@ const loadIndex = createServerFn({ method: 'GET' }).handler(async () => {
 
 export const Route = createFileRoute('/')({
   loader: () => loadIndex(),
+  errorComponent: ({ error }) => (
+    <RouteErrorPage error={error} fallbackMessage="Unexpected page error" title="Scope unavailable" />
+  ),
   pendingComponent: IndexPending,
   component: IndexRoute,
 })

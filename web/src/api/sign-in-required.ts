@@ -6,3 +6,10 @@ export class SignInRequiredError extends Error {
     this.name = 'SignInRequiredError'
   }
 }
+
+export class SignInNotRenewedError extends Error {
+  constructor() {
+    super('Your sign-in could not be renewed. Check your connection and try again.')
+    this.name = 'SignInNotRenewedError'
+  }
+}
