@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    commit::overlap_query,
+    object_rows::{commit_ops, missing_object_query},
+    *,
+};
 use crate::{
     db::{
         MetadataStore, NativeAuthorFilter, NativeChangeQuery, NativeChangeWindow,
@@ -392,6 +396,19 @@ async fn native_vcs_rejects_stale_heads_and_missing_deletes() {
         paths[&path("/b.txt")].entry.as_ref().unwrap().object_id,
         blob_id(b"b1")
     );
+    let push = |expected_head, raw| {
+        let ops = vec![upsert(raw, b"c1")];
+        vcs.commit(commit(
+            vec![zone_commit("public", expected_head, ops)],
+            Vec::new(),
+        ))
+    };
+    push(2, "/dir/c.txt").await.unwrap();
+    for moved in ["/dir", "/dir/c.txt", "/dir/c.txt/inner.txt"] {
+        let error = push(2, moved).await.unwrap_err();
+        assert_eq!(error.kind, PostgresErrorKind::Conflict, "{moved}: {error}");
+    }
+    push(2, "/dir-beside").await.unwrap();
 }
 
 #[tokio::test]
@@ -538,6 +555,124 @@ async fn native_vcs_rejects_cross_zone_path_overlaps_without_leaking_or_corrupti
         .await
         .unwrap();
     assert!(private[&path("/docs/private.txt")].entry.is_some());
+}
+
+#[tokio::test]
+async fn native_vcs_accepts_neighbours_of_a_stored_path_and_reuses_deleted_ones() {
+    let store = store_with_repo().await;
+    let vcs = store.native_vcs();
+    let stored = ["/docs/a.txt", "/notes", "/old", "/old-dir/a.txt"];
+    let stored = stored.map(|raw| upsert(raw, b"stored")).to_vec();
+    vcs.commit(commit(vec![zone_commit("private", 0, stored)], Vec::new()))
+        .await
+        .unwrap();
+    let sorted_beside_slash = [
+        "/doc",
+        "/docs-",
+        "/docs.txt",
+        "/docs0",
+        "/notes-/a",
+        "/notes0/a",
+    ];
+    let neighbours = sorted_beside_slash.map(|raw| upsert(raw, b"near")).to_vec();
+    vcs.commit(commit(
+        vec![zone_commit("public", 0, neighbours)],
+        Vec::new(),
+    ))
+    .await
+    .unwrap();
+    for inside in ["/notes/a.txt", "/notes/deep/er/a.txt"] {
+        assert_overlap_rejected(
+            &vcs,
+            commit(
+                vec![zone_commit("public", 1, vec![upsert(inside, b"in")])],
+                Vec::new(),
+            ),
+        )
+        .await;
+    }
+    let deleted = ["/old", "/old-dir/a.txt"].map(|raw| DeltaOp::Delete { path: path(raw) });
+    vcs.commit(commit(
+        vec![
+            zone_commit("private", 1, deleted.to_vec()),
+            zone_commit(
+                "public",
+                1,
+                vec![upsert("/old/a.txt", b"new"), upsert("/old-dir", b"new")],
+            ),
+        ],
+        Vec::new(),
+    ))
+    .await
+    .unwrap();
+}
+
+fn rows_read(plan: &serde_json::Value) -> f64 {
+    let own = [
+        "Actual Rows",
+        "Rows Removed by Filter",
+        "Rows Removed by Join Filter",
+    ]
+    .iter()
+    .filter_map(|key| plan[*key].as_f64())
+    .sum::<f64>()
+        * plan["Actual Loops"].as_f64().unwrap_or_default();
+    let children = plan["Plans"].as_array().into_iter().flatten();
+    own + children.map(rows_read).sum::<f64>()
+}
+
+#[tokio::test]
+async fn native_vcs_push_checks_probe_once_per_file_when_statistics_miss_the_repository() {
+    const FILES: usize = 1_000;
+    let store = store_with_repo().await;
+    let vcs = store.native_vcs();
+    store
+        .db
+        .execute_unprepared(
+            "INSERT INTO scope_repositories (
+                id, owner_handle, name, owner_user_id, publication_state, change_version,
+                content_version, repo_config, policy, incarnation_id, vcs_backend
+             ) SELECT 'owner/other', owner_handle, 'other', owner_user_id, publication_state,
+                change_version, content_version, repo_config, policy, 'repoi_other', vcs_backend
+               FROM scope_repositories;
+             INSERT INTO scope_vcs_path_versions
+                (repo_id, zone_id, path, zone_seq, mode, object_id, size_bytes, deleted, is_latest)
+             SELECT 'owner/other', 'public', '/f' || n, 1, 0, repeat('0', 64), 1, FALSE, TRUE
+             FROM generate_series(1, 10000) n;
+             INSERT INTO scope_vcs_objects
+                (repo_id, zone_id, object_id, storage_kind, inline_bytes, size_bytes)
+             SELECT 'owner/other', 'public', lpad(n::text, 64, '0'), 'inline', '', 0
+             FROM generate_series(1, 10000) n;
+             ANALYZE scope_vcs_path_versions, scope_vcs_objects;",
+        )
+        .await
+        .unwrap();
+    let first_push = commit(
+        vec![zone_commit(
+            "public",
+            0,
+            (0..FILES)
+                .map(|n| {
+                    let path = format!("/src/d{}/f{n}.rs", n % 20);
+                    upsert(&path, path.as_bytes())
+                })
+                .collect(),
+        )],
+        Vec::new(),
+    );
+    vcs.commit(first_push.clone()).await.unwrap();
+    for check in [
+        overlap_query(&first_push),
+        missing_object_query(REPO, commit_ops(&first_push)),
+    ] {
+        let mut check = check.unwrap();
+        check.sql = format!("EXPLAIN (ANALYZE, FORMAT JSON) {}", check.sql);
+        let explained = store.db.query_one_raw(check).await.unwrap().unwrap();
+        let explained = explained.try_get_by_index::<serde_json::Value>(0).unwrap();
+        let rows = rows_read(&explained[0]["Plan"]);
+        assert!(rows > FILES as f64, "{explained}");
+        assert!(rows < (FILES * 20) as f64, "read {rows} rows: {explained}");
+    }
 }
 
 async fn other_zones(vcs: &NativeVcsStore, zones: &[ZoneId]) -> Vec<(String, bool)> {

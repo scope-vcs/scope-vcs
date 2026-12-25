@@ -386,85 +386,91 @@ async fn paths_moved_since(
         .ops
         .iter()
         .map(|op| op.path().as_str().to_string())
-        .collect::<Vec<_>>();
-    let guarded = touched
+        .collect::<BTreeSet<_>>();
+    let parents = touched
         .iter()
-        .flat_map(|path| ancestors(path).into_iter().chain([path.clone()]))
-        .collect::<Vec<_>>();
-    Ok(tx
-        .pg_one(
-            r#"SELECT 1 AS moved
-             FROM scope_vcs_path_versions moved
-             WHERE moved.repo_id = $1 AND moved.zone_id = $2 AND moved.zone_seq > $3
-               AND (
-                 moved.path = ANY($4::text[])
-                 OR EXISTS (
-                   SELECT 1 FROM unnest($5::text[]) AS touched(path)
-                   WHERE moved.path COLLATE "C" >= (touched.path || '/') COLLATE "C"
-                     AND moved.path COLLATE "C" < (touched.path || '0') COLLATE "C"
-                 )
-               )
-             LIMIT 1"#,
+        .flat_map(|path| ancestors(path))
+        .collect::<BTreeSet<_>>();
+    let moved = tx
+        .pg_all(
+            "SELECT DISTINCT path FROM scope_vcs_path_versions
+             WHERE repo_id = $1 AND zone_id = $2 AND zone_seq > $3",
             vec![
                 repo_id.into(),
                 zone.zone.as_str().into(),
                 seq_column(since_seq)?.into(),
-                guarded.into(),
-                touched.into(),
             ],
         )
-        .await?
-        .is_some())
+        .await?;
+    for row in moved {
+        let path = row.col::<String>("path")?;
+        if touched.contains(&path)
+            || parents.contains(&path)
+            || ancestors(&path)
+                .iter()
+                .any(|parent| touched.contains(parent))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(super) fn overlap_query(commit: &NativeCommit) -> Option<Statement> {
     let mut upserted = Vec::<String>::new();
-    let mut prefixes = (
-        Vec::<String>::new(),
-        Vec::<String>::new(),
-        Vec::<bool>::new(),
-    );
+    let mut taken = BTreeSet::<(&str, String, bool)>::new();
     for zone in &commit.zones {
         for op in &zone.ops {
             let DeltaOp::Upsert { path, .. } = op else {
                 continue;
             };
-            upserted.push(path.as_str().to_string());
-            for (candidate, strict) in ancestors(path.as_str())
-                .into_iter()
-                .map(|ancestor| (ancestor, true))
-                .chain([(path.as_str().to_string(), false)])
-            {
-                prefixes.0.push(zone.zone.as_str().to_string());
-                prefixes.1.push(candidate);
-                prefixes.2.push(strict);
+            let path = path.as_str();
+            upserted.push(path.to_string());
+            taken.insert((zone.zone.as_str(), path.to_string(), false));
+            for ancestor in ancestors(path) {
+                taken.insert((zone.zone.as_str(), ancestor, true));
             }
         }
     }
     if upserted.is_empty() {
         return None;
     }
+    let (zones, paths, strict) = taken
+        .into_iter()
+        .map(|(zone, path, strict)| (zone.to_string(), path, strict))
+        .collect::<(Vec<_>, Vec<_>, Vec<_>)>();
     Some(pg_statement(
-        r#"SELECT 1 AS overlap
-             FROM unnest($3::text[], $4::text[], $5::bool[]) AS c(zone_id, path, strict)
-             JOIN scope_vcs_path_versions existing ON existing.repo_id = $1
-               AND existing.path COLLATE "C" = c.path COLLATE "C"
-               AND (c.strict OR existing.zone_id <> c.zone_id)
-               AND existing.is_latest AND NOT existing.deleted
+        r#"WITH repo_of_unknown_size AS MATERIALIZED (SELECT ARRAY[$1::text] AS ids)
+             SELECT 1 AS overlap
+             FROM repo_of_unknown_size
+             CROSS JOIN unnest($3::text[], $4::text[], $5::bool[]) AS c(zone_id, path, strict)
+             CROSS JOIN LATERAL (
+               SELECT 1 FROM scope_vcs_path_versions existing
+               WHERE existing.repo_id = ANY(repo_of_unknown_size.ids)
+                 AND existing.path COLLATE "C" = c.path COLLATE "C"
+                 AND (c.strict OR existing.zone_id <> c.zone_id)
+                 AND existing.is_latest AND NOT existing.deleted
+               LIMIT 1
+             ) taken
              UNION ALL
              SELECT 1 AS overlap
-             FROM unnest($2::text[]) AS u(path)
-             JOIN scope_vcs_path_versions existing ON existing.repo_id = $1
-               AND existing.path COLLATE "C" >= (u.path || '/') COLLATE "C"
-               AND existing.path COLLATE "C" < (u.path || '0') COLLATE "C"
-               AND existing.is_latest AND NOT existing.deleted
+             FROM repo_of_unknown_size
+             CROSS JOIN unnest($2::text[]) AS u(path)
+             CROSS JOIN LATERAL (
+               SELECT 1 FROM scope_vcs_path_versions existing
+               WHERE existing.repo_id = ANY(repo_of_unknown_size.ids)
+                 AND existing.path COLLATE "C" >= (u.path || '/') COLLATE "C"
+                 AND existing.path COLLATE "C" < (u.path || '0') COLLATE "C"
+                 AND existing.is_latest AND NOT existing.deleted
+               LIMIT 1
+             ) inside
              LIMIT 1"#,
         vec![
             commit.repo_id.as_str().into(),
             upserted.into(),
-            prefixes.0.into(),
-            prefixes.1.into(),
-            prefixes.2.into(),
+            zones.into(),
+            paths.into(),
+            strict.into(),
         ],
     ))
 }
