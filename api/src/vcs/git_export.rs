@@ -20,17 +20,19 @@ use std::{
 mod anchored;
 mod blob_packs;
 mod fast_import;
+mod full_history;
 mod plan;
 mod pushed;
 mod tip_index;
 
-pub(crate) use anchored::PushListing;
+pub(crate) use anchored::{PushListing, RECENT_COMMITS};
 pub(crate) use anchored::{export_anchored, record_anchors};
 pub(super) use anchored::{
     export_recorded, list_push_refs, list_refs, narrowed, negotiate_main, only_knows_retired_main,
     refuse_retired_main, wants_only_main,
 };
 pub(crate) use blob_packs::BlobPacks;
+pub(super) use full_history::export_full_history;
 pub(super) use pushed::remember_pushed;
 pub(crate) use pushed::{PushedTree, pushed_tree};
 pub(crate) use tip_index::TipIndex;
@@ -170,6 +172,7 @@ pub(crate) struct ExportedRepo {
     pub(crate) main_states: Vec<(ZoneSeqs, u64, String)>,
     invalid: Vec<InvalidAnchor>,
     rerooted: bool,
+    pub(crate) lacks_older_commits: bool,
 }
 
 impl ExportedRepo {
@@ -353,6 +356,18 @@ impl Plan {
     fn rebuilds(&self, index: Option<usize>) -> bool {
         index.is_some_and(|index| {
             matches!(self.commits[index].content, Content::Existing(_, Some(_)))
+        })
+    }
+
+    fn lacks_older_commits(&self) -> bool {
+        let root = self.commits.first().filter(|_| self.main_tip.is_some());
+        root.is_some_and(|root| match &root.content {
+            Content::Existing(anchor, _) => {
+                let snapshot = anchor.object.split_once("\n\n");
+                anchor.has_parent()
+                    || snapshot.is_some_and(|(_, message)| message == SNAPSHOT_MESSAGE)
+            }
+            Content::Full(_) | Content::Edits(_) => root.message == SNAPSHOT_MESSAGE,
         })
     }
 
@@ -643,6 +658,7 @@ async fn export(
         main_states,
         invalid,
         rerooted: false,
+        lacks_older_commits: plan.lacks_older_commits(),
     })
 }
 

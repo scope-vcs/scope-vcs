@@ -11,6 +11,7 @@ use crate::{
     },
     runtime_budgets::RuntimePermit,
     state::AppState,
+    vcs::git_bridge::HistoryReach,
 };
 use axum::{
     body::{Body, Bytes},
@@ -29,6 +30,18 @@ use std::{io::Read, path::Path as FsPath, process::Command, sync::OnceLock, time
 use tracing::Instrument as _;
 mod protocol;
 pub(crate) use protocol::GitProtocol;
+
+pub(crate) fn partial_history_notice(reach: HistoryReach) -> Option<&'static str> {
+    match reach {
+        HistoryReach::Recent => None,
+        HistoryReach::RecentFirst => Some(
+            "Scope: this history is partial. Run git fetch --unshallow to get the older commits.",
+        ),
+        HistoryReach::Full => Some(
+            "Scope: this history is partial. Scope cannot send the older commits of this repository.",
+        ),
+    }
+}
 
 pub(crate) struct AuthorizedGitRead {
     pub(crate) source: GitReadSource,
@@ -91,7 +104,7 @@ fn repo_not_found(owner: &str, repo_name: &str) -> ApiError {
 
 pub(crate) async fn reachable_upload_pack_response(
     repo: impl AsRef<FsPath> + Send + 'static,
-    request: &[u8],
+    (request, notice): (&[u8], Option<&'static str>),
     protocol: GitProtocol,
     limits: GitTransferLimits,
     permit: RuntimePermit,
@@ -99,7 +112,14 @@ pub(crate) async fn reachable_upload_pack_response(
     let repo_path = repo.as_ref().to_path_buf();
     let request = request.to_vec();
     let mut command = upload_pack_command(protocol, true);
-    command.arg("--stateless-rpc").arg(repo_path);
+    if let Some(notice) = notice {
+        command.arg("-c").arg(format!(
+            "uploadpack.packObjectsHook=echo '{notice}' >&2; exec"
+        ));
+    }
+    command
+        .args(["upload-pack", "--stateless-rpc"])
+        .arg(repo_path);
     let git_span = prepare_git_subprocess(&mut command)?;
     let (sender, receiver) = tokio::sync::mpsc::channel(2);
     let work = async move {
@@ -291,7 +311,9 @@ pub(crate) fn git_upload_pack_advertisement(
 }
 
 fn git_upload_pack_command(protocol: GitProtocol) -> Command {
-    upload_pack_command(protocol, false)
+    let mut command = upload_pack_command(protocol, false);
+    command.arg("upload-pack");
+    command
 }
 
 fn upload_pack_command(protocol: GitProtocol, reachable_wants: bool) -> Command {
@@ -302,7 +324,7 @@ fn upload_pack_command(protocol: GitProtocol, reachable_wants: bool) -> Command 
         .arg(format!(
             "uploadpack.allowReachableSHA1InWant={reachable_wants}"
         ))
-        .args(["-c", "uploadpack.allowTipSHA1InWant=false", "upload-pack"]);
+        .args(["-c", "uploadpack.allowTipSHA1InWant=false"]);
     command
 }
 
