@@ -1,7 +1,10 @@
-use crate::http::responses::*;
 use schemars::JsonSchema;
 use scope_api_contract::*;
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
 use ts_rs::TS;
 
 macro_rules! contract_declarations {
@@ -24,7 +27,18 @@ macro_rules! response_schemas {
     }};
 }
 
-pub(crate) fn export_api_contract(output_path: &Path, schema_output_path: &Path) {
+fn main() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let output_path = std::env::var_os("SCOPE_API_TS_EXPORT_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| manifest_dir.join("../../web/src/api/types.generated.ts"));
+    let schema_output_path = std::env::var_os("SCOPE_API_SCHEMA_EXPORT_PATH")
+        .map(PathBuf::from)
+        .expect("SCOPE_API_SCHEMA_EXPORT_PATH must point to a temporary schema file");
+    export_api_contract(&output_path, &schema_output_path);
+}
+
+fn export_api_contract(output_path: &Path, schema_output_path: &Path) {
     let ts_config = ts_rs::Config::new().with_large_int("number");
     let type_declarations = contract_declarations! {
         &ts_config;

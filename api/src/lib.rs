@@ -44,8 +44,3 @@ pub use background_work::BackgroundWork;
 pub use config::RuntimeRole;
 pub use state::AppState;
 pub use storage_runtime::native_vcs_key_ring_from_env;
-
-#[cfg(feature = "type-export")]
-pub fn export_api_contract(output_path: &std::path::Path, schema_output_path: &std::path::Path) {
-    http::type_exports::export_api_contract(output_path, schema_output_path);
-}

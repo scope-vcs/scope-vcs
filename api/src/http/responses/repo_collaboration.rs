@@ -1,87 +1,16 @@
-use super::RepoSummaryResponse;
-use scope_api_contract::{RepositoryInviteState, RepositoryMemberPermissions};
+pub(crate) use scope_api_contract::{
+    AcceptRepositoryInviteResponse, CreateRepositoryInviteRequest, RepositoryCollaborationResponse,
+    RepositoryInviteEmailResponse, RepositoryInviteLandingResponse, RepositoryInviteLinkResponse,
+    RepositoryInviteResponse, RepositoryMemberResponse, UpdateRepositoryMemberRequest,
+};
 use scope_domain::{
     account::UserAccount,
-    repo_collaboration::{RepositoryInviteLanding, RepositoryInviteViewer},
-    repo_invite_email::{RepositoryInviteEmail, RepositoryInviteEmailState},
+    repo_collaboration::RepositoryInviteLanding,
+    repo_invite_email::RepositoryInviteEmail,
     repository::RepoRecord,
     repository::collaboration::{RepositoryInvite, RepositoryMember},
 };
 use scope_postgres::db::RepositoryCollaborationRead;
-use serde::Serialize;
-
-api_structs! {
-    Serialize RepositoryCollaborationResponse {
-        members: Vec<RepositoryMemberResponse>,
-        invites: Vec<RepositoryInviteResponse>,
-    }
-    Serialize RepositoryMemberResponse {
-        user_id: String,
-        handle: String,
-        email: String,
-        permissions: RepositoryMemberPermissions,
-        created_at_unix: u64,
-        updated_at_unix: u64,
-    }
-    Serialize RepositoryInviteResponse {
-        id: String,
-        invited_email: String,
-        permissions: RepositoryMemberPermissions,
-        state: RepositoryInviteState,
-        expires_at_unix: u64,
-        email: Option<RepositoryInviteEmailResponse>,
-    }
-    Serialize RepositoryInviteEmailResponse {
-        state: RepositoryInviteEmailStateResponse,
-        requested_at_unix: u64,
-    }
-    Deserialize CreateRepositoryInviteRequest {
-        email: String,
-        permissions: RepositoryMemberPermissions,
-    }
-    Deserialize UpdateRepositoryMemberRequest { permissions: RepositoryMemberPermissions }
-    Serialize RepositoryInviteLinkResponse { invite_url: String }
-    Serialize AcceptRepositoryInviteResponse {
-        repo: RepoSummaryResponse,
-        member: RepositoryMemberResponse,
-    }
-}
-
-response_enum!(RepositoryInviteEmailStateResponse => RepositoryInviteEmailState {
-    Queued, Sent, Failed,
-});
-
-#[derive(Debug, Serialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-#[cfg_attr(feature = "type-export", ts(tag = "status", rename_all = "snake_case"))]
-pub(crate) enum RepositoryInviteLandingResponse {
-    Open {
-        viewer: RepositoryInviteViewerResponse,
-        viewer_email: Option<String>,
-        owner_handle: String,
-        repo_name: String,
-        invited_email: String,
-        permissions: RepositoryMemberPermissions,
-        expires_at_unix: u64,
-    },
-    Member {
-        owner_handle: String,
-        repo_name: String,
-    },
-    Expired {
-        owner_handle: String,
-        repo_name: String,
-    },
-    Revoked,
-    AccessRemoved,
-    Used,
-    Invalid,
-}
-
-response_enum!(RepositoryInviteViewerResponse => RepositoryInviteViewer {
-    Ready, SignedOut, WrongAccount, EmailUnverified,
-});
 
 pub(crate) fn repository_collaboration_response(
     read: &RepositoryCollaborationRead,

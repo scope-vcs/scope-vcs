@@ -11,12 +11,6 @@ repository.workspace = true
 default = []
 local-dev = ["scope_postgres/local-dev"]
 smoke-seed = []
-type-export = ["dep:schemars", "dep:ts-rs", "scope_api_contract/ts"]
-
-[[bin]]
-name = "export-api-contract"
-path = "src/bin/export_api_contract.rs"
-required-features = ["type-export"]
 
 [[bin]]
 name = "scope-maintenance"
@@ -44,7 +38,6 @@ http = "1.4.0"
 jsonwebtoken.workspace = true
 getrandom.workspace = true
 reqwest = { workspace = true, features = ["blocking", "json", "rustls"] }
-schemars = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sha1.workspace = true
@@ -64,7 +57,6 @@ tokio = { workspace = true, features = ["io-util", "macros", "process", "rt-mult
 tokio-stream = { version = "0.1.17", features = ["sync"] }
 tower-http = { workspace = true, features = ["compression-gzip", "compression-zstd", "cors", "limit"] }
 tracing.workspace = true
-ts-rs = { workspace = true, optional = true }
 tikv-jemallocator = "0.7.0"
 yaml-rust2 = { version = "0.13.0", default-features = false }
 

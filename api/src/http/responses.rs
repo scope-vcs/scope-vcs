@@ -1,38 +1,3 @@
-macro_rules! response_enum {
-    ($response:ident { $($variant:ident),+ $(,)? }) => {
-        #[derive(Debug, Serialize)]
-        #[serde(rename_all = "snake_case")]
-        #[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-        #[cfg_attr(feature = "type-export", ts(rename_all = "snake_case"))]
-        pub(crate) enum $response {
-            $($variant),+
-        }
-    };
-    ($response:ident => $domain:ident { $($variant:ident),+ $(,)? }) => {
-        response_enum!($response { $($variant),+ });
-
-        impl From<$domain> for $response {
-            fn from(value: $domain) -> Self {
-                match value {
-                    $($domain::$variant => Self::$variant),+
-                }
-            }
-        }
-    };
-}
-
-macro_rules! api_structs {
-    ($($derive:ident $name:ident {
-        $($(#[$field_meta:meta])* $field:ident: $type:ty),* $(,)?
-    })*) => {$(
-        #[derive(Debug, serde::$derive)]
-        #[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-        pub(crate) struct $name {
-            $($(#[$field_meta])* pub(crate) $field: $type,)*
-        }
-    )*};
-}
-
 mod github;
 mod repo_collaboration;
 mod requests;
@@ -40,13 +5,19 @@ mod requests;
 pub(crate) use github::*;
 pub(crate) use repo_collaboration::*;
 pub(crate) use requests::*;
-#[cfg(feature = "type-export")]
-pub(crate) use scope_api_contract::CommitFileResponse;
-use scope_api_contract::{
-    DeviceLoginStatus, FileChangeKind, GitOid, RepoInitResponse, RepoSummaryResponse,
-    RepositoryAccessResponse, RequestActorSummaryResponse, UserResponse, ViewId, ZoneId,
+pub(crate) use scope_api_contract::{
+    BrowserLoginCompleteResponse, CliExchangeGrantResponse, CliSessionResponse,
+    CliSessionsResponse, DeleteRepoResponse, DeviceLoginCompleteResponse,
+    HistoryEntryDetailResponse, HistoryEntryFileDiffRequest, HistoryEntryFileResponse,
+    HistoryEntryRequest, HistoryEntrySummaryResponse, HistoryFeed, HistoryPageRequest,
+    HistoryPageResponse, HistoryVisibilitySummaryResponse, RepoFileContentRequest,
+    RepoFileContentResponse, RepoFileResponse, RepoFilesRequest, RepoLanguageResponse,
+    RepoLanguagesRequest, RequestFileDiffRequest,
 };
-pub(crate) use scope_api_contract::{HistoryEntryKind, ViewsTransition};
+use scope_api_contract::{
+    GitOid, RepoInitResponse, RepoSummaryResponse, RepositoryAccessResponse,
+    RequestActorSummaryResponse, UserResponse,
+};
 
 use crate::{error::ApiError, languages::language_breakdown};
 use scope_domain::{
@@ -57,7 +28,7 @@ use scope_domain::{
     repository::repo_relative_scope_path,
     views::Views,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::collections::BTreeMap;
 
 pub(crate) fn request_actor_summary_response(
@@ -124,137 +95,6 @@ pub(crate) fn user_response(user: UserAccount) -> UserResponse {
 pub(crate) fn git_oid_response(value: String) -> Result<GitOid, ApiError> {
     GitOid::try_from(value)
         .map_err(|error| ApiError::internal_message(format!("persisted {error}")))
-}
-
-api_structs! {
-    Serialize DeviceLoginCompleteResponse { status: DeviceLoginStatus }
-    Serialize BrowserLoginCompleteResponse { callback_url: String }
-    Serialize CliExchangeGrantResponse { exchange_token: String, expires_at_unix: u64 }
-    Serialize CliSessionsResponse { sessions: Vec<CliSessionResponse> }
-    Serialize CliSessionResponse {
-        id: String,
-        label: String,
-        created_at_unix: u64,
-        last_used_at_unix: Option<u64>,
-        expires_at_unix: u64,
-    }
-    Serialize DeleteRepoResponse { id: String, deleted: bool }
-    Deserialize HistoryPageRequest {
-        feed: Option<HistoryFeed>,
-        view: Option<ViewId>,
-        before: Option<String>,
-        search: Option<String>,
-    }
-    Deserialize HistoryEntryRequest { view: Option<ViewId> }
-    Deserialize HistoryEntryFileDiffRequest {
-        commit_oid: Option<String>,
-        visibility_change: Option<String>,
-        view: Option<ViewId>,
-        path: String,
-        format: Option<ReviewFileDiffFormat>,
-    }
-    Deserialize RequestFileDiffRequest { path: String, format: Option<ReviewFileDiffFormat> }
-    Deserialize RepoFileContentRequest {
-        path: String,
-        view: Option<ViewId>,
-        request: Option<String>,
-        update: Option<String>,
-    }
-    Deserialize RepoFilesRequest {
-        view: Option<ViewId>,
-        request: Option<String>,
-        update: Option<String>,
-    }
-    Deserialize RepoLanguagesRequest { view: Option<ViewId> }
-    Serialize HistoryPageResponse {
-        feed: HistoryFeed,
-        view: ViewId,
-        repo_id: String,
-        generation: String,
-        head_oid: Option<String>,
-        entries: Vec<HistoryEntrySummaryResponse>,
-        next_cursor: Option<String>,
-    }
-    Serialize HistoryEntrySummaryResponse {
-        occurred_at_unix: Option<i64>,
-        id: String,
-        source_id: String,
-        parent_id: Option<String>,
-        kind: HistoryEntryKind,
-        author: Option<String>,
-        message: String,
-        file_change_count: usize,
-        visibility_summary: HistoryVisibilitySummaryResponse,
-        views: Option<ViewsTransition>,
-    }
-    Serialize HistoryEntryDetailResponse {
-        native_commits: Option<HistoryNativeCommitsResponse>,
-        view: ViewId,
-        repo_id: String,
-        occurred_at_unix: Option<i64>,
-        id: String,
-        source_id: String,
-        older_source_id: Option<String>,
-        newer_source_id: Option<String>,
-        kind: HistoryEntryKind,
-        author: Option<String>,
-        message: String,
-        file_change_count: usize,
-        visibility_summary: HistoryVisibilitySummaryResponse,
-        files: Vec<HistoryEntryFileResponse>,
-        visibility_changes: Vec<HistoryVisibilityChangeResponse>,
-        views: Option<ViewsTransition>,
-    }
-    Serialize HistoryNativeCommitsResponse {
-        view: ViewId,
-        commits: Vec<NativeHistoryCommitResponse>,
-    }
-    Serialize NativeHistoryCommitResponse {
-        oid: String,
-        parent_oids: Vec<String>,
-        tree_oid: String,
-        author: String,
-        message: String,
-        occurred_at_unix: i64,
-        files: Vec<HistoryEntryFileResponse>,
-    }
-    Serialize HistoryVisibilitySummaryResponse { entered_count: usize, left_count: usize }
-    Serialize HistoryVisibilityChangeResponse {
-        id: String,
-        file: Option<HistoryEntryFileResponse>,
-        path: String,
-        old_label: ZoneId,
-        new_label: ZoneId,
-    }
-    Serialize HistoryEntryFileResponse {
-        path: String,
-        kind: FileChangeKind,
-        old_mode: Option<String>,
-        new_mode: Option<String>,
-        old_oid: Option<String>,
-        new_oid: Option<String>,
-        label: ZoneId,
-    }
-    Serialize RepoFileResponse { path: String, oid: String, tracked: bool, label: ZoneId }
-    Serialize RepoLanguageResponse { name: String, color: String, bytes: u64 }
-    Serialize RepoFileContentResponse {
-        path: String,
-        oid: String,
-        label: ZoneId,
-        size_bytes: u64,
-        content: ReviewFileContentResponse,
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-#[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
-#[cfg_attr(feature = "type-export", ts(rename_all = "snake_case"))]
-pub(crate) enum HistoryFeed {
-    #[default]
-    Updates,
-    All,
-    Visibility,
 }
 
 pub(crate) use scope_api_contract::{
