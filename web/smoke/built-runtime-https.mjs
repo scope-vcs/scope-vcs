@@ -39,6 +39,55 @@ async function close(server) {
   await new Promise((resolve) => server.close(resolve))
 }
 
+async function checkMissingAssets(page, api) {
+  const origin = new URL(page.url()).origin
+  const hydrated = () => page.waitForFunction(() => Boolean(globalThis.__TSR_ROUTER__?.state.resolvedLocation))
+  const script = await page.locator('script[type=module][src]').getAttribute('src')
+  const found = await api.get(origin + script)
+  assert.equal(found.status(), 200)
+  assert.match(found.headers()['cache-control'], /immutable/)
+  for (const [name, options] of [
+    ['old-00000000.js'],
+    ['old-00000000.js', { method: 'HEAD' }],
+    ['old-00000000.js', { headers: { range: 'bytes=0-9' } }],
+    ['old-00000000.js', { headers: { accept: 'text/html', 'if-none-match': '"old"' } }],
+    ['old-00000000.css'],
+    ['old-00000000.woff2'],
+    ['nested/old-00000000.js'],
+  ]) {
+    const missing = await api.fetch(`${origin}/assets/${name}`, options)
+    const label = `${name} ${JSON.stringify(options)}`
+    assert.equal(missing.status(), 404, label)
+    assert.equal(missing.headers()['cache-control'], 'no-store', label)
+    assert.doesNotMatch(missing.headers()['content-type'], /html/, label)
+  }
+
+  let loads = 0
+  const missing = { status: 404, headers: { 'cache-control': 'no-store' }, body: '' }
+  page.on('response', (response) => {
+    const request = response.request()
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame() && response.ok()) loads += 1
+  })
+  await page.route(origin + script, (route) => loads === 1 ? route.fulfill(missing) : route.continue())
+  await page.goto(`${origin}/privacy`)
+  await page.waitForFunction(() => performance.getEntriesByType('navigation')[0].type === 'reload')
+  await hydrated()
+  await page.waitForLoadState('networkidle')
+  assert.equal(loads, 2, 'a page whose main script vanished during a release reloads itself once')
+
+  const loaded = await page.evaluate(() => performance.getEntriesByType('resource').map(({ name }) => name))
+  await page.unroute(origin + script)
+  await page.route(`${origin}/assets/**`, (route) => loaded.includes(route.request().url()) ? route.continue() : route.fulfill(missing))
+  loads = 0
+  await page.getByRole('link', { name: 'Scope home' }).click()
+  await page.getByText('Something went wrong').waitFor()
+  await delay(750)
+  assert.equal(loads, 1, 'an open tab reloads once for a page whose styles and script stay missing')
+  await page.unroute(`${origin}/assets/**`)
+  await page.reload()
+  await page.getByRole('heading', { level: 1 }).waitFor()
+}
+
 async function checkPresentationRunner(page, api, origin) {
   assert.equal(await page.locator('html').getAttribute('data-presentation-origin'), origin)
   assert.equal((await api.get(origin + '/sign-in')).status(), 404)
@@ -173,6 +222,7 @@ test('compiled web server accepts same-origin HTTPS and rejects hostile origins 
       return { status: response.status, stale: response.headers.get('x-scope-stale-build') }
     })
     assert.deepEqual(browserResponse, { status: 409, stale: '1' }, 'same-origin HTTPS browser request for an unknown server function')
+    await checkMissingAssets(page, api)
     await checkPresentationRunner(page, api, runner)
 
     const endpoint = `${baseUrl}/_serverFn/invalid`

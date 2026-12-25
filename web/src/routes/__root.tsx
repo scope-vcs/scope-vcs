@@ -2,6 +2,7 @@ import { scopeBrand } from '@/lib/brand'
 import { readPresentationOrigin } from '@/lib/presentation-runtime'
 import { forceSignedOut, signedOutPublishableKey } from '@/auth-mode'
 import { RouteNotFoundPage } from '@/components/route-not-found-page'
+import { refetchScriptsThenReloadOnce } from '@/lib/missing-assets'
 import { signedOutClerk } from '@/lib/signed-out-clerk'
 import { themeBootScript, useThemeType } from '@/lib/use-theme-type'
 import { ClerkProvider } from '@clerk/tanstack-react-start'
@@ -10,9 +11,10 @@ import {
   Outlet,
   Scripts,
   createRootRoute,
+  lazyRouteComponent,
   useRouter,
 } from '@tanstack/react-router'
-import { lazy, Suspense, type ReactNode } from 'react'
+import { Suspense, type ReactNode } from 'react'
 import { Toaster } from 'sonner'
 import { scopeClerkAppearance } from '../clerk-appearance'
 import { ViewerSessionBoundary } from '@/components/viewer-session-boundary'
@@ -25,13 +27,9 @@ import inter from '@fontsource-variable/inter/files/inter-latin-wght-normal.woff
 const description = 'Share just the code you want help with. Contributors propose fixes. You decide what to merge.'
 const preloadedFonts = [inter, commitMono400, commitMono500]
 
-const AccountAppearance = lazy(() => import('@/features/appearance/appearance').then(
-  ({ AccountAppearance: component }) => ({ default: component }),
-))
+const AccountAppearance = lazyRouteComponent(() => import('@/features/appearance/appearance'), 'AccountAppearance')
 
-const AnalyticsRoot = lazy(() => import('@/analytics/analytics-root').then(
-  ({ AnalyticsRoot: component }) => ({ default: component }),
-))
+const AnalyticsRoot = lazyRouteComponent(() => import('@/analytics/analytics-root'), 'AnalyticsRoot')
 
 export const Route = createRootRoute({
   head: () => ({
@@ -151,7 +149,7 @@ function RootDocument({ children }: { children: ReactNode }) {
         <script
           nonce={nonce}
           dangerouslySetInnerHTML={{
-            __html: themeBootScript,
+            __html: themeBootScript + refetchScriptsThenReloadOnce,
           }}
         />
       </head>
