@@ -48,6 +48,7 @@ pub(super) struct Fake {
     pub(super) reject_reparent: Arc<Mutex<bool>>,
     pub(super) fail_state: Arc<Mutex<bool>>,
     pub(super) evaluating_checks: Arc<Mutex<bool>>,
+    pub(super) fetching_elsewhere: Arc<Mutex<Option<PathBuf>>>,
     pub(super) finished_import_checks: Arc<Semaphore>,
     exports: Arc<Mutex<Exports>>,
 }
@@ -481,6 +482,18 @@ async fn git_route(
             return (StatusCode::CONFLICT, "selected base moved").into_response();
         }
     }
+    if uri.path().ends_with("/git-upload-pack")
+        && body.windows(13).any(|window| window == b"command=fetch")
+        && let Some(checkout) = fake.fetching_elsewhere.lock().unwrap().take()
+    {
+        let remote = fake.bare("private");
+        let refspec = "+refs/heads/main:refs/remotes/scope/main";
+        git(
+            &checkout,
+            &["fetch", "--quiet", remote.to_str().unwrap(), refspec],
+        )
+        .unwrap();
+    }
     let environment = [
         ("GIT_PROJECT_ROOT", fake.git_root.display().to_string()),
         ("GIT_HTTP_EXPORT_ALL", "1".into()),
@@ -520,6 +533,7 @@ impl Native {
             reject_reparent: Arc::default(),
             fail_state: Arc::default(),
             evaluating_checks: Arc::default(),
+            fetching_elsewhere: Arc::default(),
             finished_import_checks: Arc::new(Semaphore::new(0)),
             exports: Arc::default(),
         };

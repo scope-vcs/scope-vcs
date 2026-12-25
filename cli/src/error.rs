@@ -80,15 +80,19 @@ impl CliError {
             || reports_transport_failure(&diagnostic)
         {
             ErrorCode::ServiceUnavailable
+        } else if lost_local_ref_race(&diagnostic) {
+            ErrorCode::Conflict
         } else {
             ErrorCode::Internal
         };
         let response = ErrorResponse::new(code, message);
-        Self::new(if code == ErrorCode::ServiceUnavailable {
-            response.retryable()
-        } else {
-            response
-        })
+        Self::new(
+            if matches!(code, ErrorCode::ServiceUnavailable | ErrorCode::Conflict) {
+                response.retryable()
+            } else {
+                response
+            },
+        )
     }
 
     pub(crate) fn response(&self) -> &ErrorResponse {
@@ -207,6 +211,15 @@ fn reports_transport_failure(diagnostic: &str) -> bool {
         && !diagnostic
             .split(['\r', '\n'])
             .any(|line| line.starts_with("remote: error:"))
+}
+
+fn lost_local_ref_race(diagnostic: &str) -> bool {
+    diagnostic.split(['\r', '\n']).any(|line| {
+        line.starts_with("error: cannot lock ref ")
+            && ["but expected", "reference already exists", "file exists"]
+                .iter()
+                .any(|cause| line.contains(cause))
+    })
 }
 
 pub fn exit_code(error: &anyhow::Error) -> u8 {

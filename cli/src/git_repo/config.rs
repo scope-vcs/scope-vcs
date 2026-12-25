@@ -1,4 +1,8 @@
 use super::*;
+use std::time::{Duration, Instant};
+
+const CONFIG_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
+const CONFIG_LOCK_POLL: Duration = Duration::from_millis(20);
 
 pub(crate) fn install_scope_fetch_auth(
     repo_root: &Path,
@@ -133,7 +137,7 @@ pub(crate) fn unset_branch_config_value(
     key: &str,
 ) -> anyhow::Result<()> {
     let config_key = format!("branch.{branch}.{key}");
-    try_run_git_in_repo(repo, &["config", "--local", "--unset", &config_key]).map(drop)
+    write_branch_config(repo, &["--unset", &config_key]).map(drop)
 }
 
 pub(crate) fn set_branch_config_value(
@@ -143,5 +147,31 @@ pub(crate) fn set_branch_config_value(
     value: &str,
 ) -> anyhow::Result<()> {
     let config_key = format!("branch.{branch}.{key}");
-    run_git_in_repo(repo, &["config", "--local", &config_key, value])
+    let output = write_branch_config(repo, &[&config_key, value])?;
+    if !output.status.success() {
+        bail!(
+            "write branch configuration failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+fn write_branch_config(repo: &GitRepo, args: &[&str]) -> anyhow::Result<Output> {
+    let args = [&["config", "--local"][..], args].concat();
+    let started = Instant::now();
+    loop {
+        let output = git_output_in_repo(repo, &args)?;
+        if !config_is_locked(&output) || started.elapsed() >= CONFIG_LOCK_TIMEOUT {
+            return Ok(output);
+        }
+        std::thread::sleep(CONFIG_LOCK_POLL);
+    }
+}
+
+fn config_is_locked(output: &Output) -> bool {
+    let diagnostic = String::from_utf8_lossy(&output.stderr);
+    !output.status.success()
+        && diagnostic.contains("could not lock config file")
+        && diagnostic.contains("File exists")
 }

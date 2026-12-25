@@ -125,3 +125,22 @@ fn changed_paths_reject_invalid_utf8_without_changing_path_identity() {
     assert_eq!(crate::error::exit_code(&error), 2);
     assert!(error.to_string().contains("not UTF-8"));
 }
+
+#[test]
+fn branch_configuration_waits_for_another_worktree_to_finish_writing() {
+    let dir = TempDir::git_repo("config-lock", "main");
+    let repo = GitRepo {
+        root: dir.path().to_path_buf(),
+    };
+    let lock = dir.path().join(".git/config.lock");
+    fs::write(&lock, "").unwrap();
+    std::thread::scope(|scope| {
+        let write = scope.spawn(|| set_branch_config_value(&repo, "main", "scopeRequestId", "req"));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!write.is_finished());
+        fs::remove_file(&lock).unwrap();
+        write.join().unwrap().unwrap();
+    });
+    let saved = branch_config_value(&repo, "main", "scopeRequestId").unwrap();
+    assert_eq!(saved.as_deref(), Some("req"));
+}
