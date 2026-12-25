@@ -93,7 +93,15 @@ pub(crate) async fn load_dependency_objects(
         repo_id: incarnation.repository_id(),
         incarnation_id: incarnation.incarnation_id(),
     };
-    storage::load_zone_objects(state, (repo, zones), ids, max_bytes, published_only).await
+    storage::load_zone_objects(
+        state,
+        (repo, zones),
+        ids,
+        max_bytes,
+        published_only,
+        storage::SlabRead::Sparse,
+    )
+    .await
 }
 
 type ZoneSeqs = BTreeMap<scope_domain::views::ZoneId, u64>;

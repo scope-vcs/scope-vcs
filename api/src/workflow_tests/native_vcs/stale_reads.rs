@@ -4,7 +4,7 @@ use crate::{
     http::responses::HistoryFeed,
     use_cases::request_revision_list::{RequestDiffRange, RequestRevisionSelection},
     vcs::{
-        BlobPacks,
+        BlobPacks, SlabReads,
         git_bridge::{self, GitRead, HistoryReach, NativeGitReader, RequestRefs},
         request_reads,
         web::{self, WebRepo},
@@ -55,10 +55,10 @@ fn git_reads(shallow: &str) -> [(&'static str, GitRead); 4] {
     ]
 }
 
-struct PausedReads {
-    stored: Arc<dyn ObjectBackend>,
-    reached: tokio::sync::Semaphore,
-    released: tokio::sync::Semaphore,
+pub(super) struct PausedReads {
+    pub(super) stored: Arc<dyn ObjectBackend>,
+    pub(super) reached: tokio::sync::Semaphore,
+    pub(super) released: tokio::sync::Semaphore,
 }
 
 #[async_trait::async_trait]
@@ -457,6 +457,7 @@ async fn a_long_history_read_is_refused_when_the_repository_is_recreated_midway(
     });
     let mut state = native.state.clone();
     state.object_backend = paused.clone();
+    state.slab_reads = Arc::new(SlabReads::new(false));
     state.blob_packs = Arc::new(BlobPacks::new(u64::MAX));
 
     let clone = fetch(HistoryReach::Full, &[]);

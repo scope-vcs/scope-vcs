@@ -1,7 +1,8 @@
+use crate::lru::Lru;
 use scope_domain::dependency_graph::{DependencyGraph, DependencyGraphDiff};
 use scope_postgres::db::DependencyGraphCacheKey;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::HashMap,
     sync::{Arc, Mutex, PoisonError},
 };
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
@@ -27,8 +28,8 @@ pub(crate) struct DependencyCache {
 impl Default for DependencyCache {
     fn default() -> Self {
         Self {
-            graphs: Lru::new(GRAPH_BYTES),
-            diffs: Lru::new(DIFF_BYTES),
+            graphs: Lru::new(GRAPH_BYTES, MAX_ENTRIES),
+            diffs: Lru::new(DIFF_BYTES, MAX_ENTRIES),
             diff_locks: Default::default(),
         }
     }
@@ -76,51 +77,6 @@ impl DependencyCache {
         let bytes = diff_bytes(diff);
         if bytes <= DIFF_BYTES {
             self.diffs.insert(key, Arc::new(diff.clone()), bytes);
-        }
-    }
-}
-
-struct Lru<K, V> {
-    limit: usize,
-    entries: Mutex<VecDeque<Entry<K, V>>>,
-}
-
-struct Entry<K, V> {
-    key: K,
-    value: Arc<V>,
-    bytes: usize,
-}
-
-impl<K: Eq, V> Lru<K, V> {
-    fn new(limit: usize) -> Self {
-        Self {
-            limit,
-            entries: Mutex::default(),
-        }
-    }
-
-    fn get(&self, key: &K) -> Option<Arc<V>> {
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        let position = entries.iter().position(|entry| &entry.key == key)?;
-        let entry = entries.remove(position)?;
-        let value = entry.value.clone();
-        entries.push_back(entry);
-        Some(value)
-    }
-
-    fn insert(&self, key: K, value: Arc<V>, bytes: usize) {
-        let bytes = bytes + size_of::<Entry<K, V>>() + size_of::<V>();
-        if bytes > self.limit {
-            return;
-        }
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        entries.retain(|entry| entry.key != key);
-        entries.push_back(Entry { key, value, bytes });
-        let mut total: usize = entries.iter().map(|entry| entry.bytes).sum();
-        while total > self.limit || entries.len() > MAX_ENTRIES {
-            if let Some(entry) = entries.pop_front() {
-                total -= entry.bytes;
-            }
         }
     }
 }
@@ -284,21 +240,5 @@ mod tests {
             cache.lookup_diff(next).await,
             DiffLookup::Compute(_)
         ));
-    }
-
-    #[test]
-    fn a_large_graph_evicts_multiple_entries_but_an_oversized_graph_bypasses_cache() {
-        let cache = Lru::new(400);
-        for key in 1..=3 {
-            cache.insert(key, Arc::new(key), 80);
-        }
-        assert!(cache.get(&1).is_some());
-        cache.insert(4, Arc::new(4), 220);
-        cache.insert(5, Arc::new(5), 500);
-        assert!(cache.get(&1).is_some());
-        assert!(cache.get(&2).is_none());
-        assert!(cache.get(&3).is_none());
-        assert!(cache.get(&4).is_some());
-        assert!(cache.get(&5).is_none());
     }
 }

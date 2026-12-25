@@ -77,7 +77,15 @@ async fn verify_references(
             ids.push(id);
             total += size;
         }
-        let loaded = storage::load_zone_objects(state, (repo, zones), &ids, total, false).await?;
+        let loaded = storage::load_zone_objects(
+            state,
+            (repo, zones),
+            &ids,
+            total,
+            false,
+            storage::SlabRead::FromBucket,
+        )
+        .await?;
         for id in ids {
             if loaded.get(&id).map(|b| b.len() as u64) != Some(references[&id]) {
                 return Err(ApiError::internal_message(
