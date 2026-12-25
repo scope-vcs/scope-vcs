@@ -2,6 +2,7 @@ import type { RequestParams } from '@/api/types'
 import type { RequestActorSummaryResponse, RequestSummaryResponse } from '@/api/types.generated'
 import { mainScrollContainer } from '@/components/main-content'
 import { Button } from '@/components/ui/button'
+import { useTakeServerRendered } from '@/lib/use-hydrated'
 import { CircleAlert, LoaderCircle, MessagesSquare } from 'lucide-react'
 import { useSearch } from '@tanstack/react-router'
 import { use, useCallback, useEffect, useEffectEvent, useState, type ReactNode } from 'react'
@@ -75,14 +76,15 @@ function RetainedRequestDiscussion({
   const stackOpen = useSearch({ strict: false, select: (search) => search.stack })
   const restoreScroll = use(RestoreDiscussionScrollContext)
   const shouldRestore = useEffectEvent(() => restoreScroll && !stackOpen && !focusedDiscussionId)
+  const takeServerRendered = useTakeServerRendered()
   useEffect(() => {
     const scrollContainer = mainScrollContainer()
     if (!scrollContainer) return
-    if (shouldRestore()) scrollContainer.scrollTop = readRequestDiscussionScroll(store.cacheKey)
+    if (!takeServerRendered() && shouldRestore()) scrollContainer.scrollTop = readRequestDiscussionScroll(store.cacheKey)
     return () => {
       writeRequestDiscussionScroll(store.cacheKey, scrollContainer.scrollTop)
     }
-  }, [store.cacheKey])
+  }, [store.cacheKey, takeServerRendered])
 
   useEffect(() => {
     if (!focusedDiscussionId) return

@@ -14,6 +14,8 @@ import { loadRepoSummary, repoSummaryIdentity, retainedRepoSummary } from '@/fea
 import { repoChangeGeneration } from '@/features/repo-detail/repo-resource'
 import { repoResourceScope } from '@/features/repo-detail/repo-resource-scope'
 import type { RequestParams } from '@/api/types'
+import { onServer } from '@/lib/page-state'
+import { loadsForServerRender } from '@/lib/route-data'
 import { getCurrentViewerId } from '@/lib/viewer-state'
 import { loadRequestAttachmentsForViewer } from '@/routes/-request-attachment-actions'
 import {
@@ -27,6 +29,8 @@ import { loadRepoSummaryState } from '@/routes/-repo-summary-actions'
 import { createFileRoute, Outlet } from '@tanstack/react-router'
 import { useMemo } from 'react'
 
+type RequestRouteParams = Parameters<typeof requestParamsForRoute>[0]
+
 export const Route = createFileRoute('/$owner/$repo/requests/$requestId')({
   validateSearch: (search: Record<string, unknown>): { discussion?: string; stack?: boolean; preview?: string } => ({
     preview: search.preview === 'presentation' ? search.preview : undefined,
@@ -36,46 +40,53 @@ export const Route = createFileRoute('/$owner/$repo/requests/$requestId')({
       : undefined,
   }),
   loaderDeps: ({ search }) => ({ discussion: search.discussion }),
-  loader: async ({ deps, params, location }) => {
-    const data = requestParamsForRoute(params)
-    const repoParams = { owner: params.owner, repo: params.repo }
-    const summaryIdentity = repoSummaryIdentity(repoParams)
-    const showsDiscussion = !location.pathname.endsWith('/changes')
-    const activeViewerId = getCurrentViewerId()
-    const generation = repoChangeGeneration()
-    const unchanged = () => repoChangeGeneration() === generation
-    const started = retainedRepoSummary(summaryIdentity) === null
-      ? startRequestPageLoads(data, showsDiscussion, deps.discussion)
-      : null
-    const live = await loadRepoSummary(summaryIdentity, (signal) => loadRepoSummaryState(repoParams, signal))
-    const answered = activeViewerId === undefined ? await (started?.state ?? loadRequestState({ data })) : null
-    const viewerId = answered ? answered.viewerId : activeViewerId ?? null
-    const scope = repoResourceScope(live.repo, viewerId)
-    const attachmentsIdentity = requestAttachmentResourceIdentity(scope, data.request_id)
-    if (!started || unchanged()) {
-      warmRequestAttachments(attachmentsIdentity, async (signal) => {
+  ssr: ({ location, params, search }) => params.status === 'success' && search.status === 'success'
+    && loadsForServerRender(() => loadRequestPage(params.value, search.value.discussion, location.pathname)),
+  loader: ({ deps, params, location }) => loadRequestPage(params, deps.discussion, location.pathname),
+  pendingComponent: RequestRoutePending,
+  component: RequestRoute,
+})
+
+async function loadRequestPage(params: RequestRouteParams, discussionId: string | undefined, pathname: string) {
+  const data = requestParamsForRoute(params)
+  const repoParams = { owner: params.owner, repo: params.repo }
+  const summaryIdentity = repoSummaryIdentity(repoParams)
+  const showsDiscussion = !pathname.endsWith('/changes')
+  const activeViewerId = getCurrentViewerId()
+  const generation = repoChangeGeneration()
+  const unchanged = () => repoChangeGeneration() === generation
+  const started = retainedRepoSummary(summaryIdentity) === null
+    ? startRequestPageLoads(data, showsDiscussion, discussionId)
+    : null
+  const live = await loadRepoSummary(summaryIdentity, (signal) => loadRepoSummaryState(repoParams, signal))
+  const answered = activeViewerId === undefined ? await (started?.state ?? loadRequestState({ data })) : null
+  const viewerId = answered ? answered.viewerId : activeViewerId ?? null
+  const scope = repoResourceScope(live.repo, viewerId)
+  const attachments = !started || unchanged()
+    ? warmRequestAttachments(requestAttachmentResourceIdentity(scope, data.request_id), async (signal) => {
         const loaded = await (started?.attachments ?? loadRequestAttachmentsForViewer({ data, signal }))
         if (loaded.viewerId !== viewerId) throw new Error('The account changed while loading attachments.')
         return { attachments: loaded.attachments, limits: loaded.limits, mediaCacheKey: loaded.mediaCacheKey }
       })
-    }
-    const discussionAvailable = showsDiscussion
-      ? loadRequestDiscussionRoute(data, scope, viewerId, deps.discussion, unchanged() ? started?.discussion : undefined)
-      : undefined
-    await loadRequestStateValue(
-      requestStateIdentity(scope, data.request_id),
-      answered && unchanged()
-        ? () => Promise.resolve({ state: answered.state, presentation: answered.presentation })
-        : started && unchanged()
-          ? () => requestStateForViewer(started.state, viewerId)
-          : (signal) => loadRequestStateForViewer(data, viewerId, signal),
-      (cursor, signal) => loadRequestChildrenForViewer({ ...data, cursor }, viewerId, signal),
-    )
-    return { scope, viewerId, discussionAvailable }
-  },
-  pendingComponent: RequestRoutePending,
-  component: RequestRoute,
-})
+    : null
+  const discussionAvailable = showsDiscussion
+    ? loadRequestDiscussionRoute(data, scope, viewerId, discussionId, unchanged() ? started?.discussion : undefined)
+    : undefined
+  const loaded = await loadRequestStateValue(
+    requestStateIdentity(scope, data.request_id),
+    answered && unchanged()
+      ? () => Promise.resolve({ state: answered.state, presentation: answered.presentation })
+      : started && unchanged()
+        ? () => requestStateForViewer(started.state, viewerId)
+        : (signal) => loadRequestStateForViewer(data, viewerId, signal),
+    (cursor, signal) => loadRequestChildrenForViewer({ ...data, cursor }, viewerId, signal),
+  )
+  if (onServer) {
+    await attachments
+    if (await discussionAvailable === false && loaded?.state) throw new Error('Discussion is unavailable.')
+  }
+  return { scope, viewerId, discussionAvailable }
+}
 
 function startRequestPageLoads(data: RequestParams, showsDiscussion: boolean, discussionId: string | undefined) {
   const started = {

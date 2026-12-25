@@ -10,6 +10,7 @@ import {
 import { invalidateRepoResources } from '../../repo-detail/repo-resource'
 import { deferred, discussion } from './request-discussion-test-fixtures'
 import type { RequestDiscussionPage } from './request-discussion-types'
+import '../../../lib/page-state-test-fixtures'
 
 const page = { discussions: [discussion('one', 1)], next_cursor: 'older', snapshot_version: 1 }
 

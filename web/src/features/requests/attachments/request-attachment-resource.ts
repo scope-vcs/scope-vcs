@@ -5,6 +5,7 @@ import type {
   RequestAttachmentResponse,
 } from '@/api/types.generated'
 import { affectsRequestKey, createRepoResource, repoResourceKey, repoResourceKeyParts } from '../../repo-detail/repo-resource'
+import { perPage } from '../../../lib/page-state'
 import { onViewerChange } from '../../../lib/viewer-state'
 import { repoResourceScopeOwner } from '../../repo-detail/repo-resource-scope'
 
@@ -15,6 +16,7 @@ type RequestAttachmentResourceValue = {
 }
 
 export const requestAttachmentResource = createRepoResource<RequestAttachmentResourceValue>({
+  name: 'requestAttachment',
   invalidatedBy: ['requestTimeline', 'requestAttachments'],
   affectedBy: affectsRequestKey,
   maxEntries: 16,
@@ -23,22 +25,23 @@ export const requestAttachmentResource = createRepoResource<RequestAttachmentRes
 })
 
 const MAX_TRACKED_OWNERS = 64
-const activeAccessScopes = new Map<string, string>()
-onViewerChange(() => activeAccessScopes.clear())
+const activeAccessScopes = perPage(() => new Map<string, string>())
+onViewerChange(() => activeAccessScopes().clear())
 
 export function activateRequestAttachmentResourceScope(accessScope: string) {
   const owner = repoResourceScopeOwner(accessScope)
   if (!owner) return
-  const previous = activeAccessScopes.get(owner)
+  const scopes = activeAccessScopes()
+  const previous = scopes.get(owner)
   if (previous && previous !== accessScope) {
     const inPreviousScope = (identity: string) => repoResourceKeyParts(previous, identity) !== null
     requestAttachmentResource.removeMatching(inPreviousScope)
   }
-  activeAccessScopes.delete(owner)
-  activeAccessScopes.set(owner, accessScope)
-  if (activeAccessScopes.size > MAX_TRACKED_OWNERS) {
-    const oldest = activeAccessScopes.keys().next().value
-    if (oldest) activeAccessScopes.delete(oldest)
+  scopes.delete(owner)
+  scopes.set(owner, accessScope)
+  if (scopes.size > MAX_TRACKED_OWNERS) {
+    const oldest = scopes.keys().next().value
+    if (oldest) scopes.delete(oldest)
   }
 }
 
@@ -71,7 +74,7 @@ export async function loadRequestAttachmentValue(
 }
 
 export function warmRequestAttachments(identity: string, load: (signal: AbortSignal) => Promise<RequestAttachmentResourceValue>) {
-  void requestAttachmentResource.ensure(identity, '', load)
+  return requestAttachmentResource.ensure(identity, '', load)
 }
 
 export function retainRetriedAttachment(accessScope: string, requestId: string, updated: RequestAttachmentResponse) {

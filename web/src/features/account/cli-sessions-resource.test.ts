@@ -7,6 +7,7 @@ import {
   readRetainedCliSessions,
   retainRevokedCliSession,
 } from './cli-sessions-resource'
+import '../../lib/page-state-test-fixtures'
 
 const session = (id: string) => ({
   id,

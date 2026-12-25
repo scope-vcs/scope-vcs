@@ -7,6 +7,7 @@ import { appendBacklogPage } from './request-backlog-model'
 export type LoadRequestBacklogPage = (cursor: string | null, signal?: AbortSignal) => Promise<RequestBacklogPageResponse>
 
 export const requestBacklogResource = createRepoResource<RequestBacklogPageResponse>({
+  name: 'requestBacklog',
   invalidatedBy: ['requestList'],
   maxEntries: 12,
   maxWeight: 2 * 1024 * 1024,

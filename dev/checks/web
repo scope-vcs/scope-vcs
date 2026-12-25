@@ -10,4 +10,4 @@ together \
   'pnpm typecheck' \
   'pnpm check:source-rules' \
   'pnpm check:lint' \
-  'pnpm build'
+  'pnpm build && node --test smoke/built-server-render.mjs'

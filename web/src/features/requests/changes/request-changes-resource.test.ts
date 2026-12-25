@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test, { mock } from 'node:test'
 import type { RequestRevisionListResponse } from '@/api/types.generated'
 import { requestChangesResource, requestChangesSelectionIdentity, retainPinnedRequestChanges, warmRequestChanges } from './request-changes-resource'
+import '../../../lib/page-state-test-fixtures'
 
 const revisions = { revisions: [], review_revision_id: null } as unknown as RequestRevisionListResponse
 const loadedFor = (viewerId: string | null = 'maya') => ({ revisions, viewerId })
