@@ -40,9 +40,17 @@ pub(in crate::db) fn files_probe_columns(
             WHERE repo_id = {repo} AND head_seq > 0 AND policy_digest <> {digest}
         )) AS files_stale,
         ({gate} AND EXISTS (
-            SELECT 1 FROM scope_vcs_path_versions
-            WHERE repo_id = {repo} AND zone_id = ANY({zones}::text[]) AND is_latest AND NOT deleted
-              AND path <> '/.scope' AND NOT starts_with(path, '/.scope/')
+            WITH wanted AS MATERIALIZED (
+                SELECT {repo}::text AS repo_id, unnest({zones}::text[]) AS zone_id
+            )
+            SELECT 1 FROM wanted CROSS JOIN LATERAL (
+                SELECT 1 FROM scope_vcs_path_versions file
+                WHERE file.repo_id = wanted.repo_id AND file.zone_id = wanted.zone_id
+                  AND file.is_latest AND NOT file.deleted
+                  AND file.path <> '/.scope' AND NOT starts_with(file.path, '/.scope/')
+                ORDER BY file.path
+                LIMIT 1
+            ) first_file
         )) AS files_present"
     )
 }

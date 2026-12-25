@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     db::{
         MetadataStore, NativeAuthorFilter, NativeChangeQuery, NativeChangeWindow,
-        NativeHistoryRetention, NativeVcsStore, migration_tests::migrated_store,
+        NativeHistoryRetention, NativeVcsStore, migration_tests::migrated_store, sql::pg_statement,
     },
     error::PostgresErrorKind,
 };
@@ -13,7 +13,7 @@ use scope_domain::{
     views::ZoneId,
 };
 use scope_vcs::{ChangeId, CommittedZone, DeltaOp, FileMode, ZoneEntry, ZoneManifest, blob_id};
-use sea_orm::ConnectionTrait;
+use sea_orm::{ConnectionTrait, TransactionTrait};
 use std::collections::BTreeMap;
 
 const REPO: &str = "owner/repo";
@@ -318,6 +318,91 @@ async fn native_vcs_zone_entries_at_an_older_update_keep_byte_order_and_latest_v
         size_bytes: 2,
     });
     assert_eq!(entries, expected);
+}
+
+#[tokio::test]
+async fn native_vcs_public_visibility_follows_live_public_files_and_the_current_policy() {
+    let store = store_with_repo().await;
+    let vcs = store.native_vcs();
+    let mut opened = repo_config();
+    opened.files.rules.clear();
+    let steps = [
+        (
+            vec![
+                zone_commit("private", 0, vec![upsert("/secret/a.txt", b"a")]),
+                zone_commit("public", 0, vec![upsert("/.scope/RULES.md", b"rules")]),
+            ],
+            false,
+        ),
+        (
+            vec![zone_commit("public", 1, vec![upsert("/.scopes/a", b"b")])],
+            true,
+        ),
+        (
+            vec![zone_commit(
+                "public",
+                2,
+                vec![DeltaOp::Delete {
+                    path: path("/.scopes/a"),
+                }],
+            )],
+            false,
+        ),
+    ];
+    for (step, (zones, visible)) in steps.into_iter().enumerate() {
+        vcs.commit(commit(zones, Vec::new())).await.unwrap();
+        for (config, expected) in [(repo_config(), visible), (opened.clone(), true)] {
+            let answer = vcs.public_files_visible(REPO, &config).await.unwrap();
+            assert_eq!(answer, expected, "step {step}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn native_vcs_public_visibility_check_skips_the_files_of_other_repositories() {
+    let store = store_with_repo().await;
+    store
+        .db
+        .execute_unprepared(
+            "INSERT INTO scope_repositories (
+                id, owner_handle, name, owner_user_id, publication_state, change_version,
+                content_version, repo_config, policy, incarnation_id, vcs_backend
+             ) SELECT 'owner/other', owner_handle, 'other', owner_user_id, publication_state,
+                change_version, content_version, repo_config, policy, 'repoi_other', vcs_backend
+               FROM scope_repositories;
+             INSERT INTO scope_vcs_path_versions
+                (repo_id, zone_id, path, zone_seq, mode, object_id, size_bytes, deleted, is_latest)
+             SELECT 'owner/other', 'private', '/f' || n, 1, 0, repeat('0', 64), 1, FALSE, TRUE
+             FROM generate_series(1, 10000) n;
+             ANALYZE scope_vcs_path_versions;",
+        )
+        .await
+        .unwrap();
+    let tx = store.db.begin().await.unwrap();
+    tx.execute_unprepared(&format!(
+        "SET LOCAL plan_cache_mode = force_generic_plan;
+         PREPARE visible (text, text, text[]) AS SELECT {}",
+        files_probe_columns("TRUE", "$1", "$2", "$3")
+    ))
+    .await
+    .unwrap();
+    let explained = tx
+        .query_one_raw(pg_statement(
+            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+             EXECUTE visible ('owner/repo', 'digest', '{public}')",
+            [],
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get_by_index::<serde_json::Value>(0)
+        .unwrap();
+    let plan = &explained[0]["Plan"];
+    let pages = ["Shared Hit Blocks", "Shared Read Blocks"]
+        .map(|kind| plan[kind].as_u64().unwrap())
+        .iter()
+        .sum::<u64>();
+    assert!(pages < 20, "read {pages} pages: {explained}");
 }
 
 #[tokio::test]
@@ -654,7 +739,6 @@ async fn competing_decline_leaves_the_repository_row_free_for_approval() {
         locks::{RepositoryLock, backend_pid, lock_repository, wait_for_transaction_waiter},
     };
     use scope_domain::repository::RepositoryIncarnation;
-    use sea_orm::TransactionTrait;
 
     let store = store_with_repo().await;
     store.db.execute_unprepared(
@@ -690,7 +774,6 @@ async fn competing_decline_leaves_the_repository_row_free_for_approval() {
 async fn visibility_policy_change_leaves_the_repository_row_free_for_a_push() {
     use crate::db::locks::{backend_pid, wait_for_transaction_waiter};
     use scope_domain::repository::RepositoryIncarnation;
-    use sea_orm::TransactionTrait;
 
     let store = store_with_repo().await;
     let repo = RepositoryIncarnation::new(REPO, INCARNATION).unwrap();
