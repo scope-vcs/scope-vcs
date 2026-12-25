@@ -1,4 +1,5 @@
 use crate::error::CliError;
+use scope_api_contract::ErrorCode;
 use std::time::Duration;
 
 const RETRY_DELAYS: [Duration; 3] = [
@@ -44,8 +45,11 @@ fn retry_with_delays<T>(
         let Some(&delay) = delays.next() else {
             return Err(error);
         };
-        if !may_retry(&error) {
+        let Some(code) = retryable_code(&error) else {
             return Err(error);
+        };
+        if code == ErrorCode::Conflict {
+            continue;
         }
         let next_attempt = attempts - delays.len();
         announce(delay, next_attempt, attempts);
@@ -53,10 +57,9 @@ fn retry_with_delays<T>(
     }
 }
 
-fn may_retry(error: &anyhow::Error) -> bool {
-    error
-        .downcast_ref::<CliError>()
-        .is_some_and(|error| error.response().retryable)
+fn retryable_code(error: &anyhow::Error) -> Option<ErrorCode> {
+    let response = error.downcast_ref::<CliError>()?.response();
+    response.retryable.then_some(response.code)
 }
 
 #[cfg(test)]

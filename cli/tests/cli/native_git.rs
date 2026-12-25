@@ -400,6 +400,25 @@ fn request_pushes_load_the_request_once_after_they_land() {
 }
 
 #[test]
+fn a_request_push_survives_another_worktree_fetching_main_first() {
+    let native = Native::start();
+    let work = native.checkout("work");
+    native.scope(&work, ["request", "start", "feature"]);
+    commit(&work, "feature.txt", "one\n");
+
+    let seed = native.dir("seed");
+    let main = commit(&seed, "upstream.txt", "upstream\n");
+    native.publish("seed", "HEAD:refs/heads/main");
+    *native.fake.fetching_elsewhere.lock().unwrap() = Some(work.clone());
+
+    native.scope(&work, ["request", "push"]);
+    assert!(native.fake.fetching_elsewhere.lock().unwrap().is_none());
+    assert_eq!(git_stdout(&work, ["rev-parse", "scope/main"]), main);
+    assert!(native.remote_ref("refs/requests/feature").is_some());
+    native.assert_native_only();
+}
+
+#[test]
 fn native_git_stacked_requests_restack_after_scope_reexports_the_child() {
     let native = Native::start();
     let work = native.checkout("work");
