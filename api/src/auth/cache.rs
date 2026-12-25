@@ -10,14 +10,25 @@ use std::{
 use tokio::time::Instant;
 
 pub(crate) const AUTH_CACHE_TTL: Duration = Duration::from_secs(15);
+const AGENT_TOKEN_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 const AUTH_CACHE_CAPACITY: usize = 4_096;
 const AUTH_CACHE_REVALIDATIONS: usize = 2;
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct AuthCache {
     pub(crate) cli_sessions: Arc<TtlMap<String, CachedCliSession>>,
     pub(crate) clerk_users: Arc<TtlMap<ClerkUserKey, Option<UserAccount>>>,
     pub(crate) agent_tokens: Arc<TtlMap<String, ClerkOAuthAccessToken>>,
+}
+
+impl Default for AuthCache {
+    fn default() -> Self {
+        Self {
+            cli_sessions: Arc::default(),
+            clerk_users: Arc::default(),
+            agent_tokens: Arc::new(TtlMap::with_max_ttl(AGENT_TOKEN_CACHE_TTL)),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -117,6 +128,7 @@ impl AuthCache {
 pub(crate) struct TtlMap<K, V> {
     state: Mutex<TtlState<K, V>>,
     capacity: usize,
+    max_ttl: Duration,
 }
 
 struct TtlState<K, V> {
@@ -127,19 +139,20 @@ struct TtlState<K, V> {
 
 impl<K, V> Default for TtlMap<K, V> {
     fn default() -> Self {
-        Self::with_capacity(AUTH_CACHE_CAPACITY)
+        Self::with_max_ttl(AUTH_CACHE_TTL)
     }
 }
 
 impl<K, V> TtlMap<K, V> {
-    fn with_capacity(capacity: usize) -> Self {
+    fn with_max_ttl(max_ttl: Duration) -> Self {
         Self {
             state: Mutex::new(TtlState {
                 entries: HashMap::new(),
                 invalidations: 0,
                 caching: true,
             }),
-            capacity,
+            capacity: AUTH_CACHE_CAPACITY,
+            max_ttl,
         }
     }
 
@@ -181,7 +194,7 @@ impl<K: Clone + Eq + Hash, V: Clone> TtlMap<K, V> {
                 revalidations += 1;
                 continue;
             }
-            let ttl = ttl.min(AUTH_CACHE_TTL);
+            let ttl = ttl.min(self.max_ttl);
             if state.invalidations == invalidations && state.caching && !ttl.is_zero() {
                 let now = Instant::now();
                 if state.entries.len() >= self.capacity {
