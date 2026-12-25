@@ -4,6 +4,7 @@ import type {
   GitHubWorkflowRunResponse,
 } from '@/api/types.generated'
 import { isNotFoundError } from '../../api/http'
+import { perPage } from '../../lib/page-state'
 import { whenPageVisible } from '../../lib/page-visibility'
 import { useEffect } from 'react'
 import { createRepoResource, repoResourceKey, type RepoChange } from '../repo-detail/repo-resource'
@@ -11,6 +12,7 @@ import { createRepoResource, repoResourceKey, type RepoChange } from '../repo-de
 const RECHECK_INTERVAL_MS = 15_000
 
 export const githubWorkflowRunDetailResource = createRepoResource<GitHubWorkflowRunDetailResponse>({
+  name: 'githubWorkflowRunDetail',
   invalidatedBy: ['checks', 'workflowRun'],
   affectedBy: affectsRunKey,
   dropsValueOn: isNotFoundError,
@@ -58,21 +60,22 @@ function affectsRunKey(change: RepoChange, key: string[]) {
   return change.runId === undefined || key[0] === String(change.runId)
 }
 
-const logsAwaitingAnswer = new Set<string>()
+const logsAwaitingAnswer = perPage(() => new Set<string>())
 
 function recheckIfStillPending(identity: string) {
-  if (logsAwaitingAnswer.has(identity)) return
-  logsAwaitingAnswer.add(identity)
+  if (logsAwaitingAnswer().has(identity)) return
+  logsAwaitingAnswer().add(identity)
   const unsubscribe = githubWorkflowJobLogResource.subscribe(identity, () => {
     const snapshot = githubWorkflowJobLogResource.getSnapshot(identity)
     if (snapshot.pending) return
     unsubscribe()
-    logsAwaitingAnswer.delete(identity)
+    logsAwaitingAnswer().delete(identity)
     if (snapshot.value?.state === 'pending') githubWorkflowJobLogResource.invalidate(identity)
   })
 }
 
 export const githubWorkflowJobLogResource = createRepoResource<GitHubWorkflowJobLogResponse>({
+  name: 'githubWorkflowJobLog',
   invalidatedBy: ['checks', 'workflowRun'],
   dropsValueOn: isNotFoundError,
   affectedBy: (change, key, { identity, snapshot }) => {

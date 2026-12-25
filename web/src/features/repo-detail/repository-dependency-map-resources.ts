@@ -19,12 +19,13 @@ import {
 import type { ViewFileDependencyResult } from './repository-file-dependencies-model'
 
 export const repositoryDependencyClosureResource =
-  createRepositoryDependencyResource<RepositoryViewClosureMatrixResponse>()
+  createRepositoryDependencyResource<RepositoryViewClosureMatrixResponse>({ name: 'repositoryDependencyClosure' })
 
 function createRepositoryDependencyProjectionsResource(
   options: { schedulePoll?: PollScheduler } = {},
 ) {
   return createRepositoryDependencyResource<RepositoryDependencyProjectionsResponse>({
+    name: 'repositoryDependencyProjections',
     ...options,
     shouldPoll: (value) =>
       isUnfinishedDependencyStatus(value.status)
@@ -35,19 +36,19 @@ function createRepositoryDependencyProjectionsResource(
 export const repositoryDependencyProjectionsResource = createRepositoryDependencyProjectionsResource()
 
 export const repositoryDependencyFileResource =
-  createRepositoryDependencyResource<RepositoryFileDependencyMapResponse>({ maxEntries: 64 })
+  createRepositoryDependencyResource<RepositoryFileDependencyMapResponse>({ name: 'repositoryDependencyFile', maxEntries: 64 })
 
 export const repositoryViewDependencyFileResource =
-  createRepositoryDependencyResource<ViewFileDependencyResult>({ maxEntries: 64, retainsAcrossChanges: false })
+  createRepositoryDependencyResource<ViewFileDependencyResult>({ name: 'repositoryViewDependencyFile', maxEntries: 64, retainsAcrossChanges: false })
 
 export const repositoryDependencyReachabilityResource =
-  createRepositoryDependencyResource<RepositoryDependencyReachabilityResponse>({ maxEntries: 4 })
+  createRepositoryDependencyResource<RepositoryDependencyReachabilityResponse>({ name: 'repositoryDependencyReachability', maxEntries: 4 })
 
 export const repositoryRequestDependenciesResource =
-  createRepositoryDependencyResource<RepositoryRequestDependencyDiffResponse>({ invalidatedBy: ['content'], maxEntries: 32 })
+  createRepositoryDependencyResource<RepositoryRequestDependencyDiffResponse>({ name: 'repositoryRequestDependencies', invalidatedBy: ['content'], maxEntries: 32 })
 
 export const repositoryDependencyWhatIfResource =
-  createRepositoryDependencyResource<RepositoryVisibilityWhatIfResponse>({ maxEntries: 16 })
+  createRepositoryDependencyResource<RepositoryVisibilityWhatIfResponse>({ name: 'repositoryDependencyWhatIf', maxEntries: 16 })
 
 export function dependencyResourceKey(repo: RepoSummaryResponse, viewerId: string | null, ...parts: string[]) {
   const scope = repositoryDependencyIdentity(repo, viewerId)

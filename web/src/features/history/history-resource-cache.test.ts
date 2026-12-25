@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { HistoryEntrySummaryResponse, HistoryPageResponse } from '../../api/types.generated'
 import { historyFeedResource, loadMoreHistory } from './history-resource-cache'
+import '../../lib/page-state-test-fixtures'
 
 const page = (next_cursor: string | null, ...ids: string[]) => ({
   entries: ids.map((source_id) => ({ source_id }) as HistoryEntrySummaryResponse),

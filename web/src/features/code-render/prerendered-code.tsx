@@ -1,5 +1,6 @@
+import { useHydrated } from '@/lib/use-hydrated'
 import DOMPurify from 'dompurify'
-import { useLayoutEffect, useRef } from 'react'
+import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 
 export function mountPrerenderedCode(container: HTMLElement, html: string) {
   const fragment = DOMPurify.sanitize(html, {
@@ -29,22 +30,27 @@ export function CodeSourceView({
       <code>{source}</code>
     </pre>
   ) : (
-    <PrerenderedCode html={highlightedHtml} />
+    <PrerenderedCode html={highlightedHtml} source={source} />
   )
 }
 
-function PrerenderedCode({ html }: { html: string }) {
+function PrerenderedCode({ html, source }: { html: string; source: string }) {
   const containerRef = useRef<HTMLDivElement>(null)
+  const hydrated = useHydrated()
+  const [plainUntilSanitized] = useState(() => hydrated ? null : source)
 
   useLayoutEffect(() => {
     if (containerRef.current) mountPrerenderedCode(containerRef.current, html)
   }, [html])
 
   return (
-    <div
-      className="prerendered-code min-h-full"
-      ref={containerRef}
-      suppressHydrationWarning
-    />
+    <div className="prerendered-code min-h-full" ref={containerRef}>
+      {plainUntilSanitized !== null && <ServerRenderedCode source={plainUntilSanitized} />}
+    </div>
   )
+}
+
+function ServerRenderedCode({ source }: { source: string }) {
+  const digits = String(source.split('\n').length).length
+  return <pre className="plain-code" style={{ '--line-digits': digits } as CSSProperties}>{`${source}\n`}</pre>
 }

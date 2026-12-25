@@ -15,7 +15,7 @@ function DiscussionCount({ requestId }: { requestId: string }) {
   const { scope, viewerId } = useRequestState()
   const key = requestDiscussionCacheKey({ requestId, viewerId: viewerId ?? 'anonymous', repoId: scope })
   const subscribe = useCallback((listener: () => void) => requestDiscussionResource.subscribe(key, listener), [key])
-  const { value } = useSyncExternalStore(subscribe, () => requestDiscussionResource.getSnapshot(key), requestDiscussionResource.getServerSnapshot)
+  const { value } = useSyncExternalStore(subscribe, () => requestDiscussionResource.getSnapshot(key), () => requestDiscussionResource.getServerSnapshot(key))
   if (!value) return <span aria-hidden className="min-w-[2ch]" />
   const { byId, nextCursor } = value.collection
   let count = 0

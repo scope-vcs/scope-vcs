@@ -10,4 +10,4 @@ together \
   'pnpm typecheck' \
   'pnpm check:source-rules' \
   'pnpm check:lint' \
-  'pnpm build && node --test smoke/clerk-key-refresh.mjs'
+  'pnpm build && node --test smoke/built-server-render.mjs smoke/clerk-key-refresh.mjs'

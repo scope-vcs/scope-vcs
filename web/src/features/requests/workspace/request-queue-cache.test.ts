@@ -8,6 +8,7 @@ import type {
 } from '../../../api/types.generated'
 import { applyAttentionMoves } from './request-attention-moves'
 import { refreshRequestQueue, requestQueueResource, type RequestQueueLoaders } from './request-queue-cache'
+import '../../../lib/page-state-test-fixtures'
 
 function item(id: string) {
   return { request: { id }, attention_at_unix: 1, attention: { revision: 1 } } as unknown as RequestQueueItemResponse

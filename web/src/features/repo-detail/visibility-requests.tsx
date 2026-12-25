@@ -19,6 +19,7 @@ import { VisibilityImpact } from './visibility-impact'
 
 const route = '/$owner/$repo/settings'
 const resource = createRepoResource<Awaited<ReturnType<typeof loadVisibility>>>({
+  name: 'visibilityRequests',
   invalidatedBy: ['repository'],
   dropsValueOn: discardOnRefreshError,
   maxWeight: 4 * 1024 * 1024,

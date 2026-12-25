@@ -6,6 +6,7 @@ import type {
 } from '@/api/types.generated'
 import { createBoundedCache } from '../../lib/bounded-cache'
 import { createRepoResource, repoResourceKey } from '../repo-detail/repo-resource'
+import { perPage } from '../../lib/page-state'
 import { onViewerChange } from '../../lib/viewer-state'
 import { appendHistoryPage, type LoadedHistory } from './history-pagination'
 
@@ -15,6 +16,7 @@ const MAX_DIFF_ENTRIES = 20
 const MAX_DIFF_BYTES = 32 * 1024 * 1024
 
 export const historyFeedResource = createRepoResource<LoadedHistory>({
+  name: 'historyFeed',
   invalidatedBy: ['repository'],
   maxEntries: 16,
   maxWeight: 2 * 1024 * 1024,
@@ -31,20 +33,22 @@ export async function loadMoreHistory(key: string, load: (before: string) => Pro
 }
 
 export const historyEntryResource = createRepoResource<HistoryEntryDetailResponse>({
+  name: 'historyEntry',
   invalidatedBy: ['repository'],
   maxEntries: MAX_ENTRY_ENTRIES,
   maxWeight: MAX_ENTRY_BYTES,
   weightOf: approximateSerializedBytes,
 })
 export const historyDiffResource = createRepoResource<ReviewFileDiff>({
+  name: 'historyDiff',
   invalidatedBy: [],
   maxEntries: MAX_DIFF_ENTRIES,
   maxWeight: MAX_DIFF_BYTES,
   weightOf: approximateSerializedBytes,
 })
 
-const diffScroll = createBoundedCache<string, number>({ maxEntries: MAX_DIFF_ENTRIES })
-onViewerChange(() => diffScroll.clear())
+const diffScroll = perPage(() => createBoundedCache<string, number>({ maxEntries: MAX_DIFF_ENTRIES }))
+onViewerChange(() => diffScroll().clear())
 
 type HistoryScope = {
   scope: string
@@ -96,12 +100,12 @@ export function historyEntryDiffCacheKey(identity: HistoryFileIdentity & {
 
 export function readHistoryDiffScroll(key: string | null) {
   if (!key || !historyDiffResource.peek(key)) return 0
-  return diffScroll.peek(key) ?? 0
+  return diffScroll().peek(key) ?? 0
 }
 
 export function writeHistoryDiffScroll(key: string | null, scrollTop: number) {
   if (!key) return
-  if (historyDiffResource.peek(key)) diffScroll.set(key, scrollTop)
+  if (historyDiffResource.peek(key)) diffScroll().set(key, scrollTop)
 }
 
 function approximateSerializedBytes(value: unknown) {

@@ -1,5 +1,6 @@
 import { TextSkeleton, type TextSkeletonLength } from '@/components/ui/skeleton'
 import { useHydrated } from '@/lib/use-hydrated'
+import { perPage } from '@/lib/page-state'
 import { cn } from '@/lib/utils'
 import { useRouter } from '@tanstack/react-router'
 import { createContext, use, useCallback, useEffect, useState, type CSSProperties, type ReactNode } from 'react'
@@ -16,13 +17,16 @@ const NestedSurface = createContext(false)
 
 const SLOW_AFTER_MS = 8_000
 
-let navigationPending: { key: string; since: number } | null = null
+type PagePending = { navigation: { key: string; since: number } | null; firstLoadResolved: boolean }
+
+const pagePending = perPage((): PagePending => ({ navigation: null, firstLoadResolved: false }))
 
 function navigationSince(router: NonNullable<ReturnType<typeof useRouter>>) {
   const { href, state } = router.state.location
   const key = state.__TSR_key ?? href
-  if (navigationPending?.key !== key) navigationPending = { key, since: Date.now() }
-  return navigationPending.since
+  const page = pagePending()
+  if (page.navigation?.key !== key) page.navigation = { key, since: Date.now() }
+  return page.navigation.since
 }
 
 export function PendingSurface({
@@ -72,10 +76,9 @@ export function PendingSurface({
 }
 
 const FIRST_LOAD_DELAY_MS = 900
-let firstLoadResolved = false
 
 export function endFirstLoad() {
-  firstLoadResolved = true
+  pagePending().firstLoadResolved = true
 }
 
 type FirstLoadReveal = { className: string; style?: CSSProperties; hidden: boolean }
@@ -84,7 +87,7 @@ export function useFirstLoadReveal(): FirstLoadReveal | null {
   const hydrated = useHydrated()
   const [reveal] = useState((): FirstLoadReveal | null => {
     if (!hydrated) return { className: FIRST_LOAD_REVEAL, hidden: true }
-    if (firstLoadResolved) return null
+    if (pagePending().firstLoadResolved) return null
     const remaining = FIRST_LOAD_DELAY_MS - performance.now()
     return remaining > 0
       ? { className: FIRST_LOAD_REVEAL, style: { animationDelay: `${remaining}ms` }, hidden: true }

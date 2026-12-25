@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { serverFunctionName } from './server-functions-smoke.mjs'
-import { assertMobileFilesCollapsed, baseUrl, repoPath, requestRepoPath, waitForClientHydration, withPage } from './browser-smoke.mjs'
+import { assertMobileFilesCollapsed, baseUrl, loadPagesInBrowser, repoPath, requestRepoPath, waitForClientHydration, withPage } from './browser-smoke.mjs'
 
 const viewport = { width: 1280, height: 900 }
 
@@ -180,6 +180,9 @@ test('a failed custom home keeps the standard home usable and offers a retry', a
     await alert.waitFor({ state: 'hidden' })
   }, {
     viewport: { width: 375, height: 812 },
-    prepare: page => page.route('**/_serverFn/**', route => isHome(route.request()) ? route.abort() : route.continue()),
+    prepare: async page => {
+      await loadPagesInBrowser(page)
+      await page.route('**/_serverFn/**', route => isHome(route.request()) ? route.abort() : route.continue())
+    },
   })
 })
