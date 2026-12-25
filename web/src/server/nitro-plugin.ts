@@ -23,7 +23,7 @@ export default definePlugin((nitroApp) => {
       ?? (await analyticsEndpointResponse(request))
       ?? (request.method === 'GET' && new URL(request.url).pathname === '/readyz'
         ? readinessResponse()
-        : fetch(request))
+        : withoutCachedAssetFailure(await fetch(request)))
 
   nitroApp.fetch = async (request) => {
     const visual = presentationRunnerResponse(request, runner,
@@ -41,3 +41,10 @@ export default definePlugin((nitroApp) => {
   }
   nitroApp.hooks.hook('close', shutdownTelemetry)
 })
+
+function withoutCachedAssetFailure(response: Response) {
+  if (response.status >= 400 && response.headers.get('cache-control')?.includes('immutable')) {
+    response.headers.set('cache-control', 'no-store')
+  }
+  return response
+}

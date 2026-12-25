@@ -56,6 +56,7 @@ export default defineConfig(({ mode }) => {
           brotli: true,
           gzip: true,
         },
+        handlers: [{ route: '/assets/**', handler: './src/server/missing-asset.ts' }],
         plugins: ['./src/server/nitro-plugin.ts'],
       }),
     ],
