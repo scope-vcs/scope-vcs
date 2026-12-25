@@ -23,37 +23,42 @@ export function readReview(revision: ReviewRevision | null) {
   }
 }
 
-export function ReviewCheckpoint({ revision, onReview }: {
+export function ReviewCheckpoint({ current, revision, onReview }: {
+  current: boolean
   revision: ReviewRevision
   onReview?: (id: string) => void
 }) {
   const [reviewed, setReviewed] = useState(() => readReview(revision))
-  const [failed, setFailed] = useState(false)
+  const [failedId, setFailedId] = useState<string | null>(null)
+  const failed = failedId === revision.id
   const saved = useHydrated() && reviewed === revision.id
   function save() {
     try {
       localStorage.setItem(revision.storageKey, revision.id)
     } catch {
-      setFailed(true)
+      setFailedId(revision.id)
       return
     }
-    setFailed(false)
+    setFailedId(null)
     setReviewed(revision.id)
     onReview?.(revision.id)
   }
+  if (!current && !failed) return null
   return (
     <span className="ml-auto inline-flex min-w-0 flex-wrap items-center justify-end gap-2 text-xs">
       {failed && <span className="text-danger-strong" role="alert">Could not save your review on this device.</span>}
-      <Button
-        aria-disabled={saved}
-        onClick={saved ? undefined : save}
-        size="sm"
-        title="Saved in this browser only"
-        type="button"
-        variant="secondary"
-      >
-        {saved ? <span>Reviewed<span className="max-sm:sr-only"> on this device</span></span> : 'Mark reviewed'}
-      </Button>
+      {current && (
+        <Button
+          aria-disabled={saved}
+          onClick={saved ? undefined : save}
+          size="sm"
+          title="Saved in this browser only"
+          type="button"
+          variant="secondary"
+        >
+          {saved ? <span>Reviewed<span className="max-sm:sr-only"> on this device</span></span> : 'Mark reviewed'}
+        </Button>
+      )}
     </span>
   )
 }

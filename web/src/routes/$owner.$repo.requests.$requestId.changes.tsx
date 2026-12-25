@@ -178,7 +178,7 @@ function RequestChangesRoute() {
 
   if (!page.state) return null
   const review = reviewRevisionFor(page.state, page.identity, live.repo.access.actor === 'Public')
-  const current = review && !resource.error && !resource.refreshing && !page.error &&
+  const current = review !== null && !resource.error && !resource.refreshing && !page.error &&
     scope === page.scope && !selection?.error && selection?.revision?.id === review.id &&
     selection.revision.new_head_oid === review.head
   if (awaitsChange) {
@@ -238,7 +238,7 @@ function RequestChangesRoute() {
                 }}
                 params={requestParams}
                 repoId={live.repo.id}
-                reviewAction={current ? <ReviewCheckpoint key={review.storageKey} revision={review} /> : null}
+                reviewAction={review ? <ReviewCheckpoint current={current} key={review.storageKey} revision={review} /> : null}
                 revisions={revisions}
                 search={search}
               />

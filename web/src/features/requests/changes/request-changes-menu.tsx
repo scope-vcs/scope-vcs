@@ -110,7 +110,7 @@ function RequestChangesMenuPanel({
   const pushes = useMemo(() => requestRevisionPushes(resource.value?.events ?? []), [resource.value])
   const matches = useMemo(() => searchRequestRevisionPushes(pushes, query), [pushes, query])
   const latestId = pushes[0]?.id
-  const current = revision && latestId === revision.id && pushes[0]?.newHeadOid === revision.head && !resource.error && !resource.refreshing
+  const current = revision !== null && latestId === revision.id && pushes[0]?.newHeadOid === revision.head && !resource.error && !resource.refreshing
   const lastReviewed = pushes.find((push) => push.id === reviewed)
   const partial = resource.status === 'loaded' &&
     (pushes.length === 0 || resource.value.events.length >= REQUEST_ACTIVITY_PAGE_SIZE)
@@ -130,7 +130,7 @@ function RequestChangesMenuPanel({
             value={query}
           />
         </search>
-        {revision && current && <ReviewCheckpoint revision={revision} onReview={onReview} />}
+        {revision && <ReviewCheckpoint current={current} revision={revision} onReview={onReview} />}
       </div>
       {reviewed && !lastReviewed && current && <p className="mb-2 text-muted-foreground">Your last review is outside this history.</p>}
       <div className="max-h-[min(26rem,60dvh)] overflow-y-auto">
