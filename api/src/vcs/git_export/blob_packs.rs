@@ -9,20 +9,27 @@ use crate::{
     state::AppState,
     vcs::{access::NativeRepo, storage},
 };
+use scope_postgres::db::MetadataStore;
+use scope_storage::{EncryptedObjectStore, EncryptionKey, FileBackend, ObjectStore as _};
 use scope_vcs::ObjectId;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::Path,
     process::Command,
     sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
     time::{Duration, Instant},
 };
-use tokio::sync::Semaphore;
+use tokio::{fs::File, io::AsyncReadExt as _, sync::Semaphore};
 use tracing::Instrument as _;
 
 const MAX_PACKS: usize = 16;
 const MAX_CONCURRENT_FILLS: usize = 8;
 const IDLE: Duration = Duration::from_secs(15 * 60);
+const SEAL_WITHIN: Duration = Duration::from_secs(5 * 60);
+const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
+const SEALED_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
+const SEALED_PART_BYTES: u64 = 16 * 1024 * 1024;
+const SEALED_OIDS: &str = "oids";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Scope {
@@ -161,10 +168,108 @@ fn pack_dir(repo: &Path) -> std::path::PathBuf {
     repo.join("objects").join("pack")
 }
 
+struct SealedPacks {
+    _dir: tempfile::TempDir,
+    store: EncryptedObjectStore,
+    files: Vec<(String, usize)>,
+    bytes: u64,
+}
+
+impl SealedPacks {
+    async fn seal(packs: &Packs) -> Result<Option<Self>, ApiError> {
+        let Some(source) = &packs.dir else {
+            return Ok(None);
+        };
+        let root = source.path().parent().unwrap_or(source.path());
+        let dir = private_temp_dir(root)?;
+        let mut key = [0; 32];
+        getrandom::fill(&mut key).map_err(ApiError::internal)?;
+        let store = EncryptedObjectStore::new(
+            Arc::new(FileBackend::new(dir.path()).map_err(ApiError::internal)?),
+            EncryptionKey::new("idle-git-packs", key).map_err(ApiError::internal)?,
+        );
+        let oids = serde_json::to_vec(&packs.oids).map_err(ApiError::internal)?;
+        store
+            .put(SEALED_OIDS, oids)
+            .await
+            .map_err(ApiError::internal)?;
+        let mut files = Vec::new();
+        for file in std::fs::read_dir(pack_dir(&source.path().join(BARE_REPO)))
+            .map_err(ApiError::internal)?
+        {
+            let file = file.map_err(ApiError::internal)?;
+            let name = file.file_name().to_string_lossy().into_owned();
+            let mut reader = File::open(file.path()).await.map_err(ApiError::internal)?;
+            let mut parts = 0;
+            loop {
+                let mut part = Vec::new();
+                (&mut reader)
+                    .take(SEALED_PART_BYTES)
+                    .read_to_end(&mut part)
+                    .await
+                    .map_err(ApiError::internal)?;
+                if part.is_empty() {
+                    break;
+                }
+                store
+                    .put(&part_key(&name, parts), part)
+                    .await
+                    .map_err(ApiError::internal)?;
+                parts += 1;
+            }
+            files.push((name, parts));
+        }
+        Ok(Some(Self {
+            _dir: dir,
+            store,
+            files,
+            bytes: packs.bytes,
+        }))
+    }
+
+    async fn open(&self, root: &Path, timeout: Duration) -> Result<Packs, ApiError> {
+        let dir = private_temp_dir(root)?;
+        let repo = dir.path().join(BARE_REPO);
+        let target = pack_dir(&repo);
+        run_blocking(move || init_bare(&repo, timeout)).await?;
+        for (name, parts) in &self.files {
+            let mut file = File::create_new(target.join(name))
+                .await
+                .map_err(ApiError::internal)?;
+            for part in 0..*parts {
+                self.store
+                    .read_to(&part_key(name, part), SEALED_PART_BYTES, &mut file)
+                    .await
+                    .map_err(ApiError::internal)?;
+            }
+        }
+        let mut oids = Vec::new();
+        self.store
+            .read_to(SEALED_OIDS, u64::MAX, &mut oids)
+            .await
+            .map_err(ApiError::internal)?;
+        let oids = serde_json::from_slice(&oids).map_err(ApiError::internal)?;
+        Packs::of(dir, oids)
+    }
+}
+
+fn part_key(name: &str, part: usize) -> String {
+    format!("{name}.{part}")
+}
+
+type Fill = Arc<tokio::sync::Mutex<()>>;
+
 struct Entry {
     packs: Arc<Packs>,
-    fill: Arc<tokio::sync::Mutex<()>>,
+    sealed: Option<Arc<SealedPacks>>,
+    fill: Fill,
     used: Instant,
+}
+
+impl Entry {
+    fn bytes(&self) -> u64 {
+        self.packs.bytes + self.sealed.as_ref().map_or(0, |sealed| sealed.bytes)
+    }
 }
 
 #[derive(Default)]
@@ -192,20 +297,21 @@ impl BlobPacks {
         self.entries.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn open(self: &Arc<Self>, scope: &Scope) -> (Arc<Packs>, Arc<tokio::sync::Mutex<()>>) {
+    fn open(&self, scope: &Scope, start_sweep: impl FnOnce()) -> (Arc<Packs>, Fill) {
         let mut entries = self.entries();
         let entry = entries
             .scopes
             .entry(scope.clone())
             .or_insert_with(|| Entry {
                 packs: Arc::default(),
+                sealed: None,
                 fill: Arc::default(),
                 used: Instant::now(),
             });
         entry.used = Instant::now();
         let opened = (entry.packs.clone(), entry.fill.clone());
         if !std::mem::replace(&mut entries.sweeping, true) {
-            tokio::spawn(sweep(Arc::downgrade(self)));
+            start_sweep();
         }
         opened
     }
@@ -214,55 +320,136 @@ impl BlobPacks {
         let mut dropped = Vec::new();
         let mut entries = self.entries();
         if let Some(entry) = entries.scopes.get_mut(scope) {
-            dropped.push(std::mem::replace(&mut entry.packs, packs.clone()));
+            let replaced = (
+                std::mem::replace(&mut entry.packs, packs.clone()),
+                entry.sealed.take(),
+            );
+            dropped.push(replaced);
         }
         let superseded = |found: &Scope, _: &mut Entry| found.superseded_by(scope);
         dropped.extend(
             entries
                 .scopes
                 .extract_if(superseded)
-                .map(|(_, entry)| entry.packs),
+                .map(|(_, entry)| (entry.packs, entry.sealed)),
         );
-        let mut bytes = entries
-            .scopes
-            .values()
-            .map(|entry| entry.packs.bytes)
-            .sum::<u64>();
+        let mut bytes = entries.scopes.values().map(Entry::bytes).sum::<u64>();
         while bytes > self.max_bytes {
             let oldest = entries
                 .scopes
                 .iter()
-                .filter(|(_, entry)| entry.packs.bytes > 0)
+                .filter(|(_, entry)| entry.bytes() > 0)
                 .min_by_key(|(_, entry)| entry.used)
                 .map(|(scope, _)| scope.clone());
             let Some(entry) = oldest.and_then(|scope| entries.scopes.remove(&scope)) else {
                 break;
             };
-            bytes = bytes.saturating_sub(entry.packs.bytes);
-            dropped.push(entry.packs);
+            bytes = bytes.saturating_sub(entry.bytes());
+            dropped.push((entry.packs, entry.sealed));
         }
         drop(entries);
     }
 
-    fn expire(&self, idle: Duration) -> bool {
+    fn sealed(&self, scope: &Scope) -> Option<Arc<SealedPacks>> {
+        self.entries().scopes.get(scope)?.sealed.clone()
+    }
+
+    pub(crate) async fn forget_deleted(&self, metadata: &MetadataStore) {
+        let known = self
+            .entries()
+            .scopes
+            .keys()
+            .map(|scope| (scope.repo_id.clone(), scope.incarnation_id.clone()))
+            .collect::<BTreeSet<_>>();
+        for (repo_id, incarnation_id) in known {
+            let Ok(found) = metadata.repositories().repository_record(&repo_id).await else {
+                continue;
+            };
+            if found.is_some_and(|found| found.incarnation().incarnation_id() == incarnation_id) {
+                continue;
+            }
+            let deleted = |scope: &Scope, _: &mut Entry| {
+                scope.repo_id == repo_id && scope.incarnation_id == incarnation_id
+            };
+            let dropped = self
+                .entries()
+                .scopes
+                .extract_if(deleted)
+                .collect::<Vec<_>>();
+            drop(dropped);
+        }
+    }
+
+    fn next_to_seal(&self, idle: Duration, lifetime: Duration) -> Option<(Scope, Arc<Packs>)> {
         let mut entries = self.entries();
-        let stale = |_: &Scope, entry: &mut Entry| entry.used.elapsed() >= idle;
-        let dropped = entries.scopes.extract_if(stale).collect::<Vec<_>>();
-        entries.sweeping = !entries.scopes.is_empty();
-        let sweeping = entries.sweeping;
+        let expired = |_: &Scope, entry: &mut Entry| {
+            let unused = entry.used.elapsed();
+            unused >= lifetime
+                || (unused >= idle && entry.bytes() == 0)
+                || (unused >= idle + SEAL_WITHIN && entry.packs.bytes > 0)
+        };
+        let dropped = entries.scopes.extract_if(expired).collect::<Vec<_>>();
+        let next = entries
+            .scopes
+            .iter()
+            .filter(|(_, entry)| entry.used.elapsed() >= idle && entry.packs.bytes > 0)
+            .min_by_key(|(_, entry)| entry.used)
+            .map(|(scope, entry)| (scope.clone(), entry.packs.clone()));
         drop(entries);
         drop(dropped);
-        sweeping
+        next
+    }
+
+    fn replace_idle(
+        &self,
+        scope: &Scope,
+        packs: &Arc<Packs>,
+        (sealed, idle): (Option<SealedPacks>, Duration),
+    ) {
+        if let Some(entry) = self.entries().scopes.get_mut(scope)
+            && Arc::ptr_eq(&entry.packs, packs)
+            && entry.used.elapsed() >= idle
+        {
+            entry.packs = Arc::default();
+            entry.sealed = sealed.map(Arc::new);
+        }
+    }
+
+    pub(crate) async fn expire(&self, idle: Duration, lifetime: Duration) -> bool {
+        while let Some((scope, packs)) = self.next_to_seal(idle, lifetime) {
+            let sealed = SealedPacks::seal(&packs).await.unwrap_or_else(|error| {
+                tracing::warn!(
+                    error = error.operator_diagnostic(),
+                    "dropping idle Git blob packs that could not be sealed"
+                );
+                None
+            });
+            self.replace_idle(&scope, &packs, (sealed, idle));
+        }
+        let mut entries = self.entries();
+        entries.sweeping = !entries.scopes.is_empty();
+        entries.sweeping
     }
 }
 
-async fn sweep(packs: Weak<BlobPacks>) {
+async fn sweep(packs: Weak<BlobPacks>, metadata: MetadataStore) {
     loop {
-        tokio::time::sleep(IDLE / 3).await;
-        if !packs.upgrade().is_some_and(|packs| packs.expire(IDLE)) {
+        tokio::time::sleep(SWEEP_INTERVAL).await;
+        let Some(packs) = packs.upgrade() else {
+            return;
+        };
+        if !packs.expire(IDLE, SEALED_LIFETIME).await {
             return;
         }
+        packs.forget_deleted(&metadata).await;
     }
+}
+
+fn opened(state: &AppState, scope: &Scope) -> (Arc<Packs>, Fill) {
+    state.blob_packs.open(scope, || {
+        let packs = Arc::downgrade(&state.blob_packs);
+        tokio::spawn(sweep(packs, state.metadata.clone()));
+    })
 }
 
 pub(super) async fn packed(
@@ -285,7 +472,7 @@ pub(super) async fn packed(
         policy_digest: repo.policy_digest.clone(),
         request_id: request_id.map(str::to_string),
     };
-    let (packs, fill) = state.blob_packs.open(&scope);
+    let (packs, fill) = opened(state, &scope);
     if packs.holds(wanted.keys()) {
         return Ok(packs);
     }
@@ -298,7 +485,19 @@ pub(super) async fn packed(
             .acquire()
             .await
             .map_err(ApiError::internal)?;
-        let (packs, _) = state.blob_packs.open(&scope);
+        let (mut packs, _) = opened(&state, &scope);
+        if let Some(sealed) = state.blob_packs.sealed(&scope) {
+            let root = state.data_dir.join(GIT_EXPORT_DIR);
+            let timeout = state.runtime_budgets.git_command_timeout();
+            match sealed.open(&root, timeout).await {
+                Ok(opened) => packs = Arc::new(opened),
+                Err(error) => tracing::warn!(
+                    error = error.operator_diagnostic(),
+                    "rebuilding Git blob packs that could not be unsealed"
+                ),
+            }
+            state.blob_packs.publish(&scope, &packs);
+        }
         if packs.holds(wanted.keys()) {
             return Ok(packs);
         }
@@ -353,8 +552,11 @@ mod tests {
         }
     }
 
-    fn sized(bytes: u64) -> Arc<Packs> {
+    fn sized(root: &Path, bytes: u64) -> Arc<Packs> {
+        let dir = private_temp_dir(root).unwrap();
+        std::fs::create_dir_all(pack_dir(&dir.path().join(BARE_REPO))).unwrap();
         Arc::new(Packs {
+            dir: Some(dir),
             bytes,
             ..Packs::default()
         })
@@ -362,14 +564,15 @@ mod tests {
 
     #[tokio::test]
     async fn packs_leave_disk_when_superseded_over_budget_or_idle() {
-        let cache = Arc::new(BlobPacks::new(100));
+        let root = tempfile::tempdir().unwrap();
+        let cache = BlobPacks::new(100);
         let held = |scope: &Scope| {
             let entries = cache.entries();
-            entries.scopes.get(scope).map(|entry| entry.packs.bytes)
+            entries.scopes.get(scope).map(Entry::bytes)
         };
         let publish = |scope: &Scope, bytes| {
-            cache.open(scope);
-            cache.publish(scope, &sized(bytes));
+            cache.open(scope, || {});
+            cache.publish(scope, &sized(root.path(), bytes));
         };
         let (old, public) = (scope("private", "old"), scope("public", "old"));
         publish(&old, 40);
@@ -377,11 +580,27 @@ mod tests {
         let new = scope("private", "new");
         publish(&new, 40);
         assert_eq!((held(&old), held(&public)), (None, Some(40)));
-        cache.open(&public);
-        publish(&scope("internal", "new"), 40);
+        cache.open(&public, || {});
+        let internal = scope("internal", "new");
+        publish(&internal, 40);
         assert_eq!((held(&new), held(&public)), (None, Some(40)));
-        assert!(!cache.expire(Duration::ZERO));
-        assert_eq!(held(&public), None);
+        assert!(cache.expire(Duration::ZERO, Duration::MAX).await);
+        assert!(cache.sealed(&public).is_some() && cache.sealed(&internal).is_some());
+        publish(&new, 40);
+        let kept = [&public, &internal, &new].map(held);
+        assert_eq!(kept, [None, Some(40), Some(40)]);
+        publish(&internal, 40);
+        for (scope, unused) in [(&new, IDLE), (&internal, IDLE + SEAL_WITHIN)] {
+            let mut entries = cache.entries();
+            let entry = entries.scopes.get_mut(scope).unwrap();
+            entry.used = Instant::now().checked_sub(unused).unwrap();
+        }
+        assert!(cache.expire(IDLE, Duration::MAX).await);
+        assert!(cache.sealed(&new).is_some());
+        assert_eq!(held(&internal), None);
+        assert!(!cache.expire(Duration::ZERO, Duration::ZERO).await);
+        assert_eq!(held(&new), None);
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
     }
 
     #[test]

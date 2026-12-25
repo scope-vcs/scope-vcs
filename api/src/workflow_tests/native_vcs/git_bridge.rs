@@ -4,6 +4,7 @@ mod full_history;
 mod long_gaps;
 mod request_tips;
 mod restore;
+mod sealed_packs;
 mod shared_objects;
 mod stacks;
 
