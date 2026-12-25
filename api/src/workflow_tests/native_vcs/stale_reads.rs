@@ -4,12 +4,16 @@ use crate::{
     http::responses::HistoryFeed,
     use_cases::request_revision_list::{RequestDiffRange, RequestRevisionSelection},
     vcs::{
+        BlobPacks,
         git_bridge::{self, GitRead, NativeGitReader, RequestRefs},
         request_reads,
         web::{self, WebRepo},
     },
 };
-use scope_postgres::db::{CreateRepositoryCommand, scope_user_id_for_auth_identity};
+use scope_postgres::db::{
+    CreateRepositoryCommand, NativeAnchorScope, NativeAnchorTarget, NativeGitAnchor,
+    native_state_key, scope_user_id_for_auth_identity,
+};
 
 const NEW_SECRET: &str = "/secret/new-secret.txt";
 const NEW_MESSAGE: &str = "rotate the launch codes";
@@ -30,6 +34,15 @@ fn assert_all_refused(outcomes: &Outcomes, kind: ErrorKind) {
     assert!(answered.is_empty(), "expected {kind:?}: {answered:#?}");
 }
 
+fn fetch() -> GitRead {
+    GitRead::Fetch {
+        wants: Default::default(),
+        anchor_hints: Vec::new(),
+        fetched: Vec::new(),
+        negotiation: None,
+    }
+}
+
 struct DecidedReader<'a> {
     state: &'a AppState,
     web: WebRepo,
@@ -41,15 +54,9 @@ impl DecidedReader<'_> {
         let (state, repo) = (self.state, &self.web);
         let path = &ScopePath::parse(path).unwrap();
         let history = web::history_page(state, repo, HistoryFeed::All, None, None);
-        let fetch = GitRead::Fetch {
-            wants: Default::default(),
-            anchor_hints: Vec::new(),
-            fetched: Vec::new(),
-            negotiation: None,
-        };
         let list = GitRead::List(RequestRefs::Skip);
         let listed = git_bridge::export_for_read(state, &self.git, list).await;
-        let fetched = git_bridge::export_for_read(state, &self.git, fetch).await;
+        let fetched = git_bridge::export_for_read(state, &self.git, fetch()).await;
         vec![
             ("files", json(web::files(state, repo, None).await)),
             (
@@ -288,4 +295,74 @@ async fn unfinished_request_reads_stop_at_a_narrowed_policy_and_a_recreated_repo
     assert_all_refused(&read_everything().await, ErrorKind::Conflict);
     native.recreate("public", SAME_RULES).await;
     assert_all_refused(&read_everything().await, ErrorKind::NotFound);
+}
+
+impl Native {
+    async fn recorded_commits(&self, incarnation_id: &str) -> Vec<NativeGitAnchor> {
+        let target = NativeAnchorTarget {
+            repo_id: TEST_REPO_ID,
+            incarnation_id,
+            scope: NativeAnchorScope::View("private"),
+        };
+        let vcs = self.state.metadata.native_vcs();
+        let found = vcs.git_anchors(target, Default::default()).await;
+        found.unwrap().chain
+    }
+
+    async fn hold_commit(&self, incarnation_id: &str, commit: &NativeGitAnchor) {
+        let held = format!(
+            "DELETE FROM scope_vcs_git_anchors WHERE incarnation_id = '{incarnation_id}';
+             INSERT INTO scope_vcs_git_anchors
+             VALUES ('{TEST_REPO_ID}', '{incarnation_id}', 'private', '{}', {}, '{}', '{}')",
+            native_state_key(&commit.zone_seqs),
+            commit.repo_seq,
+            commit.git_oid,
+            commit.commit_object,
+        );
+        self.sql(&held).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unfinished_git_reads_leave_the_recreated_repositorys_commits_alone() {
+    let native = native().await;
+    let mut stale = native.state.clone();
+    stale.blob_packs = Arc::new(BlobPacks::new(u64::MAX));
+    let files: &[(&str, &[u8])] = &[("/README.md", requests::README), ("/old.txt", b"new\n")];
+    native.push_files("private", &owner(), files).await;
+    let former = native.full_view_member().await;
+    let reader = native.decide(Some(&former), "private").await;
+    let fetched = git_bridge::export_for_read(&stale, &reader.git, fetch()).await;
+    assert!(fetched.is_ok());
+    let old = native.incarnation().await;
+    let loaded = native.recorded_commits(&old).await;
+    assert_eq!(loaded.len(), 1);
+
+    native.recreate("public", SAME_RULES).await;
+    let new = native.incarnation().await;
+    let list = || GitRead::List(RequestRefs::Skip);
+    for (name, read) in [("list", list()), ("fetch", fetch())] {
+        let refused = git_bridge::export_for_read(&stale, &reader.git, read).await;
+        assert_eq!(refused.err().unwrap().kind, ErrorKind::NotFound, "{name}");
+        assert!(native.recorded_commits(&old).await.is_empty(), "{name}");
+    }
+
+    let owner_id = test_owner_id();
+    let current = native.decide(Some(&owner_id), "private").await;
+    let listed = git_bridge::export_for_read(&native.state, &current.git, list()).await;
+    assert!(listed.is_ok());
+    let kept = native.recorded_commits(&new).await;
+    assert_eq!(kept.len(), 1);
+    native.hold_commit(&old, &loaded[0]).await;
+    for (name, read) in [("list", list()), ("fetch", fetch())] {
+        let refused = git_bridge::export_for_read(&stale, &reader.git, read).await;
+        assert_eq!(refused.err().unwrap().kind, ErrorKind::NotFound, "{name}");
+        assert_eq!(native.recorded_commits(&new).await, kept, "{name}");
+        assert_eq!(native.recorded_commits(&old).await, loaded, "{name}");
+    }
+
+    native.hold_commit(&new, &loaded[0]).await;
+    let repaired = git_bridge::export_for_read(&native.state, &current.git, fetch()).await;
+    assert!(repaired.is_ok());
+    assert_eq!(native.recorded_commits(&new).await, kept);
 }

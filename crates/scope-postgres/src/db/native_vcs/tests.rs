@@ -16,6 +16,8 @@ use scope_vcs::{ChangeId, CommittedZone, DeltaOp, FileMode, ZoneEntry, ZoneManif
 use sea_orm::ConnectionTrait;
 use std::collections::BTreeMap;
 
+mod anchors;
+
 const REPO: &str = "owner/repo";
 
 const INCARNATION: &str = "repoi_native";
