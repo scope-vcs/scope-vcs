@@ -1,3 +1,4 @@
+import { SignInRequiredError } from '../../api/sign-in-required'
 import type { RepoLiveState } from '../../api/types'
 import { StaleBuildError } from '../../lib/stale-build'
 import { useCachedResource } from '../../lib/use-cached-resource'
@@ -26,7 +27,7 @@ export function useRepoSummary({
   const { retry } = summary
   useEffect(() => {
     if (failure === null || failure instanceof StaleBuildError) return
-    if (!isRetryableRepoError(failure)) {
+    if (!isRetryableRepoError(failure) && !(failure instanceof SignInRequiredError)) {
       onRejected()
       return
     }
