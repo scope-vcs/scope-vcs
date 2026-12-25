@@ -21,6 +21,7 @@ const MAX_DIRECTORIES: usize = 128;
 const MAX_SEALED_BYTES: usize = 256 * 1024 * 1024;
 const MAX_SEALED_SLABS: usize = 4096;
 const LARGEST_CACHED_SLAB_BYTES: usize = 32 * 1024 * 1024;
+pub(super) const MAX_BUCKET_READS: usize = 8;
 const MAX_UNPACKING: usize = 8;
 const UNUSED_SLAB_LIFETIME: Duration = Duration::from_secs(60 * 60);
 const DOWNLOAD_JOIN_WINDOW: Duration = Duration::from_secs(5);
@@ -60,7 +61,7 @@ impl SlabReads {
     pub(crate) fn new(range_reads: bool) -> Self {
         Self {
             range_reads,
-            slots: Semaphore::new(8),
+            slots: Semaphore::new(MAX_BUCKET_READS),
             unpacking: Arc::new(Semaphore::new(MAX_UNPACKING)),
             directories: Lru::new(MAX_DIRECTORY_BYTES, MAX_DIRECTORIES),
             sealed: Lru::new(MAX_SEALED_BYTES, MAX_SEALED_SLABS),
