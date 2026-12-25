@@ -49,7 +49,7 @@ impl Native {
         self.sql(&query).await;
     }
 
-    fn blobs(&self) -> &scope_storage::MemoryBackend {
+    pub(super) fn blobs(&self) -> &scope_storage::MemoryBackend {
         &self.state.test_object_backend
     }
 

@@ -489,6 +489,7 @@ async fn negotiating_unrelated_history_does_not_read_file_contents() {
     let mut state = bridge.native.state.clone();
     assert_eq!(state.test_object_backend.object_count(), 1);
     state.object_backend = Arc::new(scope_storage::MemoryBackend::default());
+    state.slab_reads = Arc::new(crate::vcs::SlabReads::new(false));
     let app = router(state);
     let denied = app.clone().oneshot(request(member(), false)).await.unwrap();
     assert_eq!(denied.status(), StatusCode::NOT_FOUND);

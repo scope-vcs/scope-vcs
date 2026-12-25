@@ -1,5 +1,5 @@
 use super::*;
-use crate::vcs::{BlobPacks, TipIndex};
+use crate::vcs::{BlobPacks, SlabReads, TipIndex};
 
 impl ViewRepo {
     async fn listed(&self, bearer: Option<&str>, view: &str) -> String {
@@ -26,6 +26,7 @@ impl ViewRepo {
 fn without_contents(state: &AppState) -> AppState {
     let mut state = state.clone();
     state.object_backend = Arc::new(scope_storage::MemoryBackend::default());
+    state.slab_reads = Arc::new(SlabReads::new(false));
     state.blob_packs = Arc::new(BlobPacks::new(u64::MAX));
     state
 }

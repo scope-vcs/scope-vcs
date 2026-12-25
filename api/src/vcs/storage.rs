@@ -1,4 +1,4 @@
-pub(super) use super::slab_reads::open_slab;
+pub(super) use super::slab_reads::{SlabRead, open_slab};
 use super::{access::NativeRepo, objects::ZoneObjects};
 use crate::{
     error::ApiError,
@@ -319,6 +319,7 @@ pub(super) async fn delete_slab(state: &AppState, object_key: &str) {
 pub(super) async fn delete_stored_slab(state: &AppState, object_key: &str) -> Result<(), ApiError> {
     let started = Instant::now();
     let result = state.object_backend.delete(object_key).await;
+    state.slab_reads.forget(object_key);
     record_slab_io("native_delete", started, 0, result.is_ok());
     match result {
         Err(error) if error.kind() != BackendErrorKind::NotFound => Err(backend_error(error)),
@@ -439,7 +440,15 @@ pub(super) async fn load_objects(
     published_only: bool,
 ) -> Result<BTreeMap<ObjectId, Vec<u8>>, ApiError> {
     let source = (repo.incarnation(), repo.zones.as_slice());
-    load_zone_objects(state, source, ids, max_bytes, published_only).await
+    load_zone_objects(
+        state,
+        source,
+        ids,
+        max_bytes,
+        published_only,
+        SlabRead::Sparse,
+    )
+    .await
 }
 
 pub(super) async fn load_zone_objects(
@@ -448,6 +457,7 @@ pub(super) async fn load_zone_objects(
     ids: &[ObjectId],
     max_bytes: u64,
     published_only: bool,
+    read: SlabRead,
 ) -> Result<BTreeMap<ObjectId, Vec<u8>>, ApiError> {
     let stored = state
         .metadata
@@ -478,7 +488,7 @@ pub(super) async fn load_zone_objects(
     fetch_timing::slabs(located.slabs.len());
     let mut loaded = located.inline;
     let mut reads = stream::iter(located.slabs)
-        .map(|(slab, wanted)| async move { open_slab(state, repo, &slab, wanted, false).await })
+        .map(|(slab, wanted)| async move { open_slab(state, repo, &slab, wanted, read).await })
         .buffer_unordered(4);
     while let Some(objects) = reads.try_next().await? {
         loaded.extend(objects);

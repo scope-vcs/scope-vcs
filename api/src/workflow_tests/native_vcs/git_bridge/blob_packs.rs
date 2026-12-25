@@ -1,5 +1,5 @@
 use super::*;
-use crate::vcs::BlobPacks;
+use crate::vcs::{BlobPacks, SlabReads};
 
 async fn serve(state: &AppState, change: impl FnOnce(&mut AppState)) -> ViewRepo {
     let mut state = state.clone();
@@ -50,9 +50,18 @@ async fn warm_fetches_skip_storage_without_sharing_drafts_or_reclassified_files(
     })
     .await;
     unshared.clone_ok("private", Some(&owner), "unshared").await;
+    let slabs_only = serve(&state, |state| {
+        without_storage(state);
+        state.blob_packs = Arc::new(BlobPacks::new(0));
+    })
+    .await;
+    slabs_only
+        .clone_ok("private", Some(&owner), "slabs-only")
+        .await;
     let packs = unshared.state().blob_packs.clone();
     let uncached = serve(&state, |state| {
         without_storage(state);
+        state.slab_reads = Arc::new(SlabReads::new(false));
         state.blob_packs = packs;
     })
     .await;

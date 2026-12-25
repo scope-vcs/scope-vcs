@@ -216,7 +216,7 @@ impl StorageRuntime {
                 rollout: Arc::default(),
                 master_keys: Arc::new(native_vcs_key_ring(&[7; 32], |_| Ok(None)).unwrap()),
                 rotate_inline: false,
-                slab_range_reads: true,
+                slab_range_reads: false,
                 git_blob_pack_bytes: u64::MAX,
                 object_backend: object_backend.clone(),
                 history_window: NativeHistoryWindow::default(),

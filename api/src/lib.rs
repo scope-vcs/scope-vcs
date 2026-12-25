@@ -22,6 +22,7 @@ pub(crate) mod github;
 pub(crate) mod http;
 pub(crate) mod invite_mailer;
 mod languages;
+mod lru;
 pub(crate) mod media_grants;
 pub(crate) mod operation_analytics;
 pub(crate) mod persistence;

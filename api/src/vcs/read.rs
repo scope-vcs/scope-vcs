@@ -458,7 +458,14 @@ async fn slab_objects(
         slab_id: record.slab_id,
         object_key: record.object_key,
     };
-    storage::open_slab(state, repo.incarnation(), &slab, referenced, true).await
+    storage::open_slab(
+        state,
+        repo.incarnation(),
+        &slab,
+        referenced,
+        storage::SlabRead::Whole,
+    )
+    .await
 }
 
 pub(super) async fn objects(

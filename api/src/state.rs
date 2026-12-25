@@ -245,7 +245,7 @@ impl AppState {
             repo_events: RepoChangeBus::default(),
             dependency_cache: Arc::default(),
             main_checks: Arc::default(),
-            slab_reads: Arc::new(crate::vcs::SlabReads::new(true)),
+            slab_reads: Arc::new(crate::vcs::SlabReads::new(false)),
             blob_packs: Arc::new(crate::vcs::BlobPacks::new(u64::MAX)),
             request_tips: Arc::default(),
             data_dir: Arc::new(data_dir),
