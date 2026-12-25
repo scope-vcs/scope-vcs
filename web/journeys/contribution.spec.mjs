@@ -242,6 +242,12 @@ test('a merge of a head that moved is refused and the page shows the new head', 
   await review.click()
   const warning = revisions.getByRole('alert')
   await warning.waitFor()
+  await Promise.all([
+    page.waitForResponse((response) => serverFunctionName(response.request()).startsWith('loadActivity')),
+    cli.contributor.scope('request', 'edit', '--title', `${name} retitled`),
+  ])
+  await review.waitFor()
+  assert.equal(await warning.count(), 1)
   await review.click()
   await revisions.getByRole('button', { name: 'Reviewed on this device' }).waitFor()
   assert.equal(await warning.count(), 0)
