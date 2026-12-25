@@ -3,6 +3,7 @@ mod blob_packs;
 mod full_history;
 mod request_tips;
 mod restore;
+mod sealed_packs;
 mod shared_objects;
 mod stacks;
 

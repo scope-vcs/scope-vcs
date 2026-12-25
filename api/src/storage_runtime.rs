@@ -258,7 +258,13 @@ struct StorageRuntimeParts {
     media: MediaRuntime,
 }
 
-const STALE_GIT_DIRS: [&str; 4] = ["git-cache", "git-rx", "git-segments", "git-jobs"];
+const STALE_GIT_DIRS: [&str; 5] = [
+    "git-cache",
+    "git-rx",
+    "git-segments",
+    "git-jobs",
+    crate::vcs::GIT_EXPORT_DIR,
+];
 
 fn discard_stale_git_dirs(data_dir: &std::path::Path) {
     for name in STALE_GIT_DIRS {
