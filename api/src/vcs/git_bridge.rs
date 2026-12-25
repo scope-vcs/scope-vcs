@@ -2,6 +2,7 @@ use super::{
     access::{self, NativeRepo, request_actor_can_edit_ref},
     git_export::{self, RequestTip},
     objects::Uploads,
+    rebuild::read_unchanged,
     requests, write,
 };
 use crate::{
@@ -368,6 +369,14 @@ pub(crate) async fn export_for_read(
     reader: &NativeGitReader,
     wanted: GitRead,
 ) -> Result<ExportedRepo, ApiError> {
+    read_unchanged(state, &reader.repo, exported_read(state, reader, wanted)).await
+}
+
+async fn exported_read(
+    state: &AppState,
+    reader: &NativeGitReader,
+    wanted: GitRead,
+) -> Result<ExportedRepo, ApiError> {
     let viewer = (&reader.access, reader.viewer_user_id.as_deref());
     let repo = &reader.repo;
     let (wants, haves) = match wanted {
@@ -409,8 +418,11 @@ pub(crate) async fn list_for_push(
 ) -> Result<PushListing, ApiError> {
     fetch_timing::phase(Phase::Metadata);
     let viewer = (&pusher.access, Some(pusher.user_id.as_str()));
-    let tips = request_tips(state, &pusher.repo, viewer, &RequestRefs::Editable).await?;
-    git_export::list_push_refs(state, &pusher.repo, tips).await
+    read_unchanged(state, &pusher.repo, async {
+        let tips = request_tips(state, &pusher.repo, viewer, &RequestRefs::Editable).await?;
+        git_export::list_push_refs(state, &pusher.repo, tips).await
+    })
+    .await
 }
 
 pub(crate) async fn export_for_push(
@@ -419,7 +431,8 @@ pub(crate) async fn export_for_push(
     wanted: (&RequestRefs, Option<&[String]>),
 ) -> Result<ExportedRepo, ApiError> {
     let viewer = (&pusher.access, Some(pusher.user_id.as_str()));
-    export_with_requests(state, &pusher.repo, viewer, wanted).await
+    let exported = export_with_requests(state, &pusher.repo, viewer, wanted);
+    read_unchanged(state, &pusher.repo, exported).await
 }
 
 pub(crate) async fn push_main(

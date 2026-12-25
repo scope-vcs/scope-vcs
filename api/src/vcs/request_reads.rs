@@ -72,6 +72,13 @@ impl<'a> Reader<'a> {
         })
     }
 
+    async fn unchanged<T>(
+        &self,
+        read: impl Future<Output = Result<T, ApiError>>,
+    ) -> Result<T, ApiError> {
+        rebuild::read_unchanged(self.state, &self.repo, read).await
+    }
+
     async fn revision(
         &self,
         revision: &RequestRevision,
@@ -242,13 +249,23 @@ pub(crate) async fn list_revisions(
     request: &Request,
     selection: RequestRevisionSelection,
 ) -> Result<RequestRevisionList, ApiError> {
+    let reader = Reader::open(state, policy, request)?;
+    reader.unchanged(revision_list(&reader, selection)).await
+}
+
+async fn revision_list(
+    reader: &Reader<'_>,
+    selection: RequestRevisionSelection,
+) -> Result<RequestRevisionList, ApiError> {
+    let (policy, request) = (reader.policy, reader.request);
     if selection.commit.is_some() && selection.revision.is_none() {
         return Err(ApiError::bad_request(
             "a request commit selection also needs its revision",
         ));
     }
     let mode = selected_mode(selection.comparison, selection.commit.is_some())?;
-    let window = state
+    let window = reader
+        .state
         .metadata
         .requests()
         .request_revision_window(
@@ -260,7 +277,6 @@ pub(crate) async fn list_revisions(
     let review_revision_id =
         select_request_review_revision(&window.revisions, selection.revision.as_deref())?
             .map(|revision| revision.id.clone());
-    let reader = Reader::open(state, policy, request)?;
     let reads_full = policy.context.access.reads_full_view(&policy.context.views);
     let mut comparison = None;
     let mut revisions = Vec::with_capacity(window.revisions.len());
@@ -408,6 +424,16 @@ pub(crate) async fn commit_visible(
     commit_oid: &str,
 ) -> Result<bool, ApiError> {
     let reader = Reader::open(state, policy, request)?;
+    reader
+        .unchanged(shows_commit(&reader, revision, commit_oid))
+        .await
+}
+
+async fn shows_commit(
+    reader: &Reader<'_>,
+    revision: &RequestRevision,
+    commit_oid: &str,
+) -> Result<bool, ApiError> {
     let Some(native) = reader
         .revision(revision)
         .await?
@@ -446,6 +472,14 @@ pub(crate) async fn anchor_texts(
     targets: &[AnchorTarget<'_>],
 ) -> Result<Vec<AnchorText>, ApiError> {
     let reader = Reader::open(state, policy, request)?;
+    reader.unchanged(texts_at(&reader, revision, targets)).await
+}
+
+async fn texts_at(
+    reader: &Reader<'_>,
+    revision: &RequestRevision,
+    targets: &[AnchorTarget<'_>],
+) -> Result<Vec<AnchorText>, ApiError> {
     let Some(native) = reader.revision(revision).await? else {
         return Ok(vec![None; targets.len()]);
     };
@@ -486,6 +520,17 @@ pub(crate) async fn changed_file(
     path: &ScopePath,
 ) -> Result<Option<ReviewFileDiffResponse>, ApiError> {
     let reader = Reader::open(state, policy, request)?;
+    reader
+        .unchanged(file_change(&reader, revision, range, path))
+        .await
+}
+
+async fn file_change(
+    reader: &Reader<'_>,
+    revision: &RequestRevision,
+    range: RequestDiffRange,
+    path: &ScopePath,
+) -> Result<Option<ReviewFileDiffResponse>, ApiError> {
     let Some(native) = reader.revision(revision).await? else {
         return match range {
             RequestDiffRange::Commit(_) => Err(commit_not_found()),
@@ -538,16 +583,19 @@ pub(crate) async fn changed_file(
 type Tree = BTreeMap<ScopePath, (ZoneId, ZoneEntry)>;
 type Reading<'a> = (&'a ViewId, &'a Request, &'a RequestRevision);
 
+fn reading_repo(policy: &RepositoryReadPolicy, reader: &ViewId) -> NativeRepo {
+    NativeRepo::from_record(&policy.context.record, policy.repo_config.clone(), reader)
+}
+
 async fn tree(
     state: &AppState,
     policy: &RepositoryReadPolicy,
+    repo: &NativeRepo,
     (reader, request, revision): Reading<'_>,
     only: Option<&ScopePath>,
-) -> Result<(NativeRepo, Tree), ApiError> {
-    let record = &policy.context.record;
+) -> Result<Tree, ApiError> {
     let config = &policy.repo_config;
-    let repo = NativeRepo::from_record(record, config.clone(), reader);
-    rebuild::ensure_current_policy(state, &repo).await?;
+    rebuild::ensure_current_policy(state, repo).await?;
     let store = state.metadata.native_vcs();
     let native = store
         .request_revision(&request.id, &revision.id)
@@ -588,7 +636,7 @@ async fn tree(
     tree.retain(|path, (zone, _)| {
         views.shows(reader, path, zone) && views.shows(reader, path, &config.label_for_path(path))
     });
-    Ok((repo, tree))
+    Ok(tree)
 }
 
 pub(crate) async fn files(
@@ -596,7 +644,9 @@ pub(crate) async fn files(
     policy: &RepositoryReadPolicy,
     reading: Reading<'_>,
 ) -> Result<Vec<RepoFileResponse>, ApiError> {
-    let (_, tree) = tree(state, policy, reading, None).await?;
+    let repo = reading_repo(policy, reading.0);
+    let tree = tree(state, policy, &repo, reading, None);
+    let tree = rebuild::read_unchanged(state, &repo, tree).await?;
     if tree.len() > MAX_REQUEST_INSPECTION_PATHS {
         return Err(ApiError::infrastructure_unavailable(
             "request tree exceeds its path budget",
@@ -619,14 +669,26 @@ pub(crate) async fn file(
     reading: Reading<'_>,
     path: &ScopePath,
 ) -> Result<RepoFileContentResponse, ApiError> {
-    let (repo, mut tree) = tree(state, policy, reading, Some(path)).await?;
+    let repo = reading_repo(policy, reading.0);
+    let content = content_of(state, policy, &repo, reading, path);
+    rebuild::read_unchanged(state, &repo, content).await
+}
+
+async fn content_of(
+    state: &AppState,
+    policy: &RepositoryReadPolicy,
+    repo: &NativeRepo,
+    reading: Reading<'_>,
+    path: &ScopePath,
+) -> Result<RepoFileContentResponse, ApiError> {
+    let mut tree = tree(state, policy, repo, reading, Some(path)).await?;
     let (zone, entry) = tree
         .remove(path)
         .ok_or_else(|| ApiError::not_found("file not found"))?;
     Ok(RepoFileContentResponse {
         path: path.as_str().to_string(),
         oid: entry.object_id.to_hex(),
-        content: rendered(state, &repo, (&zone, &entry), false).await?,
+        content: rendered(state, repo, (&zone, &entry), false).await?,
         label: policy.repo_config.label_for_path(path).into(),
         size_bytes: entry.size_bytes,
     })

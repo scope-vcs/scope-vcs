@@ -58,10 +58,36 @@ impl From<PostgresError> for RebuildError {
     }
 }
 
+async fn ensure_unchanged(state: &AppState, repo: &NativeRepo) -> Result<(), ApiError> {
+    Ok(state
+        .metadata
+        .native_vcs()
+        .ensure_repository_unchanged(&repo.repo_id, &repo.incarnation_id, &repo.policy_digest)
+        .await?)
+}
+
+pub(super) async fn read_unchanged<T>(
+    state: &AppState,
+    repo: &NativeRepo,
+    read: impl Future<Output = Result<T, ApiError>>,
+) -> Result<T, ApiError> {
+    let read = read.await;
+    ensure_unchanged(state, repo).await?;
+    read
+}
+
 pub(super) async fn ensure_current_policy(
     state: &AppState,
     repo: &NativeRepo,
 ) -> Result<(), ApiError> {
+    let rebuilt = rebuild_misplaced(state, repo).await;
+    if rebuilt.is_err() {
+        ensure_unchanged(state, repo).await?;
+    }
+    rebuilt
+}
+
+async fn rebuild_misplaced(state: &AppState, repo: &NativeRepo) -> Result<(), ApiError> {
     if misplaced_paths(state, repo).await?.is_empty() {
         return Ok(());
     }
