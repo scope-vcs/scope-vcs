@@ -1,4 +1,5 @@
 use super::*;
+use crate::background_work::BackgroundWork;
 use axum::{Json, Router, extract::State, response::IntoResponse, routing::get};
 use std::sync::{
     Mutex,
@@ -51,8 +52,18 @@ impl MockJwksServer {
         self.state.response.lock().unwrap().keys = keys;
     }
 
+    fn stop_answering(&self) {
+        self.state.response.lock().unwrap().delay = Duration::MAX;
+    }
+
     fn request_count(&self) -> usize {
         self.state.requests.load(Ordering::SeqCst)
+    }
+
+    async fn wait_for_requests(&self, count: usize) {
+        while self.request_count() < count {
+            tokio::task::yield_now().await;
+        }
     }
 }
 
@@ -272,6 +283,112 @@ async fn clerk_verifier_stops_trusting_a_removed_key_after_freshness_expires() {
 
     assert_eq!(error.kind, crate::error::ErrorKind::Unauthorized);
     assert_eq!(server.request_count(), 2);
+}
+
+#[tokio::test]
+async fn background_refresh_fetches_clerk_keys_before_any_caller_and_never_blocks_one() {
+    let server = MockJwksServer::start(test_jwks()).await;
+    let mut state = AppState::test_state();
+    state.clerk = verifier_for(&server, Duration::from_secs(60), Duration::ZERO);
+    let current_token = token_signed_with("test-key");
+
+    let mut work = BackgroundWork::new(&state);
+    work.start_clerk_key_refresh();
+    while !state.clerk.has_keys_for_tests() {
+        tokio::task::yield_now().await;
+    }
+    state.clerk.verify(&current_token).await.unwrap();
+    assert_eq!(server.request_count(), 1);
+    work.shutdown().await;
+
+    server.stop_answering();
+    let verifier = state.clerk.clone();
+    let refresh = tokio::spawn(async move { verifier.refresh_signing_keys().await });
+    server.wait_for_requests(2).await;
+    let callers = std::iter::repeat_with(|| state.clerk.verify(&current_token)).take(20);
+    for identity in futures_util::future::join_all(callers).await {
+        assert_eq!(identity.unwrap().subject, TEST_CLERK_USER_ID);
+    }
+    assert!(!refresh.is_finished());
+    assert_eq!(server.request_count(), 2);
+    refresh.abort();
+}
+
+#[tokio::test]
+async fn a_background_refresh_never_turns_a_caller_away() {
+    let server = MockJwksServer::start(test_jwks()).await;
+    let verifier = verifier_for(&server, Duration::from_secs(60), Duration::from_secs(60));
+
+    server.respond_with(None);
+    verifier.refresh_signing_keys().await.unwrap_err();
+    server.respond_with(Some(test_jwks()));
+    verifier
+        .verify(&token_signed_with("test-key"))
+        .await
+        .unwrap();
+
+    verifier.refresh_signing_keys().await.unwrap();
+    server.respond_with(Some(rotated_jwks()));
+    verifier
+        .verify(&token_signed_with("rotated-key"))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn shutdown_does_not_wait_for_a_silent_clerk() {
+    let server = MockJwksServer::start(test_jwks()).await;
+    server.stop_answering();
+    let mut state = AppState::test_state();
+    state.clerk = verifier_for(&server, Duration::from_secs(60), Duration::ZERO);
+
+    let mut work = BackgroundWork::new(&state);
+    work.start_clerk_key_refresh();
+    server.wait_for_requests(1).await;
+    tokio::time::timeout(Duration::from_secs(1), work.shutdown())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn background_refresh_stops_trusting_a_removed_key_within_its_freshness_window() {
+    let server = MockJwksServer::start(test_jwks()).await;
+    let verifier = verifier_for(&server, Duration::from_secs(60), Duration::ZERO);
+    verifier
+        .verify(&token_signed_with("test-key"))
+        .await
+        .unwrap();
+
+    server.respond_with(Some(rotated_jwks()));
+    verifier.refresh_signing_keys().await.unwrap();
+
+    let error = verifier
+        .verify(&token_signed_with("test-key"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind, crate::error::ErrorKind::Unauthorized);
+    verifier
+        .verify(&token_signed_with("rotated-key"))
+        .await
+        .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn failing_refreshes_keep_a_key_trusted_for_at_most_ten_minutes() {
+    let issuer = Some(TEST_CLERK_ISSUER.to_string());
+    let verifier = ClerkVerifier::new_with_policy(issuer, None, test_clerk_policy());
+    verifier.cache_jwks_for_tests(test_jwks());
+    let old_token = token_signed_with("test-key");
+
+    for _ in 0..599 {
+        tokio::time::advance(Duration::from_secs(1)).await;
+        verifier.refresh_signing_keys().await.unwrap_err();
+        verifier.verify(&old_token).await.unwrap();
+    }
+    tokio::time::advance(Duration::from_secs(1)).await;
+
+    let error = verifier.verify(&old_token).await.unwrap_err();
+    assert_eq!(error.kind, crate::error::ErrorKind::ServiceUnavailable);
 }
 
 fn token_without_required_claims() -> String {
