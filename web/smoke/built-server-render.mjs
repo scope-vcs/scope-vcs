@@ -26,7 +26,6 @@ const PAGES = {
   Runs: { path: '/acme/app/runs', carries: 'theme' },
   Settings: { path: '/acme/app/settings', carries: 'theme' },
 }
-const RENDERED = (viewer) => viewer === null
 const SIGN_IN_TOKEN = /eyJ[\w-]+\.eyJ[\w-]+\.[\w-]+/
 const marks = (html) => new Set(html.match(/MARK-\w+-\w+-MARK/g))
 const carried = (html, resource) => new RegExp(`\\b${resource}:\\$R\\[`).test(html)
@@ -36,7 +35,7 @@ async function visit(viewer, path) {
   const who = `${viewer ?? 'signed out'} at ${path}`
   assert.doesNotMatch(page.html, SIGN_IN_TOKEN, who)
   const named = new Set([...page.html.matchAll(/\bviewerId:(null|"[^"]*")/g)].map(([, id]) => JSON.parse(id)))
-  assert.deepEqual([...named], named.size > 0 && RENDERED(viewer) ? [viewer] : [], `${who} is attributed to someone else`)
+  assert.deepEqual([...named], named.size > 0 ? [viewer] : [], `${who} is attributed to someone else`)
   const leftToBrowser = /\bssr:!1\b/.test(page.html)
   if (leftToBrowser) assert.deepEqual([...named, ...marks(page.html)], [], `${who} is left to the browser but holds data`)
   assert.equal(page.headers.get('cache-control'), leftToBrowser ? null : 'private, no-cache', who)
@@ -47,8 +46,7 @@ async function visit(viewer, path) {
 
 for (const [name, { path, carries }] of Object.entries(PAGES)) {
   test(`${name} pages rendered at the same time hold only their own viewer's data`, async () => {
-    const expected = VISITORS.filter(({ viewer }) => RENDERED(viewer))
-    stack.calls.expect(expected.length)
+    stack.calls.expect(VISITORS.length)
     const filled = new Set()
     for (let round = 0; round < 3; round++) {
       await Promise.all(VISITORS.map(async (visitor) => {
@@ -59,7 +57,7 @@ for (const [name, { path, carries }] of Object.entries(PAGES)) {
         if (named.size > 0 && carried(html, 'theme') && carried(html, carries)) filled.add(visitor)
       }))
     }
-    assert.deepEqual(filled, new Set(expected))
+    assert.deepEqual(filled, new Set(VISITORS))
     assert.deepEqual([...stack.unknown], [])
   })
 }

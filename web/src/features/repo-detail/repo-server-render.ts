@@ -9,8 +9,8 @@ export const startRepoServerRender = createIsomorphicFn()
     const chosen = process.env.SCOPE_RENDER_REPO_PAGES?.trim().toLowerCase()
     if (chosen && chosen !== 'server') return false
     const { userId } = await auth()
-    if (userId !== null || browserClaimsSession(getCookies())) return false
-    activateViewer(null)
+    if (userId === null && browserClaimsSession(getCookies())) return false
+    activateViewer(userId)
     endLoadsWithPage(getRequest().signal)
     return true
   })
