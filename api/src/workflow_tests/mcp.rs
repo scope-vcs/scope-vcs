@@ -1,10 +1,13 @@
 use super::*;
 use crate::{
+    auth::agent::verified_agent_token,
     clerk_backend::{ClerkOAuthAccessToken, ClerkOAuthTokenCheck},
     config::public_mcp_resource,
 };
+use axum::response::IntoResponse;
 use scope_api_contract::routes;
 use serde_json::{Value, json};
+use std::time::Duration;
 
 const OWNER_AGENT: &str = "Bearer oat_owner";
 const OUTSIDER_AGENT: &str = "Bearer oat_outsider";
@@ -48,8 +51,9 @@ fn grant_until(
     audience: &str,
     expires_at_unix: Option<u64>,
 ) {
-    scripted_clerk(state).oauth_tokens.lock().unwrap().insert(
-        bearer.trim_start_matches("Bearer ").to_string(),
+    script_clerk_answer(
+        state,
+        bearer,
         ClerkOAuthTokenCheck::Active(ClerkOAuthAccessToken {
             subject: subject.to_string(),
             scopes: scopes.iter().map(|scope| scope.to_string()).collect(),
@@ -57,6 +61,20 @@ fn grant_until(
             expires_at_unix,
         }),
     );
+}
+
+fn script_clerk_answer(state: &AppState, bearer: &str, answer: ClerkOAuthTokenCheck) {
+    scripted_clerk(state)
+        .oauth_tokens
+        .lock()
+        .unwrap()
+        .insert(bearer.trim_start_matches("Bearer ").to_string(), answer);
+}
+
+async fn pass_time(duration: Duration) {
+    tokio::time::pause();
+    tokio::time::advance(duration).await;
+    tokio::time::resume();
 }
 
 async fn rpc(app: &axum::Router, bearer: Option<&str>, body: Value) -> Response {
@@ -159,6 +177,109 @@ async fn only_active_agent_tokens_issued_for_this_endpoint_reach_the_tools() {
         listed["result"]["structuredContent"]["repositories"][0]["name"],
         "repo"
     );
+}
+
+#[tokio::test]
+async fn a_verified_agent_token_is_checked_with_clerk_again_after_five_minutes() {
+    const OUTAGE_AGENT: &str = "Bearer oat_outage";
+    let (state, app) = signed_in_app().await;
+    let resource = public_mcp_resource().unwrap();
+    let list = async |agent: &str| {
+        rpc(&app, Some(agent), legacy_call("repo_list", json!({})))
+            .await
+            .status()
+    };
+    for agent in [OWNER_AGENT, OUTAGE_AGENT] {
+        grant(&state, agent, TEST_CLERK_USER_ID, &["read"], &resource);
+        assert_eq!(list(agent).await, StatusCode::OK);
+    }
+    script_clerk_answer(&state, OWNER_AGENT, ClerkOAuthTokenCheck::Inactive);
+    script_clerk_answer(
+        &state,
+        OUTAGE_AGENT,
+        ClerkOAuthTokenCheck::Unavailable("Clerk answered 503".into()),
+    );
+
+    pass_time(Duration::from_secs(290)).await;
+    for agent in [OWNER_AGENT, OUTAGE_AGENT] {
+        assert_eq!(list(agent).await, StatusCode::OK, "{agent}");
+    }
+
+    pass_time(Duration::from_secs(10)).await;
+    assert_eq!(list(OWNER_AGENT).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(list(OUTAGE_AGENT).await, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn a_remembered_agent_token_is_refused_once_it_expires() {
+    let state = AppState::test_state();
+    let now = unix_now();
+    grant_until(
+        &state,
+        OWNER_AGENT,
+        TEST_CLERK_USER_ID,
+        &["read"],
+        "resource",
+        Some(now + 60),
+    );
+    let token = OWNER_AGENT.trim_start_matches("Bearer ");
+    verified_agent_token(&state, token, now).await.unwrap();
+    script_clerk_answer(&state, OWNER_AGENT, ClerkOAuthTokenCheck::Inactive);
+
+    verified_agent_token(&state, token, now + 59).await.unwrap();
+    let expired = verified_agent_token(&state, token, now + 60).await;
+    assert_eq!(
+        expired.unwrap_err().into_response().status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn a_deleted_account_loses_its_sessions_and_remembered_agent_token() {
+    let (state, app) = signed_in_app().await;
+    let resource = public_mcp_resource().unwrap();
+    let cli = cli_bearer(&app).await;
+    let session = async |bearer: &str| app.get("/v1/session", bearer).await.status();
+    let list = async |agent: &str| {
+        rpc(&app, Some(agent), legacy_call("repo_list", json!({})))
+            .await
+            .status()
+    };
+    grant(
+        &state,
+        OWNER_AGENT,
+        TEST_CLERK_USER_ID,
+        &["read"],
+        &resource,
+    );
+    grant(&state, OUTSIDER_AGENT, OUTSIDER_ID, &["read"], &resource);
+    assert_eq!(list(OUTSIDER_AGENT).await, StatusCode::OK);
+    app.delete(
+        "/v1/account",
+        &bearer_header_for(OUTSIDER_ID, OUTSIDER_EMAIL),
+    )
+    .expect_status(StatusCode::NO_CONTENT)
+    .await;
+    assert_eq!(list(OUTSIDER_AGENT).await, StatusCode::UNAUTHORIZED);
+
+    for bearer in [&cli, &bearer_header()] {
+        assert_eq!(session(bearer).await, StatusCode::OK);
+    }
+    assert_eq!(list(OWNER_AGENT).await, StatusCode::OK);
+    let deleted_without_an_invalidation = state
+        .metadata
+        .auth()
+        .delete_account(&test_owner_id(), unix_now())
+        .await;
+    deleted_without_an_invalidation.unwrap();
+    assert_eq!(list(OWNER_AGENT).await, StatusCode::OK);
+    assert_eq!(session(&cli).await, StatusCode::OK);
+
+    pass_time(Duration::from_secs(15)).await;
+    for bearer in [&cli, &bearer_header()] {
+        assert_eq!(session(bearer).await, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(list(OWNER_AGENT).await, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
