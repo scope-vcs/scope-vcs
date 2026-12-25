@@ -156,7 +156,7 @@ async fn editable_requests(
 pub(crate) enum RequestRefs {
     Skip,
     Every,
-    Editable,
+    Editable { also: BTreeSet<String> },
     Prefixed(BTreeSet<String>),
     Named(BTreeSet<String>),
 }
@@ -211,6 +211,14 @@ impl RequestRefs {
         })
     }
 
+    pub(crate) fn with_editable(self) -> Self {
+        let also = match self {
+            Self::Named(branches) => branches,
+            Self::Skip | Self::Every | Self::Editable { .. } | Self::Prefixed(_) => BTreeSet::new(),
+        };
+        Self::Editable { also }
+    }
+
     fn selects(&self, request: &Request, editable: &BTreeSet<String>) -> bool {
         let Some(change) = request.change.as_ref() else {
             return false;
@@ -219,7 +227,7 @@ impl RequestRefs {
         match self {
             Self::Skip => false,
             Self::Every => true,
-            Self::Editable => editable.contains(&request.id),
+            Self::Editable { also } => editable.contains(&request.id) || also.contains(branch),
             Self::Prefixed(prefixes) => {
                 let git_ref = format!("{REQUEST_GIT_REF_PREFIX}{branch}");
                 prefixes
@@ -298,11 +306,13 @@ async fn request_tips(
         return Ok(Vec::new());
     }
     let editable = match (refs, user_id) {
-        (RequestRefs::Editable, Some(user_id)) => editable_requests(state, repo, access, user_id)
-            .await?
-            .into_iter()
-            .map(|request| request.id)
-            .collect(),
+        (RequestRefs::Editable { .. }, Some(user_id)) => {
+            editable_requests(state, repo, access, user_id)
+                .await?
+                .into_iter()
+                .map(|request| request.id)
+                .collect()
+        }
         _ => BTreeSet::new(),
     };
     let readable = readable_requests(state, repo, access, user_id).await?;
@@ -419,7 +429,13 @@ pub(crate) async fn list_for_push(
     fetch_timing::phase(Phase::Metadata);
     let viewer = (&pusher.access, Some(pusher.user_id.as_str()));
     read_unchanged(state, &pusher.repo, async {
-        let tips = request_tips(state, &pusher.repo, viewer, &RequestRefs::Editable).await?;
+        let tips = request_tips(
+            state,
+            &pusher.repo,
+            viewer,
+            &RequestRefs::Skip.with_editable(),
+        )
+        .await?;
         git_export::list_push_refs(state, &pusher.repo, tips).await
     })
     .await

@@ -125,7 +125,7 @@ pub(super) async fn receive_pack(
     state: &AppState,
     run: ReceivePackRun<'_>,
     body: Body,
-) -> Result<CgiResponse, ApiError> {
+) -> Result<Option<CgiResponse>, ApiError> {
     let clock = state.runtime_budgets.git_transfer_limits().start();
     let ReceivePackRun {
         staging_repo,
@@ -233,17 +233,20 @@ pub(super) async fn receive_pack(
     process_group.disarm();
     record_git_exit(&git_span, output.status);
     if !output.status.success() {
-        return Err(ApiError::infrastructure_unavailable(format!(
-            "git http-backend failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let failure = format!("git http-backend failed: {}", stderr.trim());
+        if output.status.code().is_none() {
+            return Err(ApiError::infrastructure_unavailable(failure));
+        }
+        tracing::warn!(failure, "Git gave up on a push without a report");
+        return Ok(None);
     }
     tracing::info!(
         request_bytes,
         receive_ms = receive_started.elapsed().as_millis(),
         "streamed Git receive-pack body"
     );
-    CgiResponse::parse(output.stdout)
+    CgiResponse::parse(output.stdout).map(Some)
 }
 
 async fn read_git_pipe(mut pipe: impl tokio::io::AsyncRead + Unpin) -> std::io::Result<Vec<u8>> {
