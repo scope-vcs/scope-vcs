@@ -17,9 +17,9 @@ use scope_domain::{
     views::ViewId,
 };
 use sea_orm::{
-    ColumnTrait, Condition, ConnectionTrait, DatabaseTransaction, EntityTrait, IntoActiveModel,
-    QueryFilter, TransactionTrait,
-    sea_query::{OnConflict, Query},
+    ColumnTrait, Condition, ConnectionTrait, DatabaseTransaction, EntityTrait, ExprTrait,
+    IntoActiveModel, QueryFilter, TransactionTrait,
+    sea_query::{Expr, OnConflict, Query, SimpleExpr},
 };
 
 #[derive(Clone, Debug)]
@@ -280,22 +280,7 @@ impl RequestStore {
         request_id: &str,
         tested_oid: &str,
     ) -> Result<Option<RequestCheckEvaluation>, PostgresError> {
-        use entities::request_check_evaluation::{Column, Entity, Model};
-        Entity::find()
-            .filter(Column::RequestId.eq(request_id))
-            .filter(Column::TestedOid.eq(tested_oid))
-            .filter(
-                Column::Id.in_subquery(
-                    Query::select()
-                        .column(entities::request::Column::CurrentCheckEvaluationId)
-                        .from(entities::request::Entity)
-                        .to_owned(),
-                ),
-            )
-            .one(self.db.as_ref())
-            .await?
-            .map(Model::try_into_domain)
-            .transpose()
+        evaluation_testing(self.db.as_ref(), request_id, tested_oid).await
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "request_check_results"))]
@@ -312,26 +297,61 @@ impl RequestStore {
         &self,
         heads: &[(String, String)],
     ) -> Result<Vec<RequestCheckEvaluation>, PostgresError> {
-        use entities::request_check_evaluation::{Column, Entity, Model};
-        if heads.is_empty() {
-            return Ok(Vec::new());
-        }
-        Entity::find()
-            .filter(head_pairs_condition(heads))
-            .filter(
-                Column::Id.in_subquery(
-                    Query::select()
-                        .column(entities::request::Column::CurrentCheckEvaluationId)
-                        .from(entities::request::Entity)
-                        .to_owned(),
-                ),
-            )
-            .all(self.db.as_ref())
-            .await?
-            .into_iter()
-            .map(Model::try_into_domain)
-            .collect()
+        evaluations_for_heads(self.db.as_ref(), heads).await
     }
+}
+
+async fn evaluation_testing<C: ConnectionTrait>(
+    conn: &C,
+    request_id: &str,
+    tested_oid: &str,
+) -> Result<Option<RequestCheckEvaluation>, PostgresError> {
+    use entities::request_check_evaluation::{Column, Entity, Model};
+    Entity::find()
+        .filter(Column::RequestId.eq(request_id))
+        .filter(Column::TestedOid.eq(tested_oid))
+        .filter(is_current_evaluation())
+        .one(conn)
+        .await?
+        .map(Model::try_into_domain)
+        .transpose()
+}
+
+async fn evaluations_for_heads<C: ConnectionTrait>(
+    conn: &C,
+    heads: &[(String, String)],
+) -> Result<Vec<RequestCheckEvaluation>, PostgresError> {
+    use entities::request_check_evaluation::{Entity, Model};
+    if heads.is_empty() {
+        return Ok(Vec::new());
+    }
+    Entity::find()
+        .filter(head_pairs_condition(heads))
+        .filter(is_current_evaluation())
+        .all(conn)
+        .await?
+        .into_iter()
+        .map(Model::try_into_domain)
+        .collect()
+}
+
+fn is_current_evaluation() -> SimpleExpr {
+    use entities::request::{Column, Entity};
+    use entities::request_check_evaluation as evaluation;
+    Expr::exists(
+        Query::select()
+            .expr(Expr::val(1))
+            .from(Entity)
+            .and_where(
+                Expr::col((Entity, Column::Id))
+                    .equals((evaluation::Entity, evaluation::Column::RequestId)),
+            )
+            .and_where(
+                Expr::col((Entity, Column::CurrentCheckEvaluationId))
+                    .equals((evaluation::Entity, evaluation::Column::Id)),
+            )
+            .to_owned(),
+    )
 }
 
 fn head_pairs_condition(heads: &[(String, String)]) -> Condition {
@@ -550,3 +570,6 @@ pub(super) async fn clear_current_evaluation(
     )
     .await
 }
+
+#[cfg(test)]
+mod tests;
