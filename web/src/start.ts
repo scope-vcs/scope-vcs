@@ -1,5 +1,6 @@
 import { forceSignedOut, signedOutPublishableKey } from '@/auth-mode'
 import { fetchServerFunction } from '@/lib/stale-build'
+import { keepClerkKeysFresh } from '@/server/clerk-key-refresh'
 import { publicRequestOrigin } from '@/server/public-origin'
 import { serverFunctionFailureResponse } from '@/server/server-function-failure'
 import { clerkMiddleware } from '@clerk/tanstack-react-start/server'
@@ -36,6 +37,11 @@ const serverFunctionFailureMiddleware = createMiddleware({ type: 'function' }).s
   }
 })
 
+const clerkKeyRefreshMiddleware = createMiddleware().server(({ next }) => {
+  keepClerkKeysFresh()
+  return next()
+})
+
 function isServerFunctionRequest() {
   const context: unknown = getGlobalStartContext()
   return typeof context === 'object' && context !== null
@@ -48,7 +54,7 @@ export const startInstance = createStart(() => {
     requestMiddleware: [
       serverFunctionRequestFailureMiddleware,
       serverFunctionCsrfMiddleware,
-      forceSignedOut ? signedOutAuthMiddleware : clerkMiddleware(),
+      ...(forceSignedOut ? [signedOutAuthMiddleware] : [clerkKeyRefreshMiddleware, clerkMiddleware()]),
     ],
     serverFns: { fetch: fetchServerFunction },
   }
