@@ -260,3 +260,104 @@ async fn stacked_carriers_descend_from_the_tested_parent_when_edits_overlap() {
     assert_eq!(fake.branch_head(&bottom.branch()), None);
     assert_eq!(fake.branch_head(&middle.branch()), Some(queued));
 }
+
+async fn queue_check_deliveries(state: &AppState, name: &str, commits: &[String], count: usize) {
+    for delivery in 0..count {
+        let body = serde_json::json!({
+            "action": "completed",
+            "repository": { "id": GITHUB_REPOSITORY_ID },
+            "check_run": { "id": 1, "head_sha": commits[delivery % commits.len()] },
+        });
+        let id = format!("{name}-{delivery}");
+        queue_webhook(state, &id, "check_run", body, WEBHOOK_SECRET).await;
+    }
+}
+
+async fn process_deliveries(state: &AppState, at_unix: u64) -> usize {
+    let pass = github::webhook_deliveries::process_due_github_deliveries(state, || Ok(at_unix));
+    let pass = tokio::time::timeout(std::time::Duration::from_secs(5), pass);
+    pass.await.expect("the reads run at the same time").unwrap()
+}
+
+async fn wait_for_reads(fake: &FakeGitHub, count: usize) {
+    while fake.check_run_reads.load(Ordering::SeqCst) < count {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+}
+
+fn answer_together(fake: &FakeGitHub, count: usize) -> Arc<tokio::sync::Barrier> {
+    let together = Arc::new(tokio::sync::Barrier::new(count));
+    *fake.check_runs_answer_together.lock().unwrap() = Some(together.clone());
+    together
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_burst_of_deliveries_survives_a_restart_a_failed_read_and_a_rate_limit() {
+    let first = owner_request(&[REQUIRED_CHECK]).await;
+    let (state, fake) = (&first.state, &first.fake);
+    let (native, author) = (first.native.clone(), ("private", owner()));
+    let second = OwnerRequest::start(native, fake.clone(), author, "second").await;
+    second.revise_files(&[("/second.txt", b"second\n")]).await;
+    first.native.submit(&owner(), &second.request_id).await;
+    let commits = [
+        first.report(&[(1, REQUIRED_CHECK, Some("success"))]).await,
+        second.report(&[(2, REQUIRED_CHECK, Some("success"))]).await,
+    ];
+    queue_check_deliveries(state, "burst", &commits, 6).await;
+    let reads = || fake.check_run_reads.load(Ordering::SeqCst);
+    let now = unix_now();
+
+    answer_together(fake, 3);
+    tokio::select! {
+        _ = process_deliveries(state, now) => panic!("GitHub has not answered yet"),
+        () = wait_for_reads(fake, 2) => {}
+    }
+
+    answer_together(fake, 2);
+    let (after_lease, reset) = (now + 10 * 60, now + 20 * 60);
+    *fake.check_runs_limited_until.lock().unwrap() = Some(reset);
+    assert_eq!(process_deliveries(state, after_lease).await, 6);
+    assert_eq!(process_deliveries(state, reset - 1).await, 0);
+    assert_eq!(reads(), 4);
+    assert_eq!(first.checks().await["outcome"], "pending");
+
+    *fake.check_runs_limited_until.lock().unwrap() = None;
+    *fake.unreadable_commit.lock().unwrap() = Some(commits[1].clone());
+    fake.client_clock_unix.store(reset, Ordering::SeqCst);
+    assert_eq!(process_deliveries(state, reset).await, 6);
+    assert_eq!(reads(), 6);
+    assert_eq!(first.checks().await["outcome"], "clear");
+    assert_eq!(second.checks().await["outcome"], "pending");
+
+    *fake.check_runs_answer_together.lock().unwrap() = None;
+    *fake.unreadable_commit.lock().unwrap() = None;
+    assert_eq!(process_deliveries(state, reset + 60 * 60).await, 3);
+    assert_eq!(reads(), 7);
+    assert_eq!(second.checks().await["outcome"], "clear");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_that_arrives_late_does_not_undo_a_newer_one() {
+    let request = owner_request(&[REQUIRED_CHECK]).await;
+    let (state, fake) = (&request.state, &request.fake);
+    let commit = [request.report(&[(1, REQUIRED_CHECK, None)]).await];
+    let now = unix_now();
+    queue_check_deliveries(state, "slow", &commit, 1).await;
+    let slow_answer = answer_together(fake, 2);
+
+    let newer = async {
+        wait_for_reads(fake, 1).await;
+        *fake.check_runs_answer_together.lock().unwrap() = None;
+        request
+            .report(&[(1, REQUIRED_CHECK, Some("success"))])
+            .await;
+        queue_check_deliveries(state, "newer", &commit, 1).await;
+        assert_eq!(process_deliveries(state, now).await, 1);
+        assert_eq!(request.checks().await["outcome"], "clear");
+        slow_answer.wait().await;
+    };
+    let (processed, ()) = tokio::join!(process_deliveries(state, now), newer);
+    assert_eq!(processed, 1);
+    assert_eq!(fake.check_run_reads.load(Ordering::SeqCst), 2);
+    assert_eq!(request.checks().await["outcome"], "clear");
+}

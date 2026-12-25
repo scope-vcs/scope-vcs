@@ -10,13 +10,21 @@ use crate::{
         workflow_jobs, workflow_runs,
     },
 };
+use futures_util::{StreamExt, stream};
 use scope_domain::github::webhook_delivery::{
     GitHubWebhookDeliveryFailure, GitHubWebhookDeliveryFinish,
 };
 use scope_postgres::db::GitHubWebhookDelivery;
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
+use tokio::{sync::OnceCell, time::sleep};
 
 const BATCH_SIZE: u64 = 10;
+const CONCURRENT_DELIVERIES: usize = 6;
+const BURST_GATHERING_TIME: Duration = Duration::from_millis(500);
 pub(crate) const MAX_DELIVERIES_PER_PASS: usize = 100;
 const LEASE_SECS: u64 = 5 * 60;
 const LEASE_RESERVE_SECS: u64 = 2 * 60;
@@ -40,9 +48,17 @@ pub(crate) async fn accept_github_delivery(
     Ok(())
 }
 
+pub(crate) async fn process_and_gather_github_deliveries(state: &AppState) -> Result<(), ApiError> {
+    let gathered = sleep(BURST_GATHERING_TIME);
+    if process_due_github_deliveries(state, unix_now).await? > 1 {
+        gathered.await;
+    }
+    Ok(())
+}
+
 pub(crate) async fn process_due_github_deliveries(
     state: &AppState,
-    clock: impl Fn() -> Result<u64, ApiError>,
+    clock: impl Fn() -> Result<u64, ApiError> + Sync,
 ) -> Result<usize, ApiError> {
     let repositories = state.metadata.repositories();
     let mut processed = 0;
@@ -59,20 +75,36 @@ pub(crate) async fn process_due_github_deliveries(
         if batch.is_empty() {
             return Ok(processed);
         }
-        let mut reads = BTreeMap::new();
-        for (position, delivery) in batch.iter().enumerate() {
-            let now_unix = clock()?;
-            let lease_nearly_spent = now_unix.saturating_add(LEASE_RESERVE_SECS) > lease_until_unix;
-            let finish = if position > 0 && lease_nearly_spent {
-                GitHubWebhookDeliveryFinish::RetryUncountedAt(now_unix)
-            } else {
-                processed += 1;
-                let result = process(state, delivery, &mut reads, now_unix).await;
-                finish_for(delivery, result, clock()?)
-            };
-            repositories
-                .finish_github_webhook_delivery(delivery, finish)
-                .await?;
+        let claimed = batch.len();
+        let shared = SharedWork::default();
+        let (repositories, shared, clock) = (&repositories, &shared, &clock);
+        let finished = stream::iter(batch.into_iter().enumerate())
+            .map(|(position, delivery)| async move {
+                let now_unix = clock()?;
+                let lease_nearly_spent =
+                    now_unix.saturating_add(LEASE_RESERVE_SECS) > lease_until_unix;
+                let postponed = position > 0 && lease_nearly_spent;
+                let finish = if postponed {
+                    GitHubWebhookDeliveryFinish::RetryUncountedAt(now_unix)
+                } else {
+                    let result = process(state, &delivery, shared, now_unix).await;
+                    finish_for(&delivery, result, clock()?)
+                };
+                repositories
+                    .finish_github_webhook_delivery(&delivery, finish)
+                    .await?;
+                Ok::<_, ApiError>(usize::from(!postponed))
+            })
+            .buffer_unordered(CONCURRENT_DELIVERIES)
+            .collect::<Vec<_>>()
+            .await;
+        let mut handled = 0;
+        for finished in finished {
+            handled += finished?;
+        }
+        processed += handled;
+        if handled == claimed && claimed < BATCH_SIZE as usize {
+            return Ok(processed);
         }
     }
     state.after_commit([AfterCommit::Wake(Wakeup::GitHubWebhookDeliveries)]);
@@ -119,12 +151,39 @@ enum GitHubRead {
     },
 }
 
-type CompletedReads = BTreeMap<GitHubRead, Result<(), ApiError>>;
+type ReadAnswer = Arc<OnceCell<Result<(), ApiError>>>;
+
+#[derive(Default)]
+struct SharedWork {
+    reads_since_claim: Mutex<BTreeMap<GitHubRead, ReadAnswer>>,
+    one_change_at_a_time: tokio::sync::Mutex<()>,
+}
+
+impl SharedWork {
+    async fn read_once(
+        &self,
+        state: &AppState,
+        read: GitHubRead,
+        now_unix: u64,
+    ) -> Result<(), ApiError> {
+        let answer = {
+            let mut reads = self
+                .reads_since_claim
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            Arc::clone(reads.entry(read.clone()).or_default())
+        };
+        answer
+            .get_or_init(|| perform(state, &read, now_unix))
+            .await
+            .clone()
+    }
+}
 
 async fn process(
     state: &AppState,
     delivery: &GitHubWebhookDelivery,
-    completed: &mut CompletedReads,
+    shared: &SharedWork,
     now_unix: u64,
 ) -> Result<(), ApiError> {
     let reads = match GitHubWebhookEvent::parse(&delivery.event, &delivery.payload)? {
@@ -156,18 +215,13 @@ async fn process(
         | GitHubWebhookEvent::ReviewActivity(_)
         | GitHubWebhookEvent::PullRequestChanged { .. }
         | GitHubWebhookEvent::ReviewStateCommented { .. }
-        | GitHubWebhookEvent::Ignored) => return apply(state, event).await,
+        | GitHubWebhookEvent::Ignored) => {
+            let _turn = shared.one_change_at_a_time.lock().await;
+            return apply(state, event).await;
+        }
     };
     for read in reads {
-        let result = match completed.get(&read) {
-            Some(result) => result.clone(),
-            None => {
-                let result = perform(state, &read, now_unix).await;
-                completed.insert(read, result.clone());
-                result
-            }
-        };
-        result?;
+        shared.read_once(state, read, now_unix).await?;
     }
     Ok(())
 }
