@@ -144,3 +144,53 @@ fn branch_configuration_waits_for_another_worktree_to_finish_writing() {
     let saved = branch_config_value(&repo, "main", "scopeRequestId").unwrap();
     assert_eq!(saved.as_deref(), Some("req"));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_first_push_sends_one_commit_and_leaves_the_repository_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::git_repo("first-push", "main");
+    for commit in ["one", "two", "three"] {
+        fs::write(dir.path().join("file"), commit).unwrap();
+        dir.run_git(["add", "."]);
+        dir.run_git([
+            "-c",
+            "user.name=Scope Test",
+            "-c",
+            "user.email=scope@example.test",
+            "commit",
+            "--quiet",
+            "-m",
+            commit,
+        ]);
+    }
+    let hook = dir.path().join(".git/hooks/pre-push");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "#!/bin/sh\ngit rev-list --count HEAD >> .git/seen\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let repo = GitRepo {
+        root: dir.path().to_path_buf(),
+    };
+    let head = head_oid(&repo).unwrap();
+    let state = || {
+        let refs = git_text_in_repo(&repo, &["for-each-ref"]).unwrap();
+        let config = fs::read_to_string(dir.path().join(".git/config")).unwrap();
+        (refs, config, dir.path().join(".git/shallow").exists())
+    };
+    let before = state();
+
+    for (accepts_shallow, commits) in [("true", "1"), ("false", "3")] {
+        let server = TempDir::git_repo("first-push-server", "unused");
+        server.run_git(["config", "receive.shallowUpdate", accepts_shallow]);
+        let destination = format!("file://{}", server.path().display());
+        let bearer = crate::api::Bearer::Issued("token");
+        push_first_commit_with_bearer(&repo, &destination, &head, "refs/heads/main", bearer)
+            .unwrap();
+        let received = git_line(server.path(), &["rev-list", "--count", "main"]).unwrap();
+        assert_eq!(received, commits);
+        assert_eq!(state(), before);
+        let seen = fs::read_to_string(dir.path().join(".git/seen")).unwrap();
+        assert_eq!(seen, "3\n");
+        fs::remove_file(dir.path().join(".git/seen")).unwrap();
+    }
+}

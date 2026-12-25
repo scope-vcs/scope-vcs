@@ -119,6 +119,7 @@ pub(super) struct ReceivePackRun<'a> {
     pub(super) max_bytes: usize,
     pub(super) content_type: Option<String>,
     pub(super) remote_user: &'a str,
+    pub(super) accepts_shallow: bool,
 }
 
 pub(super) async fn receive_pack(
@@ -133,6 +134,7 @@ pub(super) async fn receive_pack(
         max_bytes,
         content_type,
         remote_user,
+        accepts_shallow,
     } = run;
     let receive_started = Instant::now();
     if content_length.is_some_and(|length| length > max_bytes as u64) {
@@ -142,6 +144,9 @@ pub(super) async fn receive_pack(
     }
     let (staging_parent, repo_name) = cgi_repo(staging_repo)?;
     let mut command = tokio::process::Command::new("git");
+    if accepts_shallow {
+        command.args(["-c", "receive.shallowUpdate=true"]);
+    }
     command
         .arg("http-backend")
         .env("GIT_PROJECT_ROOT", staging_parent)

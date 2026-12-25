@@ -1,7 +1,7 @@
 use super::*;
 use crate::api::Bearer;
 use crate::progress::{CancellationToken, run_cancellable};
-use std::time::Duration;
+use std::{io::Write as _, time::Duration};
 
 mod retry;
 use retry::with_git_retries;
@@ -9,6 +9,8 @@ use retry::with_git_retries;
 const GIT_OPERATION_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const MAX_GIT_STDOUT_BYTES: usize = 16 * 1024 * 1024;
 const GIT_STALE_LEASE_STATUS: &str = "(stale info)";
+const GIT_REF_EXISTS_STATUS: &str = "(reference already exists)";
+const GIT_SHALLOW_REFUSED_STATUS: &str = "shallow update not allowed";
 
 #[derive(Debug)]
 pub(crate) struct StaleRefLease;
@@ -39,16 +41,79 @@ pub(crate) fn push_head_to_ref_with_bearer(
             extra_headers,
             inherited_git_config_count(),
         );
-        let output = git_command(plan, None)
-            .output()
-            .context("run authenticated Scope request branch push")?;
-        if !output.status.success()
-            && String::from_utf8_lossy(&output.stderr).contains(GIT_STALE_LEASE_STATUS)
-        {
-            return Err(StaleRefLease.into());
-        }
-        finish_git_plan_output(output, "git push to Scope request ref failed")
+        run_push(plan, None)
     })
+}
+
+fn run_push(plan: GitCommandPlan, cwd: Option<&Path>) -> anyhow::Result<()> {
+    let output = git_command(plan, cwd)
+        .output()
+        .context("run authenticated Scope request branch push")?;
+    if !output.status.success()
+        && String::from_utf8_lossy(&output.stderr).contains(GIT_STALE_LEASE_STATUS)
+    {
+        return Err(StaleRefLease.into());
+    }
+    finish_git_plan_output(output, "git push to Scope request ref failed")
+}
+
+pub(crate) fn push_first_commit_with_bearer(
+    repo: &GitRepo,
+    destination: &str,
+    commit_oid: &str,
+    refname: &str,
+    bearer: Bearer<'_>,
+) -> anyhow::Result<()> {
+    let pushed = if git_line(repo, &["rev-parse", &format!("{commit_oid}^@")])?.is_empty() {
+        push_head_to_ref_with_bearer(destination, commit_oid, refname, "", bearer, &[])
+    } else {
+        push_without_older_commits(repo, destination, (commit_oid, refname), bearer)
+    };
+    pushed.map_err(|error| {
+        if error.to_string().contains(GIT_REF_EXISTS_STATUS) {
+            StaleRefLease.into()
+        } else {
+            error
+        }
+    })
+}
+
+fn push_without_older_commits(
+    repo: &GitRepo,
+    destination: &str,
+    (commit_oid, refname): (&str, &str),
+    bearer: Bearer<'_>,
+) -> anyhow::Result<()> {
+    let push = |option: &str, history_start: Option<&Path>| {
+        with_git_retries(|| {
+            let mut plan = git_push_ref_auth_plan(
+                destination,
+                commit_oid,
+                refname,
+                "",
+                &bearer.current()?,
+                &[],
+                inherited_git_config_count(),
+            );
+            plan.args.push(option.to_string());
+            if let Some(file) = history_start {
+                plan.env.push((
+                    "GIT_SHALLOW_FILE".to_string(),
+                    file.to_string_lossy().into_owned(),
+                ));
+            }
+            run_push(plan, Some(repo))
+        })
+    };
+    push("--dry-run", None)?;
+    let mut history_start = tempfile::NamedTempFile::new()?;
+    writeln!(history_start, "{commit_oid}")?;
+    match push("--no-verify", Some(history_start.path())) {
+        Err(error) if error.to_string().contains(GIT_SHALLOW_REFUSED_STATUS) => {
+            push("--no-verify", None)
+        }
+        pushed => pushed,
+    }
 }
 
 pub(crate) fn clone_with_bearer(
