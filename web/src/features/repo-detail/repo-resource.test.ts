@@ -1,7 +1,7 @@
 import { requestQueueIdentity, requestQueueResource } from '../requests/workspace/request-queue-cache'
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import type { RepoChangeEvent } from '../../api/types.generated'
+import type { GitHubWorkflowJobLogResponse, GitHubWorkflowRunDetailResponse, RepoChangeEvent } from '../../api/types.generated'
 import { repositoryActivityIdentity, repositoryActivityResource } from './repository-activity-resource'
 import { requestActivityIdentity, requestActivityResource } from '../requests/detail/request-activity-resource'
 import { createRepoResource, invalidateRepoResources, repoResourceKey, resyncTopics, topicsOf } from './repo-resource'
@@ -15,7 +15,9 @@ import { repoContentCacheKey, repoContentResource } from './repo-content-cache'
 import { repoFileCacheKey, repoFileResource } from './repo-file-cache'
 import { loadMoreRequestDiscussionReferences, reloadDiscussionReferences, requestDiscussionReferenceIdentity, requestDiscussionReferenceResource } from '../requests/changes/request-changes-discussion-references'
 import { githubWorkflowRunsIdentity, githubWorkflowRunsResource } from '../runs/github-workflow-runs-resource'
+import { githubWorkflowJobLogIdentity, githubWorkflowJobLogResource, githubWorkflowRunDetailIdentity, githubWorkflowRunDetailResource, loadingRunDetail } from '../runs/github-workflow-run-detail-resource'
 import { githubWorkflowNamesResource } from '../runs/github-workflow-names-resource'
+import { deferred } from '../requests/discussion/request-discussion-test-fixtures'
 import { repoGitHubChecksResource } from './repo-github-checks-resource'
 import { requestChangesResource, requestChangesSelectionIdentity } from '../requests/changes/request-changes-resource'
 import { requestAttachmentResource, requestAttachmentResourceIdentity } from '../requests/attachments/request-attachment-resource'
@@ -237,6 +239,73 @@ test('GitHub workflow runs refresh the retained GitHub run lists, check list and
   assert.equal(githubWorkflowRunsResource.getSnapshot(all).stale, true)
   assert.equal(githubWorkflowNamesResource.getSnapshot('viewer-a').stale, true)
   assert.equal(repoGitHubChecksResource.getSnapshot('viewer-a').stale, true)
+})
+
+const openRun = githubWorkflowRunDetailIdentity('viewer-a', '7')
+const FAILED_LOG: GitHubWorkflowJobLogResponse = { state: 'kept', text: 'assertion failed', truncated: false, fetched: false }
+const runDetail = (opening_job_id: number | null, opening_job_log: GitHubWorkflowJobLogResponse | null): GitHubWorkflowRunDetailResponse => ({
+  run: {
+    id: 7, workflow_name: 'ci', branch: 'main', head_oid: 'a'.repeat(40), event: 'push', status: 'in_progress',
+    conclusion: null, html_url: '', run_started_at_unix: 1, updated_at_unix: 1, request_id: null,
+  },
+  jobs: [], jobs_not_read_yet: false, opening_job_id, opening_job_log,
+})
+const jobFinished = () => invalidate('viewer-a', event({ GitHubWorkflowRunChanged: { github_run_id: 7 } }))
+
+test('a burst of job events lets the load in flight finish, then loads once more; a reconnect restarts it', async (t) => {
+  githubWorkflowRunDetailResource.clear()
+  const answers = Array.from({ length: 4 }, () => deferred<GitHubWorkflowRunDetailResponse>())
+  const signals: AbortSignal[] = []
+  const load = loadingRunDetail(openRun, (_held, signal) => {
+    signals.push(signal)
+    return answers[signals.length - 1]!.promise
+  })
+  t.after(githubWorkflowRunDetailResource.subscribe(openRun, () => {
+    if (githubWorkflowRunDetailResource.getSnapshot(openRun).stale) void ensure()
+  }))
+  const ensure = () => githubWorkflowRunDetailResource.ensure(openRun, '', load)
+  const first = ensure()
+  await Promise.resolve()
+  for (let count = 0; count < 5; count++) jobFinished()
+  assert.equal(signals.length, 1)
+  assert.equal(signals[0]!.aborted, false)
+  answers[0]!.resolve(runDetail(1, null))
+  await first
+  assert.equal(githubWorkflowRunDetailResource.peek(openRun)?.opening_job_id, 1)
+  const second = ensure()
+  await Promise.resolve()
+  assert.equal(signals.length, 2)
+  invalidate('viewer-a')
+  await Promise.resolve()
+  assert.equal(signals[1]!.aborted, true)
+  answers[1]!.resolve(runDetail(1, null))
+  await second
+  answers[2]!.resolve(runDetail(3, null))
+  await ensure()
+  assert.equal(githubWorkflowRunDetailResource.peek(openRun)?.opening_job_id, 3)
+  assert.equal(githubWorkflowRunDetailResource.getSnapshot(openRun).stale, false)
+  assert.equal(signals.length, 3)
+})
+
+test('a refresh names the failed log it holds, keeps it when it is left out, and takes any other answer', async () => {
+  githubWorkflowRunDetailResource.clear()
+  githubWorkflowJobLogResource.clear()
+  const held: Array<string | null> = []
+  const refresh = async (answer: GitHubWorkflowRunDetailResponse) => {
+    jobFinished()
+    await githubWorkflowRunDetailResource.ensure(openRun, '', loadingRunDetail(openRun, async (jobId) => {
+      held.push(jobId)
+      return answer
+    }))
+    return githubWorkflowRunDetailResource.peek(openRun)?.opening_job_log
+  }
+  assert.deepEqual(await refresh(runDetail(1, FAILED_LOG)), FAILED_LOG)
+  assert.deepEqual(await refresh(runDetail(1, null)), FAILED_LOG)
+  assert.equal(await refresh(runDetail(2, null)), null)
+  githubWorkflowJobLogResource.write(githubWorkflowJobLogIdentity('viewer-a', '7', '2'), FAILED_LOG)
+  assert.deepEqual(await refresh(runDetail(2, null)), FAILED_LOG)
+  assert.deepEqual(await refresh(runDetail(2, { state: 'expired' })), { state: 'expired' })
+  assert.deepEqual(held, [null, '1', '1', '2', '2'])
 })
 
 test('lag recovery invalidates retained resources only in their scope and a sync invalidates none', () => {

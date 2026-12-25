@@ -170,6 +170,10 @@ export type RepoGitHubWorkflowRunsInput = RepoParams & {
   after?: string
 }
 
+export type RepoGitHubWorkflowRunInput = RunActionInput & {
+  held_log_job_id?: string | null
+}
+
 export type RepoGitHubWorkflowJobLogInput = RunActionInput & {
   job_id: string
 }

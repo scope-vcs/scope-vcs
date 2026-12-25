@@ -13,6 +13,7 @@ const RECHECK_INTERVAL_MS = 15_000
 export const githubWorkflowRunDetailResource = createRepoResource<GitHubWorkflowRunDetailResponse>({
   invalidatedBy: ['checks', 'workflowRun'],
   affectedBy: affectsRunKey,
+  coalesceOnChange: (changes) => !changes.some(({ expired }) => expired),
   dropsValueOn: isNotFoundError,
   maxEntries: 16,
   maxWeight: 16 * 1024 * 1024,
@@ -23,16 +24,30 @@ export function githubWorkflowRunDetailIdentity(scope: string, runId: string) {
   return repoResourceKey(scope, runId)
 }
 
-export type GitHubWorkflowRunDetailLoad = (signal: AbortSignal) => Promise<GitHubWorkflowRunDetailResponse>
+export type GitHubWorkflowRunDetailLoad = (
+  heldLogJobId: string | null,
+  signal: AbortSignal,
+) => Promise<GitHubWorkflowRunDetailResponse>
 
 const fetchedAt = new WeakMap<GitHubWorkflowRunDetailResponse, number>()
 
-export function recordingFetch(load: GitHubWorkflowRunDetailLoad): GitHubWorkflowRunDetailLoad {
-  return async (signal) => {
-    const detail = await load(signal)
+export function loadingRunDetail(identity: string | null, load: GitHubWorkflowRunDetailLoad) {
+  return async (signal: AbortSignal) => {
+    const held = identity === null ? null : heldOpeningLog(identity)
+    const answer = await load(held?.jobId ?? null, signal)
+    const withheld = held !== null && answer.opening_job_log === null && String(answer.opening_job_id) === held.jobId
+    const detail = withheld ? { ...answer, opening_job_log: held.log } : answer
     fetchedAt.set(detail, Date.now())
     return detail
   }
+}
+
+function heldOpeningLog(identity: string) {
+  const detail = githubWorkflowRunDetailResource.peek(identity)
+  if (detail === null || detail.opening_job_id === null) return null
+  const jobId = String(detail.opening_job_id)
+  const log = detail.opening_job_log ?? githubWorkflowJobLogResource.peek(repoResourceKey(identity, jobId))
+  return log?.state === 'kept' ? { jobId, log } : null
 }
 
 export function startGitHubWorkflowRunDetail(
@@ -51,7 +66,7 @@ export function startGitHubWorkflowRunDetail(
   } else if (!snapshot.pending && run.updated_at_unix > cached.updated_at_unix) {
     githubWorkflowRunDetailResource.invalidate(identity)
   }
-  void githubWorkflowRunDetailResource.load(identity, '', recordingFetch(load)).catch(() => {})
+  void githubWorkflowRunDetailResource.load(identity, '', loadingRunDetail(identity, load)).catch(() => {})
 }
 
 function affectsRunKey(change: RepoChange, key: string[]) {

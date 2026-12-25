@@ -4,9 +4,9 @@ import type {
   GitHubSetupInput,
   RepoGitHubAuthorizeInput,
   RepoGitHubWorkflowJobLogInput,
+  RepoGitHubWorkflowRunInput,
   RepoGitHubWorkflowRunsInput,
   RepoParams,
-  RunActionInput,
   SetRepoGitHubMainPublicationInput,
   SetRepoGitHubRequiredChecksInput,
   SetRepoGitHubReviewBotsInput,
@@ -181,10 +181,10 @@ export async function loadRepoGitHubWorkflowNamesForRequest(
 }
 
 export async function loadRepoGitHubWorkflowRunForRequest(
-  data: RunActionInput,
+  data: RepoGitHubWorkflowRunInput,
 ) {
   return createApiClient().get(
-    apiPath(ApiRouteTemplates.repoGitHubWorkflowRun, data),
+    apiPath(ApiRouteTemplates.repoGitHubWorkflowRun, data, { held_log_job_id: data.held_log_job_id }),
     GitHubWorkflowRunDetailResponseValidator,
     { auth: 'optional' },
   )

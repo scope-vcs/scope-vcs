@@ -59,7 +59,7 @@ export function GitHubWorkflowRunsPage({
   initialNames?: GitHubWorkflowNamesResponse
   loadRuns: (input: RepoGitHubWorkflowRunsInput, signal: AbortSignal) => Promise<GitHubWorkflowRunsResponse>
   loadNames: (input: RepoParams, signal: AbortSignal) => Promise<GitHubWorkflowNamesResponse>
-  loadRunDetail: (runId: string, signal: AbortSignal) => Promise<GitHubWorkflowRunDetailResponse>
+  loadRunDetail: (runId: string, heldLogJobId: string | null, signal: AbortSignal) => Promise<GitHubWorkflowRunDetailResponse>
   params: RepoParams
 }) {
   const { repo } = useRepoLayout()
@@ -102,7 +102,7 @@ export function GitHubWorkflowRunsPage({
   function prepareRun(index: number) {
     const run = runs?.workflow_runs[index]
     if (scope && run) {
-      startGitHubWorkflowRunDetail(scope, run, (signal) => loadRunDetail(String(run.id), signal))
+      startGitHubWorkflowRunDetail(scope, run, (heldLogJobId, signal) => loadRunDetail(String(run.id), heldLogJobId, signal))
     }
   }
 
