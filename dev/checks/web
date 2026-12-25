@@ -2,7 +2,12 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
+source dev/checks/together.sh
+
 cd web
-pnpm test
-pnpm check
-pnpm build
+together \
+  'pnpm test' \
+  'pnpm typecheck' \
+  'pnpm check:source-rules' \
+  'pnpm check:lint' \
+  'pnpm build'
