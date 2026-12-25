@@ -390,3 +390,33 @@ async fn squashed_publication_includes_each_reviewed_head_since_the_last_anchor(
         Some("other")
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_check_list_names_what_ran_on_the_commit_github_main_is_on() {
+    let main = scope_main().await;
+    let (state, fake) = (&main.state, &main.fake);
+    let listed = async || {
+        let reads = fake.check_run_reads.swap(0, Ordering::SeqCst);
+        assert_eq!(reads, 0);
+        let list = github_json(state, "GET", "/checks").await;
+        let checks = list["checks"].as_array().unwrap().iter();
+        let names = checks.map(|check| check["name"].as_str().unwrap().to_string());
+        let names = names.collect::<Vec<_>>();
+        (names, fake.check_run_reads.swap(0, Ordering::SeqCst))
+    };
+    set_publication(state, true).ok().await;
+    for (id, name) in [(1, "older"), (2, "newest")] {
+        main.push(name).await;
+        assert_eq!(push_pass(state, unix_now()).await, 1);
+        let head = fake.branch_head("main").unwrap();
+        fake.report_check_runs(&head, vec![check_run(id, name, &head, Some("success"))]);
+    }
+    let repository = fake.repository_path();
+    let point_main = |args: &[&str]| run_git(Some(&repository), args, "move GitHub main").unwrap();
+
+    assert_eq!(listed().await, (vec!["newest".to_string()], 1));
+    point_main(&["update-ref", "refs/heads/main", "main^"]);
+    assert_eq!(listed().await, (vec!["older".to_string()], 2));
+    point_main(&["update-ref", "-d", "refs/heads/main"]);
+    assert!(listed().await.0.is_empty());
+}
