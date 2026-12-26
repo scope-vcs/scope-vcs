@@ -31,18 +31,39 @@ pub(crate) fn push_head_to_ref_with_bearer(
     bearer: Bearer<'_>,
     extra_headers: &[String],
 ) -> anyhow::Result<()> {
+    let mut names_recorded_commit = refname.starts_with("refs/requests/")
+        && !expected_oid.is_empty()
+        && git_line(Path::new("."), &["rev-parse", "--is-shallow-repository"])? == "false";
     with_git_retries(|| {
-        let plan = git_push_ref_auth_plan(
-            destination,
-            commit_oid,
-            refname,
-            expected_oid,
-            &bearer.current()?,
-            extra_headers,
-            inherited_git_config_count(),
-        );
-        run_push(plan, None)
+        loop {
+            let mut plan = git_push_ref_auth_plan(
+                destination,
+                commit_oid,
+                refname,
+                expected_oid,
+                &bearer.current()?,
+                extra_headers,
+                inherited_git_config_count(),
+            );
+            if names_recorded_commit {
+                plan.env
+                    .push(COMPARE_WITH_EVERY_NAMED_COMMIT.map(String::from).into());
+            }
+            match run_push(plan, None) {
+                Err(error) if names_recorded_commit && server_lacks_objects(&error) => {
+                    names_recorded_commit = false;
+                }
+                pushed => return pushed,
+            }
+        }
     })
+}
+
+const COMPARE_WITH_EVERY_NAMED_COMMIT: [&str; 2] = ["GIT_SHALLOW_FILE", "/dev/null"];
+
+fn server_lacks_objects(error: &anyhow::Error) -> bool {
+    let reply = error.to_string();
+    reply.contains("(unpack failed") || reply.contains("(missing necessary objects")
 }
 
 fn run_push(plan: GitCommandPlan, cwd: Option<&Path>) -> anyhow::Result<()> {
