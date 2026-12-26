@@ -237,6 +237,10 @@ pub fn router(state: AppState) -> Router {
         .merge(unauthenticated_cli_login_routes())
         .layer(middleware::from_fn(http::conditional::etag_json_reads))
         .layer(http::conditional::compression_layer())
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            http::conditional::reuse_compressed_replies,
+        ))
         .layer(middleware::from_fn(request_limits::enforce_default_timeout))
         .layer(RequestBodyLimitLayer::new(
             request_limits::DEFAULT_REQUEST_BODY_BYTES,

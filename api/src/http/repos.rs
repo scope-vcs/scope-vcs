@@ -9,11 +9,13 @@ use crate::{
     persistence::unix_now,
     repo_events::RepoChangeReason,
     state::AppState,
+    vcs::StoredJson,
 };
 use axum::{
     Json,
     extract::{Path, Query, State},
     http::HeaderMap,
+    response::{IntoResponse, Response},
 };
 use scope_api_contract::{
     CreateRepoRequest, CreateRepoResponse, OwnerProfileResponse, RepoConfigResponse,
@@ -224,7 +226,7 @@ pub(crate) async fn get_files(
     headers: HeaderMap,
     Path((owner, repo_name)): Path<(String, String)>,
     Query(input): Query<RepoFilesRequest>,
-) -> Result<Json<Vec<RepoFileResponse>>, ApiError> {
+) -> Result<Response, ApiError> {
     let version = RepoVersion::select(input.request, input.update)?;
     let viewer = Viewer::resolve(&state, &headers).await?;
     let view = input.view.map(ViewId::from);
@@ -236,12 +238,16 @@ pub(crate) async fn get_files(
             repo: &repo_name,
             view,
         };
-        return Ok(Json(repo_version_files(read, request_id).await?));
+        return Ok(Json(repo_version_files(read, request_id).await?).into_response());
     }
     let repo =
         crate::vcs::web::web_repo(&state, viewer.user_id(), &owner, &repo_name, view).await?;
-    let update = version.as_ref().and_then(RepoVersion::update);
-    Ok(Json(crate::vcs::web::files(&state, &repo, update).await?))
+    match version.as_ref().and_then(RepoVersion::update) {
+        None => Ok(crate::vcs::web::files(&state, &repo).await?.into_response()),
+        Some(update) => {
+            Ok(Json(crate::vcs::web::files_at(&state, &repo, update).await?).into_response())
+        }
+    }
 }
 
 pub(crate) async fn get_languages(
@@ -249,13 +255,11 @@ pub(crate) async fn get_languages(
     Path((owner, repo_name)): RepoPath,
     Query(input): Query<RepoLanguagesRequest>,
     viewer: Viewer,
-) -> Result<Json<Vec<RepoLanguageResponse>>, ApiError> {
+) -> Result<StoredJson, ApiError> {
     let view = input.view.map(ViewId::from);
     let repo =
         crate::vcs::web::web_repo(&state, viewer.user_id(), &owner, &repo_name, view).await?;
-    Ok(Json(language_responses(
-        &crate::vcs::web::file_sizes(&state, &repo).await?,
-    )))
+    crate::vcs::web::languages(&state, &repo).await
 }
 
 fn hidden_live_file(error: ApiError, version: Option<&RepoVersion>) -> ApiError {

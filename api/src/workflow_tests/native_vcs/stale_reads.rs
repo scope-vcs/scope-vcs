@@ -1,4 +1,5 @@
 use super::*;
+use crate::vcs::StoredJson;
 use crate::{
     error::{ApiError, ErrorKind},
     http::responses::HistoryFeed,
@@ -26,6 +27,15 @@ type Outcomes = Vec<(&'static str, Result<String, ErrorKind>)>;
 fn json<T: Serialize>(read: Result<T, ApiError>) -> Result<String, ErrorKind> {
     read.map(|read| serde_json::to_string(&read).unwrap())
         .map_err(|error| error.kind)
+}
+
+fn stored(read: Result<StoredJson, ApiError>) -> Result<String, ErrorKind> {
+    read.map(|read| String::from_utf8(read.bytes.to_vec()).unwrap())
+        .map_err(|error| error.kind)
+}
+
+fn listed(read: &StoredJson) -> Vec<String> {
+    requests::paths(&serde_json::from_slice(&read.bytes).unwrap())
 }
 
 fn assert_all_refused(outcomes: &Outcomes, kind: ErrorKind) {
@@ -120,12 +130,12 @@ impl DecidedReader<'_> {
         let path = &ScopePath::parse(path).unwrap();
         let history = web::history_page(state, repo, HistoryFeed::All, None, None);
         let mut outcomes = vec![
-            ("files", json(web::files(state, repo, None).await)),
+            ("files", stored(web::files(state, repo).await)),
             (
                 "files at update",
-                json(web::files(state, repo, Some(update)).await),
+                json(web::files_at(state, repo, update).await),
             ),
-            ("file sizes", json(web::file_sizes(state, repo).await)),
+            ("languages", stored(web::languages(state, repo).await)),
             (
                 "file",
                 json(web::file_content(state, repo, None, path).await),
@@ -285,9 +295,8 @@ async fn unfinished_reads_stop_at_a_narrowed_policy_and_the_next_read_follows_it
     assert_all_refused(&outcomes, ErrorKind::Conflict);
 
     let next = native.decide(None, "public").await;
-    let files = web::files(&native.state, &next.web, None).await.unwrap();
-    let paths = files.iter().map(|file| file.path.as_str());
-    assert_eq!(paths.collect::<Vec<_>>(), ["/README.md"]);
+    let files = web::files(&native.state, &next.web).await.unwrap();
+    assert_eq!(listed(&files), ["/README.md"]);
     let outcomes = next.read_everything(&update, "/README.md").await;
     assert!(
         outcomes.iter().all(|(_, read)| read.is_ok()),
@@ -295,6 +304,76 @@ async fn unfinished_reads_stop_at_a_narrowed_policy_and_the_next_read_follows_it
     );
     let outcomes = reader.read_everything(&update, "/src/lib.rs").await;
     assert_all_refused(&outcomes, ErrorKind::Conflict);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn file_lists_and_languages_are_built_once_per_view_and_push() {
+    let native = native().await;
+    native.seed_files().await;
+    let state = &native.state;
+    let owner_id = test_owner_id();
+    let full = native.decide(Some(&owner_id), "private").await.web;
+    let (files, languages, again) = tokio::join!(
+        web::files(state, &full),
+        web::languages(state, &full),
+        web::files(state, &full),
+    );
+    let (files, languages) = (files.unwrap(), languages.unwrap());
+    let same = |left: &StoredJson, right: &StoredJson| left.bytes.as_ptr() == right.bytes.as_ptr();
+    assert!(same(&files, &again.unwrap()));
+    assert!(same(&files, &web::files(state, &full).await.unwrap()));
+    assert!(same(
+        &languages,
+        &web::languages(state, &full).await.unwrap()
+    ));
+
+    let anyone = native.decide(None, "public").await.web;
+    let public = web::files(state, &anyone).await.unwrap();
+    assert_eq!(listed(&public), ["/README.md", "/src/lib.rs"]);
+    native
+        .push_files("private", &owner(), &[("/secret/next.txt", b"next\n")])
+        .await;
+    let pushed = web::files(state, &full).await.unwrap();
+    assert!(listed(&pushed).contains(&"/secret/next.txt".to_string()));
+    assert!(same(&public, &web::files(state, &anyone).await.unwrap()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_push_during_a_file_list_build_is_never_kept_as_the_files_before_it() {
+    let native = native().await;
+    native.seed_files().await;
+    let state = &native.state;
+    let reader = native.decide(None, "public").await.web;
+    let public = [zone("public")];
+    let vcs = state.metadata.native_vcs();
+    let before = vcs.zone_manifest_ids(TEST_REPO_ID, &public).await.unwrap();
+    let late = "/src/late.rs";
+
+    let push = {
+        let native = native.clone();
+        Box::pin(async move {
+            native
+                .push_files("private", &owner(), &[(late, b"late\n")])
+                .await;
+        }) as futures_util::future::BoxFuture<'static, ()>
+    };
+    let raced = crate::vcs::AFTER_VIEW_FILES_LOOKUP
+        .scope(std::cell::Cell::new(Some(push)), web::files(state, &reader))
+        .await
+        .unwrap();
+    assert_eq!(
+        listed(&raced),
+        ["/README.md", "/src/late.rs", "/src/lib.rs"]
+    );
+
+    let path = ScopePath::parse(late).unwrap();
+    native
+        .push("private", &owner(), &[DeltaOp::Delete { path }], vec![])
+        .await;
+    let after = vcs.zone_manifest_ids(TEST_REPO_ID, &public).await.unwrap();
+    assert_eq!(after, before);
+    let files = web::files(state, &reader).await.unwrap();
+    assert_eq!(listed(&files), ["/README.md", "/src/lib.rs"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

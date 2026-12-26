@@ -156,7 +156,7 @@ pub(super) async fn assembled_manifest<C: ConnectionTrait>(
     db: &C,
     repo_id: &str,
     zone: &ZoneId,
-) -> Result<(ObjectId, Vec<u8>), PostgresError> {
+) -> Result<Vec<u8>, PostgresError> {
     let chunks = db
         .pg_all(
             "SELECT chunk_bytes FROM scope_vcs_manifest_chunks
@@ -168,10 +168,9 @@ pub(super) async fn assembled_manifest<C: ConnectionTrait>(
         .into_iter()
         .map(|row| decode(&row.col::<Vec<u8>>("chunk_bytes")?))
         .collect::<Result<Vec<_>, _>>()?;
-    let bytes = concat_chunks(chunks)
+    Ok(concat_chunks(chunks)
         .map_err(PostgresError::internal)?
-        .encode_canonical();
-    Ok((manifest_id(&bytes), bytes))
+        .encode_canonical())
 }
 
 pub(super) async fn edit_manifest(

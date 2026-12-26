@@ -1,9 +1,13 @@
+use crate::{state::AppState, vcs::StoredJson};
 use axum::{
     body::{Body, Bytes, HttpBody as _},
-    extract::Request,
+    extract::{Request, State},
     http::{
         HeaderMap, HeaderValue, Method, StatusCode,
-        header::{ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_TYPE, ETAG, IF_NONE_MATCH, VARY},
+        header::{
+            ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_TYPE, ETAG, IF_NONE_MATCH,
+            VARY,
+        },
     },
     middleware::Next,
     response::{IntoResponse, Response},
@@ -66,7 +70,8 @@ pub(crate) async fn etag_json_reads(request: Request, next: Next) -> Response {
     let Ok(bytes) = axum::body::to_bytes(body, MAX_TAGGED_BODY_BYTES as usize).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let Some(etag) = weak_etag(&bytes) else {
+    let stored = parts.extensions.get::<StoredJson>();
+    let Some(etag) = stored.map_or_else(|| weak_etag(&bytes), |reply| reply.etag.clone()) else {
         return Response::from_parts(parts, Body::from(bytes));
     };
     parts.headers.insert(ETAG, etag.clone());
@@ -91,6 +96,25 @@ pub(crate) async fn etag_json_reads(request: Request, next: Next) -> Response {
     Response::from_parts(parts, Body::from(bytes))
 }
 
+pub(crate) async fn reuse_compressed_replies(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let mut response = next.run(request).await;
+    let Some(encoding) = response.headers().get(CONTENT_ENCODING).cloned() else {
+        return response;
+    };
+    let Some(reply) = response.extensions_mut().remove::<StoredJson>() else {
+        return response;
+    };
+    let (parts, body) = response.into_parts();
+    match state.view_files.encoded(reply, encoding, body).await {
+        Ok(bytes) => Response::from_parts(parts, Body::from(bytes)),
+        Err(error) => error.into_response(),
+    }
+}
+
 fn is_taggable(response: &Response) -> bool {
     response.status() == StatusCode::OK
         && !response.headers().contains_key(ETAG)
@@ -102,7 +126,7 @@ fn is_taggable(response: &Response) -> bool {
             .is_some_and(|bytes| bytes <= MAX_TAGGED_BODY_BYTES)
 }
 
-fn weak_etag(body: &Bytes) -> Option<HeaderValue> {
+pub(crate) fn weak_etag(body: &Bytes) -> Option<HeaderValue> {
     let digest = Sha256::digest(body);
     HeaderValue::try_from(format!("W/\"{}\"", hex::encode(&digest[..16]))).ok()
 }
