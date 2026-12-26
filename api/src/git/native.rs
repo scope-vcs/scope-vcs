@@ -5,6 +5,7 @@ use super::{
 };
 use crate::{
     config::MAX_RECEIVE_PACK_BYTES,
+    downloads::Download,
     error::ApiError,
     git::{
         command::git_is_ancestor,
@@ -31,37 +32,21 @@ use crate::{
 use axum::{body::Body, extract::Request, response::Response};
 use scope_domain::{requests::RequestBase, views::ViewId};
 use scope_postgres::db::NativeGitCommit;
-use std::path::Path;
 
 const RECEIVE_RESULT: &str = "application/x-git-receive-pack-result";
 const RECEIVE_ADVERTISEMENT: &str = "application/x-git-receive-pack-advertisement";
-
-struct HeldExport {
-    exported: ExportedRepo,
-    _permit: RuntimePermit,
-}
-
-impl AsRef<Path> for HeldExport {
-    fn as_ref(&self) -> &Path {
-        self.exported.as_ref()
-    }
-}
 
 async fn export_read(
     state: &AppState,
     read: AuthorizedGitRead,
     view: &ViewId,
     wanted: GitRead,
-) -> Result<HeldExport, ApiError> {
+) -> Result<ExportedRepo, ApiError> {
     fetch_timing::phase(Phase::Admission);
-    let permit = state.runtime_budgets.admit_native_vcs_read().await?;
+    let _permit = state.runtime_budgets.admit_native_vcs_read().await?;
     fetch_timing::phase(Phase::Request);
     let reader = NativeGitReader::new(read.source, read.viewer_user_id, view);
-    let exported = git_bridge::export_for_read(state, &reader, wanted).await?;
-    Ok(HeldExport {
-        exported,
-        _permit: permit,
-    })
+    git_bridge::export_for_read(state, &reader, wanted).await
 }
 
 pub(super) async fn upload_advertisement(
@@ -75,15 +60,15 @@ pub(super) async fn upload_advertisement(
         GitProtocol::V2 => RequestRefs::Skip,
         GitProtocol::V0 => RequestRefs::Every,
     };
-    let held = match export_read(state, read, view, GitRead::List(refs)).await {
-        Ok(held) => held,
+    let exported = match export_read(state, read, view, GitRead::List(refs)).await {
+        Ok(exported) => exported,
         Err(error) => return git_advertisement_error(error.into_public_message()),
     };
     let timeout = state.runtime_budgets.git_command_timeout();
     run_blocking(move || {
         let _permit = permit;
         Ok(git_upload_pack_advertisement(
-            held.as_ref(),
+            exported.as_ref(),
             protocol,
             timeout,
         ))
@@ -97,21 +82,20 @@ pub(super) async fn upload_pack(
     read: AuthorizedGitRead,
     view: &ViewId,
     (body, protocol): (Vec<u8>, GitProtocol),
-    permit: RuntimePermit,
+    (permit, download): (RuntimePermit, Download),
 ) -> Response {
     let wanted = match protocol.upload_pack_request(&body) {
         Ok(wanted) => wanted,
         Err(error) => return git_upload_pack_error(error.into_public_message()),
     };
     let reach = wanted.reach();
-    let held = match export_read(state, read, view, wanted).await {
-        Ok(held) => held,
+    let exported = match export_read(state, read, view, wanted).await {
+        Ok(exported) => exported,
         Err(error) => return git_upload_pack_error(error.into_public_message()),
     };
-    let notice = partial_history_notice(reach).filter(|_| held.exported.lacks_older_commits);
-    let limits = state.runtime_budgets.git_transfer_limits();
-    reachable_upload_pack_response(held, (&body, notice), protocol, limits, permit)
-        .await
+    let notice = partial_history_notice(reach).filter(|_| exported.lacks_older_commits);
+    let serving = (permit, download, state.data_dir.as_path());
+    reachable_upload_pack_response(exported, (body, notice), protocol, serving)
         .unwrap_or_else(|error| git_upload_pack_error(error.into_public_message()))
 }
 

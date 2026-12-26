@@ -26,13 +26,20 @@ pub(crate) mod web;
 mod write;
 
 use crate::{
-    error::ApiError, http::request_limits, runtime_budgets::RuntimePermit, state::AppState,
+    downloads::{Download, DownloadClient, DownloadWriter},
+    error::ApiError,
+    http::request_limits,
+    runtime_budgets::RuntimePermit,
+    state::AppState,
 };
 pub(crate) use access::NativeRepo;
-use access::{NativeWriter, read_access, request_write_access, write_access};
+use access::{
+    NativeWriter, read_access, read_access_for_user, request_write_access, viewer_user_id,
+    write_access,
+};
 use axum::{
     Json, Router,
-    body::{Body, Bytes},
+    body::Body,
     extract::{Path, State},
     http::{
         HeaderMap, HeaderValue,
@@ -42,7 +49,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use futures_util::{TryStreamExt as _, stream};
+use futures_util::TryStreamExt as _;
 pub(crate) use rebuild::{apply_visibility, repo_rebuild_lock, visibility_changes};
 use scope_api_contract::routes;
 use scope_domain::views::ViewId;
@@ -58,6 +65,7 @@ const MAX_NATIVE_VCS_METADATA_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_NATIVE_VCS_BODY_BYTES: usize = 96 * 1024 * 1024;
 
 type RepoPath = Path<(String, String, String)>;
+type LoadedObjects = (BTreeMap<ObjectId, Vec<u8>>, RuntimePermit, Download);
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
@@ -235,41 +243,20 @@ fn frames_version(headers: &HeaderMap) -> u16 {
 }
 
 fn respond_frames(
+    state: &AppState,
     version: u16,
-    result: Result<(BTreeMap<ObjectId, Vec<u8>>, RuntimePermit), ApiError>,
+    result: Result<LoadedObjects, ApiError>,
 ) -> Response {
-    let (objects, permit) = match result {
+    let (objects, permit, download) = match result {
         Ok(value) => value,
         Err(error) => return error.into_response(),
     };
-    let header = match object_frames_header(version, objects.len()) {
-        Ok(header) => Bytes::copy_from_slice(&header),
-        Err(error) => return ApiError::internal(error).into_response(),
-    };
-    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, VcsError>>(4);
+    let (writer, unsent) = download.open(&state.data_dir);
     tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        if tx.blocking_send(Ok(header)).is_err() {
-            return;
-        }
-        let mut encoder = match ObjectFrameEncoder::new(version) {
-            Ok(encoder) => encoder,
-            Err(error) => {
-                drop(tx.blocking_send(Err(error)));
-                return;
-            }
-        };
-        for (id, bytes) in objects {
-            let frame = encoder.encode(&id, &bytes).map(Bytes::from);
-            let failed = frame.is_err();
-            if tx.blocking_send(frame).is_err() || failed {
-                return;
-            }
-        }
+        let written = write_frames(version, objects, &writer);
+        drop(permit);
+        writer.finish(written);
     });
-    let body = Body::from_stream(stream::unfold(rx, |mut rx| async move {
-        rx.recv().await.map(|item| (item, rx))
-    }));
     (
         [
             (
@@ -278,9 +265,36 @@ fn respond_frames(
             ),
             (VARY, HeaderValue::from_static(OBJECT_FRAMES_VERSION_HEADER)),
         ],
-        body,
+        Body::from_stream(unsent),
     )
         .into_response()
+}
+
+fn write_frames(
+    version: u16,
+    objects: BTreeMap<ObjectId, Vec<u8>>,
+    writer: &DownloadWriter,
+) -> std::io::Result<()> {
+    let header = object_frames_header(version, objects.len()).map_err(std::io::Error::other)?;
+    writer.write(&header)?;
+    let mut encoder = ObjectFrameEncoder::new(version).map_err(std::io::Error::other)?;
+    for (id, bytes) in objects {
+        let frame = encoder.encode(&id, &bytes).map_err(std::io::Error::other)?;
+        writer.write(&frame)?;
+    }
+    Ok(())
+}
+
+async fn download_reader(
+    state: &AppState,
+    headers: &HeaderMap,
+    (view, owner, repo): (String, String, String),
+) -> Result<(NativeRepo, Download), ApiError> {
+    let view = target_view(&view)?;
+    let viewer = viewer_user_id(state, headers).await?;
+    let repo = read_access_for_user(state, viewer.as_deref(), &owner, &repo, &view).await?;
+    let client = DownloadClient::of(viewer.as_deref(), headers);
+    Ok((repo, state.runtime_budgets.admit_download(client).await?))
 }
 
 async fn open(
@@ -323,12 +337,13 @@ async fn slab(
     headers: HeaderMap,
 ) -> Response {
     respond_frames(
+        &state,
         frames_version(&headers),
         async {
-            let repo = reader(&state, &headers, (view, owner, repo)).await?;
+            let (repo, download) = download_reader(&state, &headers, (view, owner, repo)).await?;
             let permit = state.runtime_budgets.admit_native_vcs_read().await?;
             let objects = read::slab(&state, repo, &zone, &slab_id).await?;
-            Ok((objects, permit))
+            Ok((objects, permit, download))
         }
         .await,
     )
@@ -341,14 +356,15 @@ async fn objects(
     body: Body,
 ) -> Response {
     respond_frames(
+        &state,
         frames_version(&headers),
         async {
-            let repo = reader(&state, &headers, target).await?;
-            let permit = state.runtime_budgets.admit_native_vcs_read().await?;
+            let (repo, download) = download_reader(&state, &headers, target).await?;
             let request =
                 read_json_body(&headers, body, MAX_NATIVE_VCS_METADATA_BODY_BYTES).await?;
+            let permit = state.runtime_budgets.admit_native_vcs_read().await?;
             let objects = read::objects(&state, repo, request).await?;
-            Ok((objects, permit))
+            Ok((objects, permit, download))
         }
         .await,
     )

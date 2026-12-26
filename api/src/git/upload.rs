@@ -1,8 +1,8 @@
 use crate::{
     config::{AWAITING_FIRST_PUSH_GIT_ERROR, GIT_UPLOAD_PACK},
+    downloads::Download,
     error::ApiError,
     git::{
-        GitTransferLimits,
         command::{
             git_command_output_with_timeout, init_bare, prepare_git_subprocess, record_git_exit,
             truncated_git_stderr,
@@ -14,7 +14,7 @@ use crate::{
     vcs::git_bridge::HistoryReach,
 };
 use axum::{
-    body::{Body, Bytes},
+    body::Body,
     http::{
         HeaderMap, StatusCode,
         header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE},
@@ -24,10 +24,9 @@ use axum::{
 use scope_domain::{
     repository::RepoLifecycleState, repository::access::RepositoryActor, views::ViewId,
 };
-use scope_git_process::{ProcessCancellation, StreamingProcessError, run_with_stdout};
+use scope_git_process::run_with_stdout;
 use scope_postgres::db::GitReadSource;
 use std::{io::Read, path::Path as FsPath, process::Command, sync::OnceLock, time::Duration};
-use tracing::Instrument as _;
 mod protocol;
 pub(crate) use protocol::GitProtocol;
 
@@ -102,15 +101,12 @@ fn repo_not_found(owner: &str, repo_name: &str) -> ApiError {
     ApiError::not_found(format!("repo {owner}/{repo_name} not found"))
 }
 
-pub(crate) async fn reachable_upload_pack_response(
+pub(crate) fn reachable_upload_pack_response(
     repo: impl AsRef<FsPath> + Send + 'static,
-    (request, notice): (&[u8], Option<&'static str>),
+    (request, notice): (Vec<u8>, Option<&'static str>),
     protocol: GitProtocol,
-    limits: GitTransferLimits,
-    permit: RuntimePermit,
+    (permit, download, folder): (RuntimePermit, Download, &FsPath),
 ) -> Result<Response, ApiError> {
-    let repo_path = repo.as_ref().to_path_buf();
-    let request = request.to_vec();
     let mut command = upload_pack_command(protocol, true);
     if let Some(notice) = notice {
         command.arg("-c").arg(format!(
@@ -119,64 +115,46 @@ pub(crate) async fn reachable_upload_pack_response(
     }
     command
         .args(["upload-pack", "--stateless-rpc"])
-        .arg(repo_path);
+        .arg(repo.as_ref());
     let git_span = prepare_git_subprocess(&mut command)?;
-    let (sender, receiver) = tokio::sync::mpsc::channel(2);
-    let work = async move {
-        let error_sender = sender.clone();
-        let blocking_span = tracing::Span::current();
-        let result = tokio::task::spawn_blocking(move || {
-            let _entered = blocking_span.enter();
-            let _permit = permit;
-            let _repo = repo;
-            let _entered = git_span.enter();
-            let output = run_with_stdout(
-                &mut command,
-                Some(request),
-                limits.streaming_process(),
-                "Git upload-pack",
-                move |mut stdout, cancellation| {
-                    let mut buffer = vec![0_u8; 64 * 1024];
-                    loop {
-                        let read = stdout.read(&mut buffer)?;
-                        if read == 0 {
-                            return Ok::<_, std::io::Error>(());
-                        }
-                        send_upload_pack_chunk(
-                            &sender,
-                            Bytes::copy_from_slice(&buffer[..read]),
-                            &cancellation,
-                        )?;
+    let process_limits = download.limits().streaming_process();
+    let (writer, unsent) = download.open(folder);
+    let request_span = tracing::Span::current();
+    tokio::task::spawn_blocking(move || {
+        let _entered = request_span.enter();
+        let _git_entered = git_span.enter();
+        let output = run_with_stdout(
+            &mut command,
+            Some(request),
+            process_limits,
+            "Git upload-pack",
+            move |mut stdout, _| {
+                let mut buffer = vec![0_u8; 64 * 1024];
+                loop {
+                    let read = stdout.read(&mut buffer)?;
+                    if read == 0 {
+                        return Ok::<_, std::io::Error>(writer);
                     }
-                },
-            );
-            if let Ok(output) = &output {
+                    writer.write(&buffer[..read])?;
+                }
+            },
+        );
+        drop((repo, permit));
+        match output {
+            Ok(output) => {
                 record_git_exit(&git_span, output.status);
+                output.value.finish(if output.status.success() {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::other(format!(
+                        "Git upload-pack failed: {}",
+                        truncated_git_stderr(&output.stderr)
+                    )))
+                });
             }
-            output
-        })
-        .await;
-        let stream_error = match result {
-            Ok(Ok(output)) if output.status.success() => None,
-            Ok(Ok(output)) => Some(format!(
-                "Git upload-pack failed: {}",
-                truncated_git_stderr(&output.stderr)
-            )),
-            Ok(Err(StreamingProcessError::Consumer(error)))
-                if error.kind() == std::io::ErrorKind::BrokenPipe =>
-            {
-                None
-            }
-            Ok(Err(error)) => Some(error.to_string()),
-            Err(error) => Some(format!("Git upload-pack task failed: {error}")),
-        };
-        if let Some(message) = stream_error
-            && let Err(error) = error_sender.try_send(Err(std::io::Error::other(message)))
-        {
-            tracing::debug!(%error, "Git upload-pack stream closed before its error was delivered");
+            Err(error) => tracing::info!(%error, "a Git download stopped before it was packed"),
         }
-    };
-    tokio::spawn(work.in_current_span());
+    });
 
     Ok((
         StatusCode::OK,
@@ -184,9 +162,7 @@ pub(crate) async fn reachable_upload_pack_response(
             (CONTENT_TYPE, "application/x-git-upload-pack-result"),
             (CACHE_CONTROL, "no-cache"),
         ],
-        Body::from_stream(super::fetch_timing::observe_first_byte(
-            tokio_stream::wrappers::ReceiverStream::new(receiver),
-        )),
+        Body::from_stream(super::fetch_timing::observe_first_byte(unsent)),
     )
         .into_response())
 }
@@ -229,33 +205,6 @@ fn upload_pack_oid(object: &[u8]) -> Result<String, ApiError> {
         return Err(ApiError::bad_request("malformed Git upload-pack object ID"));
     }
     Ok(String::from_utf8_lossy(oid).to_ascii_lowercase())
-}
-
-fn send_upload_pack_chunk(
-    sender: &tokio::sync::mpsc::Sender<Result<Bytes, std::io::Error>>,
-    chunk: Bytes,
-    cancellation: &ProcessCancellation,
-) -> std::io::Result<()> {
-    let mut item = Ok(chunk);
-    loop {
-        if cancellation.is_cancelled() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                "Git upload-pack client stopped reading before the transfer limits",
-            ));
-        }
-        match sender.try_send(item) {
-            Ok(()) => return Ok(()),
-            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::BrokenPipe,
-                    "Git upload-pack client disconnected",
-                ));
-            }
-            Err(tokio::sync::mpsc::error::TrySendError::Full(returned)) => item = returned,
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
 }
 
 static V2_CAPABILITIES: OnceLock<Vec<u8>> = OnceLock::new();
