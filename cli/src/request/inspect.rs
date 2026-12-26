@@ -1,6 +1,6 @@
 use super::*;
 use crate::api::ApiSession;
-use crate::api::{RequestFileDiffParams, request_file_diff, request_revisions};
+use crate::api::{RequestFileDiffParams, RevisionFiles, request_file_diff, request_revisions};
 use crate::display::terminal_text;
 use args::{RequestCheckoutArgs, RequestCiArgs, RequestDiffArgs};
 use scope_api_contract::{CommitFileResponse, RequestRevisionInspectionState};
@@ -60,6 +60,11 @@ pub(super) fn diff_request(
         args.revision.as_deref(),
         args.commit.as_deref(),
         Some(comparison_mode.wire()),
+        if crate::execution::json() {
+            RevisionFiles::All
+        } else {
+            RevisionFiles::Selected
+        },
     )?;
     let comparison_mode = revisions
         .comparison

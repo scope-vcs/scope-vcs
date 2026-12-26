@@ -649,7 +649,7 @@ async fn theme_preview_resolves_private_layers_without_saving_and_writes_need_se
 
 #[tokio::test]
 async fn request_diff_sends_hunks_and_explains_revisions_from_before_native_storage() {
-    use super::native_vcs::{member, native};
+    use super::native_vcs::{member, native, owner};
     let native = native().await;
     native.seed_main().await;
     let resource = public_mcp_resource().unwrap();
@@ -666,6 +666,13 @@ async fn request_diff_sends_hunks_and_explains_revisions_from_before_native_stor
             ("public", &member()),
             &request_id,
             &[("/README.md", b"edited\n")],
+        )
+        .await;
+    let latest = native
+        .revise_files(
+            ("public", &member()),
+            &request_id,
+            &[("/docs/later.md", b"later\n")],
         )
         .await;
     native.submit(&member(), &request_id).await;
@@ -708,6 +715,27 @@ async fn request_diff_sends_hunks_and_explains_revisions_from_before_native_stor
         full["structuredContent"]["new_content"],
         json!({ "kind": "text", "text": "edited\n" })
     );
+
+    for (revision, listed, unlisted) in [
+        (None, &latest, &revised),
+        (Some(&revised.revision_id), &revised, &latest),
+    ] {
+        let query = revision.map_or(String::new(), |id| format!("?revision={id}"));
+        let mut expected = native.changes(&owner(), &request_id, &query).await;
+        for entry in expected["revisions"].as_array_mut().unwrap() {
+            assert_eq!(entry["commits"][0]["files"].as_array().unwrap().len(), 1);
+            if entry["id"] == json!(unlisted.revision_id) {
+                entry["commits"][0]["files"] = json!([]);
+            }
+        }
+        assert_eq!(expected["review_revision_id"], json!(listed.revision_id));
+        let mut arguments = json!({ "repo": repo, "request": request_id });
+        if let Some(revision) = revision {
+            arguments["revision"] = json!(revision);
+        }
+        let listing = call("request_diff", arguments).await;
+        assert_eq!(listing["structuredContent"], expected);
+    }
 
     native
         .state
