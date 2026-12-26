@@ -7,7 +7,7 @@ use super::{
     python_roots::{PythonProject, python_projects},
     types::{AdapterInputFile, AdapterResult, EdgeKind, EdgePrecision, MAX_SOURCE_BYTES, NodeKind},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 enum Resolution {
     Module(Module),
@@ -113,6 +113,7 @@ struct PythonIndex<'a> {
     tracked_paths: &'a BTreeSet<String>,
     package_directories: BTreeSet<String>,
     projects: Vec<PythonProject>,
+    roots_by_top_level: HashMap<&'a str, BTreeSet<&'a str>>,
     exports: BTreeMap<String, PackageExports>,
 }
 
@@ -130,6 +131,7 @@ pub(crate) fn analyze_python(
     let projects = python_projects(files, &package_directories);
     let index = PythonIndex {
         tracked_paths,
+        roots_by_top_level: roots_by_top_level(tracked_paths, &projects),
         exports: package_exports(files, &projects),
         projects,
         package_directories,
@@ -428,11 +430,17 @@ impl PythonIndex<'_> {
         if let Some(sibling) = self.script_sibling(directory, dotted) {
             return Some(sibling);
         }
+        let top_level = dotted.split('.').next()?;
+        let providers = self.roots_by_top_level.get(top_level)?;
         let mut foreign = self
             .projects
             .iter()
             .enumerate()
             .filter(|(index, _)| Some(*index) != owner)
+            .filter(|(_, project)| {
+                let mut roots = project.roots.iter().map(String::as_str);
+                roots.any(|root| providers.contains(root))
+            })
             .filter_map(|(_, project)| {
                 let roots = project.roots.iter().map(String::as_str).collect::<Vec<_>>();
                 self.search(&roots, dotted)
@@ -576,6 +584,31 @@ fn link_module(result: &mut AdapterResult, source: &str, module: &Module) {
             EdgePrecision::Confirmed,
         );
     }
+}
+
+fn roots_by_top_level<'a>(
+    tracked_paths: &'a BTreeSet<String>,
+    projects: &[PythonProject],
+) -> HashMap<&'a str, BTreeSet<&'a str>> {
+    let roots = projects
+        .iter()
+        .flat_map(|project| &project.roots)
+        .map(String::as_str)
+        .collect::<HashSet<_>>();
+    let mut roots_by_top_level = HashMap::<_, BTreeSet<_>>::new();
+    for path in tracked_paths.iter().filter(|path| is_python_source(path)) {
+        let module = path.rsplit_once('.').map(|(module, _)| module);
+        for provider in module.into_iter().chain(ancestors(path)) {
+            let root = parent_directory(provider);
+            if roots.contains(root) {
+                roots_by_top_level
+                    .entry(file_name(provider))
+                    .or_default()
+                    .insert(root);
+            }
+        }
+    }
+    roots_by_top_level
 }
 
 fn package_exports(

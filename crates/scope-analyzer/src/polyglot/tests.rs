@@ -1,5 +1,8 @@
 use super::*;
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    time::{Duration, Instant},
+};
 
 pub(crate) fn snapshot(files: &[(&str, &str)]) -> (Vec<AdapterInputFile>, BTreeSet<String>) {
     let inputs = files
@@ -313,6 +316,81 @@ fn python_imports_prefer_the_importing_project_and_run_parent_package_initialize
             "ambiguous Python import: common matches services/a/src/common.py, services/b/src/common.py"
         )])
     );
+}
+
+#[test]
+fn python_imports_find_the_other_projects_that_provide_a_module() {
+    let entry = "services/app/main.py";
+    let (files, tracked) = snapshot(&[
+        ("services/app/pyproject.toml", "[project]\nname = \"app\"\n"),
+        (
+            entry,
+            "import flat, stub, space.leaf, configured, twice, nested, requests\n",
+        ),
+        ("libs/one/pyproject.toml", "[project]\nname = \"same\"\n"),
+        ("libs/one/flat.py", ""),
+        ("libs/one/src/stub.pyi", ""),
+        ("libs/one/src/twice.py", ""),
+        (
+            "libs/two/pyproject.toml",
+            "[project]\nname = \"same\"\n[tool.setuptools.packages.find]\nwhere = [\"lib\"]\n",
+        ),
+        ("libs/two/lib/configured/__init__.py", ""),
+        ("libs/two/space/leaf.py", ""),
+        ("libs/two/twice/__init__.py", ""),
+        ("libs/two/other/nested.py", ""),
+    ]);
+
+    let result = analyze_python(&files, &tracked, MAX_EDGES);
+
+    assert_eq!(
+        result.edges,
+        BTreeSet::from([
+            import(entry, external("nested")),
+            import(entry, external("requests")),
+            import(entry, file("libs/one/flat.py")),
+            import(entry, file("libs/one/src/stub.pyi")),
+            import(entry, file("libs/two/lib/configured/__init__.py")),
+            import(entry, file("libs/two/space/leaf.py")),
+        ])
+    );
+    assert_eq!(
+        result.gaps,
+        BTreeSet::from([gap(
+            entry,
+            "ambiguous Python import: twice matches libs/one/src/twice.py, libs/two/twice/__init__.py"
+        )])
+    );
+}
+
+#[test]
+fn python_imports_from_outside_stay_cheap_across_many_projects() {
+    let imports = (0..50)
+        .map(|package| format!("import outside{package}\n"))
+        .collect::<String>();
+    let sources = (0..500)
+        .flat_map(|project| {
+            [
+                (
+                    format!("libs/p{project}/pyproject.toml"),
+                    "[project]\nname = \"same\"\n".to_owned(),
+                ),
+                (format!("libs/p{project}/p{project}.py"), imports.clone()),
+            ]
+        })
+        .collect::<Vec<_>>();
+    let borrowed = sources
+        .iter()
+        .map(|(path, content)| (path.as_str(), content.as_str()))
+        .collect::<Vec<_>>();
+    let (files, tracked) = snapshot(&borrowed);
+
+    let started = Instant::now();
+    let result = analyze_python(&files, &tracked, MAX_EDGES);
+    let elapsed = started.elapsed();
+
+    assert_eq!(result.edges.len(), 500 * 50);
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 }
 
 #[test]
