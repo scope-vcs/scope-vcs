@@ -70,6 +70,11 @@ pub(crate) fn clone_with_bearer(
     )
 }
 
+const GIT_REF_NOT_JOINED: &str = "because shallow roots are not allowed to be updated";
+const FETCH_FAILED: &str = "git fetch from Scope failed";
+const ALLOW_OLDER_START: &str = "--update-shallow";
+const REQUEST_REFSPEC_PREFIX: &str = "+refs/requests/";
+
 pub(crate) fn fetch_scope_remote_refs_with_bearer(
     repo: &GitRepo,
     destination: &str,
@@ -83,13 +88,23 @@ pub(crate) fn fetch_scope_remote_refs_with_bearer(
             &bearer.current()?,
             inherited_git_config_count(),
         );
-        run_git_plan_output(
-            plan,
-            Some(&repo.root),
-            "fetch Scope refs",
-            "git fetch from Scope failed",
-        )
-    })
+        let output = git_command(plan, Some(&repo.root))
+            .output()
+            .context("fetch Scope refs")?;
+        finish_main_fetch(output, remote, FETCH_FAILED)
+    })?;
+    let main = crate::push::DEFAULT_SCOPE_BRANCH;
+    let refused_silently = !last_fetch_lists(repo, main)?;
+    if !refused_silently || scope_remote_head_oid(repo, remote, main)?.is_none() {
+        return Ok(());
+    }
+    fetch_scope_remote_with_bearer(repo, destination, remote, main, bearer, None, FETCH_FAILED)
+}
+
+fn last_fetch_lists(repo: &GitRepo, branch: &str) -> anyhow::Result<bool> {
+    let path = git_line(repo, &["rev-parse", "--git-path", "FETCH_HEAD"])?;
+    let listed = std::fs::read(repo.join(path)).unwrap_or_default();
+    Ok(String::from_utf8_lossy(&listed).contains(&format!("\tbranch '{branch}' of ")))
 }
 
 fn fetch_refspecs_output(
@@ -117,7 +132,7 @@ pub(crate) fn fetch_scope_refspecs_with_bearer(
 ) -> anyhow::Result<()> {
     with_git_retries(|| {
         let output = fetch_refspecs_output(repo, destination, refspecs, bearer)?;
-        finish_git_plan_output(output, "git fetch from Scope failed")
+        finish_git_plan_output(output, FETCH_FAILED)
     })
 }
 
@@ -130,9 +145,9 @@ pub(crate) fn fetch_existing_refspecs_with_bearer(
 ) -> anyhow::Result<bool> {
     with_git_retries(|| {
         let output = fetch_refspecs_output(repo, destination, refspecs, bearer)?;
-        if !output.status.success()
-            && String::from_utf8_lossy(&output.stderr).contains("couldn't find remote ref")
-        {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let missing = !output.status.success() && stderr.contains("couldn't find remote ref");
+        if missing || (refspecs.len() > 1 && stderr.contains(GIT_REF_NOT_JOINED)) {
             return Ok(false);
         }
         finish_git_plan_output(output, failure).map(|()| true)
@@ -146,8 +161,7 @@ pub(crate) fn fetch_scope_ref_with_bearer(
     bearer: Bearer<'_>,
 ) -> anyhow::Result<Option<String>> {
     let refspecs = [format!("+{source}:{tracking}")];
-    let failure = "git fetch from Scope failed";
-    if !fetch_existing_refspecs_with_bearer(repo, destination, &refspecs, bearer, failure)? {
+    if !fetch_existing_refspecs_with_bearer(repo, destination, &refspecs, bearer, FETCH_FAILED)? {
         git_output_in_repo(repo, &["update-ref", "-d", tracking])?;
         return Ok(None);
     }
@@ -187,7 +201,7 @@ pub(crate) fn fetch_scope_remote_with_bearer(
             None => command.output().map_err(Into::into),
         }
         .context("refresh Scope Git remote before push review")?;
-        finish_git_plan_output(output, failure)
+        finish_main_fetch(output, remote, failure)
     })
 }
 
@@ -269,6 +283,12 @@ fn git_fetch_refspecs_plan(
     ]
     .map(String::from)
     .to_vec();
+    let leaves_main_alone = refspecs
+        .iter()
+        .all(|refspec| refspec.starts_with(REQUEST_REFSPEC_PREFIX));
+    if leaves_main_alone {
+        args.push(ALLOW_OLDER_START.to_string());
+    }
     args.extend_from_slice(refspecs);
     git_auth_plan(
         args,
@@ -347,6 +367,16 @@ fn run_git_plan_output(
     let output = git_command(plan, cwd)
         .output()
         .with_context(|| context.to_string())?;
+    finish_git_plan_output(output, failure)
+}
+
+fn finish_main_fetch(output: Output, remote: &str, failure: &str) -> anyhow::Result<()> {
+    if String::from_utf8_lossy(&output.stderr).contains(GIT_REF_NOT_JOINED) {
+        return Err(crate::error::CliError::conflict(format!(
+            "Scope main was not updated: this clone is too far behind for Git to join its history to Scope's. Run git fetch --depth=2147483647 {remote}, then try again. If Git then reports unrelated histories, clone the repository again and move unpushed commits there with git format-patch and git am."
+        ))
+        .into());
+    }
     finish_git_plan_output(output, failure)
 }
 

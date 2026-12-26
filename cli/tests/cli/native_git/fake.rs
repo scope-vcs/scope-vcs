@@ -684,11 +684,18 @@ impl Native {
     }
 
     pub(super) fn checkout(&self, name: &str) -> PathBuf {
+        self.checkout_with(name, &[])
+    }
+
+    pub(super) fn shortened_checkout(&self, name: &str) -> PathBuf {
+        self.checkout_with(name, &["--depth", "1"])
+    }
+
+    fn checkout_with(&self, name: &str, options: &[&str]) -> PathBuf {
         let dir = self.dir(name);
-        run_git(
-            self.workspace.path(),
-            ["clone", "--quiet", "-o", "scope", &self.url(), name],
-        );
+        let url = self.url();
+        let clone = ["clone", "--quiet", "-o", "scope", &url, name];
+        git(self.workspace.path(), &[&clone[..], options].concat()).unwrap();
         run_git(&dir, ["config", "user.email", "scope@example.test"]);
         run_git(&dir, ["config", "user.name", "Scope Test"]);
         dir
