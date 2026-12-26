@@ -18,7 +18,7 @@ use crate::{
         upload::{
             AuthorizedGitRead, GitProtocol, git_advertisement_error, git_response,
             git_upload_pack_advertisement, git_upload_pack_error, partial_history_notice,
-            reachable_upload_pack_response,
+            reachable_upload_pack_response, skipped_refs_notice,
         },
     },
     runtime_budgets::RuntimePermit,
@@ -93,7 +93,22 @@ pub(super) async fn upload_pack(
         Ok(exported) => exported,
         Err(error) => return git_upload_pack_error(error.into_public_message()),
     };
-    let notice = partial_history_notice(reach).filter(|_| exported.lacks_older_commits);
+    let timeout = state.runtime_budgets.git_command_timeout();
+    let checked = run_blocking(move || {
+        let skipped = skipped_refs_notice(&exported, &body, timeout);
+        Ok((exported, body, skipped, permit, download))
+    });
+    let (exported, body, skipped, permit, download) = match checked.await {
+        Ok(checked) => checked,
+        Err(error) => return git_upload_pack_error(error.into_public_message()),
+    };
+    let skipped = skipped.unwrap_or_else(|error| {
+        tracing::warn!(?error, "could not tell which refs Git will leave out");
+        None
+    });
+    let notice = partial_history_notice(reach)
+        .filter(|_| exported.lacks_older_commits)
+        .or(skipped);
     let serving = (permit, download, state.data_dir.as_path());
     reachable_upload_pack_response(exported, (body, notice), protocol, serving)
         .unwrap_or_else(|error| git_upload_pack_error(error.into_public_message()))

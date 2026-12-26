@@ -115,3 +115,51 @@ async fn clones_and_deep_fetches_bring_every_commit_the_view_may_see() {
         assert_eq!(objects.contains("log.txt"), view == "private", "{objects}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fetch_names_the_command_for_a_request_git_leaves_out_of_a_clone() {
+    const LEAVES_OUT: &str = "without failing";
+    let bridge = ViewRepo::serve(native().await).await;
+    let (owner, native) = (owner(), &bridge.native);
+    bridge.grow(0..5).await;
+    let old = native.start_request_id(&owner, "old", "private").await;
+    let draft = [("/old.txt", b"old\n".as_slice())];
+    native.revise_files(("private", &owner), &old, &draft).await;
+    bridge.grow(5..150).await;
+    let new = native.start_request_id(&owner, "new", "private").await;
+    let draft = [("/new.txt", b"new\n".as_slice())];
+    native.revise_files(("private", &owner), &new, &draft).await;
+    let url = bridge.url("private");
+    let clone = ["clone", "--quiet", "--depth=1", &url, "short"];
+    bridge.ok("", Some(&owner), &clone).await;
+    bridge.clone_ok("private", Some(&owner), "full").await;
+    let fetch = async |dir: &str, options: &[&str]| {
+        let args = [&["fetch"], options].concat();
+        let fetched = bridge.git(dir, Some(&owner), &args).await;
+        assert!(fetched.status.success(), "{}", text(&fetched));
+        text(&fetched)
+    };
+    let has = async |dir: &str, name: &str| {
+        let verify = ["rev-parse", "--quiet", "--verify", name];
+        bridge.git(dir, None, &verify).await.status.success()
+    };
+    let (old, new) = ("refs/requests/old:refs/old", "refs/requests/new:refs/new");
+
+    let said = fetch("full", &["origin", old, new]).await;
+    assert!(!said.contains(LEAVES_OUT), "{said}");
+    let said = fetch("short", &["origin", new]).await;
+    assert!(!said.contains(LEAVES_OUT), "{said}");
+    assert!(has("short", "refs/new").await);
+    let said = fetch("short", &["origin", old]).await;
+    assert!(said.contains("--update-shallow"), "{said}");
+    assert!(!has("short", "refs/old").await);
+    fetch("short", &["--update-shallow", "origin", old]).await;
+    let file = bridge.ok("short", None, &["show", "refs/old:old.txt"]);
+    assert_eq!(file.await, "old");
+    bridge.grow(150..151).await;
+    let said = fetch("short", &["origin", "main:refs/remotes/origin/main", old]).await;
+    assert!(!said.contains(LEAVES_OUT), "{said}");
+    let main = bridge.remote_main("private", &owner).await;
+    let tip = ["rev-parse", "origin/main"];
+    assert_eq!(bridge.ok("short", None, &tip).await, main);
+}
