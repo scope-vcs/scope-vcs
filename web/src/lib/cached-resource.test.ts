@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
 import test, { mock } from 'node:test'
 import { createCachedResource } from './cached-resource'
+import './page-state-test-fixtures'
 import { resetViewerState } from './viewer-state'
 
 type Value = { text: string }
 const value = (text: string): Value => ({ text })
-const resource = () => createCachedResource<Value>({ maxEntries: 4 })
+let resources = 0
+const resource = () => createCachedResource<Value>({ name: `resource-${resources += 1}`, maxEntries: 4 })
 
 test('subscribers share one request which survives leaving and returning', async () => {
   const store = resource()
@@ -125,6 +127,7 @@ test('identities keep values, requests, and notifications separate', async () =>
 
 test('retention evicts least recently read resources by entry and weight limits', async () => {
   const store = createCachedResource<Value>({
+    name: 'weighted',
     maxEntries: 2, maxWeight: 6, weightOf: (item) => item.text.length,
   })
   store.write('a', value('aa'))
@@ -140,7 +143,7 @@ test('retention evicts least recently read resources by entry and weight limits'
 })
 
 test('a preload too heavy to retain reaches the first view that subscribes', async () => {
-  const store = createCachedResource<Value>({ maxEntries: 2, maxWeight: 4, weightOf: (item) => item.text.length })
+  const store = createCachedResource<Value>({ name: 'heavy', maxEntries: 2, maxWeight: 4, weightOf: (item) => item.text.length })
   let requests = 0
   const load = async () => {
     requests++
@@ -155,7 +158,7 @@ test('a preload too heavy to retain reaches the first view that subscribes', asy
 })
 
 test('a newer value replaces a heavy handoff, which never returns after eviction', () => {
-  const store = createCachedResource<Value>({ maxEntries: 1, maxWeight: 4, weightOf: (item) => item.text.length })
+  const store = createCachedResource<Value>({ name: 'oversized', maxEntries: 1, maxWeight: 4, weightOf: (item) => item.text.length })
   store.write('repo', value('oversized'))
   store.write('repo', value('new'))
   store.write('other', value('x'))
@@ -176,7 +179,7 @@ test('writing authoritative data cancels and supersedes a pending load', async (
 
 test('a viewer change clears every resource except app-wide ones', async () => {
   const viewer = resource()
-  const app = createCachedResource<Value>({ maxEntries: 1, retainAcrossViewers: true })
+  const app = createCachedResource<Value>({ name: 'app', maxEntries: 1, retainAcrossViewers: true })
   const response = deferred<Value>()
   const pending = viewer.load('repo', '1', () => response.promise)
   app.write('config', value('app'))

@@ -35,8 +35,9 @@ export function useCachedResource<T extends object>({
     : () => {}, [identity, resource])
   const read = useCallback(() => identity
     ? resource.getSnapshot(identity)
-    : resource.getServerSnapshot(), [identity, resource])
-  const snapshot = useSyncExternalStore(subscribe, read, resource.getServerSnapshot)
+    : resource.getServerSnapshot(null), [identity, resource])
+  const readServerRendered = useCallback(() => resource.getServerSnapshot(identity), [identity, resource])
+  const snapshot = useSyncExternalStore(subscribe, read, readServerRendered)
   const firstPaint = useRouteFirstPaint()
   if (
     firstPaint && enabled && identity && !initialValue

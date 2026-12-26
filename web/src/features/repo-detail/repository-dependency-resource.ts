@@ -3,6 +3,7 @@ import type {
   RepoSummaryResponse,
 } from '../../api/types.generated'
 import { createRepoResource, type RepoTopic } from './repo-resource'
+import { perPage } from '../../lib/page-state'
 import { onViewerChange } from '../../lib/viewer-state'
 import { repoResourceScope } from './repo-resource-scope'
 
@@ -20,20 +21,23 @@ export function isUnfinishedDependencyStatus(status: RepositoryDependencyCheckSt
 export function createRepositoryDependencyResource<
   T extends DependencyStatusResponse = DependencyStatusResponse,
 >({
+  name,
   invalidatedBy = ['content', 'dependencies'],
   maxEntries = 16,
   retainsAcrossChanges = true,
   schedulePoll = browserPollScheduler,
   shouldPoll = (value: T) => isUnfinishedDependencyStatus(value.status),
 }: {
+  name: string
   invalidatedBy?: readonly RepoTopic[]
   maxEntries?: number
   retainsAcrossChanges?: boolean
   schedulePoll?: PollScheduler
   shouldPoll?: (value: T) => boolean
-} = {}) {
-  const polls = new Map<string, () => void>()
+}) {
+  const polls = perPage(() => new Map<string, () => void>())
   const cache = createRepoResource<T>({
+    name,
     invalidatedBy,
     forgetsOnChange: !retainsAcrossChanges,
     dropsValueOn: () => !retainsAcrossChanges,
@@ -44,12 +48,12 @@ export function createRepositoryDependencyResource<
   })
 
   function stopPoll(identity: string) {
-    polls.get(identity)?.()
-    polls.delete(identity)
+    polls().get(identity)?.()
+    polls().delete(identity)
   }
 
   function stopPolls() {
-    for (const identity of polls.keys()) stopPoll(identity)
+    for (const identity of polls().keys()) stopPoll(identity)
   }
   onViewerChange(stopPolls)
 
@@ -65,9 +69,9 @@ export function createRepositoryDependencyResource<
       stopPoll(identity)
       return
     }
-    if (polls.has(identity)) return
-    polls.set(identity, schedulePoll(() => {
-      polls.delete(identity)
+    if (polls().has(identity)) return
+    polls().set(identity, schedulePoll(() => {
+      polls().delete(identity)
       cache.invalidate(identity)
     }, delayMs))
   }

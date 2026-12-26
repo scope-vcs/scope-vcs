@@ -1,4 +1,5 @@
 import { createRepoResource, repoTimelineGeneration } from '../../repo-detail/repo-resource'
+import { perPage } from '../../../lib/page-state'
 import { resourceErrorMessage } from '../../../lib/use-cached-resource'
 import { collectionFromPage, mergeRefreshedDiscussionPage, type DiscussionCollection } from './request-discussion-model'
 import type { RequestDiscussionPage } from './request-discussion-types'
@@ -18,16 +19,24 @@ const FRESH_DISCUSSION_MS = 10_000
 
 type LoadProjectionPage = (input: { cursor?: string; limit: number }) => Promise<RequestDiscussionPage>
 
+const discussions = perPage(() => ({
+  epochs: 0,
+  freshLoads: new Map<number, { loadedAtMs: number; timeline: number }>(),
+  projectionRequests: new Map<string, { epoch: number; push: string }>(),
+}))
+
 export const requestDiscussionResource = createRepoResource<RequestDiscussionState>({
+  name: 'requestDiscussion',
   invalidatedBy: [],
   maxEntries: 8,
   maxWeight: 8 * 500,
   weightOf: ({ collection }) => collection.order.length,
+  onHandedOver: ({ epoch }) => {
+    const page = discussions()
+    page.epochs = Math.max(page.epochs, epoch)
+    markRequestDiscussionFresh(epoch)
+  },
 })
-
-let epochs = 0
-const freshLoads = new Map<number, { loadedAtMs: number; timeline: number }>()
-const projectionRequests = new Map<string, { epoch: number; push: string }>()
 
 export function requestDiscussionCacheKey({ repoId, requestId, viewerId }: {
   repoId: string
@@ -38,10 +47,9 @@ export function requestDiscussionCacheKey({ repoId, requestId, viewerId }: {
 }
 
 function requestDiscussionState(page: RequestDiscussionPage): RequestDiscussionState {
-  epochs += 1
   return {
     collection: collectionFromPage(page),
-    epoch: epochs,
+    epoch: discussions().epochs += 1,
     error: null,
     loadedVersion: page.snapshot_version,
     loadingMore: false,
@@ -63,6 +71,7 @@ export async function loadRequestDiscussionState(
 }
 
 function rememberFresh(epoch: number, timeline: number, loadedAtMs: number) {
+  const { freshLoads } = discussions()
   for (const [retained, fresh] of freshLoads) {
     if (loadedAtMs - fresh.loadedAtMs >= FRESH_DISCUSSION_MS) freshLoads.delete(retained)
   }
@@ -74,6 +83,7 @@ export function markRequestDiscussionFresh(epoch: number, now = Date.now()) {
 }
 
 export function consumeFreshRequestDiscussion(epoch: number, now = Date.now()) {
+  const { freshLoads } = discussions()
   const fresh = freshLoads.get(epoch)
   freshLoads.delete(epoch)
   return fresh !== undefined &&
@@ -112,6 +122,7 @@ export async function syncRequestDiscussionProjections(
 ) {
   const retained = requestDiscussionResource.peek(key)
   if (retained?.epoch !== epoch) return
+  const { projectionRequests } = discussions()
   const { activityVersion, push } = request
   const loading = projectionRequests.get(key)
   if ((loading?.epoch === epoch ? loading.push : retained.projectedPush) === push) return

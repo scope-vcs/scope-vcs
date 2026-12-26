@@ -42,6 +42,8 @@ import { repoResourceScope } from '@/features/repo-detail/repo-resource-scope'
 import { repoTimelineGeneration } from '@/features/repo-detail/repo-resource'
 import { repoSummaryIdentity, retainedRepoSummary } from '@/features/repo-detail/repo-summary-resource'
 import { requestStateIdentity, requestStateResource } from '@/features/requests/detail/request-state-resource'
+import { onServer } from '@/lib/page-state'
+import { routeDataDeadline, settlesBy } from '@/lib/route-data'
 import { getCurrentViewerId } from '@/lib/viewer-state'
 import { Link, createFileRoute } from '@tanstack/react-router'
 import { auth } from '@clerk/tanstack-react-start/server'
@@ -102,7 +104,7 @@ export const Route = createFileRoute(
     const awaitsChange = (scope: string) =>
       requestStateResource.peek(requestStateIdentity(scope, params.requestId))?.state?.detail.request.change === null
     if (knownScope !== null && awaitsChange(knownScope)) return
-    void warmRequestChanges({
+    const warmed = warmRequestChanges({
       identityFor: (scope) => requestChangesSelectionIdentity(scope, params.requestId, deps.revision, deps.commit, deps.comparison),
       knownScope,
       load: (signal) => loadRevisions({ data, signal }),
@@ -114,6 +116,7 @@ export const Route = createFileRoute(
       signal: abortController.signal,
       unchanged: () => repoTimelineGeneration() === generation,
     })
+    return onServer ? settlesBy(routeDataDeadline(), warmed) : undefined
   },
   pendingComponent: RequestChangesPending,
   component: RequestChangesRoute,

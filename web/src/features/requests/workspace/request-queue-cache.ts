@@ -20,6 +20,7 @@ export type RequestQueueLoaders = {
 }
 
 export const requestQueueResource = createRepoResource<RequestQueueViewState>({
+  name: 'requestQueue',
   invalidatedBy: ['requestList'],
   maxEntries: 12,
   maxWeight: 4 * 1024 * 1024,

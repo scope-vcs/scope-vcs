@@ -17,6 +17,7 @@ type RequestRevision = RequestRevisionListResponse['revisions'][number]
 type ReferencePages = RequestDiscussionPage & { pages?: number }
 
 export const requestDiscussionReferenceResource = createRepoResource<ReferencePages>({
+  name: 'requestDiscussionReference',
   invalidatedBy: ['requestHead', 'requestTimeline', 'requestDiscussion'],
   affectedBy: affectsRequestKey,
   maxEntries: 16,

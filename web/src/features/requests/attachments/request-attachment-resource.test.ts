@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { RequestAttachmentLimitsResponse, RequestAttachmentResponse } from '../../../api/types.generated'
 import { requestAttachmentResource, requestAttachmentResourceIdentity, retainRetriedAttachment } from './request-attachment-resource'
+import '../../../lib/page-state-test-fixtures'
 
 const attachment = (state: RequestAttachmentResponse['state']) => ({ id: 'photo', state }) as RequestAttachmentResponse
 const value = (state: RequestAttachmentResponse['state']) => ({
