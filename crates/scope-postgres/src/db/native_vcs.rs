@@ -39,7 +39,8 @@ pub use github::{GitHubMergeParents, NativeMainState};
 pub(super) use github::{advance_main, clear_github_commits};
 pub use github_sync::{GitHubMainClaim, GitHubMainLanding, LandedGitHubMain, NativeMainPosition};
 pub use history::{
-    NativeAuthorFilter, NativeChange, NativeChangeQuery, NativeChangeWindow, NativeChangeZone,
+    NativeAuthorFilter, NativeChange, NativeChangeQuery, NativeChangeSummary, NativeChangeWindow,
+    NativeChangeZone,
 };
 pub use maintenance::NativePendingSlab;
 pub use manifests::{NativeManifestChunkMeta, NativeManifestIndex};

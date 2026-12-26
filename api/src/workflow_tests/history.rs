@@ -1,7 +1,7 @@
 use super::native_vcs::requests::paths;
 use super::*;
 use crate::vcs::seed::{SeedCommit, SeedFiles, commit_main, seed_change_id};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const HISTORY: &str = "/v1/repos/owner/repo/history";
 
@@ -248,4 +248,74 @@ async fn public_commit_diff_does_not_leak_private_old_content() {
     )
     .await;
     assert!(source_ids(&searched).is_empty());
+}
+
+#[tokio::test]
+async fn public_history_hides_control_files_their_number_and_their_credit() {
+    let state = test_state_with_repo();
+    cache_test_jwks(&state);
+    private_except(&state, &["/README.md", "/docs/**"]).await;
+    let pushes: [(&str, &SeedFiles<'_>); 4] = [
+        ("Plain", &[("/README.md", "1")]),
+        (
+            "Control beside",
+            &[("/README.md", "2"), ("/docs/a.md", "a")],
+        ),
+        ("Only control", &[("/docs/b.md", "b")]),
+        ("Rules", &[("/README.md", "3"), ("/docs/c.md", "c")]),
+    ];
+    for (at, (message, files)) in (1_700_000_000..).zip(pushes) {
+        commit_as(&state, &test_owner_id(), (message, at), files).await;
+    }
+    for (from, to) in [
+        ("/docs/a.md", "/.scope/config.json"),
+        ("/docs/b.md", "/.scope"),
+        ("/docs/c.md", "/.scope/RULES.md"),
+    ] {
+        state
+            .metadata
+            .admin()
+            .execute_for_tests(&format!(
+                "UPDATE scope_vcs_delta_log
+                 SET ops_json = replace(ops_json::TEXT, '\"{from}\"', '\"{to}\"')::JSONB"
+            ))
+            .await
+            .unwrap();
+    }
+
+    let summary = |page: &Value| {
+        let entries = page["entries"].as_array().unwrap().iter();
+        entries
+            .map(|entry| {
+                json!([
+                    entry["message"],
+                    entry["file_change_count"],
+                    entry["author"].is_null(),
+                    entry["occurred_at_unix"],
+                ])
+            })
+            .collect::<Vec<_>>()
+    };
+    let public = read(&state, HISTORY, false).await;
+    assert_eq!(
+        summary(&public),
+        [
+            json!(["Rules", 2, false, 1_700_000_003]),
+            json!(["Projected public update", 1, true, null]),
+            json!(["Plain", 1, false, 1_700_000_000]),
+        ]
+    );
+    for entry in public["entries"].as_array().unwrap() {
+        let id = entry["id"].as_str().unwrap();
+        let detail = read(&state, &format!("{HISTORY}/{id}"), false).await;
+        assert_eq!(entry["file_change_count"], changed_files(&detail).len());
+        for shared in ["message", "author", "occurred_at_unix"] {
+            assert_eq!(entry[shared], detail[shared], "{shared}");
+        }
+    }
+    let searched = read(&state, &format!("{HISTORY}?search=control"), false).await;
+    assert!(source_ids(&searched).is_empty());
+    let owner = read(&state, HISTORY, true).await;
+    assert_eq!(owner["entries"].as_array().unwrap().len(), 4);
+    assert_eq!(owner["entries"][2]["file_change_count"], 2);
 }

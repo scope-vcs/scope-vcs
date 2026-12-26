@@ -22,8 +22,7 @@ use crate::{
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use scope_domain::{
-    github::main_sync::github_change_author_label,
-    history::{FileChangeKind, HistoryEntryKind},
+    history::FileChangeKind,
     policy::ScopePath,
     views::{ViewId, ZoneId},
 };
@@ -33,6 +32,9 @@ use scope_postgres::db::{
 use scope_vcs::{ChangeId, FileMode, UnionEntry, ZoneEntry, ZoneManifest};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+mod summary;
+use summary::VisibleSummary;
 
 const HISTORY_PAGE_SIZE: usize = 50;
 const HISTORY_SCAN_BATCH: usize = 200;
@@ -256,39 +258,6 @@ impl VisibleChange {
         let time = credit.time;
         (!change.zones.is_empty()).then_some(Self { change, time })
     }
-
-    fn kind(&self) -> HistoryEntryKind {
-        if self.change.author_id == REBUILD_AUTHOR {
-            HistoryEntryKind::VisibilityChange
-        } else {
-            HistoryEntryKind::Push
-        }
-    }
-
-    fn file_count(&self) -> usize {
-        self.change.zones.iter().map(|zone| zone.ops.len()).sum()
-    }
-
-    fn id(&self) -> String {
-        self.change.change_id.to_hex()
-    }
-
-    fn author(&self) -> Option<&str> {
-        let author = self.change.author_id.as_str();
-        (!matches!(author, "" | REBUILD_AUTHOR)).then_some(author)
-    }
-
-    fn author_label(&self, handles: &BTreeMap<String, String>) -> Option<String> {
-        let author = self.author()?;
-        github_change_author_label(author).or_else(|| handles.get(author).cloned())
-    }
-
-    fn matches(&self, search: Option<&str>) -> bool {
-        search.is_none_or(|search| {
-            let message = self.change.message.to_lowercase();
-            message.contains(&search.to_lowercase())
-        })
-    }
 }
 
 async fn scan(
@@ -298,34 +267,39 @@ async fn scan(
     search: Option<&str>,
     feed: HistoryFeed,
     wanted: usize,
-) -> Result<Vec<VisibleChange>, ApiError> {
-    let store = state.metadata.native_vcs();
+) -> Result<Vec<VisibleSummary>, ApiError> {
     let author = match feed {
         HistoryFeed::All => NativeAuthorFilter::All,
         HistoryFeed::Updates => NativeAuthorFilter::Exclude(REBUILD_AUTHOR),
         HistoryFeed::Visibility => NativeAuthorFilter::Only(REBUILD_AUTHOR),
     };
+    let store = state.metadata.native_vcs();
     let mut found = Vec::new();
+    let mut limit = wanted;
     loop {
-        let batch = store
-            .changes(NativeChangeQuery {
-                repo_id: &repo.repo_id,
-                zones: &repo.zones,
-                window,
-                search,
-                redacted_message: (!repo.is_full()).then_some(PROJECTED_MESSAGE),
-                author,
-                limit: HISTORY_SCAN_BATCH,
-            })
-            .await?;
-        let exhausted = batch.len() < HISTORY_SCAN_BATCH;
+        let query = NativeChangeQuery {
+            repo_id: &repo.repo_id,
+            zones: &repo.zones,
+            window,
+            search,
+            redacted_message: (!repo.is_full()).then_some(PROJECTED_MESSAGE),
+            author,
+            limit,
+        };
+        let batch = if repo.is_full() {
+            store.full_view_summaries(query).await?
+        } else {
+            store.restricted_view_summaries(query).await?
+        };
+        let exhausted = batch.len() < limit;
         for change in batch {
+            let repo_seq = change.repo_seq;
             window = match window {
-                NativeChangeWindow::Before(_) => NativeChangeWindow::Before(Some(change.repo_seq)),
-                NativeChangeWindow::After(_) => NativeChangeWindow::After(change.repo_seq),
+                NativeChangeWindow::Before(_) => NativeChangeWindow::Before(Some(repo_seq)),
+                NativeChangeWindow::After(_) => NativeChangeWindow::After(repo_seq),
             };
             if let Some(visible) =
-                VisibleChange::of(repo, change).filter(|visible| visible.matches(search))
+                VisibleSummary::of(repo, change).filter(|visible| visible.matches(search))
             {
                 found.push(visible);
                 if found.len() == wanted {
@@ -336,14 +310,15 @@ async fn scan(
         if exhausted {
             return Ok(found);
         }
+        limit = HISTORY_SCAN_BATCH;
     }
 }
 
 async fn author_handles(
     state: &AppState,
-    changes: &[VisibleChange],
+    changes: &[VisibleSummary],
 ) -> Result<BTreeMap<String, String>, ApiError> {
-    let authors = changes.iter().filter_map(VisibleChange::author);
+    let authors = changes.iter().filter_map(VisibleSummary::author);
     read::handles(state, authors.map(str::to_string)).await
 }
 
@@ -395,7 +370,7 @@ async fn page_of(
         None
     };
     let head_oid = if before.is_none() && search.is_none() && feed == HistoryFeed::All {
-        changes.first().map(VisibleChange::id)
+        changes.first().map(VisibleSummary::id)
     } else {
         scan(
             state,
@@ -407,7 +382,7 @@ async fn page_of(
         )
         .await?
         .first()
-        .map(VisibleChange::id)
+        .map(VisibleSummary::id)
     };
     let handles = author_handles(state, &changes).await?;
     Ok(HistoryPageResponse {
@@ -426,7 +401,7 @@ async fn page_of(
                 kind: change.kind().into(),
                 author: change.author_label(&handles),
                 message: change.change.message.clone(),
-                file_change_count: change.file_count(),
+                file_change_count: change.change.file_count as usize,
                 visibility_summary: quiet_visibility(),
                 views: None,
             })
@@ -569,6 +544,7 @@ async fn entry_of(
     )
     .await?;
     let files = file_changes(state, repo, &change).await?;
+    let change = VisibleSummary::from(change);
     let handles = author_handles(state, std::slice::from_ref(&change)).await?;
     Ok(HistoryEntryDetailResponse {
         native_commits: None,
@@ -577,8 +553,8 @@ async fn entry_of(
         occurred_at_unix: change.time,
         id: change.id(),
         source_id: change.id(),
-        older_source_id: older.first().map(VisibleChange::id),
-        newer_source_id: newer.first().map(VisibleChange::id),
+        older_source_id: older.first().map(VisibleSummary::id),
+        newer_source_id: newer.first().map(VisibleSummary::id),
         kind: change.kind().into(),
         author: change.author_label(&handles),
         message: change.change.message.clone(),
