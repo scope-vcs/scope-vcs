@@ -40,6 +40,7 @@ pub(super) use pushed::remember_pushed;
 pub(crate) use pushed::{PushedTree, pushed_tree};
 pub(super) use release::prepare_main;
 pub(crate) use tip_index::TipIndex;
+pub(super) use tip_index::forget_unfetchable;
 pub(crate) use window::History;
 
 const MAX_EXPORT_CHANGES: usize = 256;

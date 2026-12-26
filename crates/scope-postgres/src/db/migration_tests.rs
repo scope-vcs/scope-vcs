@@ -27,6 +27,7 @@ const LATEST_MIGRATIONS: &[&str] = &[
     "m0156_visibility_requests",
     "m0157_visibility_review",
     "m0158_additive_github_main_sync",
+    "m0159_additive_request_git_tips",
 ];
 const BRIDGED_LEDGER: &str = include_str!("../migrations/m0146_bridged_ledger.txt");
 

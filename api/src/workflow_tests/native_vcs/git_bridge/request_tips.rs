@@ -4,15 +4,15 @@ use scope_domain::git_commit::{CommitText, pushed_message};
 use sha1::{Digest, Sha1};
 
 impl ViewRepo {
-    async fn listed(&self, bearer: Option<&str>, view: &str) -> String {
+    pub(super) async fn listed(&self, bearer: Option<&str>, view: &str) -> String {
         let url = self.url(view);
         self.ok("", bearer, &["ls-remote", &url]).await
     }
 
-    async fn rebuilt(&self, bearer: Option<&str>, view: &str) -> String {
-        let mut state = self.state().clone();
-        state.request_tips = Arc::new(TipIndex::default());
-        ViewRepo::serve(Native::of(state))
+    pub(super) async fn rebuilt(&self, bearer: Option<&str>, view: &str) -> String {
+        let forget = format!("DELETE FROM scope_vcs_request_git_tips WHERE view_id = '{view}'");
+        self.native.sql(&forget).await;
+        ViewRepo::serve(Native::of(restarted(self.state())))
             .await
             .listed(bearer, view)
             .await
@@ -25,12 +25,26 @@ impl ViewRepo {
     }
 }
 
-fn without_contents(state: &AppState) -> AppState {
+pub(super) fn restarted(state: &AppState) -> AppState {
     let mut state = state.clone();
-    state.object_backend = Arc::new(scope_storage::MemoryBackend::default());
+    state.request_tips = Arc::new(TipIndex::default());
     state.slab_reads = Arc::new(SlabReads::new(false));
     state.blob_packs = Arc::new(BlobPacks::new(u64::MAX));
     state
+}
+
+fn restarted_without_contents(state: &AppState) -> AppState {
+    let mut state = restarted(state);
+    state.object_backend = Arc::new(scope_storage::MemoryBackend::default());
+    state
+}
+
+pub(super) fn request_oid(listed: &str, name: &str) -> String {
+    let git_ref = format!("refs/requests/{name}");
+    let line = listed.lines().find(|line| line.ends_with(&git_ref));
+    let oid = line.and_then(|line| line.split_whitespace().next());
+    oid.unwrap_or_else(|| panic!("{git_ref} is missing from {listed}"))
+        .to_string()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -60,10 +74,6 @@ async fn remembered_request_commits_match_a_full_rebuild_and_need_no_file_conten
         .assert_listing_matches_a_rebuild(Some(&owner), "private")
         .await;
     assert_eq!(first.matches("refs/requests/").count(), 2, "{first}");
-    let oid = |listed: &str, name: &str| {
-        let line = listed.lines().find(|line| line.ends_with(name)).unwrap();
-        line.split_whitespace().next().unwrap().to_string()
-    };
     bridge.clone_ok("private", Some(&owner), "reader").await;
     bridge
         .fetch_requests("reader", Some(&owner), "private")
@@ -72,7 +82,7 @@ async fn remembered_request_commits_match_a_full_rebuild_and_need_no_file_conten
         bridge
             .ok("reader", None, &["rev-parse", "scope/child^"])
             .await,
-        oid(&first, "refs/requests/parent")
+        request_oid(&first, "parent")
     );
     assert!(!first.contains("refs/requests/other"), "{first}");
     let drafts = bridge
@@ -82,7 +92,7 @@ async fn remembered_request_commits_match_a_full_rebuild_and_need_no_file_conten
     let outside = bridge.listed(None, "public").await;
     assert!(!outside.contains("refs/requests/"), "{outside}");
 
-    let bare = ViewRepo::serve(Native::of(without_contents(bridge.state()))).await;
+    let bare = ViewRepo::serve(Native::of(restarted_without_contents(bridge.state()))).await;
     assert_eq!(bare.listed(Some(&owner), "private").await, first);
 
     native
@@ -130,7 +140,7 @@ async fn fetches_and_pushes_leave_unwanted_requests_unread() {
         .await;
     bridge.listed(Some(&owner), "private").await;
 
-    let bare = ViewRepo::serve(Native::of(without_contents(bridge.state()))).await;
+    let bare = ViewRepo::serve(Native::of(restarted_without_contents(bridge.state()))).await;
     bare.clone_ok("private", Some(&owner), "work").await;
     let url = bare.url("private");
     let refspec = "refs/requests/wanted:refs/remotes/scope/wanted";
@@ -191,7 +201,7 @@ async fn requests_sharing_contents_load_them_once_and_survive_a_failed_load() {
         .revise_files(("private", &owner), &small, &[("/small", b"small\n")])
         .await;
 
-    let bare = ViewRepo::serve(Native::of(without_contents(bridge.state()))).await;
+    let bare = ViewRepo::serve(Native::of(restarted_without_contents(bridge.state()))).await;
     let partial = bare.listed(Some(&owner), "private").await;
     assert!(partial.contains("refs/heads/main"), "{partial}");
     assert!(partial.contains("refs/requests/small"), "{partial}");
@@ -217,12 +227,7 @@ async fn a_listed_revision_stays_fetchable_after_a_newer_push_only_for_its_reade
         .revise_files(("private", &owner), &request, &[("/busy", b"one\n")])
         .await;
     let listed = bridge.listed(Some(&owner), "private").await;
-    let first = listed
-        .lines()
-        .find(|line| line.ends_with("refs/requests/busy"))
-        .and_then(|line| line.split_whitespace().next())
-        .unwrap()
-        .to_string();
+    let first = request_oid(&listed, "busy");
     native
         .revise_files(("private", &owner), &request, &[("/busy", b"two\n")])
         .await;
@@ -233,19 +238,19 @@ async fn a_listed_revision_stays_fetchable_after_a_newer_push_only_for_its_reade
             .contains(&first)
     );
 
-    bridge.clone_ok("private", Some(&owner), "reader").await;
     let private = bridge.url("private");
-    bridge
-        .ok(
-            "reader",
-            Some(&owner),
-            &["fetch", "--quiet", &private, &first],
-        )
-        .await;
-    let shown = bridge
-        .ok("reader", None, &["show", "FETCH_HEAD:busy"])
-        .await;
-    assert_eq!(shown, "one");
+    let after_restart = ViewRepo::serve(Native::of(restarted(bridge.state()))).await;
+    for server in [&bridge, &after_restart] {
+        server.clone_ok("private", Some(&owner), "reader").await;
+        let url = server.url("private");
+        server
+            .ok("reader", Some(&owner), &["fetch", "--quiet", &url, &first])
+            .await;
+        let shown = server
+            .ok("reader", None, &["show", "FETCH_HEAD:busy"])
+            .await;
+        assert_eq!(shown, "one");
+    }
 
     bridge.clone_ok("public", Some(&member), "outside").await;
     let public = bridge.url("public");
@@ -345,7 +350,7 @@ async fn pushed_requests_are_listed_without_rebuilding_them() {
         .await;
     push("HEAD:refs/requests/child").await;
 
-    let bare = ViewRepo::serve(Native::of(without_contents(bridge.state()))).await;
+    let bare = ViewRepo::serve(Native::of(restarted_without_contents(bridge.state()))).await;
     let listed = bare.listed(Some(&bearer), "private").await;
     assert_eq!(listed, bridge.rebuilt(Some(&bearer), "private").await);
     assert_eq!(listed.matches("refs/requests/").count(), 2, "{listed}");
@@ -372,5 +377,403 @@ async fn pushed_requests_are_listed_without_rebuilding_them() {
         let object = format!("commit {}\0{object}", object.len());
         let rebuilt = hex::encode(Sha1::digest(object));
         assert!(listed.contains(&rebuilt), "{rebuilt} is not in {listed}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_commit_saved_under_an_older_visibility_policy_is_never_listed() {
+    let bridge = ViewRepo::serve(native().await).await;
+    let (owner, member) = (owner(), member());
+    bridge.native.seed_main().await;
+    let native = &bridge.native;
+    let hidden: [(&str, &[u8]); 1] = [("/hidden", b"hidden\n")];
+    native.push_files("private", &owner, &hidden).await;
+    let draft = native.start_request_id(&member, "draft", "public").await;
+    native
+        .revise_files(("public", &member), &draft, &[("/draft", b"draft\n")])
+        .await;
+    let before = bridge.listed(Some(&member), "public").await;
+    native
+        .sql("CREATE TABLE late_tips AS SELECT * FROM scope_vcs_request_git_tips")
+        .await;
+
+    native
+        .set_rules(&[("/secret/**", "private"), ("/hidden", "private")])
+        .await;
+    let saved_late_by_a_server_with_the_old_policy =
+        "INSERT INTO scope_vcs_request_git_tips SELECT * FROM late_tips ON CONFLICT DO NOTHING";
+    native.sql(saved_late_by_a_server_with_the_old_policy).await;
+    let after_restart = ViewRepo::serve(Native::of(restarted(bridge.state()))).await;
+    let after = after_restart.listed(Some(&member), "public").await;
+    let old = request_oid(&before, "draft");
+    assert_ne!(old, request_oid(&after, "draft"));
+    after_restart
+        .clone_ok("public", Some(&member), "outside")
+        .await;
+    let url = after_restart.url("public");
+    let refused = bridge
+        .git("outside", Some(&member), &["fetch", &url, &old])
+        .await;
+    assert!(!refused.status.success(), "{}", text(&refused));
+    assert_eq!(after, bridge.rebuilt(Some(&member), "public").await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_saved_commit_that_cannot_be_built_is_replaced_after_one_failed_fetch() {
+    let bridge = ViewRepo::serve(native().await).await;
+    let owner = owner();
+    bridge.native.seed_main().await;
+    let native = &bridge.native;
+    let request = native.start_request_id(&owner, "stale", "private").await;
+    native
+        .revise_files(("private", &owner), &request, &[("/stale", b"stale\n")])
+        .await;
+    let right = bridge.listed(Some(&owner), "private").await;
+    bridge.clone_ok("private", Some(&owner), "reader").await;
+    bridge
+        .fetch_requests("reader", Some(&owner), "private")
+        .await;
+    let git = |args: &'static [&'static str]| bridge.ok("reader", None, args);
+    let main_tree = git(&["rev-parse", "origin/main^{tree}"]).await;
+    let object = git(&["cat-file", "commit", "scope/stale"]).await;
+    let (_, rest) = object.split_once('\n').unwrap();
+    let wrong = format!("tree {main_tree}\n{rest}\n");
+    tokio::fs::write(bridge.dir("wrong"), wrong).await.unwrap();
+    let wrong = bridge.dir("wrong");
+    let wrong = ["hash-object", "-t", "commit", wrong.to_str().unwrap()];
+    let wrong = bridge.ok("reader", None, &wrong).await;
+    native
+        .sql(&format!(
+            "UPDATE scope_vcs_request_git_tips SET tree_oid = '{main_tree}', git_oid = '{wrong}'"
+        ))
+        .await;
+
+    let after_restart = ViewRepo::serve(Native::of(restarted(bridge.state()))).await;
+    let listed = after_restart.listed(Some(&owner), "private").await;
+    assert_eq!(request_oid(&listed, "stale"), wrong);
+    let url = after_restart.url("private");
+    let fetch = ["fetch", &url, "refs/requests/stale"];
+    let failed = bridge.git("reader", Some(&owner), &fetch).await;
+    assert!(!failed.status.success(), "{}", text(&failed));
+    assert_eq!(after_restart.listed(Some(&owner), "private").await, right);
+    bridge.ok("reader", Some(&owner), &fetch).await;
+}
+
+impl ViewRepo {
+    async fn keep_every_saved_commit(&self) {
+        self.native
+            .sql(
+                "CREATE TABLE IF NOT EXISTS every_saved_commit
+                     AS TABLE scope_vcs_request_git_tips WITH NO DATA;
+                 INSERT INTO every_saved_commit
+                     SELECT * FROM scope_vcs_request_git_tips EXCEPT SELECT * FROM every_saved_commit",
+            )
+            .await;
+    }
+
+    async fn mislisted_after(&self, event: &str) -> Vec<String> {
+        let mut wrong = Vec::new();
+        for (bearer, view) in [(owner(), "private"), (member(), "public")] {
+            self.keep_every_saved_commit().await;
+            let _ = self.listed(Some(&bearer), view).await;
+            self.keep_every_saved_commit().await;
+            let put_every_commit_ever_saved_back =
+                "INSERT INTO scope_vcs_request_git_tips SELECT * FROM every_saved_commit
+                 ON CONFLICT DO NOTHING";
+            self.native.sql(put_every_commit_ever_saved_back).await;
+            let restarted = ViewRepo::serve(Native::of(restarted(self.state()))).await;
+            let listed = restarted.listed(Some(&bearer), view).await;
+            let dir = format!("{view}-{}", event.replace(' ', "-"));
+            restarted.clone_ok(view, Some(&bearer), &dir).await;
+            let url = restarted.url(view);
+            let every = "+refs/requests/*:refs/remotes/scope/*";
+            let fetched = restarted
+                .git(&dir, Some(&bearer), &["fetch", "--quiet", &url, every])
+                .await;
+            if !fetched.status.success() {
+                wrong.push(format!("{event}/{view}: unfetchable {}", text(&fetched)));
+            }
+            let rebuilt = self.rebuilt(Some(&bearer), view).await;
+            if listed != rebuilt {
+                wrong.push(format!("{event}/{view}: {listed}\nnot {rebuilt}"));
+            }
+            eprintln!(
+                "{event}/{view}: {} requests, {} wrong",
+                rebuilt.matches("refs/requests/").count(),
+                wrong.len()
+            );
+        }
+        wrong
+    }
+}
+
+const SHOWN: &[(&str, &str)] = &[("/secret/**", "private")];
+const HIDDEN: &[(&str, &str)] = &[("/secret/**", "private"), ("/moving", "private")];
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn renames_and_restacks_never_make_an_old_saved_commit_count_again() {
+    let bridge = ViewRepo::serve(native().await).await;
+    let (owner, member) = (owner(), member());
+    let native = &bridge.native;
+    native.seed_main().await;
+    let mine = ("private", owner.as_str());
+    let mut ids = Vec::new();
+    for name in ["merged", "closed"] {
+        let parent = native.start_request_id(&owner, name, "private").await;
+        let file = format!("/{name}");
+        native
+            .revise_files(mine, &parent, &[(&file, b"one\n")])
+            .await;
+        let child = bridge
+            .start_stacked_on(&parent, &format!("{name}-child"))
+            .await;
+        let file = format!("/{name}-child");
+        native
+            .revise_files(mine, &child, &[(&file, b"one\n")])
+            .await;
+        ids.push((parent, child));
+    }
+    let drafted = native.start_request_id(&member, "drafted", "public").await;
+    let file: [(&str, &[u8]); 1] = [("/drafted", b"one\n")];
+    native
+        .revise_files(("public", &member), &drafted, &file)
+        .await;
+    let mut wrong = bridge.mislisted_after("start").await;
+    let view = |name: &str| {
+        format!(
+            "UPDATE scope_repositories SET repo_config =
+             jsonb_set(repo_config::jsonb, '{{views,0,name}}', '\"{name}\"')"
+        )
+    };
+    let user = |from: &str, to: &str| {
+        format!("UPDATE scope_users SET handle = '{to}' WHERE handle = '{from}'")
+    };
+    for (event, sql) in [
+        ("author renamed", user("owner", "someone-else")),
+        ("author renamed back", user("someone-else", "owner")),
+        ("view renamed", view("Everybody")),
+        ("view renamed back", view("Public")),
+    ] {
+        native.sql(&sql).await;
+        wrong.extend(bridge.mislisted_after(event).await);
+    }
+    native
+        .push_files("private", &owner, &[("/later", b"main\n")])
+        .await;
+    wrong.extend(bridge.mislisted_after("main moved").await);
+    let (merged, child) = &ids[0];
+    let (status, body) = native.merge_request(merged).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    wrong.extend(bridge.mislisted_after("parent merged").await);
+    native
+        .revise_files(mine, child, &[("/merged-child", b"two\n")])
+        .await;
+    wrong.extend(bridge.mislisted_after("child moved to main").await);
+    let (closed, _) = &ids[1];
+    native
+        .revise_files(mine, closed, &[("/closed", b"two\n")])
+        .await;
+    wrong.extend(bridge.mislisted_after("parent revised").await);
+    native.close(closed).await;
+    wrong.extend(bridge.mislisted_after("parent closed").await);
+    native
+        .sql("UPDATE scope_requests SET author_user_id = NULL WHERE name = 'merged-child'")
+        .await;
+    wrong.extend(bridge.mislisted_after("author deleted").await);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn changing_visibility_back_never_makes_an_old_saved_commit_count_again() {
+    let bridge = ViewRepo::serve(native().await).await;
+    let (owner, member) = (owner(), member());
+    let native = &bridge.native;
+    native.seed_main().await;
+    let files: [(&str, &[u8]); 2] = [("/moving", b"main\n"), ("/plain", b"main\n")];
+    native.push_files("private", &owner, &files).await;
+    const UNUSED: &[(&str, &str)] = &[("/secret/**", "private"), ("/unused/**", "private")];
+    let mut wrong = Vec::new();
+    for (round, (event, rules)) in [
+        ("start", SHOWN),
+        ("unused rule added", UNUSED),
+        ("unused rule removed", SHOWN),
+        ("file hidden", HIDDEN),
+        ("file shown again", SHOWN),
+        ("file hidden twice", HIDDEN),
+        ("file shown twice", SHOWN),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        native.set_rules(rules).await;
+        wrong.extend(bridge.mislisted_after(event).await);
+        for (view, bearer, path) in [
+            ("private", &owner, "/moving"),
+            ("private", &owner, "/plain"),
+            ("public", &member, "/plain"),
+        ] {
+            let name = format!("{view}-{}-{round}", path.trim_start_matches('/'));
+            let id = native.start_request_id(bearer, &name, view).await;
+            let text = format!("{name}\n");
+            native
+                .revise_files((view, bearer), &id, &[(path, text.as_bytes())])
+                .await;
+        }
+        wrong.extend(
+            bridge
+                .mislisted_after(&format!("requests opened, {event}"))
+                .await,
+        );
+        let later = format!("/later-{round}");
+        native
+            .push_files("private", &owner, &[(&later, b"main\n")])
+            .await;
+        wrong.extend(
+            bridge
+                .mislisted_after(&format!("main moved, {event}"))
+                .await,
+        );
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_still_on_older_visibility_rules_saves_no_request_commits() {
+    let bridge = ViewRepo::serve(native().await).await;
+    let owner = owner();
+    let native = &bridge.native;
+    native.seed_main().await;
+    native
+        .push_files("private", &owner, &[("/moving", b"main\n")])
+        .await;
+    let open = || native.open("private", &owner);
+    let id = native.start_request_id(&owner, "open", "private").await;
+    let files: [(&str, &[u8]); 1] = [("/open", b"one\n")];
+    let revision = native
+        .revise_files(("private", &owner), &id, &files)
+        .await
+        .revision_id;
+    bridge.listed(Some(&owner), "private").await;
+    let before = open().await;
+    let (digest, incarnation) = (
+        before.policy_digest.unwrap(),
+        before.incarnation_id.unwrap(),
+    );
+    let scope = scope_postgres::db::NativeRequestTipScope {
+        repo_id: TEST_REPO_ID,
+        incarnation_id: &incarnation,
+        view_id: "private",
+        policy_digest: &digest,
+    };
+    let vcs = native.state.metadata.native_vcs();
+    let saved = || async {
+        vcs.request_git_tips(scope, vec![revision.clone()])
+            .await
+            .unwrap()
+    };
+    let late = saved().await;
+    assert_eq!(late.len(), 1);
+    native.set_rules(HIDDEN).await;
+    bridge.listed(Some(&owner), "private").await;
+    assert!(saved().await.is_empty());
+    vcs.record_request_git_tips(scope, late.clone())
+        .await
+        .unwrap();
+    assert!(
+        saved().await.is_empty(),
+        "a late save under the old rules was kept"
+    );
+    native.set_rules(SHOWN).await;
+    bridge.listed(Some(&owner), "private").await;
+    assert_eq!(open().await.policy_digest.unwrap(), digest);
+    assert!(!saved().await.contains(&late[0]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pruned_history_never_leaves_an_unfetchable_saved_commit_listed() {
+    let bridge = ViewRepo::serve(native().await).await;
+    let member = member();
+    let native = &bridge.native;
+    native.seed_main().await;
+    let id = native.start_request_id(&member, "old", "public").await;
+    let files: [(&str, &[u8]); 1] = [("/old", b"one\n")];
+    native.revise_files(("public", &member), &id, &files).await;
+    let mut wrong = bridge.mislisted_after("start").await;
+    for round in ["first", "second", "third"] {
+        let files: [(&str, &[u8]); 1] = [("/README.md", round.as_bytes())];
+        native.push_files("public", &member, &files).await;
+    }
+    native.prune_public().await;
+    wrong.extend(bridge.mislisted_after("history pruned").await);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unreadable_saved_commit_table_only_slows_git_down() {
+    let bridge = ViewRepo::serve(native().await).await;
+    let owner = owner();
+    let native = &bridge.native;
+    native.seed_main().await;
+    let id = native.start_request_id(&owner, "open", "private").await;
+    native
+        .revise_files(("private", &owner), &id, &[("/open", b"one\n")])
+        .await;
+    let listed = bridge.listed(Some(&owner), "private").await;
+    native
+        .sql("ALTER TABLE scope_vcs_request_git_tips RENAME TO unreadable")
+        .await;
+    let restarted = ViewRepo::serve(Native::of(restarted(bridge.state()))).await;
+    assert_eq!(restarted.listed(Some(&owner), "private").await, listed);
+    restarted.clone_ok("private", Some(&owner), "work").await;
+    restarted
+        .fetch_requests("work", Some(&owner), "private")
+        .await;
+    restarted
+        .ok("work", None, &["checkout", "--quiet", "scope/open"])
+        .await;
+    restarted.commit("work", &[("open", "two\n")], "Two").await;
+    restarted
+        .push_ok("work", &owner, "private", "HEAD:refs/requests/open")
+        .await;
+    let missing = "0123456789012345678901234567890123456789";
+    let url = restarted.url("private");
+    let refused = restarted
+        .git("work", Some(&owner), &["fetch", &url, missing])
+        .await;
+    assert!(!refused.status.success(), "{}", text(&refused));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_opened_before_a_visibility_change_stays_listed_beside_newer_ones() {
+    let bridge = ViewRepo::serve(native().await).await;
+    let owner = owner();
+    let native = &bridge.native;
+    native.seed_main().await;
+    let moving: [(&str, &[u8]); 1] = [("/moving", b"main\n")];
+    native.push_files("private", &owner, &moving).await;
+    let hidden = [("/secret/**", "private"), ("/moving", "private")];
+    native.set_rules(&hidden).await;
+    let url = bridge.url("private");
+    let list = ["ls-remote", url.as_str(), "refs/requests/*"];
+    bridge.ok("", Some(&owner), &list).await;
+    for name in ["before", "after"] {
+        let id = native.start_request_id(&owner, name, "private").await;
+        let files: [(&str, &[u8]); 1] = [("/request", name.as_bytes())];
+        native.revise_files(("private", &owner), &id, &files).await;
+        for attempt in ["first", "second", "third"] {
+            let listed = bridge.ok("", Some(&owner), &list).await;
+            eprintln!("{name} {attempt} listing: {listed}");
+            assert!(
+                listed.contains("refs/requests/before"),
+                "{name} {attempt}: {listed}"
+            );
+            assert_eq!(
+                listed.contains("refs/requests/after"),
+                name == "after",
+                "{listed}"
+            );
+        }
+        native.set_rules(&hidden[..1]).await;
+        bridge.ok("", Some(&owner), &list).await;
     }
 }
