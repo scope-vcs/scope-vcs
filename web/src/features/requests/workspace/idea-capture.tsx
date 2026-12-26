@@ -7,11 +7,14 @@ import { resourceErrorMessage } from '@/lib/use-cached-resource'
 import { createRequest } from '@/routes/-request-workspace-actions'
 import { Link } from '@tanstack/react-router'
 import { CornerDownLeft, Plus } from 'lucide-react'
-import { useState, type SubmitEvent } from 'react'
+import { useCallback, useState, type SubmitEvent } from 'react'
 
 export function useIdeaCapture(params: RepoParams, view: ViewId, scope: string | null) {
   const views = useRepoViews()
   const [title, setTitle] = useState('')
+  const keepTypedBeforeScripts = useCallback((input: HTMLInputElement | null) => {
+    if (input?.value) setTitle(input.value)
+  }, [])
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState<{ id: string; view: ViewId } | null>(null)
@@ -49,6 +52,7 @@ export function useIdeaCapture(params: RepoParams, view: ViewId, scope: string |
           onChange={event => { setTitle(event.target.value); setError(null); setSaved(null) }}
           placeholder={`What should ${params.repo} do next?`}
           readOnly={pending}
+          ref={keepTypedBeforeScripts}
           required
           value={title}
         />

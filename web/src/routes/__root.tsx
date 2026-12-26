@@ -3,7 +3,7 @@ import { readPresentationOrigin } from '@/lib/presentation-runtime'
 import { forceSignedOut, signedOutPublishableKey } from '@/auth-mode'
 import { PersonGuard } from '@/components/redraw-guard'
 import { RouteNotFoundPage } from '@/components/route-not-found-page'
-import { refetchScriptsThenReloadOnce } from '@/lib/missing-assets'
+import { recoverLostFiles } from '@/lib/missing-assets'
 import { pagePersonScript } from '@/lib/page-person'
 import { signedOutClerk } from '@/lib/signed-out-clerk'
 import { themeBootScript, useThemeType } from '@/lib/use-theme-type'
@@ -151,7 +151,7 @@ function RootDocument({ children }: { children: ReactNode }) {
         <script
           nonce={nonce}
           dangerouslySetInnerHTML={{
-            __html: themeBootScript + refetchScriptsThenReloadOnce + pagePersonScript,
+            __html: themeBootScript + recoverLostFiles + pagePersonScript,
           }}
         />
       </head>

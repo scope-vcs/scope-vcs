@@ -111,6 +111,25 @@ async function checkMissingAssets(page, api) {
   await page.getByRole('heading', { level: 1 }).waitFor()
 }
 
+async function checkDroppedConnection(page) {
+  const { origin } = new URL(page.url())
+  const scriptAskedAgain = Promise.withResolvers()
+  let dropped = true
+  await page.route(`${origin}/assets/**`, (route) => {
+    if (!dropped) return route.continue()
+    if (route.request().resourceType() === 'fetch' && route.request().url().endsWith('.js')) scriptAskedAgain.resolve()
+    return route.abort('connectionclosed')
+  })
+  await page.goto(`${origin}/privacy`, { waitUntil: 'commit' })
+  await scriptAskedAgain.promise
+  await page.evaluate(() => { globalThis.openedBeforeTheDrop = true })
+  dropped = false
+  await page.waitForFunction(() => Boolean(globalThis.__TSR_ROUTER__?.state.resolvedLocation))
+  await page.waitForFunction(() => [...document.styleSheets].every(({ cssRules }) => cssRules.length > 0))
+  assert.equal(await page.evaluate(() => globalThis.openedBeforeTheDrop), true, 'a page whose connection dropped while it loaded recovers without a reload')
+  await page.unroute(`${origin}/assets/**`)
+}
+
 async function checkPresentationRunner(page, api, origin) {
   assert.equal(await page.locator('html').getAttribute('data-presentation-origin'), origin)
   assert.equal((await api.get(origin + '/sign-in')).status(), 404)
@@ -314,6 +333,7 @@ test('compiled web server accepts same-origin HTTPS and rejects hostile origins 
     })
     assert.deepEqual(browserResponse, { status: 409, stale: '1' }, 'same-origin HTTPS browser request for an unknown server function')
     await checkMissingAssets(page, api)
+    await checkDroppedConnection(page)
     await checkPresentationRunner(page, api, runner)
     await checkIdleRequestFiles(browser, upstreamPort)
 
