@@ -1,5 +1,5 @@
 use super::{
-    fsio::{detect_mode, mtime_nanos, read_content},
+    fsio::{detect_mode, is_temp_name, mtime_nanos, read_content},
     marker::CachedFile,
     paths::{scope_path, workspace_file},
 };
@@ -268,6 +268,7 @@ fn walk(
         let name = entry.file_name();
         if (dir == root && name == MARKER_FILE)
             || name == ".git"
+            || is_temp_name(&name)
             || ignored(rules, &path, file_type.is_dir())
         {
             continue;

@@ -50,11 +50,13 @@ pub(super) fn push_ref(
         }
         return Err(local::request_push_error(error, &request.id));
     }
+    let replaced = (fetched.as_deref() != Some(head)).then_some(&fresh);
     Ok(record_push(
         repo,
         api,
         (context, request),
         (branch, head, fork),
+        replaced,
     ))
 }
 
@@ -63,12 +65,18 @@ fn record_push(
     api: ApiSession<'_>,
     (context, request): (&local::RequestContext, &RequestSummaryResponse),
     (branch, head, fork): (&str, &str, &str),
+    replaced: Option<&RequestSummaryResponse>,
 ) -> PushedState {
     set_branch_config_value(repo, branch, PUSHED_KEY, head)?;
     set_branch_config_value(repo, branch, BASE_KEY, fork)?;
     let state = get_request_state(api, api_target(context, &request.id))?;
-    let revision = &change::request_change(&state.detail.request)?.head_oid;
-    set_branch_config_value(repo, branch, REVISION_KEY, revision.as_str())?;
-    unset_branch_config_value(repo, branch, SENDING_KEY)?;
+    let now = &state.detail.request;
+    let only_ours_landed =
+        replaced.is_some_and(|before| now.activity_version == before.activity_version + 1);
+    if only_ours_landed {
+        let revision = &change::request_change(now)?.head_oid;
+        set_branch_config_value(repo, branch, REVISION_KEY, revision.as_str())?;
+        unset_branch_config_value(repo, branch, SENDING_KEY)?;
+    }
     Ok(state)
 }

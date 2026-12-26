@@ -267,6 +267,67 @@ fn work_continues_after_a_push_is_cut_off_without_losing_anyones_commits() {
 }
 
 #[test]
+fn a_push_landing_right_after_ours_is_never_mistaken_for_our_own() {
+    let native = Native::start();
+    let work = native.checkout("work");
+    let push = ["request", "push"];
+    let checkout = ["request", "checkout", "--request", "req_feature"];
+    let remote = || native.remote_ref("refs/requests/feature").unwrap();
+    let published = || tree(&native.bare(), &remote()) == tree(&work, "HEAD");
+    native.scope(&work, ["request", "start", "feature"]);
+    commit(&work, "feature.txt", "one\n");
+    native.scope(&work, push);
+
+    commit(&work, "feature.txt", "two\n");
+    *native.fake.before_state.lock().unwrap() = Some(Box::new(|fake| {
+        let mut requests = fake.requests.lock().unwrap();
+        let version = &mut requests.get_mut("feature").unwrap()["activity_version"];
+        *version = json!(version.as_u64().unwrap() + 1);
+    }));
+    native.scope(&work, push);
+    commit(&work, "feature.txt", "after a comment\n");
+    native.scope(&work, push);
+    assert!(published());
+
+    let seed = native.dir("seed");
+    for (theirs, ours) in [("one", Some("mine\n")), ("two", None)] {
+        native.fetch_into(&seed, "refs/requests/feature");
+        let theirs = commit(&seed, "theirs.txt", theirs);
+        let from = seed.clone();
+        *native.fake.before_state.lock().unwrap() = Some(Box::new(move |fake| {
+            let bare = fake.bare("private");
+            let refspec = "HEAD:refs/requests/feature";
+            let bare = bare.to_str().unwrap();
+            run_git(&from, ["push", "--quiet", "--force", bare, refspec]);
+            fake.sync();
+        }));
+        if let Some(contents) = ours {
+            commit(&work, "feature.txt", contents);
+        }
+        let pushed = git_stdout(&work, ["rev-parse", "HEAD"]);
+        native.scope(&work, push);
+        let landed = remote();
+        assert_eq!(tree(&native.bare(), &landed), tree(&seed, &theirs));
+
+        let unsent = commit(&work, "feature.txt", "unsent\n");
+        for _ in 0..2 {
+            let refused = native.scope_error(&work, push).to_string();
+            assert!(refused.contains("Someone else updated this request"));
+            assert_eq!(remote(), landed);
+        }
+        native.scope_error(&work, checkout);
+        assert_eq!(git_stdout(&work, ["rev-parse", "HEAD"]), unsent);
+
+        run_git(&work, ["reset", "--quiet", "--hard", &pushed]);
+        native.scope(&work, checkout);
+        assert!(published());
+    }
+    commit(&work, "feature.txt", "on top of theirs\n");
+    native.scope(&work, push);
+    assert!(published());
+}
+
+#[test]
 fn a_repeat_push_uploads_only_what_changed_and_resends_all_when_the_server_lacks_it() {
     let native = Native::start();
     let work = native.checkout("work");

@@ -194,7 +194,7 @@ async fn base_seqs(
     let mut base = BaseSeqs::new();
     let mut current = true;
     for (zone, head) in heads {
-        let seq = claimed.get(&zone).copied().unwrap_or(head.head_seq);
+        let seq = read::claimed_seq(claimed, &zone, head.head_seq);
         if seq > head.head_seq {
             return Err(ApiError::conflict(format!(
                 "zone {zone} is at sequence {}, not {seq}; sync and retry",
@@ -254,6 +254,31 @@ pub(crate) async fn child_facts(
     Ok(facts)
 }
 
+fn already_stored<'a>(
+    request: &Request,
+    expected_head_oid: Option<&str>,
+    current: Option<&'a NativeRequestRevision>,
+    (base, base_ops, zone_ops): (&BaseSeqs, &NativeZoneOps, &NativeZoneOps),
+    repinning: bool,
+) -> Result<Option<&'a NativeRequestRevision>, ApiError> {
+    let Some(expected) = expected_head_oid else {
+        return Ok(None);
+    };
+    let same = current.filter(|current| {
+        !repinning
+            && current.base_zone_seqs == *base
+            && current.base_ops == *base_ops
+            && current.zone_ops == *zone_ops
+    });
+    let head = current.map_or(request.head_oid(), |current| Some(&current.head_oid));
+    if same.is_none() && head != Some(expected) {
+        return Err(ApiError::conflict(
+            "the request has a newer revision than this push expected; push again to see it before replacing it",
+        ));
+    }
+    Ok(same)
+}
+
 pub(super) async fn upload_revision(
     state: &AppState,
     author: NativeRequestAuthor,
@@ -298,17 +323,33 @@ pub(super) async fn upload_revision(
         .native_vcs()
         .latest_request_revision(&request.id)
         .await?;
-    if let Some(pinned) = &body.base_revision_id
+    let pinned = match target {
+        RequestBase::Request { revision_id, .. } => Some(revision_id),
+        RequestBase::Main { .. } => None,
+    };
+    if let Some(pinned) = body.base_revision_id.as_ref().or(pinned)
         && parent.as_ref().map(|parent| &parent.revision_id) != Some(pinned)
     {
         return Err(ApiError::conflict(
-            "the parent request has a newer revision; push again",
+            "the parent request has a newer revision; restack onto it, then push again",
         ));
     }
     let base_ops = parent
         .as_ref()
         .map(NativeRequestRevision::tree_ops)
         .unwrap_or_default();
+    let repinning = selected.is_some()
+        || body
+            .base_revision_id
+            .as_ref()
+            .is_some_and(|id| Some(id) != pinned);
+    let stored = already_stored(
+        &request,
+        body.expected_head_oid.as_deref(),
+        previous.as_ref(),
+        (&base, &base_ops, &zone_ops),
+        repinning,
+    )?;
     let uploads = Uploads::verify(body.uploaded_objects)?;
     let to_store = objects::verify_possession(
         state,
@@ -346,6 +387,18 @@ pub(super) async fn upload_revision(
     )
     .await?;
     let diff_stat = revisions::diff_stat(state, &repo, &changed, uploads.blobs()).await?;
+    let totals = diff_stat.totals();
+    if let Some(stored) = stored {
+        return Ok(NativeRequestRevisionResponse {
+            request_id: request.id,
+            revision_id: stored.revision_id.clone(),
+            head_oid: stored.head_oid.clone(),
+            base_zone_seqs: base,
+            changed_files: totals.changed_files,
+            additions: totals.additions,
+            deletions: totals.deletions,
+        });
+    }
     let main_head_oid = if at_head {
         state
             .metadata
@@ -409,7 +462,6 @@ pub(super) async fn upload_revision(
     let staged = storage::stage(state, repo.incarnation(), to_store).await?;
     fetch_timing::phase(Phase::Publish);
     let slabs = staged.slabs.clone();
-    let totals = diff_stat.totals();
     let recorded = state
         .metadata
         .requests()

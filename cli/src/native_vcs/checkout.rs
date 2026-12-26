@@ -2,7 +2,7 @@ use super::{
     client::NativeRemote,
     fetch::{FetchStats, Synced, ViewContext, head_open_request, missing, needs_open, snapshot},
     fsio::ensure_empty_dir,
-    marker::{WorkspaceIdentity, WorkspaceMarker, find_workspace_root},
+    marker::{AppliedFiles, WorkspaceIdentity, WorkspaceMarker, find_workspace_root},
     materialize::materialize,
     paths::absolute,
     store::NativeStore,
@@ -244,10 +244,13 @@ pub(crate) fn add_workspace(
     });
     let marker = WorkspaceMarker {
         view: view.clone(),
+        version: super::marker::MARKER_VERSION,
         change_id: None,
         files: Vec::new(),
         request: None,
+        request_heads: BTreeMap::new(),
         pending_push: None,
+        applying: AppliedFiles::new(),
         ..source.marker.clone()
     };
     let opened = match &context {

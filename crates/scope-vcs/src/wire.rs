@@ -190,6 +190,8 @@ pub struct NativeRequestRevisionRequest {
     pub expected_base_version: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_revision_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_head_oid: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -25,6 +25,7 @@ pub(super) mod requests;
 mod slab_cache;
 mod slabs;
 mod stale_reads;
+mod stale_request_pushes;
 mod web;
 
 pub(super) const MEMBER_SUBJECT: &str = "user_native_member";

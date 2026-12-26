@@ -2,7 +2,7 @@ use super::{
     checkout::Workspace,
     client::NativeRemote,
     fetch::{FetchStats, ViewContext},
-    materialize::materialize,
+    materialize::refresh,
 };
 use scope_domain::{policy::ScopePath, views::ZoneId};
 use scope_vcs::ChangeId;
@@ -41,11 +41,13 @@ pub(crate) fn sync_workspace(
     }
     let change_id = synced.change_id;
     context.ensure_objects(&entries, &mut stats)?;
-    let report = materialize(
+    workspace.marker.settle_applying(&workspace.root, "sync")?;
+    let report = refresh(
         &workspace.root,
         &workspace.store,
         &workspace.marker.files,
         &entries,
+        || workspace.marker.clone(),
     )?;
     synced.set_marker(&mut workspace.marker);
     workspace.marker.set_files(report.files);

@@ -613,6 +613,7 @@ impl<'a> GitHubMainSyncer<'a> {
             expected_incarnation_id: Some(repo.incarnation_id.clone()),
             expected_base_version: None,
             base_revision_id: None,
+            expected_head_oid: None,
         };
         requests::upload_revision(self.state, author, (body, None, true), EventSource::Api)
             .await

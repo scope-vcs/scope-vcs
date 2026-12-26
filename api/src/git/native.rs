@@ -385,7 +385,17 @@ async fn settle(
     let building = git_bridge::pushed_tree(state, exported, &base, (ops, git_blobs));
     let pushed = (revision_base, change, kept);
     fetch_timing::phase(Phase::Metadata);
-    let saving = git_bridge::push_request(state, pusher, &request, pushed, selection);
+    let exported_revision_id = exported
+        .request_tips
+        .get(&request.id)
+        .map(|tip| tip.revision_id.as_str());
+    let saving = git_bridge::push_request(
+        state,
+        pusher,
+        (&request, exported_revision_id),
+        pushed,
+        selection,
+    );
     let (tree, revision_id) = futures_util::future::join(building, saving).await;
     let revision_id = revision_id?;
     fetch_timing::phase(Phase::Materialize);

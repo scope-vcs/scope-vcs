@@ -42,6 +42,9 @@ pub(crate) fn workspace_status(
     workspace: &mut Workspace,
     analyze: Analyzer<'_>,
 ) -> anyhow::Result<StatusReport> {
+    if !workspace.marker.applying.is_empty() {
+        workspace.marker.require_settled()?;
+    }
     let mut scanned = scan(&workspace.root, &workspace.marker.files, &|path| {
         workspace.added_zone(path)
     })?;

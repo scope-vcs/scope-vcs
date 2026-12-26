@@ -2,6 +2,7 @@ use anyhow::Context;
 use scope_vcs::FileMode;
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
+    ffi::OsStr,
     fs::{self, Metadata},
     io,
     path::{Path, PathBuf},
@@ -12,6 +13,15 @@ pub(crate) fn temp_sibling(path: &Path) -> anyhow::Result<PathBuf> {
     let mut nonce = [0_u8; 8];
     getrandom::fill(&mut nonce).map_err(|error| anyhow::anyhow!("generate temp name: {error}"))?;
     Ok(path.with_file_name(format!(".scope-vcs-{}.tmp", hex::encode(nonce))))
+}
+
+pub(crate) fn is_temp_name(name: &OsStr) -> bool {
+    name.to_str()
+        .and_then(|name| name.strip_prefix(".scope-")?.strip_suffix(".tmp"))
+        .map(|name| name.strip_prefix("vcs-").unwrap_or(name))
+        .is_some_and(|nonce| {
+            nonce.len() == 16 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
 }
 
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {

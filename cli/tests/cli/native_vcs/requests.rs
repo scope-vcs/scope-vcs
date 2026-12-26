@@ -1,4 +1,4 @@
-use super::{Harness, read};
+use super::{Harness, read, server::DEFAULT_INCARNATION};
 use crate::support::request_detail;
 use axum::{
     Json, Router,
@@ -8,7 +8,7 @@ use axum::{
     routing::{get, post},
 };
 use scope_api_contract::{SERVICE_UNAVAILABLE_MESSAGE, routes};
-use scope_vcs::{DeltaOp, NativeRequestRevisionRequest, decode_upload};
+use scope_vcs::{DeltaOp, NativeRequestRevisionRequest, decode_upload, native_revision_oid};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -22,6 +22,7 @@ pub(crate) struct RequestLog {
     pub(crate) started: Vec<Value>,
     attached: Vec<(String, Value)>,
     reject_revision: bool,
+    lose_revision_reply: bool,
     pub(crate) revisions: Vec<(String, NativeRequestRevisionRequest)>,
     pub(crate) submitted: Vec<String>,
     checks_calls: usize,
@@ -78,6 +79,22 @@ async fn attach(
     Json(ask(true))
 }
 
+impl RequestLog {
+    fn head(&self, request_id: &str) -> Option<String> {
+        let (_, pushed) = self
+            .revisions
+            .iter()
+            .rfind(|(pushed_to, _)| pushed_to == request_id)?;
+        Some(native_revision_oid(
+            DEFAULT_INCARNATION,
+            request_id,
+            &pushed.base_zone_seqs,
+            &pushed.ops,
+            &pushed.message,
+        ))
+    }
+}
+
 async fn revise(
     State(log): State<SharedRequests>,
     Path((_, _, _, request_id)): Path<(String, String, String, String)>,
@@ -89,10 +106,16 @@ async fn revise(
         return Err(StatusCode::CONFLICT);
     }
     let changed = body.ops.len();
-    log.revisions.push((request_id.clone(), body));
+    let stored = log.revisions.last();
+    if stored.is_none_or(|(_, stored)| stored.ops != body.ops) {
+        log.revisions.push((request_id.clone(), body));
+    }
+    if std::mem::take(&mut log.lose_revision_reply) {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
     Ok(Json(
         json!({"request_id": request_id, "revision_id": format!("rev_{}", log.revisions.len()),
-        "head_oid": OID, "base_zone_seqs": {}, "changed_files": changed, "additions": 1,
+        "head_oid": log.head(&request_id), "base_zone_seqs": {}, "changed_files": changed, "additions": 1,
         "deletions": 0}),
     ))
 }
@@ -112,6 +135,11 @@ async fn detail(
         _ if log.lock().unwrap().submitted.contains(&request_id) => submitted(&request_id),
         _ => summary(&request_id),
     };
+    if let Some(head) = log.lock().unwrap().head(&request_id) {
+        let change = &mut response["request"]["change"];
+        change["head_oid"] = json!(head);
+        change["pushed_at_unix"] = json!(1);
+    }
     Json(request_detail(response["request"].take()))
 }
 
@@ -351,6 +379,98 @@ fn native_request_start_for_recovers_by_pushing_without_reattaching() {
     let log = harness.requests.lock().unwrap();
     assert_eq!(log.attached.len(), 1);
     assert!(log.started.is_empty());
+}
+
+fn copy_workspace(from: &std::path::Path, to: &std::path::Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_workspace(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+fn refuses_push(harness: &Harness, workspace: &std::path::Path, head: &str, flags: &[&str]) {
+    let output = harness.output(workspace, &[&["request", "push"], flags].concat());
+    assert_eq!(output.status.code(), Some(5), "{output:?}");
+    let failed: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(failed["recovery"]["current_head_oid"], head, "{failed}");
+}
+
+#[test]
+fn a_stale_workspace_copy_cannot_replace_the_newer_native_revision() {
+    let harness = Harness::new();
+    let first = harness.clone_private();
+    fs::write(first.join("README.md"), "first copy\n").unwrap();
+    harness.run(&first, &["request", "start", "native-change"]);
+    let second = harness.dir("second");
+    copy_workspace(&first, &second);
+    fs::write(second.join("docs/second.md"), "second copy\n").unwrap();
+    let newer = harness.run(&second, &["request", "push"]);
+    let newer = newer["revision"]["head_oid"].as_str().unwrap();
+
+    fs::write(first.join("README.md"), "first copy again\n").unwrap();
+    refuses_push(&harness, &first, newer, &[]);
+    let marker = read(first.join(".scope-workspace.json"));
+    refuses_push(&harness, &first, newer, &["--replace-head", OID]);
+    assert_eq!(read(first.join(".scope-workspace.json")), marker);
+    refuses_push(&harness, &second, newer, &["--replace-head", OID]);
+    assert_eq!(harness.requests.lock().unwrap().revisions.len(), 2);
+
+    fs::write(first.join("docs/second.md"), "second copy\n").unwrap();
+    harness.run(&first, &["request", "push", "--replace-head", newer]);
+    fs::write(first.join("README.md"), "first copy once more\n").unwrap();
+    harness.run(&first, &["request", "push"]);
+    assert_eq!(harness.requests.lock().unwrap().revisions.len(), 4);
+}
+
+#[test]
+fn native_request_pushes_retry_after_a_lost_reply_without_a_second_revision() {
+    let harness = Harness::new();
+    let workspace = harness.clone_private();
+    let lose_reply = || harness.requests.lock().unwrap().lose_revision_reply = true;
+    fs::write(workspace.join("README.md"), "edited\n").unwrap();
+    lose_reply();
+    harness.failure(&workspace, &["request", "start", "native-change"]);
+    let retry = ["request", "push", "--request", "req_native"];
+    let pushed = harness.run(&workspace, &retry);
+    assert_eq!(pushed["revision"]["revision_id"], "rev_1", "{pushed}");
+
+    fs::write(workspace.join("README.md"), "edited again\n").unwrap();
+    lose_reply();
+    harness.failure(&workspace, &["request", "push"]);
+    let pushed = harness.run(&workspace, &["request", "push"]);
+    assert_eq!(pushed["revision"]["revision_id"], "rev_2", "{pushed}");
+
+    fs::write(workspace.join("README.md"), "third edit\n").unwrap();
+    lose_reply();
+    harness.failure(&workspace, &["request", "push"]);
+    fs::write(workspace.join("README.md"), "edited after the lost reply\n").unwrap();
+    let pushed = harness.run(&workspace, &["request", "push"]);
+    assert_eq!(pushed["revision"]["revision_id"], "rev_4", "{pushed}");
+}
+
+#[test]
+fn a_workspace_linked_by_an_older_cli_confirms_the_revision_it_replaces_once() {
+    let harness = Harness::new();
+    let workspace = harness.clone_private();
+    fs::write(workspace.join("README.md"), "edited\n").unwrap();
+    let started = harness.run(&workspace, &["request", "start", "native-change"]);
+    let head = started["revision"]["head_oid"].as_str().unwrap();
+    let marker_path = workspace.join(".scope-workspace.json");
+    let mut marker: Value = serde_json::from_str(&read(marker_path.clone())).unwrap();
+    marker.as_object_mut().unwrap().remove("request_heads");
+    fs::write(&marker_path, marker.to_string()).unwrap();
+
+    fs::write(workspace.join("README.md"), "edited again\n").unwrap();
+    refuses_push(&harness, &workspace, head, &[]);
+    assert_eq!(harness.requests.lock().unwrap().revisions.len(), 1);
+    harness.run(&workspace, &["request", "push", "--replace-head", head]);
+    harness.run(&workspace, &["request", "push"]);
 }
 
 #[test]

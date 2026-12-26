@@ -1,7 +1,8 @@
-use super::{GitRepo, git_output_in_repo};
+use super::{GitRepo, changes::parse_nul_paths, git_output_in_repo};
 use crate::error::CliError;
 use anyhow::{Context, bail};
-use std::{fs, path::PathBuf, process::Output};
+use scope_vcs::folders_beyond;
+use std::{collections::BTreeSet, fs, path::PathBuf, process::Output};
 
 pub(crate) fn git_worktree_directory(repo: &GitRepo) -> anyhow::Result<PathBuf> {
     let output = git_output_in_repo(repo, &["rev-parse", "--absolute-git-dir"])?;
@@ -67,6 +68,7 @@ pub(crate) fn require_no_git_operation(repo: &GitRepo) -> anyhow::Result<()> {
 pub(crate) fn require_rebase_ready(
     repo: &GitRepo,
     branch: &str,
+    new_base: &str,
     base: &str,
     head: &str,
 ) -> anyhow::Result<()> {
@@ -92,7 +94,63 @@ pub(crate) fn require_rebase_ready(
     if !merges.stdout.is_empty() {
         return Err(CliError::usage("the request layer contains merge commits; manually restack with preserved merge history, then publish an explicit base").into());
     }
-    Ok(())
+    refuse_ignored_overwrites(repo, new_base, head, &range)
+}
+
+fn refuse_ignored_overwrites(
+    repo: &GitRepo,
+    new_base: &str,
+    head: &str,
+    range: &str,
+) -> anyhow::Result<()> {
+    let list = |args: &[&str]| {
+        let output = git_output_in_repo(repo, args)?;
+        if !output.status.success() {
+            bail!("inspect files the restack would write failed");
+        }
+        parse_nul_paths(&output.stdout)
+    };
+    let names = ["-z", "--name-only", "--no-renames"];
+    let changes = ["diff-tree", "-r", "--diff-filter=A"];
+    let mut incoming = list(&[&changes[..], &names, &[head, new_base]].concat())?;
+    let replayed = ["log", "--no-show-signature", "--format=", "--diff-filter=d"];
+    incoming.extend(list(&[&replayed[..], &names, &[range]].concat())?);
+    let in_the_way = incoming
+        .iter()
+        .filter_map(|path| {
+            folders_beyond("", path)
+                .find(|folder| {
+                    fs::symlink_metadata(repo.join(folder)).is_ok_and(|found| !found.is_dir())
+                })
+                .or_else(|| {
+                    fs::symlink_metadata(repo.join(path))
+                        .is_ok()
+                        .then_some(path)
+                })
+        })
+        .collect::<BTreeSet<_>>();
+    let ignored = [
+        "--literal-pathspecs",
+        "ls-files",
+        "-z",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "--directory",
+        "--",
+    ];
+    let mut lost = Vec::new();
+    for paths in in_the_way.into_iter().collect::<Vec<_>>().chunks(500) {
+        lost.extend(list(&[&ignored[..], paths].concat())?);
+    }
+    if lost.is_empty() {
+        return Ok(());
+    }
+    Err(CliError::conflict(format!(
+        "ignored local files would be overwritten in {}; move or remove them, then retry",
+        lost.join(", ")
+    ))
+    .into())
 }
 
 pub(crate) fn rebase_layer(

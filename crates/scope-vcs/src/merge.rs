@@ -149,7 +149,7 @@ impl<L: FnMut(&ObjectId) -> Result<Vec<u8>, VcsError>> ContentMerger<'_, L> {
 }
 
 pub trait MainHistory {
-    fn last_modified(&self, path: &ScopePath) -> Option<u64>;
+    fn changed_since(&self, path: &ScopePath, base_seq: u64) -> bool;
     fn base_entry(&self, path: &ScopePath) -> Option<VersionSide>;
     fn head_entry(&self, path: &ScopePath) -> Option<VersionSide>;
 }
@@ -181,10 +181,7 @@ pub fn merge_zone_deltas<H: MainHistory + ?Sized>(
     };
     for op in req_ops {
         let path = op.path();
-        if history
-            .last_modified(path)
-            .is_none_or(|modified| modified <= base_seq)
-        {
+        if !history.changed_since(path, base_seq) {
             ops.push(op.clone());
             continue;
         }

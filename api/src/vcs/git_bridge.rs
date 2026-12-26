@@ -587,7 +587,7 @@ pub(crate) async fn unbuildable_parent(
 pub(crate) async fn push_request(
     state: &AppState,
     pusher: &NativeGitPusher,
-    request: &Request,
+    (request, exported_revision_id): (&Request, Option<&str>),
     ((base_zone_seqs, base_revision_id), change, kept_old_tree): (
         (ZoneSeqs, Option<String>),
         GitPushChange,
@@ -620,6 +620,16 @@ pub(crate) async fn push_request(
         &request.id,
     )
     .await?;
+    let current = state
+        .metadata
+        .native_vcs()
+        .latest_request_revision(&request.id)
+        .await?;
+    if current.as_ref().map(|current| current.revision_id.as_str()) != exported_revision_id {
+        return Err(ApiError::conflict(
+            "the request has a newer revision than this push expected; fetch, then push again",
+        ));
+    }
     let body = NativeRequestRevisionRequest {
         base_zone_seqs,
         ops: change.ops,
@@ -628,6 +638,7 @@ pub(crate) async fn push_request(
         expected_incarnation_id: Some(pusher.repo.incarnation_id.clone()),
         expected_base_version: selection.map(|selection| selection.expected_base_version),
         base_revision_id,
+        expected_head_oid: None,
     };
     let selected = selection.map(|selection| selection.base.clone());
     let upload = (body, selected, kept_old_tree);

@@ -39,8 +39,12 @@ struct PathHistory {
 }
 
 impl MainHistory for PathHistory {
-    fn last_modified(&self, path: &ScopePath) -> Option<u64> {
-        self.current.get(path).map(|state| state.last_seq)
+    fn changed_since(&self, path: &ScopePath, base_seq: u64) -> bool {
+        self.overlay.contains_key(path)
+            || self
+                .current
+                .get(path)
+                .is_some_and(|state| state.last_seq > base_seq)
     }
 
     fn base_entry(&self, path: &ScopePath) -> Option<VersionSide> {
@@ -143,10 +147,7 @@ async fn plan_zone(
     };
     for op in ops {
         let path = op.path();
-        if history
-            .last_modified(path)
-            .is_none_or(|modified| modified <= base_seq)
-        {
+        if !history.changed_since(path, base_seq) {
             continue;
         }
         let sides = [

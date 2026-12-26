@@ -84,7 +84,7 @@ pub fn run(explicit_remote: Option<&str>) -> anyhow::Result<()> {
                 "Fast-forward {}/{} local {branch} to {tracked} at {}",
                 target.owner, target.repo, after[tracked_name]
             );
-            run_git_in_repo(&repo, &["merge", "--ff-only", &tracked]).map_err(|error| CliError::partial(
+            run_git_in_repo(&repo, &["merge", "--ff-only", "--no-overwrite-ignore", &tracked]).map_err(|error| CliError::partial(
                 format!("Fetched Scope refs, but could not fast-forward {branch}: {error:#}"),
                 json!({"operation": "pull", "repository": format!("{}/{}", target.owner, target.repo), "fetched": true, "branch": branch, "previous_head": previous_head, "remote_refs": after, "visibility_setup": visibility_sync.as_str(), "recovery": "Inspect git status and the local branch divergence. Resolve local changes or divergence, then repeat scope pull; no force reset is needed."})
             ))?;

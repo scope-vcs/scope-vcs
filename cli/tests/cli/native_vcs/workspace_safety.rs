@@ -307,6 +307,7 @@ fn nested_workspaces_are_rejected_on_add_and_ignored_during_scan() {
     fs::create_dir_all(nested.join("internal")).unwrap();
     fs::write(nested.join(".scope-workspace.json"), "{}\n").unwrap();
     fs::write(nested.join("internal/secret.txt"), "top secret\n").unwrap();
+    fs::write(public.join(".scope-vcs-0123456789abcdef.tmp"), "cut off").unwrap();
 
     let status = harness.run(&public, &["workspace", "status"]);
     assert_eq!(status["clean"], true, "{status}");
@@ -448,4 +449,89 @@ fn cached_subset_can_refresh_after_another_workspace_advanced_the_store() {
     harness.run(&public, &["workspace", "sync"]);
     assert!(harness.take_log().contains(&"open public".to_owned()));
     assert_eq!(read(public.join("README.md")), "current\n");
+}
+
+#[test]
+fn a_sync_cut_off_midway_never_turns_older_remote_content_into_local_edits() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    harness.commit(&[
+        ("/README.md", Some("second\n")),
+        ("/early.txt", Some("early\n")),
+        ("/docs/old.md", None),
+        ("/zz.txt", Some("last\n")),
+    ]);
+    harness.clone_view("other", "private");
+    let hex = scope_vcs::blob_id(b"last\n").to_hex();
+    let object = harness.store().join("objects").join(&hex[..2]).join(&hex);
+    fs::remove_file(&object).unwrap();
+    fs::write(&object, "damaged").unwrap();
+    fs::write(private.join("src/app.ts"), "local edit\n").unwrap();
+    let error = harness.failure(&private, &["workspace", "sync"]);
+    assert!(error.contains("corrupt"), "{error}");
+    assert_eq!(read(private.join("README.md")), "second\n");
+    let marker =
+        || serde_json::from_str::<Value>(&read(private.join(".scope-workspace.json"))).unwrap();
+    assert_eq!(marker()["version"], 2);
+    let status = harness.failure(&private, &["workspace", "status"]);
+    assert!(status.contains("interrupted"), "{status}");
+    for push in [
+        &["workspace", "push", "-m", "mine"][..],
+        &["request", "push"],
+    ] {
+        let error = harness.failure(&private, push);
+        assert!(error.contains("interrupted"), "{error}");
+    }
+
+    harness.commit(&[
+        ("/README.md", Some("hello\n")),
+        ("/early.txt", None),
+        ("/docs/old.md", Some("old\n")),
+    ]);
+    fs::write(private.join("README.md"), "edited second\n").unwrap();
+    let error = harness.failure(&private, &["workspace", "sync"]);
+    assert!(error.contains("/README.md"), "{error}");
+    assert_eq!(read(private.join("README.md")), "edited second\n");
+    fs::remove_file(private.join("README.md")).unwrap();
+    harness.run(&private, &["workspace", "sync"]);
+    assert_eq!(read(private.join("README.md")), "hello\n");
+    assert_eq!(read(private.join("docs/old.md")), "old\n");
+    assert_eq!(read(private.join("zz.txt")), "last\n");
+    assert_eq!(marker()["version"], 1);
+    assert!(!private.join("early.txt").exists());
+    let status = harness.run(&private, &["workspace", "status"]);
+    let changes = status["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 1, "{status}");
+    assert_eq!(changes[0]["path"], "/src/app.ts");
+}
+
+#[test]
+fn interrupted_refresh_after_a_push_retries_without_publishing_partial_files() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    fs::write(private.join("src/app.ts"), "local edit\n").unwrap();
+    harness.commit(&[("/early.txt", Some("early\n")), ("/zz.txt", Some("last\n"))]);
+    harness.clone_view("other", "private");
+    let hex = scope_vcs::blob_id(b"last\n").to_hex();
+    let object = harness.store().join("objects").join(&hex[..2]).join(&hex);
+    fs::remove_file(&object).unwrap();
+    fs::write(&object, "damaged").unwrap();
+    let push = ["workspace", "push", "-m", "mine"];
+    let error = harness.failure(&private, &push);
+    assert!(error.contains("corrupt"), "{error}");
+    assert_eq!(read(private.join("early.txt")), "early\n");
+    harness.commit(&[("/early.txt", None)]);
+    harness.take_log();
+    let receipt = harness.run(&private, &push);
+    assert_eq!(receipt["recovered"], true);
+    assert!(
+        !harness
+            .take_log()
+            .iter()
+            .any(|call| call.starts_with("apply"))
+    );
+    assert!(!private.join("early.txt").exists());
+    assert_eq!(read(private.join("zz.txt")), "last\n");
+    let status = harness.run(&private, &["workspace", "status"]);
+    assert_eq!(status["changes"], json!([]));
 }

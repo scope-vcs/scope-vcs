@@ -1,15 +1,19 @@
 use super::{
     RequestCommandOutcome,
     args::{RequestPushArgs, RequestStartArgs},
+    change::request_change,
     outcome::NativeRevisionResult,
 };
 use crate::{
-    api::{ApiSession, RequestTarget, attach_request_change, get_request, start_request},
+    api::{
+        ApiSession, RequestSummaryResponse, RequestTarget, attach_request_change, get_request,
+        start_request,
+    },
     display::short_oid,
     error::CliError,
     native_vcs::{NativeRemote, Workspace, push_request_revision, store_base},
 };
-use scope_api_contract::ViewId;
+use scope_api_contract::{ErrorCode, ErrorResponse, ViewId};
 use scope_vcs::NativeRequestRevisionResponse;
 use std::path::Path;
 
@@ -65,14 +69,51 @@ fn target<'a>(workspace: &'a Workspace, request_id: &'a str) -> RequestTarget<'a
     }
 }
 
-fn workspace_request_id(
+fn workspace_request(
     api: ApiSession<'_>,
     workspace: &Workspace,
     reference: &str,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<RequestSummaryResponse> {
     let request = get_request(api, target(workspace, reference))?.request;
     require_workspace_view(workspace, &request.view)?;
-    Ok(request.id)
+    Ok(request)
+}
+
+fn seen_head(
+    workspace: &Workspace,
+    request: &RequestSummaryResponse,
+    replace_head: Option<&str>,
+) -> anyhow::Result<String> {
+    let change = request_change(request)?;
+    let (request_id, head) = (&request.id, change.head_oid.as_str());
+    let remembered = workspace.marker.request_heads.get(request_id);
+    let known = match replace_head {
+        Some(replaced) => replaced == head,
+        None => {
+            change.pushed_at_unix.is_none() || remembered.is_some_and(|seen| seen.contains(head))
+        }
+    };
+    if known {
+        return Ok(head.to_string());
+    }
+    let message = match replace_head {
+        Some(replaced) => format!(
+            "--replace-head {replaced} is not the request's current revision {head}; nothing was replaced"
+        ),
+        None => format!(
+            "request {request_id} has revision {head}, which this workspace has not recorded; nothing was replaced"
+        ),
+    };
+    let repository = workspace.repository();
+    Err(CliError::with_recovery(
+        ErrorResponse::new(ErrorCode::Conflict, message),
+        serde_json::json!({
+            "request_id": request_id,
+            "current_head_oid": head,
+            "recovery": format!("The current revision may come from another copy or an older CLI. Review it with `scope --repo {repository} request diff --request {request_id}`, bring any missing edits into this workspace, then run `scope request push --request {request_id} --replace-head {head}`."),
+        }),
+    )
+    .into())
 }
 
 pub(super) fn start(
@@ -89,7 +130,7 @@ pub(super) fn start(
     scope_domain::requests::validate_chosen_request_name(&name)
         .map_err(|error| CliError::usage(error.message))?;
     let started = if let Some(reference) = args.for_request {
-        let id = workspace_request_id(api, &workspace, &reference)?;
+        let id = workspace_request(api, &workspace, &reference)?.id;
         attach_request_change(api, target(&workspace, &id), name.clone())?
     } else {
         if let Some(view) = &args.view {
@@ -110,9 +151,11 @@ pub(super) fn start(
     };
     require_workspace_view(&workspace, &started.request.view)?;
     let request_id = started.request.id.clone();
+    let head_oid = request_change(&started.request)?.head_oid.as_str();
     let remote = NativeRemote::new(api, &workspace.marker.owner, &workspace.marker.repo);
     let message = args.title.unwrap_or(name);
-    let revision = push_request_revision(&remote, &mut workspace, &request_id, &message, true)
+    let seen = (request_id.as_str(), head_oid);
+    let revision = push_request_revision(&remote, &mut workspace, seen, &message, true)
         .map_err(|error| {
             CliError::with_recovery(
                 crate::error::response(&error),
@@ -160,9 +203,12 @@ pub(super) fn push(
                 "this workspace has no request yet; run scope request start or pass --request",
             )
         })?;
-    let request_id = workspace_request_id(api, &workspace, reference)?;
+    let request = workspace_request(api, &workspace, reference)?;
+    let head_oid = seen_head(&workspace, &request, args.replace_head.as_deref())?;
+    let request_id = request.id;
     let remote = NativeRemote::new(api, &workspace.marker.owner, &workspace.marker.repo);
-    let revision = push_request_revision(&remote, &mut workspace, &request_id, "", false)?;
+    let seen = (request_id.as_str(), head_oid.as_str());
+    let revision = push_request_revision(&remote, &mut workspace, seen, "", false)?;
     let result = NativeRevisionResult {
         repository: workspace.repository(),
         request_id,

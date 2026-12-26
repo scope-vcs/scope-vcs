@@ -53,6 +53,11 @@ pub(super) fn ensure_after_floor(
     Ok(())
 }
 
+pub(super) fn claimed_seq(claimed: &BTreeMap<ZoneId, u64>, zone: &ZoneId, head_seq: u64) -> u64 {
+    let unlisted = if claimed.is_empty() { head_seq } else { 0 };
+    claimed.get(zone).copied().unwrap_or(unlisted)
+}
+
 pub(super) fn ensure_main(ref_name: &str) -> Result<(), ApiError> {
     if ref_name == MAIN_REF {
         Ok(())

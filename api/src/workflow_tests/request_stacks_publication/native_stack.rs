@@ -251,6 +251,43 @@ async fn private_stack_extension_lands_parent_then_child_without_rewriting_child
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn landing_a_child_keeps_what_its_parent_undid_before_merging() {
+    let native = native().await;
+    native.seed_main().await;
+    let state = &native.state;
+    let parent_id = native
+        .start_request_id(&owner(), "stack-parent", "private")
+        .await;
+    let kept: (&str, &[u8]) = ("/parent.txt", b"parent layer\n");
+    let pinned = revise(
+        &native,
+        &parent_id,
+        &[kept, ("/README.md", b"one\ntwo\nPARENT\n")],
+    )
+    .await;
+    native.submit(&owner(), &parent_id).await;
+    let child_id = native
+        .start_stacked(&parent_id, &pinned, "stack-child")
+        .await;
+    let child = revise(
+        &native,
+        &child_id,
+        &[("/README.md", b"CHILD\ntwo\nPARENT\n")],
+    )
+    .await;
+    native.submit(&owner(), &child_id).await;
+    let undone = revise(&native, &parent_id, &[kept]).await;
+    state.check_refreshes.settled().await;
+
+    merge_stack_request(state, &parent_id, &undone.head_oid, StatusCode::OK).await;
+    merge_stack_request(state, &child_id, &child.head_oid, StatusCode::OK).await;
+    assert_eq!(
+        native.main_file("/README.md").await.as_deref(),
+        Some(b"CHILD\ntwo\nthree\n".as_slice())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn changing_the_child_zone_or_rebuilding_its_history_blocks_a_retargeted_merge() {
     let fixture = NativeStackFixture::create().await;
     let state = &fixture.state;

@@ -64,12 +64,7 @@ impl ViewRepo {
         assert_eq!(shown, large.trim());
     }
 
-    async fn send(
-        &self,
-        (bearer, view, git_ref): (&str, &str, &str),
-        (dir, new, relied_on): (&str, &str, &[&str]),
-        capabilities: &str,
-    ) -> (StatusCode, String) {
+    pub(super) fn pack(&self, dir: &str, new: &str, relied_on: &[&str]) -> Vec<u8> {
         let mut pack = std::process::Command::new("git")
             .current_dir(self.dir(dir))
             .args(["pack-objects", "--revs", "--thin", "--shallow"])
@@ -85,7 +80,16 @@ impl ViewRepo {
             .write_all(revisions.collect::<String>().as_bytes())
             .unwrap();
         drop(stdin);
-        let packed = pack.wait_with_output().unwrap().stdout;
+        pack.wait_with_output().unwrap().stdout
+    }
+
+    async fn send(
+        &self,
+        (bearer, view, git_ref): (&str, &str, &str),
+        (dir, new, relied_on): (&str, &str, &[&str]),
+        capabilities: &str,
+    ) -> (StatusCode, String) {
+        let packed = self.pack(dir, new, relied_on);
         let command = format!("{} {new} {git_ref}\0{capabilities}\n", "0".repeat(40));
         let mut body = pkt_line(command.as_bytes());
         body.extend_from_slice(b"0000");

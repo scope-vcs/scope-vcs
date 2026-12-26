@@ -138,7 +138,7 @@ pub(super) fn replay_onto_parent(
     let Some(local_tip) = local_parent(repo, parent_id, parent_tip)? else {
         return Ok(());
     };
-    require_rebase_ready(repo, &branch, &local_tip, &head_oid(repo)?)?;
+    require_rebase_ready(repo, &branch, parent_tip, &local_tip, &head_oid(repo)?)?;
     let output = rebase_layer(repo, parent_tip, &local_tip, &branch)?;
     if !output.status.success() {
         resume_rebase(repo, true)?;
@@ -378,15 +378,38 @@ pub(super) fn checkout(
             (&local, &fetched),
             current,
         )?;
-        run_git_in_repo(repo, &["switch", "--quiet", &branch])?;
-        if target != local {
-            run_git_in_repo(repo, &["reset", "--quiet", "--keep", &target])?;
+        if target == local {
+            run_git_in_repo(
+                repo,
+                &["switch", "--quiet", "--no-overwrite-ignore", &branch],
+            )?;
+        } else {
+            run_git_in_repo(
+                repo,
+                &[
+                    "switch",
+                    "--quiet",
+                    "--no-overwrite-ignore",
+                    "--no-track",
+                    "-C",
+                    &branch,
+                    &target,
+                ],
+            )?;
         }
         target
     } else {
         run_git_in_repo(
             repo,
-            &["switch", "--quiet", "--no-track", "-c", &branch, &fetched],
+            &[
+                "switch",
+                "--quiet",
+                "--no-overwrite-ignore",
+                "--no-track",
+                "-c",
+                &branch,
+                &fetched,
+            ],
         )?;
         fetched.clone()
     };
@@ -522,7 +545,7 @@ pub(super) fn restack(
             head,
         );
     }
-    require_rebase_ready(repo, &branch, &old_base, &head)?;
+    require_rebase_ready(repo, &branch, &new_base, &old_base, &head)?;
     let backup_ref = format!(
         "refs/scope/restacks/{}/{}",
         request.id,
