@@ -22,11 +22,11 @@ pub(crate) fn repository_response(overrides: Value) -> Value {
             can_change_file_visibility: false,
             can_manage_members: false,
             can_delete_repo: false,
-            max_push_bytes: None,
         },
         zones: scope_api_contract::Views::from(&scope_domain::views::Views::builtin()).zones,
         views: scope_api_contract::Views::from(&scope_domain::views::Views::builtin()).views,
         open_request_count: 0,
+        max_push_bytes: None,
     })
     .unwrap();
     merge(&mut repo, overrides);

@@ -1,4 +1,5 @@
 use super::*;
+use crate::vcs::MAX_UPLOAD_BYTES;
 use scope_api_contract::{CreateRepoResponse, RepoSummaryResponse, VcsBackend as WireVcsBackend};
 
 #[tokio::test]
@@ -30,6 +31,22 @@ async fn new_repositories_are_native_and_the_legacy_git_backend_is_refused() {
         native.app.get(uri, &owner()).status().await,
         StatusCode::NOT_FOUND
     );
+}
+
+#[tokio::test]
+async fn access_holds_only_rights_because_open_pages_reset_when_it_changes() {
+    const RIGHTS: &str = r#""access":{"actor":"Owner","view":"private","can_push":true,"can_change_file_visibility":true,"can_manage_members":true,"can_delete_repo":true}"#;
+    let native = native().await;
+    for uri in [
+        routes::repo(TEST_REPO_OWNER, TEST_REPO_NAME),
+        routes::repo_config(TEST_REPO_OWNER, TEST_REPO_NAME),
+    ] {
+        let (_, bytes) = native.app.get(&uri, &owner()).bytes().await;
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains(RIGHTS), "{uri}: {text}");
+        let answer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(answer["max_push_bytes"], MAX_UPLOAD_BYTES, "{uri}: {text}");
+    }
 }
 
 #[tokio::test]

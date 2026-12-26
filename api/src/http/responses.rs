@@ -19,7 +19,7 @@ use scope_api_contract::{
     RequestActorSummaryResponse, UserResponse,
 };
 
-use crate::{error::ApiError, languages::language_breakdown, vcs::MAX_UPLOAD_BYTES};
+use crate::{error::ApiError, languages::language_breakdown};
 use scope_domain::{
     account::UserAccount,
     policy::ScopePath,
@@ -137,6 +137,7 @@ pub(crate) fn repo_summary_for_access(
         zones,
         views: definitions,
         open_request_count,
+        max_push_bytes: None,
     })
 }
 
@@ -148,7 +149,6 @@ pub(crate) fn repository_access_response(access: RepositoryAccess) -> Repository
         can_change_file_visibility: access.can_change_file_visibility,
         can_manage_members: access.can_manage_members,
         can_delete_repo: access.can_delete_repo,
-        max_push_bytes: Some(MAX_UPLOAD_BYTES),
     }
 }
 

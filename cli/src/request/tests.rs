@@ -30,7 +30,6 @@ fn access(actor: RepositoryActor, view: &str) -> crate::api::RepositoryAccessRes
         can_change_file_visibility: false,
         can_manage_members: false,
         can_delete_repo: false,
-        max_push_bytes: None,
     }
 }
 #[test]

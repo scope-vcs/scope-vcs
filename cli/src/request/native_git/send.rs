@@ -9,7 +9,7 @@ pub(super) fn push_ref(
     (branch, head, fork): (&str, &str, &str),
     (fetched_tip, headers): (Option<String>, &[String]),
 ) -> anyhow::Result<PushedState> {
-    let max_bytes = context.repo.access.max_push_bytes;
+    let max_bytes = context.repo.max_push_bytes;
     refuse_oversized_push(repo, max_bytes, (Some(fork), head), SPLIT_REQUEST)?;
     let change = change::request_change(request)?;
     let name = &change.branch_name;

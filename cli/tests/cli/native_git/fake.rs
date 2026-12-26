@@ -123,12 +123,11 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8(output.stdout).unwrap().trim().to_string())
 }
 
-impl Fake {
-    fn access(&self) -> Value {
-        let max_push_bytes = *self.max_push_bytes.lock().unwrap();
-        json!({"actor": "Owner", "view": "private", "can_push": true, "can_change_file_visibility": true, "can_manage_members": true, "can_delete_repo": true, "max_push_bytes": max_push_bytes})
-    }
+fn access() -> Value {
+    json!({"actor": "Owner", "view": "private", "can_push": true, "can_change_file_visibility": true, "can_manage_members": true, "can_delete_repo": true})
+}
 
+impl Fake {
     fn record(&self, entry: String) {
         self.seen.lock().unwrap().push(entry);
     }
@@ -327,7 +326,8 @@ async fn repository(State(fake): State<Fake>, headers: HeaderMap) -> Json<Value>
     Json(repository_response(json!({
         "vcs_backend": "native",
         "git_remote_url": format!("http://{host}/git/private/owner/repo"),
-        "access": fake.access(),
+        "access": access(),
+        "max_push_bytes": *fake.max_push_bytes.lock().unwrap(),
     })))
 }
 
@@ -340,7 +340,8 @@ async fn repo_config(State(fake): State<Fake>) -> Json<Value> {
         "config": config,
         "config_hash": scope_domain::repo_config::repo_config_fingerprint(&parsed).unwrap(),
         "lifecycle_state": "Ready",
-        "access": fake.access(),
+        "access": access(),
+        "max_push_bytes": *fake.max_push_bytes.lock().unwrap(),
         "head_oid": null,
         "vcs_backend": "native",
     }))

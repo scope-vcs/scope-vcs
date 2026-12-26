@@ -1,7 +1,9 @@
 import type { RepoSummaryResponse } from '../../api/types.generated'
 
 export function repoResourceScope(repo: RepoSummaryResponse, viewerId: string | null) {
-  return JSON.stringify([repo.id, viewerId, repo.access])
+  const { actor, view, can_push, can_change_file_visibility, can_manage_members, can_delete_repo } = repo.access
+  const rights = { actor, view, can_push, can_change_file_visibility, can_manage_members, can_delete_repo }
+  return JSON.stringify([repo.id, viewerId, rights])
 }
 
 function scopeParts(accessScope: string): [string, unknown] | null {

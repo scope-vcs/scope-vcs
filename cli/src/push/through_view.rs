@@ -43,7 +43,7 @@ pub(super) fn push(
     progress.finish()?;
     let bearer = session.credentials.bearer();
     let main = super::native_main::refreshed_main(git_repo, target, bearer, repo.lifecycle_state)?;
-    let max_bytes = repo.access.max_push_bytes;
+    let max_bytes = repo.max_push_bytes;
     let pushed = (main.as_deref(), head_oid);
     super::refuse_oversized_push(git_repo, max_bytes, pushed, super::SPLIT_PUSH)?;
     super::native_main::push(git_repo, bearer, (target, main), head_oid)

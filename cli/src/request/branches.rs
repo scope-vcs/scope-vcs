@@ -48,7 +48,7 @@ pub(super) fn start_request_branch(
             native_git::replay_onto_parent(git_repo, parent_id, &base_oid)?;
         }
         let branch = local::adoptable_current_branch(git_repo, &base_oid, &rebase_onto)?;
-        let max_bytes = context.repo.access.max_push_bytes;
+        let max_bytes = context.repo.max_push_bytes;
         let pushed = (Some(base_oid.as_str()), "HEAD");
         refuse_oversized_push(git_repo, max_bytes, pushed, SPLIT_REQUEST)?;
         branch
