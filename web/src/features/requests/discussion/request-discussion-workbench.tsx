@@ -5,11 +5,12 @@ import { Button } from '@/components/ui/button'
 import { useTakeServerRendered } from '@/lib/use-hydrated'
 import { CircleAlert, LoaderCircle, MessagesSquare } from 'lucide-react'
 import { useSearch } from '@tanstack/react-router'
-import { use, useCallback, useEffect, useEffectEvent, useState, type ReactNode } from 'react'
+import { use, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
   readRequestDiscussionScroll,
+  readRequestThreadHeights,
   requestDiscussionCacheKey,
-  writeRequestDiscussionScroll,
+  writeRequestDiscussionPlace,
   type RequestDiscussionState,
 } from './request-discussion-cache'
 import { RequestDiscussionComposer } from './request-discussion-composer'
@@ -17,6 +18,7 @@ import { RestoreDiscussionScrollContext } from './request-discussion-scroll-cont
 import type { RequestDiscussionActions } from './request-discussion-store'
 import { useRequestDiscussionState, useRequestDiscussionStore } from './request-discussion-store'
 import { RequestDiscussionThread } from './request-discussion-thread'
+import { DRAWN_THREADS_MAX, reserveThreadHeights, threadHeights } from './request-discussion-thread-heights'
 
 type RequestDiscussionWorkbenchProps = {
   actions: RequestDiscussionActions
@@ -77,12 +79,21 @@ function RetainedRequestDiscussion({
   const restoreScroll = use(RestoreDiscussionScrollContext)
   const shouldRestore = useEffectEvent(() => restoreScroll && !stackOpen && !focusedDiscussionId)
   const takeServerRendered = useTakeServerRendered()
-  useEffect(() => {
+  const threadsRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (threadsRef.current) reserveThreadHeights(threadsRef.current, readRequestThreadHeights(store.cacheKey))
+  }, [store.cacheKey, store.discussions])
+
+  useLayoutEffect(() => {
     const scrollContainer = mainScrollContainer()
     if (!scrollContainer) return
+    const threads = threadsRef.current
     if (!takeServerRendered() && shouldRestore()) scrollContainer.scrollTop = readRequestDiscussionScroll(store.cacheKey)
     return () => {
-      writeRequestDiscussionScroll(store.cacheKey, scrollContainer.scrollTop)
+      writeRequestDiscussionPlace(store.cacheKey, {
+        scrollTop: scrollContainer.scrollTop,
+        threadHeights: threads ? threadHeights(threads) : new Map(),
+      })
     }
   }, [store.cacheKey, takeServerRendered])
 
@@ -133,7 +144,7 @@ function RetainedRequestDiscussion({
       ) : null}
 
       {store.discussions.length > 0 ? (
-        <div>
+        <div data-draw-all={store.discussions.length <= DRAWN_THREADS_MAX || undefined} ref={threadsRef}>
           {store.discussions.map((discussion) => (
             <RequestDiscussionThread
               actor={actor}

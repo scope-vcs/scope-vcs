@@ -12,6 +12,7 @@ export type RequestDiscussionState = {
   loadingMore: boolean
   projectedPush: string | null
   scrollTop: number
+  threadHeights: ReadonlyMap<string, number>
 }
 
 const DISCUSSION_PAGE_MAX = 100
@@ -55,6 +56,7 @@ function requestDiscussionState(page: RequestDiscussionPage): RequestDiscussionS
     loadingMore: false,
     projectedPush: null,
     scrollTop: 0,
+    threadHeights: new Map(),
   }
 }
 
@@ -167,9 +169,13 @@ export function readRequestDiscussionScroll(key: string) {
   return requestDiscussionResource.peek(key)?.scrollTop ?? 0
 }
 
-export function writeRequestDiscussionScroll(key: string, scrollTop: number) {
+export function readRequestThreadHeights(key: string): ReadonlyMap<string, number> {
+  return requestDiscussionResource.peek(key)?.threadHeights ?? new Map()
+}
+
+export function writeRequestDiscussionPlace(key: string, place: Pick<RequestDiscussionState, 'scrollTop' | 'threadHeights'>) {
   const state = requestDiscussionResource.peek(key)
-  if (state) requestDiscussionResource.write(key, { ...state, scrollTop })
+  if (state) requestDiscussionResource.write(key, { ...state, ...place })
 }
 
 function retainsDiscussion(state: RequestDiscussionState, discussionId: string | undefined) {
