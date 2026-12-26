@@ -1,3 +1,4 @@
+import { CodeLines, codeLineStyle } from '@/components/code-lines'
 import { useHydrated } from '@/lib/use-hydrated'
 import DOMPurify from 'dompurify'
 import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
@@ -17,6 +18,10 @@ export function mountPrerenderedCode(container: HTMLElement, html: string) {
     .map((hex, index) => `[data-line] span[style*="--diffs-token-dark:#${hex}"] {
       color: var(--syntax-${index}, light-dark(var(--diffs-token-light), var(--diffs-token-dark))) !important;
     }`).join('\n')
+  for (const line of fragment.querySelectorAll<HTMLElement>('[data-line]')) {
+    const style = codeLineStyle(line.textContent.length)
+    if (style) Object.assign(line.style, style)
+  }
   root.replaceChildren(fragment, syntax)
   container.replaceChildren(host)
   return { host, root }
@@ -99,5 +104,5 @@ function PrerenderedCode({ html, source }: { html: string; source: string }) {
 
 function ServerRenderedCode({ source }: { source: string }) {
   const digits = String(source.split('\n').length).length
-  return <pre className="plain-code" style={{ '--line-digits': digits } as CSSProperties}>{`${source}\n`}</pre>
+  return <pre className="plain-code" style={{ '--line-digits': digits } as CSSProperties}><CodeLines text={`${source}\n`} /></pre>
 }

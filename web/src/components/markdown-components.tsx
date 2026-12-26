@@ -1,3 +1,4 @@
+import { CodeLines } from '@/components/code-lines'
 import { cn } from '@/lib/utils'
 import type { ComponentProps, MouseEvent } from 'react'
 import Markdown from 'react-markdown'
@@ -55,11 +56,13 @@ function buildMarkdownComponents(scale: MarkdownScale) {
     blockquote: ({ className, ...props }: ComponentProps<'blockquote'>) => (
       <blockquote className={cn('border-l-2 text-muted-foreground', classes.blockquote, className)} {...props} />
     ),
-    code: ({ className, ...props }: ComponentProps<'code'>) => (
+    code: ({ children, className, ...props }: ComponentProps<'code'>) => (
       <code
         className={cn('rounded bg-muted px-1.5 py-0.5 font-mono text-[0.88em] text-foreground', className)}
         {...props}
-      />
+      >
+        {typeof children === 'string' ? <CodeLines text={children} /> : children}
+      </code>
     ),
     h1: ({ children, className, ...props }: ComponentProps<'h1'>) => (
       <h1 className={cn('font-semibold', classes.h1, className)} {...props}>{children}</h1>

@@ -5,6 +5,7 @@ import type {
   ReviewFileDiff,
 } from '@/api/types'
 import type { FileLineChangesResponse } from '@/api/types.generated'
+import { CodeLines } from '@/components/code-lines'
 import { FileLineCounts } from '@/components/diff-stat'
 import { PanelState } from '@/components/empty-state'
 import { normalizeFilePath } from '@/components/file-system-tree-model'
@@ -274,7 +275,7 @@ function MixedContentDiffState({
             {side.label} text
           </div>
           <pre className="overflow-auto whitespace-pre-wrap break-words px-4 py-3 font-mono text-xs leading-5 text-foreground">
-            {side.content || 'Empty text file'}
+            <CodeLines text={side.content || 'Empty text file'} />
           </pre>
           {side.truncated && (
             <div className="border-t border-border px-4 py-2 text-xs text-muted-foreground">
