@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use {
     crate::error::PostgresError,
     scope_domain::{
+        repo_config::RepoConfig,
         repository::access::{
             RepositoryAccess, RepositoryActor, can_read_repository, repository_access_for_user_id,
         },
@@ -119,16 +120,7 @@ async fn owner_profile_tx<C: ConnectionTrait>(
     };
 
     let rows = repo_read_rows_for_owner(conn, &owner.id).await?;
-    let member_permissions = member_permissions_for_rows(conn, &rows, viewer_user_id).await?;
-    let mut repositories = Vec::new();
-    for row in rows {
-        let permissions = member_permissions.get(&row.id).cloned();
-        let access = access_for_row(&row, viewer_user_id, permissions)?;
-        if let Some(summary) = summary_for_viewer_row(conn, row, access).await? {
-            repositories.push(summary);
-        }
-    }
-    load_open_request_counts(conn, &mut repositories).await?;
+    let mut repositories = readable_summaries(conn, rows, viewer_user_id).await?;
     repositories.sort_by(|left, right| left.id.cmp(&right.id));
 
     Ok(Some(OwnerProfileRead {
@@ -143,12 +135,44 @@ async fn repo_summary_tx<C: ConnectionTrait>(
     name: &str,
     viewer_user_id: Option<&str>,
 ) -> Result<Option<RepoSummaryRead>, PostgresError> {
-    let Some((row, access)) = readable_repo_row(conn, owner, name, viewer_user_id).await? else {
-        return Ok(None);
-    };
-    let mut summary = summary_from_row(row, access)?;
-    load_open_request_counts(conn, std::slice::from_mut(&mut summary)).await?;
-    Ok(Some(summary))
+    let row = repo_read_row_by_owner_name(conn, owner, name).await?;
+    Ok(
+        readable_summaries(conn, row.into_iter().collect(), viewer_user_id)
+            .await?
+            .pop(),
+    )
+}
+
+async fn readable_summaries<C: ConnectionTrait>(
+    conn: &C,
+    rows: Vec<RepoReadRow>,
+    viewer_user_id: Option<&str>,
+) -> Result<Vec<RepoSummaryRead>, PostgresError> {
+    let mut member_permissions = member_permissions_for_rows(conn, &rows, viewer_user_id).await?;
+    let mut candidates = Vec::new();
+    let mut public = Vec::new();
+    for row in rows {
+        let config: RepoConfig = super::decode_json(row.repo_config.clone())?;
+        let views = config.views().clone();
+        let permissions = member_permissions.remove(&row.id);
+        let access = access_for_row(&row, viewer_user_id, permissions, &views)?;
+        let lifecycle_state = row.publication_state()?;
+        if access.actor == RepositoryActor::Public && lifecycle_state == RepoLifecycleState::Ready {
+            public.push((row.id.clone(), config));
+        }
+        candidates.push((row, access, views, lifecycle_state));
+    }
+    let with_public_files =
+        super::native_vcs::repositories_with_public_files(conn, &public).await?;
+    let mut summaries = Vec::new();
+    for (row, access, views, lifecycle_state) in candidates {
+        let public_files_visible = with_public_files.contains(&row.id);
+        if can_read_repository(lifecycle_state, &access, public_files_visible) {
+            summaries.push(summary_from_row(row, access, views)?);
+        }
+    }
+    load_open_request_counts(conn, &mut summaries).await?;
+    Ok(summaries)
 }
 
 async fn repo_read_row_by_owner_name<C: ConnectionTrait>(
@@ -195,17 +219,6 @@ fn repo_read_query() -> sea_orm::Select<entities::repository::Entity> {
         .column(Column::RepoConfig)
 }
 
-async fn member_permissions_for_viewer<C: ConnectionTrait>(
-    conn: &C,
-    row: &RepoReadRow,
-    viewer_user_id: Option<&str>,
-) -> Result<Option<RepositoryMemberPermissions>, PostgresError> {
-    let rows = std::slice::from_ref(row);
-    Ok(member_permissions_for_rows(conn, rows, viewer_user_id)
-        .await?
-        .remove(&row.id))
-}
-
 async fn member_permissions_for_rows<C: ConnectionTrait>(
     conn: &C,
     rows: &[RepoReadRow],
@@ -240,43 +253,15 @@ async fn member_permissions_for_rows<C: ConnectionTrait>(
         .collect()
 }
 
-async fn readable_repo_row<C: ConnectionTrait>(
-    conn: &C,
-    owner: &str,
-    name: &str,
-    viewer_user_id: Option<&str>,
-) -> Result<Option<(RepoReadRow, RepositoryAccess)>, PostgresError> {
-    let Some(row) = repo_read_row_by_owner_name(conn, owner, name).await? else {
-        return Ok(None);
-    };
-    let permissions = member_permissions_for_viewer(conn, &row, viewer_user_id).await?;
-    let access = access_for_row(&row, viewer_user_id, permissions)?;
-    if !viewer_can_read(conn, &row, &access).await? {
-        return Ok(None);
-    }
-    Ok(Some((row, access)))
-}
-
-async fn summary_for_viewer_row<C: ConnectionTrait>(
-    conn: &C,
-    row: RepoReadRow,
-    access: RepositoryAccess,
-) -> Result<Option<RepoSummaryRead>, PostgresError> {
-    if !viewer_can_read(conn, &row, &access).await? {
-        return Ok(None);
-    }
-    Ok(Some(summary_from_row(row, access)?))
-}
-
 fn summary_from_row(
     row: RepoReadRow,
     access: RepositoryAccess,
+    views: Views,
 ) -> Result<RepoSummaryRead, PostgresError> {
     let lifecycle_state = row.publication_state()?;
     let vcs_backend = entities::decode_enum(row.vcs_backend.clone())?;
     let change_version = access.visible_version(row.change_version()?);
     let content_version = access.visible_version(row.content_version()?);
-    let views = row.views()?;
     Ok(RepoSummaryRead {
         open_request_count: 0,
         id: row.id,
@@ -297,10 +282,10 @@ fn access_for_row(
     row: &RepoReadRow,
     viewer_user_id: Option<&str>,
     member_permissions: Option<RepositoryMemberPermissions>,
+    views: &Views,
 ) -> Result<RepositoryAccess, PostgresError> {
-    let views = row.views()?;
     let Some(user_id) = viewer_user_id else {
-        return Ok(RepositoryAccess::anonymous(&views));
+        return Ok(RepositoryAccess::anonymous(views));
     };
     let publication_state = row.publication_state()?;
     Ok(repository_access_for_user_id(
@@ -308,41 +293,11 @@ fn access_for_row(
         publication_state,
         member_permissions,
         user_id,
-        &views,
+        views,
     ))
-}
-
-async fn viewer_can_read<C: ConnectionTrait>(
-    conn: &C,
-    row: &RepoReadRow,
-    access: &RepositoryAccess,
-) -> Result<bool, PostgresError> {
-    let lifecycle_state = row.publication_state()?;
-    let public_files_visible = access.actor == RepositoryActor::Public
-        && lifecycle_state == RepoLifecycleState::Ready
-        && public_repository_visible(conn, row).await?;
-    Ok(can_read_repository(
-        lifecycle_state,
-        access,
-        public_files_visible,
-    ))
-}
-
-async fn public_repository_visible<C: ConnectionTrait>(
-    conn: &C,
-    row: &RepoReadRow,
-) -> Result<bool, PostgresError> {
-    let config = super::decode_json(row.repo_config.clone())?;
-    super::native_vcs::public_files_visible(conn, row.id.as_str(), &config).await
 }
 
 impl RepoReadRow {
-    fn views(&self) -> Result<Views, PostgresError> {
-        let config: scope_domain::repo_config::RepoConfig =
-            super::decode_json(self.repo_config.clone())?;
-        Ok(config.views)
-    }
-
     fn publication_state(&self) -> Result<RepoLifecycleState, PostgresError> {
         entities::decode_enum(self.publication_state.clone())
     }
@@ -399,3 +354,6 @@ async fn load_open_request_counts<C: ConnectionTrait>(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
