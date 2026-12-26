@@ -250,7 +250,7 @@ export type RepoLanguageResponse = { name: string, color: string, bytes: number,
 
 export type RepoFileContentResponse = { path: string, oid: string, label: ZoneId, size_bytes: number, content: ReviewFileContentResponse, };
 
-export type RepositoryAccessResponse = { actor: RepositoryActor, view: ViewId | null, can_push: boolean, can_change_file_visibility: boolean, can_manage_members: boolean, can_delete_repo: boolean, };
+export type RepositoryAccessResponse = { actor: RepositoryActor, view: ViewId | null, can_push: boolean, can_change_file_visibility: boolean, can_manage_members: boolean, can_delete_repo: boolean, max_push_bytes?: number | null, };
 
 export type RepositoryCollaborationResponse = { members: Array<RepositoryMemberResponse>, invites: Array<RepositoryInviteResponse>, };
 

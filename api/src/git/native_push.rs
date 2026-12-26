@@ -4,7 +4,10 @@ use crate::{
         command::{git_process_output, git_stdout_text, truncated_git_stderr},
         upload::{pkt_line, pkt_line_length},
     },
-    vcs::git_bridge::{GitPushChange, MAX_MESSAGE_BYTES, MAX_OPS},
+    vcs::{
+        MAX_UPLOAD_BYTES,
+        git_bridge::{GitPushChange, MAX_MESSAGE_BYTES, MAX_OPS},
+    },
 };
 use axum::body::{Body, BodyDataStream, Bytes};
 use futures_util::{StreamExt, stream};
@@ -19,7 +22,7 @@ use std::{
 };
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _};
 
-const MAX_PUSH_BLOB_BYTES: usize = 48 * 1024 * 1024;
+const MAX_PUSH_BLOB_BYTES: usize = MAX_UPLOAD_BYTES as usize;
 const MAX_DIFF_BYTES: usize = 64 * 1024 * 1024;
 const MAX_OID_BYTES: usize = 1024;
 const MAX_PUSH_HAVES: usize = 1024;
