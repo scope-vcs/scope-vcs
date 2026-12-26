@@ -188,6 +188,8 @@ pub fn router(state: AppState) -> Router {
         REPO_REQUEST_REVISION_CONTEXT => post(requests::retired_revision_context);
         REPO_REQUEST_REVISION_FILE_DIFF =>
             get(request_review::get_request_revision_file_diff);
+        REPO_REQUEST_REVISION_FILE_DIFFS =>
+            get(request_review::get_request_revision_file_diffs);
         REPO_REQUEST_REVISION_COMMIT_FILE_DIFF =>
             get(request_review::get_request_revision_commit_file_diff);
         REPO_REQUEST_ATTACHMENTS => get(request_attachments::list);

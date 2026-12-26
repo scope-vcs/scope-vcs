@@ -534,6 +534,11 @@ contract_types! {
         pub patch: Option<ReviewFilePatchResponse>,
     }
 
+    pub struct RequestFileDiffPageResponse {
+        pub files: Vec<ReviewFileDiffResponse>,
+        pub next_after: Option<String>,
+    }
+
     #[derive(Copy, Default, Eq, PartialEq)]
     #[serde(rename_all = "lowercase")]
     #[cfg_attr(feature = "ts", ts(rename_all = "lowercase"))]

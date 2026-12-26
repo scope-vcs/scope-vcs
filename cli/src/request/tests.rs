@@ -128,3 +128,63 @@ fn inspecting_a_request_accepts_its_name_with_or_without_the_flag() {
         assert_eq!(inspected(&["r-42", "--request", "r-7"]), None);
     }
 }
+
+#[test]
+fn file_diff_pages_are_followed_until_the_server_stops_helping() {
+    use std::io::Write;
+    let page = |path: &str, next: &str| {
+        format!(
+            r#"{{"files":[{{"path":"{path}","old_path":null,"kind":"Deleted","old_mode":null,"new_mode":null,"old_content":null,"new_content":null}}],"next_after":{next}}}"#
+        )
+    };
+    let fetched = |answers: Vec<Option<(u16, String)>>| {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for answer in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                requests.push(crate::test_support::read_http_request(&mut stream).unwrap());
+                if let Some((status, body)) = answer {
+                    write!(
+                        stream,
+                        "HTTP/1.1 {status} Status\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                }
+            }
+            requests
+        });
+        let client = crate::api::http_client_builder().build().unwrap();
+        let diffs = super::inspect::file_diffs_together(
+            crate::api::ApiSession::new(&client, &url, crate::api::Bearer::Issued("token")),
+            crate::api::RequestTarget {
+                owner: "owner",
+                repo: "repo",
+                request_id: "req_1",
+            },
+            super::inspect::DiffSource {
+                revision: "rev_1",
+                commit: None,
+            },
+            super::args::ComparisonArg::Request,
+            3,
+        );
+        let mut paths = diffs.into_keys().collect::<Vec<_>>();
+        paths.sort();
+        (paths, server.join().unwrap())
+    };
+
+    let (paths, requests) = fetched(vec![
+        Some((200, page("a b.md", r#""a b.md""#))),
+        Some((200, page("c.md", "null"))),
+    ]);
+    assert_eq!(paths, ["a b.md", "c.md"]);
+    assert!(requests[1].contains("after=a+b.md "), "{}", requests[1]);
+    assert!(fetched(vec![Some((404, String::new()))]).0.is_empty());
+    let dropped = fetched(vec![Some((200, page("a.md", r#""a.md""#))), None]);
+    assert_eq!(dropped.0, ["a.md"]);
+    let repeated = Some((200, page("a.md", r#""a.md""#)));
+    assert_eq!(fetched(vec![repeated.clone(), repeated]).0, ["a.md"]);
+}

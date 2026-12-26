@@ -193,6 +193,31 @@ pub(crate) fn request_file_diff(
         .execute(params.target.ctx("inspect request file diff"))
 }
 
+#[derive(serde::Serialize)]
+pub(crate) struct RequestFileDiffPageQuery<'a> {
+    pub comparison: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<&'a str>,
+}
+
+pub(crate) fn request_file_diff_page(
+    api: ApiSession<'_>,
+    target: RequestTarget<'_>,
+    revision: &str,
+    query: &RequestFileDiffPageQuery<'_>,
+) -> anyhow::Result<RequestFileDiffPageResponse> {
+    api.get(routes::repo_request_revision_file_diffs(
+        target.owner,
+        target.repo,
+        target.request_id,
+        revision,
+    ))
+    .query(query)
+    .execute(target.ctx("inspect request file diffs"))
+}
+
 pub(crate) fn request_dependencies(
     api: ApiSession<'_>,
     target: RequestTarget<'_>,
