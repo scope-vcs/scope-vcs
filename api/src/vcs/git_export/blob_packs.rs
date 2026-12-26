@@ -41,6 +41,16 @@ struct Scope {
 }
 
 impl Scope {
+    fn main(repo: &NativeRepo) -> Self {
+        Self {
+            repo_id: repo.repo_id.clone(),
+            view: repo.view.as_str().to_string(),
+            incarnation_id: repo.incarnation_id.clone(),
+            policy_digest: repo.policy_digest.clone(),
+            request_id: None,
+        }
+    }
+
     fn superseded_by(&self, other: &Self) -> bool {
         (&self.repo_id, &self.view) == (&other.repo_id, &other.view)
             && (&self.incarnation_id, &self.policy_digest)
@@ -350,6 +360,15 @@ impl BlobPacks {
         drop(entries);
     }
 
+    fn keep_sealed(&self, scope: &Scope, sealed: SealedPacks, used: Instant) {
+        if let Some(entry) = self.entries().scopes.get_mut(scope)
+            && entry.bytes() == 0
+        {
+            entry.sealed = Some(Arc::new(sealed));
+            entry.used = used;
+        }
+    }
+
     fn sealed(&self, scope: &Scope) -> Option<Arc<SealedPacks>> {
         self.entries().scopes.get(scope)?.sealed.clone()
     }
@@ -463,14 +482,12 @@ pub(super) async fn packed(
     }
     let published_only = request_id.is_none();
     if state.blob_packs.max_bytes == 0 {
-        return filled(state, repo, Arc::default(), (wanted, published_only)).await;
+        let wanted = (wanted, published_only);
+        return filled(state, repo, Arc::default(), wanted, None).await;
     }
     let scope = Scope {
-        repo_id: repo.repo_id.clone(),
-        view: repo.view.as_str().to_string(),
-        incarnation_id: repo.incarnation_id.clone(),
-        policy_digest: repo.policy_digest.clone(),
         request_id: request_id.map(str::to_string),
+        ..Scope::main(repo)
     };
     let (packs, fill) = opened(state, &scope);
     if packs.holds(wanted.keys()) {
@@ -501,7 +518,7 @@ pub(super) async fn packed(
         if packs.holds(wanted.keys()) {
             return Ok(packs);
         }
-        let packs = filled(&state, &repo, packs, (wanted, published_only)).await?;
+        let packs = filled(&state, &repo, packs, (wanted, published_only), None).await?;
         state.blob_packs.publish(&scope, &packs);
         Ok(packs)
     };
@@ -510,11 +527,32 @@ pub(super) async fn packed(
         .map_err(|error| ApiError::internal_message(format!("packing Git blobs failed: {error}")))?
 }
 
+pub(super) async fn prepare(
+    state: &AppState,
+    repo: &NativeRepo,
+    wanted: BTreeMap<ObjectId, u64>,
+    (used, deadline): (Instant, Instant),
+) -> Result<(), ApiError> {
+    if wanted.is_empty() || state.blob_packs.max_bytes == 0 {
+        return Ok(());
+    }
+    let wanted = (wanted, true);
+    let packs = filled(state, repo, Arc::default(), wanted, Some(deadline)).await?;
+    let Some(sealed) = SealedPacks::seal(&packs).await? else {
+        return Ok(());
+    };
+    let scope = Scope::main(repo);
+    opened(state, &scope);
+    state.blob_packs.keep_sealed(&scope, sealed, used);
+    Ok(())
+}
+
 async fn filled(
     state: &AppState,
     repo: &NativeRepo,
     packs: Arc<Packs>,
     (wanted, published_only): (BTreeMap<ObjectId, u64>, bool),
+    deadline: Option<Instant>,
 ) -> Result<Arc<Packs>, ApiError> {
     let missing = wanted
         .keys()
@@ -530,7 +568,10 @@ async fn filled(
         )));
     }
     let root = state.data_dir.join(GIT_EXPORT_DIR);
-    let timeout = state.runtime_budgets.git_command_timeout();
+    let timeout = match deadline {
+        Some(deadline) => deadline.saturating_duration_since(Instant::now()) / 2,
+        None => state.runtime_budgets.git_command_timeout(),
+    };
     fetch_timing::phase(Phase::Materialize);
     let packs =
         run_blocking(move || packs.extended(&root, blobs, &wanted, timeout).map(Arc::new)).await?;

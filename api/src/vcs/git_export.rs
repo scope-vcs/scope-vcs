@@ -23,6 +23,7 @@ mod fast_import;
 mod full_history;
 mod plan;
 mod pushed;
+mod release;
 mod tip_index;
 
 pub(crate) use anchored::{PushListing, RECENT_COMMITS};
@@ -35,6 +36,7 @@ pub(crate) use blob_packs::BlobPacks;
 pub(super) use full_history::export_full_history;
 pub(super) use pushed::remember_pushed;
 pub(crate) use pushed::{PushedTree, pushed_tree};
+pub(super) use release::prepare_main;
 pub(crate) use tip_index::TipIndex;
 
 const MAX_EXPORT_CHANGES: usize = 256;

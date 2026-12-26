@@ -11,6 +11,7 @@ mod merge;
 mod objects;
 mod read;
 mod rebuild;
+mod release_start;
 pub(crate) mod replacement;
 pub(crate) mod request_merge;
 pub(crate) mod request_reads;
