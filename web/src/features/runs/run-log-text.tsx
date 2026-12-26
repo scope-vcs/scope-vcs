@@ -5,6 +5,7 @@ import { ChevronRight } from 'lucide-react'
 import { codeLineStyle } from '@/components/code-lines'
 import {
   memo,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -17,9 +18,10 @@ import { flushSync } from 'react-dom'
 import type { AnsiTone, LogStyle } from './run-log-ansi'
 import { lineByNumber, visibleLogLines, type LogLine } from './run-log-lines'
 import { logLinePieces, type LogMatch } from './run-log-search'
+import { logTextRows, type LogColumns } from './run-log-rows'
+import { useLogColumns, useReadingPlace, verticalScroller } from './run-log-layout'
 
 const LOG_BLOCK_LINES = 200
-const LOG_LINE_HEIGHT_PX = 20
 const NO_MATCHES: readonly LogMatch[] = []
 const INHERITED_WRAP_CLASS = 'whitespace-pre-wrap break-words [overflow-wrap:anywhere]'
 
@@ -39,7 +41,7 @@ const KIND_ROW_CLASS: Record<LogLine['kind'], string> = {
   command: 'text-info-strong',
   error: 'bg-danger-soft text-danger-strong shadow-[inset_2px_0_0_var(--color-danger)]',
   warning: 'bg-warning-soft text-warning-strong shadow-[inset_2px_0_0_var(--color-warning)]',
-  group: 'text-muted-foreground pointer-coarse:[&>*]:py-3',
+  group: 'text-muted-foreground [&>*]:py-[calc(var(--log-group-padding)/2)]',
 }
 
 export type RunLogFocus = { line: number }
@@ -85,6 +87,12 @@ export function RunLogText({
   const holdsEagerLine = (index: number) => blocks[index]?.lines.some((line) => eagerLines.includes(line.number)) ?? false
   const focusHere = focus !== null && lineByNumber(lines, focus.line) !== null
   const gutter = String(lines.at(-1)?.number ?? 1).length + 3
+  const { columns, ruler } = useLogColumns({ gutter, rowClass: rowGridClass(times), wrap })
+  const heights = useMemo(
+    () => blocks.map((block) => logHeight(block.lines, shownGroups, columns)),
+    [blocks, columns, shownGroups],
+  )
+  useReadingPlace(containerRef, heights)
 
   useLayoutEffect(() => {
     if (!focus) return
@@ -105,27 +113,29 @@ export function RunLogText({
     }
   }, [])
 
-  function toggleGroup(group: number) {
+  const toggleGroup = useCallback((group: number) => {
     setOpenGroups((current) => {
       const next = new Set(current)
       if (!next.delete(group)) next.add(group)
       return next
     })
-  }
+  }, [])
 
   if (lines.length === 0) {
     return <p className="px-4 py-1 font-sans text-xs text-muted-foreground">{empty}</p>
   }
   return (
     <div
-      className={cn('overflow-x-auto py-1 font-mono text-xs leading-5 text-foreground', wrap ? INHERITED_WRAP_CLASS : 'whitespace-pre')}
+      className={cn('overflow-x-auto py-1 font-mono text-xs leading-5 text-foreground [--log-group-padding:0rem] pointer-coarse:[--log-group-padding:1.5rem]', wrap ? INHERITED_WRAP_CLASS : 'whitespace-pre')}
       ref={containerRef}
       style={{ '--log-gutter': `${gutter}ch` } as CSSProperties}
     >
+      {ruler}
       {blocks.map((block, index) => (
         <LogBlock
           currentMatch={currentMatch}
           eager={(index === 0 && !focusHere) || holdsEagerLine(index)}
+          height={heights[index] ?? ''}
           key={block.start}
           lineId={lineId}
           lines={block.lines}
@@ -148,8 +158,9 @@ type LogRowsProps = Omit<RunLogTextProps, 'empty' | 'focus' | 'wrap'> & {
   openGroups: ReadonlySet<number>
 }
 
-function LogBlock({ eager, marksCanWait, wrap, ...rowsProps }: LogRowsProps & { eager: boolean; marksCanWait: boolean; wrap: boolean }) {
-  const { lines } = rowsProps
+type LogBlockProps = LogRowsProps & { eager: boolean; height: string; marksCanWait: boolean; wrap: boolean }
+
+function LogBlock({ eager, height, marksCanWait, wrap, ...rowsProps }: LogBlockProps) {
   const blockRef = useRef<HTMLDivElement>(null)
   const [reached, setReached] = useState(eager)
   const [skipped, setSkipped] = useState(false)
@@ -186,12 +197,12 @@ function LogBlock({ eager, marksCanWait, wrap, ...rowsProps }: LogRowsProps & { 
       className={cn('[content-visibility:auto]', !wrap && 'w-max min-w-full')}
       data-log-block=""
       ref={blockRef}
-      style={{ containIntrinsicBlockSize: `auto ${lines.length * LOG_LINE_HEIGHT_PX}px` }}
+      style={{ containIntrinsicBlockSize: height }}
     >
       {eager || reached ? (
         <LogRows {...rowsProps} skipped={skipped && !eager && marksCanWait} />
       ) : (
-        <div style={{ height: lines.length * LOG_LINE_HEIGHT_PX }} />
+        <div style={{ height }} />
       )}
     </div>
   )
@@ -241,8 +252,8 @@ function LogRow({
   return (
     <div
       className={clsx(
-        'grid scroll-mt-[calc(3rem+var(--log-tools,0px))] items-start',
-        times ? 'grid-cols-[var(--log-gutter)_1rem_6.5rem_minmax(0,1fr)]' : 'grid-cols-[var(--log-gutter)_1rem_minmax(0,1fr)]',
+        'scroll-mt-[calc(3rem+var(--log-tools,0px))] items-start',
+        rowGridClass(times),
         KIND_ROW_CLASS[line.kind],
         markedLine === line.number && 'outline outline-1 -outline-offset-1 outline-border-strong',
         markedLine === line.number && (line.kind === 'output' || line.kind === 'command') && 'bg-info-soft',
@@ -294,6 +305,24 @@ function LogRow({
   )
 }
 
+function rowGridClass(times: boolean) {
+  return times
+    ? 'grid grid-cols-[var(--log-gutter)_1rem_6.5rem_minmax(0,1fr)]'
+    : 'grid grid-cols-[var(--log-gutter)_1rem_minmax(0,1fr)]'
+}
+
+function logHeight(lines: readonly LogLine[], openGroups: ReadonlySet<number>, columns: LogColumns | null) {
+  let rows = 0
+  let groups = 0
+  for (const line of lines) {
+    const group = line.kind === 'group'
+    if (group) groups++
+    if (!columns) rows++
+    else rows += logTextRows(group && !openGroups.has(line.number) ? `${line.text}  ${line.groupSize} lines` : line.text, columns)
+  }
+  return `calc(${rows} * 1lh + ${groups} * var(--log-group-padding))`
+}
+
 function LogPiece({ match, style, text }: { match: 'current' | 'other' | null; style: LogStyle | null; text: string }) {
   const className = style
     ? clsx(style.tone && TONE_CLASS[style.tone], style.bold && 'font-semibold', style.dim && 'opacity-70')
@@ -312,10 +341,7 @@ function LogPiece({ match, style, text }: { match: 'current' | 'other' | null; s
 }
 
 function centerInScroller(element: HTMLElement) {
-  let scroller = element.parentElement
-  while (scroller && !(scroller.scrollHeight > scroller.clientHeight && /auto|scroll/.test(getComputedStyle(scroller).overflowY))) {
-    scroller = scroller.parentElement
-  }
+  const scroller = verticalScroller(element)
   const box = element.getBoundingClientRect()
   if (!scroller) {
     window.scrollBy({ top: box.top + box.height / 2 - window.innerHeight / 2 })
