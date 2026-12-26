@@ -43,6 +43,7 @@ import {
 import { applyAttentionMoves } from './request-attention-moves'
 import type { RequestAttentionCommand } from './request-attention-api'
 import { RequestCustomSnoozeDialog } from './request-custom-snooze-dialog'
+import { useIdleRequestPageFiles } from './use-idle-request-page-files'
 import { useRequestAttentionActions } from './use-request-attention-actions'
 import { QUEUE_SEARCH_LIMIT, useRequestQueue, useSelectedQueueItem } from './use-request-queue'
 
@@ -210,6 +211,7 @@ function RequestWorkspaceContent({
     () => search ? searchPages && applyAttentionMoves(searchPages, moves) : readerPages,
     [search, searchPages, moves, readerPages],
   )
+  useIdleRequestPageFiles(Boolean(pages) && !queue.refreshing && !asks.refreshing)
   const { selected, childrenError } = useSelectedQueueItem(readerPages, selectedId, scope, params, view, version, maintainer && queueWanted, pages)
 
   const onAction = useStableCallback((item: RequestQueueItemResponse, command: RequestAttentionCommand) => {

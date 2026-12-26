@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { chromium, request as playwrightRequest } from 'playwright'
+import { waitForClientHydration } from './browser-smoke.mjs'
 
 const webRoot = new URL('..', import.meta.url)
 const builtServer = new URL('../.output/server/index.mjs', import.meta.url)
@@ -37,6 +38,28 @@ async function ready(port, child) {
 async function close(server) {
   server.closeAllConnections()
   await new Promise((resolve) => server.close(resolve))
+}
+
+function forward(port, protocol, incoming, outgoing) {
+  const upstream = httpRequest({
+    hostname: '127.0.0.1',
+    port,
+    path: incoming.url,
+    method: incoming.method,
+    headers: {
+      ...incoming.headers,
+      'x-forwarded-proto': protocol,
+      'x-forwarded-host': incoming.headers.host,
+    },
+  }, (response) => {
+    outgoing.writeHead(response.statusCode, response.headers)
+    response.pipe(outgoing)
+  })
+  upstream.on('error', (error) => {
+    outgoing.writeHead(502)
+    outgoing.end(error.message)
+  })
+  incoming.pipe(upstream)
 }
 
 async function checkMissingAssets(page, api) {
@@ -148,6 +171,88 @@ async function checkPresentationRunner(page, api, origin) {
   assert.equal(reached, 1, 'a visual cannot take the reader to another host')
 }
 
+async function checkIdleRequestFiles(browser, upstreamPort) {
+  let seen = []
+  let failing = false
+  const server = createHttpServer((incoming, outgoing) => {
+    const asset = incoming.url.startsWith('/assets/')
+    const early = asset && incoming.headers['sec-fetch-dest'] === 'empty'
+    const kind = early ? 'early' : asset ? 'asset' : incoming.url.startsWith('/_serverFn/') ? 'data' : 'other'
+    const entry = { done: false, kind, url: incoming.url, visitor: incoming.headers['user-agent'] }
+    outgoing.on('close', () => { entry.done = true })
+    seen.push(entry)
+    if (!failing || !early) return forward(upstreamPort, 'http', incoming, outgoing)
+    if (seen.length % 2) return incoming.socket.destroy()
+    outgoing.writeHead(404, { 'cache-control': 'no-store' })
+    outgoing.end()
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const origin = `http://localhost:${server.address().port}`
+  const of = (kind, visitor = 'reader') => seen.filter((entry) => entry.kind === kind && entry.visitor === visitor).map(({ url }) => url)
+  const quiet = async () => {
+    for (let count = -1; count !== seen.length || seen.some(({ done, kind }) => !done && kind !== 'other');) {
+      count = seen.length
+      await delay(300)
+    }
+  }
+  const openList = async (userAgent, prepare) => {
+    const context = await browser.newContext({ userAgent })
+    const page = await context.newPage()
+    await prepare?.(page)
+    await page.goto(`${origin}/dev/update-demo/requests`)
+    const rows = page.locator('main a[href*="/requests/req_"]:visible')
+    await waitForClientHydration(rows.first())
+    return { close: () => context.close(), page, rows }
+  }
+  const openRequest = async (beforeClick) => {
+    const errors = []
+    let loads = 0
+    const { close: leave, page, rows } = await openList('reader', (opened) => {
+      opened.on('pageerror', (error) => errors.push(error.message))
+      opened.on('domcontentloaded', () => { loads += 1 })
+    })
+    const deadline = Date.now() + 15_000
+    while (of('early').length === 0) {
+      assert(Date.now() < deadline, 'a list that has settled fetches the request page files')
+      await delay(50)
+    }
+    await quiet()
+    await beforeClick?.(rows)
+    seen = []
+    await page.locator('main a[href*="/requests/req_demo_ready"]:visible').first().click()
+    await page.getByRole('heading', { name: 'Add bounded retry timing' }).waitFor()
+    await page.getByRole('link', { name: /^Changes/ }).first().waitFor()
+    await quiet()
+    assert.equal(loads, 1, 'opening a request never reloads the page')
+    assert.deepEqual(errors, [])
+    const styles = await page.evaluate(() => [...document.styleSheets].map(({ href }) => href && new URL(href).pathname))
+    await leave()
+    return styles
+  }
+  try {
+    const saver = await openList('saver', (page) => page.addInitScript(() =>
+      Object.defineProperty(navigator, 'connection', { value: { saveData: true } })))
+    await openRequest(async (rows) => {
+      assert.deepEqual(of('early', 'saver'), [], 'a visitor who saves data fetches nothing early')
+      const loaded = of('data').length
+      for (const row of (await rows.all()).slice(0, 4)) await row.hover()
+      await quiet()
+      assert.equal(of('data').length, loaded, 'hovering rows asks for no data')
+    })
+    await saver.close()
+    assert.deepEqual([...of('asset'), ...of('early')], [], 'an opened request finds every file already there')
+
+    failing = true
+    const styles = await openRequest()
+    assert.deepEqual(of('early'), [])
+    const files = of('asset')
+    assert.ok(files.some((url) => url.endsWith('.js')), 'files that failed to arrive early load on the click')
+    for (const url of files.filter((file) => file.endsWith('.css'))) assert.ok(styles.includes(url), `${url} styles the request`)
+  } finally {
+    await close(server)
+  }
+}
+
 test('compiled web server accepts same-origin HTTPS and rejects hostile origins behind TLS termination', { timeout: 90_000 }, async () => {
   const temporary = mkdtempSync(join(tmpdir(), 'scope-https-smoke-'))
   let child
@@ -189,27 +294,8 @@ test('compiled web server accepts same-origin HTTPS and rejects hostile origins 
     }
     await ready(upstreamPort, child)
 
-    proxy = createHttpsServer({ key: readFileSync(key), cert: readFileSync(certificate) }, (incoming, outgoing) => {
-      const upstream = httpRequest({
-        hostname: '127.0.0.1',
-        port: upstreamPort,
-        path: incoming.url,
-        method: incoming.method,
-        headers: {
-          ...incoming.headers,
-          'x-forwarded-proto': 'https',
-          'x-forwarded-host': incoming.headers.host,
-        },
-      }, (response) => {
-        outgoing.writeHead(response.statusCode, response.headers)
-        response.pipe(outgoing)
-      })
-      upstream.on('error', (error) => {
-        outgoing.writeHead(502)
-        outgoing.end(error.message)
-      })
-      incoming.pipe(upstream)
-    })
+    proxy = createHttpsServer({ key: readFileSync(key), cert: readFileSync(certificate) }, (incoming, outgoing) =>
+      forward(upstreamPort, 'https', incoming, outgoing))
     await new Promise((resolve) => proxy.listen(port, '127.0.0.1', resolve))
     api = await playwrightRequest.newContext({ ignoreHTTPSErrors: true, timeout: 5_000 })
     browser = await chromium.launch({ headless: true })
@@ -224,6 +310,7 @@ test('compiled web server accepts same-origin HTTPS and rejects hostile origins 
     assert.deepEqual(browserResponse, { status: 409, stale: '1' }, 'same-origin HTTPS browser request for an unknown server function')
     await checkMissingAssets(page, api)
     await checkPresentationRunner(page, api, runner)
+    await checkIdleRequestFiles(browser, upstreamPort)
 
     const endpoint = `${baseUrl}/_serverFn/invalid`
     for (const headers of [
