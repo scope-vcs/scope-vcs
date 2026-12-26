@@ -13,9 +13,9 @@ use jsonwebtoken::{
 use serde::{Deserialize, Serialize};
 use std::{
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::{sync::Mutex as AsyncMutex, time::Instant};
 
 const JWKS_FRESH_FOR: Duration = Duration::from_secs(5 * 60);
 const JWKS_STALE_IF_ERROR_FOR: Duration = Duration::from_secs(5 * 60);
@@ -46,6 +46,18 @@ struct JwksCacheState {
     last_failure: Option<RefreshFailure>,
 }
 
+impl JwksCacheState {
+    fn store(&mut self, keys: JwkSet, fetched_for_caller: bool) -> &CachedJwks {
+        self.generation = self.generation.saturating_add(1);
+        self.last_failure = None;
+        self.current.insert(CachedJwks {
+            keys: Arc::new(keys),
+            fetched_at: Instant::now(),
+            fetched_for_caller,
+        })
+    }
+}
+
 impl CachedJwks {
     fn access(&self, generation: u64, source: JwksSource) -> JwksAccess {
         JwksAccess {
@@ -59,6 +71,7 @@ impl CachedJwks {
 struct CachedJwks {
     keys: Arc<JwkSet>,
     fetched_at: Instant,
+    fetched_for_caller: bool,
 }
 
 struct RefreshFailure {
@@ -187,6 +200,16 @@ impl ClerkVerifier {
         self.refresh_jwks(generation, RefreshReason::Expired).await
     }
 
+    pub(crate) async fn refresh_signing_keys(&self) -> Result<(), ApiError> {
+        let observed_generation = self.cache_state().generation;
+        let keys = self.fetch_jwks().await?;
+        let mut state = self.cache_state();
+        if state.generation == observed_generation {
+            state.store(keys, false);
+        }
+        Ok(())
+    }
+
     async fn refresh_jwks(
         &self,
         observed_generation: u64,
@@ -210,6 +233,7 @@ impl ClerkVerifier {
             }
             if matches!(reason, RefreshReason::UnknownKey)
                 && let Some(current) = state.current.as_ref()
+                && current.fetched_for_caller
                 && now.duration_since(current.fetched_at)
                     < self.jwks_cache.unknown_key_refresh_cooldown
             {
@@ -228,13 +252,9 @@ impl ClerkVerifier {
         match fetched {
             Ok(keys) => {
                 let generation = state.generation.saturating_add(1);
-                state.generation = generation;
-                state.last_failure = None;
-                let current = state.current.insert(CachedJwks {
-                    keys: Arc::new(keys),
-                    fetched_at: now,
-                });
-                Ok(current.access(generation, JwksSource::Current))
+                Ok(state
+                    .store(keys, true)
+                    .access(generation, JwksSource::Current))
             }
             Err(error) => {
                 let diagnostic = error.into_operator_diagnostic();
@@ -302,14 +322,14 @@ impl ClerkVerifier {
     }
 
     #[cfg(test)]
+    pub(crate) fn has_keys_for_tests(&self) -> bool {
+        self.cache_state().current.is_some()
+    }
+
+    #[cfg(test)]
     pub(crate) fn cache_jwks_for_tests(&self, keys: JwkSet) {
         let mut state = self.cache_state();
-        state.generation = state.generation.saturating_add(1);
-        state.current = Some(CachedJwks {
-            keys: Arc::new(keys),
-            fetched_at: Instant::now(),
-        });
-        state.last_failure = None;
+        state.store(keys, true);
     }
 }
 

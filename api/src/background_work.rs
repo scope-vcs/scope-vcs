@@ -105,6 +105,7 @@ impl AppState {
         let mut work = BackgroundWork::new(self);
         if self.runtime_role.serves_api() {
             work.start_auth_invalidations();
+            work.start_clerk_key_refresh();
         }
         if self.runtime_role == RuntimeRole::Worker {
             work.start_worker_wakeups();
@@ -140,6 +141,25 @@ impl BackgroundWork {
             cache.reset(false);
         });
         self.tasks.push(("auth invalidation listener", task));
+    }
+
+    pub(crate) fn start_clerk_key_refresh(&mut self) {
+        let stopping = self.stopping();
+        self.fixed(
+            "Clerk signing key refresh",
+            60,
+            MissedTickBehavior::Skip,
+            false,
+            move |state| {
+                let mut stopping = stopping.clone();
+                async move {
+                    tokio::select! {
+                        () = stopping.set() => Ok(()),
+                        result = state.clerk.refresh_signing_keys() => result,
+                    }
+                }
+            },
+        );
     }
 
     fn start_global_workers(&mut self) {
