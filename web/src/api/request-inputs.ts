@@ -56,9 +56,19 @@ import {
   type ApiValidator,
 } from './validators.generated'
 
+export type LoadRequestStateInput = RequestParams & { presentation_version?: number }
+
 export function parseRequestParams(input: unknown): RequestParams {
   const data = object(input)
   return { ...parseRepoParams(data), request_id: id(data.request_id, 'request_id') }
+}
+
+export function parseLoadRequestStateInput(input: unknown): LoadRequestStateInput {
+  const data = object(input)
+  return {
+    ...parseRequestParams(data),
+    presentation_version: data.presentation_version === undefined ? undefined : position(data.presentation_version, 'presentation_version'),
+  }
 }
 
 export function parseRepoFileInput(input: unknown) {

@@ -27,7 +27,7 @@ const LINK = 'shrink-0 rounded font-medium underline underline-offset-4 focus-vi
 function requestStripLoads(params: RepoParams, requestId: string, viewerId: string | null) {
   const request = { ...params, request_id: requestId }
   return {
-    state: (signal: AbortSignal) => loadRequestStateForViewer(request, viewerId, signal),
+    state: (signal: AbortSignal, held?: number) => loadRequestStateForViewer(request, viewerId, signal, held),
     children: (cursor: string, signal: AbortSignal) => loadRequestChildrenForViewer({ ...request, cursor }, viewerId, signal),
   }
 }

@@ -31,7 +31,7 @@ export function RequestStateProvider({ children, loadedViewerId, params }: {
   const viewerId = isLoaded ? userId ?? null : loadedViewerId
   const scope = repoResourceScope(live.repo, viewerId)
   const identity = requestStateIdentity(scope, params.request_id)
-  const load = useCallback((signal: AbortSignal) => reloadRequestStateValue(identity, (stateSignal) => loadRequestStateForViewer(params, viewerId, stateSignal), (cursor, childSignal) => loadRequestChildrenForViewer({ ...params, cursor }, viewerId, childSignal), signal), [identity, params, viewerId])
+  const load = useCallback((signal: AbortSignal) => reloadRequestStateValue(identity, (stateSignal, held) => loadRequestStateForViewer(params, viewerId, stateSignal, held), (cursor, childSignal) => loadRequestChildrenForViewer({ ...params, cursor }, viewerId, childSignal), signal), [identity, params, viewerId])
   const resource = useCachedResource({
     fallbackError: 'Request state is unavailable.',
     identity,
