@@ -54,6 +54,35 @@ test('a request opened on its changes loads its discussion once someone goes to 
   }) })
 })
 
+test('Back returns to the comment being read in a discussion of long comments', async () => {
+  await withPage(`${requestRepoPath}/requests/req_demo_ready/changes`, async (page) => {
+    await page.getByRole('link', { name: 'Discussion', exact: true }).first().click()
+    const comments = page.getByRole('region', { name: 'Request discussion' }).getByRole('article')
+    await comments.first().waitFor()
+    await comments.nth(3).evaluate((comment) => comment.scrollIntoView())
+    const place = () => comments.nth(3).evaluate((comment) => Math.round(comment.getBoundingClientRect().top))
+    const before = await place()
+    await page.locator('a[href$="/req_demo_ready/changes"]').first().evaluate((link) => link.click())
+    await comments.first().waitFor({ state: 'detached' })
+    await page.goBack()
+    await comments.first().waitFor()
+    await page.waitForFunction(() => document.getElementById('main-content').scrollTop > 0)
+    assert.equal(await place(), before)
+  }, { viewport: { width: 375, height: 760 }, prepare: (page) => page.route('**/_serverFn/**', async (route) => {
+    if (!serverFunctionName(route.request()).startsWith('loadRequestDiscussionPage_')) return route.continue()
+    const response = await route.fetch()
+    return route.fulfill({ response, body: lengthenComments(await response.text()) })
+  }) })
+})
+
+function lengthenComments(body) {
+  return JSON.stringify(JSON.parse(body, (_key, value) => {
+    const at = value?.k?.includes?.('opened_position') ? value.k.indexOf('body_markdown') : -1
+    if (at >= 0) value.v[at] = { t: 1, s: 'A long comment to read. '.repeat(120) }
+    return value
+  }))
+}
+
 function grantPush(body) {
   return JSON.stringify(JSON.parse(body, (_key, value) => {
     const at = value?.k?.indexOf?.('can_push') ?? -1

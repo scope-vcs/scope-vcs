@@ -361,6 +361,8 @@ body [data-sonner-toaster][data-sonner-theme] {
   contain-intrinsic-size: 0 240px;
 }
 
+[data-draw-all] > .request-discussion-thread { content-visibility: visible; }
+
 :root {
   --theme-accent: var(--success);
   --surface: var(--card);
