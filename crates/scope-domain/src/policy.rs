@@ -67,6 +67,13 @@ impl ScopePath {
         }
     }
 
+    pub(crate) fn is_canonical(path: &str) -> bool {
+        path == "/"
+            || path
+                .strip_prefix('/')
+                .is_some_and(|rest| !rest.split('/').any(|part| matches!(part, "" | "." | "..")))
+    }
+
     pub fn root() -> Self {
         Self("/".to_string())
     }

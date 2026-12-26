@@ -39,7 +39,8 @@ pub(super) fn native_config() -> RepoConfig {
     config.files.rules = vec![RepoConfigFileRule {
         path: "/secret/**".to_string(),
         zone: zone("private"),
-    }];
+    }]
+    .into();
     config.validate().unwrap();
     config
 }

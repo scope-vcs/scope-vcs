@@ -17,7 +17,7 @@ impl Native {
             .collect::<Vec<_>>();
         mutate_test_repo(&self.state, move |repo| {
             repo.repo_config.files.default = default_zone;
-            repo.repo_config.files.rules = rules;
+            repo.repo_config.files.rules = rules.into();
             repo.repo_config.validate().unwrap();
             repo.bump_content_version();
         })

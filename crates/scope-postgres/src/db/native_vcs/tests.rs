@@ -31,7 +31,8 @@ fn repo_config() -> RepoConfig {
     config.files.rules = vec![RepoConfigFileRule {
         path: "/secret/**".into(),
         zone: zone("private"),
-    }];
+    }]
+    .into();
     config
 }
 

@@ -4,6 +4,7 @@ use crate::{
 };
 use anyhow::Context;
 use scope_domain::{
+    file_rules::FileRules,
     repo_config::{RepoConfig, RepoConfigFiles},
     views::Views,
 };
@@ -43,7 +44,7 @@ pub(crate) fn summary_repo_config(views: Views) -> RepoConfig {
         views,
         files: RepoConfigFiles {
             default,
-            rules: Vec::new(),
+            rules: FileRules::default(),
         },
         ..default_scope_repo_config()
     }

@@ -25,7 +25,8 @@ fn fixture() -> (TempDir, RepoConfig) {
             path: "/docs/private/**".to_string(),
             zone: ZoneId::parse("private").unwrap(),
         },
-    ];
+    ]
+    .into();
     write_worktree_scope_repo_config_with_base(dir.path(), &config).unwrap();
     (dir, config)
 }

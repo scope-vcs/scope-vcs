@@ -1,4 +1,5 @@
 use super::{
+    file_rules::{FileRules, MatchingRule},
     policy::{ScopePath, ScopePathError},
     repo_control::{is_private_control_path, is_repo_control_pattern, is_repo_rules_path},
     views::{ViewId, Views, ZoneId},
@@ -6,7 +7,7 @@ use super::{
 use icu_normalizer::DecomposingNormalizerBorrowed;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{borrow::Cow, collections::HashSet};
+use std::borrow::Cow;
 use thiserror::Error;
 use unicase::UniCase;
 
@@ -80,7 +81,7 @@ impl RepoConfig {
             views: Views::builtin(),
             files: RepoConfigFiles {
                 default,
-                rules: Vec::new(),
+                rules: FileRules::default(),
             },
             history: RepoConfigHistory::default(),
             dependencies: RepoConfigDependencies::default(),
@@ -164,23 +165,16 @@ impl RepoConfig {
         if self.views.is_full(view) {
             return false;
         }
-        let active_rules = self.active_rules_skipping(None);
-        let recursive_rules = active_rules
-            .iter()
-            .copied()
-            .filter(|rule| rule.path.ends_with("/**"))
-            .collect::<Vec<_>>();
-        let (inherited_zone, _) = self.resolve_rule_label(path.as_str(), &recursive_rules);
-        if !self.views.reads_zone(view, &inherited_zone) {
-            return true;
-        }
         let caseless_path = caseless_normalized(path.as_str());
-        let prefix = format!("{caseless_path}/");
-        active_rules.iter().any(|rule| {
-            !self.views.reads_zone(view, &rule.zone)
-                && ScopePath::parse(pattern_base_path(&rule.path))
-                    .is_ok_and(|parsed| caseless_normalized(parsed.as_str()).starts_with(&prefix))
-        })
+        let mut inherited_rules = self.files.rules.matching(&caseless_path, None);
+        inherited_rules.retain(|matching| matching.rule.path.ends_with("/**"));
+        let (inherited_zone, _) = self.resolve_rule_label(path.as_str(), &inherited_rules);
+        !self.views.reads_zone(view, &inherited_zone)
+            || self
+                .files
+                .rules
+                .below(&caseless_path)
+                .any(|rule| !self.views.reads_zone(view, &rule.zone))
     }
 
     pub fn history_redacted_zone(&self, path: &ScopePath, zone: &ZoneId) -> ZoneId {
@@ -215,73 +209,49 @@ impl RepoConfig {
             return (self.views.full_only_zone().clone(), None);
         }
 
-        let active_rules = self.active_rules_skipping(skipped_rule);
-        self.resolve_rule_label(path.as_str(), &active_rules)
+        let matching_rules = self
+            .files
+            .rules
+            .matching(&caseless_normalized(path.as_str()), skipped_rule);
+        self.resolve_rule_label(path.as_str(), &matching_rules)
     }
 
     fn resolve_rule_label<'a>(
         &'a self,
         path: &str,
-        active_rules: &[&'a RepoConfigFileRule],
+        matching_rules: &[MatchingRule<'a>],
     ) -> (ZoneId, Option<&'a RepoConfigFileRule>) {
-        let mut exact_match: Option<(usize, &'a RepoConfigFileRule)> = None;
-        for rule in active_rules {
-            if exact_pattern_matches_path(&rule.path, path) {
-                let specificity = caseless_normalized(pattern_base_path(&rule.path)).len();
-                if exact_match.is_none_or(|(best, _)| specificity >= best) {
-                    exact_match = Some((specificity, *rule));
-                }
-            }
-        }
+        let (exact_matches, cross_spelling_matches): (Vec<&MatchingRule>, Vec<&MatchingRule>) =
+            matching_rules
+                .iter()
+                .partition(|matching| exact_pattern_matches_path(&matching.rule.path, path));
+        let exact_match = exact_matches
+            .into_iter()
+            .max_by_key(|matching| matching.specificity);
+        let exact_specificity = exact_match.map_or(0, |matching| matching.specificity);
+        let exact_zone = exact_match.map_or(&self.files.default, |matching| &matching.rule.zone);
 
-        let exact_specificity = exact_match.map_or(0, |(specificity, _)| specificity);
-        let exact_zone =
-            exact_match.map_or_else(|| self.files.default.clone(), |(_, rule)| rule.zone.clone());
-
-        let caseless_path = caseless_normalized(path);
-        let mut cross_spelling_matches = Vec::new();
         let mut selected_zone = exact_zone.clone();
-        for rule in active_rules {
-            if self.views.narrows_zone(&exact_zone, &rule.zone)
-                || exact_pattern_matches_path(&rule.path, path)
+        let mut narrowing_matches = Vec::new();
+        for matching in cross_spelling_matches {
+            if matching.specificity <= exact_specificity
+                || self.views.narrows_zone(exact_zone, &matching.rule.zone)
             {
                 continue;
             }
-            let Some(specificity) =
-                caseless_pattern_specificity(&rule.path, caseless_path.as_ref())
-            else {
-                continue;
-            };
-            if specificity <= exact_specificity {
-                continue;
-            }
-            selected_zone = self.views.narrow_zone(&selected_zone, &rule.zone);
-            cross_spelling_matches.push((specificity, *rule));
+            selected_zone = self.views.narrow_zone(&selected_zone, &matching.rule.zone);
+            narrowing_matches.push(matching);
         }
 
-        let selected_rule = if selected_zone == exact_zone {
-            exact_match.map(|(_, rule)| rule)
+        let selected_rule = if selected_zone == *exact_zone {
+            exact_match
         } else {
-            cross_spelling_matches
+            narrowing_matches
                 .into_iter()
-                .filter(|(_, rule)| rule.zone == selected_zone)
-                .max_by_key(|(specificity, _)| *specificity)
-                .map(|(_, rule)| rule)
+                .filter(|matching| matching.rule.zone == selected_zone)
+                .max_by_key(|matching| matching.specificity)
         };
-        (selected_zone, selected_rule)
-    }
-
-    fn active_rules_skipping(&self, skipped_rule: Option<usize>) -> Vec<&RepoConfigFileRule> {
-        let mut seen = HashSet::with_capacity(self.files.rules.len());
-        let mut active = Vec::with_capacity(self.files.rules.len());
-        for (index, rule) in self.files.rules.iter().enumerate().rev() {
-            if skipped_rule == Some(index) || !seen.insert(rule.path.as_str()) {
-                continue;
-            }
-            active.push(rule);
-        }
-        active.reverse();
-        active
+        (selected_zone, selected_rule.map(|matching| matching.rule))
     }
 
     pub fn history_rewrites_added_since(
@@ -303,7 +273,7 @@ impl RepoConfig {
 pub struct RepoConfigFiles {
     pub default: ZoneId,
     #[serde(default)]
-    pub rules: Vec<RepoConfigFileRule>,
+    pub rules: FileRules,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -423,7 +393,7 @@ pub(crate) fn has_differently_spelled_ancestor<'a>(
     })
 }
 
-fn exact_pattern_matches_path(pattern: &str, path: &str) -> bool {
+pub(crate) fn exact_pattern_matches_path(pattern: &str, path: &str) -> bool {
     let base = pattern_base_path(pattern);
     if pattern.ends_with("/**") {
         is_at_or_below(path, base)
@@ -442,14 +412,14 @@ fn caseless_pattern_specificity(pattern: &str, caseless_path: &str) -> Option<us
     matches.then_some(caseless_base.len())
 }
 
-fn is_at_or_below(path: &str, base: &str) -> bool {
+pub(crate) fn is_at_or_below(path: &str, base: &str) -> bool {
     path == base
         || path
             .strip_prefix(base)
             .is_some_and(|tail| tail.starts_with('/'))
 }
 
-fn caseless_normalized(value: &str) -> Cow<'_, str> {
+pub(crate) fn caseless_normalized(value: &str) -> Cow<'_, str> {
     if value.is_ascii() {
         return if value.bytes().any(|byte| byte.is_ascii_uppercase()) {
             Cow::Owned(value.to_ascii_lowercase())
