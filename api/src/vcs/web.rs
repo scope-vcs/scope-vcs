@@ -4,6 +4,7 @@ use super::{
     rebuild::{REBUILD_AUTHOR, ensure_current_policy, read_unchanged},
     revisions::applied,
     storage,
+    view_files::{self, StoredJson, ViewReply, file_responses},
 };
 use crate::{
     error::ApiError,
@@ -50,27 +51,8 @@ pub(crate) async fn web_repo(
     Ok(WebRepo(repo))
 }
 
-fn unreadable(error: impl std::fmt::Display) -> ApiError {
+pub(super) fn unreadable(error: impl std::fmt::Display) -> ApiError {
     ApiError::internal_message(format!("stored zone manifest is unreadable: {error}"))
-}
-
-async fn tree(state: &AppState, repo: &NativeRepo) -> Result<Vec<UnionEntry>, ApiError> {
-    let mut manifests = BTreeMap::new();
-    for (zone, frontier) in state
-        .metadata
-        .native_vcs()
-        .zone_frontiers(&repo.repo_id, &repo.zones)
-        .await?
-    {
-        if let Some(bytes) = frontier.manifest {
-            manifests.insert(
-                zone,
-                ZoneManifest::decode_canonical(&bytes).map_err(unreadable)?,
-            );
-        }
-    }
-    scope_vcs::union_view_manifests(repo.repo_config.views(), &repo.view, &manifests)
-        .map_err(unreadable)
 }
 
 async fn zone_seqs_at(
@@ -106,46 +88,23 @@ async fn tree_at(
         .map_err(unreadable)
 }
 
-fn file_responses(entries: Vec<UnionEntry>) -> Vec<RepoFileResponse> {
-    entries
-        .into_iter()
-        .map(|entry| RepoFileResponse {
-            path: entry.entry.path.as_str().to_string(),
-            oid: entry.entry.object_id.to_hex(),
-            tracked: true,
-            label: entry.zone.into(),
-        })
-        .collect()
+pub(crate) async fn files(state: &AppState, repo: &WebRepo) -> Result<StoredJson, ApiError> {
+    let read = view_files::read(state, &repo.0, ViewReply::Files);
+    read_unchanged(state, &repo.0, read).await
 }
 
-pub(crate) async fn files(
+pub(crate) async fn languages(state: &AppState, repo: &WebRepo) -> Result<StoredJson, ApiError> {
+    let read = view_files::read(state, &repo.0, ViewReply::Languages);
+    read_unchanged(state, &repo.0, read).await
+}
+
+pub(crate) async fn files_at(
     state: &AppState,
     repo: &WebRepo,
-    update: Option<&str>,
+    update: &str,
 ) -> Result<Vec<RepoFileResponse>, ApiError> {
-    let entries = read_unchanged(state, &repo.0, async {
-        match update {
-            None => tree(state, &repo.0).await,
-            Some(update) => tree_at(state, &repo.0, update).await,
-        }
-    });
+    let entries = read_unchanged(state, &repo.0, tree_at(state, &repo.0, update));
     Ok(file_responses(entries.await?))
-}
-
-pub(crate) async fn file_sizes(
-    state: &AppState,
-    repo: &WebRepo,
-) -> Result<Vec<(String, u64)>, ApiError> {
-    Ok(read_unchanged(state, &repo.0, tree(state, &repo.0))
-        .await?
-        .into_iter()
-        .map(|entry| {
-            (
-                entry.entry.path.as_str().to_string(),
-                entry.entry.size_bytes,
-            )
-        })
-        .collect())
 }
 
 pub(super) async fn rendered(

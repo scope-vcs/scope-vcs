@@ -174,19 +174,17 @@ pub(crate) fn repository_git_remote_url(
     )
 }
 
-pub(crate) fn language_responses(file_sizes: &[(String, u64)]) -> Vec<RepoLanguageResponse> {
-    language_breakdown(
-        file_sizes
-            .iter()
-            .map(|(path, bytes)| (path.as_str(), *bytes)),
-    )
-    .into_iter()
-    .map(|share| RepoLanguageResponse {
-        name: share.name.to_string(),
-        color: share.color.to_string(),
-        bytes: share.bytes,
-    })
-    .collect()
+pub(crate) fn language_responses<'a>(
+    file_sizes: impl IntoIterator<Item = (&'a str, u64)>,
+) -> Vec<RepoLanguageResponse> {
+    language_breakdown(file_sizes)
+        .into_iter()
+        .map(|share| RepoLanguageResponse {
+            name: share.name.to_string(),
+            color: share.color.to_string(),
+            bytes: share.bytes,
+        })
+        .collect()
 }
 
 pub(crate) fn repo_scope_path(path: &str) -> Result<ScopePath, ApiError> {

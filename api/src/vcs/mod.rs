@@ -22,6 +22,7 @@ pub(crate) mod rotation;
 pub(crate) mod seed;
 mod slab_reads;
 mod storage;
+mod view_files;
 pub(crate) mod web;
 mod write;
 
@@ -83,6 +84,7 @@ pub(crate) fn routes() -> Router<AppState> {
 tokio::task_local! {
     pub(crate) static SYNC_PAGE_SIZE: usize;
     pub(crate) static AFTER_CHECKOUT_SNAPSHOT: std::cell::Cell<Option<futures_util::future::BoxFuture<'static, ()>>>;
+    pub(crate) static AFTER_VIEW_FILES_LOOKUP: std::cell::Cell<Option<futures_util::future::BoxFuture<'static, ()>>>;
 }
 
 pub(crate) use git_export::{BlobPacks, GIT_EXPORT_DIR, TipIndex};
@@ -90,6 +92,7 @@ pub(crate) use merge::{MainMerge, merge_onto_main};
 pub(crate) use objects::MAX_UPLOAD_BYTES;
 pub(crate) use requests::{child_facts as stack_child_facts, current_policy};
 pub(crate) use slab_reads::SlabReads;
+pub(crate) use view_files::{StoredJson, ViewFiles};
 
 pub(crate) async fn load_dependency_objects(
     state: &AppState,

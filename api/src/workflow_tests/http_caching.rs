@@ -91,6 +91,8 @@ async fn json_reads_negotiate_zstd_and_gzip_above_one_kib() {
         ("gzip;q=1, zstd;q=0.5", Some("gzip")),
         ("zstd;q=0, gzip;q=0", None),
         ("identity", None),
+        ("gzip", Some("gzip")),
+        ("zstd", Some("zstd")),
     ] {
         let response = get(&app, FILES, &[(ACCEPT_ENCODING, accept)]).await;
         assert_eq!(response.status(), StatusCode::OK, "{accept}");
@@ -105,6 +107,11 @@ async fn json_reads_negotiate_zstd_and_gzip_above_one_kib() {
             }
             None => assert_eq!(bytes, plain, "{accept}"),
         }
+        let conditions = [(ACCEPT_ENCODING, accept), (IF_NONE_MATCH, etag.as_str())];
+        let unchanged = get(&app, FILES, &conditions).await;
+        assert_eq!(unchanged.status(), StatusCode::NOT_MODIFIED, "{accept}");
+        assert_eq!(header(&unchanged, &CONTENT_ENCODING), None, "{accept}");
+        assert!(body(unchanged).await.is_empty(), "{accept}");
     }
 }
 

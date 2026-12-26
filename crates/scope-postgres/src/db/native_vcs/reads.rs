@@ -189,6 +189,24 @@ impl NativeVcsStore {
         self.frontier_snapshot(repo_id, zones, Some(zones)).await
     }
 
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_zone_manifest_ids"))]
+    pub async fn zone_manifest_ids(
+        &self,
+        repo_id: &str,
+        zones: &[ZoneId],
+    ) -> Result<BTreeMap<ZoneId, ObjectId>, PostgresError> {
+        self.db
+            .pg_all(
+                "SELECT zone_id, manifest_id FROM scope_vcs_zone_manifests
+                 WHERE repo_id = $1 AND zone_id = ANY($2::text[])",
+                vec![repo_id.into(), zone_ids(zones).into()],
+            )
+            .await?
+            .into_iter()
+            .map(|row| Ok((row.zone("zone_id")?, row.oid("manifest_id")?)))
+            .collect()
+    }
+
     async fn frontier_snapshot(
         &self,
         repo_id: &str,
@@ -540,18 +558,13 @@ async fn read_frontiers(
         .collect::<BTreeMap<_, _>>();
     for row in rows {
         let zone = row.zone("zone_id")?;
-        let (manifest_id, manifest) =
-            if row.col::<Option<String>>("layout")?.as_deref() == Some("chunked") {
-                let (id, bytes) = assembled_manifest(tx, repo_id, &zone).await?;
-                (Some(id), Some(bytes))
-            } else {
-                (
-                    row.col::<Option<String>>("manifest_id")?
-                        .map(|raw| object_id(&raw))
-                        .transpose()?,
-                    row.col("manifest_bytes")?,
-                )
-            };
+        let manifest_id = row.col::<Option<String>>("manifest_id")?;
+        let manifest_id = manifest_id.map(|raw| object_id(&raw)).transpose()?;
+        let manifest = if row.col::<Option<String>>("layout")?.as_deref() == Some("chunked") {
+            Some(assembled_manifest(tx, repo_id, &zone).await?)
+        } else {
+            row.col("manifest_bytes")?
+        };
         frontiers.insert(
             zone.clone(),
             NativeZoneFrontier {
