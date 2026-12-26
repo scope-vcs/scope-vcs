@@ -20,6 +20,7 @@ mod public;
 mod rebuild;
 mod redaction;
 mod request_hardening;
+mod request_listing;
 mod request_parity;
 pub(super) mod requests;
 mod slab_cache;

@@ -45,8 +45,8 @@ pub use history::{
 pub use maintenance::NativePendingSlab;
 pub use manifests::{NativeManifestChunkMeta, NativeManifestIndex};
 pub use reads::{
-    NativeCheckoutSnapshot, NativeObjectLocation, NativePathState, NativeStoredObject,
-    NativeZoneFrontier, NativeZoneHead,
+    NativeCheckoutSnapshot, NativeObjectLocation, NativePathAt, NativePathState,
+    NativeStoredObject, NativeZoneFrontier, NativeZoneHead,
 };
 pub(super) use rebuild::release_request_objects;
 pub use replacement::NativeSlabReplacement;
@@ -56,7 +56,9 @@ pub(super) use requests::{
     latest_request_revision, lineage_contains, main_oid, mains_from_frontiers,
     record_request_revision, repin_request_head, view_main_oid, view_mains,
 };
-pub use requests::{NativeRequestRevision, NativeRequestUpload, NativeZoneOps, compose_ops};
+pub use requests::{
+    NativeRequestRevision, NativeRequestUpload, NativeRevisionPage, NativeZoneOps, compose_ops,
+};
 pub use retention::{NativeHistoryPrune, NativeHistoryRetention, NativeMergeHistory};
 pub use rotation::{NativeInlineCandidate, NativeInlineReplacement, NativeRotationCursor};
 pub use rows::NativeSlabRecord;

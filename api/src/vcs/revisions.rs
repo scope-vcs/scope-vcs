@@ -5,12 +5,14 @@ use scope_domain::{
     requests::{FileDiffStat, FileLineChanges, RevisionDiffStat, RevisionDiffStatBuilder},
     views::ZoneId,
 };
-use scope_postgres::db::{NativeRequestRevision, NativeZoneHead, NativeZoneOps};
+use scope_postgres::db::{
+    NativePathAt, NativePathState, NativeRequestRevision, NativeZoneHead, NativeZoneOps,
+};
 use scope_vcs::{DeltaOp, ObjectId, ZoneEntry, line_changes};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_COUNTED_FILE_BYTES: u64 = 4 * 1024 * 1024;
-const MAX_COUNTED_BYTES: u64 = 64 * 1024 * 1024;
+pub(super) const MAX_COUNTED_BYTES: u64 = 64 * 1024 * 1024;
 
 pub(super) type BaseSeqs = BTreeMap<ZoneId, u64>;
 
@@ -94,13 +96,86 @@ pub(super) fn ensure_base_retained(
     Ok(())
 }
 
+#[derive(Default)]
+pub(super) struct StoredBases {
+    heads: BTreeMap<ZoneId, NativeZoneHead>,
+    paths: BTreeMap<NativePathAt, Option<NativePathState>>,
+}
+
+impl StoredBases {
+    pub(super) async fn read(
+        state: &AppState,
+        repo_id: &str,
+        wanted: BTreeSet<NativePathAt>,
+    ) -> Result<Self, ApiError> {
+        if wanted.is_empty() {
+            return Ok(Self::default());
+        }
+        let store = state.metadata.native_vcs();
+        let wanted = wanted.into_iter().collect::<Vec<_>>();
+        let zones = wanted.iter().map(|(zone, ..)| zone.clone());
+        let zones = Vec::from_iter(BTreeSet::from_iter(zones));
+        let mut found = store.paths_at(repo_id, &wanted).await?;
+        let heads = store.zone_heads(repo_id, &zones).await?;
+        let paths = wanted
+            .into_iter()
+            .map(|at| {
+                let state = found.remove(&at);
+                (at, state)
+            })
+            .collect();
+        Ok(Self { heads, paths })
+    }
+
+    async fn zone_heads(
+        &self,
+        state: &AppState,
+        repo_id: &str,
+        zones: &[ZoneId],
+    ) -> Result<BTreeMap<ZoneId, NativeZoneHead>, ApiError> {
+        let known = |zone: &ZoneId| Some((zone.clone(), self.heads.get(zone)?.clone()));
+        if let Some(heads) = zones.iter().map(known).collect() {
+            return Ok(heads);
+        }
+        Ok(state
+            .metadata
+            .native_vcs()
+            .zone_heads(repo_id, zones)
+            .await?)
+    }
+
+    async fn path_versions_at(
+        &self,
+        state: &AppState,
+        repo_id: &str,
+        (zone, seq): (&ZoneId, u64),
+        paths: &[ScopePath],
+    ) -> Result<BTreeMap<ScopePath, NativePathState>, ApiError> {
+        let known = |path: &ScopePath| {
+            let state = self.paths.get(&(zone.clone(), seq, path.clone()))?;
+            Some((path.clone(), state.clone()))
+        };
+        if let Some(states) = paths.iter().map(known).collect::<Option<Vec<_>>>() {
+            return Ok(states
+                .into_iter()
+                .filter_map(|(path, state)| Some((path, state?)))
+                .collect());
+        }
+        Ok(state
+            .metadata
+            .native_vcs()
+            .path_versions_at(repo_id, zone, paths, seq)
+            .await?)
+    }
+}
+
 async fn resolve(
     state: &AppState,
     repo_id: &str,
+    bases: &StoredBases,
     side: &RevisionSide<'_>,
     paths: &BTreeMap<ZoneId, BTreeSet<ScopePath>>,
 ) -> Result<BTreeMap<(ZoneId, ScopePath), Option<ZoneEntry>>, ApiError> {
-    let store = state.metadata.native_vcs();
     let based = paths
         .keys()
         .filter(|zone| side.base.get(*zone).is_some_and(|seq| *seq > 0))
@@ -109,7 +184,7 @@ async fn resolve(
     let heads = if based.is_empty() {
         BTreeMap::new()
     } else {
-        store.zone_heads(repo_id, &based).await?
+        bases.zone_heads(state, repo_id, &based).await?
     };
     let mut resolved = BTreeMap::new();
     for (zone, paths) in paths {
@@ -129,8 +204,8 @@ async fn resolve(
             if let Some(head) = heads.get(zone) {
                 ensure_base_retained(zone, seq, head)?;
             }
-            store
-                .path_versions_at(repo_id, zone, &from_base, seq)
+            bases
+                .path_versions_at(state, repo_id, (zone, seq), &from_base)
                 .await?
         };
         for path in from_base {
@@ -144,11 +219,21 @@ async fn resolve(
 pub(super) async fn changes(
     state: &AppState,
     repo_id: &str,
+    sides: (RevisionSide<'_>, RevisionSide<'_>),
+    paths: &BTreeMap<ZoneId, BTreeSet<ScopePath>>,
+) -> Result<Vec<RevisionChange>, ApiError> {
+    changes_from(state, repo_id, &StoredBases::default(), sides, paths).await
+}
+
+pub(super) async fn changes_from(
+    state: &AppState,
+    repo_id: &str,
+    bases: &StoredBases,
     (old, new): (RevisionSide<'_>, RevisionSide<'_>),
     paths: &BTreeMap<ZoneId, BTreeSet<ScopePath>>,
 ) -> Result<Vec<RevisionChange>, ApiError> {
-    let mut before = resolve(state, repo_id, &old, paths).await?;
-    let after = resolve(state, repo_id, &new, paths).await?;
+    let mut before = resolve(state, repo_id, bases, &old, paths).await?;
+    let after = resolve(state, repo_id, bases, &new, paths).await?;
     Ok(after
         .into_iter()
         .filter_map(|((zone, path), new)| {
@@ -168,17 +253,21 @@ fn counted(change: &RevisionChange) -> bool {
     size(&change.old).saturating_add(size(&change.new)) <= MAX_COUNTED_FILE_BYTES
 }
 
+pub(super) fn counted_entries(changes: &[RevisionChange]) -> impl Iterator<Item = &ZoneEntry> {
+    changes
+        .iter()
+        .filter(|change| counted(change))
+        .flat_map(|change| [&change.old, &change.new])
+        .flatten()
+}
+
 pub(super) async fn line_counts(
     state: &AppState,
     repo: &NativeRepo,
     changes: &[RevisionChange],
     uploaded: &BTreeMap<ObjectId, Vec<u8>>,
 ) -> Result<Vec<FileLineChanges>, ApiError> {
-    let ids = changes
-        .iter()
-        .filter(|change| counted(change))
-        .flat_map(|change| [&change.old, &change.new])
-        .flatten()
+    let ids = counted_entries(changes)
         .map(|entry| entry.object_id)
         .collect();
     let blobs = storage::load_blobs(state, repo, ids, uploaded, MAX_COUNTED_BYTES).await?;
