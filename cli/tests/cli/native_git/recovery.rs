@@ -1,4 +1,5 @@
 use super::{fake::Connection, *};
+use sha2::Digest as _;
 use std::os::unix::fs::PermissionsExt;
 
 fn request_starts(native: &Native) -> usize {
@@ -263,6 +264,43 @@ fn work_continues_after_a_push_is_cut_off_without_losing_anyones_commits() {
         assert!(refused.contains("Someone else updated this request"));
         assert_eq!(native.remote_ref("refs/requests/feature"), theirs);
     }
+}
+
+#[test]
+fn a_repeat_push_uploads_only_what_changed_and_resends_all_when_the_server_lacks_it() {
+    let native = Native::start();
+    let work = native.checkout("work");
+    native.scope(&work, ["request", "start", "feature"]);
+    let bytes = (0..4096).flat_map(|line: u64| sha2::Sha256::digest(line.to_le_bytes()));
+    let large = bytes.map(|byte| format!("{byte:02x}")).collect::<String>();
+    commit(&work, "large.txt", &large);
+    native.scope(&work, ["request", "push"]);
+    let push = |contents: &str| {
+        let head = commit(&work, "small.txt", contents);
+        native.fake.uploads.lock().unwrap().clear();
+        native.scope(&work, ["request", "push"]);
+        let exported = native.remote_ref("refs/requests/feature").unwrap();
+        assert_eq!(tree(&work, &head), tree(&native.bare(), &exported));
+        native.fake.uploads.lock().unwrap().clone()
+    };
+    let changed = push("one\n");
+    assert!(
+        matches!(changed[..], [small] if small < 4096),
+        "{changed:?}"
+    );
+
+    *native.fake.lacks_objects.lock().unwrap() = true;
+    let resent = push("two\n");
+    assert!(
+        matches!(resent[..], [small, all] if small < 4096 && all > 64 * 1024),
+        "{resent:?}"
+    );
+    run_git(
+        &native.bare(),
+        ["fsck", "--full", "--strict", "--no-dangling"],
+    );
+    let shallow = ["rev-parse", "--is-shallow-repository"];
+    assert_eq!(git_stdout(&work, shallow), "false");
 }
 
 #[test]

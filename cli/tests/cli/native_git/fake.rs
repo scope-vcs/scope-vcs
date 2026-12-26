@@ -59,6 +59,8 @@ pub(super) struct Fake {
     pub(super) reject_reparent: Arc<Mutex<bool>>,
     pub(super) fail_state: Arc<Mutex<bool>>,
     pub(super) connection: Arc<Mutex<Connection>>,
+    pub(super) lacks_objects: Arc<Mutex<bool>>,
+    pub(super) uploads: Arc<Mutex<Vec<usize>>>,
     pub(super) evaluating_checks: Arc<Mutex<bool>>,
     pub(super) fetching_elsewhere: Arc<Mutex<Option<PathBuf>>>,
     pub(super) finished_import_checks: Arc<Semaphore>,
@@ -516,6 +518,17 @@ async fn git_route(
         )
         .unwrap();
     }
+    if receives && body.len() > 4 {
+        fake.uploads.lock().unwrap().push(body.len());
+        if std::mem::take(&mut *fake.lacks_objects.lock().unwrap()) {
+            let packet = |line: &str| format!("{:04x}{line}", line.len() + 4);
+            let unpack = packet("unpack index-pack abnormal exit\n");
+            let refused = packet("ng refs/requests/feature unpack failed\n");
+            let report = packet(&format!("\u{1}{unpack}{refused}0000"));
+            let kind = "application/x-git-receive-pack-result";
+            return ([("content-type", kind)], format!("{report}0000")).into_response();
+        }
+    }
     let environment = [
         ("GIT_PROJECT_ROOT", fake.git_root.display().to_string()),
         ("GIT_HTTP_EXPORT_ALL", "1".into()),
@@ -563,6 +576,8 @@ impl Native {
             reject_reparent: Arc::default(),
             fail_state: Arc::default(),
             connection: Arc::default(),
+            lacks_objects: Arc::default(),
+            uploads: Arc::default(),
             evaluating_checks: Arc::default(),
             fetching_elsewhere: Arc::default(),
             finished_import_checks: Arc::new(Semaphore::new(0)),
