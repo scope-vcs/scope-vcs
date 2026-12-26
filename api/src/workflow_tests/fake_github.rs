@@ -463,12 +463,22 @@ pub(super) async fn connect_test_repository(
     github_full_name: &str,
     run_import_count: u32,
 ) {
+    let github = (github_repository_id, github_full_name);
+    connect_repository(state, TEST_REPO_ID, github, run_import_count).await;
+}
+
+pub(super) async fn connect_repository(
+    state: &AppState,
+    repo_id: &str,
+    (github_repository_id, github_full_name): (u64, &str),
+    run_import_count: u32,
+) {
     state
         .metadata
         .repositories()
         .connect_github_repository(
             scope_domain::github::connection::ConnectGitHubRepository {
-                repository_id: TEST_REPO_ID.to_string(),
+                repository_id: repo_id.to_string(),
                 installation_id: INSTALLATION_ID,
                 github_repository_id,
                 github_full_name: github_full_name.to_string(),

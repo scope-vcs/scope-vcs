@@ -90,7 +90,7 @@ pub(crate) async fn push_succeeds(store: &MetadataStore, request_id: &str, head:
     .await;
     let requests = store.requests();
     let push = requests
-        .claim_due_github_pushes("push_claim", at, at + 100, 1)
+        .claim_due_github_pushes("push_claim", at, at + 100, 1, &[])
         .await
         .unwrap()
         .remove(0);

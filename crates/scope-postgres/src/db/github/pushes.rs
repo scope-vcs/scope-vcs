@@ -114,6 +114,7 @@ impl RequestStore {
         now_unix: u64,
         lease_until_unix: u64,
         limit: u64,
+        busy_repositories: &[String],
     ) -> Result<Vec<GitHubPush>, PostgresError> {
         let now = now_unix.to_i64("GitHub push claim time")?;
         let tx = self.db.begin().await?;
@@ -121,8 +122,9 @@ impl RequestStore {
             now.into(),
             limit.to_i64("GitHub push batch size")?.into(),
             blocked_stack_statuses()?.into(),
+            busy_repositories.to_vec().into(),
         ];
-        let selection = due_push_selection(1, 2, 3, None, false);
+        let selection = due_push_selection(1, 2, 3, "push.repo_id <> ALL($4::text[])", "");
         let observed = tx
             .pg_model_all::<PushRow>(
                 format!(
@@ -150,7 +152,13 @@ impl RequestStore {
             acquire_aggregate_lock(&tx, "request", &request).await?;
         }
         let ids = observed.into_iter().map(|push| push.id).collect::<Vec<_>>();
-        let selection = due_push_selection(1, 4, 5, Some(6), true);
+        let selection = due_push_selection(
+            1,
+            4,
+            5,
+            "push.id IN (SELECT jsonb_array_elements_text($6::jsonb))",
+            "FOR UPDATE OF push SKIP LOCKED",
+        );
         let sql = format!(
             "WITH due AS ({selection}) UPDATE scope_github_pushes push
             SET state = 'running', lease_until_unix = $2, claim_token = $3,
@@ -653,15 +661,7 @@ async fn blocked_request_push(
         .is_some_and(|change| change.stack_status.requires_restack()))
 }
 
-fn due_push_selection(now: u8, limit: u8, statuses: u8, ids: Option<u8>, lock: bool) -> String {
-    let selected = ids
-        .map(|index| format!("AND push.id IN (SELECT jsonb_array_elements_text(${index}::jsonb))"))
-        .unwrap_or_default();
-    let lock = if lock {
-        "FOR UPDATE OF push SKIP LOCKED"
-    } else {
-        ""
-    };
+fn due_push_selection(now: u8, limit: u8, statuses: u8, filter: &str, lock: &str) -> String {
     format!("SELECT push.id FROM scope_github_pushes push
         WHERE ((push.state = 'queued' AND push.next_attempt_at_unix <= ${now})
             OR (push.state = 'running' AND push.lease_until_unix <= ${now}))
@@ -672,5 +672,5 @@ fn due_push_selection(now: u8, limit: u8, statuses: u8, ids: Option<u8>, lock: b
             WHERE other.repo_id = push.repo_id AND other.ref = push.ref AND other.id <> push.id
             AND ((other.state = 'running' AND other.lease_until_unix > ${now})
                 OR (other.state IN ('queued', 'running') AND other.sequence > push.sequence)))
-        {selected} ORDER BY push.next_attempt_at_unix, push.created_at_unix, push.id LIMIT ${limit} {lock}")
+        AND {filter} ORDER BY push.next_attempt_at_unix, push.created_at_unix, push.id LIMIT ${limit} {lock}")
 }

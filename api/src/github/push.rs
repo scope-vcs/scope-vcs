@@ -1,11 +1,11 @@
 use super::GitHubApp;
 use crate::{
     error::ApiError,
-    git::command::{git_process_output, truncated_git_stderr},
+    git::command::{cancellable_git_process_output, truncated_git_stderr},
 };
 use base64::Engine;
 use scope_domain::requests::GitHubBranch;
-use scope_git_process::{ProcessLimits, limit_file_size};
+use scope_git_process::{ProcessCancellation, ProcessLimits, limit_file_size};
 use scope_postgres::db::GitHubMergeParents;
 use std::{path::Path, process::Command, time::Duration};
 
@@ -28,6 +28,7 @@ pub(crate) enum GitHubPublishFailure {
 pub(crate) struct GitHubPushRemote {
     url: String,
     authorization: String,
+    cancellation: ProcessCancellation,
 }
 
 impl GitHubApp {
@@ -41,11 +42,17 @@ impl GitHubApp {
         GitHubPushRemote {
             url: format!("{}/{full_name}.git", self.git_url),
             authorization: format!("Authorization: Basic {credentials}"),
+            cancellation: ProcessCancellation::new(),
         }
     }
 }
 
 impl GitHubPushRemote {
+    pub(crate) fn stopped_by(mut self, cancellation: &ProcessCancellation) -> Self {
+        self.cancellation = cancellation.clone();
+        self
+    }
+
     pub(crate) fn push(&self, repo: &Path, oid: &str, git_ref: &str) -> Result<(), String> {
         self.run(repo, &format!("{oid}:{git_ref}"))
     }
@@ -226,7 +233,8 @@ impl GitHubPushRemote {
                 "GIT_CONFIG_VALUE_2",
                 repo.join("shallow").is_file().to_string(),
             );
-        let output = git_process_output(&mut command, None, ProcessLimits::new(PUSH_TIMEOUT))
+        let limits = ProcessLimits::new(PUSH_TIMEOUT);
+        let output = cancellable_git_process_output(&mut command, None, limits, &self.cancellation)
             .map_err(ApiError::into_operator_diagnostic)?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         if output.status.success() {
@@ -271,6 +279,7 @@ mod tests {
         let remote = GitHubPushRemote {
             url: github.path().display().to_string(),
             authorization: String::new(),
+            cancellation: ProcessCancellation::new(),
         };
         let fetch = |max_bytes| remote.fetch_main(scope.path(), None, max_bytes);
         assert!(matches!(
