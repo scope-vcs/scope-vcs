@@ -2,6 +2,7 @@ use super::{
     fsio::{read_json, write_json},
     push::PendingPush,
     registry::{self, RegisteredWorkspace},
+    scan::{Freshness, verified_freshness},
     store::NativeStore,
 };
 use crate::error::CliError;
@@ -9,15 +10,16 @@ use scope_domain::{
     policy::ScopePath,
     views::{ViewId, ZoneId},
 };
-use scope_vcs::{ChangeId, FileMode, MARKER_FILE, ObjectId};
+use scope_vcs::{ChangeId, FileMode, MARKER_FILE, ObjectId, folders_beyond};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
 const MARKER_KIND: &str = "scope.native-workspace";
-const MARKER_VERSION: u8 = 1;
+pub(super) const MARKER_VERSION: u8 = 1;
+const APPLYING_VERSION: u8 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct CachedFile {
@@ -53,9 +55,15 @@ pub(crate) struct WorkspaceMarker {
     pub files: Vec<CachedFile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub request_heads: BTreeMap<String, BTreeSet<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) pending_push: Option<PendingPush>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) applying: AppliedFiles,
 }
+
+pub(super) type AppliedFiles = BTreeMap<ScopePath, Option<CachedFile>>;
 
 pub(crate) struct WorkspaceIdentity {
     pub repo_id: String,
@@ -82,7 +90,9 @@ impl WorkspaceMarker {
             frontier: BTreeMap::new(),
             files: Vec::new(),
             request: None,
+            request_heads: BTreeMap::new(),
             pending_push: None,
+            applying: AppliedFiles::new(),
         }
     }
 
@@ -93,13 +103,27 @@ impl WorkspaceMarker {
                 root.display()
             ))
         })?;
-        if marker.kind != MARKER_KIND || marker.version != MARKER_VERSION {
+        let supported = marker.version == MARKER_VERSION
+            || (marker.version == APPLYING_VERSION && !marker.applying.is_empty());
+        if marker.kind != MARKER_KIND || !supported {
             anyhow::bail!("unsupported native workspace marker in {}", root.display());
         }
         Ok(marker)
     }
 
+    pub(crate) fn require_finished_sync(&self) -> anyhow::Result<()> {
+        if self.pending_push.is_none() && !self.applying.is_empty() {
+            return Err(CliError::conflict("The last sync was interrupted. Run scope workspace sync to finish it before pushing.").into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn require_settled(&self) -> anyhow::Result<()> {
+        self.require_finished_sync()?;
+        self.require_no_pending_push()
+    }
+
+    pub(crate) fn require_no_pending_push(&self) -> anyhow::Result<()> {
         if self.pending_push.is_some() {
             return Err(CliError::conflict("A push is pending. Run scope workspace push again to recover it. If recovery is unavailable, check repository history before using scope workspace abandon-push --yes.").into());
         }
@@ -128,6 +152,70 @@ impl WorkspaceMarker {
                 *file = current;
             }
         }
+    }
+
+    pub(super) fn settle_applying(&mut self, root: &Path, retry: &str) -> anyhow::Result<()> {
+        if self.applying.is_empty() {
+            return Ok(());
+        }
+        let mut files = self
+            .files
+            .iter()
+            .map(|file| (file.path.clone(), file.clone()))
+            .collect::<BTreeMap<_, _>>();
+        let mut edited = Vec::new();
+        let aliases = super::materialize::recovery_aliases(root, &self.applying)?;
+        for (path, planned) in &self.applying {
+            if aliases.contains(path) {
+                files.remove(path);
+                continue;
+            }
+            let below_a_file = folders_beyond("", path.as_str()).any(|folder| {
+                ScopePath::parse(folder).is_ok_and(|above| files.contains_key(&above))
+            });
+            if below_a_file {
+                files.remove(path);
+                continue;
+            }
+            let mut on_disk = None;
+            for expected in planned.iter().chain(files.get(path)) {
+                on_disk = match verified_freshness(root, expected)? {
+                    Freshness::Missing => None,
+                    Freshness::Clean => Some(Some(expected.clone())),
+                    Freshness::Restat(found) => Some(Some(found)),
+                    Freshness::Modified(_) => Some(None),
+                };
+                if !matches!(on_disk, Some(None)) {
+                    break;
+                }
+            }
+            match on_disk {
+                Some(Some(file)) => {
+                    files.insert(path.clone(), file);
+                }
+                Some(None) => edited.push(path.to_string()),
+                None => {
+                    files.remove(path);
+                }
+            }
+        }
+        if !edited.is_empty() {
+            return Err(CliError::conflict(format!(
+                "{} changed after a sync was interrupted; move your copies out of this workspace, run scope workspace {retry}, then reapply your edits",
+                edited.join(", ")
+            ))
+            .into());
+        }
+        self.files = files.into_values().collect();
+        self.applying.clear();
+        self.version = MARKER_VERSION;
+        Ok(())
+    }
+
+    pub(super) fn record_plan(mut self, root: &Path, applying: AppliedFiles) -> anyhow::Result<()> {
+        self.version = APPLYING_VERSION;
+        self.applying = applying;
+        self.persist(root)
     }
 
     pub(super) fn persist(&self, root: &Path) -> anyhow::Result<()> {

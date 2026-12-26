@@ -182,6 +182,12 @@ fn run_git_request_command(
             api,
             args,
         ),
+        RequestCommand::Push(args) if args.replace_head.is_some() => {
+            Err(crate::error::CliError::usage(
+                "--replace-head only applies to native workspaces; push a Git checkout without it",
+            )
+            .into())
+        }
         #[expect(clippy::expect_used)]
         RequestCommand::Push(args) => push_request_branch(
             git_repo.expect("prepare_request_command opens the repository for local commands"),

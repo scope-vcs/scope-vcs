@@ -48,6 +48,8 @@ pub(super) enum Connection {
     Down,
 }
 
+type Interruption = Box<dyn FnOnce(&Fake) + Send>;
+
 #[derive(Clone)]
 pub(super) struct Fake {
     git_root: PathBuf,
@@ -63,6 +65,7 @@ pub(super) struct Fake {
     pub(super) uploads: Arc<Mutex<Vec<usize>>>,
     pub(super) evaluating_checks: Arc<Mutex<bool>>,
     pub(super) fetching_elsewhere: Arc<Mutex<Option<PathBuf>>>,
+    pub(super) before_state: Arc<Mutex<Option<Interruption>>>,
     pub(super) finished_import_checks: Arc<Semaphore>,
     exports: Arc<Mutex<Exports>>,
 }
@@ -142,7 +145,7 @@ impl Fake {
             .cloned()
     }
 
-    fn bare(&self, view: &str) -> PathBuf {
+    pub(super) fn bare(&self, view: &str) -> PathBuf {
         self.git_root.join(view).join("owner/repo")
     }
 
@@ -212,6 +215,8 @@ impl Fake {
         if let Some(request) = requests.get_mut(name) {
             request["change"]["head_oid"] = json!(format!("{:040x}", exports.heads));
             request["change"]["pushed_at_unix"] = json!(1);
+            let version = request["activity_version"].as_u64().unwrap();
+            request["activity_version"] = json!(version + 1);
         }
     }
 
@@ -418,6 +423,10 @@ async fn request_state(State(fake): State<Fake>, UriPath(id): UriPath<String>) -
     if *fake.fail_state.lock().unwrap() {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
+    let interruption = fake.before_state.lock().unwrap().take();
+    if let Some(interrupt) = interruption {
+        interrupt(&fake);
+    }
     let mut checks = checks(&id);
     if std::mem::take(&mut *fake.evaluating_checks.lock().unwrap()) {
         checks["state"] = Value::Null;
@@ -580,6 +589,7 @@ impl Native {
             uploads: Arc::default(),
             evaluating_checks: Arc::default(),
             fetching_elsewhere: Arc::default(),
+            before_state: Arc::default(),
             finished_import_checks: Arc::new(Semaphore::new(0)),
             exports: Arc::default(),
         };

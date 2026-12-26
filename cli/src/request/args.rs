@@ -147,6 +147,12 @@ pub(super) struct RequestPushArgs {
         help = "Explicitly pin the current revision of the same parent after manual restacking"
     )]
     pub(super) base_revision: Option<String>,
+    #[arg(
+        long,
+        value_name = "HEAD_OID",
+        help = "Native workspaces only: replace this newer request head after bringing its edits into your files"
+    )]
+    pub(super) replace_head: Option<String>,
 }
 
 #[derive(Parser)]

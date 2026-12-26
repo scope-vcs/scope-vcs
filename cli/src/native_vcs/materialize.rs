@@ -1,6 +1,6 @@
 use super::{
     fsio::{create_symlink, detect_mode, mtime_nanos, read_content, set_mode, temp_sibling},
-    marker::CachedFile,
+    marker::{AppliedFiles, CachedFile, WorkspaceMarker},
     paths::{PreflightPath, preflight_workspace_file, scope_path, workspace_file},
     scan::{Freshness, verified_freshness},
     store::NativeStore,
@@ -28,7 +28,7 @@ pub(super) struct MaterializeReport {
 enum Step<'a> {
     Keep(&'a UnionEntry, &'a CachedFile),
     Adopt(CachedFile),
-    Write(&'a UnionEntry),
+    Write(&'a UnionEntry, Option<&'a CachedFile>),
     Remove(&'a CachedFile),
 }
 
@@ -38,6 +38,50 @@ pub(super) fn materialize(
     previous: &[CachedFile],
     target: &[UnionEntry],
 ) -> anyhow::Result<MaterializeReport> {
+    apply(root, store, plan(root, previous, target)?)
+}
+
+pub(super) fn refresh(
+    root: &Path,
+    store: &NativeStore,
+    previous: &[CachedFile],
+    target: &[UnionEntry],
+    checkpoint: impl FnOnce() -> WorkspaceMarker,
+) -> anyhow::Result<MaterializeReport> {
+    let steps = plan(root, previous, target)?;
+    let applying = applied_files(&steps);
+    if !applying.is_empty() {
+        checkpoint().record_plan(root, applying)?;
+    }
+    apply(root, store, steps)
+}
+
+fn applied_files(steps: &[Step<'_>]) -> AppliedFiles {
+    steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Write(entry, _) => Some((
+                entry.path().clone(),
+                Some(CachedFile {
+                    path: entry.path().clone(),
+                    mtime_nanos: 0,
+                    size_bytes: entry.entry.size_bytes,
+                    object_id: entry.entry.object_id,
+                    zone: entry.zone.clone(),
+                    mode: entry.entry.mode,
+                }),
+            )),
+            Step::Remove(file) => Some((file.path.clone(), None)),
+            Step::Keep(..) | Step::Adopt(_) => None,
+        })
+        .collect()
+}
+
+fn plan<'a>(
+    root: &Path,
+    previous: &'a [CachedFile],
+    target: &'a [UnionEntry],
+) -> anyhow::Result<Vec<Step<'a>>> {
     let mut case_insensitive = None;
     if let Some((first, second)) = find_case_collision(target) {
         let insensitive = is_case_insensitive_fs(root)?;
@@ -95,18 +139,18 @@ pub(super) fn materialize(
                 steps.push(Step::Keep(entry, file));
             }
             Some(file) if verified_freshness(root, file)?.is_clean() => {
-                steps.push(Step::Write(entry))
+                steps.push(Step::Write(entry, Some(file)))
             }
             _ => {
                 let destination = match preflight_workspace_file(root, path, &removable)? {
                     PreflightPath::BlockedByRemovedSymlink => {
-                        steps.push(Step::Write(entry));
+                        steps.push(Step::Write(entry, None));
                         continue;
                     }
                     PreflightPath::Ready(destination) => destination,
                 };
                 if aliases_removed_path(path, &removed_folded) {
-                    steps.push(Step::Write(entry));
+                    steps.push(Step::Write(entry, None));
                     continue;
                 }
                 if let Some(adopted) = converged(&destination, entry)? {
@@ -131,17 +175,28 @@ pub(super) fn materialize(
                 if !replaceable {
                     conflicts.push(path.to_string());
                 }
-                steps.push(Step::Write(entry));
+                steps.push(Step::Write(entry, None));
             }
         }
     }
     if !conflicts.is_empty() {
-        return Err(CliError::conflict(format!(
-            "local edits would be overwritten in {}; push or revert them, then retry",
-            conflicts.join(", ")
-        ))
-        .into());
+        return Err(local_edits(&conflicts.join(", ")));
     }
+    Ok(steps)
+}
+
+fn local_edits(paths: &str) -> anyhow::Error {
+    CliError::conflict(format!(
+        "local edits would be overwritten in {paths}; save your edits elsewhere, restore the affected paths from a clean checkout of the same view, retry, then reapply your edits"
+    ))
+    .into()
+}
+
+fn apply(
+    root: &Path,
+    store: &NativeStore,
+    steps: Vec<Step<'_>>,
+) -> anyhow::Result<MaterializeReport> {
     let mut report = MaterializeReport::default();
     for step in steps {
         match step {
@@ -156,11 +211,17 @@ pub(super) fn materialize(
                 report.unchanged += 1;
                 report.files.push(file);
             }
-            Step::Write(entry) => {
-                report.files.push(write_entry(root, store, entry)?);
+            Step::Write(entry, replaced) => {
+                report
+                    .files
+                    .push(write_entry(root, store, entry, replaced)?);
                 report.written.push(entry.path().clone());
             }
             Step::Remove(file) => {
+                let state = verified_freshness(root, file)?;
+                if !matches!(state, Freshness::Missing) && !state.is_clean() {
+                    return Err(local_edits(file.path.as_str()));
+                }
                 remove_file(root, &file.path)?;
                 report.removed.push(file.path.clone());
             }
@@ -257,30 +318,56 @@ fn blocked_by_removed_file(
     Ok(false)
 }
 
-fn write_entry(root: &Path, store: &NativeStore, entry: &UnionEntry) -> anyhow::Result<CachedFile> {
+fn require_unedited(
+    root: &Path,
+    entry: &UnionEntry,
+    replaced: Option<&CachedFile>,
+) -> anyhow::Result<()> {
+    let unedited = match replaced {
+        Some(file) => verified_freshness(root, file)?.is_clean(),
+        None => match fs::symlink_metadata(workspace_file(root, entry.path())?) {
+            Ok(_) => false,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+            Err(error) => {
+                return Err(error).with_context(|| format!("inspect {}", entry.path()));
+            }
+        },
+    };
+    if unedited {
+        Ok(())
+    } else {
+        Err(local_edits(entry.path().as_str()))
+    }
+}
+
+fn write_entry(
+    root: &Path,
+    store: &NativeStore,
+    entry: &UnionEntry,
+    replaced: Option<&CachedFile>,
+) -> anyhow::Result<CachedFile> {
     let destination = workspace_file(root, entry.path())?;
     if let Some(parent) = destination.parent() {
         fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     }
-    if entry.entry.mode == FileMode::Symlink {
-        let target = store.read_object(&entry.entry.object_id)?;
-        let temp = temp_sibling(&destination)?;
-        let linked = create_symlink(&target, &temp).and_then(|()| fs::rename(&temp, &destination));
-        if linked.is_err() {
-            fs::remove_file(&temp).ok();
-        }
-        linked.with_context(|| format!("create symlink {}", destination.display()))?;
+    let bytes = store.read_object(&entry.entry.object_id)?;
+    let temp = temp_sibling(&destination)?;
+    let staged = if entry.entry.mode == FileMode::Symlink {
+        create_symlink(&bytes, &temp)
     } else {
-        let bytes = store.read_object(&entry.entry.object_id)?;
-        let temp = temp_sibling(&destination)?;
-        let copied = fs::write(&temp, &bytes)
-            .and_then(|()| set_mode(&temp, entry.entry.mode))
-            .and_then(|()| fs::rename(&temp, &destination));
-        if copied.is_err() {
-            fs::remove_file(&temp).ok();
-        }
-        copied.with_context(|| format!("write {}", destination.display()))?;
+        fs::write(&temp, &bytes).and_then(|()| set_mode(&temp, entry.entry.mode))
+    };
+    let written = staged
+        .with_context(|| format!("write {}", destination.display()))
+        .and_then(|()| require_unedited(root, entry, replaced))
+        .and_then(|()| {
+            fs::rename(&temp, &destination)
+                .with_context(|| format!("write {}", destination.display()))
+        });
+    if written.is_err() {
+        fs::remove_file(&temp).ok();
     }
+    written?;
     let metadata = fs::symlink_metadata(&destination)?;
     Ok(cached(entry, &metadata))
 }
@@ -326,6 +413,60 @@ fn remove_file(root: &Path, path: &ScopePath) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub(super) fn recovery_aliases(
+    root: &Path,
+    applying: &AppliedFiles,
+) -> anyhow::Result<BTreeSet<ScopePath>> {
+    let removed = applying
+        .iter()
+        .filter(|(_, file)| file.is_none())
+        .map(|(path, _)| (path.as_str().to_lowercase(), path))
+        .collect::<BTreeMap<_, _>>();
+    let mut aliases = BTreeSet::new();
+    if !applying.keys().any(|path| {
+        removed
+            .get(&path.as_str().to_lowercase())
+            .is_some_and(|old| *old != path)
+    }) || !is_case_insensitive_fs(root)?
+    {
+        return Ok(aliases);
+    }
+    for (path, file) in applying {
+        if file.is_none() {
+            continue;
+        }
+        let Some(old) = removed.get(&path.as_str().to_lowercase()) else {
+            continue;
+        };
+        let present = exact_spelling(root, path)?;
+        aliases.insert(if present {
+            (*old).clone()
+        } else {
+            path.clone()
+        });
+    }
+    Ok(aliases)
+}
+
+fn exact_spelling(root: &Path, path: &ScopePath) -> anyhow::Result<bool> {
+    let destination = workspace_file(root, path)?;
+    let mut dir = root.to_owned();
+    for part in destination.strip_prefix(root)?.iter() {
+        let mut found = false;
+        for entry in fs::read_dir(&dir)? {
+            if entry?.file_name() == part {
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Ok(false);
+        }
+        dir.push(part);
+    }
+    Ok(true)
+}
+
 fn aliases_removed_path(path: &ScopePath, removed_folded: &BTreeSet<String>) -> bool {
     !removed_folded.is_empty() && removed_folded.contains(&path.as_str().to_lowercase())
 }
@@ -366,10 +507,11 @@ fn is_case_insensitive_fs(root: &Path) -> anyhow::Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{aliases_removed_path, converged, find_case_collision};
+    use super::{aliases_removed_path, apply, converged, find_case_collision, materialize, plan};
+    use crate::native_vcs::store::NativeStore;
     use scope_domain::{policy::ScopePath, views::ZoneId};
     use scope_vcs::{FileMode, UnionEntry, ZoneEntry, blob_id};
-    use std::collections::BTreeSet;
+    use std::{collections::BTreeSet, fs};
 
     fn entry(path: &str) -> UnionEntry {
         UnionEntry {
@@ -412,6 +554,23 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn recovering_a_case_only_rename_checks_the_spelling_of_the_whole_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("Docs")).unwrap();
+        fs::write(root.join("Docs/a"), b"x").unwrap();
+        let matches =
+            |path: &str| super::exact_spelling(root, &ScopePath::parse(path).unwrap()).unwrap();
+        assert!(matches("/Docs/a"));
+        assert!(!matches("/docs/a"));
+        assert!(!matches("/Docs/A"));
+        fs::rename(root.join("Docs"), root.join("intermediate")).unwrap();
+        fs::rename(root.join("intermediate"), root.join("docs")).unwrap();
+        assert!(matches("/docs/a"));
+        assert!(!matches("/Docs/a"));
+    }
+
     #[cfg(unix)]
     #[test]
     fn converged_skips_unix_sockets_without_reading_them() {
@@ -419,5 +578,27 @@ mod tests {
         let sock = dir.path().join("pipe.sock");
         let _listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
         assert!(converged(&sock, &entry("/pipe.sock")).unwrap().is_none());
+    }
+
+    #[test]
+    fn edits_saved_after_the_conflict_check_are_kept() {
+        let base = tempfile::tempdir().unwrap();
+        let store = NativeStore::open(base.path(), "https://scope.test", "o/r", None).unwrap();
+        let version = |path: &str, bytes: &[u8]| {
+            store.put_object(&blob_id(bytes), bytes).unwrap();
+            let mut entry = entry(path);
+            entry.entry.object_id = blob_id(bytes);
+            entry
+        };
+        let old = [version("/changed", b"old"), version("/removed", b"old")];
+        let next = [version("/added", b"new"), version("/changed", b"new")];
+        for edited in ["added", "changed", "removed"] {
+            let work = tempfile::tempdir().unwrap();
+            let previous = materialize(work.path(), &store, &[], &old).unwrap().files;
+            let steps = plan(work.path(), &previous, &next).unwrap();
+            fs::write(work.path().join(edited), "mine").unwrap();
+            assert!(apply(work.path(), &store, steps).is_err(), "{edited}");
+            assert_eq!(fs::read(work.path().join(edited)).unwrap(), b"mine");
+        }
     }
 }

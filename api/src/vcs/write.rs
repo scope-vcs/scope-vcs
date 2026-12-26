@@ -110,18 +110,13 @@ pub(super) async fn prepare(
     let mut expected_zone_seqs = BTreeMap::new();
     for (zone, current) in heads {
         let head = current.head_seq;
-        let expected = match request.expected_zone_seqs.get(&zone) {
-            Some(claimed) if *claimed > head => {
-                return Err(ApiError::conflict(format!(
-                    "zone {zone} is at sequence {head}, not {claimed}; sync and retry"
-                )));
-            }
-            Some(claimed) => {
-                read::ensure_after_floor(&zone, *claimed, &current)?;
-                *claimed
-            }
-            None => head,
-        };
+        let expected = read::claimed_seq(&request.expected_zone_seqs, &zone, head);
+        if expected > head {
+            return Err(ApiError::conflict(format!(
+                "zone {zone} is at sequence {head}, not {expected}; sync and retry"
+            )));
+        }
+        read::ensure_after_floor(&zone, expected, &current)?;
         expected_zone_seqs.insert(zone, expected);
     }
     let references = objects::referenced(&zone_ops)?;

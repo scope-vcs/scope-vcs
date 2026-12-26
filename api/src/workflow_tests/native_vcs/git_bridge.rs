@@ -9,6 +9,7 @@ mod restore;
 mod sealed_packs;
 mod shared_objects;
 mod stacks;
+mod stale_pushes;
 mod stalled_downloads;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -74,7 +74,15 @@ pub(super) fn start_request_branch(
     if !args.current_branch
         && let Err(switch_error) = run_git_in_repo(
             git_repo,
-            &["switch", "--quiet", "--no-track", "-c", &branch, &base_oid],
+            &[
+                "switch",
+                "--quiet",
+                "--no-overwrite-ignore",
+                "--no-track",
+                "-c",
+                &branch,
+                &base_oid,
+            ],
         )
     {
         if keeps_request_on_failure {

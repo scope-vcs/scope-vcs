@@ -144,7 +144,7 @@ pub fn run(args: WorkspaceArgs) -> anyhow::Result<()> {
             )
         }
         WorkspaceCommand::Sync => {
-            workspace.marker.require_settled()?;
+            workspace.marker.require_no_pending_push()?;
             let connected = Connected::sign_in(&workspace.marker.api_url)?;
             let remote = connected.remote(&workspace.marker.owner, &workspace.marker.repo);
             let report = match sync_workspace(&remote, &mut workspace) {
@@ -165,6 +165,7 @@ pub fn run(args: WorkspaceArgs) -> anyhow::Result<()> {
             emit("workspace.sync", &report, lines)
         }
         WorkspaceCommand::Push { message } => {
+            workspace.marker.require_finished_sync()?;
             let connected = Connected::sign_in(&workspace.marker.api_url)?;
             let remote = connected.remote(&workspace.marker.owner, &workspace.marker.repo);
             let report = match push_workspace(

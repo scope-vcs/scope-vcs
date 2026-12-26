@@ -4,7 +4,7 @@ use super::{
     fetch::{FetchStats, ViewContext},
     fsio::{detect_mode, mtime_nanos, read_content},
     marker::CachedFile,
-    materialize::materialize,
+    materialize::refresh,
     paths::workspace_file,
     scan::{ChangeKind, LocalChange, verified_scan},
     store::ZoneState,
@@ -231,11 +231,17 @@ fn settle_with_server(
     files: &mut Vec<CachedFile>,
     applied: &ApplyResponse,
 ) -> anyhow::Result<()> {
+    let resuming = !workspace.marker.applying.is_empty();
+    if resuming {
+        workspace.marker.settle_applying(&workspace.root, "push")?;
+        files.clone_from(&workspace.marker.files);
+    }
     let other_zones_moved = applied.frontier.iter().any(|(zone, head)| {
         !applied.committed_zones.contains_key(zone)
             && workspace.marker.frontier.get(zone) != Some(head)
     });
-    let rebased = other_zones_moved
+    let rebased = resuming
+        || other_zones_moved
         || !fast_forwarded(
             workspace,
             &pending.staged,
@@ -285,7 +291,15 @@ fn settle_with_server(
     {
         context.ensure_objects(&entries, &mut stats)?;
     }
-    *files = materialize(&workspace.root, &workspace.store, files, &entries)?.files;
+    *files = refresh(&workspace.root, &workspace.store, files, &entries, || {
+        let mut marker = workspace.marker.clone();
+        marker.files.clone_from(files);
+        let mut receipt = pending.clone();
+        receipt.applied = Some(applied.clone());
+        marker.pending_push = Some(receipt);
+        marker
+    })?
+    .files;
     synced.set_marker(&mut workspace.marker);
     Ok(())
 }

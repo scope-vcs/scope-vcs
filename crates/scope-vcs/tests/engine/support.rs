@@ -12,8 +12,8 @@ pub(crate) struct ManifestHistory<'a, F> {
 }
 
 impl<F: Fn(&ScopePath) -> Option<u64>> MainHistory for ManifestHistory<'_, F> {
-    fn last_modified(&self, path: &ScopePath) -> Option<u64> {
-        (self.last_modified)(path)
+    fn changed_since(&self, path: &ScopePath, base_seq: u64) -> bool {
+        (self.last_modified)(path).is_some_and(|modified| modified > base_seq)
     }
 
     fn base_entry(&self, path: &ScopePath) -> Option<VersionSide> {

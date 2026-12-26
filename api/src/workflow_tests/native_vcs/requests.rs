@@ -24,6 +24,7 @@ pub(in crate::workflow_tests) fn revision(
         expected_incarnation_id: None,
         expected_base_version: None,
         base_revision_id: None,
+        expected_head_oid: None,
     }
 }
 
@@ -365,6 +366,68 @@ async fn native_request_merges_three_way_with_main_and_refuse_conflicts() {
 }
 
 #[tokio::test]
+async fn a_checkout_older_than_a_zone_conflicts_with_files_main_added_there() {
+    let native = native().await;
+    native.seed_main().await;
+    let request_id = native
+        .start_request_id(&owner(), "older-checkout", "private")
+        .await;
+    let older = native.frontier().await;
+    let partner = zone("partner");
+    mutate_test_repo(&native.state, {
+        let partner = partner.clone();
+        move |repo| {
+            let views = repo.repo_config.views();
+            let zones = views.zones().iter().cloned().chain([partner.clone()]);
+            repo.repo_config.views =
+                scope_domain::views::Views::new(zones.collect(), views.iter().cloned().collect())
+                    .unwrap();
+            let rule = RepoConfigFileRule {
+                path: "/partner/**".into(),
+                zone: partner,
+            };
+            repo.repo_config.files.rules = [repo.repo_config.files.rules.to_vec(), vec![rule]]
+                .concat()
+                .into();
+            repo.repo_config.validate().unwrap();
+            repo.bump_content_version();
+        }
+    })
+    .await;
+    let plan = "/partner/plan.txt";
+    native
+        .push_files("private", &owner(), &[(plan, b"main plan\n")])
+        .await;
+    assert!(!older.contains_key(&partner));
+
+    let ops = vec![upsert(plan, b"older plan\n")];
+    let uploads = vec![upload(b"older plan\n")];
+    let body = NativeRequestRevisionRequest {
+        base_zone_seqs: older.clone(),
+        ..revision(ops.clone(), uploads.clone())
+    };
+    native.revise("private", &owner(), &request_id, &body).await;
+    let (request, refused) = native.submit_and_merge(&request_id).await;
+    let prepare = PrepareRequest {
+        expected_zone_seqs: older,
+        ops: ops.clone(),
+        expected_incarnation_id: None,
+    };
+    let ticket: PrepareResponse = native.ok("prepare", "private", &owner(), &prepare).await;
+    let (pushed, _) = native
+        .apply_raw("private", &owner(), ticket.ticket_id, &ops, uploads)
+        .await;
+    assert_eq!(
+        (request, pushed),
+        (StatusCode::CONFLICT, StatusCode::CONFLICT),
+        "{refused}"
+    );
+    let open = native.open("private", &owner()).await;
+    let partner = ZoneManifest::decode_canonical(&open.inline_manifests[&partner]).unwrap();
+    assert_eq!(partner.entries()[0].object_id, blob_id(b"main plan\n"));
+}
+
+#[tokio::test]
 async fn native_request_revisions_respect_views_and_request_access() {
     let native = native().await;
     native.seed_main().await;
@@ -480,6 +543,68 @@ async fn native_stacked_requests_review_against_their_parent_and_retarget_on_mer
     assert_eq!(
         native.main_file("/docs/child.md").await.unwrap(),
         child_edit
+    );
+}
+
+#[tokio::test]
+async fn a_stacked_push_moves_to_a_newer_parent_only_when_it_names_that_parent() {
+    let native = native().await;
+    native.seed_main().await;
+    let bearer = owner();
+    let author = ("private", bearer.as_str());
+    let parent_id = native
+        .start_request_id(&owner(), "native-parent", "private")
+        .await;
+    let first = native
+        .revise_files(author, &parent_id, &[("/README.md", b"one\ntwo\nPARENT\n")])
+        .await;
+    native.submit(&owner(), &parent_id).await;
+    let child_id = native
+        .start_stacked(&parent_id, &first, "native-child")
+        .await;
+    let newer = native
+        .revise_files(
+            author,
+            &parent_id,
+            &[("/README.md", b"one\ntwo\nNEWER PARENT\n")],
+        )
+        .await;
+
+    let push = |base_revision_id, contents: &[u8]| NativeRequestRevisionRequest {
+        base_revision_id,
+        ..revision(vec![upsert("/README.md", contents)], vec![upload(contents)])
+    };
+    let unaware = push(None, b"CHILD\ntwo\nPARENT\n");
+    let (status, refused) = native
+        .upload_revision("private", &owner(), &child_id, &unaware)
+        .await;
+    let refused = String::from_utf8_lossy(&refused);
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+
+    let mut restacked = push(
+        Some(newer.revision_id.clone()),
+        b"CHILD\ntwo\nNEWER PARENT\n",
+    );
+    let saved = native
+        .revise("private", &owner(), &child_id, &restacked)
+        .await;
+    let mut same_files = push(None, b"one\ntwo\nNEWER PARENT\n");
+    same_files.message = "parent with the same files".into();
+    let newest = native
+        .revise("private", &owner(), &parent_id, &same_files)
+        .await;
+    assert_ne!(newer.revision_id, newest.revision_id);
+    restacked.expected_head_oid = Some(saved.head_oid);
+    restacked.base_revision_id = Some(newest.revision_id.clone());
+    native
+        .revise("private", &owner(), &child_id, &restacked)
+        .await;
+    let child = native
+        .json_ok("GET", &request_uri(&child_id, ""), &owner(), None)
+        .await;
+    assert_eq!(
+        child["request"]["change"]["base"]["revision_id"],
+        json!(newest.revision_id)
     );
 }
 

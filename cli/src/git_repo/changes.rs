@@ -119,7 +119,7 @@ fn decode_path(path: &[u8]) -> anyhow::Result<String> {
     ).into())
 }
 
-fn parse_nul_paths(output: &[u8]) -> anyhow::Result<Vec<String>> {
+pub(super) fn parse_nul_paths(output: &[u8]) -> anyhow::Result<Vec<String>> {
     output
         .split(|byte| *byte == 0)
         .filter(|path| !path.is_empty())
