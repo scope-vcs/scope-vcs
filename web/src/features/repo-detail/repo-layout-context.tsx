@@ -17,10 +17,10 @@ type RepoLayoutContextValue = {
   live: RepoLiveState
   subscribe: SubscribeToRepoChanges
   summaryIdentity: string
-  views: RepoViews
 }
 
 const RepoLayoutContext = createContext<RepoLayoutContextValue | null>(null)
+const RepoViewsContext = createContext<RepoViews | null>(null)
 
 export function RepoLayoutProvider({
   children,
@@ -33,11 +33,14 @@ export function RepoLayoutProvider({
   subscribe: SubscribeToRepoChanges
   summaryIdentity: string
 }) {
-  const views = useMemo(() => repoViews(live.repo), [live.repo])
-  const value = useMemo(() => ({ live, subscribe, summaryIdentity, views }), [live, subscribe, summaryIdentity, views])
+  const { views: definitions, zones } = live.repo
+  const views = useMemo(() => repoViews({ views: definitions, zones }), [definitions, zones])
+  const value = useMemo(() => ({ live, subscribe, summaryIdentity }), [live, subscribe, summaryIdentity])
   return (
     <RepoLayoutContext.Provider value={value}>
-      {children}
+      <RepoViewsContext.Provider value={views}>
+        {children}
+      </RepoViewsContext.Provider>
     </RepoLayoutContext.Provider>
   )
 }
@@ -64,7 +67,9 @@ export function useRepoSummaryRetention() {
 }
 
 export function useRepoViews() {
-  return useRepoLayoutContext().views
+  const views = use(RepoViewsContext)
+  if (!views) throw new Error('repository layout context is unavailable')
+  return views
 }
 
 export function useRepoChangeSubscription(

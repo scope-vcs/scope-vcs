@@ -21,7 +21,7 @@ import {
 import { RequestAttachmentProvider } from '@/features/requests/attachments/request-attachment-context'
 import { requestAttachmentActions } from '@/routes/-request-attachment-actions'
 import { loadDiscussionReferencePage } from '@/features/requests/changes/request-changes-discussion-references'
-import { requestChangesResource, requestChangesSelectionIdentity, requestChangesQuery, retainPinnedRequestChanges, warmRequestChanges } from '@/features/requests/changes/request-changes-resource'
+import { keepUnchangedRevisions, requestChangesResource, requestChangesSelectionIdentity, requestChangesQuery, retainPinnedRequestChanges, warmRequestChanges } from '@/features/requests/changes/request-changes-resource'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import {
   RequestChangesWorkbench,
@@ -150,8 +150,8 @@ function RequestChangesRoute() {
         ...query,
       },
       signal,
-    }).then((loaded) => loaded.revisions),
-    [requestParams, query],
+    }).then((loaded) => keepUnchangedRevisions(identity, loaded.revisions)),
+    [identity, requestParams, query],
   )
   const resource = useCachedResource({
     fallbackError: 'Request changes are unavailable.',

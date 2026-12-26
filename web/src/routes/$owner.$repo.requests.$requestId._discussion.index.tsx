@@ -7,6 +7,7 @@ import {
   loadRequestDiscussionsForRequest,
 } from '@/features/requests/discussion/request-discussion-api'
 import { RequestDiscussionPageBoundary } from '@/features/requests/discussion/request-discussion-page-boundary'
+import type { RequestDiscussionActions } from '@/features/requests/discussion/request-discussion-store'
 import { RequestDiscussionView } from '@/features/requests/discussion/request-discussion-view'
 import { RequestDiscussionPending } from '@/features/requests/detail/request-page-pending'
 import { useRepoLayout } from '@/features/repo-detail/repo-layout-context'
@@ -25,6 +26,14 @@ const loadDiscussions = createServerFn({ method: 'GET' })
 const createDiscussion = createServerFn({ method: 'POST' })
   .validator(parseCreateDiscussionInput)
   .handler(({ data }) => createRequestDiscussionForRequest(data))
+
+const discussionActions: RequestDiscussionActions = {
+  create: (data) => createDiscussion({ data }),
+  load: (data) => loadDiscussions({ data }),
+  loadFirstPage: (data) => loadRequestDiscussionPage({ data }),
+  loadChanges: (data) => loadRequestDiscussionChanges({ data }),
+  markRead: (data) => markDiscussionRead({ data }),
+}
 
 export const Route = createFileRoute('/$owner/$repo/requests/$requestId/_discussion/')({
   pendingComponent: RequestDiscussionPending,
@@ -55,14 +64,10 @@ function RequestDiscussionRoute() {
     <RequestDiscussionView
       viewer={viewer}
       viewerId={page.viewerId}
-      createDiscussion={(data) => createDiscussion({ data })}
+      actions={discussionActions}
       detail={detail}
       focusedDiscussionId={search.discussion}
       live={live}
-      loadDiscussions={(data) => loadDiscussions({ data })}
-      loadDiscussionFirstPage={(data) => loadRequestDiscussionPage({ data })}
-      loadDiscussionChanges={(data) => loadRequestDiscussionChanges({ data })}
-      markDiscussionRead={(data) => markDiscussionRead({ data })}
       params={{ owner: params.owner, repo: params.repo }}
       pending={<RequestDiscussionPending />}
       unavailable={unavailable}
