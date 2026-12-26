@@ -1,4 +1,7 @@
-use crate::api::{ApiSession, decode_json_response, http_client_builder, successful_response};
+use crate::api::{
+    ApiSession, MAX_RESPONSE_BYTES, decode_json_response, http_client_builder, response_body,
+    successful_response,
+};
 use anyhow::Context;
 use reqwest::{
     Method, StatusCode,
@@ -17,7 +20,6 @@ use scope_vcs::{
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
     collections::HashSet,
-    io::Read as _,
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
@@ -25,7 +27,6 @@ use std::{
 const NATIVE_TIMEOUT: Duration = Duration::from_secs(300);
 const OPEN_ATTEMPTS: usize = 3;
 const MANIFEST_CHANGED: &str = "changed while it was being read";
-const MAX_FRAMES_RAW_BYTES: u64 = 1 << 30;
 
 pub(crate) fn native_http_client() -> anyhow::Result<Client> {
     http_client_builder()
@@ -110,17 +111,9 @@ impl<'a> NativeRemote<'a> {
             )
             .send()
             .with_context(|| context.to_string())?;
-        let mut response = successful_response(response, context)?;
-        let mut bytes = Vec::new();
-        response
-            .by_ref()
-            .take(MAX_FRAMES_RAW_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .with_context(|| format!("read {context} response"))?;
-        if bytes.len() as u64 > MAX_FRAMES_RAW_BYTES {
-            anyhow::bail!("{context} response exceeds {MAX_FRAMES_RAW_BYTES} bytes");
-        }
-        decode_object_frames(&bytes, MAX_FRAMES_RAW_BYTES)
+        let response = successful_response(response, context)?;
+        let bytes = response_body(response, MAX_RESPONSE_BYTES, context)?;
+        decode_object_frames(&bytes, MAX_RESPONSE_BYTES)
             .with_context(|| format!("decode {context} response"))
     }
 

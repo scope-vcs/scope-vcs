@@ -13,7 +13,7 @@ pub(crate) use scope_api_contract::*;
 pub use scope_api_contract::{ErrorCode, ErrorResponse};
 use scope_domain::repo_config::RepoConfig as DomainRepoConfig;
 use serde::de::DeserializeOwned;
-use std::time::Duration;
+use std::{io::Read as _, time::Duration};
 
 mod history;
 mod request_attachments;
@@ -25,6 +25,7 @@ pub(crate) use requests::*;
 pub(crate) use visibility::VisibilityClient;
 
 pub(crate) const DEFAULT_API_URL: &str = "https://api.scopevcs.com";
+pub(crate) const MAX_RESPONSE_BYTES: u64 = 1 << 30;
 
 pub struct AuthenticatedSession {
     pub(crate) credentials: StoredCliSession,
@@ -154,9 +155,25 @@ pub(crate) fn decode_json_response<T: DeserializeOwned>(
     context: &str,
 ) -> anyhow::Result<T> {
     let response = successful_response(response, context)?;
+    let body = response_body(response, MAX_RESPONSE_BYTES, context)?;
+    serde_json::from_slice(&body).with_context(|| format!("parse {context} response"))
+}
+
+pub(crate) fn response_body(
+    mut response: Response,
+    max_bytes: u64,
+    context: &str,
+) -> anyhow::Result<Vec<u8>> {
+    let mut body = Vec::new();
     response
-        .json()
-        .with_context(|| format!("parse {context} response"))
+        .by_ref()
+        .take(max_bytes + 1)
+        .read_to_end(&mut body)
+        .with_context(|| format!("read {context} response"))?;
+    if body.len() as u64 > max_bytes {
+        anyhow::bail!("{context} response exceeds {max_bytes} bytes");
+    }
+    Ok(body)
 }
 
 pub(crate) fn successful_response(response: Response, context: &str) -> anyhow::Result<Response> {
@@ -165,9 +182,10 @@ pub(crate) fn successful_response(response: Response, context: &str) -> anyhow::
     }
 
     let status = response.status();
-    let error = response
-        .json::<ErrorResponse>()
-        .unwrap_or_else(|_| fallback_error_response(status, context));
+    let error = response_body(response, MAX_RESPONSE_BYTES, context)
+        .ok()
+        .and_then(|body| serde_json::from_slice(&body).ok())
+        .unwrap_or_else(|| fallback_error_response(status, context));
     Err(CliError::new(terminal_safe_error_response(error)).into())
 }
 
@@ -408,5 +426,53 @@ pub(crate) fn display_user(user: &UserResponse) -> String {
         format!("@{}", user.handle)
     } else {
         format!("@{} <{}>", user.handle, user.email)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{io::Write, net::TcpListener, thread};
+
+    fn compressed_answer(body: &[u8]) -> Response {
+        let body = zstd::encode_all(body, 3).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = crate::test_support::read_http_request(&mut stream).unwrap();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-encoding: zstd\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            stream.write_all(&body).unwrap();
+            request
+        });
+        let response = http_client_builder()
+            .build()
+            .unwrap()
+            .get(url)
+            .send()
+            .unwrap();
+        let request = server.join().unwrap().to_ascii_lowercase();
+        assert!(request.contains("accept-encoding: zstd\r\n"), "{request}");
+        response
+    }
+
+    #[test]
+    fn a_compressed_answer_is_read_up_to_the_limit_on_its_expanded_size() {
+        let body = serde_json::to_vec(&"a".repeat(64 * 1024)).unwrap();
+        let size = body.len() as u64;
+
+        let text: String = decode_json_response(compressed_answer(&body), "load").unwrap();
+        assert_eq!(text.len(), 64 * 1024);
+        assert_eq!(
+            response_body(compressed_answer(&body), size, "load").unwrap(),
+            body
+        );
+        let error = response_body(compressed_answer(&body), size - 1, "load").unwrap_err();
+        assert!(error.to_string().contains("exceeds"), "{error:#}");
     }
 }
