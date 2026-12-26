@@ -5,7 +5,7 @@ use crate::{
     runtime_budgets::LongHistory,
     state::AppState,
 };
-use accepted::{Accepted, accept_requests, request_packs};
+use accepted::{Accepted, CONCURRENT_REQUEST_LOADS, accept_requests, request_packs};
 use blob_packs::packed;
 use fast_import::{import_blobs, materialize};
 use scope_domain::{policy::ScopePath, views::ZoneId};
@@ -26,6 +26,7 @@ mod plan;
 mod pushed;
 mod release;
 mod tip_index;
+mod turns;
 mod window;
 
 pub(crate) use anchored::{PushListing, RECENT_COMMITS};
@@ -63,12 +64,20 @@ pub(crate) struct MainNegotiation {
     pub(crate) haves: BTreeSet<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Room {
+    Shared,
+    Alone,
+    Asked,
+}
+
 pub(crate) struct RequestTip {
     git_ref: String,
     author_id: String,
     revision: NativeRequestRevision,
     blobs: Blobs,
     parent: Option<String>,
+    room: Room,
 }
 
 #[derive(Clone, Debug)]
@@ -135,7 +144,13 @@ impl RequestTip {
             revision,
             blobs: Blobs::new(),
             parent: None,
+            room: Room::Shared,
         })
+    }
+
+    pub(crate) fn with_room_alone(self) -> Self {
+        let room = Room::Alone;
+        Self { room, ..self }
     }
 
     pub(crate) fn stacked_on(self, parent: Option<String>) -> Self {
@@ -181,6 +196,7 @@ pub(crate) struct ExportedRepo {
     rerooted: bool,
     pub(crate) lacks_older_commits: bool,
     pub(crate) shortened: bool,
+    crowded: bool,
 }
 
 impl ExportedRepo {
@@ -491,25 +507,33 @@ async fn export(
         let context = (&plan, &snapshot, anchors, &mut trees);
         (accepted, crowded) = accept_requests(state, &repo, context, requests).await?;
     }
-    if crowded && over_limit && matches!(anchors.reach, window::Reach::Since(_)) {
+    let since = over_limit && matches!(anchors.reach, window::Reach::Since(_));
+    let asked = requests.iter().any(|tip| tip.room == Room::Asked);
+    if crowded && (since || asked) {
         return Err(ApiError::payload_too_large(window::TOO_MUCH_AT_ONCE));
     }
     let sizes = plan.sizes();
-    let long_history = match total_bytes(sizes.values()) {
-        0..=MAX_EXPORT_BYTES => None,
-        _ => Some(Arc::new(
-            state
-                .runtime_budgets
-                .admit_long_history(&repo.repo_id)
-                .await?,
-        )),
+    let main_bytes = total_bytes(sizes.values());
+    let together = main_bytes.saturating_add(accepted.iter().map(Accepted::bytes).sum());
+    let long_history = if main_bytes > MAX_EXPORT_BYTES || (asked && together > MAX_EXPORT_BYTES) {
+        let slot = state.runtime_budgets.admit_long_history(&repo.repo_id);
+        Some(Arc::new(slot.await?))
+    } else {
+        None
     };
-    let main = packed(state, &repo, None, (sizes, long_history.clone())).await?;
+    let long_main = long_history
+        .clone()
+        .filter(|_| main_bytes > MAX_EXPORT_BYTES);
+    let main = packed(state, &repo, None, (sizes, long_main)).await?;
     let parents = accepted
         .iter()
         .map(|accepted| accepted.tip.revision.request_id.as_str())
         .collect::<BTreeSet<_>>();
-    let loaded = request_packs(state, &repo, &accepted).await;
+    let at_once = match together {
+        0..=MAX_EXPORT_BYTES => CONCURRENT_REQUEST_LOADS,
+        _ => 1,
+    };
+    let loaded = request_packs(state, &repo, (&accepted, at_once)).await;
     fetch_timing::phase(Phase::Metadata);
     let mut available = main.oids().keys().copied().collect::<BTreeSet<_>>();
     let mut packs = vec![main];
@@ -603,6 +627,7 @@ async fn export(
         rerooted: false,
         lacks_older_commits: plan.lacks_older_commits(),
         shortened: plan.shortened,
+        crowded,
     })
 }
 

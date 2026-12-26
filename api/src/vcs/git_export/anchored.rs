@@ -3,6 +3,7 @@ use super::{
     MainNegotiation, RequestTip, ZoneSeqs, commit_objects, export, fast_import, refs_conflict,
     repo_dir, stack_depth,
     tip_index::{self, TipParents},
+    turns::build_in_turns,
 };
 use super::{History, window::export_onto};
 use crate::{
@@ -199,6 +200,7 @@ async fn advertised(state: &AppState, current: CurrentRefs) -> Result<ExportedRe
         rerooted: false,
         lacks_older_commits: false,
         shortened: false,
+        crowded: false,
     })
 }
 
@@ -292,7 +294,10 @@ impl Known {
     }
 }
 
-fn with_ancestors(tips: &[RequestTip], mut chosen: BTreeSet<String>) -> BTreeSet<String> {
+pub(super) fn with_ancestors(
+    tips: &[RequestTip],
+    mut chosen: BTreeSet<String>,
+) -> BTreeSet<String> {
     let mut pending = chosen.iter().cloned().collect::<Vec<_>>();
     while let Some(id) = pending.pop() {
         let tip = tips.iter().find(|tip| tip.revision.request_id == id);
@@ -321,36 +326,6 @@ fn listing(tips: &[RequestTip], known: &BTreeMap<String, Anchor>) -> Vec<(String
         }
     }
     listed
-}
-
-async fn remember_tips(
-    state: &AppState,
-    (repo, known): (&NativeRepo, &Known),
-    tips: &[RequestTip],
-    exported: &ExportedRepo,
-) -> Result<(), ApiError> {
-    let built = tips
-        .iter()
-        .filter_map(|tip| {
-            let exported = exported.request_tips.get(&tip.revision.request_id)?;
-            Some((tip, exported.oid.clone()))
-        })
-        .collect::<Vec<_>>();
-    let oids = built.iter().map(|(_, oid)| oid.clone()).collect::<Vec<_>>();
-    let path = exported.repo.clone();
-    let timeout = state.runtime_budgets.git_command_timeout();
-    let objects = crate::git::run_blocking(move || {
-        let oids = oids.iter().map(String::as_str).collect::<Vec<_>>();
-        commit_objects(&path, &oids, timeout)
-    })
-    .await?;
-    let commits = built
-        .into_iter()
-        .zip(objects)
-        .map(|((tip, oid), object)| (tip, Anchor { oid, object }))
-        .collect();
-    tip_index::remember(state, &known.parents(repo), commits).await;
-    Ok(())
 }
 
 pub(in crate::vcs) async fn list_refs(
@@ -404,29 +379,23 @@ async fn listed(
     let (built, rest) = tips
         .into_iter()
         .partition::<Vec<_>, _>(|tip| needed.contains(&tip.revision.request_id));
-    let exported = export_recorded(state, repo, &built, History::Recent(&[])).await?;
-    remember_tips(state, (repo, &known), &built, &exported).await?;
+    let building_these = (built, building.is_some());
+    let (built, commits, whole) =
+        build_in_turns(state, &known.parents(repo), building_these).await?;
     drop(building);
-    if rest.is_empty() {
+    if let Some(exported) = whole
+        && rest.is_empty()
+    {
         return Ok(Listed::Exported(exported));
     }
-    let exportable = exported
-        .request_tips
-        .keys()
-        .cloned()
-        .collect::<BTreeSet<_>>();
-    drop(exported);
     let tips = built.into_iter().chain(rest).collect::<Vec<_>>();
-    let known = known_tips(state, repo, &tips, &[]).await?;
-    let unanchored = known
-        .missing(&tips)
-        .iter()
-        .any(|id| exportable.contains(id));
-    if !unanchored {
-        let listed = listing(&tips, &known.commits);
-        if let Some(current) = current_refs(state, repo, &known.found, listed).await? {
-            return Ok(Listed::Current(current));
-        }
+    let mut known = known_tips(state, repo, &tips, &[]).await?;
+    for (id, commit) in commits {
+        known.commits.entry(id).or_insert(commit);
+    }
+    let listed = listing(&tips, &known.commits);
+    if let Some(current) = current_refs(state, repo, &known.found, listed).await? {
+        return Ok(Listed::Current(current));
     }
     Ok(Listed::Exported(
         export_recorded(state, repo, &tips, History::Recent(&[])).await?,
@@ -496,6 +465,8 @@ pub(in crate::vcs) async fn narrowed(
         };
         chosen.insert(id);
     }
+    tips.iter_mut()
+        .for_each(|tip| tip.room = super::Room::Asked);
     let chosen = with_ancestors(&tips, chosen);
     Ok(tips
         .into_iter()
