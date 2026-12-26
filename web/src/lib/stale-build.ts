@@ -1,6 +1,7 @@
 import { getToken } from '@clerk/tanstack-react-start'
 import { toast } from 'sonner'
 import { SIGN_IN_REQUIRED_HEADER, SignInRequiredError } from '../api/sign-in-required'
+import { withCutRepliesReplaced } from './cut-reply-fetch'
 import { withSessionRetry } from './session-retry-fetch'
 import { getCurrentViewerId, sessionReady, whenSessionReady } from './viewer-state'
 
@@ -17,10 +18,10 @@ export class StaleBuildError extends Error {
 
 let staleBuild = false
 
-const sendServerFunction = withSessionRetry(
+const sendServerFunction = withCutRepliesReplaced(withSessionRetry(
   (input, init) => fetch(input, init),
   { ready: sessionReady, renew: getToken, viewerId: getCurrentViewerId, whenReady: whenSessionReady },
-)
+))
 
 export const fetchServerFunction: typeof fetch = async (input, init) => {
   if (staleBuild) throw new StaleBuildError()
