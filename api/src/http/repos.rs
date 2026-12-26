@@ -1,4 +1,5 @@
 use crate::after_commit::AfterCommit;
+use crate::vcs::MAX_UPLOAD_BYTES;
 use crate::{
     auth::Viewer,
     error::ApiError,
@@ -161,6 +162,7 @@ pub(crate) async fn get_repo_config(
         head_oid: None,
         vcs_backend: repo.vcs_backend.into(),
         config: repo.repo_config.into(),
+        max_push_bytes: Some(MAX_UPLOAD_BYTES),
     }))
 }
 
@@ -203,7 +205,10 @@ async fn repo_summary(
         .repo_summary(owner, repo_name, viewer_user_id)
         .await?
         .ok_or_else(|| ApiError::not_found(format!("repo {owner}/{repo_name} not found")))?;
-    Ok(Json(repo_summary_response(state, summary)))
+    Ok(Json(RepoSummaryResponse {
+        max_push_bytes: Some(MAX_UPLOAD_BYTES),
+        ..repo_summary_response(state, summary)
+    }))
 }
 
 pub(crate) async fn create_push_intent(
@@ -325,5 +330,6 @@ fn repo_summary_response(state: &AppState, summary: RepoSummaryRead) -> RepoSumm
         zones,
         views: definitions,
         open_request_count: summary.open_request_count,
+        max_push_bytes: None,
     }
 }

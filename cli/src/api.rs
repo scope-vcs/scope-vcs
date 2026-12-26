@@ -130,6 +130,7 @@ pub(crate) struct RepoConfigContext {
     pub config_hash: String,
     pub lifecycle_state: RepoLifecycleState,
     pub access: RepositoryAccessResponse,
+    pub max_push_bytes: Option<u64>,
 }
 
 pub fn api_url() -> anyhow::Result<String> {
@@ -398,6 +399,7 @@ pub(crate) fn get_repo_config(
         config_hash: response.config_hash,
         lifecycle_state: response.lifecycle_state,
         access: response.access,
+        max_push_bytes: response.max_push_bytes,
     })
 }
 

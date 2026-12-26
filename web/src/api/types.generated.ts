@@ -206,7 +206,7 @@ export type CliSessionsResponse = { sessions: Array<CliSessionResponse>, };
 
 export type CliSessionResponse = { id: string, label: string, created_at_unix: number, last_used_at_unix: number | null, expires_at_unix: number, };
 
-export type RepoSummaryResponse = { description: string | null, website_url: string | null, id: string, owner_handle: string, name: string, git_remote_url: string, lifecycle_state: RepoLifecycleState, vcs_backend: VcsBackend, change_version: number, content_version: number, access: RepositoryAccessResponse, zones: Array<ZoneId>, views: Array<ViewDefinition>, open_request_count: number, };
+export type RepoSummaryResponse = { description: string | null, website_url: string | null, id: string, owner_handle: string, name: string, git_remote_url: string, lifecycle_state: RepoLifecycleState, vcs_backend: VcsBackend, change_version: number, content_version: number, access: RepositoryAccessResponse, zones: Array<ZoneId>, views: Array<ViewDefinition>, open_request_count: number, max_push_bytes?: number | null, };
 
 export type OwnerProfileResponse = { handle: string, repositories: Array<RepoSummaryResponse>, };
 
@@ -236,7 +236,7 @@ export type VisibilityRequestResponse = { needs_another_reviewer: boolean, id: s
 
 export type VisibilityRequestListResponse = { requests: Array<VisibilityRequestSummary>, detail: VisibilityRequestResponse | null, next_before: string | null, };
 
-export type RepoConfigResponse = { config: RepoConfig, config_hash: string, lifecycle_state: RepoLifecycleState, access: RepositoryAccessResponse, head_oid: string | null, vcs_backend: VcsBackend, };
+export type RepoConfigResponse = { config: RepoConfig, config_hash: string, lifecycle_state: RepoLifecycleState, access: RepositoryAccessResponse, head_oid: string | null, vcs_backend: VcsBackend, max_push_bytes?: number | null, };
 
 export type RepoFileResponse = { path: string, oid: string, tracked: boolean, label: ZoneId, };
 
@@ -250,7 +250,7 @@ export type RepoLanguageResponse = { name: string, color: string, bytes: number,
 
 export type RepoFileContentResponse = { path: string, oid: string, label: ZoneId, size_bytes: number, content: ReviewFileContentResponse, };
 
-export type RepositoryAccessResponse = { actor: RepositoryActor, view: ViewId | null, can_push: boolean, can_change_file_visibility: boolean, can_manage_members: boolean, can_delete_repo: boolean, max_push_bytes?: number | null, };
+export type RepositoryAccessResponse = { actor: RepositoryActor, view: ViewId | null, can_push: boolean, can_change_file_visibility: boolean, can_manage_members: boolean, can_delete_repo: boolean, };
 
 export type RepositoryCollaborationResponse = { members: Array<RepositoryMemberResponse>, invites: Array<RepositoryInviteResponse>, };
 
