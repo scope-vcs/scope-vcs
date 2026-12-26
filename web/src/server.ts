@@ -5,11 +5,13 @@ import {
   createStartHandler,
   defaultStreamHandler,
 } from '@tanstack/react-start/server'
+import clientImportMap from 'virtual:client-import-map'
+import { withImportMap } from './server/import-map'
 
 servePagesFor(getRequest)
 
 export default createServerEntry({
-  fetch: ignoreCancelledRequests(createStartHandler(defaultStreamHandler)),
+  fetch: ignoreCancelledRequests(withImportMap(createStartHandler(defaultStreamHandler), clientImportMap)),
 })
 
 function ignoreCancelledRequests<Options>(

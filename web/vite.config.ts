@@ -22,10 +22,15 @@ export default defineConfig(({ mode }) => {
     environments: {
       client: {
         build: {
+          chunkImportMap: true,
           rolldownOptions: {
             output: {
               codeSplitting: {
-                groups: [{ name: 'app', tags: ['$initial'] }],
+                includeDependenciesRecursively: false,
+                groups: [
+                  { name: 'vendor', test: isLibraryWithoutAppImports, tags: ['$initial'], priority: 1 },
+                  { name: 'app', tags: ['$initial'] },
+                ],
               },
             },
           },
@@ -51,6 +56,7 @@ export default defineConfig(({ mode }) => {
       }),
       viteReact(),
       clientChunkGraph(),
+      clientImportMap(),
       nitro({
         compressPublicAssets: {
           brotli: true,
@@ -62,6 +68,33 @@ export default defineConfig(({ mode }) => {
     ],
   }
 })
+
+function isLibraryWithoutAppImports(id: string) {
+  return id.includes('/node_modules/')
+    && !id.includes('/start-client-core/dist/esm/client/')
+    && !id.includes('/react-start-client/')
+}
+
+function clientImportMap(): Plugin {
+  const id = 'virtual:client-import-map'
+  let importMap = ''
+  return {
+    name: 'scope:client-import-map',
+    resolveId: (source) => source === id ? `\0${id}` : undefined,
+    load(source) {
+      if (source !== `\0${id}`) return
+      if (this.environment.mode === 'build' && !importMap) this.error('the client build emitted no import map, so no page could load its scripts')
+      return `export default ${JSON.stringify(importMap)}`
+    },
+    generateBundle: {
+      order: 'post',
+      handler(_options, bundle) {
+        const asset = bundle['importmap.json']
+        if (this.environment.name === 'client' && asset?.type === 'asset') importMap = String(asset.source)
+      },
+    },
+  }
+}
 
 function clientChunkGraph(): Plugin {
   return {
