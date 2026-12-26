@@ -5,7 +5,7 @@ pub(crate) mod git_bridge;
 pub(crate) mod git_export;
 pub(crate) mod github_export;
 pub(crate) mod github_sync;
-mod keyed_locks;
+pub(crate) mod keyed_locks;
 mod manifest_pages;
 mod merge;
 mod objects;

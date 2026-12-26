@@ -3,6 +3,7 @@ use super::{
     MainNegotiation, RequestTip, ZoneSeqs, commit_objects, export, fast_import, refs_conflict,
     repo_dir, stack_depth, tip_index::TipParents,
 };
+use super::{History, window::export_onto};
 use crate::{
     error::ApiError,
     git::fetch_timing::{self, Phase},
@@ -53,7 +54,7 @@ pub(super) fn chain_of(found: &[NativeGitAnchor]) -> Vec<MainAnchor> {
     chain
 }
 
-fn anchors_of(found: &NativeGitAnchors) -> Anchors {
+pub(super) fn anchors_of(found: &NativeGitAnchors) -> Anchors {
     let chain = chain_of(&found.chain);
     let keyed = |anchors: &[MainAnchor]| {
         anchors
@@ -66,6 +67,7 @@ fn anchors_of(found: &NativeGitAnchors) -> Anchors {
         chain: keyed(&chain),
         exact: keyed(&exact),
         roots: chain.into_iter().rev().collect(),
+        ..Anchors::default()
     }
 }
 
@@ -181,6 +183,7 @@ async fn advertised(state: &AppState, current: CurrentRefs) -> Result<ExportedRe
     Ok(ExportedRepo {
         repo: dir.path().join(BARE_REPO),
         _dir: dir,
+        _long_history: None,
         ref_heads,
         commit_seqs: chain
             .iter()
@@ -194,6 +197,7 @@ async fn advertised(state: &AppState, current: CurrentRefs) -> Result<ExportedRe
         invalid: Vec::new(),
         rerooted: false,
         lacks_older_commits: false,
+        shortened: false,
     })
 }
 
@@ -399,19 +403,22 @@ async fn listed(
     let (built, rest) = tips
         .into_iter()
         .partition::<Vec<_>, _>(|tip| needed.contains(&tip.revision.request_id));
-    let exported = export_recorded(state, repo, &built, None).await?;
+    let exported = export_recorded(state, repo, &built, History::Recent(&[])).await?;
     remember_tips(state, (repo, &known), &built, &exported).await?;
     drop(building);
     if rest.is_empty() {
         return Ok(Listed::Exported(exported));
     }
+    drop(exported);
     let tips = built.into_iter().chain(rest).collect::<Vec<_>>();
     let known = known_tips(state, repo, &tips, &[]).await?;
     let listed = listing(&tips, &known.commits);
     Ok(
         match current_refs(state, repo, &known.found, listed).await? {
             Some(current) => Listed::Current(current),
-            None => Listed::Exported(export_recorded(state, repo, &tips, None).await?),
+            None => {
+                Listed::Exported(export_recorded(state, repo, &tips, History::Recent(&[])).await?)
+            }
         },
     )
 }
@@ -420,16 +427,17 @@ pub(in crate::vcs) async fn export_recorded(
     state: &AppState,
     repo: &NativeRepo,
     tips: &[RequestTip],
-    haves: Option<&[String]>,
+    history: History<'_>,
 ) -> Result<ExportedRepo, ApiError> {
     let target = repo.git_anchor_target();
     let config = || (repo.repo_config.clone(), &repo.view);
-    let exported = export_anchored(state, target, config(), tips, haves).await?;
+    let exported = export_anchored(state, target, config(), tips, history).await?;
     if !record_anchors(state, target, &exported).await? {
         return Ok(exported);
     }
     tracing::info!(view = %repo.view, "another export anchored this state first; re-exporting");
-    let exported = export_anchored(state, target, config(), tips, haves).await?;
+    drop(exported);
+    let exported = export_anchored(state, target, config(), tips, history).await?;
     record_anchors(state, target, &exported).await?;
     Ok(exported)
 }
@@ -595,7 +603,7 @@ pub(crate) async fn export_anchored(
     target: NativeAnchorTarget<'_>,
     (repo_config, view): (RepoConfig, &ViewId),
     requests: &[RequestTip],
-    haves: Option<&[String]>,
+    history: History<'_>,
 ) -> Result<ExportedRepo, ApiError> {
     let repo = NativeRepo::new(
         target.repo_id.to_string(),
@@ -608,13 +616,13 @@ pub(crate) async fn export_anchored(
         .iter()
         .map(|tip| tip.base().clone())
         .collect::<Vec<_>>();
-    let query = query(target.scope, &bases, haves.unwrap_or_default());
+    let query = query(target.scope, &bases, history.haves());
     let found = state
         .metadata
         .native_vcs()
         .git_anchors(target, query)
         .await?;
-    if let Some(exported) = export_onto(state, &repo, target, (requests, &found)).await? {
+    if let Some(exported) = export_onto(state, &repo, target, (requests, &found, history)).await? {
         return Ok(exported);
     }
     tracing::warn!(
@@ -624,37 +632,6 @@ pub(crate) async fn export_anchored(
     let mut exported = export(state, &repo, (requests, &Anchors::default())).await?;
     exported.rerooted = true;
     Ok(exported)
-}
-
-pub(super) async fn export_onto(
-    state: &AppState,
-    repo: &NativeRepo,
-    target: NativeAnchorTarget<'_>,
-    (requests, found): (&[RequestTip], &NativeGitAnchors),
-) -> Result<Option<ExportedRepo>, ApiError> {
-    let mut anchors = anchors_of(found);
-    let exported = export(state, repo, (requests, &anchors)).await?;
-    let main_invalid = exported
-        .invalid
-        .iter()
-        .any(|(git_ref, _)| git_ref == MAIN_GIT_REF);
-    if main_invalid && matches!(target.scope, NativeAnchorScope::View(_)) {
-        return Ok(None);
-    }
-    let stale = exported
-        .invalid
-        .iter()
-        .filter(|(git_ref, _)| git_ref != MAIN_GIT_REF)
-        .map(|(_, oid)| oid.as_str())
-        .collect::<BTreeSet<_>>();
-    if stale.is_empty() {
-        return Ok(Some(exported));
-    }
-    tracing::warn!(view = %repo.view, "re-exporting request refs whose base anchors went stale");
-    anchors
-        .exact
-        .retain(|_, anchor| !stale.contains(anchor.oid.as_str()));
-    export(state, repo, (requests, &anchors)).await.map(Some)
 }
 
 pub(crate) async fn record_anchors(

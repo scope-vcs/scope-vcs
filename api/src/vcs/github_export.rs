@@ -58,7 +58,14 @@ async fn export(
 ) -> Result<ExportedRepo, ApiError> {
     let full = config.views().full().clone();
     let target = target(record, github_repository_id);
-    git_export::export_anchored(state, target, (config, &full), tips, Some(&[])).await
+    git_export::export_anchored(
+        state,
+        target,
+        (config, &full),
+        tips,
+        git_export::History::Recent(&[]),
+    )
+    .await
 }
 
 pub(crate) async fn export_main(

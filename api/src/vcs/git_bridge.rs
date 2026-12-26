@@ -26,6 +26,7 @@ use scope_vcs::{DeltaOp, NativeRequestRevisionRequest, ObjectId, UploadedObject}
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) use super::{write::MAX_MESSAGE_BYTES, write::MAX_OPS};
+use git_export::History;
 pub(crate) use git_export::{
     ExportedRepo, MAIN_GIT_REF, MainNegotiation, PushListing, PushedTree, RECENT_COMMITS,
     REQUEST_GIT_REF_PREFIX, ZoneSeqs, pushed_tree,
@@ -359,7 +360,9 @@ async fn export_with_requests(
     let tips = request_tips(state, repo, viewer, refs).await?;
     match haves {
         None => git_export::list_refs(state, repo, tips).await,
-        Some(_) => git_export::export_recorded(state, repo, &tips, haves).await,
+        Some(haves) => {
+            git_export::export_recorded(state, repo, &tips, History::Recent(haves)).await
+        }
     }
 }
 
@@ -406,7 +409,7 @@ async fn exported_read(
 ) -> Result<ExportedRepo, ApiError> {
     let viewer = (&reader.access, reader.viewer_user_id.as_deref());
     let repo = &reader.repo;
-    let (wants, haves, reach) = match wanted {
+    let (wants, fetched, haves, reach) = match wanted {
         GitRead::List(refs) => {
             return export_with_requests(state, repo, viewer, (&refs, None)).await;
         }
@@ -427,7 +430,7 @@ async fn exported_read(
             {
                 return Ok(exported);
             }
-            (wants, anchor_hints, reach)
+            (wants, fetched, anchor_hints, reach)
         }
     };
     fetch_timing::phase(Phase::Metadata);
@@ -440,7 +443,12 @@ async fn exported_read(
     if reach == HistoryReach::Full {
         return git_export::export_full_history(state, repo, &tips, &haves).await;
     }
-    git_export::export_recorded(state, repo, &tips, Some(&haves)).await
+    let history = match (reach, fetched.is_empty()) {
+        (HistoryReach::RecentFirst, _) => History::Listed,
+        (_, true) => History::Recent(&haves),
+        (_, false) => History::Since(&haves),
+    };
+    git_export::export_recorded(state, repo, &tips, history).await
 }
 
 pub(crate) async fn list_for_push(
