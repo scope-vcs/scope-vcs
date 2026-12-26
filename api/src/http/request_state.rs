@@ -12,7 +12,9 @@ use scope_api_contract::{
 };
 use scope_domain::requests::REQUEST_LIST_DEFAULT_PAGE_SIZE;
 use scope_domain::requests::{
-    DiffStat, RequestAskOrigin, RequestResolutionRollup, RequestViewer, request_policy,
+    DiffStat, RequestAskOrigin, RequestMergeSubject, RequestMergeability,
+    RequestMergeabilityStatus, RequestResolutionRollup, RequestViewer, request_list_mergeability,
+    request_policy,
 };
 use scope_postgres::db::RequestStateSnapshot;
 use serde::Deserialize;
@@ -89,7 +91,43 @@ pub(crate) async fn load(
         .request_state_snapshot(owner, repo_name, request_id, viewer_user_id)
         .await?;
     main_check::check(state, &mut snapshot).await?;
+    confirm_checks_early(state, &snapshot);
     Ok(snapshot)
+}
+
+fn confirm_checks_early(state: &AppState, snapshot: &RequestStateSnapshot) {
+    if !matches!(
+        mergeability(snapshot, &viewer(snapshot)).status,
+        RequestMergeabilityStatus::Ready | RequestMergeabilityStatus::ConflictsNotChecked
+    ) {
+        return;
+    }
+    if let (Some(evaluation), Some(connection)) = (
+        snapshot.evaluation.as_ref(),
+        snapshot.github_connection.as_ref(),
+    ) {
+        crate::use_cases::github::check_results::confirm_github_checks_early(
+            state,
+            &snapshot.request,
+            evaluation,
+            connection,
+        );
+    }
+}
+
+pub(crate) fn mergeability(
+    snapshot: &RequestStateSnapshot,
+    viewer: &RequestViewer<'_>,
+) -> RequestMergeability {
+    request_list_mergeability(
+        RequestMergeSubject::new(&snapshot.request, &snapshot.view_mains)
+            .checked_against(&snapshot.main_check),
+        viewer,
+        &snapshot.repository.views,
+        snapshot.checks_outcome(),
+        snapshot.reviews_outcome(),
+        snapshot.repository.record.lifecycle_state,
+    )
 }
 
 pub(crate) async fn diff_stat(

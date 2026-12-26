@@ -1,8 +1,7 @@
 use super::{checks_view, warn_evaluation_failed};
 use crate::{after_commit::AfterCommit, error::ApiError, state::AppState};
-use scope_domain::{
-    repository::RepoRecord,
-    requests::{Request, RequestCheckEvaluation, changes_build_scripts, changes_github_workflows},
+use scope_domain::requests::{
+    Request, RequestCheckEvaluation, changes_build_scripts, changes_github_workflows,
 };
 use std::{
     collections::HashMap,
@@ -81,9 +80,9 @@ type Slot = Arc<tokio::sync::Mutex<()>>;
 pub(crate) struct CheckRefreshes(Mutex<HashMap<Key, Slot>>);
 
 impl CheckRefreshes {
-    pub(super) fn slot(&self, repo: &RepoRecord, request: &Request) -> Slot {
+    pub(crate) fn slot(&self, request: &Request) -> Slot {
         let head_oid = request.head_oid().unwrap_or_default().to_string();
-        let key = (repo.id.clone(), request.id.clone(), head_oid);
+        let key = (request.repo_id.clone(), request.id.clone(), head_oid);
         let mut slots = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         slots.retain(|_, slot| Arc::strong_count(slot) > 1);
         slots.entry(key).or_default().clone()

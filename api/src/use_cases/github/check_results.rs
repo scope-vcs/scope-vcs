@@ -6,16 +6,26 @@ use crate::{
 use scope_domain::{
     github::connection::GitHubConnection,
     requests::{
-        Request, RequestCheckEvaluationState, RequestChecksOutcome, request_checks_outcome,
+        GITHUB_CHECK_MERGE_FRESHNESS_SECS, Request, RequestCheckEvaluation,
+        RequestCheckEvaluationState, RequestChecksOutcome, request_checks_outcome,
     },
 };
 use scope_postgres::db::GitHubCheckCommit;
 use scope_product_analytics::ProductEvent;
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    time::{Duration, Instant},
+};
 
 const PENDING_REFRESH_SECS: u64 = 2 * 60;
 const SETTLED_REFRESH_SECS: u64 = 10 * 60;
 const RECONCILE_BATCH_SIZE: u64 = 20;
+const EARLY_READ_WAIT: Duration = Duration::from_secs(5);
+
+struct StartedRead {
+    number: u64,
+    started_at_unix: u64,
+}
 
 pub(crate) async fn refresh_checks_for_delivery(
     state: &AppState,
@@ -41,6 +51,62 @@ pub(crate) async fn refresh_checks_for_delivery(
     refresh_commit_checks(state, &connection, commit_oid).await
 }
 
+fn asks_github(evaluation: &RequestCheckEvaluation) -> bool {
+    evaluation.state == RequestCheckEvaluationState::Started && evaluation.asks_github()
+}
+
+pub(crate) fn confirm_github_checks_early(
+    state: &AppState,
+    request: &Request,
+    evaluation: &RequestCheckEvaluation,
+    connection: &GitHubConnection,
+) {
+    if !asks_github(evaluation) || !connection.is_connected() {
+        return;
+    }
+    let Ok(turn) = state.check_confirmations.slot(request).try_lock_owned() else {
+        return;
+    };
+    let (state, connection) = (state.clone(), connection.clone());
+    let commit = check_commit(&connection, &evaluation.tested_oid);
+    tokio::spawn(async move {
+        let _turn = turn;
+        if let Err(error) = read_old_commit_checks(&state, &connection, &commit).await {
+            tracing::warn!(
+                repo_id = commit.repo_id,
+                commit_oid = commit.commit_oid,
+                error = %error.operator_diagnostic(),
+                "reading GitHub checks before a merge failed; the merge reads them itself"
+            );
+        }
+    });
+}
+
+async fn read_old_commit_checks(
+    state: &AppState,
+    connection: &GitHubConnection,
+    commit: &GitHubCheckCommit,
+) -> Result<(), ApiError> {
+    let app = state.github_app()?;
+    let started_at_unix = unix_now()?;
+    let Some(number) = state
+        .metadata
+        .requests()
+        .start_old_github_check_read(
+            commit,
+            started_at_unix.saturating_sub(GITHUB_CHECK_MERGE_FRESHNESS_SECS),
+        )
+        .await?
+    else {
+        return Ok(());
+    };
+    let read = StartedRead {
+        number,
+        started_at_unix,
+    };
+    finish_check_read(state, app, connection, commit, read).await
+}
+
 pub(crate) async fn confirm_recent_github_checks(
     state: &AppState,
     request: &Request,
@@ -53,9 +119,7 @@ pub(crate) async fn confirm_recent_github_checks(
         .requests()
         .request_check_evaluation(&request.id, head_oid)
         .await?
-        .filter(|evaluation| {
-            evaluation.state == RequestCheckEvaluationState::Started && evaluation.asks_github()
-        })
+        .filter(asks_github)
     else {
         return Ok(());
     };
@@ -68,25 +132,35 @@ pub(crate) async fn confirm_recent_github_checks(
     else {
         return Ok(());
     };
+    let waiting_since = Instant::now();
+    let turn = state.check_confirmations.slot(request);
+    let _turn = turn.lock().await;
     let read_at = state
         .metadata
         .requests()
         .settled_github_check_read_started_at(&check_commit(&connection, &evaluation.tested_oid))
         .await?;
     let now_unix = unix_now()?;
-    if read_at.is_some_and(|read_at| {
-        read_at.saturating_add(scope_domain::requests::GITHUB_CHECK_MERGE_FRESHNESS_SECS) > now_unix
-    }) {
+    if read_at
+        .is_some_and(|read_at| read_at.saturating_add(GITHUB_CHECK_MERGE_FRESHNESS_SECS) > now_unix)
+    {
         return Ok(());
+    }
+    if waiting_since.elapsed() >= EARLY_READ_WAIT {
+        return Err(unconfirmed(
+            "GitHub did not answer the read this merge waited for".to_string(),
+        ));
     }
     refresh_commit_checks(state, &connection, &evaluation.tested_oid)
         .await
-        .map_err(|error| {
-            ApiError::upstream_unavailable(
-                "Scope could not confirm this request's CI results with GitHub. Try again.",
-                error.into_operator_diagnostic(),
-            )
-        })
+        .map_err(|error| unconfirmed(error.into_operator_diagnostic()))
+}
+
+fn unconfirmed(diagnostic: String) -> ApiError {
+    ApiError::upstream_unavailable(
+        "Scope could not confirm this request's CI results with GitHub. Try again.",
+        diagnostic,
+    )
 }
 
 fn check_commit(connection: &GitHubConnection, commit_oid: &str) -> GitHubCheckCommit {
@@ -104,9 +178,28 @@ pub(crate) async fn refresh_commit_checks(
 ) -> Result<(), ApiError> {
     let app = state.github_app()?;
     let commit = check_commit(connection, commit_oid);
+    let started_at_unix = unix_now()?;
+    let number = state
+        .metadata
+        .requests()
+        .start_github_check_read(&commit)
+        .await?;
+    let read = StartedRead {
+        number,
+        started_at_unix,
+    };
+    finish_check_read(state, app, connection, &commit, read).await
+}
+
+async fn finish_check_read(
+    state: &AppState,
+    app: &crate::github::GitHubApp,
+    connection: &GitHubConnection,
+    commit: &GitHubCheckCommit,
+    read: StartedRead,
+) -> Result<(), ApiError> {
     let requests = state.metadata.requests();
-    let started_at = unix_now()?;
-    let read = requests.start_github_check_read(&commit).await?;
+    let commit_oid = commit.commit_oid.as_str();
     let runs = app
         .commit_check_runs(
             connection.installation_id,
@@ -124,7 +217,7 @@ pub(crate) async fn refresh_commit_checks(
             )
         })?;
     let Some(settled) = requests
-        .apply_github_check_read(&commit, read, started_at, &runs)
+        .apply_github_check_read(commit, read.number, read.started_at_unix, &runs)
         .await?
     else {
         return Ok(());

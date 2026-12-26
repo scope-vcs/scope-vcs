@@ -21,6 +21,7 @@ mod approval;
 mod carrier_pull_requests;
 mod github_main_publication;
 mod github_main_sync;
+mod merge_confirmation;
 mod public;
 mod results;
 mod review_bot_gate;
