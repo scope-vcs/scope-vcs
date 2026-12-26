@@ -2,7 +2,7 @@ name: Release
 
 on:
   schedule:
-    - cron: '11,41 10,16 * * 1-5'
+    - cron: '11,41 10,16 * * *'
       timezone: America/Chicago
   workflow_dispatch:
     inputs:
@@ -14,7 +14,7 @@ on:
           - changed
           - all
       scheduled:
-        description: Only run if this weekday release is still due
+        description: Only run if this scheduled release is still due
         type: boolean
         default: false
 
@@ -49,7 +49,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Check whether the weekday release already started
+      - name: Check whether the scheduled release already started
         if: github.event_name == 'schedule' || inputs.scheduled
         id: schedule
         env:

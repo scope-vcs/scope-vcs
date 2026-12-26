@@ -12,7 +12,7 @@ CHICAGO = ZoneInfo("America/Chicago")
 
 def window_start(now):
     local = now.astimezone(CHICAGO)
-    if local.weekday() >= 5 or local.hour < 10:
+    if local.hour < 10:
         return None
     hour = 16 if local.hour >= 16 else 10
     return local.replace(hour=hour, minute=0, second=0, microsecond=0)
@@ -21,7 +21,7 @@ def window_start(now):
 def release_due(now, current_number=None):
     start = window_start(now)
     if start is None:
-        print("Outside weekday release hours.")
+        print("Before the first release of the day.")
         return False
 
     since = start.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
