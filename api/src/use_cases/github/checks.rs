@@ -9,6 +9,7 @@ use scope_domain::{
         GitHubConnectionTestResult, GitHubInstallationState, GitHubRepositoryFacts,
         test_github_connection,
     },
+    repository::RepoRecord,
     requests::GitHubBranch,
 };
 use std::collections::HashMap;
@@ -29,21 +30,43 @@ pub(crate) async fn read_github_check_catalog(
     let installation_id = connection.installation_id;
     let full_name = &connection.github_full_name;
     let main = GitHubBranch::Main.name();
-    let (workflow_files, branch, workflow_states) = tokio::try_join!(
-        main_workflow_files(state, &connection.repository_id),
+    let repositories = state.metadata.repositories();
+    let record = repositories
+        .repository_record(&connection.repository_id)
+        .await?;
+    let known_main = match &record {
+        Some(record) => {
+            github_export::newest_known_github_main(state, record, connection.github_repository_id)
+                .await?
+        }
+        None => None,
+    };
+    let runs_on_known_main = async {
+        let oid = known_main?;
+        let runs = app
+            .commit_check_runs(installation_id, full_name, &oid)
+            .await;
+        Some((oid, runs))
+    };
+    let (workflow_files, branch, workflow_states, runs_on_known_main) = tokio::try_join!(
+        main_workflow_files(state, record.as_ref()),
         app.branch_checks(installation_id, full_name, &main),
         app.workflow_states(installation_id, full_name),
+        async { Ok(runs_on_known_main.await) },
     )?;
-    let reported_on_main = match &branch {
-        Some(branch) => app
-            .commit_check_runs(installation_id, full_name, &branch.head_oid)
-            .await?
-            .unwrap_or_default()
-            .into_iter()
-            .map(|run| run.name)
-            .collect(),
-        None => Vec::new(),
+    let runs = match (&branch, runs_on_known_main) {
+        (None, _) => None,
+        (Some(branch), Some((oid, runs))) if oid == branch.head_oid => runs?,
+        (Some(branch), _) => {
+            app.commit_check_runs(installation_id, full_name, &branch.head_oid)
+                .await?
+        }
     };
+    let reported_on_main = runs
+        .unwrap_or_default()
+        .into_iter()
+        .map(|run| run.name)
+        .collect();
     Ok(github_check_catalog(GitHubCheckSources {
         workflow_files,
         workflow_states,
@@ -55,13 +78,12 @@ pub(crate) async fn read_github_check_catalog(
 
 async fn main_workflow_files(
     state: &AppState,
-    repo_id: &str,
+    record: Option<&RepoRecord>,
 ) -> Result<Vec<GitHubWorkflowFile>, ApiError> {
-    let repositories = state.metadata.repositories();
-    let Some(record) = repositories.repository_record(repo_id).await? else {
+    let Some(record) = record else {
         return Ok(Vec::new());
     };
-    let files = github_export::main_workflow_files(state, &record, MAX_WORKFLOW_BYTES).await?;
+    let files = github_export::main_workflow_files(state, record, MAX_WORKFLOW_BYTES).await?;
     Ok(files
         .into_iter()
         .map(|(path, content)| GitHubWorkflowFile {

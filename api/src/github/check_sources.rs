@@ -78,19 +78,19 @@ impl GitHubApp {
         full_name: &str,
         branch: &str,
     ) -> Result<Option<GitHubBranchChecks>, ApiError> {
-        let protected = self
-            .installation_get::<Branch>(
+        let branch_path = format!("/repos/{full_name}/branches/{branch}");
+        let (protected, rules) = tokio::join!(
+            self.installation_get::<Branch>(
                 installation_id,
-                &format!("/repos/{full_name}/branches/{branch}"),
+                &branch_path,
                 "/repos/{owner}/{repo}/branches/{branch}",
-            )
-            .await?;
-        let Some(protected) = protected else {
+            ),
+            self.branch_rules(installation_id, full_name, branch),
+        );
+        let Some(protected) = protected? else {
             return Ok(None);
         };
-        let rules = self
-            .branch_rules(installation_id, full_name, branch)
-            .await?;
+        let rules = rules?;
         let required = protected
             .protection
             .and_then(|protection| protection.required_status_checks)
