@@ -1,6 +1,7 @@
 import { cn } from '@/lib/utils'
 import { clsx } from 'clsx'
 import { ChevronRight } from 'lucide-react'
+import { codeLineStyle } from '@/components/code-lines'
 import {
   memo,
   useEffect,
@@ -276,6 +277,7 @@ function LogRow({
       <span
         className={clsx('min-w-0 pr-4', group && 'cursor-pointer hover:text-foreground')}
         onClick={group ? () => onToggleGroup(line.number) : undefined}
+        style={codeLineStyle(line.text.length)}
       >
         {pieces.map((piece) => (
           <LogPiece key={piece.start} match={piece.match} style={piece.style} text={piece.text} />
