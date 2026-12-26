@@ -8,10 +8,10 @@ source "$ROOT/dev/check-prereqs.sh"
 
 usage() {
   cat <<'EOF'
-usage: ./dev/check [all|preflight|guardrails|rust|contract|cli|web|ops|smoke|request-media]
+usage: ./dev/check [all|preflight|guardrails|rust|contract|cli|web|ops|smoke|request-media|presentation]
 
   all         run every non-browser check group this checkout includes (default)
-  preflight   check Python, PyYAML, and PostgreSQL server and dump/restore tools
+  preflight   check Python, PyYAML, PostgreSQL version and tools, cargo-deny and cargo-shear
   guardrails  check source rules, crate boundaries, and developer tooling
   rust        format, test, and lint the main Rust workspace
   contract    compare the generated API TypeScript contract with the checked-in files
@@ -20,11 +20,13 @@ usage: ./dev/check [all|preflight|guardrails|rust|contract|cli|web|ops|smoke|req
   ops         test deployment orchestration, CI structure, and benchmark scripts; needs deploy/
   smoke       run the browser smoke suite against an already running local stack
   request-media OWNER/REPO REQUEST_ID   verify saved Scope previews and playback with your CLI sign-in (needs web dependencies and Playwright Chromium)
+  presentation DIR   review HTML visuals with test accounts after ./dev/scope-dev up --isolated --signed-in
 EOF
 }
 
 preflight() {
   local status=0
+  check_cargo_tools || status=1
   if check_python; then
     echo "Python with PyYAML: $(command -v python3)"
   else
@@ -39,9 +41,9 @@ preflight() {
 }
 
 guardrails() { ./dev/checks/policy; }
-rust() { ./dev/warm-cargo-target; ./dev/checks/backend; }
+rust() { check_cargo_tools; ./dev/warm-cargo-target; ./dev/checks/backend; }
 contract() { ./dev/warm-cargo-target; ./dev/checks/contract; }
-cli() { ./dev/warm-cargo-target; ./dev/checks/cli; ./dev/checks/cli-bundle; }
+cli() { check_cargo_tools; ./dev/warm-cargo-target; ./dev/checks/cli; ./dev/checks/cli-bundle; }
 web() { ./dev/checks/web; }
 includes_operations() { [[ -d "$ROOT/deploy/scripts" ]]; }
 
@@ -65,6 +67,9 @@ smoke() {
   env ${smoke_repo:+SCOPE_SMOKE_REPO="$smoke_repo"} ./dev/checks/integration web
 }
 
+if [[ "$COMMAND" == presentation ]]; then
+  exec "$ROOT/dev/checks/integration" "$@"
+fi
 cd "$ROOT"
 
 case "$COMMAND" in

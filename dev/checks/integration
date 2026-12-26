@@ -1,5 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
+unset SCOPE_JOURNEY_PRESENTATION_DIR
+if [[ "${1:-}" == presentation ]]; then
+  if [[ $# != 2 || ! -f "$2/index.html" ]]; then
+    echo "Supply a presentation directory containing index.html and its visuals." >&2
+    exit 2
+  fi
+  bundle="$(realpath -- "$2")"
+fi
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 source dev/check-prereqs.sh
@@ -16,7 +24,18 @@ case "${1:-}" in
     SCOPE_BENCH_RUN_LABEL=git-merge-smoke SCOPE_AGENT_MODE=merge SCOPE_AGENT_COUNT=4 SCOPE_AGENT_STAGES=2 \
       SCOPE_AGENT_MERGES_PER_STAGE=4 SCOPE_AGENT_COMMITS=1 SCOPE_AGENT_MAX_ERROR_RATE=0 node bench/agent-load.mjs
     ;;
-  journey)
+  journey | presentation)
+    if [[ "$1" == presentation ]]; then
+      ROOT="$PWD"
+      STATE_DIR="$ROOT/.tmp/local-dev"
+      source dev/local-stack.sh
+      use_slot "$(recorded_slot)"
+      if (( SLOT == 0 )) || ! ./dev/scope-dev verify | grep '^auth: Clerk sign-in' >/dev/null; then
+        echo "Start ./dev/scope-dev up --isolated --signed-in first." >&2
+        exit 1
+      fi
+      export SCOPE_API_URL="$LOCAL_API_ORIGIN" SCOPE_WEB_BASE_URL="$LOCAL_WEB_ORIGIN"
+    fi
     if [[ "${GITHUB_ACTIONS:-}" == true && -n "${SCOPE_DEV_PREBUILT_DIR:-}" ]]; then
       SCOPE_CLI="$SCOPE_DEV_PREBUILT_DIR/scope"
       test -x "$SCOPE_CLI"
@@ -28,6 +47,12 @@ case "${1:-}" in
     web_env="$(dotenv_path "$PWD" web/.env.local)"
     export CLERK_SECRET_KEY="${CLERK_SECRET_KEY:-$(read_dotenv_value "$web_env" CLERK_SECRET_KEY)}"
     export VITE_CLERK_PUBLISHABLE_KEY="${VITE_CLERK_PUBLISHABLE_KEY:-$(read_dotenv_value "$web_env" VITE_CLERK_PUBLISHABLE_KEY)}"
-    cd web; SCOPE_CLI="$SCOPE_CLI" pnpm test:journey ;;
-  *) echo "usage: integration web|cli|git-load|journey (against an already running stack)" >&2; exit 2 ;;
+    cd web
+    export SCOPE_CLI
+    if [[ "$1" == presentation ]]; then
+      SCOPE_JOURNEY_PRESENTATION_DIR="$bundle" node --test --test-name-pattern='^private presentation' journeys/contribution.spec.mjs
+    else
+      pnpm test:journey
+    fi ;;
+  *) echo "usage: integration web|cli|git-load|journey|presentation DIR (against an already running stack)" >&2; exit 2 ;;
 esac

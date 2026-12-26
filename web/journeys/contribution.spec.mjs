@@ -10,11 +10,11 @@ import { serverFunctionName } from '../smoke/server-functions-smoke.mjs'
 import { within } from '../smoke/within.mjs'
 import { reviewVisibility } from './visibility.mjs'
 import {
-  apiFetch, cliActor, closeSession, collaborators, provisionClerkUsers, signIn, signInThroughForm,
+  apiFetch, cliActor, closeSession, collaborators, provisionClerkUsers, seedOwner, signIn, signInThroughForm,
 } from './actors.mjs'
 
 const runId = `${Date.now().toString(36)}-${process.pid}`
-const repoPath = '/dev/update-demo'
+let repoPath
 const requestApi = (id) => `/v1/repos${repoPath}/requests/${id}`
 let browser, workspace
 const cli = {}
@@ -23,8 +23,11 @@ const web = {}
 before(async () => {
   await provisionClerkUsers()
   workspace = await mkdtemp(join(tmpdir(), 'scope-journey-'))
-  for (const [role, collaborator] of Object.entries(collaborators)) {
-    cli[role] = await cliActor(workspace, collaborator)
+  const owner = await seedOwner()
+  const repository = `${owner.handle}/update-demo`
+  repoPath = `/${repository}`
+  for (const [role, collaborator] of Object.entries({ ...collaborators, owner })) {
+    cli[role] = await cliActor(workspace, collaborator, repository)
   }
   assert.equal(existsSync(join(cli.contributor.repo, 'internal/notes.md')), false)
   assert.equal(existsSync(join(cli.maintainer.repo, 'internal/notes.md')), true)
@@ -48,12 +51,13 @@ afterEach(async (t) => {
 })
 
 after(async () => {
-  for (const session of Object.values(web)) {
-    assert.deepEqual(session.pageErrors, [])
-    await closeSession(session)
+  try {
+    for (const session of Object.values(web)) await closeSession(session)
+  } finally {
+    await browser?.close()
+    if (workspace) await rm(workspace, { recursive: true, force: true })
   }
-  await browser?.close()
-  if (workspace) await rm(workspace, { recursive: true, force: true })
+  for (const session of Object.values(web)) assert.deepEqual(session.pageErrors, [])
 })
 
 async function submitRequest(name, path, content) {
@@ -285,9 +289,7 @@ test('a merge of a head that moved is refused and the page shows the new head', 
 
   const bundle = await mkdtemp(join(workspace, 'presentation-'))
   await writeFile(join(bundle, 'index.html'), '<section><scope-title/><scope-feedback/></section>')
-  const { response } = await cli.contributor.scope('request', 'presentation', 'show')
-  await cli.contributor.scope('request', 'presentation', 'publish', bundle,
-    '--expected-version', String(response.version), '--expected-revision', response.revision_id)
+  await publishPresentation(cli.contributor, bundle)
   const options = page.getByRole('button', { name: 'More options', exact: true })
   await options.waitFor()
   await page.getByRole('button', { name: 'Ask for changes' }).click()
@@ -303,6 +305,68 @@ test('a merge of a head that moved is refused and the page shows the new head', 
   const { request } = await apiFetch(cli.maintainer.token, requestApi(id))
   assert.equal(request.state, 'Open')
   assert.equal(request.change.head_oid, latest)
+})
+
+async function publishPresentation(actor, bundle) {
+  const { response } = await actor.scope('request', 'presentation', 'show')
+  await actor.scope('request', 'presentation', 'publish', bundle,
+    '--expected-version', String(response.version), '--expected-revision', response.revision_id)
+}
+
+test('private presentation renders for a maintainer and stays hidden from a contributor', async t => {
+  const owner = cli.owner
+  await syncMain(owner)
+  const name = `presentation-${runId}`
+  const { request: { id } } = await owner.scope('request', 'start', name, '--view', 'private')
+  t.after(async () => {
+    await web.maintainer.page.emulateMedia({ colorScheme: null, reducedMotion: null })
+    await owner.scope('request', 'close', '--request', id, '--yes')
+  })
+  await writeFile(join(owner.repo, `internal/${name}.txt`), 'private change\n')
+  await owner.commit('Add private change')
+  await owner.scope('request', 'push')
+  let bundle = process.env.SCOPE_JOURNEY_PRESENTATION_DIR
+  if (!bundle) {
+    bundle = await mkdtemp(join(workspace, 'presentation-'))
+    await writeFile(join(bundle, 'index.html'), '<scope-title/><scope-visual name="result"/>')
+    await writeFile(join(bundle, 'result.html'), `<p>${name}</p>`)
+  }
+  await publishPresentation(owner, bundle)
+  await owner.scope('request', 'submit', '--yes')
+  const { presentation } = await apiFetch(cli.maintainer.token, `${requestApi(id)}/presentation`)
+  const visuals = Object.keys(presentation.visuals)
+  assert.ok(visuals.length, 'Supply an HTML presentation with at least one visual')
+  const { page } = web.maintainer
+  const button = label => page.getByRole('button', { name: label, exact: true })
+  async function checkVisuals() {
+    const errors = page.locator('.scope-visual').getByRole('alert')
+    const controls = visuals.map(visual => button(`Enlarge ${visual}`))
+    for (const control of controls) await control.or(errors).first().waitFor()
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    assert.deepEqual(await errors.allTextContents(), [])
+    for (const [index, visual] of visuals.entries()) {
+      assert.ok(await controls[index].isVisible(), visual)
+      assert.ok(await page.locator(`iframe[title="${visual}"]`).isVisible(), visual)
+    }
+    if (!process.env.SCOPE_JOURNEY_PRESENTATION_DIR) {
+      await page.frameLocator('iframe[title="result"]').getByText(name, { exact: true }).waitFor()
+    }
+    await assertNoHorizontalOverflow(page)
+  }
+  await openRequest(page, id)
+  await checkVisuals()
+  await button('More options').press('Enter')
+  await button('Standard view').press('Enter')
+  await page.locator('.presentation').waitFor({ state: 'detached' })
+  await page.getByRole('heading', { name, exact: true }).waitFor()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
+  await button('More options').press('Enter')
+  await button('Author presentation').press('Enter')
+  await checkVisuals()
+  await openRequest(web.contributor.page, id)
+  await web.contributor.page.getByText('Request not found', { exact: true }).waitFor()
+  assert.equal(await web.contributor.page.locator('.presentation').count(), 0)
 })
 
 async function reviewPrivateMedia(page, requestId) {
@@ -344,7 +408,8 @@ async function reviewPrivateMedia(page, requestId) {
 }
 
 test('signed-in private stack navigation preserves the pin across parent extension and hides names and media from a contributor', async () => {
-  const actor = await cliActor(workspace, { handle: 'dev' })
+  const actor = cli.owner
+  await syncMain(actor)
   const parentName = `journey-stack-parent-${runId}`
   const childName = `journey-stack-child-${runId}`
   const parentTitle = `Private foundation ${runId}`
