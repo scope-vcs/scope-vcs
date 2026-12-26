@@ -7,7 +7,10 @@ use super::{
     native_vcs::{Native, native, owner, requests::revision, upload, upsert},
     *,
 };
-use crate::use_cases::{github, request_checks::checks_view};
+use crate::{
+    background_work::StopSignal,
+    use_cases::{github, request_checks::checks_view},
+};
 use scope_api_contract::routes::{
     repo_request_auto_merge, repo_request_checks, repo_request_merge,
 };
@@ -64,7 +67,9 @@ pub(super) async fn checks(state: &AppState, request_id: &str, bearer: &str) -> 
 
 pub(super) async fn push_pass(state: &AppState, now_unix: u64) -> usize {
     state.check_refreshes.settled().await;
-    github::pushes::push_due_github_branches(state, now_unix)
+    let (_running, stop) = StopSignal::channel();
+    let queue = github::pushes::Queue::default();
+    github::pushes::push_due_github_branches(state, &queue, 0, &stop, || Ok(now_unix))
         .await
         .unwrap()
 }

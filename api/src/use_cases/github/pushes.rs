@@ -1,6 +1,7 @@
 use crate::after_commit::{AfterCommit, Wakeup};
 use crate::{
     auth::random_token,
+    background_work::StopSignal,
     error::ApiError,
     github::{GitHubApp, GitHubPublishFailure, pull_requests::PullRequestCallError},
     persistence::unix_now,
@@ -17,13 +18,18 @@ use scope_domain::{
         GitHubPushState,
     },
 };
+use scope_git_process::ProcessCancellation;
 use scope_postgres::db::{GitHubJobOutcome, GitHubPushStanding};
-use std::path::Path;
+use std::{path::Path, time::Duration};
+use tokio::sync::Mutex;
 
 mod native;
 
+pub(crate) const WORKERS: usize = 4;
 const BATCH_SIZE: usize = 4;
 const LEASE_SECS: u64 = 45 * 60;
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+const INTERRUPTED_MESSAGE: &str = "Scope restarted during this push. It will be sent again.";
 
 pub(in crate::use_cases) enum JobFailure {
     Retry(String),
@@ -84,41 +90,99 @@ pub(in crate::use_cases) fn job_outcome<T>(
     }
 }
 
-pub(crate) async fn push_due_github_branches(
-    state: &AppState,
-    now_unix: u64,
-) -> Result<usize, ApiError> {
-    let requests = state.metadata.requests();
-    let mut claimed = 0;
-    while claimed < BATCH_SIZE {
-        let claim_token =
-            random_token("github_push_claim_", "failed to generate push claim token")?;
-        let Some(push) = requests
-            .claim_due_github_pushes(
-                &claim_token,
-                now_unix,
-                now_unix.saturating_add(LEASE_SECS),
-                1,
-            )
-            .await?
-            .pop()
-        else {
-            break;
-        };
-        claimed += 1;
-        run_claimed_push(state, &push, &claim_token, now_unix).await;
-    }
-    Ok(claimed)
+pub(crate) struct Queue {
+    active: Mutex<[Option<String>; WORKERS]>,
+    pub(crate) shutdown_grace: Duration,
 }
 
-pub(crate) async fn run_claimed_push(
+impl Default for Queue {
+    fn default() -> Self {
+        Self {
+            active: Mutex::default(),
+            shutdown_grace: SHUTDOWN_GRACE,
+        }
+    }
+}
+
+impl Queue {
+    async fn claim(
+        &self,
+        state: &AppState,
+        worker: usize,
+        stop: &StopSignal,
+        clock: impl Fn() -> Result<u64, ApiError>,
+    ) -> Result<Option<(GitHubPush, String, u64)>, ApiError> {
+        let mut active = self.active.lock().await;
+        active[worker] = None;
+        if stop.is_set() {
+            return Ok(None);
+        }
+        let busy = active.iter().flatten().cloned().collect::<Vec<_>>();
+        let claim_token =
+            random_token("github_push_claim_", "failed to generate push claim token")?;
+        let now_unix = clock()?;
+        let lease_until_unix = now_unix.saturating_add(LEASE_SECS);
+        let push = state
+            .metadata
+            .requests()
+            .claim_due_github_pushes(&claim_token, now_unix, lease_until_unix, 1, &busy)
+            .await?
+            .pop();
+        active[worker] = push.as_ref().map(|push| push.repo_id.clone());
+        Ok(push.map(|push| (push, claim_token, now_unix)))
+    }
+}
+
+pub(crate) async fn push_due_github_branches(
+    state: &AppState,
+    queue: &Queue,
+    worker: usize,
+    stop: &StopSignal,
+    clock: impl Fn() -> Result<u64, ApiError>,
+) -> Result<usize, ApiError> {
+    for pushed in 0..BATCH_SIZE {
+        let claimed = queue.claim(state, worker, stop, &clock).await?;
+        let Some((push, claim_token, now_unix)) = claimed else {
+            return Ok(pushed);
+        };
+        let interrupted = async {
+            stop.clone().set().await;
+            tokio::time::sleep(queue.shutdown_grace).await;
+        };
+        run_claimed_push(state, &push, &claim_token, now_unix, interrupted).await;
+    }
+    queue.active.lock().await[worker] = None;
+    state.after_commit([AfterCommit::Wake(Wakeup::GitHubPushes)]);
+    Ok(BATCH_SIZE)
+}
+
+async fn run_claimed_push(
     state: &AppState,
     push: &GitHubPush,
     claim_token: &str,
     now_unix: u64,
+    interrupted: impl Future<Output = ()>,
 ) {
-    let sent = send(state, push, claim_token, now_unix).await;
+    let cancellation = ProcessCancellation::new();
+    let sending = send(state, push, claim_token, now_unix, &cancellation);
+    tokio::pin!(sending);
+    let sent = tokio::select! {
+        sent = &mut sending => sent,
+        () = interrupted => {
+            cancellation.cancel();
+            sending.await
+        }
+    };
     let now_unix = unix_now().map_or(now_unix, |finished| finished.max(now_unix));
+    let sent = match sent {
+        Err(JobFailure::Retry(_) | JobFailure::GiveUp(_)) if cancellation.is_cancelled() => {
+            Err(JobFailure::AwaitingGitHub {
+                error: INTERRUPTED_MESSAGE.to_string(),
+                recheck_at_unix: now_unix,
+            })
+        }
+        sent => sent,
+    };
     let (error, failure) = match sent {
         Ok(()) => (None, None),
         Err(JobFailure::Deferred | JobFailure::Stale) => return,
@@ -261,6 +325,7 @@ async fn send(
     push: &GitHubPush,
     claim_token: &str,
     now_unix: u64,
+    cancellation: &ProcessCancellation,
 ) -> Result<(), JobFailure> {
     let app = state.github.clone().ok_or_else(|| {
         JobFailure::GiveUp("GitHub is not configured on this server.".to_string())
@@ -270,7 +335,9 @@ async fn send(
         ensure_current(state, push, claim_token, false).await?;
         let token = installation_token(&app, destination.installation_id).await?;
         wait_for_pull_requests_based_on(state, &app, push, claim_token, now_unix).await?;
-        let remote = app.push_remote(&destination.github_full_name, &token);
+        let remote = app
+            .push_remote(&destination.github_full_name, &token)
+            .stopped_by(cancellation);
         let git_ref = push.branch.git_ref();
         return crate::git::run_blocking(move || Ok(remote.delete(&git_ref)))
             .await?
@@ -310,7 +377,9 @@ async fn send(
         destination.github_full_name.clone()
     };
     let token = installation_token(&app, destination.installation_id).await?;
-    let remote = app.push_remote(&github_full_name, &token);
+    let remote = app
+        .push_remote(&github_full_name, &token)
+        .stopped_by(cancellation);
     let git_ref = push.branch.git_ref();
     let (check_state, check_push, check_claim) =
         (state.clone(), push.clone(), claim_token.to_string());

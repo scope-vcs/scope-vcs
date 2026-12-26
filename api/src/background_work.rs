@@ -166,7 +166,7 @@ impl BackgroundWork {
         use github::{
             check_results::reconcile_github_checks_once, issue_imports::import_due_github_issues,
             job_logs::read_due_github_job_logs, main_sync::sync_due_github_main,
-            pull_requests::run_due_github_pull_requests, pushes::push_due_github_branches,
+            pull_requests::run_due_github_pull_requests, pushes,
             review_bot_statuses::reconcile_due_review_bot_statuses,
             review_imports::import_due_github_reviews, run_imports::import_due_github_runs,
             webhook_deliveries::process_and_gather_github_deliveries,
@@ -198,7 +198,6 @@ impl BackgroundWork {
             |state| async move { process_and_gather_github_deliveries(&state).await },
         );
         due! {
-            "GitHub push pass", 5, GitHubPushes => push_due_github_branches;
             "GitHub pull request pass", 5, GitHubPullRequests => run_due_github_pull_requests;
             "GitHub run import pass", 10, GitHubRunImports => import_due_github_runs;
             "GitHub issue import pass", 10, GitHubIssueImports => import_due_github_issues;
@@ -207,6 +206,17 @@ impl BackgroundWork {
             "GitHub review bot status pass", 30, GitHubReviewBotStatuses =>
                 reconcile_due_review_bot_statuses;
             "GitHub job read pass", 30, GitHubJobReads => retry_github_workflow_job_reads_once;
+        }
+        let queue = Arc::new(pushes::Queue::default());
+        for worker in 0..pushes::WORKERS {
+            let (stop, queue) = (self.stopping(), queue.clone());
+            let wakeup = Some(Wakeup::GitHubPushes);
+            self.after("GitHub push pass", 5, wakeup, move |state| {
+                let (stop, queue) = (stop.clone(), queue.clone());
+                async move {
+                    pushes::push_due_github_branches(&state, &queue, worker, &stop, unix_now).await
+                }
+            });
         }
         self.after(
             "GitHub job log read pass",

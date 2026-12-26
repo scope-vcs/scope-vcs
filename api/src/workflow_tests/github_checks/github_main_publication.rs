@@ -1,15 +1,16 @@
-use super::super::fake_github::{github_api, github_json};
+use super::super::fake_github::{connect_repository, github_api, github_json};
 use super::super::native_vcs::{
     member,
     requests::{KEY, repo_uri},
 };
 use super::carrier_pull_requests::{opted_in_request, pull_request_pass};
 use super::*;
-use crate::use_cases::github::pull_requests::run_due_github_pull_requests;
+use crate::use_cases::github::{pull_requests::run_due_github_pull_requests, pushes};
 use scope_domain::{
     github::connection::MAIN_WITHHELD_MESSAGE,
-    requests::{GITHUB_MAIN_DIVERGED_MESSAGE, GITHUB_MERGE_PENDING_MESSAGE},
+    requests::{GITHUB_MAIN_DIVERGED_MESSAGE, GITHUB_MERGE_PENDING_MESSAGE, GitHubPushState},
 };
+use std::{io::Write as _, os::unix::fs::PermissionsExt as _, time::Duration};
 
 const LATER: u64 = 24 * 60 * 60;
 
@@ -389,6 +390,128 @@ async fn squashed_publication_includes_each_reviewed_head_since_the_last_anchor(
         github_file(fake, "main", "other.txt").as_deref(),
         Some("other")
     );
+}
+
+struct HeldPushes {
+    hook: PathBuf,
+    reached: tokio::sync::oneshot::Receiver<fs::File>,
+}
+
+impl HeldPushes {
+    fn new(fake: &FakeGitHub) -> Self {
+        let repository = fake.repository_path();
+        let gate = repository.join("gate");
+        let made = std::process::Command::new("mkfifo").arg(&gate).status();
+        assert!(made.unwrap().success());
+        let hook = repository.join("hooks/pre-receive");
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        let script = format!("#!/bin/sh\ncat '{}' >/dev/null\n", gate.display());
+        fs::write(&hook, script).unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        let (sender, reached) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || sender.send(fs::File::create(gate).unwrap()));
+        Self { hook, reached }
+    }
+
+    async fn reached(self) -> fs::File {
+        let gate = tokio::time::timeout(Duration::from_secs(30), self.reached).await;
+        fs::remove_file(self.hook).unwrap();
+        gate.expect("a push reaches GitHub").unwrap()
+    }
+}
+
+fn spawn_pass(
+    state: &AppState,
+    queue: &Arc<pushes::Queue>,
+    worker: usize,
+    stop: &StopSignal,
+) -> tokio::task::JoinHandle<usize> {
+    let (state, queue, stop) = (state.clone(), queue.clone(), stop.clone());
+    tokio::spawn(async move {
+        pushes::push_due_github_branches(&state, &queue, worker, &stop, || Ok(unix_now()))
+            .await
+            .unwrap()
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_push_cut_off_by_a_shutdown_is_sent_by_the_next_server_once_its_git_is_dead() {
+    let main = scope_main().await;
+    let (state, fake) = (&main.state, &main.fake);
+    set_publication(state, true).ok().await;
+    main.push("cut off\n").await;
+    let next_server = state.replica_for_tests();
+
+    let mut queue = pushes::Queue::default();
+    queue.shutdown_grace = Duration::ZERO;
+    let (stop, stopping) = StopSignal::channel();
+    let held = HeldPushes::new(fake);
+    let cut_off = spawn_pass(state, &Arc::new(queue), 0, &stopping);
+    let mut gate = held.reached().await;
+    assert_eq!(push_pass(&next_server, unix_now()).await, 0);
+
+    stop.send_replace(true);
+    assert_eq!(cut_off.await.unwrap(), 1);
+    let unread = gate.write_all(b"alive?").unwrap_err();
+    assert_eq!(unread.kind(), std::io::ErrorKind::BrokenPipe);
+    let repositories = state.metadata.repositories();
+    let push = repositories.latest_github_main_push(TEST_REPO_ID).await;
+    let push = push.unwrap().unwrap();
+    assert_eq!((push.state, push.attempts), (GitHubPushState::Queued, 0));
+    assert_eq!(fake.branch_head("main"), None);
+
+    let next_check = push.updated_at_unix + 1;
+    assert_eq!(push_pass(&next_server, next_check).await, 1);
+    assert_eq!(main.github_readme().as_deref(), Some("cut off\n"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_push_github_is_slow_to_take_holds_up_only_its_own_repository() {
+    let slow = owner_request(&[REQUIRED_CHECK]).await;
+    let (state, fake) = (&slow.state, &slow.fake);
+    set_publication(state, true).ok().await;
+
+    let name = serde_json::json!({ "name": "other" });
+    state.post("/v1/repos", &owner(), name).ok().await;
+    let other = find_repo(state, TEST_REPO_OWNER, "other").await.unwrap();
+    let commit = crate::vcs::seed::SeedCommit {
+        id: "other-initial",
+        message: "other initial",
+        occurred_at_unix: 1,
+    };
+    crate::vcs::seed::commit_main(state, &other, commit, &[("/README.md", "other\n")])
+        .await
+        .unwrap();
+    let github = (GITHUB_REPOSITORY_ID + 1, "octo/other");
+    fake.create_repository(github.1);
+    let listed = (INSTALLATION_ID, github_repository(github.0, github.1));
+    fake.installation_repositories.lock().unwrap().push(listed);
+    connect_repository(state, &other.record.id, github, 0).await;
+
+    let queue = Arc::new(pushes::Queue::default());
+    let (stop, stopping) = StopSignal::channel();
+    let pass = |worker| spawn_pass(state, &queue, worker, &stopping);
+    let held = HeldPushes::new(fake);
+    let slow_pass = pass(0);
+    let gate = held.reached().await;
+
+    let publication = format!("/v1/repos/{}/github/main-publication", other.record.id);
+    let enabled = serde_json::json!({ "enabled": true });
+    state.put(publication, &owner(), enabled).ok().await;
+    assert_eq!(pass(1).await.unwrap(), 1);
+    assert!(fake.branch_head_of(github.1, "main").is_some());
+    let arrived = || {
+        let branches = [fake.branch_head("main"), fake.branch_head(&slow.branch())];
+        branches.into_iter().flatten().count()
+    };
+    assert_eq!(arrived(), 0);
+
+    stop.send_replace(true);
+    drop(gate);
+    assert_eq!(slow_pass.await.unwrap(), 1);
+    assert_eq!(arrived(), 1);
+    assert_eq!(push_pass(state, unix_now()).await, 1);
+    assert_eq!(arrived(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

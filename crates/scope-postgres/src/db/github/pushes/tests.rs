@@ -1,7 +1,9 @@
 use super::queue_github_push_for_tests as queue_github_push;
 use super::*;
 use crate::db::{
-    github::pull_requests::tests::oid, locks::in_transaction, requests::tests::postgres_store,
+    github::pull_requests::tests::oid,
+    locks::{backend_pid, in_transaction},
+    requests::tests::postgres_store,
 };
 use scope_domain::requests::GitHubPushState;
 use sea_orm::DatabaseConnection;
@@ -59,7 +61,7 @@ async fn a_branch_is_pushed_by_one_claim_at_a_time_and_the_newest_push_wins() {
     queue(db, "req_2", Some('c'), t).await;
 
     let first = requests
-        .claim_due_github_pushes("claim_1", t, t + 100, 10)
+        .claim_due_github_pushes("claim_1", t, t + 100, 10, &[])
         .await
         .unwrap();
     assert_eq!(first.len(), 2);
@@ -76,7 +78,7 @@ async fn a_branch_is_pushed_by_one_claim_at_a_time_and_the_newest_push_wins() {
     queue(db, "req_1", Some('b'), t + 1).await;
     assert!(
         requests
-            .claim_due_github_pushes("claim_2", t + 1, t + 100, 10)
+            .claim_due_github_pushes("claim_2", t + 1, t + 100, 10, &[])
             .await
             .unwrap()
             .is_empty()
@@ -106,7 +108,7 @@ async fn a_branch_is_pushed_by_one_claim_at_a_time_and_the_newest_push_wins() {
     );
 
     let next = requests
-        .claim_due_github_pushes("claim_3", t + 2, t + 100, 10)
+        .claim_due_github_pushes("claim_3", t + 2, t + 100, 10, &[])
         .await
         .unwrap();
     assert_eq!(next.len(), 1);
@@ -118,6 +120,70 @@ async fn a_branch_is_pushed_by_one_claim_at_a_time_and_the_newest_push_wins() {
             .unwrap(),
         next[0]
     );
+}
+
+#[tokio::test]
+async fn two_servers_that_race_for_one_push_never_both_get_it() {
+    let store = postgres_store();
+    let requests = store.requests();
+    let db = store.db.as_ref();
+    let t = now();
+    queue(db, "req_1", Some('a'), t).await;
+
+    let blocker = db.begin().await.unwrap();
+    lock_repository(&blocker, REPO, RepositoryLock::Lifecycle)
+        .await
+        .unwrap();
+    let blocker_pid = backend_pid(&blocker).await;
+    let release = async {
+        let both_waiting = async {
+            let waiting = "SELECT count(*) AS waiting FROM pg_stat_activity
+                WHERE $1 = ANY(pg_blocking_pids(pid))";
+            loop {
+                let row = db.pg_one(waiting, [blocker_pid.into()]).await.unwrap();
+                if row.unwrap().col::<i64>("waiting").unwrap() == 2 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(60), both_waiting)
+            .await
+            .unwrap();
+        blocker.commit().await.unwrap();
+    };
+    let claim = |token| requests.claim_due_github_pushes(token, t, t + 100, 1, &[]);
+    let (first, second, ()) = tokio::join!(claim("server_1"), claim("server_2"), release);
+    assert_eq!(first.unwrap().len() + second.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_busy_repositorys_backlog_does_not_hide_another_repositorys_push() {
+    let store = postgres_store();
+    let requests = store.requests();
+    let db = store.db.as_ref();
+    let t = now();
+    queue(db, "req_1", Some('a'), t).await;
+    queue(db, "req_2", Some('b'), t).await;
+    let branch = GitHubBranch::Request("req_3".into());
+    let target = oid('c');
+    queue_github_push(
+        db,
+        "owner/other",
+        &branch,
+        Some(&target),
+        &destination(),
+        t + 1,
+    )
+    .await
+    .unwrap();
+
+    let claimed = requests
+        .claim_due_github_pushes("claim_1", t + 1, t + 100, 1, &[REPO.to_string()])
+        .await
+        .unwrap();
+    let repos = claimed.iter().map(|push| push.repo_id.as_str());
+    assert_eq!(repos.collect::<Vec<_>>(), ["owner/other"]);
 }
 
 #[tokio::test]
@@ -138,7 +204,7 @@ async fn only_a_branch_scope_pushed_is_deleted_from_where_it_was_pushed_and_only
 
     queue(db, "req_1", Some('a'), t).await;
     let pushing = requests
-        .claim_due_github_pushes("push", t, t + 100, 10)
+        .claim_due_github_pushes("push", t, t + 100, 10, &[])
         .await
         .unwrap()
         .remove(0);
@@ -167,7 +233,7 @@ async fn only_a_branch_scope_pushed_is_deleted_from_where_it_was_pushed_and_only
         .await
         .unwrap();
     let running = requests
-        .claim_due_github_pushes("claim", t + 2, t + 100, 10)
+        .claim_due_github_pushes("claim", t + 2, t + 100, 10, &[])
         .await
         .unwrap();
     assert_eq!(
