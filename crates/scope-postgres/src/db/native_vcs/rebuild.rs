@@ -4,6 +4,7 @@ use super::{
     commit::{NativeCommit, commit_zones, fence_repository, lock_repository, publish_objects},
     github_sync::main_position,
     manifests::{ManifestEdit, edit_manifest},
+    request_tips::forget_every_request_tip,
 };
 use crate::db::{
     dependency_analysis::enqueue_current_dependency_analysis,
@@ -124,6 +125,7 @@ impl NativeVcsStore {
             ],
         )
         .await?;
+        forget_every_request_tip(&*tx, (target.0, target.1)).await?;
         if !heads.is_empty() || decision.is_some() {
             tx.pg_exec(
                 "UPDATE scope_repositories

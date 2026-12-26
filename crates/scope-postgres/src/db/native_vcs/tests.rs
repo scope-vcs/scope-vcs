@@ -937,3 +937,32 @@ async fn visibility_policy_change_leaves_the_repository_row_free_for_a_push() {
     );
     updated.unwrap();
 }
+
+#[tokio::test]
+async fn saving_request_commits_gives_up_instead_of_queueing_behind_a_push() {
+    use sea_orm::TransactionTrait;
+
+    let store = store_with_repo().await;
+    let vcs = store.native_vcs();
+    let push = store.db.begin().await.unwrap();
+    commit::lock_repository(&push, REPO).await.unwrap();
+    let digest = scope_vcs::policy_digest(&repo_config());
+    let scope = NativeRequestTipScope {
+        repo_id: REPO,
+        incarnation_id: INCARNATION,
+        view_id: "private",
+        policy_digest: &digest,
+    };
+    let saved = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        vcs.record_request_git_tips(scope, Vec::new()),
+    )
+    .await
+    .expect("a save must not wait for the push to finish");
+    let error = saved.unwrap_err().to_string();
+    assert!(error.contains("lock timeout"), "{error}");
+    push.commit().await.unwrap();
+    vcs.record_request_git_tips(scope, Vec::new())
+        .await
+        .unwrap();
+}

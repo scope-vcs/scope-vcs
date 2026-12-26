@@ -446,15 +446,18 @@ async fn exported_read(
         let every = request_tips(state, repo, viewer, &RequestRefs::Every).await?;
         git_export::narrowed(state, repo, every, (&wants, &haves)).await?
     };
-    if reach == HistoryReach::Full {
-        return git_export::export_full_history(state, repo, &tips, &haves).await;
-    }
-    let history = match (reach, fetched.is_empty()) {
-        (HistoryReach::RecentFirst, _) => History::Listed,
-        (_, true) => History::Recent(&haves),
-        (_, false) => History::Since(&haves),
+    let exported = if reach == HistoryReach::Full {
+        git_export::export_full_history(state, repo, &tips, &haves).await?
+    } else {
+        let history = match (reach, fetched.is_empty()) {
+            (HistoryReach::RecentFirst, _) => History::Listed,
+            (_, true) => History::Recent(&haves),
+            (_, false) => History::Since(&haves),
+        };
+        git_export::export_recorded(state, repo, &tips, history).await?
     };
-    git_export::export_recorded(state, repo, &tips, history).await
+    git_export::forget_unfetchable(state, repo, &wants, &exported).await;
+    Ok(exported)
 }
 
 pub(crate) async fn list_for_push(

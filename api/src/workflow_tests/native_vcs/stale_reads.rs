@@ -4,7 +4,7 @@ use crate::{
     http::responses::HistoryFeed,
     use_cases::request_revision_list::{RequestDiffRange, RequestRevisionSelection},
     vcs::{
-        BlobPacks, SlabReads,
+        BlobPacks, SlabReads, TipIndex,
         git_bridge::{self, GitRead, HistoryReach, NativeGitReader, RequestRefs},
         request_reads,
         web::{self, WebRepo},
@@ -13,7 +13,7 @@ use crate::{
 use axum::body::Bytes;
 use scope_postgres::db::{
     CreateRepositoryCommand, NativeAnchorScope, NativeAnchorTarget, NativeGitAnchor,
-    native_state_key, scope_user_id_for_auth_identity,
+    NativeRequestGitTip, NativeRequestTipScope, native_state_key, scope_user_id_for_auth_identity,
 };
 use scope_storage::{BackendError, MultipartUpload, ObjectBackend, RemoteReader, UploadedPart};
 
@@ -386,6 +386,28 @@ impl Native {
         );
         self.sql(&held).await;
     }
+
+    async fn current_policy(&self) -> String {
+        let opened = self.open("private", &owner()).await;
+        opened.policy_digest.unwrap()
+    }
+
+    async fn drafted_request(&self) -> String {
+        let id = self.start_request_id(&owner(), "draft", "private").await;
+        let files: &[(&str, &[u8])] = &[("/draft", b"draft\n")];
+        let revised = self.revise_files(("private", &owner()), &id, files).await;
+        revised.revision_id
+    }
+
+    async fn saved_tips(
+        &self,
+        scope: NativeRequestTipScope<'_>,
+        revision_id: &str,
+    ) -> Vec<NativeRequestGitTip> {
+        let vcs = self.state.metadata.native_vcs();
+        let saved = vcs.request_git_tips(scope, vec![revision_id.to_string()]);
+        saved.await.unwrap()
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -431,6 +453,84 @@ async fn unfinished_git_reads_leave_the_recreated_repositorys_commits_alone() {
     let repaired = git_bridge::export_for_read(&native.state, &current.git, clone()).await;
     assert!(repaired.is_ok());
     assert_eq!(native.recorded_commits(&new).await, kept);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_recreated_repository_never_lists_or_serves_the_old_ones_request_commits() {
+    let native = native().await;
+    let owner_id = test_owner_id();
+    native.seed_files().await;
+    let old_revision = native.drafted_request().await;
+    let policy = native.current_policy().await;
+    let stale = native.decide(Some(&owner_id), "private").await;
+    let list = || GitRead::List(RequestRefs::Every);
+    let listed = git_bridge::export_for_read(&native.state, &stale.git, list()).await;
+    let old_commit = listed.ok().unwrap().ref_heads["refs/requests/draft"].clone();
+    let old = native.incarnation().await;
+    let old_scope = NativeRequestTipScope {
+        repo_id: TEST_REPO_ID,
+        incarnation_id: &old,
+        view_id: "private",
+        policy_digest: &policy,
+    };
+    let saved = native.saved_tips(old_scope, &old_revision).await;
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].git_oid, old_commit);
+
+    native.recreate("public", SAME_RULES).await;
+    assert_eq!(native.current_policy().await, policy);
+    assert!(native.saved_tips(old_scope, &old_revision).await.is_empty());
+    let revision = native.drafted_request().await;
+    let late = NativeRequestGitTip {
+        revision_id: revision.clone(),
+        ..saved[0].clone()
+    };
+    let vcs = native.state.metadata.native_vcs();
+    let written = vcs.record_request_git_tips(old_scope, vec![late.clone()]);
+    written.await.unwrap();
+    assert!(native.saved_tips(old_scope, &revision).await.is_empty());
+
+    let kept_from_the_old_repository = format!(
+        "INSERT INTO scope_vcs_request_git_tips
+         (repo_id, incarnation_id, view_id, policy_digest, revision_id, git_oid, parent_oid,
+          tree_oid)
+         VALUES ('{TEST_REPO_ID}', '{old}', 'private', '{policy}', '{revision}', '{}', '{}', '{}')",
+        late.git_oid, late.parent_oid, late.tree_oid,
+    );
+    native.sql(&kept_from_the_old_repository).await;
+    let new = native.incarnation().await;
+    let new_scope = NativeRequestTipScope {
+        incarnation_id: &new,
+        ..old_scope
+    };
+    assert!(native.saved_tips(new_scope, &revision).await.is_empty());
+    let found = vcs.request_git_tip_by_oid(new_scope, &old_commit);
+    assert!(found.await.unwrap().is_none());
+    let mut restarted = native.state.clone();
+    restarted.request_tips = Arc::new(TipIndex::default());
+    let fetch_old = || GitRead::Fetch {
+        wants: [old_commit.clone()].into(),
+        anchor_hints: Default::default(),
+        fetched: Vec::new(),
+        negotiation: None,
+        reach: HistoryReach::Recent,
+    };
+    let current = native.decide(Some(&owner_id), "private").await;
+    for state in [&native.state, &restarted] {
+        for read in [list(), fetch_old()] {
+            let refused = git_bridge::export_for_read(state, &stale.git, read).await;
+            assert_eq!(refused.err().unwrap().kind, ErrorKind::NotFound);
+        }
+        for read in [list(), fetch_old()] {
+            let served = git_bridge::export_for_read(state, &current.git, read).await;
+            let served = served.ok().unwrap();
+            assert!(!served.ref_heads.values().any(|oid| *oid == old_commit));
+            assert!(!served.commit_seqs.contains_key(&old_commit));
+        }
+    }
+    let saved = native.saved_tips(new_scope, &revision).await;
+    assert_eq!(saved.len(), 1);
+    assert_ne!(saved[0].git_oid, old_commit);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

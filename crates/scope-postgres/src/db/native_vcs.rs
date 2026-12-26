@@ -13,6 +13,7 @@ mod object_rows;
 mod reads;
 mod rebuild;
 mod replacement;
+mod request_tips;
 mod requests;
 mod retention;
 mod rotation;
@@ -48,6 +49,7 @@ pub use reads::{
 };
 pub(super) use rebuild::release_request_objects;
 pub use replacement::NativeSlabReplacement;
+pub use request_tips::{NativeRequestGitTip, NativeRequestTipScope};
 pub(super) use requests::{
     Frontier, REPOSITORY_FRONTIERS_JSON, frontier_oid, frontiers_from_json,
     latest_request_revision, lineage_contains, main_oid, mains_from_frontiers,

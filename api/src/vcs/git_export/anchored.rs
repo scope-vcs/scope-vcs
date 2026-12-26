@@ -1,7 +1,8 @@
 use super::{
     Anchor, Anchors, BARE_REPO, Chain, ExportedRepo, MAIN_GIT_REF, MAX_EXPORT_CHANGES, MainAnchor,
     MainNegotiation, RequestTip, ZoneSeqs, commit_objects, export, fast_import, refs_conflict,
-    repo_dir, stack_depth, tip_index::TipParents,
+    repo_dir, stack_depth,
+    tip_index::{self, TipParents},
 };
 use super::{History, window::export_onto};
 use crate::{
@@ -270,7 +271,7 @@ async fn known_tips(
         base_oids,
         commits: BTreeMap::new(),
     };
-    known.commits = state.request_tips.resolve(&known.parents(repo), tips);
+    known.commits = tip_index::resolve(state, &known.parents(repo), tips).await?;
     Ok(known)
 }
 
@@ -343,12 +344,12 @@ async fn remember_tips(
         commit_objects(&path, &oids, timeout)
     })
     .await?;
-    for ((tip, oid), object) in built.into_iter().zip(objects) {
-        let commit = Anchor { oid, object };
-        state
-            .request_tips
-            .remember(&known.parents(repo), tip, commit);
-    }
+    let commits = built
+        .into_iter()
+        .zip(objects)
+        .map(|((tip, oid), object)| (tip, Anchor { oid, object }))
+        .collect();
+    tip_index::remember(state, &known.parents(repo), commits).await;
     Ok(())
 }
 
@@ -384,7 +385,7 @@ async fn listed(
     let mut building = None;
     if known.missing(&tips).len() > MAX_PARALLEL_TIP_BUILD {
         building = Some(lock.lock().await);
-        known.commits = state.request_tips.resolve(&known.parents(repo), &tips);
+        known.commits = tip_index::resolve(state, &known.parents(repo), &tips).await?;
     }
     let unknown = known.missing(&tips);
     if unknown.is_empty() {
@@ -409,18 +410,27 @@ async fn listed(
     if rest.is_empty() {
         return Ok(Listed::Exported(exported));
     }
+    let exportable = exported
+        .request_tips
+        .keys()
+        .cloned()
+        .collect::<BTreeSet<_>>();
     drop(exported);
     let tips = built.into_iter().chain(rest).collect::<Vec<_>>();
     let known = known_tips(state, repo, &tips, &[]).await?;
-    let listed = listing(&tips, &known.commits);
-    Ok(
-        match current_refs(state, repo, &known.found, listed).await? {
-            Some(current) => Listed::Current(current),
-            None => {
-                Listed::Exported(export_recorded(state, repo, &tips, History::Recent(&[])).await?)
-            }
-        },
-    )
+    let unanchored = known
+        .missing(&tips)
+        .iter()
+        .any(|id| exportable.contains(id));
+    if !unanchored {
+        let listed = listing(&tips, &known.commits);
+        if let Some(current) = current_refs(state, repo, &known.found, listed).await? {
+            return Ok(Listed::Current(current));
+        }
+    }
+    Ok(Listed::Exported(
+        export_recorded(state, repo, &tips, History::Recent(&[])).await?,
+    ))
 }
 
 pub(in crate::vcs) async fn export_recorded(
@@ -499,7 +509,7 @@ async fn restore_listed(
     tips: &mut [RequestTip],
     oid: &str,
 ) -> Result<Option<String>, ApiError> {
-    let Some(listed) = state.request_tips.listed(repo, oid) else {
+    let Some(listed) = tip_index::listed(state, repo, oid).await? else {
         return Ok(None);
     };
     let Some(tip) = tips

@@ -1,7 +1,7 @@
 use super::{
-    Content, Edit, ExportedRepo, Planned, RequestTip, fast_import,
+    Edit, ExportedRepo, RequestTip, fast_import,
     plan::{edit, visible_edits},
-    tip_index::TipParents,
+    tip_index::{self, TipParents},
 };
 use crate::{error::ApiError, state::AppState, vcs::access::NativeRepo};
 use scope_domain::policy::ScopePath;
@@ -55,20 +55,12 @@ pub(in crate::vcs) async fn remember_pushed(
         .into_iter()
         .map(|(id, user)| (id, user.handle))
         .collect::<BTreeMap<_, _>>();
-    let commit = Planned {
-        git_ref: tip.git_ref.clone(),
-        parent: None,
-        author: handles.get(&tip.author_id).cloned().unwrap_or_default(),
-        time: tip.created_at(),
-        message: tip.revision.message.clone(),
-        content: Content::Edits(Vec::new()),
-    };
-    let commit = fast_import::commit_anchor(&commit, parent_oid, &pushed.tree);
     let parents = TipParents {
         repo,
         handles: &handles,
         base_oids: &BTreeMap::new(),
     };
-    state.request_tips.remember(&parents, tip, commit);
+    let commit = parents.commit(tip, parent_oid, &pushed.tree);
+    tip_index::remember(state, &parents, vec![(tip, commit)]).await;
     Ok(())
 }

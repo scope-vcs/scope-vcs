@@ -8,7 +8,7 @@ use sea_orm::{ConnectionTrait, QueryResult, TransactionTrait, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 const RETIRED_VIEW_SUFFIX: &str = "/retired";
-const CURRENT_REPOSITORY: &str = "SELECT id FROM scope_repositories
+pub(super) const CURRENT_REPOSITORY: &str = "SELECT id FROM scope_repositories
      WHERE id = $1 AND incarnation_id = $2 FOR KEY SHARE";
 
 pub type NativeZoneSeqs = BTreeMap<ZoneId, u64>;

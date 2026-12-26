@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    request_tips::{request_oid, restarted},
+    *,
+};
 use crate::vcs::git_bridge::{
     ExportedRepo, GitRead, HistoryReach, NativeGitReader, export_for_read,
 };
@@ -379,4 +382,106 @@ async fn fetching_every_request_branch_leaves_out_a_draft_too_large_to_send() {
     let main = bridge.remote_main("private", &owner).await;
     let caught_up = ["rev-parse", "origin/main"];
     assert_eq!(bridge.ok("mate", None, &caught_up).await, main);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn saved_request_commits_keep_their_parent_when_a_restart_meets_a_shortened_history() {
+    let bridge = ViewRepo::serve(native().await).await;
+    let owner = owner();
+    let native = &bridge.native;
+    let mine = ("private", owner.as_str());
+    bridge.train(0..=0, true).await;
+    let mut bases = BTreeMap::new();
+    let early = native.start_request_id(&owner, "early", "private").await;
+    let edit: [(&str, &[u8]); 1] = [("/early", b"one\n")];
+    native.revise_files(mine, &early, &edit).await;
+    let child = bridge.start_stacked_on(&early, "child").await;
+    let edit: [(&str, &[u8]); 1] = [("/child", b"child\n")];
+    native.revise_files(mine, &child, &edit).await;
+    bases.insert("early", bridge.remote_main("private", &owner).await);
+    bridge.clone_ok("private", Some(&owner), "mate").await;
+    bridge.listed(Some(&owner), "private").await;
+
+    let mut last = String::new();
+    for (round, versions) in [1..=8, 9..=10, 11..=14].into_iter().enumerate() {
+        bridge.train(versions, true).await;
+        let name = ["mid", "late", "newest"][round];
+        native.start_request_id(&owner, name, "private").await;
+        bridge.clone_ok("private", Some(&owner), name).await;
+        bridge.commit(name, &[(name, "mine\n")], "Mine").await;
+        let refspec = format!("HEAD:refs/requests/{name}");
+        bridge.push_ok(name, &owner, "private", &refspec).await;
+        let main = bridge.remote_main("private", &owner).await;
+        bases.insert(name, main);
+        let built = bridge.listed(Some(&owner), "private").await;
+        for line in last.lines().filter(|line| line.contains("refs/requests/")) {
+            assert!(built.contains(line), "{line} moved in {built}");
+        }
+
+        let after = ViewRepo::serve(Native::of(restarted(bridge.state()))).await;
+        assert_eq!(after.listed(Some(&owner), "private").await, built);
+        assert_eq!(bridge.rebuilt(Some(&owner), "private").await, built);
+        after.clone_ok("private", Some(&owner), "fresh").await;
+        assert!(after.commits("fresh").await < [9, 11, 15][round]);
+        let url = after.url("private");
+        let every = "+refs/requests/*:refs/remotes/scope/*";
+        let fetch = ["fetch", "--quiet", "--update-shallow", &url, every];
+        after.ok("fresh", Some(&owner), &fetch).await;
+        let own = bases.keys().copied().chain(["child"]);
+        for name in own {
+            let tip = after
+                .ok("fresh", None, &["rev-parse", &format!("scope/{name}")])
+                .await;
+            assert_eq!(tip, request_oid(&built, name), "{name}");
+            let parent = after
+                .ok("fresh", None, &["rev-parse", &format!("scope/{name}^")])
+                .await;
+            let base = bases.get(name).cloned();
+            assert_eq!(
+                parent,
+                base.unwrap_or_else(|| request_oid(&built, "early")),
+                "{name}"
+            );
+            let changed = [
+                "diff",
+                "--name-only",
+                &format!("scope/{name}^"),
+                &format!("scope/{name}"),
+            ];
+            assert_eq!(after.ok("fresh", None, &changed).await, name);
+        }
+        last = built;
+    }
+
+    let old = request_oid(&last, "early");
+    let edit: [(&str, &[u8]); 1] = [("/early", b"two\n")];
+    native.revise_files(mine, &early, &edit).await;
+    let after = ViewRepo::serve(Native::of(restarted(bridge.state()))).await;
+    after.clone_ok("private", Some(&owner), "work").await;
+    let url = after.url("private");
+    after
+        .ok("work", Some(&owner), &["fetch", "--quiet", &url, &old])
+        .await;
+    let kept = after
+        .ok("work", None, &["rev-parse", "FETCH_HEAD", "FETCH_HEAD^"])
+        .await;
+    assert_eq!(kept, format!("{old}\n{}", bases["early"]));
+    let shown = after.ok("work", None, &["show", "FETCH_HEAD:early"]).await;
+    assert_eq!(shown, "one");
+
+    let after = ViewRepo::serve(Native::of(restarted(bridge.state()))).await;
+    after.clone_ok("private", Some(&owner), "push").await;
+    after.commit("push", &[("newest", "two\n")], "Two").await;
+    after
+        .push_ok("push", &owner, "private", "+HEAD:refs/requests/newest")
+        .await;
+    let listed = after.listed(Some(&owner), "private").await;
+    assert_eq!(listed, bridge.rebuilt(Some(&owner), "private").await);
+    let caught_up = ["pull", "--quiet"];
+    let behind = bridge.git("mate", Some(&owner), &caught_up).await;
+    assert!(
+        text(&behind).contains("too far behind"),
+        "{}",
+        text(&behind)
+    );
 }
