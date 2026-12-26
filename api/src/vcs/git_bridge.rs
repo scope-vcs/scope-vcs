@@ -74,6 +74,10 @@ impl NativeGitPusher {
     pub(crate) fn awaits_first_push(&self) -> bool {
         self.awaits_first_push
     }
+
+    pub(crate) fn repo_id(&self) -> &str {
+        &self.repo.repo_id
+    }
 }
 
 pub(crate) struct GitPushChange {

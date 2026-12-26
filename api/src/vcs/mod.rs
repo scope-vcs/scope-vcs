@@ -397,7 +397,10 @@ async fn apply(
     respond(
         async {
             let writer = writer(&state, &headers, target).await?;
-            let _permit = state.runtime_budgets.admit_native_vcs_write().await?;
+            let _permit = state
+                .runtime_budgets
+                .admit_push(&writer.repo.repo_id)
+                .await?;
             let request = read_upload_body(&headers, body).await?;
             write::apply(&state, writer, request).await
         }
@@ -416,7 +419,10 @@ async fn request_revision(
             let view = target_view(&view)?;
             let author =
                 request_write_access(&state, &headers, (&owner, &repo, &view), &request_id).await?;
-            let _permit = state.runtime_budgets.admit_native_vcs_write().await?;
+            let _permit = state
+                .runtime_budgets
+                .admit_push(&author.repo.repo_id)
+                .await?;
             let request = read_upload_body(&headers, body).await?;
             requests::upload_revision(
                 &state,

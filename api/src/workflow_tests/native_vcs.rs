@@ -9,6 +9,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 mod archive;
 mod backends;
+mod busy_repository;
 mod checkout;
 mod dependencies;
 mod git_bridge;
