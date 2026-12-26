@@ -1,6 +1,10 @@
 import { useHydrated } from '@/lib/use-hydrated'
 import DOMPurify from 'dompurify'
-import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { sourceBlocks } from './source-blocks'
+
+const NEVER_IDLE_PAGE_WAIT_MS = 100
+const NO_IDLE_CALLBACK_WAIT_MS = 32
 
 export function mountPrerenderedCode(container: HTMLElement, html: string) {
   const fragment = DOMPurify.sanitize(html, {
@@ -25,13 +29,56 @@ export function CodeSourceView({
   highlightedHtml: string | null
   source: string
 }) {
-  return highlightedHtml === null ? (
+  return highlightedHtml === null
+    ? <PlainCode source={source} />
+    : <PrerenderedCode html={highlightedHtml} source={source} />
+}
+
+function PlainCode({ source }: { source: string }) {
+  const codeRef = useRef<HTMLElement>(null)
+  const blocks = useMemo(() => sourceBlocks(source), [source])
+  const long = blocks.length > 1
+
+  useLayoutEffect(() => codeRef.current && long ? layOutSkippedBlocksWhenIdle(codeRef.current) : undefined, [blocks, long])
+
+  return (
     <pre className="min-h-full overflow-x-auto bg-background p-5 font-mono text-xs leading-5 whitespace-pre text-foreground sm:p-7">
-      <code>{source}</code>
+      <code className={long ? 'block w-max min-w-full' : undefined} ref={codeRef}>
+        {blocks.map((block) => (
+          <span
+            className={long ? 'block w-max [content-visibility:auto]' : undefined}
+            key={block.start}
+            style={long ? { containIntrinsicBlockSize: `auto calc(${block.lineCount} * 1lh)` } : undefined}
+          >
+            {block.text}
+          </span>
+        ))}
+      </code>
     </pre>
-  ) : (
-    <PrerenderedCode html={highlightedHtml} source={source} />
   )
+}
+
+function layOutSkippedBlocksWhenIdle(code: HTMLElement) {
+  const blocks = [...code.children] as HTMLElement[]
+  const lastBlockForSafariSelectAll = blocks.slice(-1)
+  const waiting = [...blocks.slice(0, -1).reverse(), ...lastBlockForSafariSelectAll]
+  let stopped = false
+  const showNext = () => {
+    const block = stopped ? undefined : waiting.pop()
+    if (!block) return
+    block.style.contentVisibility = 'visible'
+    whenIdle(showNext)
+  }
+  whenIdle(showNext)
+  return () => {
+    stopped = true
+    for (const block of blocks) block.style.contentVisibility = ''
+  }
+}
+
+function whenIdle(task: () => void) {
+  if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(task, { timeout: NEVER_IDLE_PAGE_WAIT_MS })
+  else window.setTimeout(task, NO_IDLE_CALLBACK_WAIT_MS)
 }
 
 function PrerenderedCode({ html, source }: { html: string; source: string }) {
