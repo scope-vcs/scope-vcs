@@ -11,9 +11,9 @@ const GIT_PROTOCOL_HEADER: &str = "git-protocol";
 const LS_REFS_COMMAND: &[u8] = b"command=ls-refs";
 const FETCH_COMMAND: &[u8] = b"command=fetch";
 const REF_PREFIX: &[u8] = b"ref-prefix ";
-const DEEPEN: &[u8] = b"deepen";
+pub(super) const DEEPEN: &[u8] = b"deepen";
 const MAX_ANCHOR_HINTS: usize = 1024;
-const MAX_NEGOTIATION_HAVES: usize = 4096;
+pub(super) const MAX_NEGOTIATION_HAVES: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GitProtocol {

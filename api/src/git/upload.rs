@@ -28,7 +28,9 @@ use scope_git_process::run_with_stdout;
 use scope_postgres::db::GitReadSource;
 use std::{io::Read, path::Path as FsPath, process::Command, sync::OnceLock, time::Duration};
 mod protocol;
+mod skipped_refs;
 pub(crate) use protocol::GitProtocol;
+pub(crate) use skipped_refs::skipped_refs_notice;
 
 pub(crate) fn partial_history_notice(reach: HistoryReach) -> Option<&'static str> {
     match reach {
