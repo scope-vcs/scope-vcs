@@ -1,8 +1,8 @@
 use crate::support::{ManifestHistory, delete, manifest, partner_config, path, upsert, view};
 use scope_domain::policy::ScopePath;
 use scope_vcs::{
-    DeltaOp, MergeConflictKind, ObjectId, PathRejectionReason, VcsError, ZoneManifest,
-    ZoneMergeOutcome, authorize_op, blob_id, merge_zone_deltas,
+    DeltaOp, MAX_FILE_PATH_BYTES, MergeConflictKind, ObjectId, PathRejectionReason, VcsError,
+    WriteTarget, ZoneManifest, ZoneMergeOutcome, authorize_op, blob_id, merge_zone_deltas,
 };
 use std::{cell::Cell, collections::HashMap};
 
@@ -169,6 +169,23 @@ fn requests_cannot_touch_protected_or_reserved_paths() {
         rejection("private", upsert("/.git/config", b"x")),
         PathRejectionReason::NonCanonical
     );
+}
+
+#[test]
+fn overlong_paths_can_be_read_and_deleted_but_not_written() {
+    let config = partner_config();
+    let longest = format!("/{}", "é/".repeat(682) + "é");
+    let overlong = format!("{longest}x");
+    assert_eq!(longest.len() - 1, MAX_FILE_PATH_BYTES);
+    for target in [WriteTarget::Main, WriteTarget::Request] {
+        let write = |op| target.authorize_op(&config, &view("private"), &op);
+        assert!(write(upsert(&longest, b"x")).is_ok());
+        assert!(write(delete(&overlong)).is_ok());
+        let refused = write(upsert(&overlong, b"x")).unwrap_err();
+        assert_eq!(refused.reason, PathRejectionReason::TooLong);
+        assert!(refused.to_string().len() < 400, "{refused}");
+    }
+    assert!(authorize_op(&config, &view("private"), &upsert(&overlong, b"x")).is_ok());
 }
 
 #[test]

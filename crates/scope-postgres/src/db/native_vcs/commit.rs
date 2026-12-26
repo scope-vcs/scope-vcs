@@ -11,7 +11,7 @@ use crate::{
     error::PostgresError,
 };
 use scope_domain::{repo_config::RepoConfig, views::ZoneId};
-use scope_vcs::{ChangeId, CommittedZone, DeltaOp, ObjectId, ZoneDelta};
+use scope_vcs::{ChangeId, CommittedZone, DeltaOp, ObjectId, ZoneDelta, folders_beyond};
 use sea_orm::{ConnectionTrait, DatabaseTransaction, Statement};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -369,11 +369,8 @@ fn history_pruned(zone: &ZoneId, floor: u64) -> PostgresError {
     ))
 }
 
-fn ancestors(path: &str) -> Vec<String> {
-    path.match_indices('/')
-        .filter(|(index, _)| *index > 0)
-        .map(|(index, _)| path[..index].to_string())
-        .collect()
+fn ancestors(path: &str) -> impl Iterator<Item = &str> {
+    folders_beyond("", path)
 }
 
 async fn paths_moved_since(
@@ -405,10 +402,8 @@ async fn paths_moved_since(
     for row in moved {
         let path = row.col::<String>("path")?;
         if touched.contains(&path)
-            || parents.contains(&path)
-            || ancestors(&path)
-                .iter()
-                .any(|parent| touched.contains(parent))
+            || parents.contains(path.as_str())
+            || ancestors(&path).any(|parent| touched.contains(parent))
         {
             return Ok(true);
         }
@@ -418,18 +413,20 @@ async fn paths_moved_since(
 
 pub(super) fn overlap_query(commit: &NativeCommit) -> Option<Statement> {
     let mut upserted = Vec::<String>::new();
-    let mut taken = BTreeSet::<(&str, String, bool)>::new();
+    let mut taken = BTreeSet::<(&str, &str, bool)>::new();
     for zone in &commit.zones {
+        let mut previous = "";
         for op in &zone.ops {
             let DeltaOp::Upsert { path, .. } = op else {
                 continue;
             };
             let path = path.as_str();
             upserted.push(path.to_string());
-            taken.insert((zone.zone.as_str(), path.to_string(), false));
-            for ancestor in ancestors(path) {
+            taken.insert((zone.zone.as_str(), path, false));
+            for ancestor in folders_beyond(previous, path) {
                 taken.insert((zone.zone.as_str(), ancestor, true));
             }
+            previous = path;
         }
     }
     if upserted.is_empty() {
@@ -437,7 +434,7 @@ pub(super) fn overlap_query(commit: &NativeCommit) -> Option<Statement> {
     }
     let (zones, paths, strict) = taken
         .into_iter()
-        .map(|(zone, path, strict)| (zone.to_string(), path, strict))
+        .map(|(zone, path, strict)| (zone.to_string(), path.to_string(), strict))
         .collect::<(Vec<_>, Vec<_>, Vec<_>)>();
     Some(pg_statement(
         r#"WITH repo_of_unknown_size AS MATERIALIZED (SELECT ARRAY[$1::text] AS ids)

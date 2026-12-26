@@ -82,6 +82,13 @@ impl ScopePath {
         &self.0
     }
 
+    pub fn folders(&self) -> impl Iterator<Item = Self> {
+        self.0
+            .match_indices('/')
+            .filter(|(end, _)| *end > 0)
+            .map(|(end, _)| Self(self.0[..end].to_string()))
+    }
+
     fn self_and_ancestors(&self) -> impl Iterator<Item = &str> {
         let path = self.0.as_str();
         let parents = path.rmatch_indices('/').map(move |(separator, _)| {
