@@ -24,7 +24,7 @@ use scope_postgres::{
 };
 use scope_vcs::{
     ApplyRequest, ApplyResponse, ChangeId, DeltaOp, PrepareRequest, PrepareResponse, WriteTarget,
-    ZoneDelta,
+    ZoneDelta, folders_beyond,
 };
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -365,6 +365,7 @@ async fn commit_zones(
 }
 
 pub(crate) const MAX_OPS: usize = 100_000;
+const MAX_FOLDERS: usize = 100_000;
 
 pub(super) type ZoneOps = BTreeMap<ZoneId, Vec<DeltaOp>>;
 
@@ -417,8 +418,28 @@ fn group_ops(
         }
         grouped.entry(zone).or_default().push(op.clone());
     }
-    Ok(grouped
+    let grouped = grouped
         .into_iter()
         .map(|(zone, ops)| (zone, ZoneDelta::sorted_ops(ops)))
-        .collect())
+        .collect::<ZoneOps>();
+    if folders_written(&grouped) > MAX_FOLDERS {
+        return Err(ApiError::payload_too_large(format!(
+            "a change can add or edit files in at most {MAX_FOLDERS} folders; split it into smaller changes"
+        )));
+    }
+    Ok(grouped)
+}
+
+fn folders_written(zones: &ZoneOps) -> usize {
+    let mut folders = 0;
+    for ops in zones.values() {
+        let mut previous = "";
+        for op in ops {
+            if let DeltaOp::Upsert { path, .. } = op {
+                folders += folders_beyond(previous, path.as_str()).count();
+                previous = path.as_str();
+            }
+        }
+    }
+    folders
 }

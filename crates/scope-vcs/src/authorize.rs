@@ -10,9 +10,13 @@ use scope_domain::{
 };
 use std::fmt;
 
+pub const MAX_FILE_PATH_BYTES: usize = 2_048;
+const SHOWN_LONG_PATH_CHARS: usize = 80;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PathRejectionReason {
     NonCanonical,
+    TooLong,
     ProtectedPath,
     OutsideView,
 }
@@ -30,6 +34,18 @@ impl fmt::Display for PathRejection {
             PathRejectionReason::NonCanonical => {
                 write!(f, "{path} is not a canonical repository file path")
             }
+            PathRejectionReason::TooLong => {
+                let start = path
+                    .as_str()
+                    .chars()
+                    .take(SHOWN_LONG_PATH_CHARS)
+                    .collect::<String>();
+                write!(
+                    f,
+                    "a file path can be at most {MAX_FILE_PATH_BYTES} bytes, and the one starting {start} has {}; shorten its folder or file names",
+                    file_path_bytes(path)
+                )
+            }
             PathRejectionReason::ProtectedPath => {
                 write!(
                     f,
@@ -41,6 +57,10 @@ impl fmt::Display for PathRejection {
             }
         }
     }
+}
+
+fn file_path_bytes(path: &ScopePath) -> usize {
+    path.as_str().trim_start_matches('/').len()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -57,6 +77,12 @@ impl WriteTarget {
         path: &ScopePath,
         mode: Option<FileMode>,
     ) -> Result<ZoneId, PathRejection> {
+        if mode.is_some() && file_path_bytes(path) > MAX_FILE_PATH_BYTES {
+            return Err(PathRejection {
+                path: path.clone(),
+                reason: PathRejectionReason::TooLong,
+            });
+        }
         if self == Self::Main
             && path.as_str() == ROOT_AGENT_INSTRUCTIONS
             && repo_config.views().is_full(view)
@@ -115,13 +141,8 @@ fn view_hides_ancestor(repo_config: &RepoConfig, view: &ViewId, path: &ScopePath
     if repo_config.views().is_full(view) {
         return false;
     }
-    path.as_str()
-        .match_indices('/')
-        .filter(|(index, _)| *index > 0)
-        .any(|(index, _)| {
-            ScopePath::parse(&path.as_str()[..index])
-                .is_ok_and(|ancestor| !repo_config.view_shows_path(view, &ancestor))
-        })
+    path.folders()
+        .any(|folder| !repo_config.view_shows_path(view, &folder))
 }
 
 pub fn authorize_op(
@@ -129,7 +150,8 @@ pub fn authorize_op(
     view: &ViewId,
     op: &DeltaOp,
 ) -> Result<ZoneId, PathRejection> {
-    WriteTarget::Request.authorize_op(repo_config, view, op)
+    let upsert = matches!(op, DeltaOp::Upsert { .. });
+    authorize_path(repo_config, view, op.path(), upsert)
 }
 
 #[cfg(test)]

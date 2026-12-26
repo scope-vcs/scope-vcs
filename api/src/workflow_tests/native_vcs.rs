@@ -12,6 +12,7 @@ mod backends;
 mod checkout;
 mod dependencies;
 mod git_bridge;
+mod long_paths;
 mod payload_trimming;
 mod policy;
 mod public;

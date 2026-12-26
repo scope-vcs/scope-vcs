@@ -56,6 +56,17 @@ pub fn is_reserved_workspace_path(path: &ScopePath) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
+pub fn folders_beyond<'a>(previous: &str, path: &'a str) -> impl Iterator<Item = &'a str> {
+    let shared = previous
+        .bytes()
+        .zip(path.bytes())
+        .take_while(|(left, right)| left == right)
+        .count();
+    path.match_indices('/')
+        .filter(move |(end, _)| *end > 0 && *end >= shared)
+        .map(|(end, _)| &path[..end])
+}
+
 impl DeltaOp {
     pub fn path(&self) -> &ScopePath {
         match self {
