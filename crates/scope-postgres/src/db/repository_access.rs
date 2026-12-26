@@ -86,23 +86,23 @@ impl RepositoryStore {
         repo_id: &str,
         viewer_user_id: Option<&str>,
     ) -> Result<Option<(DatabaseTransaction, RepositoryAccessContext)>, PostgresError> {
-        let Some((tx, context, public_files_visible)) =
+        let Some((tx, read, public_files_visible)) =
             self.begin_access_snapshot(repo_id, viewer_user_id).await?
         else {
             return Ok(None);
         };
-        if !context.can_read(public_files_visible) {
+        if !read.context.can_read(public_files_visible) {
             tx.commit().await?;
             return Ok(None);
         }
-        Ok(Some((tx, context)))
+        Ok(Some((tx, read.context)))
     }
 
     pub(super) async fn begin_access_snapshot(
         &self,
         repo_id: &str,
         viewer_user_id: Option<&str>,
-    ) -> Result<Option<(DatabaseTransaction, RepositoryAccessContext, bool)>, PostgresError> {
+    ) -> Result<Option<(DatabaseTransaction, RepositoryAccessRead, bool)>, PostgresError> {
         let tx = begin_metadata_read_snapshot(self.db.as_ref()).await?;
         let Some(read) = load_access(&tx, repo_id, viewer_user_id).await? else {
             tx.commit().await?;
@@ -117,7 +117,7 @@ impl RepositoryStore {
             return Ok(None);
         }
         let public_files_visible = read.public_files_visible(&tx).await?;
-        Ok(Some((tx, read.context, public_files_visible)))
+        Ok(Some((tx, read, public_files_visible)))
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "repository_access"))]
@@ -294,6 +294,12 @@ pub(super) struct RepositoryAccessRead {
 }
 
 impl RepositoryAccessRead {
+    pub(super) fn depends_on_files(&self) -> bool {
+        self.context.access.actor == scope_domain::repository::access::RepositoryActor::Public
+            && self.context.record.lifecycle_state
+                == scope_domain::repository::RepoLifecycleState::Ready
+    }
+
     pub(super) fn reader_files_probe(&self) -> Option<(ViewId, (String, Vec<String>))> {
         let view = self.context.access.reader_view()?;
         (self.context.access.actor == scope_domain::repository::access::RepositoryActor::Public
