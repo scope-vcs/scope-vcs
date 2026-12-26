@@ -38,11 +38,19 @@ const VIEWS = [
 
 export const mark = (viewer, view) => `MARK-${viewer ?? 'anonymous'}-${view ?? 'any'}-MARK`
 
+const repository = (actor, name, marked) => ({
+  description: marked, website_url: null, id: `acme/${name}`, owner_handle: 'acme', name, git_remote_url: 'https://api.scope.test/git', lifecycle_state: 'Ready', vcs_backend: 'native',
+  change_version: 1, content_version: 1, zones: ['public', 'private'], views: VIEWS, open_request_count: 1,
+  access: { actor, view: actor === 'Public' ? 'public' : 'private', can_push: false, can_change_file_visibility: false, can_manage_members: false, can_delete_repo: false },
+})
+
 function answer(viewer, path, query) {
   const actor = ACTORS[viewer] ?? 'Public'
   const view = query.get('view') ?? 'any'
   const marked = mark(viewer, view)
   if (path === '/v1/account/theme') return { version: 1, theme: JSON.stringify({ name: marked }) }
+  if (path === '/v1/session') return { identity: null, user: viewer && { id: 'usr', handle: viewer, email: `${viewer}@scope.test`, email_verified: true } }
+  if (path === '/v1/users/acme/repos') return { handle: 'acme', repositories: [repository(actor, 'app', marked)] }
   const [, name, rest = ''] = path.match(/^\/v1\/repos\/acme\/([^/]+)\/?(.*)$/) ?? []
   if (!name || (name === 'vault-kept' && actor === 'Public') || name === 'vault-none') return null
   const mergeability = { status: 'NotMaintainer', current_main_oid: OID, request_head_oid: OID, reason: 'repo maintainer required', conflicts: null }
@@ -50,11 +58,7 @@ function answer(viewer, path, query) {
   const summary = { stack_parent: null, id: REQUEST_ID, handle: 'fix', title: marked, author_user_id: 'usr', author_role: 'Owner', view: 'public', change, state: 'Open', submitted_at_unix: AT, updated_at_unix: AT, mergeability }
   const empty = { requests: [], next_cursor: null, next_attention_at_unix: null }
   switch (rest) {
-    case '': return {
-      description: marked, website_url: null, id: `acme/${name}`, owner_handle: 'acme', name, git_remote_url: 'https://api.scope.test/git', lifecycle_state: 'Ready', vcs_backend: 'native',
-      change_version: 1, content_version: 1, zones: ['public', 'private'], views: VIEWS, open_request_count: 1,
-      access: { actor, view: actor === 'Public' ? 'public' : 'private', can_push: false, can_change_file_visibility: false, can_manage_members: false, can_delete_repo: false },
-    }
+    case '': return repository(actor, name, marked)
     case 'home/effective': case 'home/repository': return { version: 1, html: `<h1>${marked}</h1><scope-description/><scope-files/><scope-updates/>` }
     case 'files': return [{ path: '/README.md', oid: OID, tracked: true, label: 'public' }, { path: `/${marked}.ts`, oid: OID, tracked: true, label: 'public' }]
     case 'files/content': return { path: query.get('path'), oid: OID, label: 'public', size_bytes: 200, content: { kind: 'text', text: `// ${marked} ${HOSTILE}\n` } }

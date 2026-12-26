@@ -7,6 +7,10 @@ const drawnForThisRequest = createIsomorphicFn()
   .server(() => drawnForScript(getRequest().headers.get('cookie') ?? ''))
   .client(() => '')
 
-export function RedrawGuard() {
+export function PersonGuard() {
   return <ScriptOnce>{drawnForThisRequest()}</ScriptOnce>
+}
+
+export function RedrawGuard() {
+  return <ScriptOnce>scopeDrawnOnce()</ScriptOnce>
 }
