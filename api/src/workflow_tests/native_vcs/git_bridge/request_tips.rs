@@ -33,7 +33,7 @@ pub(super) fn restarted(state: &AppState) -> AppState {
     state
 }
 
-fn restarted_without_contents(state: &AppState) -> AppState {
+pub(super) fn restarted_without_contents(state: &AppState) -> AppState {
     let mut state = restarted(state);
     state.object_backend = Arc::new(scope_storage::MemoryBackend::default());
     state

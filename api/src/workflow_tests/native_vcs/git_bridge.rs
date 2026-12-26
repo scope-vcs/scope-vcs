@@ -2,6 +2,7 @@ use super::*;
 mod blob_packs;
 mod first_push;
 mod full_history;
+mod held_requests;
 mod long_gaps;
 mod over_limit;
 mod request_tips;

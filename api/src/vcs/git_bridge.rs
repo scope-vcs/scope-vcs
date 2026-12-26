@@ -1,6 +1,6 @@
 use super::{
     access::{self, NativeRepo, request_actor_can_edit_ref},
-    git_export::{self, RequestTip},
+    git_export::{self, Held, RequestTip},
     objects::Uploads,
     rebuild::read_unchanged,
     requests, write,
@@ -438,30 +438,35 @@ async fn exported_read(
                 && let Some(exported) =
                     git_export::negotiate_main(state, repo, &round, &anchor_hints).await?
             {
-                return Ok(exported);
+                let every = request_tips(state, repo, viewer, &RequestRefs::Every).await?;
+                if !git_export::holds_request(state, repo, &every, &anchor_hints).await? {
+                    return Ok(exported);
+                }
             }
             (wants, fetched, anchor_hints, reach)
         }
     };
     fetch_timing::phase(Phase::Metadata);
-    let tips = if git_export::wants_only_main(state, repo, &wants, &haves).await? {
-        Vec::new()
+    let suffices = git_export::main_suffices(state, repo, &wants, (&fetched, &haves)).await?;
+    let (tips, held) = if suffices {
+        (Vec::new(), Held::nothing(haves))
     } else {
         let every = request_tips(state, repo, viewer, &RequestRefs::Every).await?;
         git_export::narrowed(state, repo, every, (&wants, &haves)).await?
     };
+    let haves = &held.haves;
     let exported = if reach == HistoryReach::Full {
-        git_export::export_full_history(state, repo, &tips, &haves).await?
+        git_export::export_full_history(state, repo, &tips, haves).await?
     } else {
         let history = match (reach, fetched.is_empty()) {
             (HistoryReach::RecentFirst, _) => History::Listed,
-            (_, true) => History::Recent(&haves),
-            (_, false) => History::Since(&haves),
+            (_, true) => History::Recent(haves),
+            (_, false) => History::Since(haves),
         };
         git_export::export_recorded(state, repo, &tips, history).await?
     };
     git_export::forget_unfetchable(state, repo, &wants, &exported).await;
-    Ok(exported)
+    held.add_to(exported).await
 }
 
 pub(crate) async fn list_for_push(

@@ -4,7 +4,11 @@ use super::{
     repo_dir, stack_depth,
     tip_index::{self, TipParents},
 };
-use super::{History, window::export_onto};
+use super::{
+    History,
+    held::{Held, holds_request},
+    window::export_onto,
+};
 use crate::{
     error::ApiError,
     git::fetch_timing::{self, Phase},
@@ -227,14 +231,14 @@ async fn view_anchors(
         .await?)
 }
 
-struct Known {
+pub(super) struct Known {
     found: NativeGitAnchors,
     handles: BTreeMap<String, String>,
     base_oids: BTreeMap<String, String>,
-    commits: BTreeMap<String, Anchor>,
+    pub(super) commits: BTreeMap<String, Anchor>,
 }
 
-async fn known_tips(
+pub(super) async fn known_tips(
     state: &AppState,
     repo: &NativeRepo,
     tips: &[RequestTip],
@@ -452,11 +456,11 @@ pub(in crate::vcs) async fn export_recorded(
     Ok(exported)
 }
 
-pub(in crate::vcs) async fn wants_only_main(
+pub(in crate::vcs) async fn main_suffices(
     state: &AppState,
     repo: &NativeRepo,
     wants: &BTreeSet<String>,
-    haves: &[String],
+    (fetched, haves): (&[String], &[String]),
 ) -> Result<bool, ApiError> {
     if wants.is_empty() {
         return Ok(false);
@@ -466,7 +470,8 @@ pub(in crate::vcs) async fn wants_only_main(
         .into_iter()
         .map(|anchor| anchor.commit.oid)
         .collect::<BTreeSet<_>>();
-    Ok(wants.is_subset(&main))
+    let offers_main = haves.is_empty() || fetched.iter().any(|oid| main.contains(oid));
+    Ok(offers_main && wants.is_subset(&main))
 }
 
 pub(in crate::vcs) async fn narrowed(
@@ -474,8 +479,9 @@ pub(in crate::vcs) async fn narrowed(
     repo: &NativeRepo,
     tips: Vec<RequestTip>,
     (wants, haves): (&BTreeSet<String>, &[String]),
-) -> Result<Vec<RequestTip>, ApiError> {
+) -> Result<(Vec<RequestTip>, Held), ApiError> {
     let known = known_tips(state, repo, &tips, haves).await?;
+    let held = Held::among(&known.commits, haves);
     let mut missing = wants.clone();
     for anchor in chain_of(&known.found.chain) {
         missing.remove(&anchor.commit.oid);
@@ -487,20 +493,21 @@ pub(in crate::vcs) async fn narrowed(
         .map(|(id, _)| id.clone())
         .collect::<BTreeSet<_>>();
     if wants.is_empty() {
-        return Ok(tips);
+        return Ok((tips, held));
     }
     let mut tips = tips;
     for oid in missing {
         let Some(id) = restore_listed(state, (repo, &known), &mut tips, &oid).await? else {
-            return Ok(tips);
+            return Ok((tips, held));
         };
         chosen.insert(id);
     }
     let chosen = with_ancestors(&tips, chosen);
-    Ok(tips
+    let chosen = tips
         .into_iter()
         .filter(|tip| chosen.contains(&tip.revision.request_id))
-        .collect())
+        .collect();
+    Ok((chosen, held))
 }
 
 async fn restore_listed(
@@ -557,12 +564,7 @@ pub(in crate::vcs) async fn refuse_retired_main(
     tips: &[RequestTip],
     held: &[String],
 ) -> Result<(), ApiError> {
-    let known = known_tips(state, repo, tips, &[]).await?;
-    let holds_request = known
-        .commits
-        .values()
-        .any(|commit| held.contains(&commit.oid));
-    if holds_request {
+    if holds_request(state, repo, tips, held).await? {
         return Ok(());
     }
     Err(ApiError::conflict(RETIRED_MAIN))
