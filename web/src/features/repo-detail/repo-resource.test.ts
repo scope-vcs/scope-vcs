@@ -156,7 +156,7 @@ test('a finished main analysis leaves the request dependency diff loading, and a
   assert.equal(repositoryRequestDependenciesResource.getSnapshot(key).stale, false)
   for (const reason of ['request-merged', 'push-received', 'config-applied']) {
     repositoryRequestDependenciesResource.write(key, diff)
-    invalidate('viewer-a', event({ RepositoryChanged: { reason } }))
+    invalidate('viewer-a', event({ RepositoryChanged: { reason } }), { versioned: true })
     assert.equal(repositoryRequestDependenciesResource.getSnapshot(key).stale, true, reason)
   }
 })

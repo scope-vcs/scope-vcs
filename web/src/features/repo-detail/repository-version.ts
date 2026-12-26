@@ -1,3 +1,5 @@
+import type { RepoChange } from './repo-resource'
+
 export type RepositoryVersion =
   | { kind: 'main' }
   | { kind: 'request'; id: string }
@@ -25,4 +27,11 @@ export function repositoryVersionSearch(version: RepositoryVersion): RepositoryV
 
 export function repositoryVersionKey(version: RepositoryVersion) {
   return version.kind === 'main' ? 'main' : `${version.kind}:${version.id}`
+}
+
+export function affectsRepositoryVersion({ requestId, topic, versionFollows }: RepoChange, [, , , version]: string[]) {
+  if (topic !== 'requestHead') return !versionFollows
+  return requestId === undefined
+    ? version?.startsWith('request:') === true
+    : version === repositoryVersionKey({ kind: 'request', id: requestId })
 }

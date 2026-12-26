@@ -5,6 +5,7 @@ import { useCallback, useEffect, useEffectEvent, useRef } from 'react'
 import { perPage } from '../../lib/page-state'
 import { onViewerChange } from '../../lib/viewer-state'
 import { eventStreamUrlSince, runVisibleRepoEventStream, streamRepoEvents, syncedThrough } from './repo-event-stream'
+import { createRepoContentContinuity } from './repo-content-continuity'
 import { repoResourceScope } from './repo-resource-scope'
 import { invalidateRepoResources, resyncTopics, topicsOf } from './repo-resource'
 
@@ -30,6 +31,7 @@ export function useRepoLiveRefresh(live: RepoLiveState | null) {
   const listenersRef = useRef(new Set<RepoChangeListener>())
   const syncedRef = useRef<{ scope: string; throughUnixMs: number } | null>(null)
   const loadedAtUnixMs = useEffectEvent(() => live?.loaded_at_unix_ms ?? 0)
+  const currentRepo = useEffectEvent(() => live?.repo ?? null)
   const subscribe = useCallback<SubscribeToRepoChanges>((listener) => {
     listenersRef.current.add(listener)
     return () => listenersRef.current.delete(listener)
@@ -74,9 +76,14 @@ export function useRepoLiveRefresh(live: RepoLiveState | null) {
     }
     if (syncedRef.current?.scope !== scope) syncedRef.current = { scope, throughUnixMs: loadedAtUnixMs() }
     const synced = syncedRef.current
+    const followChange = createRepoContentContinuity(scope)
     const onEvent = (event: RepoChangeEvent) => {
       synced.throughUnixMs = Math.max(synced.throughUnixMs, syncedThrough(event) ?? 0)
-      if (event.repo_id === repoId) invalidateRepoResources(scope, topicsOf(event, { versioned }))
+      if (event.repo_id === repoId) {
+        const repo = currentRepo()
+        if (repo) followChange(event, repo)
+        invalidateRepoResources(scope, topicsOf(event, { versioned }))
+      }
       notifyListeners(event)
     }
 

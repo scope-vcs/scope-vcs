@@ -55,6 +55,7 @@ export function CommitDetailPanel(props: CommitDetailPanelProps) {
             navigator={showTree ? (
               <div className="max-h-[min(40dvh,24rem)] overflow-auto lg:max-h-[min(70vh,720px)]">
                 <FileSystemTree
+                  key={commit.projected_id}
                   expandFolders
                   files={commit.files}
                   renderFileMeta={(file) => (

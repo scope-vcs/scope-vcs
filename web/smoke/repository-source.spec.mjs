@@ -9,6 +9,7 @@ import {
 } from './browser-smoke.mjs'
 import { within } from './within.mjs'
 import { controlRepositoryEvents } from './repo-refresh-smoke.mjs'
+import { serverFunctionName } from './server-functions-smoke.mjs'
 
 test('public repository exposes only its projected source', async () => {
   await withPage(`${repoPath}/code`, async (page) => {
@@ -280,6 +281,43 @@ test('public repository exposes only its projected source', async () => {
     )
     assert.equal(await page.getByRole('heading', { name: 'Runners' }).count(), 0)
   }, { prepare: (page) => controlRepositoryEvents(page) })
+})
+
+test('a push keeps the open folder and drops the files it removed', async () => {
+  let emit
+  let renamed = false
+  let failing = false
+  let reads = 0
+  const prepare = async (page) => {
+    emit = await controlRepositoryEvents(page)
+    await page.route('**/_serverFn/**', async (route) => {
+      if (!/^loadRepo(Content|FileList)_/.test(serverFunctionName(route.request()))) return route.continue()
+      reads += 1
+      if (failing) return route.fulfill({ body: 'files unavailable', status: 500 })
+      const response = await route.fetch()
+      const body = await response.text()
+      return route.fulfill({ response, body: renamed ? body.replaceAll('app.ts', 'new.ts') : body })
+    })
+  }
+  await withPage(`${repoPath}/code`, async (page) => {
+    const navigator = page.getByLabel('Repository file navigator')
+    const file = (name) => navigator.getByRole('button', { name, exact: true })
+    const expand = page.getByRole('button', { name: 'Expand src' })
+    await waitForClientHydration(expand)
+    await expand.click()
+    await file('app.ts').waitFor()
+    reads = 0
+    renamed = true
+    await emit({ RepositoryChanged: { reason: 'push-received' } })
+    await file('new.ts').waitFor()
+    assert.equal(await file('app.ts').count(), 0)
+    assert.equal(reads, 1)
+
+    failing = true
+    await emit({ RepositoryChanged: { reason: 'push-received' } })
+    await navigator.getByRole('button', { name: 'Retry', exact: true }).waitFor()
+    assert.equal(await file('new.ts').count(), 0)
+  }, { prepare })
 })
 
 function previewProbe(frame) {

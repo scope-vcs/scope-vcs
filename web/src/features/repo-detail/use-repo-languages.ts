@@ -10,6 +10,7 @@ import { useRepoScope } from './repo-layout-context'
 const repoLanguagesResource = createRepoResource<RepoLanguageResponse[]>({
   name: 'repoLanguages',
   invalidatedBy: ['content'],
+  affectedBy: ({ versionFollows }) => !versionFollows,
   maxEntries: 16,
 })
 
