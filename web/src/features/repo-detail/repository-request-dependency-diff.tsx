@@ -21,6 +21,7 @@ import {
 const highlightTones = {
   danger: 'text-danger-strong',
   success: 'text-success-strong',
+  warning: 'text-warning-strong',
 } as const
 
 const FLUSH_LEFT_ICON_VIEW_BOX = '1 0 24 24'
@@ -133,6 +134,7 @@ export function RepositoryRequestDependencyDiffPanel({
   if (diff.presentation.kind !== 'diff' || !diff.open) return null
   return (
     <div aria-label="Import changes" className="mt-2 max-w-4xl text-xs" id={diff.panelId} role="region">
+      {diff.presentation.incomplete && <p className="text-muted-foreground">{diff.presentation.incomplete}</p>}
       <CrossingList crossings={diff.presentation.newCrossings} title="Breaks for some readers" tone="danger" views={diff.views} />
       <CrossingList crossings={diff.presentation.resolvedCrossings} title="No longer broken" tone="success" views={diff.views} />
     </div>
@@ -187,7 +189,8 @@ type RequestDependencyDiffPresentation =
     kind: 'diff'
     newCrossings: RepositoryDependencyFindingResponse[]
     resolvedCrossings: RepositoryDependencyFindingResponse[]
-    highlights: { label: string; tone: 'danger' | 'success' }[]
+    highlights: { label: string; tone: keyof typeof highlightTones }[]
+    incomplete: string | null
     meta: string | null
   }
 
@@ -200,16 +203,19 @@ function requestDependencyDiffPresentation({
   refreshing: boolean
   response: RepositoryRequestDependencyDiffResponse | null
 }): RequestDependencyDiffPresentation {
+  if (!response && refreshError !== null) return { kind: 'failed', label: 'Dependency changes unavailable' }
   if (!response || response.status === 'Pending' || response.status === 'Unsupported') return { kind: 'hidden' }
   const failed = refreshError !== null || response.status === 'Failed'
   const diff = response.diff
-  if (!diff || (diff.new_crossing_count === 0 && diff.resolved_crossing_count === 0)) {
+  const incomplete = response.status === 'Failed' ? null : response.error
+  if (!diff || (incomplete === null && diff.new_crossing_count === 0 && diff.resolved_crossing_count === 0)) {
     return failed
       ? { kind: 'failed', label: refreshError === null && response.error ? response.error : 'Dependency changes unavailable' }
       : { kind: 'hidden' }
   }
   return {
-    highlights: highlights(diff.new_crossing_count, diff.resolved_crossing_count),
+    highlights: highlights(diff.new_crossing_count, diff.resolved_crossing_count, incomplete !== null),
+    incomplete,
     kind: 'diff',
     meta: failed
       ? 'Update failed; showing earlier dependency changes'
@@ -219,9 +225,10 @@ function requestDependencyDiffPresentation({
   }
 }
 
-function highlights(introduced: number, resolved: number) {
-  const items: { label: string; tone: 'danger' | 'success' }[] = []
+function highlights(introduced: number, resolved: number, incomplete: boolean) {
+  const items: { label: string; tone: keyof typeof highlightTones }[] = []
   if (introduced > 0) items.push({ label: `${introduced} new broken ${introduced === 1 ? 'import' : 'imports'}`, tone: 'danger' })
   if (resolved > 0) items.push({ label: `${resolved} fixed`, tone: 'success' })
+  if (incomplete) items.push({ label: 'Check incomplete', tone: 'warning' })
   return items
 }

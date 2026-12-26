@@ -348,6 +348,13 @@ pub(crate) async fn get_request_dependency_diff(
             diff: Some(diff.into()),
             error: None,
         },
+        RequestDependencyDiff::Incomplete(diff, reason) => {
+            RepositoryRequestDependencyDiffResponse {
+                status: RepositoryDependencyCheckStatus::Ready,
+                diff: Some(diff.into()),
+                error: Some(reason.to_owned()),
+            }
+        }
         RequestDependencyDiff::Unavailable(reason) => RepositoryRequestDependencyDiffResponse {
             status: RepositoryDependencyCheckStatus::Unsupported,
             diff: None,
