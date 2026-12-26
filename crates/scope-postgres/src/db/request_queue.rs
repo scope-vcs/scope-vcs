@@ -1,10 +1,11 @@
 use super::{
     RequestListRow, RequestStore,
     auth::load_users_by_ids,
-    begin_metadata_read_snapshot, entities,
+    entities,
     repository_access::repository_access,
     request_ratings::author_standings,
     request_rows::{RequestListModel, RequestListReader},
+    request_search::{begin_request_search_snapshot, search_values},
 };
 use crate::db::{sql::IntColExt, sql::PgConnExt};
 use crate::error::PostgresError;
@@ -89,6 +90,7 @@ pub struct RequestQueuePage {
 struct QueueModel {
     #[sea_orm(nested)]
     request: RequestListModel,
+    queue_section: String,
     attention_at_unix: i64,
     attention_state: Option<String>,
     attention_reason: Option<String>,
@@ -107,11 +109,22 @@ impl RequestStore {
         &self,
         input: RequestQueuePageQuery<'_>,
     ) -> Result<RequestQueuePage, PostgresError> {
-        let (mut sections, users, next_attention_at_unix) =
-            self.read_queue_sections(&[input]).await?;
-        let rows = sections
-            .pop()
-            .ok_or_else(|| PostgresError::internal_message("expected one queue section"))?;
+        let ([rows], users, next_attention_at_unix) = self
+            .read_queue_sections(
+                [input.section],
+                input.after,
+                RequestQueueBootstrapQuery {
+                    repo_id: input.repo_id,
+                    viewer_user_id: input.viewer_user_id,
+                    access: input.access,
+                    views: input.views,
+                    request_views: input.request_views,
+                    search: input.search,
+                    limit: input.limit,
+                    now_unix: input.now_unix,
+                },
+            )
+            .await?;
         Ok(RequestQueuePage {
             rows,
             users,
@@ -124,29 +137,18 @@ impl RequestStore {
         &self,
         input: RequestQueueBootstrapQuery<'_>,
     ) -> Result<RequestQueueBootstrapPages, PostgresError> {
-        let queries = [
-            RequestQueueSection::Active,
-            RequestQueueSection::Unclaimed,
-            RequestQueueSection::SetAside,
-            RequestQueueSection::Done,
-        ]
-        .map(|section| RequestQueuePageQuery {
-            repo_id: input.repo_id,
-            section,
-            viewer_user_id: input.viewer_user_id,
-            access: input.access.clone(),
-            views: input.views,
-            request_views: input.request_views.clone(),
-            search: input.search,
-            after: None,
-            limit: input.limit,
-            now_unix: input.now_unix,
-        });
-        let (sections, users, next_attention_at_unix) = self.read_queue_sections(&queries).await?;
-        let [active, unclaimed, set_aside, done]: [Vec<RequestQueueRow>; 4] =
-            sections
-                .try_into()
-                .map_err(|_| PostgresError::internal_message("expected four queue sections"))?;
+        let ([active, unclaimed, set_aside, done], users, next_attention_at_unix) = self
+            .read_queue_sections(
+                [
+                    RequestQueueSection::Active,
+                    RequestQueueSection::Unclaimed,
+                    RequestQueueSection::SetAside,
+                    RequestQueueSection::Done,
+                ],
+                None,
+                input,
+            )
+            .await?;
         Ok(RequestQueueBootstrapPages {
             active,
             unclaimed,
@@ -157,75 +159,79 @@ impl RequestStore {
         })
     }
 
-    async fn read_queue_sections(
+    async fn read_queue_sections<const N: usize>(
         &self,
-        queries: &[RequestQueuePageQuery<'_>],
+        sections: [RequestQueueSection; N],
+        after: Option<&RequestQueueCursor>,
+        input: RequestQueueBootstrapQuery<'_>,
     ) -> Result<
         (
-            Vec<Vec<RequestQueueRow>>,
+            [Vec<RequestQueueRow>; N],
             BTreeMap<String, UserAccount>,
             Option<u64>,
         ),
         PostgresError,
     > {
-        let first = queries
-            .first()
-            .ok_or_else(|| PostgresError::internal_message("expected at least one section"))?;
-        let sql = queue_sql(
-            first.access.clone(),
-            first.viewer_user_id,
-            first.views,
-            first.request_views.as_deref(),
-        );
-        let snapshot = begin_metadata_read_snapshot(self.db.as_ref()).await?;
-        let mut sections = Vec::with_capacity(queries.len());
-        let mut user_ids = Vec::new();
-        for query in queries {
-            let rows = read_queue_section_rows(&snapshot, &sql, query).await?;
-            user_ids.extend(collect_queue_user_ids(&rows));
-            sections.push(rows);
-        }
-        let users = load_users_by_ids(&snapshot, user_ids).await?;
-        let next_attention_at_unix = if first.access.is_maintainer() {
+        let snapshot = begin_request_search_snapshot(self.db.as_ref(), input.search).await?;
+        let mut rows = read_queue_rows(&snapshot, &sections, after, &input).await?;
+        let users = load_users_by_ids(&snapshot, collect_queue_user_ids(&rows)).await?;
+        let next_attention_at_unix = if input.access.is_maintainer() {
             next_snooze_expiry(
                 &snapshot,
-                first.repo_id,
-                first.viewer_user_id,
-                first.now_unix,
+                input.repo_id,
+                input.viewer_user_id,
+                input.now_unix,
             )
             .await?
         } else {
             None
         };
-        for rows in &mut sections {
-            load_author_records(&snapshot, first, rows).await?;
-        }
+        load_author_records(&snapshot, &input, &mut rows).await?;
         snapshot.commit().await?;
-        Ok((sections, users, next_attention_at_unix))
+        let mut pages = sections.map(|_| Vec::new());
+        for row in rows {
+            let page = sections
+                .iter()
+                .position(|section| *section == row.attention.section)
+                .and_then(|index| pages.get_mut(index))
+                .ok_or_else(|| PostgresError::internal_message("unrequested queue section"))?;
+            page.push(row);
+        }
+        Ok((pages, users, next_attention_at_unix))
     }
 }
 
-async fn read_queue_section_rows<C: ConnectionTrait>(
+async fn read_queue_rows<C: ConnectionTrait>(
     conn: &C,
-    sql: &str,
-    input: &RequestQueuePageQuery<'_>,
+    sections: &[RequestQueueSection],
+    after: Option<&RequestQueueCursor>,
+    input: &RequestQueueBootstrapQuery<'_>,
 ) -> Result<Vec<RequestQueueRow>, PostgresError> {
+    let sql = queue_sql(
+        input.access.clone(),
+        input.viewer_user_id,
+        input.views,
+        input.request_views.as_deref(),
+    );
     let viewer = input.viewer_user_id.map(str::to_string);
     let search = search_values(input.search);
-    let after_time = input
-        .after
+    let sections = sections
+        .iter()
+        .map(|section| section.as_str().to_string())
+        .collect::<Vec<_>>();
+    let after_time = after
         .map(|cursor| cursor.updated_at_unix.to_i64("queue cursor time"))
         .transpose()?;
-    let after_id = input.after.map(|cursor| cursor.request_id.clone());
+    let after_id = after.map(|cursor| cursor.request_id.clone());
     let rows = conn
         .pg_model_all::<QueueModel>(
-            sql.to_string(),
+            sql,
             [
                 input.repo_id.into(),
                 viewer.into(),
                 input.access.is_maintainer().into(),
                 search.text.into(),
-                input.section.as_str().into(),
+                sections.into(),
                 input.now_unix.to_i64("queue time")?.into(),
                 after_time.into(),
                 after_id.into(),
@@ -235,10 +241,7 @@ async fn read_queue_section_rows<C: ConnectionTrait>(
                 search.github_issue_number.into(),
             ],
         )
-        .instrument(db_span!(
-            "request_queue_rows",
-            scope.request_queue.section = input.section.as_str()
-        ))
+        .instrument(db_span!("request_queue_rows"))
         .await?;
     rows.into_iter()
         .map(|row| row.try_into_queue_row(input))
@@ -260,7 +263,7 @@ fn collect_queue_user_ids(rows: &[RequestQueueRow]) -> Vec<String> {
 
 async fn load_author_records<C: ConnectionTrait>(
     conn: &C,
-    input: &RequestQueuePageQuery<'_>,
+    input: &RequestQueueBootstrapQuery<'_>,
     rows: &mut [RequestQueueRow],
 ) -> Result<(), PostgresError> {
     let subjects = rows
@@ -307,7 +310,7 @@ async fn load_author_records<C: ConnectionTrait>(
 impl QueueModel {
     fn try_into_queue_row(
         self,
-        input: &RequestQueuePageQuery<'_>,
+        input: &RequestQueueBootstrapQuery<'_>,
     ) -> Result<RequestQueueRow, PostgresError> {
         let attention = self.attention(input.viewer_user_id)?;
         let claim = self.claim()?;
@@ -328,7 +331,7 @@ impl QueueModel {
             claim: claim.as_ref(),
             now_unix: input.now_unix,
         });
-        if classification.section != input.section {
+        if classification.section.as_str() != self.queue_section {
             return Err(PostgresError::internal_message(
                 "request queue SQL and domain classification disagree",
             ));
@@ -406,35 +409,6 @@ impl QueueModel {
                 })?
                 .to_u64("request claim update time")?,
         }))
-    }
-}
-
-fn escaped_search_pattern(value: &str) -> String {
-    format!(
-        "%{}%",
-        value
-            .replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_")
-    )
-}
-
-pub(super) struct SearchValues {
-    pub active: bool,
-    pub text: Option<String>,
-    pub ask_number: Option<i64>,
-    pub github_issue_number: Option<i64>,
-}
-
-pub(super) fn search_values(search: Option<&RequestSearch>) -> SearchValues {
-    let number = |number: Option<u64>| number.and_then(|number| i64::try_from(number).ok());
-    SearchValues {
-        active: search.is_some(),
-        text: search
-            .and_then(|search| search.text.as_deref())
-            .map(escaped_search_pattern),
-        ask_number: number(search.and_then(|search| search.ask_number)),
-        github_issue_number: number(search.and_then(|search| search.github_issue_number)),
     }
 }
 
@@ -682,16 +656,25 @@ WITH facts AS (
     SELECT facts.*, {queue_placement} AS queue_section
     FROM facts
 )
-SELECT id, name, ask_number, title, author_user_id, author_role, audience, head_oid, base_kind, review_base_oid, parent_request_id, parent_revision_id, parent_head_oid, base_version, main_ancestor_oid, stack_status, stack_depth,
+SELECT queue_section, id, name, ask_number, title, author_user_id, author_role, audience, head_oid, base_kind, review_base_oid, parent_request_id, parent_revision_id, parent_head_oid, base_version, main_ancestor_oid, stack_status, stack_depth,
     pushed_at_unix, submitted_at_unix, closed_at_unix, merged_at_unix, created_at_unix, updated_at_unix,
     activity_version, attention_at_unix, has_pushed_head, awaits_change, viewer_is_invitee,
     attention_state,
     attention_reason, through_activity_version, snoozed_until_unix,
     attention_updated_at_unix, attention_revision, claimer_user_id, claimed_at_unix,
     claim_updated_at_unix
-FROM classified
-WHERE queue_section = $5
-  AND ($7::bigint IS NULL OR attention_at_unix < $7 OR (attention_at_unix = $7 AND id > $8))
-ORDER BY attention_at_unix DESC, id ASC
-LIMIT $9
+FROM (
+    SELECT classified.*,
+        row_number() OVER (
+            PARTITION BY queue_section ORDER BY attention_at_unix DESC, id ASC
+        ) AS section_position
+    FROM classified
+    WHERE queue_section = ANY($5::text[])
+      AND ($7::bigint IS NULL OR attention_at_unix < $7 OR (attention_at_unix = $7 AND id > $8))
+) positioned
+WHERE section_position <= $9
+ORDER BY section_position
 "#;
+
+#[cfg(test)]
+mod tests;

@@ -1,12 +1,12 @@
 use super::{
     RequestStore,
     auth::load_users_by_ids,
-    begin_metadata_read_snapshot,
     request_discussion_actors::github_accounts_by_ids,
     request_queue::{
         QueuePlacementParameters, page_limit, queue_placement_sql, request_visibility_sql,
-        restricted_to_request_views, search_values,
+        restricted_to_request_views,
     },
+    request_search::{begin_request_search_snapshot, search_values},
 };
 use crate::db::{sql::IntColExt, sql::PgConnExt};
 use crate::error::PostgresError;
@@ -166,7 +166,7 @@ impl RequestStore {
                 .into(),
             page_limit(input.limit)?.into(),
         ];
-        let snapshot = begin_metadata_read_snapshot(self.db.as_ref()).await?;
+        let snapshot = begin_request_search_snapshot(self.db.as_ref(), input.search).await?;
         let total = snapshot
             .pg_scalar::<i64>(
                 format!("SELECT count(*) AS total {matching}"),

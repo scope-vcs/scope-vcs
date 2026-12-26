@@ -67,6 +67,7 @@ mod request_queue;
 mod request_ratings;
 mod request_revision_rows;
 mod request_rows;
+mod request_search;
 mod request_stack;
 pub use request_navigation::RequestChildrenPage;
 mod request_state;
