@@ -43,8 +43,8 @@ pub use history::{
 pub use maintenance::NativePendingSlab;
 pub use manifests::{NativeManifestChunkMeta, NativeManifestIndex};
 pub use reads::{
-    NativeCheckoutSnapshot, NativeObjectLocation, NativePathState, NativePolicyRules,
-    NativeStoredObject, NativeZoneFrontier, NativeZoneHead,
+    NativeCheckoutSnapshot, NativeObjectLocation, NativePathState, NativeStoredObject,
+    NativeZoneFrontier, NativeZoneHead,
 };
 pub(super) use rebuild::release_request_objects;
 pub use replacement::NativeSlabReplacement;

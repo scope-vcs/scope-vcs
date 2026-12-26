@@ -6,9 +6,9 @@ use super::{
     write::{notify_repo_change, random_change_id, unix_now},
 };
 use crate::{error::ApiError, repo_events::RepoChangeReason, state::AppState};
-use scope_domain::{policy::ScopePath, views::ZoneId};
+use scope_domain::{policy::ScopePath, repo_control::is_repo_control_path, views::ZoneId};
 use scope_postgres::{
-    db::{NativeCommit, NativePolicyRules, NativeZoneCommit, VisibilityChange, VisibilityDecision},
+    db::{NativeCommit, NativeZoneCommit, VisibilityChange, VisibilityDecision},
     error::{PostgresError, PostgresErrorKind},
 };
 use scope_vcs::{DeltaOp, ObjectId, ZoneManifest};
@@ -138,7 +138,7 @@ async fn misplaced_paths(state: &AppState, repo: &NativeRepo) -> Result<Misplace
         }
         let paths = if !configured_set.contains(&zone) {
             store
-                .zone_policy_candidates(&repo.repo_id, &zone, &NativePolicyRules::default(), true)
+                .zone_paths(&repo.repo_id, &zone)
                 .await?
                 .into_iter()
                 .collect::<BTreeSet<_>>()
@@ -163,42 +163,30 @@ pub(super) async fn misplaced_in_zone(
     repo: &NativeRepo,
     zone: &ZoneId,
 ) -> Result<BTreeSet<ScopePath>, ApiError> {
-    let store = state.metadata.native_vcs();
     let config = &repo.repo_config;
     let views = config.views();
-    let mut rules = NativePolicyRules::default();
-    for rule in &config.files.rules {
-        let (base, recursive) = match rule.path.strip_suffix("/**") {
-            Some(base) => (base.to_string(), true),
-            None => (rule.path.clone(), false),
-        };
-        match (&rule.zone == zone, recursive) {
-            (true, true) => rules.recursive_own.push(base),
-            (true, false) => rules.exact_own.push(base),
-            (false, _) => rules.foreign.push(base),
-        }
+    let moves_unmatched_files = config.files.default != *zone;
+    let moves_matched_files = config.files.rules.iter().any(|rule| rule.zone != *zone)
+        || config
+            .history
+            .rewrites
+            .iter()
+            .any(|rewrite| rewrite.action.redacted_zone(views, views, zone) != *zone);
+    if !moves_unmatched_files && !moves_matched_files {
+        return Ok(BTreeSet::new());
     }
-    for rewrite in &config.history.rewrites {
-        if rewrite.action.redacted_zone(views, views, zone) != *zone {
-            let base = rewrite.path.strip_suffix("/**").unwrap_or(&rewrite.path);
-            rules.foreign.push(base.to_string());
-        }
-    }
-    Ok(
-        if config.files.default != *zone || !rules.foreign.is_empty() {
-            store
-                .zone_policy_candidates(&repo.repo_id, zone, &rules, config.files.default != *zone)
-                .await?
-                .into_iter()
-                .filter(|path| {
-                    config.label_for_path(path) != *zone
-                        || config.history_redacted_zone(path, zone) != *zone
-                })
-                .collect::<BTreeSet<_>>()
-        } else {
-            BTreeSet::new()
-        },
-    )
+    Ok(state
+        .metadata
+        .native_vcs()
+        .zone_paths(&repo.repo_id, zone)
+        .await?
+        .into_iter()
+        .filter(|path| moves_unmatched_files || !is_repo_control_path(path))
+        .filter(|path| {
+            config.label_for_path(path) != *zone
+                || config.history_redacted_zone(path, zone) != *zone
+        })
+        .collect())
 }
 
 pub(crate) async fn visibility_changes(

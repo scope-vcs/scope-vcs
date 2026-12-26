@@ -49,13 +49,6 @@ pub struct NativeStoredObject {
     pub location: NativeObjectLocation,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct NativePolicyRules {
-    pub exact_own: Vec<String>,
-    pub recursive_own: Vec<String>,
-    pub foreign: Vec<String>,
-}
-
 pub(super) const PUBLISHED: &str = "EXISTS (
     SELECT 1 FROM scope_vcs_path_versions version
     WHERE version.repo_id = object.repo_id AND version.zone_id = object.zone_id
@@ -458,44 +451,16 @@ impl NativeVcsStore {
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_policy_candidates"))]
-    pub async fn zone_policy_candidates(
+    pub async fn zone_paths(
         &self,
         repo_id: &str,
         zone: &ZoneId,
-        rules: &NativePolicyRules,
-        include_unmatched: bool,
     ) -> Result<Vec<ScopePath>, PostgresError> {
         self.db
             .pg_all(
                 "SELECT DISTINCT path FROM scope_vcs_path_versions
-                 WHERE repo_id = $1 AND zone_id = $2 AND NOT deleted AND (
-                   (($6 OR cardinality($5::text[]) > 0) AND octet_length(path) <> char_length(path))
-                   OR EXISTS (
-                     SELECT 1 FROM unnest($5::text[]) AS rule(base)
-                     WHERE octet_length(rule.base) <> char_length(rule.base)
-                   )
-                   OR ($6 AND NOT EXISTS (
-                     SELECT 1 FROM unnest($3::text[]) AS rule(base)
-                     WHERE path = rule.base
-                   ) AND NOT EXISTS (
-                     SELECT 1 FROM unnest($4::text[]) AS rule(base)
-                     WHERE path = rule.base OR starts_with(path, rule.base || '/')
-                   ))
-                   OR EXISTS (
-                     SELECT 1 FROM unnest($5::text[]) AS rule(base)
-                     WHERE lower(path) = lower(rule.base)
-                        OR starts_with(lower(path), lower(rule.base) || '/')
-                   )
-                 )
-                 ORDER BY path",
-                vec![
-                    repo_id.into(),
-                    zone.as_str().into(),
-                    rules.exact_own.clone().into(),
-                    rules.recursive_own.clone().into(),
-                    rules.foreign.clone().into(),
-                    include_unmatched.into(),
-                ],
+                 WHERE repo_id = $1 AND zone_id = $2 AND NOT deleted",
+                vec![repo_id.into(), zone.as_str().into()],
             )
             .await?
             .into_iter()

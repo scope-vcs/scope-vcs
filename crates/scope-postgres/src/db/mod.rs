@@ -143,11 +143,11 @@ pub use native_vcs::{
     NativeHistoryPrune, NativeHistoryRetention, NativeHistorySegment, NativeInlineCandidate,
     NativeInlineReplacement, NativeMainPosition, NativeMainState, NativeManifestChunkMeta,
     NativeManifestIndex, NativeMergeHistory, NativeObjectLocation, NativeObjectPayload,
-    NativeObjectWrite, NativePathState, NativePendingSlab, NativePolicyRules, NativePushAttempt,
-    NativePushResult, NativeReplayLimits, NativeRequestRevision, NativeRequestUpload,
-    NativeRotationCursor, NativeSlabRecord, NativeSlabReplacement, NativeSlabWrite,
-    NativeStoredObject, NativeUploadTicket, NativeZoneCommit, NativeZoneFrontier, NativeZoneHead,
-    NativeZoneOps, NativeZoneSeqs, compose_ops, native_state_key,
+    NativeObjectWrite, NativePathState, NativePendingSlab, NativePushAttempt, NativePushResult,
+    NativeReplayLimits, NativeRequestRevision, NativeRequestUpload, NativeRotationCursor,
+    NativeSlabRecord, NativeSlabReplacement, NativeSlabWrite, NativeStoredObject,
+    NativeUploadTicket, NativeZoneCommit, NativeZoneFrontier, NativeZoneHead, NativeZoneOps,
+    NativeZoneSeqs, compose_ops, native_state_key,
 };
 pub use repo_change_notifications::RepoChangeListener;
 pub use repo_collaboration::{
