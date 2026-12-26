@@ -25,9 +25,10 @@ class ReleaseScheduleTest(unittest.TestCase):
         for timestamp, start in [
             ("2026-12-14T16:00:00Z", "2026-12-14T16:00:00Z"),
             ("2026-07-13T21:25:00Z", "2026-07-13T21:00:00Z"),
+            ("2026-12-12T16:25:00Z", "2026-12-12T16:00:00Z"),
+            ("2026-12-13T22:11:00Z", "2026-12-13T22:00:00Z"),
         ]:
             self.assertTrue(release_due(datetime.fromisoformat(timestamp)))
             query = parse_qs(urlsplit(gh.call_args.args[0][-1]).query)
             self.assertEqual(query["created"], [f">={start}"])
         self.assertFalse(release_due(datetime.fromisoformat("2026-12-14T15:59:59Z")))
-        self.assertFalse(release_due(datetime.fromisoformat("2026-12-12T16:25:00Z")))

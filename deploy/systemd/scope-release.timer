@@ -1,8 +1,8 @@
 [Unit]
-Description=Start Scope releases on weekday mornings and afternoons in Chicago
+Description=Start Scope releases every morning and afternoon in Chicago
 
 [Timer]
-OnCalendar=Mon..Fri *-*-* 10,16:00,25:00 America/Chicago
+OnCalendar=*-*-* 10,16:00,25:00 America/Chicago
 AccuracySec=1s
 Persistent=true
 
