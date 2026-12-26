@@ -10,6 +10,7 @@ use crate::{
     git::{
         fetch_timing::{self, Phase},
         git_read_scope_user,
+        upload::direct::{PlainFetch, RefListing},
     },
     state::AppState,
     use_cases::request_base_publication::RequestBasePublicationHeaders,
@@ -25,11 +26,14 @@ use scope_product_analytics::EventSource;
 use scope_vcs::{DeltaOp, NativeRequestRevisionRequest, ObjectId, UploadedObject};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod answers;
+
 pub(crate) use super::{write::MAX_MESSAGE_BYTES, write::MAX_OPS};
+pub(crate) use answers::{GitAnswer, answer_read};
 use git_export::History;
 pub(crate) use git_export::{
-    ExportedRepo, MAIN_GIT_REF, MainNegotiation, PushListing, PushedTree, RECENT_COMMITS,
-    REQUEST_GIT_REF_PREFIX, ZoneSeqs, pushed_tree,
+    DirectPack, ExportedRepo, MAIN_GIT_REF, MainNegotiation, PushListing, PushedTree,
+    RECENT_COMMITS, REQUEST_GIT_REF_PREFIX, ZoneSeqs, pushed_tree,
 };
 
 const UNBUILDABLE_PARENT: &str =
@@ -385,12 +389,13 @@ pub(crate) enum HistoryReach {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum GitRead {
-    List(RequestRefs),
+    List(RequestRefs, Option<RefListing>),
     Fetch {
         wants: BTreeSet<String>,
         anchor_hints: Vec<String>,
         fetched: Vec<String>,
         negotiation: Option<MainNegotiation>,
+        plain: Option<PlainFetch>,
         reach: HistoryReach,
     },
 }
@@ -398,7 +403,7 @@ pub(crate) enum GitRead {
 impl GitRead {
     pub(crate) fn reach(&self) -> HistoryReach {
         match self {
-            Self::List(_) => HistoryReach::Recent,
+            Self::List(..) => HistoryReach::Recent,
             Self::Fetch { reach, .. } => *reach,
         }
     }
@@ -420,7 +425,7 @@ async fn exported_read(
     let viewer = (&reader.access, reader.viewer_user_id.as_deref());
     let repo = &reader.repo;
     let (wants, fetched, haves, reach) = match wanted {
-        GitRead::List(refs) => {
+        GitRead::List(refs, _) => {
             return export_with_requests(state, repo, viewer, (&refs, None)).await;
         }
         GitRead::Fetch {
@@ -429,6 +434,7 @@ async fn exported_read(
             fetched,
             negotiation,
             reach,
+            ..
         } => {
             if git_export::only_knows_retired_main(state, repo, &fetched, &anchor_hints).await? {
                 let every = request_tips(state, repo, viewer, &RequestRefs::Every).await?;

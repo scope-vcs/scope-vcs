@@ -2,6 +2,7 @@ use super::*;
 use crate::vcs::StoredJson;
 use crate::{
     error::{ApiError, ErrorKind},
+    git::upload::direct::RefListing,
     http::responses::HistoryFeed,
     use_cases::request_revision_list::{RequestDiffRange, RequestRevisionSelection},
     vcs::{
@@ -52,13 +53,14 @@ fn fetch(reach: HistoryReach, anchor_hints: &[&str]) -> GitRead {
         anchor_hints: anchor_hints.iter().map(|oid| oid.to_string()).collect(),
         fetched: Vec::new(),
         negotiation: None,
+        plain: None,
         reach,
     }
 }
 
 fn git_reads(shallow: &str) -> [(&'static str, GitRead); 4] {
     [
-        ("git list", GitRead::List(RequestRefs::Skip)),
+        ("git list", GitRead::List(RequestRefs::Skip, None)),
         ("git fetch", fetch(HistoryReach::Recent, &[])),
         ("git clone", fetch(HistoryReach::Full, &[])),
         ("git unshallow", fetch(HistoryReach::Full, &[shallow])),
@@ -158,6 +160,9 @@ impl DecidedReader<'_> {
             let read = git_bridge::export_for_read(state, &self.git, read).await;
             outcomes.push((name, json(read.map(|read| read.ref_heads))));
         }
+        let shown = GitRead::List(RequestRefs::Skip, Some(RefListing::default()));
+        let answer = git_bridge::answer_read(state, &self.git, shown).await;
+        outcomes.push(("git answer", json(answer.map(|_| "listed"))));
         outcomes
     }
 }
@@ -507,7 +512,7 @@ async fn unfinished_git_reads_leave_the_recreated_repositorys_commits_alone() {
 
     native.recreate("public", SAME_RULES).await;
     let new = native.incarnation().await;
-    let list = GitRead::List(RequestRefs::Skip);
+    let list = GitRead::List(RequestRefs::Skip, None);
     for (name, read) in git_reads(&loaded[0].git_oid) {
         let refused = git_bridge::export_for_read(&stale, &reader.git, read).await;
         assert_eq!(refused.err().unwrap().kind, ErrorKind::NotFound, "{name}");
@@ -542,7 +547,7 @@ async fn a_recreated_repository_never_lists_or_serves_the_old_ones_request_commi
     let old_revision = native.drafted_request().await;
     let policy = native.current_policy().await;
     let stale = native.decide(Some(&owner_id), "private").await;
-    let list = || GitRead::List(RequestRefs::Every);
+    let list = || GitRead::List(RequestRefs::Every, None);
     let listed = git_bridge::export_for_read(&native.state, &stale.git, list()).await;
     let old_commit = listed.ok().unwrap().ref_heads["refs/requests/draft"].clone();
     let old = native.incarnation().await;
@@ -592,6 +597,7 @@ async fn a_recreated_repository_never_lists_or_serves_the_old_ones_request_commi
         anchor_hints: Default::default(),
         fetched: Vec::new(),
         negotiation: None,
+        plain: None,
         reach: HistoryReach::Recent,
     };
     let current = native.decide(Some(&owner_id), "private").await;
@@ -625,7 +631,7 @@ async fn a_long_history_read_is_refused_when_the_repository_is_recreated_midway(
     }
     let owner_id = test_owner_id();
     let reader = native.decide(Some(&owner_id), "private").await;
-    let list = GitRead::List(RequestRefs::Skip);
+    let list = GitRead::List(RequestRefs::Skip, None);
     let listed = git_bridge::export_for_read(&native.state, &reader.git, list).await;
     assert_eq!(listed.unwrap().commit_seqs.len(), 151);
     let old = native.incarnation().await;

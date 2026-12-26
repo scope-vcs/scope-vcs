@@ -20,7 +20,9 @@ use std::{
 mod accepted;
 mod anchored;
 mod blob_packs;
+mod direct;
 mod fast_import;
+mod folders;
 mod full_history;
 mod plan;
 mod pushed;
@@ -35,6 +37,9 @@ pub(super) use anchored::{
     refuse_retired_main, wants_only_main,
 };
 pub(crate) use blob_packs::BlobPacks;
+pub(crate) use direct::DirectPack;
+pub(super) use direct::{main_pack, recent_request, request_pack};
+pub(crate) use folders::MainTrees;
 pub(super) use full_history::export_full_history;
 pub(super) use pushed::remember_pushed;
 pub(crate) use pushed::{PushedTree, pushed_tree};
@@ -57,7 +62,7 @@ type Edit = (ScopePath, Option<ZoneEntry>);
 pub(crate) type Blobs = BTreeMap<ObjectId, Vec<u8>>;
 type InvalidAnchor = (String, String);
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MainNegotiation {
     pub(crate) want: String,
     pub(crate) haves: BTreeSet<String>,
@@ -177,6 +182,7 @@ pub(crate) struct ExportedRepo {
     pub(crate) commit_seqs: BTreeMap<String, ZoneSeqs>,
     pub(crate) request_tips: BTreeMap<String, ExportedTip>,
     pub(crate) main_states: Vec<(ZoneSeqs, u64, String)>,
+    main_trees: Vec<folders::MainTree>,
     invalid: Vec<InvalidAnchor>,
     rerooted: bool,
     pub(crate) lacks_older_commits: bool,
@@ -547,8 +553,11 @@ async fn export(
     let dir = repo_dir(state)?;
     let root = dir.path().to_path_buf();
     let timeout = state.runtime_budgets.git_command_timeout();
+    let latest = anchors.roots.last().map(|main| main.commit.oid.clone());
     fetch_timing::phase(Phase::Materialize);
-    let (plan, (oids, invalid)) = crate::git::run_blocking(move || {
+    let known = state.main_trees.of(&repo);
+    let building = state.main_trees.building(&repo);
+    let (plan, (oids, invalid), main_trees) = crate::git::run_blocking(move || {
         let repo = root.join(BARE_REPO);
         crate::git::command::init_bare(&repo, timeout)?;
         let mut blobs = import_blobs(&repo, extra, timeout)?;
@@ -557,7 +566,15 @@ async fn export(
             blobs.extend(packs.oids().iter().map(|(id, oid)| (*id, oid.clone())));
         }
         let materialized = materialize(&repo, &plan, &blobs, timeout)?;
-        Ok((plan, materialized))
+        let known = known.last().map(|tree| tree.commit_oid.as_str());
+        let turn = building.try_lock();
+        let main_trees = match latest.as_deref() {
+            Some(latest) if known != Some(latest) && turn.is_ok() => {
+                folders::published_trees(&plan, &blobs).unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
+        Ok((plan, materialized, main_trees))
     })
     .await?;
     fetch_timing::phase(Phase::Metadata);
@@ -599,6 +616,7 @@ async fn export(
         commit_seqs,
         request_tips,
         main_states,
+        main_trees,
         invalid,
         rerooted: false,
         lacks_older_commits: plan.lacks_older_commits(),

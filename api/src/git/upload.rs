@@ -27,6 +27,7 @@ use scope_domain::{
 use scope_git_process::run_with_stdout;
 use scope_postgres::db::GitReadSource;
 use std::{io::Read, path::Path as FsPath, process::Command, sync::OnceLock, time::Duration};
+pub(crate) mod direct;
 mod protocol;
 mod skipped_refs;
 pub(crate) use protocol::GitProtocol;

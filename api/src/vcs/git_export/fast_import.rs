@@ -220,6 +220,16 @@ pub(super) fn import_blobs(
     Ok(imported.into_iter().flatten().collect())
 }
 
+pub(super) type GitOid = [u8; 20];
+
+pub(super) fn object_oid(kind: &str, body: &[u8]) -> GitOid {
+    let header = format!("{kind} {}\0", body.len());
+    Sha1::new_with_prefix(header)
+        .chain_update(body)
+        .finalize()
+        .into()
+}
+
 fn loose_object(kind: &str, body: &[u8]) -> Vec<u8> {
     let mut object = format!("{kind} {}\0", body.len()).into_bytes();
     object.extend_from_slice(body);
@@ -357,7 +367,7 @@ fn existing_commits(repo: &Path, plan: &Plan) -> Result<BTreeMap<usize, String>,
 
 pub(super) fn commit_anchor(commit: &Planned, parent: &str, tree: &str) -> Anchor {
     let object = commit_text(commit).object(parent, tree);
-    let oid = hex::encode(Sha1::digest(loose_object("commit", object.as_bytes())));
+    let oid = hex::encode(object_oid("commit", object.as_bytes()));
     Anchor { oid, object }
 }
 

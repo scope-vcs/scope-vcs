@@ -46,6 +46,7 @@ pub struct AppState {
     pub(crate) main_checks: Arc<crate::http::request_state::MainChecks>,
     pub(crate) slab_reads: Arc<crate::vcs::SlabReads>,
     pub(crate) blob_packs: Arc<crate::vcs::BlobPacks>,
+    pub(crate) main_trees: Arc<crate::vcs::MainTrees>,
     pub(crate) request_tips: Arc<crate::vcs::TipIndex>,
     pub(crate) view_files: Arc<crate::vcs::ViewFiles>,
     pub(crate) native_rollout: Arc<crate::native_rollout::NativeRollout>,
@@ -193,6 +194,7 @@ impl AppState {
             blob_packs: Arc::new(crate::vcs::BlobPacks::new(
                 storage.native_vcs.git_blob_pack_bytes,
             )),
+            main_trees: Arc::default(),
             request_tips: Arc::default(),
             view_files: Arc::default(),
             native_rollout: storage.native_vcs.rollout,
@@ -255,6 +257,7 @@ impl AppState {
             main_checks: Arc::default(),
             slab_reads: Arc::new(crate::vcs::SlabReads::new(false)),
             blob_packs: Arc::new(crate::vcs::BlobPacks::new(u64::MAX)),
+            main_trees: Arc::default(),
             request_tips: Arc::default(),
             view_files: Arc::default(),
             data_dir: Arc::new(data_dir),

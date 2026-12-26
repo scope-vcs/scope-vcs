@@ -200,7 +200,7 @@ fn base_tree(repo: &NativeRepo, snapshot: &NativeExportSnapshot) -> Tree {
     visible_tree(repo, entries)
 }
 
-fn replayable(snapshot: &NativeExportSnapshot, anchor: &MainAnchor) -> bool {
+pub(super) fn replayable(snapshot: &NativeExportSnapshot, anchor: &MainAnchor) -> bool {
     anchor
         .seqs
         .iter()
@@ -306,7 +306,7 @@ fn fold(folded: &mut BTreeMap<ScopePath, Option<ZoneEntry>>, edits: Vec<Edit>) {
     folded.extend(deletes.into_iter().chain(upserts));
 }
 
-fn extend_main(
+pub(super) fn extend_main(
     repo: &NativeRepo,
     snapshot: &NativeExportSnapshot,
     mut plan: Plan,
