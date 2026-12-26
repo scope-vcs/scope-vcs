@@ -1,6 +1,7 @@
 import type { RepoContent, RepoParams } from '@/api/types'
 import { PanelState } from '@/components/empty-state'
 import { FileWorkbench } from '@/components/file-workbench'
+import { useFileSystemTreeFolders, type FileSystemTreeFolders } from '@/components/file-system-tree'
 import { PendingSurface } from '@/components/pending-surface'
 import { isRepositoryHtmlPath } from '@/components/repository-html'
 import type { RepositoryHtmlMode } from '@/components/repository-html-renderer'
@@ -30,6 +31,7 @@ import {
   SourceTabStripSkeleton,
 } from './repository-code-skeletons'
 import { RepositoryFileContent } from './repository-file-content'
+import { repoResourceKey } from './repo-resource'
 import type { RepoFile } from './repo-file-highlight'
 import type { RepositoryVersion } from './repository-version'
 import { useViewingAs } from './use-viewing-as'
@@ -51,6 +53,7 @@ export function RepositoryCodeView({
   file,
   onSelectFilePath,
   params,
+  place,
   selectedPath,
   sourceDrawer,
   sourceTools,
@@ -61,6 +64,7 @@ export function RepositoryCodeView({
   file: CachedResource<RepoFile>
   onSelectFilePath: (path: string) => void
   params: RepoParams
+  place: string | null
   selectedPath: string | null
   sourceDrawer?: ReactNode
   sourceTools?: ReactNode
@@ -73,6 +77,7 @@ export function RepositoryCodeView({
   const { hasMixedVisibility } = useViewingAs()
   const fileNavigatorRef = useRef<HTMLDivElement>(null)
   const tree = content.value
+  const hasTree = tree !== null
   const openPath = workspaceTabs.state.openIds.includes(selectedPath ?? '')
     ? selectedPath
     : null
@@ -89,7 +94,7 @@ export function RepositoryCodeView({
 
   useLayoutEffect(() => {
     fileNavigatorRef.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' })
-  }, [openPath, navigationOpen, tree])
+  }, [openPath, navigationOpen, place, hasTree])
 
   function selectFile(path: string, pinned: boolean) {
     workspaceTabs.open(displayRouteFilePath(path), pinned)
@@ -111,29 +116,13 @@ export function RepositoryCodeView({
         ref={fileNavigatorRef}
         tabIndex={-1}
       >
-        {tree ? (
-          <Entrance>
-            <RepositoryFileNavigator
-              files={tree.files}
-              onSelectFile={selectFile}
-              selectedPath={selectedRouteFilePath(
-                tree.files,
-                openPath ?? undefined,
-              )}
-              showVisibility={hasMixedVisibility}
-            />
-          </Entrance>
-        ) : content.error ? (
-          <FileNavigatorError error={content.error} retry={content.retry} />
-        ) : (
-          <PendingSurface
-            className="min-h-[220px]"
-            label="Loading repository files"
-            onRetry={content.retry}
-          >
-            <FileNavigatorSkeleton showVisibility={hasMixedVisibility} />
-          </PendingSurface>
-        )}
+        <RepositoryFileNavigator
+          content={content}
+          key={place}
+          onSelectFile={selectFile}
+          openPath={openPath}
+          showVisibility={hasMixedVisibility}
+        />
       </div>
       <SourcePane
         availablePaths={availablePaths}
@@ -150,7 +139,7 @@ export function RepositoryCodeView({
         onPinTab={(path) => workspaceTabs.open(path, true)}
         params={params}
         retry={selectedPath ? file.retry : content.retry}
-        scrollKey={file.identity}
+        scrollKey={place && selectedPath && repoResourceKey(place, selectedPath)}
         selectedPath={openPath}
         showVisibility={hasMixedVisibility}
         sourceDrawer={sourceDrawer}
@@ -243,10 +232,10 @@ function SourcePane({
 
   const takeServerRendered = useTakeServerRendered()
   useLayoutEffect(() => {
-    if (contentRef.current && !takeServerRendered()) {
-      contentRef.current.scrollTop = readRepositorySourceScroll(scrollKey)
-    }
-  }, [scrollKey, takeServerRendered])
+    if (!contentRef.current) return
+    if (takeServerRendered()) writeRepositorySourceScroll(scrollKey, contentRef.current.scrollTop)
+    else contentRef.current.scrollTop = readRepositorySourceScroll(scrollKey)
+  }, [file?.oid, scrollKey, takeServerRendered])
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col">
@@ -267,9 +256,9 @@ function SourcePane({
         aria-labelledby={activeTabDomIds?.tabId}
         className="min-h-0 flex-1 overflow-auto [container-type:size] outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         id={workspaceTabPanelId(CODE_TAB_SET_ID)}
-        onScroll={(event) =>
-          writeRepositorySourceScroll(scrollKey, event.currentTarget.scrollTop)
-        }
+        onScroll={(event) => {
+          if (file) writeRepositorySourceScroll(scrollKey, event.currentTarget.scrollTop)
+        }}
         ref={contentRef}
         role={selectedPath ? 'tabpanel' : undefined}
         tabIndex={selectedPath ? 0 : undefined}
@@ -507,15 +496,54 @@ function RepositoryHtmlModeToggle({
 }
 
 function RepositoryFileNavigator({
+  content,
+  onSelectFile,
+  openPath,
+  showVisibility,
+}: {
+  content: CachedResource<RepoContent>
+  onSelectFile: (path: string, pinned: boolean) => void
+  openPath: string | null
+  showVisibility: boolean
+}) {
+  const folders = useFileSystemTreeFolders()
+  if (content.value) {
+    return (
+      <Entrance>
+        <RepositoryFiles
+          files={content.value.files}
+          folders={folders}
+          onSelectFile={onSelectFile}
+          selectedPath={selectedRouteFilePath(content.value.files, openPath ?? undefined)}
+          showVisibility={showVisibility}
+        />
+      </Entrance>
+    )
+  }
+  if (content.error) return <FileNavigatorError error={content.error} retry={content.retry} />
+  return (
+    <PendingSurface
+      className="min-h-[220px]"
+      label="Loading repository files"
+      onRetry={content.retry}
+    >
+      <FileNavigatorSkeleton showVisibility={showVisibility} />
+    </PendingSurface>
+  )
+}
+
+function RepositoryFiles({
   files,
   onSelectFile,
   selectedPath,
   showVisibility,
+  folders,
 }: {
   files: RepoFileResponse[]
   onSelectFile: (path: string, pinned: boolean) => void
   selectedPath: string | null
   showVisibility: boolean
+  folders: FileSystemTreeFolders
 }) {
   if (files.length === 0) {
     return <p className="px-3 py-4 text-xs text-muted-foreground">No files yet.</p>
@@ -529,6 +557,7 @@ function RepositoryFileNavigator({
       </div>
       <FileSystemTree
         files={files}
+        folders={folders}
         onActivateFile={(file) => onSelectFile(file.path, true)}
         onSelectFile={(file) => onSelectFile(file.path, false)}
         selectedFilePath={selectedPath}

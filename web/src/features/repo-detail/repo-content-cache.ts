@@ -1,14 +1,13 @@
 import type { ViewId } from '@/api/types.generated'
 import type { RepoContent } from '@/api/types'
 import { createRepoResource, repoResourceKey } from './repo-resource'
-import { repositoryVersionKey, type RepositoryVersion } from './repository-version'
+import { affectsRepositoryVersion, repositoryVersionKey, type RepositoryVersion } from './repository-version'
 
 export const repoContentResource = createRepoResource<RepoContent>({
   name: 'repoContent',
   invalidatedBy: ['content', 'requestHead'],
-  affectedBy: (change, key) => change.topic !== 'requestHead'
-    || change.requestId === undefined
-    || key[3] === repositoryVersionKey({ kind: 'request', id: change.requestId }),
+  affectedBy: affectsRepositoryVersion,
+  dropsValueOn: () => true,
   maxEntries: 8,
   maxWeight: 8 * 1024 * 1024,
   weightOf: approximateContentBytes,

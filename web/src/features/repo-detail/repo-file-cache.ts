@@ -1,7 +1,7 @@
 import type { ViewId } from '@/api/types.generated'
 import { displayRouteFilePath } from '../../lib/route-file'
 import { createRepoResource, repoResourceKey } from './repo-resource'
-import { repositoryVersionKey, type RepositoryVersion } from './repository-version'
+import { affectsRepositoryVersion, repositoryVersionKey, type RepositoryVersion } from './repository-version'
 import type { RepoFile } from './repo-file-highlight'
 
 const MAX_CACHE_ENTRIES = 32
@@ -10,9 +10,7 @@ const MAX_CACHE_BYTES = 24 * 1024 * 1024
 export const repoFileResource = createRepoResource<RepoFile>({
   name: 'repoFile',
   invalidatedBy: ['content', 'requestHead'],
-  affectedBy: (change, key) => change.topic !== 'requestHead'
-    || change.requestId === undefined
-    || key[3] === repositoryVersionKey({ kind: 'request', id: change.requestId }),
+  affectedBy: affectsRepositoryVersion,
   maxEntries: MAX_CACHE_ENTRIES,
   maxWeight: MAX_CACHE_BYTES,
   weightOf: approximateFileBytes,

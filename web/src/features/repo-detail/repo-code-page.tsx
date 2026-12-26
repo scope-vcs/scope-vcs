@@ -7,7 +7,8 @@ import type { CachedResource } from '@/lib/use-cached-resource'
 import { ChevronDown, GitBranch, GitPullRequest, History } from 'lucide-react'
 import { CloneButton, RepoCloneDropdown } from './repo-clone-dropdown'
 import type { RepoFile } from './repo-file-highlight'
-import { useRepoViews } from './repo-layout-context'
+import { useRepoScope, useRepoViews } from './repo-layout-context'
+import { repoResourceKey } from './repo-resource'
 import { RepositoryCodeView } from './repository-code-view'
 import {
   RepositoryFileDependenciesPanel,
@@ -18,7 +19,7 @@ import { RepositoryLanguageBar } from './repository-language-bar'
 import { useRepoLanguages } from './use-repo-languages'
 import { RepositoryLatestActivity } from './repository-latest-activity'
 import { RepositoryRequestStrip, RepositoryUpdateStrip } from './repository-version-strip'
-import type { RepositoryVersion } from './repository-version'
+import { repositoryVersionKey, type RepositoryVersion } from './repository-version'
 import { RepoViewingAsPicker, useViewingAs } from './use-viewing-as'
 import { ViewingAsStatus } from './viewing-as-picker'
 
@@ -42,6 +43,7 @@ export function RepoCodePage({
   const workspaceTabs = useWorkspaceTabs({ activeId: selectedPath })
   const { options, view } = useViewingAs()
   const views = useRepoViews()
+  const scope = useRepoScope(repo)
   const dependencies = useRepositoryFileDependencies({ params, repo, selectedPath, version })
 
   return (
@@ -71,6 +73,7 @@ export function RepoCodePage({
         file={file}
         onSelectFilePath={onSelectFilePath}
         params={params}
+        place={scope && repoResourceKey(scope, view, repositoryVersionKey(version))}
         selectedPath={selectedPath}
         sourceDrawer={dependencies && (
           <RepositoryFileDependenciesPanel dependencies={dependencies} onSelectFilePath={onSelectFilePath} />

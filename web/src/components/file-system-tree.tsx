@@ -73,6 +73,7 @@ export function FileSystemTreeSkeleton({
 export function FileSystemTree<TFile extends FileSystemTreeFileBase>({
   expandFolders = false,
   files,
+  folders,
   renderFileMeta,
   metaColumnLabel = null,
   onActivateFile,
@@ -82,6 +83,7 @@ export function FileSystemTree<TFile extends FileSystemTreeFileBase>({
 }: {
   expandFolders?: boolean
   files: TFile[]
+  folders?: FileSystemTreeFolders
   renderFileMeta?: (file: TFile) => ReactNode
   metaColumnLabel?: ReactNode
   onActivateFile?: (file: TFile) => void
@@ -90,18 +92,14 @@ export function FileSystemTree<TFile extends FileSystemTreeFileBase>({
   showVisibility: boolean
 }) {
   const root = useMemo(() => buildFileSystemTree(files), [files])
-  const treeKey = useMemo(
-    () => files.map((file) => normalizeFilePath(file.path)).join('\0'),
-    [files],
-  )
   const columnsClassName = treeColumnsClassName(showVisibility)
+  const ownFolders = useFileSystemTreeFolders(expandFolders)
 
   return (
     <FileSystemTreeRows
       columnsClassName={columnsClassName}
-      expandFolders={expandFolders}
+      folders={folders ?? ownFolders}
       renderFileMeta={renderFileMeta}
-      key={treeKey}
       onActivateFile={onActivateFile}
       onSelectFile={onSelectFile}
       root={root}
@@ -114,7 +112,7 @@ export function FileSystemTree<TFile extends FileSystemTreeFileBase>({
 
 function FileSystemTreeRows<TFile extends FileSystemTreeFileBase>({
   columnsClassName,
-  expandFolders,
+  folders: [folderState, setFolderState],
   renderFileMeta,
   metaColumnLabel,
   onActivateFile,
@@ -124,7 +122,7 @@ function FileSystemTreeRows<TFile extends FileSystemTreeFileBase>({
   showVisibility,
 }: {
   columnsClassName: string
-  expandFolders: boolean
+  folders: FileSystemTreeFolders
   renderFileMeta?: (file: TFile) => ReactNode
   metaColumnLabel: ReactNode
   onActivateFile?: (file: TFile) => void
@@ -133,10 +131,6 @@ function FileSystemTreeRows<TFile extends FileSystemTreeFileBase>({
   selectedFilePath: string | null
   showVisibility: boolean
 }) {
-  const [folderState, setFolderState] = useState<FolderState>(() => ({
-    collapsedForSelection: new Map(),
-    expanded: new Set(expandFolders ? folderKeys(root) : []),
-  }))
   const selectedPath = normalizeFilePath(selectedFilePath ?? '')
   const selectedAncestorKeys = useMemo(
     () => new Set(ancestorFolderKeys(selectedPath)),
@@ -146,14 +140,15 @@ function FileSystemTreeRows<TFile extends FileSystemTreeFileBase>({
   function toggleFolder(key: string) {
     setFolderState((current) => {
       const next: FolderState = {
+        ...current,
         collapsedForSelection: new Map(current.collapsedForSelection),
-        expanded: new Set(current.expanded),
+        toggled: new Map(current.toggled),
       }
       if (folderIsCollapsed(current, key, selectedAncestorKeys, selectedPath)) {
-        next.expanded.add(key)
+        next.toggled.set(key, true)
         next.collapsedForSelection.delete(key)
       } else {
-        next.expanded.delete(key)
+        next.toggled.set(key, false)
         if (selectedAncestorKeys.has(key)) {
           next.collapsedForSelection.set(key, selectedPath)
         }
@@ -307,15 +302,16 @@ function FileSystemTreeNodeRow<TFile extends FileSystemTreeFileBase>({
   )
 }
 
-function folderKeys<TFile extends FileSystemTreeFileBase>(node: FileSystemTreeNode<TFile>): string[] {
-  return node.type === 'folder'
-    ? [node.key, ...node.children.flatMap((child) => folderKeys(child))]
-    : []
+export type FileSystemTreeFolders = ReturnType<typeof useFileSystemTreeFolders>
+
+export function useFileSystemTreeFolders(expandedByDefault = false) {
+  return useState<FolderState>(() => ({ collapsedForSelection: new Map(), expandedByDefault, toggled: new Map() }))
 }
 
 type FolderState = {
   collapsedForSelection: Map<string, string>
-  expanded: Set<string>
+  expandedByDefault: boolean
+  toggled: Map<string, boolean>
 }
 
 function folderIsCollapsed(
@@ -324,7 +320,7 @@ function folderIsCollapsed(
   selectedAncestorKeys: ReadonlySet<string>,
   selectedPath: string,
 ) {
-  if (state.expanded.has(key)) return false
+  if (state.toggled.get(key) ?? state.expandedByDefault) return false
   return !(
     selectedAncestorKeys.has(key) &&
     state.collapsedForSelection.get(key) !== selectedPath

@@ -13,6 +13,7 @@ type RepositoryActivity = {
 export const repositoryActivityResource = createRepoResource<RepositoryActivity>({
   name: 'repositoryActivity',
   invalidatedBy: ['content'],
+  affectedBy: ({ versionFollows }) => !versionFollows,
   maxEntries: 16,
   maxWeight: 1024 * 1024,
   weightOf: (value) => JSON.stringify(value).length * 2,

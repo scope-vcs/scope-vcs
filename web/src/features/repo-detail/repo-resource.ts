@@ -58,6 +58,8 @@ const REPOSITORY_CHANGE_TOPICS = new Map<string, readonly RepoTopic[]>([
   ['request-attention-changed', REQUEST_TOPICS],
 ])
 
+const CONTENT_ADVANCES: ReadonlySet<string> = new Set(['push-received', 'first-push-applied', 'request-merged', 'config-applied'])
+
 export type RepoChange = {
   topic: RepoTopic
   requestId?: string
@@ -66,6 +68,7 @@ export type RepoChange = {
   workflowRunsOnly?: true
   expired?: true
   version?: number
+  versionFollows?: true
 }
 
 type RepoResync = {
@@ -198,7 +201,8 @@ export function topicsOf(event: RepoChangeEvent, { versioned = false }: RepoResy
     if (reason === 'theme-updated') return [{ topic: 'theme', themeTarget: 'repository' }]
     if (reason === 'personal-theme-updated') return [{ topic: 'theme', themeTarget: 'personal' }]
     const topics = REPOSITORY_CHANGE_TOPICS.get(reason) ?? REPO_TOPICS
-    return topics.map((topic) => topic === 'summary' ? summary : { topic })
+    const content: RepoChange = versioned && CONTENT_ADVANCES.has(reason) ? { topic: 'content', versionFollows: true } : { topic: 'content' }
+    return topics.map((topic) => topic === 'summary' ? summary : topic === 'content' ? content : { topic })
   }
   if ('GitHubWorkflowRunChanged' in kind) {
     return [{ topic: 'workflowRun', runId: kind.GitHubWorkflowRunChanged.github_run_id }]
