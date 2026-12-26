@@ -52,18 +52,31 @@ export const pagePersonScript = `(function () {
     notice.showModal()
   }
 
+  function onceShown(check) {
+    if (document.prerendering) document.addEventListener('prerenderingchange', check, { once: true })
+    else check()
+  }
+
   function drawnFor(owner) {
-    if (document.prerendering) return document.addEventListener('prerenderingchange', function () { drawnFor(owner) }, { once: true })
-    var someoneElse = owner !== person()
-    var drawnBefore = false
-    try {
-      drawnBefore = sessionStorage.getItem('scope-drawn-' + nonce) !== null
-      sessionStorage.setItem('scope-drawn-' + nonce, '1')
-    } catch {}
-    if (askedAfter && someoneElse && (askedAfter === nonce || !navigator.onLine)) {
-      hide()
-      offerReload()
-    } else if (!askedAfter && (someoneElse || drawnBefore)) askAgain()
+    onceShown(function () {
+      if (owner === person()) return
+      if (!askedAfter) askAgain()
+      else if (askedAfter === nonce || !navigator.onLine) {
+        hide()
+        offerReload()
+      }
+    })
+  }
+
+  function drawnOnce() {
+    onceShown(function () {
+      var drawnBefore = false
+      try {
+        drawnBefore = sessionStorage.getItem('scope-drawn-' + nonce) !== null
+        sessionStorage.setItem('scope-drawn-' + nonce, '1')
+      } catch {}
+      if (!askedAfter && drawnBefore) askAgain()
+    })
   }
 
   function wake(event) {
@@ -73,6 +86,7 @@ export const pagePersonScript = `(function () {
 
   if (note) remember(undefined)
   window.scopeDrawnFor = drawnFor
+  window.scopeDrawnOnce = drawnOnce
   addEventListener('${VIEWER_CHANGED_EVENT}', function () { shownFor = person() })
   addEventListener('pagehide', function () { leftBy = person() })
   ;['focus', 'visibilitychange', 'pageshow'].forEach(function (name) { addEventListener(name, wake, true) })

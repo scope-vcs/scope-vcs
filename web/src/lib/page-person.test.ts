@@ -40,7 +40,7 @@ function drawPage({ browserCookies, serverCookies, nonce = 'fresh', askedAfter, 
     setTimeout: () => 0,
     stop: () => {},
   }
-  runInNewContext(`var window = globalThis;${pagePersonScript};${drawnForScript(serverCookies)}`, window)
+  runInNewContext(`var window = globalThis;${pagePersonScript};${drawnForScript(serverCookies)};scopeDrawnOnce()`, window)
   return { ...seen, hidden: window.document.body.hidden }
 }
 

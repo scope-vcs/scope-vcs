@@ -28,6 +28,7 @@ const PAGES = {
 }
 const SIGN_IN_TOKEN = /eyJ[\w-]+\.eyJ[\w-]+\.[\w-]+/
 const marks = (html) => new Set(html.match(/MARK-\w+-\w+-MARK/g))
+const drawnFor = (html) => [...html.matchAll(/scopeDrawnFor\("([^"]*)"\)/g)].map(([, person]) => person)
 const carried = (html, resource) => new RegExp(`\\b${resource}:\\$R\\[`).test(html)
 
 async function visit(viewer, path) {
@@ -39,8 +40,7 @@ async function visit(viewer, path) {
   const leftToBrowser = /\bssr:!1\b/.test(page.html)
   if (leftToBrowser) assert.deepEqual([...named, ...marks(page.html)], [], `${who} is left to the browser but holds data`)
   assert.equal(page.headers.get('cache-control'), leftToBrowser ? null : 'private, no-cache', who)
-  const drawnFor = [...page.html.matchAll(/scopeDrawnFor\("([^"]*)"\)/g)].map(([, person]) => person)
-  assert.deepEqual(drawnFor, leftToBrowser ? [] : [page.signedInAt], `${who} does not say who it was drawn for`)
+  assert.deepEqual(drawnFor(page.html), [page.signedInAt], `${who} does not say who it was drawn for`)
   return { ...page, named }
 }
 
@@ -61,6 +61,15 @@ for (const [name, { path, carries }] of Object.entries(PAGES)) {
     assert.deepEqual([...stack.unknown], [])
   })
 }
+
+test('a list of repositories says who it was drawn for', async () => {
+  stack.calls.expect(1)
+  for (const viewer of ['owner', null]) {
+    const { html, signedInAt } = await stack.load(viewer, '/acme')
+    assert.deepEqual([...marks(html)], [mark(viewer)])
+    assert.deepEqual(drawnFor(html), [signedInAt])
+  }
+})
 
 test('repository text cannot leave the data or markup it is placed in', async () => {
   stack.calls.expect(1)

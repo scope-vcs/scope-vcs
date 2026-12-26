@@ -1,6 +1,7 @@
 import { scopeBrand } from '@/lib/brand'
 import { readPresentationOrigin } from '@/lib/presentation-runtime'
 import { forceSignedOut, signedOutPublishableKey } from '@/auth-mode'
+import { PersonGuard } from '@/components/redraw-guard'
 import { RouteNotFoundPage } from '@/components/route-not-found-page'
 import { refetchScriptsThenReloadOnce } from '@/lib/missing-assets'
 import { pagePersonScript } from '@/lib/page-person'
@@ -155,6 +156,7 @@ function RootDocument({ children }: { children: ReactNode }) {
         />
       </head>
       <body>
+        <PersonGuard />
         <ClerkProvider
           appearance={scopeClerkAppearance}
           nonce={nonce}
