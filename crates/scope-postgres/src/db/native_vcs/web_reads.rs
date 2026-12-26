@@ -9,7 +9,7 @@ use scope_domain::{
 };
 use scope_vcs::{ZoneEntry, policy_digest};
 use sea_orm::{ConnectionTrait, QueryResult};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const PUBLIC_SCAN_BATCH: i64 = 1000;
 
@@ -26,6 +26,57 @@ pub(in crate::db) async fn public_files_visible(
         Some(anyone) => view_files_visible(conn, repo_id, config, anyone).await,
         None => Ok(false),
     }
+}
+
+pub(in crate::db) async fn repositories_with_public_files(
+    conn: &impl ConnectionTrait,
+    repositories: &[(String, RepoConfig)],
+) -> Result<BTreeSet<String>, PostgresError> {
+    static SQL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let mut asked = BTreeMap::new();
+    let (mut repo_ids, mut digests, mut zone_lists) = (Vec::new(), Vec::new(), Vec::new());
+    for (repo_id, config) in repositories {
+        let Some(anyone) = config.views().anyone() else {
+            continue;
+        };
+        let (digest, zones) = files_probe_values(config, anyone);
+        repo_ids.push(repo_id.clone());
+        digests.push(digest);
+        zone_lists.push(zones.join(","));
+        asked.insert(repo_id.as_str(), (config, anyone));
+    }
+    if asked.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let probes = conn
+        .pg_all(
+            SQL.get_or_init(|| {
+                format!(
+                    "SELECT asked.repo_id, {}
+                     FROM unnest($1::text[], $2::text[], $3::text[])
+                       AS asked(repo_id, digest, zones)",
+                    files_probe_columns(
+                        "TRUE",
+                        "asked.repo_id",
+                        "asked.digest",
+                        "string_to_array(asked.zones, ',')",
+                    )
+                )
+            }),
+            vec![repo_ids.into(), digests.into(), zone_lists.into()],
+        )
+        .await?;
+    let mut visible = BTreeSet::new();
+    for probe in probes {
+        let repo_id = probe.col::<String>("repo_id")?;
+        let Some((config, anyone)) = asked.get(repo_id.as_str()) else {
+            continue;
+        };
+        if files_visible_after_probe(conn, &repo_id, config, anyone, &probe).await? {
+            visible.insert(repo_id);
+        }
+    }
+    Ok(visible)
 }
 
 pub(in crate::db) fn files_probe_columns(

@@ -1,4 +1,37 @@
+use super::repo_event_replay::StatementCounter;
 use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tracing::instrument::WithSubscriber as _;
+use tracing_subscriber::layer::SubscriberExt as _;
+
+#[tokio::test]
+async fn a_visitor_lists_repositories_in_the_same_number_of_statements_however_many_there_are() {
+    let state = test_state_with_jwks();
+    let mut costs = Vec::new();
+    for name in ["one", "two", "three"] {
+        let body = serde_json::json!({ "name": name });
+        state.post("/v1/repos", &bearer_header(), body).ok().await;
+        state
+            .metadata
+            .repositories()
+            .mutate_repository_for_tests(&format!("owner/{name}"), |repo| {
+                repo.record.lifecycle_state = RepoLifecycleState::Ready;
+            })
+            .await
+            .unwrap();
+        let statements = Arc::new(AtomicUsize::new(0));
+        let counting =
+            tracing_subscriber::registry().with(StatementCounter(Arc::clone(&statements)));
+        state
+            .get("/v1/users/owner/repos", None::<&str>)
+            .ok()
+            .with_subscriber(counting)
+            .await;
+        costs.push(statements.load(Ordering::Relaxed));
+    }
+    assert!(costs[0] > 0);
+    assert_eq!(costs, [costs[0]; 3]);
+}
 
 #[tokio::test]
 async fn create_repo_route_creates_user_and_lists_repo() {

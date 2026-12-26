@@ -332,7 +332,7 @@ async fn a_replay_withholds_what_was_hidden_before_or_during_it_and_still_signal
     }
 }
 
-struct StatementCounter(Arc<AtomicUsize>);
+pub(super) struct StatementCounter(pub(super) Arc<AtomicUsize>);
 
 impl<S: tracing::Subscriber> Layer<S> for StatementCounter {
     fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
