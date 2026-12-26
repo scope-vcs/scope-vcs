@@ -7,6 +7,7 @@ mod long_gaps;
 mod over_limit;
 mod request_tips;
 mod restore;
+mod retired_history;
 mod sealed_packs;
 mod shared_objects;
 mod stacks;
@@ -134,12 +135,13 @@ async fn a_first_push_keeps_local_history_through_visibility_changes() {
 
     let fetch = bridge.git("behind", Some(&owner()), &["fetch"]).await;
     assert!(!fetch.status.success(), "{}", text(&fetch));
-    assert!(text(&fetch).contains("clone again"), "{}", text(&fetch));
+    assert!(text(&fetch).contains("Clone again"), "{}", text(&fetch));
     let deep = ["fetch", "--depth=1000000", "origin"];
+    let rebase = ["pull", "--rebase", "origin", "main"];
     bridge.ok("behind", Some(&owner()), &deep).await;
-    bridge.ok("behind", Some(&owner()), &["fetch"]).await;
+    bridge.ok("behind", Some(&owner()), &rebase).await;
     let head = bridge.ok("seed", None, &["rev-parse", "HEAD"]).await;
-    let caught_up = ["rev-parse", "origin/main"];
+    let caught_up = ["rev-parse", "HEAD"];
     assert_eq!(bridge.ok("behind", None, &caught_up).await, head);
 
     bridge.clone_ok("private", Some(&owner()), "ahead").await;
@@ -154,6 +156,27 @@ async fn a_first_push_keeps_local_history_through_visibility_changes() {
     let newest = [("/guide.md", b"newest guide\n".as_slice())];
     native.push_files("private", &owner(), &newest).await;
     bridge.ok("ahead", Some(&owner()), &["fetch"]).await;
+
+    bridge.clone_ok("private", Some(&owner()), "unseen").await;
+    bridge
+        .commit("unseen", &[("mine.txt", "mine\n")], "Mine")
+        .await;
+    let unseen = [("/guide.md", b"unseen guide\n".as_slice())];
+    native.push_files("private", &owner(), &unseen).await;
+    set_test_file_zones(&native.state, &[("/README.md", "private")]).await;
+    let fetch = bridge.git("unseen", Some(&owner()), &["fetch"]).await;
+    assert!(text(&fetch).contains("Clone again"), "{}", text(&fetch));
+    bridge.ok("unseen", Some(&owner()), &deep).await;
+    bridge.ok("unseen", Some(&owner()), &rebase).await;
+    let log = bridge
+        .ok("unseen", None, &["log", "-2", "--format=%s"])
+        .await;
+    assert!(log.starts_with("Mine\n"), "{log}");
+    assert_eq!(
+        bridge.read("unseen", "guide.md").as_deref(),
+        Some("unseen guide\n")
+    );
+    set_test_file_zones(&native.state, &[("/guide.md", "private")]).await;
 
     bridge.clone_ok("private", Some(&owner()), "fresh").await;
     assert_eq!(bridge.read("fresh", "README.md").as_deref(), Some("two\n"));

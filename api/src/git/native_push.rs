@@ -99,6 +99,13 @@ impl PushCommands {
     }
 }
 
+fn is_oid(raw: &[u8]) -> bool {
+    raw.len() == 40
+        && raw
+            .iter()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 fn oid(raw: &str) -> Option<String> {
     (raw != ZERO_OID).then(|| raw.to_string())
 }
@@ -163,11 +170,7 @@ fn parse_commands(buffer: &[u8]) -> Result<Option<ParsedCommands>, ApiError> {
         let line = payload.strip_suffix(b"\n").unwrap_or(payload);
         if let Some(raw_oid) = line.strip_prefix(b"shallow ") {
             let trimmed = raw_oid.trim_ascii();
-            let valid = trimmed.len() == 40
-                && trimmed
-                    .iter()
-                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
-            if !valid {
+            if !is_oid(trimmed) {
                 return Err(invalid());
             }
             if shallow.len() < MAX_PUSH_HAVES {
@@ -186,6 +189,9 @@ fn parse_commands(buffer: &[u8]) -> Result<Option<ParsedCommands>, ApiError> {
         else {
             return Err(invalid());
         };
+        if !is_oid(old.as_bytes()) || !is_oid(new.as_bytes()) {
+            return Err(invalid());
+        }
         updates.push(RefUpdate {
             old: oid(old),
             new: oid(new),
@@ -654,6 +660,8 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("side-band"), "{text}");
+        let uppercase = text.replace(&"a".repeat(40), &"A".repeat(40));
+        assert!(parse_commands(uppercase.as_bytes()).is_err());
     }
 
     #[test]

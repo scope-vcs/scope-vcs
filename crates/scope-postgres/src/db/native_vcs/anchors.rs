@@ -169,40 +169,65 @@ pub(super) async fn insert_anchors(
 
 pub(super) async fn carry_view_anchor(
     conn: &impl ConnectionTrait,
-    (repo_id, incarnation_id, view): (&str, &str, &str),
+    view: (&str, &str, &str),
     (from, to): (&NativeMainPosition, &NativeMainPosition),
-) -> Result<bool, PostgresError> {
-    let to_seq = seq_column(to.repo_seq)?;
-    let carried = conn
-        .pg_exec(
-            "UPDATE scope_vcs_git_anchors SET zone_seqs = $5, repo_seq = $6
-             WHERE repo_id = $1 AND incarnation_id = $2 AND view_id = $3 AND zone_seqs = $4",
-            vec![
-                repo_id.into(),
-                incarnation_id.into(),
-                view.into(),
-                native_state_key(&from.zone_seqs).into(),
-                native_state_key(&to.zone_seqs).into(),
-                to_seq.into(),
-            ],
+) -> Result<(), PostgresError> {
+    let newest = conn
+        .pg_one(
+            "SELECT zone_seqs, repo_seq FROM scope_vcs_git_anchors
+             WHERE repo_id = $1 AND incarnation_id = $2 AND view_id = $3
+             ORDER BY repo_seq DESC LIMIT 1",
+            vec![view.0.into(), view.1.into(), view.2.into()],
         )
         .await?;
-    if carried.rows_affected() == 0 {
-        return Ok(false);
-    }
+    let current = match newest {
+        Some(row) if row.seq("repo_seq")? == from.repo_seq => Some(row.col::<String>("zone_seqs")?),
+        _ => None,
+    };
+    retire_view_anchors(conn, view, current.as_deref()).await?;
+    let Some(current) = current else {
+        return Ok(());
+    };
     conn.pg_run(
-        "UPDATE scope_vcs_git_anchors SET view_id = $5
-         WHERE repo_id = $1 AND incarnation_id = $2 AND view_id = $3 AND repo_seq < $4",
+        "UPDATE scope_vcs_git_anchors SET zone_seqs = $5, repo_seq = $6
+         WHERE repo_id = $1 AND incarnation_id = $2 AND view_id = $3 AND zone_seqs = $4",
+        vec![
+            view.0.into(),
+            view.1.into(),
+            view.2.into(),
+            current.into(),
+            native_state_key(&to.zone_seqs).into(),
+            seq_column(to.repo_seq)?.into(),
+        ],
+    )
+    .await
+}
+
+async fn retire_view_anchors(
+    conn: &impl ConnectionTrait,
+    (repo_id, incarnation_id, view): (&str, &str, &str),
+    kept: Option<&str>,
+) -> Result<(), PostgresError> {
+    conn.pg_run(
+        "WITH older AS (
+           DELETE FROM scope_vcs_git_anchors
+           WHERE repo_id = $1 AND incarnation_id = $2 AND view_id = $3
+             AND zone_seqs IS DISTINCT FROM $4::text
+           RETURNING repo_seq, git_oid, commit_object
+         )
+         INSERT INTO scope_vcs_git_anchors
+           (repo_id, incarnation_id, view_id, zone_seqs, repo_seq, git_oid, commit_object)
+         SELECT $1, $2, $5, git_oid, repo_seq, git_oid, commit_object FROM older
+         ON CONFLICT DO NOTHING",
         vec![
             repo_id.into(),
             incarnation_id.into(),
             view.into(),
-            to_seq.into(),
+            kept.into(),
             retired(view).into(),
         ],
     )
-    .await?;
-    Ok(true)
+    .await
 }
 
 fn retired(view: &str) -> String {
@@ -341,14 +366,14 @@ impl NativeVcsStore {
         if tx.pg_one(CURRENT_REPOSITORY, current).await?.is_none() {
             return Ok(false);
         }
+        if let NativeAnchorScope::View(view) = target.scope {
+            retire_view_anchors(&tx, (repository.0, repository.1, view), None).await?;
+        }
         tx.pg_exec(
             &format!("DELETE FROM {}", target.filter()),
             target.params()?,
         )
         .await?;
-        if let NativeAnchorScope::View(view) = target.scope {
-            forget_view_anchors(&tx, repository, vec![view.to_string()]).await?;
-        }
         let diverged = insert_anchors(&tx, target, anchors).await?;
         tx.commit().await?;
         Ok(diverged)
