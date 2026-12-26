@@ -1,7 +1,7 @@
 use super::{
     access::NativeRepo,
     rebuild,
-    revisions::{self, RevisionChange, RevisionSide, applied, ensure_base_retained},
+    revisions::{self, RevisionChange, RevisionSide, StoredBases, applied, ensure_base_retained},
     storage,
     web::rendered,
 };
@@ -35,6 +35,9 @@ use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
     sync::Arc,
 };
+
+mod read_ahead;
+use read_ahead::ReadAhead;
 
 const MAX_LISTED_REQUEST_REVISIONS: u64 = 50;
 const MAX_ANCHOR_TEXT_BYTES: u64 = 16 * MAX_RENDERED_TEXT_BYTES as u64;
@@ -91,17 +94,19 @@ impl<'a> Reader<'a> {
             .await?)
     }
 
-    async fn changes(
+    async fn inspect(
         &self,
         revision: &RequestRevision,
         native: &NativeRequestRevision,
         mode: RequestComparisonMode,
-    ) -> Result<Vec<RevisionChange>, ApiError> {
-        Ok(self.inspect(revision, native, mode).await?.0)
+    ) -> Result<Inspected, ApiError> {
+        self.inspect_from(&StoredBases::default(), revision, native, mode)
+            .await
     }
 
-    async fn inspect(
+    async fn inspect_from(
         &self,
+        bases: &StoredBases,
         revision: &RequestRevision,
         native: &NativeRequestRevision,
         mode: RequestComparisonMode,
@@ -128,9 +133,10 @@ impl<'a> Reader<'a> {
         };
         let touched_zones = touched.len();
         touched.retain(|zone, _| self.repo.zones.contains(zone));
-        let changes = revisions::changes(
+        let changes = revisions::changes_from(
             self.state,
             &self.repo.repo_id,
+            bases,
             (old, RevisionSide::head_of(native)),
             &touched,
         )
@@ -197,10 +203,10 @@ impl<'a> Reader<'a> {
     async fn files(
         &self,
         changes: &[RevisionChange],
+        blobs: &BTreeMap<ObjectId, Vec<u8>>,
     ) -> Result<Vec<scope_api_contract::CommitFileResponse>, ApiError> {
         let listed = &changes[..changes.len().min(MAX_REQUEST_INSPECTION_PATHS)];
-        let lines =
-            revisions::line_counts(self.state, &self.repo, listed, &BTreeMap::new()).await?;
+        let lines = revisions::line_counts(self.state, &self.repo, listed, blobs).await?;
         Ok(listed
             .iter()
             .zip(lines)
@@ -280,14 +286,13 @@ async fn revision_list(
     let reads_full = policy.context.access.reads_full_view(&policy.context.views);
     let mut comparison = None;
     let mut revisions = Vec::with_capacity(window.revisions.len());
-    for revision in window.revisions {
-        let Some(native) = reader.revision(&revision).await? else {
+    let mut ahead = ReadAhead::new(reader, window.revisions, selection.files);
+    while let Some((revision, native)) = ahead.next().await? {
+        let Some(native) = native else {
             revisions.push(listed(revision, Vec::new(), (reads_full, false)));
             continue;
         };
-        let changes = reader
-            .changes(&revision, &native, RequestComparisonMode::Request)
-            .await?;
+        let changes = ahead.changes(&revision, &native).await?;
         let visible = reads_full || !changes.is_empty();
         let selected = review_revision_id.as_deref() == Some(revision.id.as_str());
         let mut request_files = None;
@@ -299,12 +304,11 @@ async fn revision_list(
             }
             let compared_files = match mode {
                 RequestComparisonMode::Push => {
-                    reader
-                        .files(&reader.changes(&revision, &native, mode).await?)
-                        .await?
+                    let (pushed, _) = reader.inspect(&revision, &native, mode).await?;
+                    reader.files(&pushed, &BTreeMap::new()).await?
                 }
                 RequestComparisonMode::Request | RequestComparisonMode::Commit => {
-                    let files = reader.files(&changes).await?;
+                    let files = ahead.files(&revision, &changes).await?;
                     request_files = Some(files.clone());
                     files
                 }
@@ -329,7 +333,7 @@ async fn revision_list(
             let files = match request_files {
                 Some(files) => files,
                 None if selected || selection.files == RequestRevisionFiles::All => {
-                    reader.files(&changes).await?
+                    ahead.files(&revision, &changes).await?
                 }
                 None => Vec::new(),
             };

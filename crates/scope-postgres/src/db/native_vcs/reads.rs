@@ -2,7 +2,9 @@ use super::rows::NativeRowExt;
 use super::{
     manifests::assembled_manifest,
     retention,
-    rows::{NativeSlabRecord, SLAB_COLUMNS, change_id, object_id, zone_ids},
+    rows::{
+        NativeSlabRecord, SLAB_COLUMNS, change_id, object_id, path_entry, seq_column, zone_ids,
+    },
 };
 use crate::db::sql::{PgConnExt, RowExt};
 use crate::{
@@ -13,6 +15,8 @@ use scope_domain::{policy::ScopePath, repo_config::RepoConfig, views::ZoneId};
 use scope_vcs::{ChangeId, ObjectId, ZoneEntry};
 use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use std::collections::BTreeMap;
+
+const MAX_PATH_PROBES: usize = 10_000;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NativeZoneHead {
@@ -28,6 +32,8 @@ pub struct NativeZoneFrontier {
     pub manifest_id: Option<ObjectId>,
     pub manifest: Option<Vec<u8>>,
 }
+
+pub type NativePathAt = (ZoneId, u64, ScopePath);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativePathState {
@@ -466,6 +472,54 @@ impl NativeVcsStore {
         at_seq: u64,
     ) -> Result<BTreeMap<ScopePath, NativePathState>, PostgresError> {
         retention::path_states(self.db.as_ref(), repo_id, zone, paths, at_seq).await
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_paths_at"))]
+    pub async fn paths_at(
+        &self,
+        repo_id: &str,
+        wanted: &[NativePathAt],
+    ) -> Result<BTreeMap<NativePathAt, NativePathState>, PostgresError> {
+        let mut states = BTreeMap::new();
+        for wanted in wanted.chunks(MAX_PATH_PROBES) {
+            let mut zones = Vec::with_capacity(wanted.len());
+            let mut paths = Vec::with_capacity(wanted.len());
+            let mut seqs = Vec::with_capacity(wanted.len());
+            for (zone, seq, path) in wanted {
+                zones.push(zone.as_str().to_string());
+                paths.push(path.as_str().to_string());
+                seqs.push(seq_column(*seq)?);
+            }
+            for row in self
+                .db
+                .pg_all(
+                    "SELECT probe.zone_id, probe.at_seq, probe.path, version.zone_seq, version.mode,
+                            version.object_id, version.size_bytes, version.deleted
+                     FROM unnest($2::text[], $3::text[], $4::bigint[])
+                       AS probe(zone_id, path, at_seq)
+                     CROSS JOIN LATERAL (
+                       SELECT zone_seq, mode, object_id, size_bytes, deleted
+                       FROM scope_vcs_path_versions
+                       WHERE repo_id = $1 AND zone_id = probe.zone_id AND path = probe.path
+                         AND zone_seq <= probe.at_seq
+                       ORDER BY zone_seq DESC
+                       LIMIT 1
+                     ) AS version",
+                    vec![repo_id.into(), zones.into(), paths.into(), seqs.into()],
+                )
+                .await?
+            {
+                let path = ScopePath::parse(&row.col::<String>("path")?)
+                    .map_err(PostgresError::internal)?;
+                let entry = path_entry(path.clone(), &row)?;
+                let last_seq = row.seq("zone_seq")?;
+                states.insert(
+                    (row.zone("zone_id")?, row.seq("at_seq")?, path),
+                    NativePathState { last_seq, entry },
+                );
+            }
+        }
+        Ok(states)
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_policy_candidates"))]

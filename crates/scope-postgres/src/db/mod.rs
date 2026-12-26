@@ -149,6 +149,7 @@ pub use native_vcs::{
     NativeSlabWrite, NativeStoredObject, NativeUploadTicket, NativeZoneCommit, NativeZoneFrontier,
     NativeZoneHead, NativeZoneOps, NativeZoneSeqs, compose_ops, native_state_key,
 };
+pub use native_vcs::{NativePathAt, NativeRevisionPage};
 pub use repo_change_notifications::RepoChangeListener;
 pub use repo_collaboration::{
     CreateRepositoryInviteMutation, IssueRepositoryInviteLinkCommand,

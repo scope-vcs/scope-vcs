@@ -27,6 +27,12 @@ use std::collections::BTreeMap;
 
 pub type NativeZoneOps = BTreeMap<ZoneId, Vec<DeltaOp>>;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NativeRevisionPage {
+    pub covered: usize,
+    pub revisions: BTreeMap<String, NativeRequestRevision>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeRequestRevision {
     pub revision_id: String,
@@ -418,6 +424,53 @@ impl NativeVcsStore {
     ) -> Result<Option<NativeRequestRevision>, PostgresError> {
         self.request_revision_where("revision_id", request_id, revision_id)
             .await
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_request_revision_page"))]
+    pub async fn request_revision_page(
+        &self,
+        request_id: &str,
+        revision_ids: &[String],
+        max_bytes: i64,
+    ) -> Result<NativeRevisionPage, PostgresError> {
+        if revision_ids.is_empty() {
+            return Ok(NativeRevisionPage::default());
+        }
+        let rows = self
+            .db
+            .pg_all(
+                &format!(
+                    "SELECT {REVISION_COLUMNS}, place, stored FROM (
+                       SELECT {REVISION_COLUMNS}, wanted.place, count(*) OVER () AS stored,
+                              sum(octet_length(base_ops_json::text) + octet_length(ops_json::text)
+                                  + octet_length(message))
+                                OVER (ORDER BY wanted.place
+                                      ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS earlier
+                       FROM unnest($2::text[]) WITH ORDINALITY AS wanted(id, place)
+                       JOIN scope_vcs_request_revisions ON revision_id = wanted.id
+                       WHERE request_id = $1
+                     ) AS revision
+                     WHERE COALESCE(earlier, 0) < $3
+                     ORDER BY place"
+                ),
+                vec![
+                    request_id.into(),
+                    revision_ids.to_vec().into(),
+                    max_bytes.into(),
+                ],
+            )
+            .await?;
+        let covered = match rows.last() {
+            Some(last) if rows.len() < last.u64("stored", "stored revisions")? as usize => {
+                last.u64("place", "revision place")? as usize
+            }
+            _ => revision_ids.len(),
+        };
+        let revisions = rows
+            .iter()
+            .map(|row| revision_row(row).map(|revision| (revision.revision_id.clone(), revision)))
+            .collect::<Result<_, _>>()?;
+        Ok(NativeRevisionPage { covered, revisions })
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_request_revision_at_head"))]
