@@ -1,3 +1,4 @@
+import { lineBlocks } from '@/lib/line-blocks'
 import { cn } from '@/lib/utils'
 import { clsx } from 'clsx'
 import { ChevronRight } from 'lucide-react'
@@ -14,6 +15,7 @@ import type { AnsiTone, LogStyle } from './run-log-ansi'
 import { lineByNumber, visibleLogLines, type LogLine } from './run-log-lines'
 import { logLinePieces, type LogMatch } from './run-log-search'
 
+const LOG_BLOCK_LINES = 200
 const LOG_LINE_HEIGHT_PX = 20
 const NO_MATCHES: readonly LogMatch[] = []
 
@@ -73,7 +75,7 @@ export function RunLogText({
     () => forcedKey ? new Set([...openGroups, ...forcedKey.split(',').map(Number)]) : openGroups,
     [forcedKey, openGroups],
   )
-  const blocks = useMemo(() => logBlocks(visibleLogLines(lines, shownGroups)), [lines, shownGroups])
+  const blocks = useMemo(() => lineBlocks(visibleLogLines(lines, shownGroups), LOG_BLOCK_LINES), [lines, shownGroups])
   const eagerLines = [currentMatch?.line, focus?.line, markedLine]
   const focusHere = focus !== null && lineByNumber(lines, focus.line) !== null
   const gutter = String(lines.at(-1)?.number ?? 1).length + 3
@@ -281,16 +283,4 @@ export function RunLogPlaceholder() {
       ))}
     </div>
   )
-}
-
-const LOG_BLOCK_LINES = 200
-
-type LogBlock<Line> = { start: number; lines: Line[] }
-
-function logBlocks<Line>(lines: readonly Line[]): LogBlock<Line>[] {
-  const blocks: LogBlock<Line>[] = []
-  for (let start = 0; start < lines.length; start += LOG_BLOCK_LINES) {
-    blocks.push({ start, lines: lines.slice(start, start + LOG_BLOCK_LINES) })
-  }
-  return blocks
 }
