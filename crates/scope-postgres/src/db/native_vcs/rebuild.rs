@@ -25,14 +25,15 @@ impl NativeVcsStore {
         decision: Option<&crate::db::VisibilityDecision<'_>>,
     ) -> Result<BTreeMap<ZoneId, CommittedZone>, PostgresError> {
         let views = rebuild.repo_config.views();
-        let mut stale = views
+        let stale = views
             .iter()
             .map(|definition| &definition.id)
             .filter(|view| {
-                views
-                    .view_zones(view)
-                    .iter()
-                    .any(|zone| purged.contains_key(zone))
+                !views.is_full(view)
+                    && views
+                        .view_zones(view)
+                        .iter()
+                        .any(|zone| purged.contains_key(zone))
             })
             .map(|view| view.as_str().to_string())
             .collect::<Vec<_>>();
@@ -96,10 +97,8 @@ impl NativeVcsStore {
             rebuild.incarnation_id.as_str(),
             full,
         );
-        if stale.iter().any(|view| view == full)
-            && carry_view_anchor(&*tx, target, (&before, &after)).await?
-        {
-            stale.retain(|view| view != full);
+        if !purged.is_empty() {
+            carry_view_anchor(&*tx, target, (&before, &after)).await?;
         }
         if !stale.is_empty() {
             forget_view_anchors(&*tx, (target.0, target.1), stale).await?;

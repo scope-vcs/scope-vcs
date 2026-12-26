@@ -10,10 +10,10 @@ use super::{
 use crate::db::{
     NativeVcsStore,
     github::main_syncs::lock_claimed_github_main_sync,
-    sql::{IntColExt, PgConnExt},
+    sql::{IntColExt, PgConnExt, RowExt},
 };
 use crate::error::PostgresError;
-use scope_domain::views::ZoneId;
+use scope_domain::{repo_config::RepoConfig, views::ZoneId};
 use scope_vcs::CommittedZone;
 use sea_orm::{DatabaseTransaction, TransactionTrait};
 use std::collections::BTreeMap;
@@ -83,7 +83,7 @@ impl<'a> GitHubMainClaim<'a> {
                 tx.pg_exec(
                     "DELETE FROM scope_vcs_github_commits
                      WHERE repo_id = $1 AND incarnation_id = $2 AND github_repository_id = $3
-                       AND ($6 OR repo_seq >= $4 OR git_oid = $5)",
+                       AND ($6 OR repo_seq >= $4 OR git_oid = $5 OR zone_seqs = $7)",
                     vec![
                         self.repo_id.into(),
                         self.incarnation_id.into(),
@@ -93,6 +93,7 @@ impl<'a> GitHubMainClaim<'a> {
                         seq_column(at.repo_seq)?.into(),
                         git_oid.into(),
                         history_rewritten.into(),
+                        native_state_key(&at.zone_seqs).into(),
                     ],
                 )
                 .await?;
@@ -130,21 +131,23 @@ pub(super) async fn main_position(
     repo_id: &str,
 ) -> Result<NativeMainPosition, PostgresError> {
     let (_, heads) = frontiers(tx, repo_id, None).await?;
-    let repo_seq = tx
+    let row = tx
         .pg_one(
-            "SELECT COALESCE(MAX(last_repo_seq), 0) AS repo_seq
-             FROM scope_vcs_zone_frontiers WHERE repo_id = $1",
+            "SELECT repo_config, COALESCE((SELECT MAX(last_repo_seq)
+                FROM scope_vcs_zone_frontiers WHERE repo_id = $1), 0) AS repo_seq
+             FROM scope_repositories WHERE id = $1",
             vec![repo_id.into()],
         )
         .await?
-        .ok_or_else(|| PostgresError::internal_message("native frontier query was empty"))?
-        .seq("repo_seq")?;
+        .ok_or_else(|| PostgresError::not_found("repository not found"))?;
+    let config: RepoConfig = row.json("repo_config")?;
     Ok(NativeMainPosition {
         zone_seqs: heads
             .into_iter()
+            .filter(|(zone, ..)| config.views().has_zone(zone))
             .map(|(zone, head, _)| (zone, head))
             .collect(),
-        repo_seq,
+        repo_seq: row.seq("repo_seq")?,
     })
 }
 

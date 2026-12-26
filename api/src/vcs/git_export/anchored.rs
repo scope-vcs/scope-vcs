@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) const RECENT_COMMITS: usize = MAX_EXPORT_CHANGES / 2;
 const MAX_CHAIN: usize = 1024;
 const RETIRED_MAIN: &str = "file visibility changed after this clone last fetched, so the commits between are gone. \
-     Save your local work, then clone again, or run: git fetch --depth=1000000 <remote>";
+     Clone again, or save your work in a new branch, then run: git fetch --depth=1000000 <remote> && git pull --rebase <remote> main";
 const MAX_PARALLEL_TIP_BUILD: usize = 16;
 
 fn main_anchor(found: &NativeGitAnchor) -> MainAnchor {
