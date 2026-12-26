@@ -8,6 +8,7 @@ mod restore;
 mod sealed_packs;
 mod shared_objects;
 mod stacks;
+mod stalled_downloads;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn git_first_push_initializes_native_repo_and_clones_respect_views() {

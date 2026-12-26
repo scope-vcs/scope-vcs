@@ -14,6 +14,7 @@ pub(crate) mod demo_seed;
 pub(crate) mod dependency_analysis;
 #[cfg(feature = "local-dev")]
 pub mod dev;
+pub(crate) mod downloads;
 #[cfg(any(feature = "local-dev", feature = "smoke-seed"))]
 mod env_guard;
 pub(crate) mod error;

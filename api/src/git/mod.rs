@@ -7,8 +7,8 @@ mod native_push;
 pub(crate) mod upload;
 
 use crate::{
-    auth::scope::require_scope_user, config::*, error::ApiError, git::upload::*,
-    persistence::unix_now, state::AppState,
+    auth::scope::require_scope_user, config::*, downloads::DownloadClient, error::ApiError,
+    git::upload::*, persistence::unix_now, state::AppState,
 };
 use axum::{
     Json,
@@ -269,6 +269,11 @@ async fn upload_pack_rpc(
         Err(error) => return git_error_response(error),
     };
     fetch_timing::phase(fetch_timing::Phase::Admission);
+    let client = DownloadClient::of(read.viewer_user_id.as_deref(), headers);
+    let download = match state.runtime_budgets.admit_download(client).await {
+        Ok(download) => download,
+        Err(error) => return git_upload_pack_error(error.into_public_message()),
+    };
     let permit = match state.runtime_budgets.admit_upload_pack().await {
         Ok(permit) => permit,
         Err(error) => return git_upload_pack_error(error.into_public_message()),
@@ -299,7 +304,7 @@ async fn upload_pack_rpc(
     };
 
     let protocol = GitProtocol::of(headers);
-    native::upload_pack(&state, read, &view, (body, protocol), permit).await
+    native::upload_pack(&state, read, &view, (body, protocol), (permit, download)).await
 }
 
 pub(crate) fn decode_git_request_body(
@@ -448,6 +453,10 @@ pub(crate) struct GitTransferClock {
 impl GitTransferClock {
     pub(crate) fn deadline(self) -> Instant {
         self.deadline
+    }
+
+    pub(crate) fn idle_deadline(self) -> Instant {
+        (Instant::now() + self.idle).min(self.deadline)
     }
 
     pub(crate) fn pack_processing_deadline(self) -> Instant {

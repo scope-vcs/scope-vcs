@@ -1,5 +1,6 @@
 use crate::{
     config::{MAX_RECEIVE_PACK_BYTES, parse_positive_usize_env, parse_usize_env},
+    downloads::{Download, DownloadClient, DownloadSlots, Downloads},
     error::ApiError,
     git::GitTransferLimits,
     vcs::keyed_locks::KeyedLocks,
@@ -21,12 +22,22 @@ pub(crate) struct RuntimeBudgetConfig {
     upload_pack_concurrency: usize,
     native_vcs_write_concurrency: usize,
     native_vcs_read_concurrency: usize,
+    download_concurrency: usize,
     git_command_timeout: Duration,
     git_transfer_limits: GitTransferLimits,
     git_admission_wait: Duration,
 }
 
 impl RuntimeBudgetConfig {
+    fn download_slots(&self) -> DownloadSlots {
+        DownloadSlots {
+            started: self.download_concurrency,
+            being_written: self
+                .upload_pack_concurrency
+                .min(self.native_vcs_read_concurrency),
+        }
+    }
+
     pub(crate) fn from_env() -> anyhow::Result<Self> {
         Self::load(parse_positive_usize_env, parse_usize_env)
     }
@@ -43,6 +54,7 @@ impl RuntimeBudgetConfig {
             upload_pack_concurrency: positive("SCOPE_GIT_UPLOAD_PACK_CONCURRENCY", 16)?,
             native_vcs_write_concurrency: positive("SCOPE_NATIVE_VCS_WRITE_CONCURRENCY", 16)?,
             native_vcs_read_concurrency: positive("SCOPE_NATIVE_VCS_READ_CONCURRENCY", 16)?,
+            download_concurrency: positive("SCOPE_DOWNLOAD_CONCURRENCY", 128)?,
             git_command_timeout: secs("SCOPE_GIT_COMMAND_TIMEOUT_SECS", 30)?,
             git_transfer_limits: GitTransferLimits {
                 idle: secs("SCOPE_GIT_TRANSFER_IDLE_TIMEOUT_SECS", 120)?,
@@ -76,6 +88,7 @@ pub(crate) struct RuntimeBudgets {
     upload_pack: Arc<Semaphore>,
     native_vcs_write: Arc<Semaphore>,
     native_vcs_read: Arc<Semaphore>,
+    downloads: Downloads,
     long_history: Arc<Semaphore>,
     long_history_turns: KeyedLocks,
     config: RuntimeBudgetConfig,
@@ -93,6 +106,11 @@ impl RuntimeBudgets {
             upload_pack: slots(config.upload_pack_concurrency),
             native_vcs_write: slots(config.native_vcs_write_concurrency),
             native_vcs_read: slots(config.native_vcs_read_concurrency),
+            downloads: Downloads::new(
+                config.download_slots(),
+                config.git_admission_wait,
+                config.git_transfer_limits,
+            ),
             long_history: slots(LONG_HISTORY_CONCURRENCY),
             long_history_turns: KeyedLocks::default(),
             config,
@@ -109,6 +127,28 @@ impl RuntimeBudgets {
 
     pub(crate) async fn admit_native_vcs_write(&self) -> Result<RuntimePermit, ApiError> {
         self.admit(&self.native_vcs_write, "Native VCS write").await
+    }
+
+    pub(crate) async fn admit_download(
+        &self,
+        client: DownloadClient,
+    ) -> Result<Download, ApiError> {
+        self.downloads.admit(client).await
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_one_reader() -> Self {
+        Self::from_config(RuntimeBudgetConfig {
+            upload_pack_concurrency: 1,
+            native_vcs_read_concurrency: 1,
+            download_concurrency: 4,
+            ..RuntimeBudgetConfig::default()
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn free_download_slots(&self) -> usize {
+        self.downloads.free_slots()
     }
 
     #[cfg(test)]

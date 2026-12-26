@@ -82,12 +82,18 @@ pub(super) async fn read_access(
     repo_name: &str,
     view: &ViewId,
 ) -> Result<NativeRepo, ApiError> {
-    let viewer_user_id = if headers.contains_key(AUTHORIZATION) {
-        Some(git_read_scope_user(state, headers).await?.id)
-    } else {
-        None
-    };
+    let viewer_user_id = viewer_user_id(state, headers).await?;
     read_access_for_user(state, viewer_user_id.as_deref(), owner, repo_name, view).await
+}
+
+pub(super) async fn viewer_user_id(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<Option<String>, ApiError> {
+    if !headers.contains_key(AUTHORIZATION) {
+        return Ok(None);
+    }
+    Ok(Some(git_read_scope_user(state, headers).await?.id))
 }
 
 pub(super) async fn read_access_for_user(

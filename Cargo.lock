@@ -86,6 +86,7 @@ dependencies = [
  "http",
  "jsonwebtoken",
  "reqwest",
+ "rustix",
  "scope-api-contract",
  "scope-dependency-analyzer",
  "scope-domain",

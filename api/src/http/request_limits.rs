@@ -36,13 +36,13 @@ pub(crate) async fn enforce_default_timeout(request: Request, next: Next) -> Res
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum ClientAddress {
+pub(crate) enum ClientAddress {
     V4([u8; 4]),
     V6Network([u8; 8]),
 }
 
 impl ClientAddress {
-    fn of(headers: &HeaderMap, peer: Option<SocketAddr>) -> Option<Self> {
+    pub(crate) fn of(headers: &HeaderMap, peer: Option<SocketAddr>) -> Option<Self> {
         headers
             .get(PROXY_CLIENT_ADDRESS_HEADER)
             .and_then(|value| value.to_str().ok())
