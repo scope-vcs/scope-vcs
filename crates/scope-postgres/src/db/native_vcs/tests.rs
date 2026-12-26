@@ -21,6 +21,7 @@ use sea_orm::{ConnectionTrait, TransactionTrait};
 use std::collections::BTreeMap;
 
 mod anchors;
+mod history;
 
 const REPO: &str = "owner/repo";
 
@@ -762,7 +763,7 @@ async fn native_vcs_push_checks_probe_once_per_file_when_statistics_miss_the_rep
 }
 
 async fn other_zones(vcs: &NativeVcsStore, zones: &[ZoneId]) -> Vec<(String, bool)> {
-    vcs.changes(NativeChangeQuery {
+    vcs.restricted_view_summaries(NativeChangeQuery {
         repo_id: REPO,
         zones,
         window: NativeChangeWindow::Before(None),

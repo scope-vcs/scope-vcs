@@ -2,7 +2,7 @@ use super::rows::NativeRowExt;
 use super::rows::{change_id, seq_column, zone_ids};
 use crate::db::sql::{PgConnExt, RowExt};
 use crate::{db::NativeVcsStore, error::PostgresError};
-use scope_domain::views::ZoneId;
+use scope_domain::{policy::ScopePath, repo_control::REPO_CONTROL_ROOT, views::ZoneId};
 use scope_vcs::{ChangeId, DeltaOp};
 use sea_orm::QueryResult;
 use std::collections::BTreeMap;
@@ -22,6 +22,18 @@ pub struct NativeChange {
     pub message: String,
     pub occurred_at_unix: i64,
     pub zones: Vec<NativeChangeZone>,
+    pub other_zones: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeChangeSummary {
+    pub change_id: ChangeId,
+    pub repo_seq: u64,
+    pub author_id: String,
+    pub message: String,
+    pub occurred_at_unix: i64,
+    pub file_count: u64,
+    pub control_paths: Vec<(ZoneId, ScopePath)>,
     pub other_zones: bool,
 }
 
@@ -90,11 +102,70 @@ pub(super) fn group(rows: Vec<QueryResult>) -> Result<BTreeMap<u64, NativeChange
 }
 
 impl NativeVcsStore {
-    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_changes"))]
-    pub async fn changes(
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_full_view_summaries"))]
+    pub async fn full_view_summaries(
         &self,
         query: NativeChangeQuery<'_>,
-    ) -> Result<Vec<NativeChange>, PostgresError> {
+    ) -> Result<Vec<NativeChangeSummary>, PostgresError> {
+        let details = "file_count, '[]'::JSONB AS control_paths, FALSE AS other_zones";
+        self.summaries(query, details).await
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_restricted_view_summaries"))]
+    pub async fn restricted_view_summaries(
+        &self,
+        query: NativeChangeQuery<'_>,
+    ) -> Result<Vec<NativeChangeSummary>, PostgresError> {
+        let details = format!(
+            r#"file_count, jsonb_path_query_array(
+                 log.ops_json, '$[*].path ? (@ starts with "{REPO_CONTROL_ROOT}")'
+               ) AS control_paths, {OTHER_ZONES}"#
+        );
+        self.summaries(query, &details).await
+    }
+
+    async fn summaries(
+        &self,
+        query: NativeChangeQuery<'_>,
+        details: &str,
+    ) -> Result<Vec<NativeChangeSummary>, PostgresError> {
+        let rows = self.change_rows(&query, details).await?;
+        let mut summaries = Vec::<NativeChangeSummary>::new();
+        for row in rows {
+            let repo_seq = row.seq("repo_seq")?;
+            if summaries
+                .last()
+                .is_none_or(|last| last.repo_seq != repo_seq)
+            {
+                summaries.push(NativeChangeSummary {
+                    change_id: change_id(&row.col::<String>("change_id")?)?,
+                    repo_seq,
+                    author_id: row.col("author_id")?,
+                    message: row.col("message")?,
+                    occurred_at_unix: row.col("occurred_at_unix")?,
+                    file_count: 0,
+                    control_paths: Vec::new(),
+                    other_zones: row.col("other_zones")?,
+                });
+            }
+            if let Some(summary) = summaries.last_mut() {
+                let zone = row.zone("zone_id")?;
+                let paths = row.json::<Vec<ScopePath>>("control_paths")?.into_iter();
+                summary.file_count += row.seq("file_count")?;
+                summary
+                    .control_paths
+                    .extend(paths.map(|path| (zone.clone(), path)));
+            }
+        }
+        summaries.truncate(query.limit);
+        Ok(summaries)
+    }
+
+    async fn change_rows(
+        &self,
+        query: &NativeChangeQuery<'_>,
+        details: &str,
+    ) -> Result<Vec<QueryResult>, PostgresError> {
         if query.zones.is_empty() || query.limit == 0 {
             return Ok(Vec::new());
         }
@@ -108,15 +179,17 @@ impl NativeVcsStore {
             NativeAuthorFilter::Only(author) => (Some(author), None),
             NativeAuthorFilter::Exclude(author) => (None, Some(author)),
         };
-        let rows = self
-            .db
+        self.db
             .pg_all(
                 format!(
-                    "SELECT {CHANGE_COLUMNS} FROM unnest($2::text[]) AS wanted(zone_id)
+                    "SELECT zone_id, log.* FROM unnest($2::text[]) AS wanted(zone_id)
                      CROSS JOIN LATERAL (
                        SELECT zone_seq, repo_seq, change_id, author_id, message,
-                              occurred_at_unix, ops_json, {OTHER_ZONES}
+                              occurred_at_unix, {details}
                        FROM scope_vcs_history log
+                       CROSS JOIN LATERAL (
+                         SELECT jsonb_array_length(log.ops_json)::BIGINT AS file_count OFFSET 0
+                       ) AS counted
                        WHERE log.repo_id = $1 AND log.zone_id = wanted.zone_id
                          AND ($3::BIGINT IS NULL OR log.repo_seq < $3)
                          AND ($4::BIGINT IS NULL OR log.repo_seq > $4)
@@ -124,7 +197,7 @@ impl NativeVcsStore {
                               OR strpos(lower($9::TEXT), lower($5)) > 0)
                          AND ($7::TEXT IS NULL OR log.author_id = $7)
                          AND ($8::TEXT IS NULL OR log.author_id <> $8)
-                         AND jsonb_array_length(log.ops_json) > 0
+                         AND file_count > 0
                        ORDER BY log.zone_seq {order}
                        LIMIT $6
                      ) AS log
@@ -142,13 +215,7 @@ impl NativeVcsStore {
                     query.redacted_message.map(str::to_string).into(),
                 ],
             )
-            .await?;
-        let mut changes = group(rows)?.into_values().collect::<Vec<_>>();
-        if order == "DESC" {
-            changes.reverse();
-        }
-        changes.truncate(query.limit);
-        Ok(changes)
+            .await
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_change"))]
