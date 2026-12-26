@@ -70,6 +70,83 @@ fn native_git_checkouts_pull_requests_and_push_main_without_push_intents() {
 }
 
 #[test]
+fn a_shortened_clone_works_on_a_request_older_than_its_history() {
+    let native = Native::start();
+    let seed = native.dir("seed");
+    run_git(&seed, ["switch", "--quiet", "-c", "old"]);
+    commit(&seed, "old.txt", "old\n");
+    native.insert("old", summary("old", main_base(), "usr_test", "private"));
+    native.publish("seed", "HEAD:refs/requests/old");
+    let old = native.remote_ref("refs/requests/old").unwrap();
+    run_git(&seed, ["switch", "--quiet", "main"]);
+    for number in ["one\n", "two\n"] {
+        commit(&seed, "main.txt", number);
+    }
+    native.publish("seed", "HEAD:refs/heads/main");
+    let work = native.shortened_checkout("work");
+    let main_start = || git_stdout(&work, ["rev-list", "--max-parents=0", "scope/main"]);
+    let start = main_start();
+
+    native.scope(&work, ["pull"]);
+    let tracking = "refs/scope/requests/scope/private/old";
+    assert_eq!(git_stdout(&work, ["rev-parse", tracking]), old);
+    assert_eq!(main_start(), start);
+
+    native.scope(&work, ["request", "checkout", "--request", "req_old"]);
+    let head = commit(&work, "more.txt", "more\n");
+    native.scope(&work, ["request", "push"]);
+    let updated = native.remote_ref("refs/requests/old").unwrap();
+    assert_eq!(tree(&work, &head), tree(&native.bare(), &updated));
+
+    run_git(&seed, ["switch", "--quiet", "main"]);
+    let main = commit(&seed, "main.txt", "three\n");
+    native.publish("seed", "HEAD:refs/heads/main");
+    native.scope(&work, ["request", "restack"]);
+    let restacked = native.remote_ref("refs/requests/old").unwrap();
+    assert_eq!(
+        git_stdout(&native.bare(), ["rev-parse", &format!("{restacked}^")]),
+        main
+    );
+    assert_eq!(
+        git_stdout(&work, ["diff", "--name-only", "scope/main...HEAD"]),
+        "more.txt\nold.txt"
+    );
+    run_git(&work, ["switch", "--quiet", "main"]);
+    assert_eq!(native.scope(&work, ["pull"])["result"]["head"], main);
+    run_git(&work, ["fetch", "--quiet", "--unshallow", "scope"]);
+    run_git(&work, ["fsck", "--strict", "--no-dangling"]);
+    assert_eq!(git_stdout(&work, ["rev-list", "--count", "main"]), "4");
+}
+
+#[test]
+fn a_clone_too_far_behind_to_join_main_never_reports_success() {
+    let native = Native::start();
+    let work = native.checkout("work");
+    let before = git_stdout(&work, ["rev-parse", "scope/main"]);
+    let seed = native.dir("seed");
+    commit(&seed, "main.txt", "one\n");
+    let main = commit(&seed, "main.txt", "two\n");
+    native.publish("seed", "HEAD:refs/heads/main");
+    let history_start = native.bare().join("shallow");
+    fs::write(&history_start, format!("{main}\n")).unwrap();
+
+    let refused = |args: &[&str]| {
+        let failed = scope_json_error(native.command(&work).arg("--json").args(args));
+        let message = failed["message"].as_str().unwrap();
+        assert!(message.contains("too far behind"), "{failed}");
+        assert_eq!(git_stdout(&work, ["rev-parse", "scope/main"]), before);
+    };
+    refused(&["pull"]);
+    refused(&["push", "--main", "--no-review"]);
+    run_git(&work, ["switch", "--quiet", "-c", "topic"]);
+    refused(&["pull"]);
+
+    fs::remove_file(history_start).unwrap();
+    native.scope(&work, ["pull"]);
+    assert_eq!(git_stdout(&work, ["rev-parse", "scope/main"]), main);
+}
+
+#[test]
 fn request_show_prints_the_request_before_the_import_check_finishes() {
     let native = Native::start();
     let work = native.checkout("work");

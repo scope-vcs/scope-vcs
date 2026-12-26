@@ -34,6 +34,19 @@ const REVISION_KEY: &str = "scopeRequestRevision";
 const PUSHED_KEY: &str = "scopePushedLocal";
 const SENDING_KEY: &str = "scopeSendingLocal";
 
+fn fork_point(
+    repo: &GitRepo,
+    base: &str,
+    head: &str,
+    recorded_start: Option<&str>,
+) -> anyhow::Result<String> {
+    let shared = git_line(repo, &["merge-base", base, head]);
+    match recorded_start {
+        Some(start) if shared.is_err() && is_ancestor(repo, start, head)? => Ok(start.to_string()),
+        _ => shared,
+    }
+}
+
 fn has_changes(repo: &GitRepo, fork: &str, head: &str) -> anyhow::Result<bool> {
     Ok(!try_run_git_in_repo(
         repo,
@@ -230,7 +243,8 @@ pub(super) fn push_revision(
         ))
         .into());
     }
-    let fork = git_line(repo, &["merge-base", &base, head])?;
+    let recorded_start = branch_config_value(repo, branch, BASE_KEY)?;
+    let fork = fork_point(repo, &base, head, recorded_start.as_deref())?;
     if !has_changes(repo, &fork, head)? {
         return Err(CliError::usage(
             "the branch has no changes on top of its base; commit changes before pushing",
@@ -385,7 +399,8 @@ pub(super) fn checkout(
         head != fetched && branch_config_value(repo, &branch, BASE_KEY)?.is_some();
     match current_base(repo, api, &context, &request) {
         Ok((base, _)) if !keep_existing_base || is_ancestor(repo, &base, &head)? => {
-            let fork = git_line(repo, &["merge-base", &base, &head])?;
+            let start = git_line(repo, &["rev-parse", "--verify", &format!("{fetched}^")]).ok();
+            let fork = fork_point(repo, &base, &head, start.as_deref())?;
             set_branch_config_value(repo, &branch, BASE_KEY, &fork)?;
         }
         Err(_) if !keep_existing_base => unset_branch_config_value(repo, &branch, BASE_KEY)?,
