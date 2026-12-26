@@ -32,6 +32,7 @@ import { RequestDetailPage } from '@/features/requests/detail/request-detail-pag
 import { RequestDetailPagePending } from '@/features/requests/detail/request-page-pending'
 import { loadRequestStateForViewer, runRequestAction } from '@/routes/-request-state-actions'
 import { requestParamsForRoute } from '@/features/requests/detail/request-route-data'
+import { loadRequestDiscussionRoute } from '@/routes/-request-discussion-loader'
 import { useRepoLayout } from '@/features/repo-detail/repo-layout-context'
 import { requestAttachmentActions } from '@/routes/-request-attachment-actions'
 import { repoSummaryIdentity, repoSummaryResource } from '@/features/repo-detail/repo-summary-resource'
@@ -68,6 +69,15 @@ const rateRequest = createServerFn({ method: 'POST' })
   .handler(({ data }) => rateRequestForRequest(data))
 
 export const Route = createFileRoute('/$owner/$repo/requests/$requestId/_discussion')({
+  loaderDeps: ({ search }) => ({ discussion: search.discussion }),
+  loader: async ({ deps, params, parentMatchPromise }) => {
+    const page = (await parentMatchPromise).loaderData
+    if (!page) return null
+    const { scope, viewerId } = page
+    const discussionAvailable = page.discussionAvailable
+      ?? loadRequestDiscussionRoute(requestParamsForRoute(params), scope, viewerId, deps.discussion)
+    return { scope, discussionAvailable }
+  },
   pendingComponent: RequestDetailPagePending,
   component: RequestDiscussionLayout,
 })

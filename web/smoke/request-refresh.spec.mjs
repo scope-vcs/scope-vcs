@@ -38,6 +38,22 @@ test('a request says why its changes cannot load', async () => {
   }) })
 })
 
+test('a request opened on its changes loads its discussion once someone goes to it', async () => {
+  let discussionLoads = 0
+  await withPage(`${requestRepoPath}/requests/req_demo_ready/changes`, async (page) => {
+    const comment = page.getByRole('region', { name: 'Request discussion' }).getByRole('article').first()
+    await page.getByRole('link', { name: 'Discussion', exact: true }).first().click()
+    await comment.waitFor()
+    await page.goBack()
+    await comment.waitFor({ state: 'detached' })
+    await page.goForward()
+    await comment.waitFor()
+    assert.equal(discussionLoads, 1)
+  }, { prepare: (page) => page.on('request', (request) => {
+    if (serverFunctionName(request)?.startsWith('loadRequestDiscussionPage_')) discussionLoads += 1
+  }) })
+})
+
 function grantPush(body) {
   return JSON.stringify(JSON.parse(body, (_key, value) => {
     const at = value?.k?.indexOf?.('can_push') ?? -1
