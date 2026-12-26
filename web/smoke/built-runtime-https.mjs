@@ -303,6 +303,11 @@ test('compiled web server accepts same-origin HTTPS and rejects hostile origins 
     const navigation = await page.goto(baseUrl, { waitUntil: 'domcontentloaded' })
     assert(navigation && navigation.status() < 400,
       `compiled page returned ${navigation?.status()} through HTTPS: ${(await navigation?.text())?.slice(-2_000)}; server: ${output}`)
+    const html = await navigation.text()
+    assert.ok(html.indexOf('type="importmap"') < html.indexOf('rel="modulepreload"'),
+      'browsers without support for late import maps need it before any script or preload')
+    assert.notEqual(html.indexOf('type="importmap"'), -1)
+    assert.equal(await page.locator('script[type=importmap]').count(), 0, 'React would adopt the import map as its own first script')
     const browserResponse = await page.evaluate(async () => {
       const response = await fetch('/_serverFn/invalid', { method: 'POST', body: '{}', signal: AbortSignal.timeout(5_000) })
       return { status: response.status, stale: response.headers.get('x-scope-stale-build') }
