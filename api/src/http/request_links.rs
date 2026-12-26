@@ -38,8 +38,9 @@ pub(crate) async fn edit(
             unix_now()?,
         )
         .await?;
-    state.after_commit([AfterCommit::request_summary(
+    state.after_commit([AfterCommit::request_change(
         &actor.repo.incarnation(),
+        &actor.request.view,
         RepoChangeReason::RequestLinksChanged,
     )]);
     let snapshot = actor.snapshot(&state).await?;

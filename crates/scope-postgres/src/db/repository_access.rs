@@ -7,7 +7,10 @@ use crate::error::PostgresError;
 use scope_domain::{
     repository::{
         RepoRecord, RepositoryIncarnation,
-        access::{RepositoryAccess, RepositoryAccessContext, repository_access_for_user_id},
+        access::{
+            RepositoryAccess, RepositoryAccessContext, RepositoryActor,
+            repository_access_for_user_id,
+        },
         repo_id,
     },
     views::ViewId,
@@ -108,7 +111,7 @@ impl RepositoryStore {
             tx.commit().await?;
             return Ok(None);
         };
-        if read.context.access.actor == scope_domain::repository::access::RepositoryActor::Public
+        if read.context.access.actor == RepositoryActor::Public
             && read.context.record.lifecycle_state
                 == scope_domain::repository::RepoLifecycleState::Ready
             && read.context.views.anyone().is_none()
@@ -167,21 +170,27 @@ impl RepositoryStore {
             .db
             .pg_one(
                 format!(
-                    "SELECT repo.repo_config, {} AS frontiers FROM scope_repositories repo
-                     WHERE repo.id = $1 AND repo.incarnation_id = $2 AND repo.change_version = $3",
+                    "SELECT repo.repo_config, repo.change_version, repo.content_version, {} AS frontiers
+                     FROM scope_repositories repo
+                     WHERE repo.id = $1 AND repo.incarnation_id = $2",
                     super::native_vcs::REPOSITORY_FRONTIERS_JSON
                 ),
                 [
                     record.id.as_str().into(),
                     record.incarnation_id.as_str().into(),
-                    record
-                        .change_version
-                        .to_i64("repository change version")?
-                        .into(),
                 ],
             )
             .await?
             .ok_or_else(|| PostgresError::conflict("repository changed during merge check"))?;
+        if !still_current(
+            context,
+            row.u64("change_version", "repository change version")?,
+            row.u64("content_version", "repository content version")?,
+        ) {
+            return Err(PostgresError::conflict(
+                "repository changed during merge check",
+            ));
+        }
         let config: scope_domain::repo_config::RepoConfig =
             super::decode_json(row.col("repo_config")?)?;
         let reader = context.access.required_reader_view()?;
@@ -296,7 +305,7 @@ pub(super) struct RepositoryAccessRead {
 impl RepositoryAccessRead {
     pub(super) fn reader_files_probe(&self) -> Option<(ViewId, (String, Vec<String>))> {
         let view = self.context.access.reader_view()?;
-        (self.context.access.actor == scope_domain::repository::access::RepositoryActor::Public
+        (self.context.access.actor == RepositoryActor::Public
             && self.context.record.lifecycle_state
                 == scope_domain::repository::RepoLifecycleState::Ready)
             .then(|| {
@@ -332,7 +341,7 @@ impl RepositoryAccessRead {
         &self,
         conn: &impl ConnectionTrait,
     ) -> Result<bool, PostgresError> {
-        if self.context.access.actor != scope_domain::repository::access::RepositoryActor::Public
+        if self.context.access.actor != RepositoryActor::Public
             || self.context.record.lifecycle_state
                 != scope_domain::repository::RepoLifecycleState::Ready
             || self.context.views.anyone().is_none()
@@ -508,12 +517,29 @@ impl AccessRow {
     }
 }
 
+fn still_current(
+    context: &RepositoryAccessContext,
+    change_version: u64,
+    content_version: u64,
+) -> bool {
+    match context.access.actor {
+        RepositoryActor::Public => context.record.content_version == content_version,
+        RepositoryActor::Member | RepositoryActor::Owner => {
+            context.record.change_version == change_version
+        }
+    }
+}
+
 fn ensure_current_context(
     expected: &RepositoryAccessContext,
     current: &RepositoryAccessContext,
 ) -> Result<(), PostgresError> {
     if current.incarnation() != expected.incarnation()
-        || current.record.change_version != expected.record.change_version
+        || !still_current(
+            expected,
+            current.record.change_version,
+            current.record.content_version,
+        )
     {
         return Err(PostgresError::conflict(
             "repository changed while reading metadata; retry",

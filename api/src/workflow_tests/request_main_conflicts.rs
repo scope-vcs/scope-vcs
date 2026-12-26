@@ -126,7 +126,7 @@ async fn an_unfinished_check_claims_neither_outcome_and_readers_hear_when_it_fin
     let finished = tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             let event = events.recv().await.unwrap().event;
-            if let RepoChangeKind::RepositoryChanged { reason } = event.kind
+            if let RepoChangeKind::RepositoryChanged { reason, .. } = event.kind
                 && reason == "request-stack-updated"
             {
                 return;

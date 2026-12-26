@@ -381,6 +381,7 @@ async fn event_for_viewer(
         return Ok(Some(RepoChangeEvent {
             kind: RepoChangeKind::RepositoryChanged {
                 reason: reason.to_owned(),
+                request_view: None,
             },
             ..event
         }));
@@ -493,30 +494,35 @@ fn event_for_access(
         return Some(event);
     }
 
-    if matches!(
-        &event.kind,
+    let reads = |view: &scope_api_contract::ViewId| repo.can_read_view(&view.clone().into());
+    let visible = match &event.kind {
         RepoChangeKind::DependenciesChanged
-            | RepoChangeKind::GitHubWorkflowRunsChanged
-            | RepoChangeKind::GitHubWorkflowRunChanged { .. }
-            | RepoChangeKind::GitHubWorkflowRunsExpired
-    ) {
-        return None;
-    }
-
-    if let RepoChangeKind::RequestStateChanged { view, .. }
-    | RepoChangeKind::RequestTimelineChanged { view, .. }
-    | RepoChangeKind::RequestAttachmentChanged { view, .. } = &event.kind
-    {
-        if repo.can_read_view(&view.clone().into()) {
-            return Some(RepoChangeEvent {
+        | RepoChangeKind::GitHubWorkflowRunsChanged
+        | RepoChangeKind::GitHubWorkflowRunChanged { .. }
+        | RepoChangeKind::GitHubWorkflowRunsExpired => false,
+        RepoChangeKind::RequestStateChanged { view, .. }
+        | RepoChangeKind::RequestTimelineChanged { view, .. }
+        | RepoChangeKind::RequestAttachmentChanged { view, .. } => {
+            return reads(view).then_some(RepoChangeEvent {
                 version: 0,
                 ..event
             });
         }
-        return None;
-    }
-
-    Some(redacted_event(event))
+        RepoChangeKind::RepositoryChanged {
+            reason,
+            request_view,
+        } => {
+            let members_only = RepoChangeReason::parse(reason)
+                .is_some_and(RepoChangeReason::concerns_only_members);
+            request_view.as_ref().is_none_or(reads)
+                && (repo.access.is_maintainer() || !members_only)
+        }
+        RepoChangeKind::Synced { .. }
+        | RepoChangeKind::Lagged
+        | RepoChangeKind::HomeInvalidated { .. }
+        | RepoChangeKind::ThemeInvalidated { .. } => true,
+    };
+    visible.then(|| redacted_event(event))
 }
 
 fn redacted_event(event: RepoChangeEvent) -> RepoChangeEvent {
@@ -535,6 +541,7 @@ fn redacted_event(event: RepoChangeEvent) -> RepoChangeEvent {
             | RepoChangeKind::RequestAttachmentChanged { .. } => {
                 RepoChangeKind::RepositoryChanged {
                     reason: RepoChangeReason::Redacted.as_str().to_string(),
+                    request_view: None,
                 }
             }
         },
@@ -544,7 +551,10 @@ fn redacted_event(event: RepoChangeEvent) -> RepoChangeEvent {
     }
 }
 
-fn sse_event(event: RepoChangeEvent) -> Event {
+fn sse_event(mut event: RepoChangeEvent) -> Event {
+    if let RepoChangeKind::RepositoryChanged { request_view, .. } = &mut event.kind {
+        *request_view = None;
+    }
     #[expect(clippy::expect_used)]
     let data = serde_json::to_string(&event)
         .expect("repo change events are plain structs that serialize as JSON");

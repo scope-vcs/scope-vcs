@@ -461,7 +461,11 @@ pub(super) async fn upload_revision(
                 RequestRevisionKind::Push,
                 request_stack_depth(&mutation.request),
             )),
-            AfterCommit::request_summary(&incarnation, RepoChangeReason::RequestRevised),
+            AfterCommit::request_change(
+                &incarnation,
+                &request.view,
+                RepoChangeReason::RequestRevised,
+            ),
             AfterCommit::request_state(&incarnation, &mutation.request),
             AfterCommit::Wake(Wakeup::RequestDependencyDiffs),
         ]);

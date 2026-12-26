@@ -119,6 +119,23 @@ impl AfterCommit {
         Self::repo_change(incarnation, REQUEST_SUMMARY_REFRESH_VERSION, reason)
     }
 
+    pub(crate) fn request_change(
+        incarnation: &RepositoryIncarnation,
+        view: &ViewId,
+        reason: RepoChangeReason,
+    ) -> Self {
+        let kind = RepoChangeKind::RepositoryChanged {
+            reason: reason.as_str().to_string(),
+            request_view: Some(view.clone().into()),
+        };
+        Self::live(
+            incarnation,
+            REQUEST_SUMMARY_REFRESH_VERSION,
+            kind,
+            "request change",
+        )
+    }
+
     pub(crate) fn request_state(incarnation: &RepositoryIncarnation, request: &Request) -> Self {
         let kind = RepoChangeKind::RequestStateChanged {
             request_id: request.id.clone(),

@@ -157,7 +157,7 @@ pub(crate) async fn update_repository_member(
 ) -> Result<Json<RepositoryMemberResponse>, ApiError> {
     let now_unix = unix_now()?;
     ensure_owner(&state, &user, &owner, &repo_name).await?;
-    let mutation = state
+    let (mutation, waiting_to_merge) = state
         .metadata
         .repositories()
         .update_repository_member_permissions(
@@ -171,14 +171,21 @@ pub(crate) async fn update_repository_member(
             },
         )
         .await?;
+    let incarnation = mutation.incarnation.clone();
     let member_user = state.metadata.repositories().user(&member_user_id).await?;
-    Ok(published(
+    let response = published(
         &state,
         mutation,
         RepoChangeReason::MemberPermissionsChanged,
         |member| repository_member_response(&member, &member_user),
     )
-    .await)
+    .await;
+    state.after_commit(
+        waiting_to_merge
+            .iter()
+            .map(|request| AfterCommit::request_state(&incarnation, request)),
+    );
+    Ok(response)
 }
 
 pub(crate) async fn delete_repository_invite(

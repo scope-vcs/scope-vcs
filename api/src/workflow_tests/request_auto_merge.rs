@@ -7,16 +7,16 @@ use scope_domain::requests::{
 
 const AUTO_REQUEST_ID: &str = "req_auto_merge";
 const AUTO_REQUEST_NAME: &str = "auto-merge";
-const SECOND_HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+pub(super) const SECOND_HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const THIRD_HEAD: &str = "cccccccccccccccccccccccccccccccccccccccc";
 const PUBLIC_AUTO_SUBJECT: &str = "user_auto_merge_public";
 const PUBLIC_AUTO_EMAIL: &str = "auto-merge-public@example.com";
 
-fn auto_merge_route(request_id: &str) -> String {
+pub(super) fn auto_merge_route(request_id: &str) -> String {
     scope_api_contract::routes::repo_request_auto_merge(TEST_REPO_OWNER, TEST_REPO_NAME, request_id)
 }
 
-async fn open_request_with_revision(
+pub(super) async fn open_request_with_revision(
     request_id: &str,
     author_user_id: String,
     view: ViewId,

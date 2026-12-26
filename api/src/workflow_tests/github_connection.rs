@@ -129,7 +129,8 @@ async fn a_maintainer_connects_through_github_setup() {
     assert_eq!(
         events.try_recv().unwrap().event.kind,
         crate::repo_events::RepoChangeKind::RepositoryChanged {
-            reason: "github-connection-changed".into()
+            reason: "github-connection-changed".into(),
+            request_view: None,
         }
     );
 
@@ -290,7 +291,8 @@ async fn webhooks_disconnect_links_github_confirms_are_gone() {
         assert_eq!(
             events.try_recv().unwrap().event.kind,
             crate::repo_events::RepoChangeKind::RepositoryChanged {
-                reason: "github-connection-changed".into()
+                reason: "github-connection-changed".into(),
+                request_view: None,
             }
         );
     }

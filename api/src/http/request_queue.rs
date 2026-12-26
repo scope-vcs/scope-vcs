@@ -388,8 +388,9 @@ pub(crate) async fn apply_attention(
             now_unix: crate::persistence::unix_now()?,
         })
         .await?;
-    state.after_commit([AfterCommit::request_summary(
+    state.after_commit([AfterCommit::request_change(
         &repo.incarnation(),
+        &result.request_view,
         RepoChangeReason::RequestAttentionChanged,
     )]);
     let claimer = if let Some(claim) = &result.claim {
