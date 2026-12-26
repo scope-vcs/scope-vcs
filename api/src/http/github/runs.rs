@@ -85,7 +85,8 @@ pub(crate) async fn get_github_workflow_job_log(
         )
         .await?
         .ok_or_else(|| ApiError::not_found("job not found"))?;
-    let log = github::job_logs::job_log(&state, &connection, &job, unix_now()?).await?;
+    let log =
+        github::job_logs::job_log(&state, &connection, &job, viewer.user_id(), unix_now()?).await?;
     Ok(Json(job_log_response(log)))
 }
 

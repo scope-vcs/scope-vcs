@@ -144,7 +144,7 @@ where
     }
 }
 
-impl<K: Copy + Eq + Hash> RateLimit<K> {
+impl<K: Eq + Hash> RateLimit<K> {
     fn new(burst: u32, refill_interval: Duration) -> Self {
         Self {
             burst,
@@ -175,6 +175,21 @@ impl<K: Copy + Eq + Hash> RateLimit<K> {
         }
         replenished_at.insert(key, spent_until + self.refill_interval);
         Ok(())
+    }
+}
+
+pub(crate) struct OpenedLogTurns(RateLimit<Option<String>>);
+
+impl Default for OpenedLogTurns {
+    fn default() -> Self {
+        Self(RateLimit::new(5, Duration::from_secs(5)))
+    }
+}
+
+impl OpenedLogTurns {
+    pub(crate) fn admit(&self, user_id: Option<&str>) -> bool {
+        let person = user_id.map(str::to_owned);
+        self.0.admit(person, Instant::now()).is_ok()
     }
 }
 
@@ -287,5 +302,20 @@ mod tests {
             call("203.0.113.8").await.unwrap().status(),
             StatusCode::NO_CONTENT
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_person_opening_many_logs_leaves_turns_for_everyone_else() {
+        let turns = OpenedLogTurns::default();
+        let mut opened = 0;
+        while turns.admit(Some("busy")) {
+            opened += 1;
+            assert!(opened < 100, "one person must run out of turns");
+        }
+        assert!(opened > 0);
+        assert!(turns.admit(Some("other")));
+        assert!(turns.admit(None));
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert!(turns.admit(Some("busy")));
     }
 }
