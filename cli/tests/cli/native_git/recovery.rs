@@ -1,4 +1,4 @@
-use super::*;
+use super::{fake::Connection, *};
 use std::os::unix::fs::PermissionsExt;
 
 fn request_starts(native: &Native) -> usize {
@@ -182,7 +182,91 @@ fn a_failed_read_after_a_push_can_be_retried_without_overwriting_someone_else() 
 }
 
 #[test]
-fn a_failed_read_after_a_restack_to_another_base_can_be_retried() {
+fn work_continues_after_a_push_is_cut_off_without_losing_anyones_commits() {
+    let native = Native::start();
+    let work = native.checkout("work");
+    let push = ["request", "push"];
+    let checkout = ["request", "checkout", "--request", "req_feature"];
+    let head = || git_stdout(&work, ["rev-parse", "HEAD"]);
+    let published = || {
+        let exported = native.remote_ref("refs/requests/feature").unwrap();
+        tree(&native.bare(), &exported) == tree(&work, "HEAD")
+    };
+    let cut_off = |connection: Connection, args: &[&str]| {
+        *native.fake.connection.lock().unwrap() = connection;
+        let output = native.command(&work).args(args).output().unwrap();
+        assert_failure(&output, "push without an answer");
+        *native.fake.connection.lock().unwrap() = Connection::Up;
+    };
+
+    run_git(&work, ["switch", "--quiet", "-c", "feature"]);
+    commit(&work, "feature.txt", "one\n");
+    let start = ["request", "start", "feature", "--current-branch"];
+    cut_off(Connection::GoesDownAfterPush, &start);
+    assert!(published());
+    fs::write(work.join("feature.txt"), "amended\n").unwrap();
+    run_git(
+        &work,
+        ["commit", "--quiet", "--amend", "--all", "--no-edit"],
+    );
+    native.scope(&work, push);
+    assert!(published());
+
+    let sent = commit(&work, "feature.txt", "two\n");
+    cut_off(Connection::GoesDownAfterPush, &push);
+    native.scope(&work, checkout);
+    assert_eq!(head(), sent);
+
+    commit(&work, "feature.txt", "three\n");
+    cut_off(Connection::GoesDownAfterPush, &push);
+    let unsent = commit(&work, "feature.txt", "four\n");
+    cut_off(Connection::LosesPush, &push);
+    native.scope_error(&work, checkout);
+    assert_eq!(head(), unsent);
+    commit(&work, "feature.txt", "five\n");
+    native.scope(&work, push);
+    assert!(published());
+
+    commit(&work, "feature.txt", "six\n");
+    *native.fake.connection.lock().unwrap() = Connection::LosesReply;
+    native.scope(&work, push);
+    *native.fake.connection.lock().unwrap() = Connection::Up;
+    assert!(published());
+
+    let guess_wrong_commit = || {
+        let mut requests = native.fake.requests.lock().unwrap();
+        requests.get_mut("feature").unwrap()["change"]["pushed_at_unix"] = json!(2);
+    };
+    guess_wrong_commit();
+    commit(&work, "feature.txt", "wrong guess, lost reply\n");
+    *native.fake.connection.lock().unwrap() = Connection::LosesReply;
+    native.scope(&work, push);
+    *native.fake.connection.lock().unwrap() = Connection::Up;
+    assert!(published());
+
+    guess_wrong_commit();
+    commit(&work, "feature.txt", "wrong guess, cut off\n");
+    cut_off(Connection::GoesDownAfterPush, &push);
+    commit(&work, "feature.txt", "after a wrong guess\n");
+    native.scope(&work, push);
+    assert!(published());
+
+    commit(&work, "feature.txt", "seven\n");
+    cut_off(Connection::GoesDownAfterPush, &push);
+    let seed = native.dir("seed");
+    native.fetch_into(&seed, "refs/requests/feature");
+    commit(&seed, "theirs.txt", "theirs\n");
+    native.publish("seed", "HEAD:refs/requests/feature");
+    let theirs = native.remote_ref("refs/requests/feature");
+    for _ in 0..2 {
+        let refused = native.scope_error(&work, push).to_string();
+        assert!(refused.contains("Someone else updated this request"));
+        assert_eq!(native.remote_ref("refs/requests/feature"), theirs);
+    }
+}
+
+#[test]
+fn an_unconfirmed_restack_to_another_base_can_be_retried() {
     let native = Native::start();
     let work = native.checkout("work");
     native.scope(&work, ["request", "start", "parent"]);
@@ -209,4 +293,35 @@ fn a_failed_read_after_a_restack_to_another_base_can_be_retried() {
         native.scope(&work, ["request", "restack"])["result"]["status"],
         "up_to_date"
     );
+
+    *native.fake.connection.lock().unwrap() = Connection::GoesDownAfterPush;
+    native.scope_error(&work, ["request", "restack", "--onto", "req_parent"]);
+    *native.fake.connection.lock().unwrap() = Connection::Up;
+    assert_eq!(reparents(), 2);
+    native.scope(&work, ["request", "push"]);
+    assert_eq!(reparents(), 2);
+    let base = &native.fake.find("req_child").unwrap()["change"]["base"];
+    assert_eq!(base["request_id"], "req_parent");
+}
+
+#[test]
+fn a_restack_that_keeps_the_same_files_still_changes_the_base_after_a_stale_lease() {
+    let native = Native::start();
+    let work = native.checkout("work");
+    native.scope(&work, ["request", "start", "parent"]);
+    commit(&work, "parent.txt", "parent\n");
+    native.scope(&work, ["request", "push"]);
+    native.scope(&work, ["request", "start", "child", "--base", "req_parent"]);
+    commit(&work, "child.txt", "child\n");
+    native.scope(&work, ["request", "push"]);
+
+    let seed = native.dir("seed");
+    native.fetch_into(&seed, "refs/requests/parent");
+    native.publish("seed", "HEAD:refs/heads/main");
+    let mut requests = native.fake.requests.lock().unwrap();
+    requests.get_mut("child").unwrap()["change"]["pushed_at_unix"] = json!(2);
+    drop(requests);
+    native.scope(&work, ["request", "restack", "--onto", "main"]);
+    let base = &native.fake.find("req_child").unwrap()["change"]["base"];
+    assert_eq!(base["kind"], "main");
 }

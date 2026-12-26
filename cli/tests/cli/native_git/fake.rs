@@ -38,6 +38,16 @@ struct Exports {
     heads: usize,
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) enum Connection {
+    #[default]
+    Up,
+    LosesPush,
+    LosesReply,
+    GoesDownAfterPush,
+    Down,
+}
+
 #[derive(Clone)]
 pub(super) struct Fake {
     git_root: PathBuf,
@@ -47,6 +57,7 @@ pub(super) struct Fake {
     pub(super) seen: Arc<Mutex<Vec<String>>>,
     pub(super) reject_reparent: Arc<Mutex<bool>>,
     pub(super) fail_state: Arc<Mutex<bool>>,
+    pub(super) connection: Arc<Mutex<Connection>>,
     pub(super) evaluating_checks: Arc<Mutex<bool>>,
     pub(super) fetching_elsewhere: Arc<Mutex<Option<PathBuf>>>,
     pub(super) finished_import_checks: Arc<Semaphore>,
@@ -477,6 +488,10 @@ async fn git_route(
         let wanted = body.windows(5).filter(|line| line == b"want ").count();
         (0..wanted).for_each(|_| fake.record("download".into()));
     }
+    let connection = *fake.connection.lock().unwrap();
+    if connection == Connection::Down || receives && connection == Connection::LosesPush {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
     let selection = header("scope-request-base");
     let parent_head = header("scope-request-parent-head");
     if receives && !selection.is_empty() {
@@ -510,6 +525,7 @@ async fn git_route(
         ("HTTP_CONTENT_ENCODING", header("content-encoding")),
         ("GIT_PROTOCOL", header("git-protocol")),
     ];
+    let state = fake.clone();
     let output = tokio::task::spawn_blocking(move || {
         let output = run_http_backend(&environment, &body);
         if receives {
@@ -521,6 +537,12 @@ async fn git_route(
     })
     .await
     .unwrap();
+    if receives && connection != Connection::Up {
+        if connection == Connection::GoesDownAfterPush {
+            *state.connection.lock().unwrap() = Connection::Down;
+        }
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
     cgi_response(&output)
 }
 
@@ -536,6 +558,7 @@ impl Native {
             seen: Arc::default(),
             reject_reparent: Arc::default(),
             fail_state: Arc::default(),
+            connection: Arc::default(),
             evaluating_checks: Arc::default(),
             fetching_elsewhere: Arc::default(),
             finished_import_checks: Arc::new(Semaphore::new(0)),
