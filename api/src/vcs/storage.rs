@@ -1,3 +1,4 @@
+use super::slab_reads::MAX_BUCKET_READS;
 pub(super) use super::slab_reads::{SlabRead, open_slab};
 use super::{access::NativeRepo, objects::ZoneObjects};
 use crate::{
@@ -489,7 +490,7 @@ pub(super) async fn load_zone_objects(
     let mut loaded = located.inline;
     let mut reads = stream::iter(located.slabs)
         .map(|(slab, wanted)| async move { open_slab(state, repo, &slab, wanted, read).await })
-        .buffer_unordered(4);
+        .buffer_unordered(MAX_BUCKET_READS);
     while let Some(objects) = reads.try_next().await? {
         loaded.extend(objects);
     }
