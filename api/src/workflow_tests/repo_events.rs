@@ -6,7 +6,10 @@ use scope_domain::views::ViewId;
 use std::time::Duration;
 use tokio_stream::StreamExt;
 
-async fn subscribe(state: &AppState, bearer: Option<&str>) -> axum::body::BodyDataStream {
+pub(super) async fn subscribe(
+    state: &AppState,
+    bearer: Option<&str>,
+) -> axum::body::BodyDataStream {
     let response = state
         .get("/v1/repos/owner/repo/events", bearer)
         .expect_status(StatusCode::OK)
@@ -47,7 +50,7 @@ async fn next_repo_change_event(
     .unwrap()
 }
 
-async fn next_application_event(stream: &mut axum::body::BodyDataStream) -> String {
+pub(super) async fn next_application_event(stream: &mut axum::body::BodyDataStream) -> String {
     loop {
         let event = next_event(stream).await;
         if !event.starts_with(':') {

@@ -56,6 +56,7 @@ mod http_caching;
 mod mcp;
 mod native_vcs;
 mod repo_cleanup;
+mod repo_event_replay;
 mod repo_events;
 mod repo_invites;
 mod repo_lifecycle;
