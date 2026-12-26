@@ -17,7 +17,7 @@ import { useRequestState } from '@/features/requests/detail/request-state-contex
 import { loadRequestDiscussionChanges, loadRequestDiscussionPage, markDiscussionRead } from '@/routes/-request-discussion-actions'
 import { MessageSquare } from 'lucide-react'
 
-const discussionRoute = getRouteApi('/$owner/$repo/requests/$requestId')
+const discussionRoute = getRouteApi('/$owner/$repo/requests/$requestId/_discussion')
 
 const loadDiscussions = createServerFn({ method: 'GET' })
   .validator(parseLoadDiscussionsInput)
@@ -42,12 +42,12 @@ export const Route = createFileRoute('/$owner/$repo/requests/$requestId/_discuss
 
 function RequestDiscussionRoute() {
   const page = useRequestState()
-  const { discussionAvailable, scope } = discussionRoute.useLoaderData()
+  const loaded = discussionRoute.useLoaderData()
   const params = Route.useParams()
   const search = Route.useSearch()
   const live = useRepoLayout()
 
-  if (!page.state || discussionAvailable === undefined) return null
+  if (!page.state || !loaded) return null
   const detail = page.state.detail
   const viewer = page.state.viewer
   const unavailable = (
@@ -73,7 +73,7 @@ function RequestDiscussionRoute() {
     />
   )
   return (
-    <RequestDiscussionPageBoundary available={scope !== page.scope || discussionAvailable} fallback={<RequestDiscussionPending />}>
+    <RequestDiscussionPageBoundary available={loaded.scope !== page.scope || loaded.discussionAvailable} fallback={<RequestDiscussionPending />}>
       {renderDiscussion}
     </RequestDiscussionPageBoundary>
   )
