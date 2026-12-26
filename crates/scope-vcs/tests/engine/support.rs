@@ -107,7 +107,8 @@ pub(crate) fn partner_config() -> RepoConfig {
             path: "/secret/**".into(),
             zone: zone("private"),
         },
-    ];
+    ]
+    .into();
     config.validate().unwrap();
     config
 }

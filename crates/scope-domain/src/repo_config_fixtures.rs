@@ -1,4 +1,5 @@
 use super::{RepoConfig, RepoConfigFileRule};
+use crate::file_rules::FileRules;
 use crate::views::fixtures::{assigned, view, zone};
 use crate::views::{ViewDefinition, ViewId, ViewReaders, ViewZones, Views};
 
@@ -37,7 +38,7 @@ pub(crate) fn with_views(views: Views, default: &str, rules: &[(&str, &str)]) ->
     config
 }
 
-pub(crate) fn file_rules(rules: &[(&str, &str)]) -> Vec<RepoConfigFileRule> {
+pub(crate) fn file_rules(rules: &[(&str, &str)]) -> FileRules {
     rules
         .iter()
         .map(|(path, label)| RepoConfigFileRule {

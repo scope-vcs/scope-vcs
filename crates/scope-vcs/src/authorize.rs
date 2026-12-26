@@ -153,7 +153,8 @@ mod tests {
                 path: "/public/**".to_string(),
                 zone: public_zone,
             },
-        ];
+        ]
+        .into();
         config.validate().unwrap();
         let docs = ScopePath::parse("/docs").unwrap();
         let public_file = ScopePath::parse("/public/guide.md").unwrap();
@@ -177,7 +178,8 @@ mod tests {
         config.files.rules = vec![RepoConfigFileRule {
             path: "/Caf\u{00e9}/private.txt".to_string(),
             zone: private_zone,
-        }];
+        }]
+        .into();
         config.validate().unwrap();
         let decomposed = ScopePath::parse("/cafe\u{0301}").unwrap();
         assert_eq!(
@@ -198,7 +200,8 @@ mod tests {
         config.files.rules = vec![RepoConfigFileRule {
             path: "/docs".to_string(),
             zone: private_zone,
-        }];
+        }]
+        .into();
         config.validate().unwrap();
         let child = ScopePath::parse("/docs/probe.txt").unwrap();
         let deep = ScopePath::parse("/docs/sub/probe.txt").unwrap();

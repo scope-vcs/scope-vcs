@@ -184,7 +184,7 @@ async fn set_test_file_zones(state: &AppState, rules: &[(&str, &str)]) {
         )
         .collect::<Vec<_>>();
     mutate_test_repo(state, move |repo| {
-        repo.repo_config.files.rules = rules;
+        repo.repo_config.files.rules = rules.into();
         repo.repo_config.validate().unwrap();
         repo.bump_content_version();
     })
