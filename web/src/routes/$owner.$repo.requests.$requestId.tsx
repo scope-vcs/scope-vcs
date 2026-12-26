@@ -78,7 +78,7 @@ async function loadRequestPage(params: RequestRouteParams, discussionId: string 
       ? () => Promise.resolve({ state: answered.state, presentation: answered.presentation })
       : started && unchanged()
         ? () => requestStateForViewer(started.state, viewerId)
-        : (signal) => loadRequestStateForViewer(data, viewerId, signal),
+        : (signal, held) => loadRequestStateForViewer(data, viewerId, signal, held),
     (cursor, signal) => loadRequestChildrenForViewer({ ...data, cursor }, viewerId, signal),
   )
   if (onServer) {

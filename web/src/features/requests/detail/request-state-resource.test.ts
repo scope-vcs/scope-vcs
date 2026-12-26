@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import test, { mock } from 'node:test'
-import type { RepoChangeEvent, RequestLinksResponse, RequestStackNavigationResponse, RequestStateResponse } from '@/api/types.generated'
+import type { RepoChangeEvent, RequestLinksResponse, RequestPresentationResponse, RequestStackNavigationResponse, RequestStateResponse } from '@/api/types.generated'
 import { invalidateRepoResources, topicsOf } from '../../repo-detail/repo-resource'
 import { resetViewerState } from '../../../lib/viewer-state'
 import { deferred } from '../discussion/request-discussion-test-fixtures'
+import { presentationReply } from '../presentation/presentation-reply'
 import { type RequestStateValue, currentRequestChecks, loadRequestStateValue, loadStackChild, requestStateIdentity, requestStateResource } from './request-state-resource'
 import '../../../lib/page-state-test-fixtures'
 
@@ -47,6 +48,46 @@ test('a presentation survives a failed lookup only for the same visible revision
   requestStateResource.invalidate(identity)
   const cleared = await loadRequestStateValue(identity, async () => ({ state: state(), presentation: null }))
   assert.equal(cleared?.presentation, null)
+})
+
+test('a refresh downloads the presentation only when the page does not already show the current one', async () => {
+  const layout = (html: string) => ({ html, visuals: {} })
+  const published = (version: number, html: string | null, revision_id: string | null = 'revision'): RequestPresentationResponse =>
+    ({ version, revision_id, presentation: html === null ? null : layout(html) })
+  let downloads = 0
+  const refresh = async (latest: RequestPresentationResponse | null | undefined, revision: string | null | false = 'revision') => {
+    requestStateResource.invalidate(identity)
+    downloads = 0
+    const value = await loadRequestStateValue(identity, async (_signal, held) => {
+      const current = revision === false ? null : state()
+      if (current && revision !== false) current.auto_merge.revision_id = revision
+      const presentation = presentationReply(current, latest, held)
+      if (presentation) downloads += 1
+      return { state: current, presentation }
+    })
+    return value?.presentation?.html ?? null
+  }
+  const expectShown = async (shown: Promise<string | null>, html: string | null, downloaded: boolean) => {
+    assert.equal(await shown, html)
+    assert.equal(downloads, downloaded ? 1 : 0)
+  }
+
+  await expectShown(refresh(published(1, 'draft', null), null), 'draft', true)
+  await expectShown(refresh(published(1, 'draft', null), null), 'draft', true)
+  await expectShown(refresh(published(2, 'first')), 'first', true)
+  await expectShown(refresh(published(2, 'first')), 'first', false)
+  await expectShown(refresh(undefined), 'first', false)
+  await expectShown(refresh(published(3, 'republished')), 'republished', true)
+  await expectShown(refresh(published(4, null)), null, false)
+  await expectShown(refresh(published(5, 'restored')), 'restored', true)
+  await expectShown(refresh(published(0, null, null)), null, false)
+  await expectShown(refresh(published(5, 'restored')), 'restored', true)
+  await expectShown(refresh(null, false), null, false)
+  await expectShown(refresh(published(5, 'restored')), 'restored', true)
+  await expectShown(refresh(published(5, 'restored'), 'next'), null, false)
+  await expectShown(refresh(published(5, null, 'next'), 'next'), null, false)
+  await expectShown(refresh(published(6, 'next', 'next'), 'next'), 'next', true)
+  await expectShown(refresh(published(6, 'next', 'next'), 'next'), 'next', false)
 })
 
 for (const kind of [

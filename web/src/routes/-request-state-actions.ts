@@ -1,24 +1,23 @@
 import { loadOptionalResource } from '@/api/http'
-import { parseLoadRequestChildrenInput, parseRequestActionInput, parseRequestParams } from '@/api/request-inputs'
+import { parseLoadRequestChildrenInput, parseLoadRequestStateInput, parseRequestActionInput } from '@/api/request-inputs'
 import { loadPresentationForRequest, loadRequestChildrenForRequest, loadRequestStateForRequest } from '@/api/requests'
 import type { RequestParams } from '@/api/types'
 import { performRequestActionForRequest } from '@/features/requests/detail/request-actions-api'
 import type { RequestStateValue } from '@/features/requests/detail/request-state-resource'
+import { presentationReply } from '@/features/requests/presentation/presentation-reply'
 import { auth } from '@clerk/tanstack-react-start/server'
 import { createServerFn } from '@tanstack/react-start'
 import { getRequest } from '@tanstack/react-start/server'
 
 export const loadRequestState = createServerFn({ method: 'GET' })
-  .validator(parseRequestParams)
+  .validator(parseLoadRequestStateInput)
   .handler(async ({ data }) => {
-    const [{ userId }, state, layout] = await Promise.all([
+    const [{ userId }, state, latest] = await Promise.all([
       auth(),
       loadOptionalResource(() => loadRequestStateForRequest(data, getRequest().signal)),
       loadOptionalResource(() => loadPresentationForRequest(data, getRequest().signal)).catch(() => undefined),
     ])
-    const presentation = state && layout && layout.revision_id === state.auto_merge.revision_id
-      ? layout.presentation : null
-    return { state, presentation: state && layout === undefined ? undefined : presentation, viewerId: userId }
+    return { state, presentation: presentationReply(state, latest, data.presentation_version), viewerId: userId }
   })
 
 export async function requestStateForViewer(
@@ -34,8 +33,10 @@ export function loadRequestStateForViewer(
   data: RequestParams,
   viewerId: string | null,
   signal: AbortSignal,
+  heldPresentationVersion?: number,
 ): Promise<RequestStateValue> {
-  return requestStateForViewer(loadRequestState({ data, signal }), viewerId)
+  const input = heldPresentationVersion === undefined ? data : { ...data, presentation_version: heldPresentationVersion }
+  return requestStateForViewer(loadRequestState({ data: input, signal }), viewerId)
 }
 
 export const loadRequestChildren = createServerFn({ method: 'GET' })

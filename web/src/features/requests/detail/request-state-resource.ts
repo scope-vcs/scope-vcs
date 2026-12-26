@@ -1,9 +1,11 @@
-import type { RequestChildrenPageResponse, RequestDetailResponse, RequestPresentation, RequestStateResponse } from '../../../api/types.generated'
+import type { RequestChildrenPageResponse, RequestDetailResponse, RequestStateResponse } from '../../../api/types.generated'
 import { createRepoResource, repoResourceKey } from '../../repo-detail/repo-resource'
 import { replaceEqualDeep } from '../../../lib/structural-sharing'
 import { resourceErrorMessage } from '../../../lib/use-cached-resource'
+import type { VersionedPresentation } from '../presentation/presentation-reply'
 
-export type RequestStateValue = { presentation?: RequestPresentation | null; state: RequestStateResponse | null; childrenPages?: number; childrenError?: string | null }
+export type RequestStateValue = { presentation?: VersionedPresentation | null; state: RequestStateResponse | null; childrenPages?: number; childrenError?: string | null }
+type LoadRequestState = (signal: AbortSignal, heldPresentationVersion?: number) => Promise<RequestStateValue>
 
 export const requestStateResource = createRepoResource<RequestStateValue>({
   name: 'requestState',
@@ -40,7 +42,7 @@ export function requestStateIdentity(scope: string, requestId: string) {
 
 export async function loadRequestStateValue(
   identity: string,
-  load: (signal: AbortSignal) => Promise<RequestStateValue>,
+  load: LoadRequestState,
   loadChildren?: (cursor: string, signal: AbortSignal) => Promise<RequestChildrenPageResponse>,
 ) {
   try {
@@ -68,10 +70,10 @@ export async function loadStackChild(
   return undefined
 }
 
-export async function reloadRequestStateValue(identity: string, load: (signal: AbortSignal) => Promise<RequestStateValue>, loadChildren: ((cursor: string, signal: AbortSignal) => Promise<RequestChildrenPageResponse>) | undefined, signal: AbortSignal) {
+export async function reloadRequestStateValue(identity: string, load: LoadRequestState, loadChildren: ((cursor: string, signal: AbortSignal) => Promise<RequestChildrenPageResponse>) | undefined, signal: AbortSignal) {
   const previous = requestStateResource.peek(identity)
   const pages = previous?.childrenPages ?? 1
-  let value: RequestStateValue = { ...await load(signal), childrenPages: 1, childrenError: null }
+  let value: RequestStateValue = { ...await load(signal, previous?.presentation?.version), childrenPages: 1, childrenError: null }
   const revision = value.state?.auto_merge.revision_id
   if (value.presentation === undefined && revision && previous?.state?.auto_merge.revision_id === revision) {
     value.presentation = previous.presentation
