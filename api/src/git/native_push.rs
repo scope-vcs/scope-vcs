@@ -90,6 +90,13 @@ impl PushCommands {
             .checked_sub(self.consumed)?
             .checked_add(self.rewritten)
     }
+
+    pub(super) fn only_creates(&self, refname: &str) -> bool {
+        matches!(
+            self.updates.as_slice(),
+            [update] if update.old.is_none() && update.refname == refname
+        )
+    }
 }
 
 fn oid(raw: &str) -> Option<String> {
@@ -391,6 +398,17 @@ pub(super) fn ensure_commit(repo: &Path, oid: &str) -> Result<(), ApiError> {
         )));
     }
     Ok(())
+}
+
+pub(super) fn ensure_complete(repo: &Path, oid: &str, timeout: Duration) -> Result<(), ApiError> {
+    let args = ["rev-list", "--objects", "--no-walk", "--quiet", oid];
+    if bounded(repo, &args, (None, MAX_OID_BYTES), timeout)?
+        .status
+        .success()
+    {
+        return Ok(());
+    }
+    Err(ApiError::bad_request(MISSING_OBJECTS))
 }
 
 pub(super) fn merge_base(

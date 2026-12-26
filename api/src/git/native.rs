@@ -167,6 +167,7 @@ async fn receive_push(
     .including_selected(state, pusher, selection.as_ref())
     .await?;
     let content_length = commands.content_length(input.content_length);
+    let accepts_shallow = pusher.awaits_first_push() && commands.only_creates(MAIN_GIT_REF);
     let unpack = async |refs: &RequestRefs, body: Body| {
         let wanted = (refs, Some(commands.haves.as_slice()));
         let exported = git_bridge::export_for_push(state, pusher, wanted).await?;
@@ -177,6 +178,7 @@ async fn receive_push(
             max_bytes: MAX_RECEIVE_PACK_BYTES,
             content_type: input.content_type.clone(),
             remote_user: pusher.user_id(),
+            accepts_shallow,
         };
         let unpacked = match receive_pack(state, run, body).await? {
             None => Ok(GitReport::abandoned()),
@@ -250,6 +252,9 @@ async fn settle(
         fetch_timing::phase(Phase::Inspect);
         let change = run_blocking(move || {
             native_push::ensure_commit(&repo, &new)?;
+            if old.is_none() {
+                native_push::ensure_complete(&repo, &new, timeout)?;
+            }
             if let Some(old) = &old
                 && !git_is_ancestor(&repo, old, &new, "check a Git fast-forward")?
             {

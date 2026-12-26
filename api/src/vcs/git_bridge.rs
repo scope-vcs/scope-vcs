@@ -16,7 +16,7 @@ use crate::{
 };
 use axum::http::{HeaderMap, header::AUTHORIZATION};
 use scope_domain::{
-    repository::access::RepositoryAccess,
+    repository::{RepoLifecycleState, access::RepositoryAccess},
     requests::{GitFetchCandidates, Request, RequestState, RequestViewer, request_readable_in_git},
     views::ViewId,
 };
@@ -63,11 +63,16 @@ pub(crate) struct NativeGitPusher {
     owner: String,
     repo_name: String,
     event_source: EventSource,
+    awaits_first_push: bool,
 }
 
 impl NativeGitPusher {
     pub(crate) fn user_id(&self) -> &str {
         &self.user_id
+    }
+
+    pub(crate) fn awaits_first_push(&self) -> bool {
+        self.awaits_first_push
     }
 }
 
@@ -122,6 +127,7 @@ pub(crate) async fn pusher(
         owner: owner.to_string(),
         repo_name: repo_name.to_string(),
         event_source: crate::auth::scope::caller_event_source(headers),
+        awaits_first_push: lifecycle_state == RepoLifecycleState::AwaitingFirstPush,
     })
 }
 

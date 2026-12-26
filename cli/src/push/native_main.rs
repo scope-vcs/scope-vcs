@@ -5,7 +5,8 @@ use crate::{
     execution::emit,
     git_repo::{
         GitRepo, StaleRefLease, fetch_scope_remote_with_bearer, is_ancestor,
-        push_head_to_ref_with_bearer, scope_remote_head_oid, tree_oid, try_run_git_in_repo,
+        push_first_commit_with_bearer, push_head_to_ref_with_bearer, scope_remote_head_oid,
+        tree_oid, try_run_git_in_repo,
     },
     git_transport::ScopeRemote,
 };
@@ -101,17 +102,22 @@ pub(super) fn push(
         target.owner, target.repo
     );
     let main_ref = format!("refs/heads/{DEFAULT_SCOPE_BRANCH}");
-    let lease = main.as_deref().unwrap_or_default();
-    push_head_to_ref_with_bearer(&target.url(), head, &main_ref, lease, bearer, &[]).map_err(
-        |error| {
-            if error.is::<StaleRefLease>() {
-                CliError::conflict("Scope main moved during the push; rerun scope push --main")
-                    .into()
-            } else {
-                error
-            }
-        },
-    )?;
+    let url = target.url();
+    let pushed = match &main {
+        Some(lease) => push_head_to_ref_with_bearer(&url, head, &main_ref, lease, bearer, &[]),
+        None => push_first_commit_with_bearer(git_repo, &url, head, &main_ref, bearer),
+    };
+    if let Err(error) = pushed {
+        if !error.is::<StaleRefLease>() {
+            return Err(error);
+        }
+        if main.is_some() || refresh_main(git_repo, target, bearer)?.as_deref() != Some(head) {
+            return Err(CliError::conflict(
+                "Scope main moved during the push; rerun scope push --main",
+            )
+            .into());
+        }
+    }
     let recorded = refresh_main(git_repo, target, bearer)?.unwrap_or_else(|| head.to_string());
     let aligned = align_head(git_repo, head, &recorded)?;
     let mut lines = vec![format!(
