@@ -5,6 +5,7 @@ use super::{
 };
 
 use serde_json::json;
+use std::collections::BTreeSet;
 
 const REQUESTS: &str = "/v1/repos/owner/repo/visibility-requests";
 const CONFIG: &str = "/v1/repos/owner/repo/config";
@@ -376,6 +377,105 @@ async fn native_vcs_rebuild_moves_reclassified_paths_into_their_new_zone() {
             .iter()
             .any(|object| object.bytes == merged_readme)
     );
+}
+
+#[tokio::test]
+async fn visibility_preview_lists_exactly_the_files_that_change_zone() {
+    let native = native().await;
+    let paths = [
+        "/README.md",
+        "/a!",
+        "/a/b",
+        "/a-b/c",
+        "/docs/guide.md",
+        "/Docs/Guide.md",
+        "/docs/deep/er/x",
+        "/docs2/x",
+        "/caf\u{e9}/menu",
+        "/cafe\u{301}/bill",
+        "/stra\u{df}e",
+        "/secret/key",
+        "/secret/open/x",
+        "/removed/file",
+    ];
+    let files = paths.map(|path| (path, path.as_bytes()));
+    native.push_files("private", &owner(), &files).await;
+    let removed = DeltaOp::Delete {
+        path: ScopePath::parse("/removed/file").unwrap(),
+    };
+    native.push("private", &owner(), &[removed], vec![]).await;
+
+    let current = native_config();
+    let config = native.app.get(CONFIG, &owner()).ok().await;
+    let patterns = paths
+        .iter()
+        .flat_map(|path| {
+            let folder = &path[..path.rfind('/').unwrap()];
+            [
+                path.to_string(),
+                path.to_uppercase(),
+                format!("{path}/**"),
+                format!("{folder}/**"),
+                format!("{}/**", folder.to_uppercase()),
+            ]
+        })
+        .filter(|pattern| pattern != "/**")
+        .collect::<Vec<_>>();
+    let mut seed = 0x5c09_e7c5_u64;
+    let mut below = |limit: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % limit as u64) as usize
+    };
+    for _ in 0..60 {
+        let mut candidate = current.clone();
+        candidate.files.default = zone(["public", "private"][below(2)]);
+        candidate.files.rules = (0..below(6))
+            .map(|_| RepoConfigFileRule {
+                path: patterns[below(patterns.len())].clone(),
+                zone: zone(["public", "private"][below(2)]),
+            })
+            .collect();
+        if candidate.files == current.files {
+            continue;
+        }
+        let expected = paths
+            .iter()
+            .filter_map(|path| {
+                let parsed = ScopePath::parse(path).unwrap();
+                let before = current.label_for_path(&parsed).to_string();
+                let after = candidate.label_for_path(&parsed).to_string();
+                let history_only = *path == "/removed/file";
+                (before != after).then(|| (path.to_string(), before, after, history_only))
+            })
+            .collect::<BTreeSet<_>>();
+        let proposal = json!({
+            "config_hash": config["config_hash"],
+            "reason": "Compare zones",
+            "files": candidate.files,
+        });
+        let preview = native
+            .app
+            .post(format!("{REQUESTS}/preview"), &owner(), &proposal)
+            .ok()
+            .await;
+        let listed = preview["changes"].as_array().unwrap();
+        let actual = listed
+            .iter()
+            .map(|change| {
+                let text = |field: &str| change[field].as_str().unwrap().to_string();
+                (
+                    text("path"),
+                    text("before_zone"),
+                    text("after_zone"),
+                    change["history_only"].as_bool().unwrap(),
+                )
+            })
+            .collect::<BTreeSet<_>>();
+        assert_eq!(listed.len(), actual.len());
+        assert_eq!(actual, expected, "{:?}", candidate.files);
+    }
 }
 
 #[tokio::test]
