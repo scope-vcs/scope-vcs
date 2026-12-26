@@ -340,10 +340,8 @@ impl ViewContext<'_> {
             }
             for (zone, state) in &mut states {
                 if let Some(deltas) = response.deltas.get(zone) {
-                    for delta in deltas {
-                        state.apply(delta, self.complete())?;
-                        delta_changes.insert(delta.change_id);
-                    }
+                    state.apply(deltas, self.complete())?;
+                    delta_changes.extend(deltas.iter().map(|delta| delta.change_id));
                 }
                 if state.head_seq != response.frontier[zone] {
                     anyhow::bail!("Scope sent an incomplete delta chain for zone {zone}");

@@ -467,6 +467,39 @@ fn workspace_push_uploads_only_missing_objects() {
 }
 
 #[test]
+fn sync_catches_up_when_later_changes_rework_earlier_ones() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    harness.commit(&[
+        ("/docs/old.md", None),
+        ("/docs", Some("a file\n")),
+        ("/README.md", Some("first\n")),
+    ]);
+    harness.commit(&[("/docs", None), ("/scratch.md", Some("scratch\n"))]);
+    harness.commit(&[
+        ("/docs/new.md", Some("a directory again\n")),
+        ("/scratch.md", None),
+        ("/README.md", Some("last\n")),
+    ]);
+    harness.take_log();
+
+    let synced = harness.run(&private, &["workspace", "sync"]);
+    assert_eq!(harness.take_log(), ["sync private"]);
+    assert_eq!(paths(&synced["written"]), ["/README.md", "/docs/new.md"]);
+    assert_eq!(paths(&synced["removed"]), ["/docs/old.md"]);
+    assert_eq!(read(private.join("README.md")), "last\n");
+    assert_eq!(read(private.join("docs/new.md")), "a directory again\n");
+    assert!(!private.join("scratch.md").exists());
+    harness.clone_view("fresh", "private");
+    let zones = |root: &Path| {
+        let marker: Value =
+            serde_json::from_str(&read(root.join(".scope-workspace.json"))).unwrap();
+        (marker["frontier"].clone(), marker["change_id"].clone())
+    };
+    assert_eq!(zones(&private), zones(&harness.dir("fresh")));
+}
+
+#[test]
 fn pending_push_requires_explicit_abandonment_and_preserves_edits() {
     let harness = Harness::new();
     let private = harness.clone_private();

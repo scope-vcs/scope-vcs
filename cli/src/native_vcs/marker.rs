@@ -118,6 +118,18 @@ impl WorkspaceMarker {
         self.files = files;
     }
 
+    pub(super) fn refresh_files(&mut self, refreshed: Vec<CachedFile>) {
+        let mut refreshed = refreshed
+            .into_iter()
+            .map(|file| (file.path.clone(), file))
+            .collect::<BTreeMap<_, _>>();
+        for file in &mut self.files {
+            if let Some(current) = refreshed.remove(&file.path) {
+                *file = current;
+            }
+        }
+    }
+
     pub(super) fn persist(&self, root: &Path) -> anyhow::Result<()> {
         write_json(&root.join(MARKER_FILE), self)?;
         #[cfg(unix)]

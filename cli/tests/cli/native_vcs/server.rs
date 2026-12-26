@@ -173,7 +173,9 @@ impl FakeRepo {
                 occurred_at_unix: 0,
                 ops: ZoneDelta::sorted_ops(ops),
             };
-            log.manifest = log.manifest.apply_delta(&delta).unwrap();
+            log.manifest = std::mem::take(&mut log.manifest)
+                .apply_delta(&delta)
+                .unwrap();
             log.deltas.push(delta);
         }
         self.latest = Some(change_id);

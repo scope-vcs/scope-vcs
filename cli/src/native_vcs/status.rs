@@ -51,13 +51,9 @@ pub(crate) fn workspace_status(
         }
     }
     if !scanned.refreshed.is_empty() {
-        let mut files = workspace.marker.files.clone();
-        for refreshed in &scanned.refreshed {
-            if let Some(file) = files.iter_mut().find(|file| file.path == refreshed.path) {
-                *file = refreshed.clone();
-            }
-        }
-        workspace.marker.set_files(files);
+        workspace
+            .marker
+            .refresh_files(std::mem::take(&mut scanned.refreshed));
         workspace.marker.save(&workspace.root, &workspace.store)?;
     }
     let needs_analysis = scanned
