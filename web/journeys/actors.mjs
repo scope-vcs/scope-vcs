@@ -122,7 +122,7 @@ export async function signIn(browser, collaborator) {
     return await signInOnce(browser, collaborator)
   } catch (error) {
     if (!error.message.includes(CLERK_SIGNED_OUT)) throw error
-    console.error(`Clerk reported ${collaborator.email}'s new session as signed out; signing in again: ${error.message}`)
+    console.warn(`Clerk reported ${collaborator.email}'s new session as signed out; signing in again: ${error.message}`)
     return signInOnce(browser, collaborator)
   }
 }
@@ -168,13 +168,20 @@ export async function apiFetch(token, path) {
 }
 
 async function devSessionToken(handle) {
-  const response = await fetch(`${apiUrl}/v1/dev/cli-session/${handle}`, { method: 'POST' })
-  assert.equal(response.status, 200, `setup: dev CLI session for ${handle} returned ${response.status}`)
+  const path = handle ? `cli-session/${handle}` : 'bench/cli-session'
+  const response = await fetch(`${apiUrl}/v1/dev/${path}`, { method: 'POST' })
+  assert.equal(response.status, 200, `setup: ${path} returned ${response.status}`)
   return (await response.json()).session_token
 }
 
-export async function cliActor(workspace, { handle }) {
-  const token = await devSessionToken(handle)
+export async function seedOwner() {
+  const token = await devSessionToken()
+  const { user } = await apiFetch(token, '/v1/session')
+  return { handle: user.handle, token }
+}
+
+export async function cliActor(workspace, { handle, token: session }, repository) {
+  const token = session ?? await devSessionToken(handle)
   const config = join(workspace, handle, 'config')
   const sessions = join(config, 'scope/sessions')
   await mkdir(sessions, { recursive: true })
@@ -204,6 +211,6 @@ export async function cliActor(workspace, { handle }) {
       await actor.git('-c', 'user.email=scope@example.test', '-c', 'user.name=Scope Journey', 'commit', '-m', message)
     },
   }
-  await run(scopeCli, ['--json', 'clone', 'dev/update-demo', repo], { cwd: dirname(repo), env })
+  await run(scopeCli, ['--json', 'clone', repository, repo], { cwd: dirname(repo), env })
   return actor
 }
