@@ -73,18 +73,27 @@ async fn tree(state: &AppState, repo: &NativeRepo) -> Result<Vec<UnionEntry>, Ap
         .map_err(unreadable)
 }
 
+async fn zone_seqs_at(
+    state: &AppState,
+    repo: &NativeRepo,
+    update: &str,
+) -> Result<BTreeMap<ZoneId, u64>, ApiError> {
+    let change = visible_change(state, repo, update).await?;
+    Ok(state
+        .metadata
+        .native_vcs()
+        .zone_seqs_at(&repo.repo_id, &repo.zones, change.change.repo_seq)
+        .await?)
+}
+
 async fn tree_at(
     state: &AppState,
     repo: &NativeRepo,
     update: &str,
 ) -> Result<Vec<UnionEntry>, ApiError> {
-    let change = visible_change(state, repo, update).await?;
     let store = state.metadata.native_vcs();
     let mut manifests = BTreeMap::new();
-    for (zone, zone_seq) in store
-        .zone_seqs_at(&repo.repo_id, &repo.zones, change.change.repo_seq)
-        .await?
-    {
+    for (zone, zone_seq) in zone_seqs_at(state, repo, update).await? {
         let entries = store
             .zone_entries_at(&repo.repo_id, &zone, zone_seq)
             .await?;
@@ -163,16 +172,29 @@ pub(super) async fn rendered(
     Ok(review_content_response_for_bytes(&oid, &bytes))
 }
 
-async fn live_file(
+async fn stored_file(
     state: &AppState,
     repo: &NativeRepo,
+    update: Option<&str>,
     path: &ScopePath,
 ) -> Result<Option<(ZoneId, ZoneEntry)>, ApiError> {
-    let mut shown = state
-        .metadata
-        .native_vcs()
-        .live_path(&repo.repo_id, &repo.zones, path)
-        .await?
+    let store = state.metadata.native_vcs();
+    let stored = match update {
+        None => store.live_path(&repo.repo_id, &repo.zones, path).await?,
+        Some(update) => {
+            let mut stored = Vec::new();
+            for (zone, zone_seq) in zone_seqs_at(state, repo, update).await? {
+                let entry = store
+                    .path_versions_at(&repo.repo_id, &zone, std::slice::from_ref(path), zone_seq)
+                    .await?
+                    .remove(path)
+                    .and_then(|state| state.entry);
+                stored.extend(entry.map(|entry| (zone, entry)));
+            }
+            stored
+        }
+    };
+    let mut shown = stored
         .into_iter()
         .filter(|(zone, _)| repo.shows(zone, path));
     let found = shown.next();
@@ -200,15 +222,9 @@ async fn content_of(
     path: &ScopePath,
 ) -> Result<RepoFileContentResponse, ApiError> {
     let repo = &repo.0;
-    let found = match update {
-        None => live_file(state, repo, path).await?,
-        Some(update) => tree_at(state, repo, update)
-            .await?
-            .into_iter()
-            .find(|entry| entry.path() == path)
-            .map(|entry| (entry.zone, entry.entry)),
-    };
-    let (zone, entry) = found.ok_or_else(|| ApiError::not_found("file not found"))?;
+    let (zone, entry) = stored_file(state, repo, update, path)
+        .await?
+        .ok_or_else(|| ApiError::not_found("file not found"))?;
     Ok(RepoFileContentResponse {
         path: path.as_str().to_string(),
         oid: entry.object_id.to_hex(),

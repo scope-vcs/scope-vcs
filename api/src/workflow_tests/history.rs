@@ -229,6 +229,9 @@ async fn public_commit_diff_does_not_leak_private_old_content() {
     assert_text_content(&public["new_content"], "public release");
     let at_update = read(&state, &content(public_id, "public"), false).await;
     assert_text_content(&at_update["content"], "public release");
+    let moved = read(&state, &content(public_id, "private"), true).await;
+    assert_text_content(&moved["content"], "public release");
+    assert_eq!(moved["label"], "public");
 
     for hidden in [&draft, &release] {
         let uri = content(hidden, "public");
