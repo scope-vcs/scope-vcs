@@ -1,7 +1,7 @@
 use crate::{state::AppState, vcs::load_dependency_objects};
 use scope_dependency_analyzer::{
-    SNAPSHOT_MANIFEST_FILE, SnapshotManifest, SnapshotManifestEntry, is_snapshot_manifest_path,
-    write_snapshot_manifest,
+    SNAPSHOT_MANIFEST_FILE, SnapshotManifest, SnapshotManifestEntry, is_root_source,
+    is_snapshot_manifest_path, write_snapshot_manifest,
 };
 use scope_domain::{
     content::{SYMLINK_GIT_FILE_MODE, is_supported_git_file_mode},
@@ -42,6 +42,20 @@ pub(super) struct Snapshot {
     directory: TempDir,
     pub(super) source: PathBuf,
     pub(super) manifest: PathBuf,
+    written: BTreeMap<ObjectId, PathBuf>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SnapshotInputs {
+    All,
+    RootSources,
+}
+
+impl SnapshotInputs {
+    fn include(self, path: &str, size_bytes: u64) -> bool {
+        is_snapshot_materialized_input(path, size_bytes)
+            && (self == Self::All || is_root_source(path))
+    }
 }
 
 impl Snapshot {
@@ -57,6 +71,7 @@ impl Snapshot {
             directory,
             source,
             manifest,
+            written: BTreeMap::new(),
         })
     }
 
@@ -83,35 +98,37 @@ pub(super) async fn materialize(
     claim: &DependencyAnalysisClaim,
     cancellation: ProcessCancellation,
 ) -> anyhow::Result<Snapshot> {
-    materialize_view(state, claim, &claim.files, cancellation).await
+    materialize_view(state, claim, &claim.files, None, cancellation).await
 }
 
 pub(super) async fn materialize_view(
     state: &AppState,
     claim: &DependencyAnalysisClaim,
     visible: &[DependencySnapshotFile],
+    written: Option<&Snapshot>,
     cancellation: ProcessCancellation,
 ) -> anyhow::Result<Snapshot> {
-    let native = NativeSource::Published;
-    materialize_files(state, &claim.incarnation, native, visible, cancellation).await
+    let contents = (NativeSource::Published, written);
+    let files = (visible, SnapshotInputs::All);
+    materialize_files(state, &claim.incarnation, contents, files, cancellation).await
 }
 
 pub(super) async fn materialize_native(
     state: &AppState,
     incarnation: &RepositoryIncarnation,
-    merged: &BTreeMap<ObjectId, Vec<u8>>,
-    files: &[DependencySnapshotFile],
+    (merged, written): (&BTreeMap<ObjectId, Vec<u8>>, Option<&Snapshot>),
+    files: (&[DependencySnapshotFile], SnapshotInputs),
     cancellation: ProcessCancellation,
 ) -> anyhow::Result<Snapshot> {
-    let native = NativeSource::Request(merged);
-    materialize_files(state, incarnation, native, files, cancellation).await
+    let contents = (NativeSource::Request(merged), written);
+    materialize_files(state, incarnation, contents, files, cancellation).await
 }
 
 async fn materialize_files(
     state: &AppState,
     incarnation: &RepositoryIncarnation,
-    native: NativeSource<'_>,
-    files: &[DependencySnapshotFile],
+    contents: (NativeSource<'_>, Option<&Snapshot>),
+    (files, inputs): (&[DependencySnapshotFile], SnapshotInputs),
     cancellation: ProcessCancellation,
 ) -> anyhow::Result<Snapshot> {
     check_cancellation(&cancellation)?;
@@ -119,13 +136,13 @@ async fn materialize_files(
     validate_files(&files)?;
     let snapshot = Snapshot::create(&scratch_root(state))?;
     let blocking_cancellation = cancellation.clone();
-    let (snapshot, natives) = tokio::task::spawn_blocking(move || {
-        let natives = write_files(&snapshot, &files, &blocking_cancellation)?;
+    let (mut snapshot, natives) = tokio::task::spawn_blocking(move || {
+        let natives = write_files(&snapshot, &files, inputs, &blocking_cancellation)?;
         anyhow::Ok((snapshot, natives))
     })
     .await??;
-    natives
-        .write(state, incarnation, native, &cancellation)
+    snapshot.written = natives
+        .write(state, incarnation, contents, &cancellation)
         .await?;
     tokio::task::spawn_blocking(move || {
         snapshot.freeze()?;
@@ -204,6 +221,7 @@ fn validate_entries<'a>(
 fn write_files(
     snapshot: &Snapshot,
     files: &[DependencySnapshotFile],
+    inputs: SnapshotInputs,
     cancellation: &ProcessCancellation,
 ) -> anyhow::Result<NativeTargets> {
     let mut natives = NativeTargets::default();
@@ -213,7 +231,7 @@ fn write_files(
     for file in files {
         check_cancellation(cancellation)?;
         let relative_path = file.path.as_str().trim_start_matches('/');
-        let materialized = is_snapshot_materialized_input(relative_path, file.blob.size_bytes);
+        let materialized = inputs.include(relative_path, file.blob.size_bytes);
         manifest.files.push(SnapshotManifestEntry {
             path: relative_path.to_owned(),
             size_bytes: file.blob.size_bytes,
@@ -300,21 +318,22 @@ impl NativeTargets {
         self,
         state: &AppState,
         incarnation: &RepositoryIncarnation,
-        source: NativeSource<'_>,
+        (source, written): (NativeSource<'_>, Option<&Snapshot>),
         cancellation: &ProcessCancellation,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<BTreeMap<ObjectId, PathBuf>> {
         let empty = BTreeMap::new();
         let (published_only, merged) = match source {
             NativeSource::Published => (true, &empty),
             NativeSource::Request(merged) => (false, merged),
         };
+        let written = |id: &ObjectId| written.and_then(|snapshot| snapshot.written.get(id));
         let ids = self
             .objects
             .keys()
-            .filter(|id| !merged.contains_key(id))
+            .filter(|id| !merged.contains_key(id) && written(id).is_none())
             .copied()
             .collect::<Vec<_>>();
-        let loaded = if ids.is_empty() {
+        let mut loaded = if ids.is_empty() {
             BTreeMap::new()
         } else {
             check_cancellation(cancellation)?;
@@ -331,26 +350,45 @@ impl NativeTargets {
                 () = cancellation.cancelled() => anyhow::bail!("dependency snapshot was canceled"),
             }
         };
+        let mut objects = Vec::with_capacity(self.objects.len());
         for (id, (size_bytes, paths)) in self.objects {
-            let Some(bytes) = merged
-                .get(&id)
-                .or_else(|| loaded.get(&id))
-                .filter(|bytes| bytes.len() as u64 == size_bytes)
-            else {
-                return Err(match source {
-                    NativeSource::Published => {
-                        anyhow::anyhow!("dependency snapshot native object is unavailable")
-                    }
-                    NativeSource::Request(_) => {
-                        deterministic_failure("dependency snapshot request object is unavailable")
-                    }
-                });
+            let bytes = merged.get(&id).cloned().or_else(|| loaded.remove(&id));
+            let content = match (bytes, written(&id)) {
+                (Some(bytes), _) if bytes.len() as u64 == size_bytes => Content::Loaded(bytes),
+                (None, Some(path)) => Content::Written(path.clone()),
+                _ => {
+                    return Err(match source {
+                        NativeSource::Published => {
+                            anyhow::anyhow!("dependency snapshot native object is unavailable")
+                        }
+                        NativeSource::Request(_) => deterministic_failure(
+                            "dependency snapshot request object is unavailable",
+                        ),
+                    });
+                }
             };
-            for path in paths {
-                check_cancellation(cancellation)?;
-                tokio::fs::write(&path, bytes).await?;
-            }
+            objects.push((id, content, paths));
         }
-        Ok(())
+        let cancellation = cancellation.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut written = BTreeMap::new();
+            for (id, content, paths) in objects {
+                for path in &paths {
+                    check_cancellation(&cancellation)?;
+                    match &content {
+                        Content::Loaded(bytes) => fs::write(path, bytes)?,
+                        Content::Written(source) => fs::hard_link(source, path)?,
+                    }
+                }
+                written.extend(paths.into_iter().next().map(|path| (id, path)));
+            }
+            Ok(written)
+        })
+        .await?
     }
+}
+
+enum Content {
+    Loaded(Vec<u8>),
+    Written(PathBuf),
 }

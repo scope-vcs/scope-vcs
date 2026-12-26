@@ -260,6 +260,17 @@ impl BackgroundWork {
         due! {
             "request auto-merge reconciliation", 5, AutoMerge => request_auto_merge::reconcile_once;
         }
+        let stop = self.stopping();
+        self.after(
+            "request dependency diff pass",
+            30,
+            Some(Wakeup::RequestDependencyDiffs),
+            move |state| {
+                let stop = stop.clone();
+                let limit = dependency_analysis::ANALYSIS_TIMEOUT;
+                async move { dependency_analysis::diff_new_revisions(&state, limit, stop).await }
+            },
+        );
         let queue = Arc::new(dependency_analysis::Queue::default());
         for worker in 0..dependency_analysis::WORKERS {
             let (stop, queue) = (self.stopping(), queue.clone());

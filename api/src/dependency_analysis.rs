@@ -6,7 +6,7 @@ mod snapshot;
 
 pub(crate) use cache::DependencyCache;
 pub(crate) use request_diff::{
-    RequestDependencyDiff, cached_dependency_graph, request_dependency_diff,
+    RequestDependencyDiff, cached_dependency_graph, diff_new_revisions, request_dependency_diff,
 };
 
 use crate::{
@@ -21,6 +21,7 @@ use scope_postgres::{
     error::{PostgresError, PostgresErrorKind},
 };
 use scope_service_runtime::unix_now;
+use snapshot::Snapshot;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use tracing::Instrument as _;
@@ -28,7 +29,7 @@ use tracing::Instrument as _;
 pub(crate) const WORKERS: usize = 2;
 const LEASE_SECONDS: u64 = 60;
 const HEARTBEAT: Duration = Duration::from_secs(5);
-const ANALYSIS_TIMEOUT: Duration = Duration::from_secs(300);
+pub(crate) const ANALYSIS_TIMEOUT: Duration = Duration::from_secs(300);
 const BACKFILL_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const BACKFILL_BATCH_SIZE: usize = 10;
 const RETRYABLE_FAILURE: &str = "Dependency check could not finish. It will retry automatically.";
@@ -146,7 +147,7 @@ async fn process_next(
     );
     claim.queued_trace.link(&span);
     let mut stop = stop.clone();
-    project_views(state, &claim, &mut stop)
+    project_views(state, &claim, None, &mut stop)
         .instrument(span)
         .await
 }
@@ -164,7 +165,7 @@ async fn analyze_claimed(
             .await?;
         if completed == DependencyCompletion::Completed {
             publish_change(state, &claim);
-            return project_views(state, &claim, &mut stop).await;
+            return project_views(state, &claim, None, &mut stop).await;
         }
         return Ok(PollOutcome::Worked);
     }
@@ -206,12 +207,16 @@ async fn analyze_claimed(
             }
         }
     };
+    let mut written = None;
     let completion = match result {
-        Ok(graph) => metadata
-            .jobs()
-            .complete_dependency_analysis_claim(&claim, graph, unix_now()?)
-            .await
-            .map_err(anyhow::Error::from),
+        Ok((graph, snapshot)) => {
+            written = Some(snapshot);
+            metadata
+                .jobs()
+                .complete_dependency_analysis_claim(&claim, graph, unix_now()?)
+                .await
+                .map_err(anyhow::Error::from)
+        }
         Err(error) => Err(error),
     };
     let changed = match completion {
@@ -229,19 +234,21 @@ async fn analyze_claimed(
         return Ok(PollOutcome::Worked);
     }
     publish_change(state, &claim);
-    project_views(state, &claim, &mut stop).await
+    project_views(state, &claim, written.as_ref(), &mut stop).await
 }
 
 async fn project_views(
     state: &AppState,
     claim: &DependencyAnalysisClaim,
+    written: Option<&Snapshot>,
     stop: &mut StopSignal,
 ) -> anyhow::Result<PollOutcome> {
     let Some(config) = projections::projection_config(state, claim).await? else {
         return Ok(PollOutcome::Worked);
     };
     let cancellation = ProcessCancellation::new();
-    let run = projections::run_view_projections(state, claim, &config, &cancellation, unix_now()?);
+    let source = (claim, written);
+    let run = projections::run_view_projections(state, source, &config, &cancellation, unix_now()?);
     let result = tokio::select! {
         result = tokio::time::timeout(ANALYSIS_TIMEOUT, run) => result,
         () = stop.set() => {
@@ -280,7 +287,7 @@ fn classify_failure(error: &anyhow::Error) -> (DependencyFailureKind, &'static s
 
 async fn cancel_analysis(
     cancellation: &ProcessCancellation,
-    task: tokio::task::JoinHandle<anyhow::Result<DependencyGraph>>,
+    task: tokio::task::JoinHandle<anyhow::Result<(DependencyGraph, Snapshot)>>,
 ) {
     cancellation.cancel();
     if let Err(error) = task.await {
@@ -292,11 +299,12 @@ async fn analyze(
     state: &AppState,
     claim: &DependencyAnalysisClaim,
     cancellation: ProcessCancellation,
-) -> anyhow::Result<DependencyGraph> {
+) -> anyhow::Result<(DependencyGraph, Snapshot)> {
     let snapshot = snapshot::materialize(state, claim, cancellation.clone()).await?;
     let commit_oid = claim.head_oid.clone();
     tokio::task::spawn_blocking(move || {
-        analyzer::analyze_snapshot(&snapshot, &commit_oid, &cancellation)
+        let graph = analyzer::analyze_snapshot(&snapshot, &commit_oid, &cancellation)?;
+        Ok((graph, snapshot))
     })
     .await?
 }

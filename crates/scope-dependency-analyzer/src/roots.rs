@@ -78,6 +78,10 @@ pub(crate) fn inventory_roots(inventory: &Inventory, config: Option<&RepoConfig>
     }
 }
 
+pub fn is_root_source(path: &str) -> bool {
+    is_package_manifest(path) || is_workflow_root_file(path)
+}
+
 fn is_package_manifest(path: &str) -> bool {
     path == PACKAGE_MANIFEST || path.ends_with("/package.json")
 }

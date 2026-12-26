@@ -12,7 +12,7 @@ use scope_domain::{
     dependency_analysis::{DEPENDENCY_ANALYZER_VERSION, DependencyCheckStatus},
     dependency_graph::DependencyGraph,
     repo_config::RepoConfig,
-    repository::repo_id,
+    repository::{RepositoryIncarnation, repo_id},
 };
 use sea_orm::{ConnectionTrait, QueryResult};
 
@@ -104,6 +104,23 @@ impl RepositoryStore {
         let state = full_view_graph_state(&tx, &repo_id, current).await?;
         tx.commit().await?;
         Ok(Some(state))
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "dependency_graph_state"))]
+    pub async fn dependency_graph_state(
+        &self,
+        incarnation: &RepositoryIncarnation,
+    ) -> Result<Option<MaintainerDependencyGraphState>, PostgresError> {
+        let repo_id = incarnation.repository_id();
+        let tx = begin_metadata_read_snapshot(self.db.as_ref()).await?;
+        let state = match current_repository(&tx, repo_id).await? {
+            Some(current) if current.incarnation_id == incarnation.incarnation_id() => {
+                Some(full_view_graph_state(&tx, repo_id, current).await?)
+            }
+            _ => None,
+        };
+        tx.commit().await?;
+        Ok(state)
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "load_dependency_graph"))]

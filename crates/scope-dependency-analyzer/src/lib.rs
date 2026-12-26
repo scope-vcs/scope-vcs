@@ -12,7 +12,7 @@ mod snapshot_file_system;
 
 use findings::{Findings, repository_gap};
 use resolve::GroupContext;
-pub use roots::{RootDiscovery, discover_js_ts_roots};
+pub use roots::{RootDiscovery, discover_js_ts_roots, is_root_source};
 use scope_domain::dependency_analysis::{
     AnalyzerOutput, DEPENDENCY_ANALYZER_VERSION, DependencyGap,
 };

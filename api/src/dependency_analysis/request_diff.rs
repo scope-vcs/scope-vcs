@@ -1,9 +1,12 @@
 use super::{
     analyzer::{active_extractor_versions, analyze_snapshot},
     cache::DiffLookup,
-    snapshot::{self, DeterministicSnapshotError, Snapshot},
+    snapshot::{self, DeterministicSnapshotError, Snapshot, SnapshotInputs},
 };
-use crate::{error::ApiError, state::AppState, vcs::merge_dependency_request};
+use crate::{
+    background_work::StopSignal, error::ApiError, persistence::unix_now, state::AppState,
+    vcs::merge_dependency_request,
+};
 use scope_dependency_analyzer::discover_js_ts_roots;
 use scope_domain::{
     dependency_analysis::{DependencyAnalysisError, ExtractorVersions},
@@ -19,11 +22,15 @@ use scope_domain::{
 use scope_git_process::ProcessCancellation;
 use scope_postgres::db::{
     DependencyGraphCacheKey, NativeRequestRevision, NativeZoneOps, NativeZoneSeqs,
-    native_snapshot_files,
+    StoredRequestDependencyDiff, native_snapshot_files,
 };
 use scope_vcs::{DeltaOp, ObjectId, ZoneEntry, native_empty_main_oid};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use tokio::sync::OwnedMutexGuard;
+
+const DIFF_VERSION: &str = "request-diff-1";
+const EARLY_DIFF_AGE_SECONDS: u64 = 7 * 24 * 60 * 60;
 
 const TERMINAL_FAILURE: &str = "Dependency diff cannot analyze this request.";
 const RETRYABLE_FAILURE: &str = "Dependency diff could not finish. Try again later.";
@@ -34,11 +41,6 @@ pub(crate) enum RequestDependencyDiff {
     Ready(DependencyGraphDiff),
     Unavailable(&'static str),
     Failed(&'static str),
-}
-
-struct RevisionSnapshots {
-    base: Snapshot,
-    head: Option<Snapshot>,
 }
 
 struct DiffInputs {
@@ -77,40 +79,26 @@ impl Drop for CancelOnDrop {
     }
 }
 
+struct AnalyzedSnapshot {
+    snapshot: Snapshot,
+    graph: Arc<DependencyGraph>,
+}
+
 fn diff_snapshots(
-    snapshots: RevisionSnapshots,
-    cached_base: Option<Arc<DependencyGraph>>,
-    inputs: &DiffInputs,
+    base: &AnalyzedSnapshot,
+    head: Option<&AnalyzedSnapshot>,
+    versions: &ExtractorVersions,
     config: &RepoConfig,
-    cancellation: &ProcessCancellation,
 ) -> anyhow::Result<(DependencyGraphDiff, bool)> {
-    let head = snapshots
-        .head
-        .as_ref()
-        .map(|snapshot| {
-            analyze_snapshot(snapshot, &inputs.head_oid, cancellation)
-                .map(|graph| (snapshot, graph))
-        })
-        .transpose()?;
-    let base_graph = match cached_base.filter(|graph| {
-        head.as_ref()
-            .is_none_or(|(_, head)| head.extractor_versions == graph.extractor_versions)
-    }) {
-        Some(graph) => graph,
-        None => Arc::new(analyze_snapshot(
-            &snapshots.base,
-            &inputs.base_oid,
-            cancellation,
-        )?),
+    let base_roots = graph_roots(&base.graph, &base.snapshot, config);
+    let head_roots = match head {
+        Some(head) => graph_roots(&head.graph, &head.snapshot, config),
+        None => base_roots.clone(),
     };
-    let base_roots = graph_roots(&base_graph, &snapshots.base, config);
-    let (head_graph, head_roots) = match &head {
-        Some((snapshot, graph)) => (graph, graph_roots(graph, snapshot, config)),
-        None => (base_graph.as_ref(), base_roots.clone()),
-    };
-    let cacheable = head_graph.extractor_versions == inputs.versions
-        && base_graph.extractor_versions == inputs.versions;
-    let diff = diff_dependency_graphs(&base_graph, head_graph, config, &base_roots, &head_roots)?;
+    let head_graph = &head.unwrap_or(base).graph;
+    let cacheable =
+        head_graph.extractor_versions == *versions && base.graph.extractor_versions == *versions;
+    let diff = diff_dependency_graphs(&base.graph, head_graph, config, &base_roots, &head_roots)?;
     Ok((diff, cacheable))
 }
 
@@ -211,7 +199,7 @@ pub(crate) async fn request_dependency_diff(
     let versions = active_extractor_versions();
     let request_base = &request.change()?.base;
     let main_oid_if_diff_follows_main = main_oid.as_ref().filter(|_| !full);
-    let key = Sha256::digest(
+    let key: [u8; 32] = Sha256::digest(
         serde_json::to_vec(&(
             incarnation,
             &request.id,
@@ -248,6 +236,19 @@ pub(crate) async fn request_dependency_diff(
         DiffLookup::Busy => return Ok(RequestDependencyDiff::Failed(RETRYABLE_FAILURE)),
         DiffLookup::Compute(guard) => guard,
     };
+    let stored_key = hex::encode(key);
+    let jobs = state.metadata.jobs();
+    match jobs
+        .load_request_dependency_diff(incarnation, &request.id, &stored_key)
+        .await
+    {
+        Ok(Some(diff)) => {
+            cache.insert_diff(key, &diff);
+            return Ok(RequestDependencyDiff::Ready(diff));
+        }
+        Ok(None) => {}
+        Err(error) => tracing::warn!(%error, "stored request dependency diff could not be read"),
+    }
     let mut main = Tree::new();
     for (zone, seq) in seqs.iter().filter(|(_, seq)| **seq > 0) {
         for entry in store.zone_entries_at(repo_id, zone, *seq).await? {
@@ -307,25 +308,93 @@ pub(crate) async fn request_dependency_diff(
     .await?;
     let cancellation = ProcessCancellation::new();
     let _cancel_on_drop = CancelOnDrop(cancellation.clone());
-    let snapshots = target.materialize(trees, &merged, &cancellation).await;
-    let config = repo_config.clone();
-    let (_guard, result) = tokio::task::spawn_blocking(move || {
-        let result = snapshots.and_then(|snapshots| {
-            diff_snapshots(snapshots, cached_base, &inputs, &config, &cancellation)
-        });
-        (guard, result)
-    })
-    .await
-    .map_err(ApiError::internal)?;
-    Ok(match result {
+    let comparison = Comparison {
+        target: &target,
+        merged: &merged,
+        inputs: &inputs,
+        guard: Arc::new(guard),
+        cancellation,
+    };
+    Ok(match comparison.diff(trees, cached_base).await {
         Ok((diff, cacheable)) => {
             if cacheable {
                 cache.insert_diff(key, &diff);
+                let finished = StoredRequestDependencyDiff {
+                    head_oid: revision.head_oid.clone(),
+                    versions: stored_versions(&inputs.versions),
+                    key: stored_key,
+                    diff: diff.clone(),
+                };
+                if let Err(error) = jobs
+                    .save_request_dependency_diff(incarnation, &request.id, &finished, unix_now()?)
+                    .await
+                {
+                    tracing::warn!(%error, "request dependency diff could not be saved");
+                }
             }
             RequestDependencyDiff::Ready(diff)
         }
         Err(error) => RequestDependencyDiff::Failed(classify_failure(&error)),
     })
+}
+
+fn stored_versions(versions: &ExtractorVersions) -> String {
+    format!("{DIFF_VERSION};{}", versions.canonical_key())
+}
+
+pub(crate) async fn diff_new_revisions(
+    state: &AppState,
+    time_limit: Duration,
+    mut stop: StopSignal,
+) -> Result<(), ApiError> {
+    let versions = stored_versions(&active_extractor_versions());
+    let jobs = state.metadata.jobs();
+    while !stop.is_set() {
+        let now = unix_now()?;
+        let pushed_after = now.saturating_sub(EARLY_DIFF_AGE_SECONDS);
+        let Some((incarnation, request_id)) = jobs
+            .claim_request_dependency_diff(&versions, pushed_after, now)
+            .await?
+        else {
+            break;
+        };
+        let early_diff = diff_new_revision(state, &incarnation, &request_id);
+        let result = tokio::select! {
+            result = tokio::time::timeout(time_limit, early_diff) => result,
+            () = stop.set() => break,
+        };
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(request_id, error = %error.operator_diagnostic(), "early request dependency diff failed");
+            }
+            Err(_) => {
+                tracing::warn!(
+                    request_id,
+                    "early request dependency diff exceeded its deadline"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn diff_new_revision(
+    state: &AppState,
+    incarnation: &RepositoryIncarnation,
+    request_id: &str,
+) -> Result<(), ApiError> {
+    let Some(request) = state.metadata.requests().request_by_id(request_id).await? else {
+        return Ok(());
+    };
+    let repositories = state.metadata.repositories();
+    let Some(graph_state) = repositories.dependency_graph_state(incarnation).await? else {
+        return Ok(());
+    };
+    let main_graph = graph_state.graph_key.as_ref();
+    let config = &graph_state.repo_config;
+    request_dependency_diff(state, incarnation, &request, config, main_graph).await?;
+    Ok(())
 }
 
 impl Target<'_> {
@@ -347,27 +416,86 @@ impl Target<'_> {
             .ok()
             .map(|(ops, blobs)| (apply(self.main.clone(), &ops), blobs)))
     }
+}
 
-    async fn materialize(
+struct Comparison<'a> {
+    target: &'a Target<'a>,
+    merged: &'a Blobs,
+    inputs: &'a DiffInputs,
+    guard: Arc<OwnedMutexGuard<()>>,
+    cancellation: ProcessCancellation,
+}
+
+impl Comparison<'_> {
+    async fn diff(
         &self,
         (base, head): (Tree, Tree),
-        merged: &Blobs,
-        cancellation: &ProcessCancellation,
-    ) -> anyhow::Result<RevisionSnapshots> {
-        let changed = base != head;
-        let snapshot = |tree: Tree| async {
-            let files = native_snapshot_files(tree.into_values());
-            let cancellation = cancellation.clone();
-            snapshot::materialize_native(self.state, self.incarnation, merged, &files, cancellation)
-                .await
-        };
-        let base = snapshot(base).await?;
-        let head = if changed {
-            Some(snapshot(head).await?)
-        } else {
+        cached_base: Option<Arc<DependencyGraph>>,
+    ) -> anyhow::Result<(DependencyGraphDiff, bool)> {
+        let head = if base == head {
             None
+        } else {
+            Some(
+                self.analyzed(head, &self.inputs.head_oid, None, None)
+                    .await?,
+            )
         };
-        Ok(RevisionSnapshots { base, head })
+        let cached_base = cached_base.filter(|graph| {
+            head.as_ref()
+                .is_none_or(|head| head.graph.extractor_versions == graph.extractor_versions)
+        });
+        let written = head.as_ref().map(|head| &head.snapshot);
+        let base = self
+            .analyzed(base, &self.inputs.base_oid, written, cached_base)
+            .await?;
+        let versions = self.inputs.versions.clone();
+        let config = self.target.config.clone();
+        self.blocking(move || diff_snapshots(&base, head.as_ref(), &versions, &config))
+            .await
+    }
+
+    async fn analyzed(
+        &self,
+        tree: Tree,
+        commit_oid: &str,
+        written: Option<&Snapshot>,
+        cached: Option<Arc<DependencyGraph>>,
+    ) -> anyhow::Result<AnalyzedSnapshot> {
+        let files = native_snapshot_files(tree.into_values());
+        let inputs = if cached.is_some() {
+            SnapshotInputs::RootSources
+        } else {
+            SnapshotInputs::All
+        };
+        let snapshot = snapshot::materialize_native(
+            self.target.state,
+            self.target.incarnation,
+            (self.merged, written),
+            (&files, inputs),
+            self.cancellation.clone(),
+        )
+        .await?;
+        if let Some(graph) = cached {
+            return Ok(AnalyzedSnapshot { snapshot, graph });
+        }
+        let (commit_oid, cancellation) = (commit_oid.to_owned(), self.cancellation.clone());
+        self.blocking(move || {
+            let graph = Arc::new(analyze_snapshot(&snapshot, &commit_oid, &cancellation)?);
+            Ok(AnalyzedSnapshot { snapshot, graph })
+        })
+        .await
+    }
+
+    async fn blocking<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+    ) -> anyhow::Result<T> {
+        let guard = self.guard.clone();
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            work()
+        })
+        .await?
     }
 }
 
