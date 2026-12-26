@@ -259,12 +259,12 @@ function RequestChangesUnavailable({
   resource,
 }: {
   params: { owner: string; repo: string; requestId: string }
-  resource: { refreshing: boolean; retry: () => void }
+  resource: { error: string | null; refreshing: boolean; retry: () => void }
 }) {
   const { owner, repo, requestId } = params
   return (
     <EmptyState
-      description="the discussion is still available. Try loading this revision again."
+      description={resource.error}
       action={
         <div className="flex flex-wrap justify-center gap-3">
           <Button

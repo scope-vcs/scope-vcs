@@ -50,7 +50,6 @@ function RequestDiscussionRoute() {
   if (!page.state || discussionAvailable === undefined) return null
   const detail = page.state.detail
   const viewer = page.state.viewer
-  if (scope !== page.scope) return <RequestDiscussionPending />
   const unavailable = (
     <section className="px-(--app-inset) py-14 text-center">
       <MessageSquare className="mx-auto size-5 text-muted-foreground" />
@@ -74,7 +73,7 @@ function RequestDiscussionRoute() {
     />
   )
   return (
-    <RequestDiscussionPageBoundary available={discussionAvailable} fallback={<RequestDiscussionPending />}>
+    <RequestDiscussionPageBoundary available={scope !== page.scope || discussionAvailable} fallback={<RequestDiscussionPending />}>
       {renderDiscussion}
     </RequestDiscussionPageBoundary>
   )
