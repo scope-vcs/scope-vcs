@@ -20,7 +20,7 @@ use scope_storage::{BackendError, MultipartUpload, ObjectBackend, RemoteReader, 
 
 const NEW_SECRET: &str = "/secret/new-secret.txt";
 const NEW_MESSAGE: &str = "rotate the launch codes";
-const SAME_RULES: &[(&str, &str)] = &[("/secret/**", "private")];
+pub(super) const SAME_RULES: &[(&str, &str)] = &[("/secret/**", "private")];
 
 type Outcomes = Vec<(&'static str, Result<String, ErrorKind>)>;
 
@@ -193,7 +193,7 @@ impl Native {
         scope_user_id_for_auth_identity("clerk", identity.0)
     }
 
-    async fn recreate(&self, default_zone: &str, rules: &[(&str, &str)]) -> String {
+    pub(super) async fn recreate(&self, default_zone: &str, rules: &[(&str, &str)]) -> String {
         let repositories = self.state.metadata.repositories();
         let old = repositories.repository_record(TEST_REPO_ID).await;
         let old = old.unwrap().unwrap();

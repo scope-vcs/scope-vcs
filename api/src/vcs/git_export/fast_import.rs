@@ -262,6 +262,13 @@ fn write_anchors<'a>(
     Ok(())
 }
 
+pub(super) fn write_commits<'a>(
+    repo: &Path,
+    commits: impl IntoIterator<Item = &'a Anchor>,
+) -> Result<(), ApiError> {
+    write_anchors(repo, commits.into_iter().map(|commit| (commit, false)))
+}
+
 pub(super) fn advertise(
     repo: &Path,
     chain: Vec<Anchor>,

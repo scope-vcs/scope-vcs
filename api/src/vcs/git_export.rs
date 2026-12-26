@@ -22,6 +22,7 @@ mod anchored;
 mod blob_packs;
 mod fast_import;
 mod full_history;
+mod held;
 mod plan;
 mod pushed;
 mod release;
@@ -31,11 +32,12 @@ mod window;
 pub(crate) use anchored::{PushListing, RECENT_COMMITS};
 pub(crate) use anchored::{export_anchored, record_anchors};
 pub(super) use anchored::{
-    export_recorded, list_push_refs, list_refs, narrowed, negotiate_main, only_knows_retired_main,
-    refuse_retired_main, wants_only_main,
+    export_recorded, list_push_refs, list_refs, main_suffices, narrowed, negotiate_main,
+    only_knows_retired_main, refuse_retired_main,
 };
 pub(crate) use blob_packs::BlobPacks;
 pub(super) use full_history::export_full_history;
+pub(super) use held::{Held, holds_request};
 pub(super) use pushed::remember_pushed;
 pub(crate) use pushed::{PushedTree, pushed_tree};
 pub(super) use release::prepare_main;
