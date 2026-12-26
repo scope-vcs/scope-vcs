@@ -1,5 +1,5 @@
 use crate::after_commit::{AfterCommit, Wakeup};
-use crate::use_cases::request_checks::GatedHead;
+use crate::use_cases::{request_auto_merge, request_checks::GatedHead};
 use crate::{
     error::ApiError, github::pull_requests::PullRequestCallError, persistence::unix_now,
     state::AppState, use_cases::github::review_imports::sync_thread_resolutions,
@@ -185,7 +185,7 @@ async fn queue_review_import(
 }
 
 async fn publish_change(state: &AppState, reconcile: &GitHubReviewBotReconcile) {
-    state.after_commit([AfterCommit::Wake(Wakeup::AutoMerge)]);
+    request_auto_merge::wake_waiting(state, &reconcile.request_id).await;
     match state.repository_incarnation(&reconcile.repo_id).await {
         Ok(Some(incarnation)) => {
             state

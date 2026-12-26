@@ -1,6 +1,7 @@
-use crate::after_commit::{AfterCommit, Wakeup};
+use crate::after_commit::AfterCommit;
 use crate::{
     error::ApiError, persistence::unix_now, repo_events::RepoChangeReason, state::AppState,
+    use_cases::request_auto_merge,
 };
 use scope_domain::{
     github::connection::GitHubConnection,
@@ -128,6 +129,9 @@ pub(crate) async fn refresh_commit_checks(
     else {
         return Ok(());
     };
+    for check in &settled {
+        request_auto_merge::wake_waiting(state, &check.request_id).await;
+    }
     if let Some(incarnation) = state
         .repository_incarnation(&connection.repository_id)
         .await?
@@ -156,7 +160,6 @@ pub(crate) async fn refresh_commit_checks(
             state.after_commit([AfterCommit::request_state(&incarnation, &request)]);
         }
     }
-    state.after_commit([AfterCommit::Wake(Wakeup::AutoMerge)]);
     Ok(())
 }
 

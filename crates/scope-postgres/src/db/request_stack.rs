@@ -1,7 +1,8 @@
 use super::{
     RequestStore, acquire_aggregate_lock, entities,
     request_auto_merge::{
-        automatic_event_id, lock_active_intent_for_request, persist_auto_merge_stop,
+        automatic_event_id, lock_active_intent_for_request, make_auto_merge_due,
+        persist_auto_merge_stop,
     },
     request_rows::{request_by_id, save_request_row},
 };
@@ -544,10 +545,7 @@ pub(super) async fn retarget_child(
             ],
         ).await?;
     }
-    tx.pg_exec(
-        "UPDATE scope_request_auto_merge_intents SET next_attempt_at_unix = $2 WHERE request_id = $1 AND status = 'Active'",
-        [request.id.clone().into(), now_unix.to_i64("auto-merge wake time")?.into()],
-    ).await?;
+    make_auto_merge_due(tx, &request.id).await?;
     refresh_descendants(tx, &request, now_unix, stopped).await?;
     Ok(request)
 }

@@ -1,5 +1,7 @@
 use super::*;
-use scope_api_contract::routes::repo_request_auto_merge;
+use scope_postgres::db::{
+    ClaimDueRequestAutoMergesCommand, ClaimedRequestAutoMerge, ReleaseRequestAutoMergeClaimCommand,
+};
 use std::sync::atomic::Ordering;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -130,54 +132,79 @@ async fn a_new_revision_checks_workflows_and_replaces_older_green_results() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn required_checks_gate_auto_merge_and_a_passing_rerun_completes_it() {
     let request = owner_request(&[REQUIRED_CHECK]).await;
-    let (state, fake, head) = (&request.state, &request.fake, request.tested().await);
+    let state = &request.state;
     push_pass(state, unix_now()).await;
-    let auto_merge = |method: &'static str, body: Option<String>| {
-        let route = repo_request_auto_merge(TEST_REPO_OWNER, TEST_REPO_NAME, &request.request_id);
-        state
-            .request(method, route, &bearer_header(), body.as_deref())
-            .ok()
-    };
-    let authorize = |ready: serde_json::Value| {
-        Some(
-            serde_json::json!({
-                "expected_revision_id": ready["revision_id"],
-                "expected_head_oid": request.head(),
-            })
-            .to_string(),
-        )
-    };
-    let reconcile = |now| crate::use_cases::request_auto_merge::reconcile_once(state, now);
 
-    let active = auto_merge("POST", authorize(auto_merge("GET", None).await)).await;
+    let active = request.enable_auto_merge().await;
     assert_eq!(active["intent"]["status"], "Active");
     assert_eq!(active["waiting_reason"], "Waiting for CI to finish");
+    let now = unix_now();
+    assert_eq!(auto_merge_pass(state, now).await, 1);
+    assert_eq!(auto_merge_pass(state, now).await, 0);
 
-    fake.report_check_runs(
-        &head,
-        vec![check_run(1, REQUIRED_CHECK, &head, Some("failure"))],
-    );
-    deliver_check_run(state, GITHUB_REPOSITORY_ID, &head).await;
-    reconcile(unix_now() + 1).await.unwrap();
-    let stopped = auto_merge("GET", None).await;
+    request.deliver(&[(1, REQUIRED_CHECK, None)]).await;
+    assert_eq!(auto_merge_pass(state, now).await, 0);
+
+    request
+        .deliver(&[(1, REQUIRED_CHECK, Some("failure"))])
+        .await;
+    assert_eq!(auto_merge_pass(state, now).await, 1);
+    let stopped = request.auto_merge().await;
     assert_eq!(stopped["intent"]["status"], "Stopped");
     assert_eq!(stopped["intent"]["reason"], "ChecksFailed");
 
-    fake.report_check_runs(
-        &head,
-        vec![
-            check_run(1, REQUIRED_CHECK, &head, Some("failure")),
-            check_run(2, REQUIRED_CHECK, &head, Some("success")),
-        ],
-    );
-    deliver_check_run(state, GITHUB_REPOSITORY_ID, &head).await;
-    let active = auto_merge("POST", authorize(auto_merge("GET", None).await)).await;
+    request
+        .deliver(&[
+            (1, REQUIRED_CHECK, Some("failure")),
+            (2, REQUIRED_CHECK, Some("success")),
+        ])
+        .await;
+    let active = request.enable_auto_merge().await;
     assert_eq!(active["intent"]["status"], "Active");
-    reconcile(unix_now() + 2).await.unwrap();
-    assert_eq!(
-        auto_merge("GET", None).await["intent"]["status"],
-        "Fulfilled"
-    );
+    auto_merge_pass(state, unix_now() + 2).await;
+    assert_eq!(request.auto_merge().await["intent"]["status"], "Fulfilled");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_result_that_lands_while_its_auto_merge_is_being_checked_is_not_forgotten() {
+    let request = owner_request(&[REQUIRED_CHECK]).await;
+    let state = &request.state;
+    push_pass(state, unix_now()).await;
+    request.enable_auto_merge().await;
+    let now = unix_now();
+    let requests = state.metadata.requests();
+    let claim = || {
+        requests.claim_due_request_auto_merges(ClaimDueRequestAutoMergesCommand {
+            now_unix: now,
+            lease_expires_at_unix: now + 600,
+            limit: 8,
+        })
+    };
+    let release = async |checking: ClaimedRequestAutoMerge| {
+        let released =
+            requests.release_request_auto_merge_claim(ReleaseRequestAutoMergeClaimCommand {
+                intent_id: checking.intent.id,
+                claim_token: checking.claim_token,
+                next_attempt_at_unix: now + 5,
+                last_error: None,
+                now_unix: now,
+            });
+        assert!(released.await.unwrap());
+    };
+
+    release(claim().await.unwrap().remove(0)).await;
+    assert!(claim().await.unwrap().is_empty());
+    let due = requests.make_request_auto_merge_due(&request.request_id);
+    due.await.unwrap();
+
+    let checking = claim().await.unwrap().remove(0);
+    request
+        .deliver(&[(1, REQUIRED_CHECK, Some("success"))])
+        .await;
+    assert!(claim().await.unwrap().is_empty());
+    release(checking).await;
+    assert_eq!(auto_merge_pass(state, now).await, 1);
+    assert_eq!(request.auto_merge().await["intent"]["status"], "Fulfilled");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

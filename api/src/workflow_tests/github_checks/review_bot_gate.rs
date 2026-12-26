@@ -223,6 +223,22 @@ async fn a_required_bot_holds_the_merge_until_it_finishes_the_latest_head() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_finished_required_bot_lets_a_waiting_auto_merge_through_at_once() {
+    let request = gated_request().await;
+    request.enable_auto_merge().await;
+    let now = unix_now();
+    assert_eq!(auto_merge_pass(&request.state, now).await, 1);
+    assert_eq!(auto_merge_pass(&request.state, now).await, 0);
+
+    let head = request.tested().await;
+    let finished = codex_state(&head, "completed", "completed", "false");
+    codex_comments(&request, "created", &finished).await;
+    assert_eq!(reconcile(&request, unix_now()).await, 1);
+    assert_eq!(auto_merge_pass(&request.state, now).await, 1);
+    assert_eq!(request.auto_merge().await["intent"]["status"], "Fulfilled");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unresolved_bot_discussion_blocks_the_merge_until_it_is_resolved() {
     let request = gated_request().await;
     let head = request.tested().await;
