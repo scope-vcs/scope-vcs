@@ -2,7 +2,7 @@ use super::{
     fake_github::{
         FakeGitHub, GITHUB_FULL_NAME, GITHUB_REPOSITORY_ID, INSTALLATION_ID, InstallationState,
         WEBHOOK_SECRET, check_run, connect_test_repository, deliver_event, github_repository,
-        webhook,
+        queue_webhook, webhook,
     },
     native_vcs::{Native, native, owner, requests::revision, upload, upsert},
     *,

@@ -169,7 +169,7 @@ impl BackgroundWork {
             pull_requests::run_due_github_pull_requests, pushes::push_due_github_branches,
             review_bot_statuses::reconcile_due_review_bot_statuses,
             review_imports::import_due_github_reviews, run_imports::import_due_github_runs,
-            webhook_deliveries::process_due_github_deliveries,
+            webhook_deliveries::process_and_gather_github_deliveries,
             workflow_jobs::retry_github_workflow_job_reads_once,
             workflow_runs::retry_github_workflow_run_reads_once,
         };
@@ -195,7 +195,7 @@ impl BackgroundWork {
             "GitHub webhook delivery pass",
             30,
             Some(Wakeup::GitHubWebhookDeliveries),
-            |state| async move { process_due_github_deliveries(&state, unix_now).await },
+            |state| async move { process_and_gather_github_deliveries(&state).await },
         );
         due! {
             "GitHub push pass", 5, GitHubPushes => push_due_github_branches;

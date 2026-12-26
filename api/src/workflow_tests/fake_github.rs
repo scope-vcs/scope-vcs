@@ -68,6 +68,9 @@ pub(super) struct FakeGitHub {
     pub(super) token_mints: AtomicUsize,
     pub(super) check_runs: Mutex<HashMap<String, Vec<Value>>>,
     pub(super) check_run_reads: AtomicUsize,
+    pub(super) check_runs_answer_together: Mutex<Option<Arc<tokio::sync::Barrier>>>,
+    pub(super) unreadable_commit: Mutex<Option<String>>,
+    pub(super) check_runs_limited_until: Mutex<Option<u64>>,
     pub(super) client_clock_unix: Arc<std::sync::atomic::AtomicU64>,
     pull_reviews: Mutex<HashMap<u64, Value>>,
     pub(super) review_threads: Mutex<Value>,
@@ -394,6 +397,16 @@ async fn check_runs(h: Hit) -> Response {
         let runs = h.fake.check_runs.lock().unwrap();
         runs.get(&h.path["sha"]).cloned().unwrap_or_default()
     });
+    let together = h.fake.check_runs_answer_together.lock().unwrap().clone();
+    if let Some(together) = together {
+        together.wait().await;
+    }
+    if let Some(reset) = *h.fake.check_runs_limited_until.lock().unwrap() {
+        return rate_limited(StatusCode::FORBIDDEN, reset);
+    }
+    if h.fake.unreadable_commit.lock().unwrap().as_ref() == Some(&h.path["sha"]) {
+        return message(StatusCode::INTERNAL_SERVER_ERROR, "GitHub is down");
+    }
     reply(json!({ "total_count": runs.len(), "check_runs": runs }))
 }
 
