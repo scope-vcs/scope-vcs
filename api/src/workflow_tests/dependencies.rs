@@ -4,7 +4,7 @@ use crate::dependency_analysis::analyze_claim_for_tests;
 use scope_domain::{
     dependency_analysis::{
         AnalyzerOutput, DEPENDENCY_ANALYZER_VERSION, DependencyEdge, DependencyEdgeKind,
-        StoredDependencyAnalysis,
+        DependencyGap, POLYGLOT_FAILURE_GAP, StoredDependencyAnalysis,
     },
     dependency_graph::DependencyGraph,
     repo_config::RepoConfigFileRule,

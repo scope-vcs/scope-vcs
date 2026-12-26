@@ -20,6 +20,10 @@ pub(in crate::request) fn import_change_lines(
     let Some(diff) = &response.diff else {
         return Vec::new();
     };
+    let incomplete = response
+        .error
+        .as_deref()
+        .map(|reason| format!("Imports: incomplete · {}", terminal_text(reason)));
     let mut counts = Vec::new();
     if diff.new_crossing_count > 0 {
         counts.push(format!(
@@ -36,9 +40,10 @@ pub(in crate::request) fn import_change_lines(
         counts.push(format!("{} fixed", diff.resolved_crossing_count));
     }
     if counts.is_empty() {
-        return Vec::new();
+        return incomplete.into_iter().collect();
     }
-    let mut lines = vec![format!("Imports: {}", counts.join(" · "))];
+    let mut lines = incomplete.into_iter().collect::<Vec<_>>();
+    lines.push(format!("Imports: {}", counts.join(" · ")));
     let listed = diff.new_crossings.iter().take(LISTED_IMPORTS);
     lines.extend(listed.map(|finding| broken_import_line(finding, views)));
     let unlisted = diff

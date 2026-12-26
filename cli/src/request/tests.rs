@@ -70,6 +70,33 @@ fn an_unreachable_import_check_is_reported_without_failing_the_request() {
 }
 
 #[test]
+fn an_incomplete_import_check_is_not_shown_as_clean() {
+    let response = serde_json::from_value(serde_json::json!({
+        "status": "Ready",
+        "error": "only some languages were checked",
+        "diff": {
+            "base_commit_oid": "base",
+            "head_commit_oid": "head",
+            "added_edges": [],
+            "removed_edges": [],
+            "added_edge_count": 0,
+            "removed_edge_count": 0,
+            "new_crossing_count": 0,
+            "resolved_crossing_count": 0,
+            "new_crossings": [],
+            "resolved_crossings": [],
+            "newly_unreferenced_files": [],
+        },
+    }))
+    .unwrap();
+
+    assert_eq!(
+        super::render::import_change_lines(&response, &agent_views()),
+        ["Imports: incomplete · only some languages were checked"]
+    );
+}
+
+#[test]
 fn inspecting_a_request_accepts_its_name_with_or_without_the_flag() {
     use super::args::{InspectedRequestArgs, RequestArgs, RequestTargetArgs};
     use clap::{CommandFactory, FromArgMatches};

@@ -9,7 +9,7 @@ use crate::{
 };
 use scope_dependency_analyzer::discover_js_ts_roots;
 use scope_domain::{
-    dependency_analysis::{DependencyAnalysisError, ExtractorVersions},
+    dependency_analysis::{DependencyAnalysisError, ExtractorVersions, POLYGLOT_FAILURE_GAP},
     dependency_graph::{
         DependencyGraph, DependencyGraphDiff, DependencyRoot, diff_dependency_graphs, sorted_roots,
     },
@@ -34,11 +34,14 @@ const EARLY_DIFF_AGE_SECONDS: u64 = 7 * 24 * 60 * 60;
 
 const TERMINAL_FAILURE: &str = "Dependency diff cannot analyze this request.";
 const RETRYABLE_FAILURE: &str = "Dependency diff could not finish. Try again later.";
+const INCOMPLETE_CHECK: &str =
+    "The import check did not finish. Broken imports may be missing or wrongly listed as new.";
 const UNRECORDED_LANDING: &str = "Dependency diff is unavailable because Scope did not record which main commit this request landed onto.";
 
 pub(crate) enum RequestDependencyDiff {
     Pending,
     Ready(DependencyGraphDiff),
+    Incomplete(DependencyGraphDiff, &'static str),
     Unavailable(&'static str),
     Failed(&'static str),
 }
@@ -96,10 +99,15 @@ fn diff_snapshots(
         None => base_roots.clone(),
     };
     let head_graph = &head.unwrap_or(base).graph;
-    let cacheable =
-        head_graph.extractor_versions == *versions && base.graph.extractor_versions == *versions;
+    let complete = [&base.graph, head_graph].into_iter().all(|graph| {
+        graph.extractor_versions == *versions
+            && !graph
+                .gaps
+                .iter()
+                .any(|gap| gap.reason == POLYGLOT_FAILURE_GAP)
+    });
     let diff = diff_dependency_graphs(&base.graph, head_graph, config, &base_roots, &head_roots)?;
-    Ok((diff, cacheable))
+    Ok((diff, complete))
 }
 
 fn graph_roots(
@@ -316,24 +324,23 @@ pub(crate) async fn request_dependency_diff(
         cancellation,
     };
     Ok(match comparison.diff(trees, cached_base).await {
-        Ok((diff, cacheable)) => {
-            if cacheable {
-                cache.insert_diff(key, &diff);
-                let finished = StoredRequestDependencyDiff {
-                    head_oid: revision.head_oid.clone(),
-                    versions: stored_versions(&inputs.versions),
-                    key: stored_key,
-                    diff: diff.clone(),
-                };
-                if let Err(error) = jobs
-                    .save_request_dependency_diff(incarnation, &request.id, &finished, unix_now()?)
-                    .await
-                {
-                    tracing::warn!(%error, "request dependency diff could not be saved");
-                }
+        Ok((diff, true)) => {
+            cache.insert_diff(key, &diff);
+            let finished = StoredRequestDependencyDiff {
+                head_oid: revision.head_oid.clone(),
+                versions: stored_versions(&inputs.versions),
+                key: stored_key,
+                diff: diff.clone(),
+            };
+            if let Err(error) = jobs
+                .save_request_dependency_diff(incarnation, &request.id, &finished, unix_now()?)
+                .await
+            {
+                tracing::warn!(%error, "request dependency diff could not be saved");
             }
             RequestDependencyDiff::Ready(diff)
         }
+        Ok((diff, false)) => RequestDependencyDiff::Incomplete(diff, INCOMPLETE_CHECK),
         Err(error) => RequestDependencyDiff::Failed(classify_failure(&error)),
     })
 }

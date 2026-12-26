@@ -243,6 +243,49 @@ async fn request_dependency_diff_reports_added_edges_and_new_crossings() {
         .await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn request_dependency_diff_says_it_is_incomplete_until_the_map_recovers() {
+    let native = request_fixture().await;
+    let state = &native.state;
+    let mut fell_back = map_output();
+    fell_back.gaps.push(DependencyGap {
+        path: ".".into(),
+        reason: POLYGLOT_FAILURE_GAP.into(),
+    });
+    complete_analysis(state, fell_back).await;
+    let request_id = start_private_request(state, REQUEST_NAME, None).await;
+    push_leaking_revision(&native, &request_id).await;
+    let uri = diff_uri(&request_id);
+    let owner = bearer_header();
+
+    finish_diffs_early(state).await;
+    let unsaved = restarted_without_scratch(state)
+        .get(&uri, &owner)
+        .ok()
+        .await;
+    assert_eq!(unsaved["status"], "Failed", "{unsaved}");
+    let incomplete = state.get(&uri, &owner).ok().await;
+    assert_eq!(incomplete["status"], "Ready");
+    assert!(incomplete["error"].is_string(), "{incomplete}");
+    assert_eq!(
+        finding_pairs(&incomplete["diff"]["new_crossings"]),
+        [("src/leak.ts".into(), "internal/c.ts".into())]
+    );
+
+    seed(state, "move main", &[("src/other.ts", "export {};\n")]).await;
+    let recovered = state.get(&uri, &owner).ok().await;
+    assert_eq!(recovered["error"], serde_json::Value::Null);
+    assert_eq!(
+        recovered["diff"]["new_crossings"],
+        incomplete["diff"]["new_crossings"]
+    );
+    let reused = restarted_without_scratch(state)
+        .get(&uri, &owner)
+        .ok()
+        .await;
+    assert_eq!(reused, recovered);
+}
+
 async fn start_public_view_request(state: &AppState, author: &str) -> String {
     let started = state
         .post(
