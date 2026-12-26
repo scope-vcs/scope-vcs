@@ -12,6 +12,7 @@ import { homeIdentity, loadHomeLayout, standardHome } from './repo-home-data'
 import { HomeComponent, Retry } from './home-components'
 import { maxHomeBytes, parseHome, type HomeElement } from './home-layout'
 import { useRepoScope, useRepoViews } from './repo-layout-context'
+import { useIdleRepoFileList } from './use-idle-repo-file-list'
 import { RepoViewingAsPicker, useViewingAs } from './use-viewing-as'
 import { ViewingAsStatus } from './viewing-as-picker'
 import './home.css'
@@ -54,6 +55,7 @@ function RepositoryOverview({ params, repo, preview }: HomeProps) {
     load: useCallback((signal: AbortSignal) => loadHomeLayout({ owner, repo: name }, shared, signal), [owner, name, shared]),
   })
   useRetryOnReconnect(home)
+  useIdleRepoFileList({ params, preview })
   const layout = preview ? local : home.value?.layout
 
   async function openPreview(file: File) {

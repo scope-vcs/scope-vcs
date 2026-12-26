@@ -2,14 +2,14 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import type {
   HistoryEntrySummaryResponse,
-  RepoFileResponse,
   RequestBacklogItemResponse,
   RequestQueueItemResponse,
 } from '../../api/types.generated'
+import type { RepoListedFile } from '../../api/types'
 import { repositorySearchFeed, repositorySearchRows, type RepositorySearchFilter, type RepositorySearchResults } from './repository-search-model'
 
-const files = (...paths: string[]): RepoFileResponse[] =>
-  paths.map((path) => ({ path, oid: '', tracked: true, label: 'public' }))
+const files = (...paths: string[]): RepoListedFile[] =>
+  paths.map((path) => ({ path, label: 'public' }))
 
 function request(handle: string, title: string, updated_at_unix = 1) {
   return { request: { id: handle, handle, title, updated_at_unix } } as RequestQueueItemResponse

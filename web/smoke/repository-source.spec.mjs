@@ -153,7 +153,7 @@ test('public repository exposes only its projected source', async () => {
     })
     const returnedRequests = codeReturnRequests()
     assert.equal(sawCodeReturnLoading, false)
-    assert.equal(returnedRequests.some((request) => request.includes('loadRepoContent')), false)
+    assert.equal(returnedRequests.some((request) => request.includes('loadRepoFileList')), false)
     assert.equal(await previewProbe(previewFrame), 'same-document')
     const navigator = page.getByLabel('Repository file navigator')
     const codeMatchId = await page.evaluate(() => globalThis.__TSR_ROUTER__.state.matches

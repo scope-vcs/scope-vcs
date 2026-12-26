@@ -18,7 +18,7 @@ import { useCallback, useMemo, useState } from 'react'
 import { useRepoScope } from './repo-layout-context'
 import { ReadmeSkeleton } from './repository-code-skeletons'
 import { RepositoryFileContent } from './repository-file-content'
-import { useRepoCodeResources } from './use-repo-code-resources'
+import { useRepoFileSummary, useSelectedRepoFile } from './use-repo-code-resources'
 import { useViewingAs } from './use-viewing-as'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { loadRepoRunPage } from '@/routes/-run-history-actions'
@@ -54,13 +54,13 @@ export function HomeComponent({ params, repo, node }: HomeProps & { node: HomeEl
 
 function HomeFiles({ params, repo, shortcuts }: HomeProps & { shortcuts: boolean }) {
   const { reader, view } = useViewingAs()
-  const { content } = useRepoCodeResources({ file: null, loadFile: false, params, repo, version: MAIN })
-  const files = content.value?.files
-  if (shortcuts) return <RepositoryShortcuts files={files?.length} open={reader === view ? repo.open_request_count : undefined} params={params} />
-  if (content.error) return <Retry message="Files unavailable." retry={content.retry} />
+  const summary = useRepoFileSummary({ params, repo })
+  const files = summary.value?.file_count
+  if (shortcuts) return <RepositoryShortcuts files={files} open={reader === view ? repo.open_request_count : undefined} params={params} />
+  if (summary.error) return <Retry message="Files unavailable." retry={summary.retry} />
   return (
     <Link className="text-sm underline underline-offset-4" params={params} to="/$owner/$repo/code">
-      {files ? `${files.length} ${files.length === 1 ? 'file' : 'files'}` : 'Files'}
+      {files === undefined ? 'Files' : `${files} ${files === 1 ? 'file' : 'files'}`}
     </Link>
   )
 }
@@ -68,12 +68,12 @@ function HomeFiles({ params, repo, shortcuts }: HomeProps & { shortcuts: boolean
 function HomeReadme({ params, repo }: HomeProps) {
   const hash = useLocation({ select: (location) => location.hash })
   const [expanded, setExpanded] = useState(Boolean(hash))
-  const { content, file, selectedPath } = useRepoCodeResources({
-    file: null, loadFile: expanded, params, repo, version: MAIN,
-  })
+  const summary = useRepoFileSummary({ params, repo })
+  const selectedPath = summary.value?.landing_path ?? null
+  const file = useSelectedRepoFile({ enabled: expanded, params, repo, selectedPath, version: MAIN })
   return (
     <>
-      {content.error && <Retry message="Files unavailable." retry={content.retry} />}
+      {summary.error && <Retry message="Files unavailable." retry={summary.retry} />}
       {selectedPath && (
         <details className="group border-t" onToggle={(event) => setExpanded(event.currentTarget.open)} open={expanded}>
           <summary className="flex min-h-12 cursor-pointer list-none items-center gap-2 text-sm font-medium text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">

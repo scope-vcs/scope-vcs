@@ -1,4 +1,4 @@
-import type { RepoContent, RepoParams } from '@/api/types'
+import type { RepoContent, RepoListedFile, RepoParams } from '@/api/types'
 import { PanelState } from '@/components/empty-state'
 import { FileWorkbench } from '@/components/file-workbench'
 import { useFileSystemTreeFolders, type FileSystemTreeFolders } from '@/components/file-system-tree'
@@ -44,7 +44,6 @@ import {
   TooltipTrigger,
 } from '../../components/ui/tooltip'
 import { FileSystemTree } from '@/components/file-system-tree'
-import type { RepoFileResponse } from '@/api/types.generated'
 
 const CODE_TAB_SET_ID = 'repository-code-files'
 
@@ -539,7 +538,7 @@ function RepositoryFiles({
   showVisibility,
   folders,
 }: {
-  files: RepoFileResponse[]
+  files: RepoListedFile[]
   onSelectFile: (path: string, pinned: boolean) => void
   selectedPath: string | null
   showVisibility: boolean

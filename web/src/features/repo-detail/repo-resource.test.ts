@@ -11,7 +11,7 @@ import { resetViewerState } from '../../lib/viewer-state'
 import { SignInRequiredError } from '../../api/sign-in-required'
 import { repositoryDependencyClosureResource, repositoryRequestDependenciesResource } from './repository-dependency-map-resources'
 import { historyFeedResource } from '../history/history-resource-cache'
-import { repoContentCacheKey, repoContentResource } from './repo-content-cache'
+import { repoContentCacheKey, repoContentResource, repoFileSummaryResource } from './repo-content-cache'
 import { repoFileCacheKey, repoFileResource } from './repo-file-cache'
 import { loadMoreRequestDiscussionReferences, reloadDiscussionReferences, requestDiscussionReferenceIdentity, requestDiscussionReferenceResource } from '../requests/changes/request-changes-discussion-references'
 import { githubWorkflowRunsIdentity, githubWorkflowRunsResource } from '../runs/github-workflow-runs-resource'
@@ -332,9 +332,11 @@ test('public code with unchanged version refreshes retained tree and file on rep
   await repoContentResource.load(treeKey, '', loadTree)
   await repoContentResource.load(treeKey, '', loadTree)
   repoFileResource.write(fileKey, oldFile)
+  repoFileSummaryResource.write(treeKey, { file_count: 1, landing_path: 'README.md' })
   assert.equal(loads, 1)
   invalidate('viewer-a', event({ RepositoryChanged: { reason: 'push' } }))
   assert.equal(repoContentResource.getSnapshot(treeKey).stale, true)
+  assert.equal(repoFileSummaryResource.getSnapshot(treeKey).stale, true)
   assert.equal(repoFileResource.getSnapshot(fileKey).stale, true)
   assert.equal(repoFileResource.peek(fileKey), oldFile)
   await repoContentResource.load(treeKey, '', loadTree)

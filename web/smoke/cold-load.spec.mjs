@@ -38,7 +38,9 @@ function recordFirstPaint() {
   requestAnimationFrame(frame)
 }
 
-for (const [page, path] of [['Home', repoPath], ['Code', `${repoPath}/code`], ['Requests', `${repoPath}/requests`]]) {
+const loadedAheadOfCode = 'loadRepoFileList_createServerFn_handler'
+
+for (const [page, path, ahead] of [['Home', repoPath, loadedAheadOfCode], ['Code', `${repoPath}/code`], ['Requests', `${repoPath}/requests`]]) {
   test(`a cold load of ${page} paints once with all of its data`, async () => {
     await withPage(path, async () => {}, { viewport })
     await withPage(path, async (tab) => {
@@ -46,7 +48,7 @@ for (const [page, path] of [['Home', repoPath], ['Code', `${repoPath}/code`], ['
       const record = await tab.evaluate(() => globalThis.__coldLoad)
       assert.notEqual(record.settledAt, null, `${page} never painted with its loader's data`)
       assert.deepEqual({
-        loaded: record.requests.filter(({ at }) => at >= record.paintedAt).map(({ url }) => serverFunctionName({ url: () => url })),
+        loaded: record.requests.filter(({ at }) => at >= record.paintedAt).map(({ url }) => serverFunctionName({ url: () => url })).filter((name) => name !== ahead),
         placeholders: [...new Set(record.skeletons)],
         layoutShift: record.shifts.filter(({ at }) => at >= record.settledAt).reduce((sum, { value }) => sum + value, 0),
       }, { loaded: [], placeholders: [], layoutShift: 0 }, `${page} changed after it appeared`)

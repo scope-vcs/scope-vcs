@@ -40,7 +40,6 @@ export const Route = createFileRoute('/$owner/$repo/_code/code')({
     const loaded = await settleRouteData(context, [
       preloadRepoCode({
         file,
-        loadFile: true,
         params: repoParams,
         repo,
         scope,

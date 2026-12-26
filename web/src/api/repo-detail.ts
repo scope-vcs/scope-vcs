@@ -2,10 +2,11 @@ import { createApiClient, clerkApiTokenTemplate, getPublicApiConnection } from '
 import { highlightRepoFile } from '@/features/code-render/code-render-server'
 import { arrayOf, stripTrailingSlash } from './http'
 import { apiPath } from './paths'
+import { packRepoFiles, repoFileSummary } from '../features/repo-detail/repo-file-list'
 import type { RepositoryVersionSearch } from '../features/repo-detail/repository-version'
 import type {
   ReadableRepoSummary,
-  RepoContent,
+  RepoFileListPayload,
   RepoLiveState,
   RepoParams,
   RequestParams,
@@ -34,22 +35,35 @@ import {
 
 type RepoDependencyFileInput = RepoParams & { path: string; depth?: number; limit?: number }
 
-export async function loadRepoContentForRequest(
+function loadRepoFilesForRequest(
   data: RepoParams & { view: ViewId } & RepositoryVersionSearch,
   signal?: AbortSignal,
 ) {
-  const api = createApiClient()
-  const files = await api.get(
+  return createApiClient().get(
     apiPath(ApiRouteTemplates.repoFiles, data, repoVersionQuery(data)),
     arrayOf(RepoFileResponseValidator),
     { auth: 'optional', signal },
   )
+}
+
+export async function loadRepoFileSummaryForRequest(
+  data: RepoParams & { view: ViewId },
+  signal?: AbortSignal,
+) {
+  return repoFileSummary(await loadRepoFilesForRequest(data, signal))
+}
+
+export async function loadRepoFileListForRequest(
+  data: RepoParams & { view: ViewId } & RepositoryVersionSearch,
+  signal?: AbortSignal,
+) {
+  const files = await loadRepoFilesForRequest(data, signal)
 
   const publicApi = stripTrailingSlash(getPublicApiConnection('building clone command'))
   return {
     clone_remote_url: `${publicApi}${apiPath(ApiRouteTemplates.gitRepo, { view: data.view, org: data.owner, repo: data.repo })}`,
-    files,
-  } satisfies RepoContent
+    packed_files: packRepoFiles(files),
+  } satisfies RepoFileListPayload
 }
 
 export async function loadRepoLanguagesForRequest(

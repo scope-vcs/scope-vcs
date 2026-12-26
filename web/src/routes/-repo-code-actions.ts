@@ -1,8 +1,9 @@
 import { parseRepoFileInput } from '@/api/request-inputs'
 import { HttpError, isNotFoundError, loadOptionalResource } from '@/api/http'
 import {
-  loadRepoContentForRequest,
+  loadRepoFileListForRequest,
   loadRepoFileForRequest,
+  loadRepoFileSummaryForRequest,
   loadRepoLanguagesForRequest,
 } from '@/api/repo-detail'
 import { parseRepoVersionViewInput, parseRepoViewInput } from '@/api/input-primitives'
@@ -12,9 +13,13 @@ import { getRequest } from '@tanstack/react-start/server'
 
 const PROJECTION_REBUILDING_MESSAGE = 'repository projection is rebuilding; retry shortly'
 
-export const loadRepoContent = createServerFn({ method: 'GET' })
+export const loadRepoFileList = createServerFn({ method: 'GET' })
   .validator(parseRepoVersionViewInput)
-  .handler(({ data }) => loadRepoContentForRequest(data, getRequest().signal))
+  .handler(({ data }) => loadRepoFileListForRequest(data, getRequest().signal))
+
+export const loadRepoFileSummary = createServerFn({ method: 'GET' })
+  .validator(parseRepoViewInput)
+  .handler(({ data }) => loadRepoFileSummaryForRequest(data, getRequest().signal))
 
 export const loadRepoLanguages = createServerFn({ method: 'GET' })
   .validator(parseRepoViewInput)
