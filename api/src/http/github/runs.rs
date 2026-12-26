@@ -15,7 +15,7 @@ use crate::{
 };
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
 };
 use scope_domain::{
@@ -23,16 +23,33 @@ use scope_domain::{
     github::workflow_jobs::{GitHubJobLogState, github_opening_job, github_run_visible},
 };
 use scope_postgres::db::GitHubWorkflowRunDetailRead;
+use serde::Deserialize;
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct GitHubWorkflowRunQuery {
+    held_log_job_id: Option<u64>,
+}
 
 pub(crate) async fn get_github_workflow_run(
     State(state): State<AppState>,
     Path((owner, repo, run_id)): Path<(String, String, u64)>,
+    Query(query): Query<GitHubWorkflowRunQuery>,
     viewer: Viewer,
 ) -> Result<Json<GitHubWorkflowRunDetailResponse>, ApiError> {
     let OpenedRun { connection, detail } = open_run(&state, &viewer, &owner, &repo, run_id).await?;
     let jobs = github::workflow_jobs::run_jobs(&state, &connection, &detail, unix_now()?).await?;
     let opening_job = github_opening_job(&detail.read.run, &jobs.jobs);
     let opening_job_log = match opening_job.filter(|job| job.is_completed()) {
+        Some(job)
+            if query.held_log_job_id == Some(job.github_job_id)
+                && state
+                    .metadata
+                    .repositories()
+                    .github_workflow_job_log_kept(job.github_job_id)
+                    .await? =>
+        {
+            None
+        }
         Some(job) => github::job_logs::stored_job_log(&state, job)
             .await?
             .map(job_log_response),

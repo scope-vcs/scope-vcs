@@ -25,7 +25,8 @@ function RepositoryRunDetailRoute() {
     [owner, repo, runId],
   )
   const loadDetail = useCallback(
-    (signal: AbortSignal) => loadRepoGitHubWorkflowRun({ data: input, signal }),
+    (heldLogJobId: string | null, signal: AbortSignal) =>
+      loadRepoGitHubWorkflowRun({ data: { ...input, held_log_job_id: heldLogJobId }, signal }),
     [input],
   )
   const loadLog = useCallback(

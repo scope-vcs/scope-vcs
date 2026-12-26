@@ -50,8 +50,8 @@ export function RepositoryRunsRoute({ params }: { params: RepoParams }) {
     [],
   )
   const loadRunDetail = useCallback(
-    (runId: string, signal: AbortSignal) =>
-      loadRepoGitHubWorkflowRun({ data: { owner, repo: repoName, run_id: runId }, signal }),
+    (runId: string, heldLogJobId: string | null, signal: AbortSignal) =>
+      loadRepoGitHubWorkflowRun({ data: { owner, repo: repoName, run_id: runId, held_log_job_id: heldLogJobId }, signal }),
     [owner, repoName],
   )
   const value = page.value

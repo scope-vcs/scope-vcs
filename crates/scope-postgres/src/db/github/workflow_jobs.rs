@@ -276,6 +276,22 @@ impl RepositoryStore {
         }))
     }
 
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "github_workflow_job_log_kept"))]
+    pub async fn github_workflow_job_log_kept(
+        &self,
+        github_job_id: u64,
+    ) -> Result<bool, PostgresError> {
+        Ok(self
+            .db
+            .pg_one(
+                "SELECT 1 FROM scope_github_workflow_job_logs
+              WHERE github_job_id = $1 AND log_text IS NOT NULL",
+                [github_job_id.to_i64("GitHub job id")?.into()],
+            )
+            .await?
+            .is_some())
+    }
+
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "save_github_workflow_job_log"))]
     pub async fn save_github_workflow_job_log(
         &self,

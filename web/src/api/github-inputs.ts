@@ -3,6 +3,7 @@ import type {
   GitHubSetupInput,
   RepoGitHubAuthorizeInput,
   RepoGitHubWorkflowJobLogInput,
+  RepoGitHubWorkflowRunInput,
   RepoGitHubWorkflowRunsInput,
   RunActionInput,
   SetRepoGitHubMainPublicationInput,
@@ -100,13 +101,18 @@ export function parseRepoGitHubWorkflowRunsInput(input: unknown): RepoGitHubWork
   }
 }
 
-export function parseRepoGitHubWorkflowRunInput(input: unknown): RunActionInput {
+export function parseRepoGitHubWorkflowRunInput(input: unknown): RepoGitHubWorkflowRunInput {
+  const held = (input as Partial<RepoGitHubWorkflowRunInput> | null)?.held_log_job_id
+  return { ...runInput(input), held_log_job_id: held ? githubId(held, 'held_log_job_id') : null }
+}
+
+function runInput(input: unknown): RunActionInput {
   const params = parseRepoParams(input)
   return { ...params, run_id: githubId((input as Partial<RunActionInput>).run_id, 'run_id') }
 }
 
 export function parseRepoGitHubWorkflowJobLogInput(input: unknown): RepoGitHubWorkflowJobLogInput {
-  const run = parseRepoGitHubWorkflowRunInput(input)
+  const run = runInput(input)
   return { ...run, job_id: githubId((input as Partial<RepoGitHubWorkflowJobLogInput>).job_id, 'job_id') }
 }
 

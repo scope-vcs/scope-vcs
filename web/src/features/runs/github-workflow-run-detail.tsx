@@ -24,7 +24,8 @@ import {
 import {
   githubWorkflowRunDetailIdentity,
   githubWorkflowRunDetailResource,
-  recordingFetch,
+  loadingRunDetail,
+  type GitHubWorkflowRunDetailLoad,
   useGitHubWorkflowRunRecheck,
 } from './github-workflow-run-detail-resource'
 import { RunDuration } from './run-duration'
@@ -37,7 +38,7 @@ import { RunDetailPagePending } from './run-detail-pending'
 import { RunHeaderStatus, RunPageHeader } from './run-detail-header'
 
 type GitHubWorkflowRunDetailPageProps = {
-  loadDetail: (signal: AbortSignal) => Promise<GitHubWorkflowRunDetailResponse>
+  loadDetail: GitHubWorkflowRunDetailLoad
   loadLog: (jobId: string, signal: AbortSignal) => Promise<GitHubWorkflowJobLogResponse>
   params: RunActionInput
 }
@@ -51,7 +52,7 @@ export function GitHubWorkflowRunDetailPage({
   useRunLogTimingPage(params.run_id)
   const scope = useRepoScope(repo)
   const identity = scope ? githubWorkflowRunDetailIdentity(scope, params.run_id) : null
-  const load = useMemo(() => recordingFetch(loadDetail), [loadDetail])
+  const load = useMemo(() => loadingRunDetail(identity, loadDetail), [identity, loadDetail])
   const resource = useCachedResource({
     fallbackError: 'The run could not refresh.',
     identity,
