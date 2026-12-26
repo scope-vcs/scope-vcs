@@ -1,5 +1,6 @@
 mod baseline;
 mod bridge;
+mod index_builds;
 mod m0147_native_push_receipts;
 mod m0148_native_history;
 mod m0149_slab_replacement;
@@ -13,6 +14,7 @@ mod m0156_visibility_requests;
 mod m0157_visibility_review;
 mod m0158_additive_github_main_sync;
 mod m0159_additive_request_git_tips;
+mod m0160_additive_search_and_delete_indexes;
 
 #[cfg(test)]
 pub(crate) use baseline::schema_inventory;
@@ -25,6 +27,10 @@ use serde::Serialize;
 
 const MIGRATION_LOCK: &str = "scope:metadata-migrations";
 const MIGRATION_TABLE: &str = "seaql_migrations";
+const INDEXES_BUILT_WHILE_SERVING: &[(&str, &[index_builds::NewIndex])] = &[(
+    m0160_additive_search_and_delete_indexes::NAME,
+    m0160_additive_search_and_delete_indexes::INDEXES,
+)];
 
 pub(crate) struct Migrator;
 
@@ -63,6 +69,7 @@ fn migration_registry() -> Vec<Box<dyn MigrationTrait>> {
         Box::new(m0157_visibility_review::Migration),
         Box::new(m0158_additive_github_main_sync::Migration),
         Box::new(m0159_additive_request_git_tips::Migration),
+        Box::new(m0160_additive_search_and_delete_indexes::Migration),
     ]
 }
 
@@ -81,10 +88,23 @@ impl Default for MigrationLimits {
     }
 }
 
+impl MigrationLimits {
+    fn settings(self) -> Result<[String; 2], DbErr> {
+        let seconds = [self.lock_timeout_seconds, self.statement_timeout_seconds];
+        if seconds.contains(&0) {
+            return Err(DbErr::Custom(
+                "migration operation limits must be positive".to_string(),
+            ));
+        }
+        Ok(seconds.map(|seconds| format!("{seconds}s")))
+    }
+}
+
 pub(crate) async fn apply_in_maintenance(
     db: &DatabaseConnection,
     limits: MigrationLimits,
 ) -> Result<(), DbErr> {
+    build_pending_indexes(db, limits).await?;
     let tx = db.begin().await?;
     set_operation_limits(&tx, limits).await?;
     lock_migration_inventory(&tx).await?;
@@ -94,6 +114,29 @@ pub(crate) async fn apply_in_maintenance(
     Migrator::up(&tx, None).await?;
     assert_exact_state(&tx).await?;
     tx.commit().await
+}
+
+async fn build_pending_indexes(
+    db: &DatabaseConnection,
+    limits: MigrationLimits,
+) -> Result<(), DbErr> {
+    let plan = plan(db).await?;
+    if plan.applied.is_empty() || bridge::is_bridged_chain(&plan.applied) {
+        return Ok(());
+    }
+    let indexes = INDEXES_BUILT_WHILE_SERVING
+        .iter()
+        .filter(|(migration, _)| {
+            plan.pending
+                .iter()
+                .any(|pending| pending.name == *migration)
+        })
+        .flat_map(|(_, indexes)| *indexes)
+        .collect::<Vec<_>>();
+    if indexes.is_empty() {
+        return Ok(());
+    }
+    index_builds::build_while_serving(db, limits, &indexes).await
 }
 
 pub(crate) async fn preflight(
@@ -121,18 +164,10 @@ async fn set_operation_limits<C: ConnectionTrait>(
     db: &C,
     limits: MigrationLimits,
 ) -> Result<(), DbErr> {
-    if limits.lock_timeout_seconds == 0 || limits.statement_timeout_seconds == 0 {
-        return Err(DbErr::Custom(
-            "migration operation limits must be positive".to_string(),
-        ));
-    }
     db.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "SELECT set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)",
-        [
-            format!("{}s", limits.lock_timeout_seconds).into(),
-            format!("{}s", limits.statement_timeout_seconds).into(),
-        ],
+        limits.settings()?.map(Into::into),
     ))
     .await?;
     Ok(())
