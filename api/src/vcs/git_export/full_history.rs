@@ -19,10 +19,11 @@ pub(in crate::vcs) async fn export_full_history(
     haves: &[String],
 ) -> Result<ExportedRepo, ApiError> {
     for _ in 0..2 {
-        let Some(exported) = longest_history(state, repo, tips).await? else {
+        let Some(mut exported) = longest_history(state, repo, tips).await? else {
             break;
         };
         if !record_anchors(state, repo.git_anchor_target(), &exported).await? {
+            state.main_trees.remember(repo, &mut exported);
             return Ok(exported);
         }
     }

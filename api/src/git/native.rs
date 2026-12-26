@@ -25,28 +25,28 @@ use crate::{
     state::AppState,
     use_cases::request_base_publication::RequestBasePublicationHeaders,
     vcs::git_bridge::{
-        self, ExportedRepo, GitRead, MAIN_GIT_REF, NativeGitPusher, NativeGitReader, PushListing,
-        PushedCommit, REQUEST_GIT_REF_PREFIX, RequestRefs,
+        self, ExportedRepo, GitAnswer, GitRead, MAIN_GIT_REF, NativeGitPusher, NativeGitReader,
+        PushListing, PushedCommit, REQUEST_GIT_REF_PREFIX, RequestRefs,
     },
 };
 use axum::{body::Body, extract::Request, response::Response};
 use scope_domain::{requests::RequestBase, views::ViewId};
 use scope_postgres::db::NativeGitCommit;
 
+const UPLOAD_RESULT: &str = "application/x-git-upload-pack-result";
 const RECEIVE_RESULT: &str = "application/x-git-receive-pack-result";
 const RECEIVE_ADVERTISEMENT: &str = "application/x-git-receive-pack-advertisement";
 
-async fn export_read(
+async fn admitted(
     state: &AppState,
     read: AuthorizedGitRead,
     view: &ViewId,
-    wanted: GitRead,
-) -> Result<ExportedRepo, ApiError> {
+) -> Result<(RuntimePermit, NativeGitReader), ApiError> {
     fetch_timing::phase(Phase::Admission);
-    let _permit = state.runtime_budgets.admit_native_vcs_read().await?;
+    let permit = state.runtime_budgets.admit_native_vcs_read().await?;
     fetch_timing::phase(Phase::Request);
     let reader = NativeGitReader::new(read.source, read.viewer_user_id, view);
-    git_bridge::export_for_read(state, &reader, wanted).await
+    Ok((permit, reader))
 }
 
 pub(super) async fn upload_advertisement(
@@ -60,7 +60,11 @@ pub(super) async fn upload_advertisement(
         GitProtocol::V2 => RequestRefs::Skip,
         GitProtocol::V0 => RequestRefs::Every,
     };
-    let exported = match export_read(state, read, view, GitRead::List(refs)).await {
+    let exported = async {
+        let (_permit, reader) = admitted(state, read, view).await?;
+        git_bridge::export_for_read(state, &reader, GitRead::List(refs, None)).await
+    };
+    let exported = match exported.await {
         Ok(exported) => exported,
         Err(error) => return git_advertisement_error(error.into_public_message()),
     };
@@ -89,8 +93,16 @@ pub(super) async fn upload_pack(
         Err(error) => return git_upload_pack_error(error.into_public_message()),
     };
     let reach = wanted.reach();
-    let exported = match export_read(state, read, view, wanted).await {
-        Ok(exported) => exported,
+    let answer = async {
+        let (_permit, reader) = admitted(state, read, view).await?;
+        git_bridge::answer_read(state, &reader, wanted).await
+    };
+    let exported = match answer.await {
+        Ok(GitAnswer::Exported(exported)) => exported,
+        Ok(GitAnswer::Listed(shown, refs)) => {
+            return git_response(UPLOAD_RESULT, shown.body(&refs));
+        }
+        Ok(GitAnswer::Sent(plain, pack)) => return git_response(UPLOAD_RESULT, plain.body(&pack)),
         Err(error) => return git_upload_pack_error(error.into_public_message()),
     };
     let timeout = state.runtime_budgets.git_command_timeout();

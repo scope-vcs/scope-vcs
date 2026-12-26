@@ -1,7 +1,8 @@
 use super::{
     Anchor, Anchors, BARE_REPO, Chain, ExportedRepo, MAIN_GIT_REF, MAX_EXPORT_CHANGES, MainAnchor,
-    MainNegotiation, RequestTip, ZoneSeqs, commit_objects, export, fast_import, refs_conflict,
-    repo_dir, stack_depth,
+    MainNegotiation, RequestTip, ZoneSeqs, commit_objects,
+    direct::{Advanced, advanced, remember_requests},
+    export, fast_import, refs_conflict, repo_dir, stack_depth,
     tip_index::{self, TipParents},
 };
 use super::{History, window::export_onto};
@@ -195,6 +196,7 @@ async fn advertised(state: &AppState, current: CurrentRefs) -> Result<ExportedRe
         head_repo_seq: chain.first().map_or(0, |latest| latest.repo_seq),
         request_tips: BTreeMap::new(),
         main_states: Vec::new(),
+        main_trees: Vec::new(),
         invalid: Vec::new(),
         rerooted: false,
         lacks_older_commits: false,
@@ -387,12 +389,24 @@ async fn listed(
         building = Some(lock.lock().await);
         known.commits = tip_index::resolve(state, &known.parents(repo), &tips).await?;
     }
-    let unknown = known.missing(&tips);
+    let mut unknown = known.missing(&tips);
+    if (1..=MAX_PARALLEL_TIP_BUILD).contains(&unknown.len()) {
+        let missing = tips
+            .iter()
+            .filter(|tip| unknown.contains(&tip.revision.request_id));
+        remember_requests(state, &known.parents(repo), missing).await;
+        known.commits = tip_index::resolve(state, &known.parents(repo), &tips).await?;
+        unknown = known.missing(&tips);
+    }
     if unknown.is_empty() {
         drop(building.take());
         let listed = listing(&tips, &known.commits);
-        if let Some(current) = current_refs(state, repo, &known.found, listed).await? {
+        if let Some(current) = current_refs(state, repo, &known.found, listed.clone()).await? {
             return Ok(Listed::Current(current));
+        }
+        if let Some(Advanced { chain, heads }) = advanced(state, repo, &known.found).await {
+            let tips = listed;
+            return Ok(Listed::Current(CurrentRefs { chain, heads, tips }));
         }
     }
     fetch_timing::reason(if unknown.is_empty() {
@@ -441,8 +455,9 @@ pub(in crate::vcs) async fn export_recorded(
 ) -> Result<ExportedRepo, ApiError> {
     let target = repo.git_anchor_target();
     let config = || (repo.repo_config.clone(), &repo.view);
-    let exported = export_anchored(state, target, config(), tips, history).await?;
+    let mut exported = export_anchored(state, target, config(), tips, history).await?;
     if !record_anchors(state, target, &exported).await? {
+        state.main_trees.remember(repo, &mut exported);
         return Ok(exported);
     }
     tracing::info!(view = %repo.view, "another export anchored this state first; re-exporting");

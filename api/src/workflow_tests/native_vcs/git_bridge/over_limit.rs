@@ -58,6 +58,7 @@ impl ViewRepo {
             anchor_hints: held.clone(),
             fetched: held,
             negotiation: None,
+            plain: None,
             reach: HistoryReach::Recent,
         };
         let exported = export_for_read(state, &reader, pull).await;

@@ -68,7 +68,7 @@ fn published(commit: &Planned) -> Option<&Anchor> {
     }
 }
 
-fn step(tree: &mut Tree, commit: &Planned) -> Vec<ZoneEntry> {
+pub(super) fn step(tree: &mut Tree, commit: &Planned) -> Vec<ZoneEntry> {
     match commit.content.rebuilt() {
         Content::Full(next) => std::mem::replace(tree, next.clone())
             .into_values()
