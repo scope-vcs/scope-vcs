@@ -224,7 +224,7 @@ async fn request_branches_work_beside_a_main_that_outgrew_the_limit() {
     assert!(listed.contains("refs/heads/main"), "{listed}");
     let shown = ["old", "new", "large", "spill"]
         .map(|name| listed.contains(&format!("refs/requests/{name}")));
-    assert_eq!(shown, [true, true, true, false], "{listed}");
+    assert_eq!(shown, [true; 4], "{listed}");
     let refspecs = ["old", "new", "large"]
         .map(|name| format!("refs/requests/{name}:refs/remotes/scope/{name}"));
     let [first, second, third] = &refspecs;
@@ -358,7 +358,7 @@ async fn a_large_draft_beside_a_main_under_the_limit_changes_nobody_elses_window
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn fetching_every_request_branch_leaves_out_a_draft_too_large_to_send() {
+async fn fetching_every_request_branch_includes_a_draft_that_only_just_outgrows_the_limit() {
     let bridge = ViewRepo::serve(native().await).await;
     let owner = owner();
     let native = &bridge.native;
@@ -379,6 +379,8 @@ async fn fetching_every_request_branch_leaves_out_a_draft_too_large_to_send() {
     bridge.ok("mate", Some(&owner), &fetch).await;
     let show = ["show", "scope/tiny:draft"];
     assert_eq!(bridge.ok("mate", None, &show).await, "tiny");
+    let sent = ["show", "scope/large:draft"];
+    assert!(bridge.git("mate", None, &sent).await.stdout == draft);
     let main = bridge.remote_main("private", &owner).await;
     let caught_up = ["rev-parse", "origin/main"];
     assert_eq!(bridge.ok("mate", None, &caught_up).await, main);
@@ -484,4 +486,155 @@ async fn saved_request_commits_keep_their_parent_when_a_restart_meets_a_shortene
         "{}",
         text(&behind)
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn drafts_that_only_fit_apart_are_all_listed_and_fetched_or_plainly_refused() {
+    let bridge = ViewRepo::serve(native().await).await;
+    let owner = owner();
+    let native = &bridge.native;
+    bridge.train(0..=2, true).await;
+    let draft = async |name: &str, seed: u8| {
+        let id = native.start_request_id(&owner, name, "private").await;
+        let bytes = slabs::large(1300 * 1024, seed);
+        let files = [("/draft", &bytes[..])];
+        native.revise_files(("private", &owner), &id, &files).await;
+        id
+    };
+    let first = draft("first", 60).await;
+    draft("second", 61).await;
+    let child = bridge.start_stacked_on(&first, "child").await;
+    let files = [("/child", b"child".as_slice())];
+    native
+        .revise_files(("private", &owner), &child, &files)
+        .await;
+
+    let every = "+refs/requests/*:refs/remotes/scope/*";
+    let after = ViewRepo::serve(Native::of(restarted(bridge.state()))).await;
+    for server in [&bridge, &after] {
+        let url = server.url("private");
+        server.clone_ok("private", Some(&owner), "mate").await;
+        let fetch = ["fetch", "--quiet", &url, every];
+        server.ok("mate", Some(&owner), &fetch).await;
+        server
+            .ok("mate", None, &["fsck", "--full", "--strict"])
+            .await;
+        for (name, seed) in [("first", 60), ("second", 61), ("child", 60)] {
+            let show = ["show", &format!("scope/{name}:draft")];
+            let sent = server.git("mate", None, &show).await.stdout;
+            assert!(sent == slabs::large(1300 * 1024, seed), "{name}");
+        }
+    }
+
+    let budgets = &bridge.native.state.runtime_budgets;
+    let busy = budgets.admit_long_history(TEST_REPO_ID).await.ok().unwrap();
+    bridge.clone_ok("private", Some(&owner), "waiting").await;
+    let url = bridge.url("private");
+    let fetch = ["fetch", "--quiet", &url, every];
+    let refused = bridge.git("waiting", Some(&owner), &fetch).await;
+    assert!(text(&refused).contains("retry later"), "{}", text(&refused));
+    let one = ["fetch", "--quiet", &url, "refs/requests/second"];
+    bridge.ok("waiting", Some(&owner), &one).await;
+    drop(busy);
+    bridge.ok("waiting", Some(&owner), &fetch).await;
+
+    for (name, seed) in [("third", 62), ("fourth", 63), ("fifth", 64)] {
+        draft(name, seed).await;
+    }
+    let names = ["first", "second", "child", "third", "fourth", "fifth"];
+    let listed = bridge.listed(Some(&owner), "private").await;
+    for name in names {
+        assert!(
+            listed.contains(&format!("refs/requests/{name}")),
+            "{listed}"
+        );
+    }
+    bridge.clone_ok("private", Some(&owner), "late").await;
+    let refused = bridge
+        .git("late", Some(&owner), &["fetch", &url, every])
+        .await;
+    assert!(!refused.status.success(), "{}", text(&refused));
+    let told = text(&refused);
+    assert!(told.contains("one request at a time"), "{told}");
+    for name in names {
+        let one = format!("+refs/requests/{name}:refs/remotes/scope/{name}");
+        bridge
+            .ok("late", Some(&owner), &["fetch", "--quiet", &url, &one])
+            .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stacks_that_crowd_each_other_out_are_all_listed_by_every_reader_at_once() {
+    let bridge = ViewRepo::serve(native().await).await;
+    let owner = owner();
+    let native = &bridge.native;
+    bridge.train(0..=2, true).await;
+    let mut names = Vec::new();
+    for (stack, seed) in [("one", 60), ("two", 70)] {
+        let (parent, child) = (format!("{stack}-parent"), format!("{stack}-child"));
+        let below = native.start_request_id(&owner, &parent, "private").await;
+        let bytes = slabs::large(700 * 1024, seed);
+        let files = [(&*format!("/{parent}"), &bytes[..])];
+        native
+            .revise_files(("private", &owner), &below, &files)
+            .await;
+        let above = bridge.start_stacked_on(&below, &child).await;
+        let bytes = slabs::large(900 * 1024, seed + 1);
+        let files = [(&*format!("/{child}"), &bytes[..])];
+        native
+            .revise_files(("private", &owner), &above, &files)
+            .await;
+        names.extend([parent, child]);
+    }
+    let list = || bridge.listed(Some(&owner), "private");
+    let (first, second, third) = tokio::join!(list(), list(), list());
+    for listed in [&first, &second, &third] {
+        for name in &names {
+            assert!(
+                listed.contains(&format!("refs/requests/{name}")),
+                "{listed}"
+            );
+        }
+        assert_eq!(listed, &first);
+    }
+    bridge.clone_ok("private", Some(&owner), "mate").await;
+    bridge.fetch_requests("mate", Some(&owner), "private").await;
+    for name in &names {
+        let parent = format!("scope/{name}^");
+        let changed = ["diff", "--name-only", &parent, &format!("scope/{name}")];
+        assert_eq!(&bridge.ok("mate", None, &changed).await, name);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_draft_beside_a_main_close_to_the_limit_is_listed_fetched_and_updated() {
+    let bridge = ViewRepo::serve(native().await).await;
+    let owner = owner();
+    let native = &bridge.native;
+    let main = [50, 51, 52].map(|seed| slabs::large(1200 * 1024, seed));
+    let files = [("/a", &main[0][..]), ("/b", &main[1]), ("/c", &main[2])];
+    native.push_files("private", &owner, &files).await;
+    native.start_request_id(&owner, "draft", "private").await;
+    bridge.clone_ok("private", Some(&owner), "work").await;
+    bridge.clone_ok("private", Some(&owner), "mate").await;
+    let refspec = "+HEAD:refs/requests/draft";
+    for seed in [60, 61, 62] {
+        let draft = slabs::large(900 * 1024, seed);
+        std::fs::write(bridge.dir("work").join("draft"), &draft).unwrap();
+        bridge.commit("work", &[], "Draft").await;
+        bridge.push_ok("work", &owner, "private", refspec).await;
+        let after = ViewRepo::serve(Native::of(restarted(bridge.state()))).await;
+        for server in [&bridge, &after] {
+            let listed = server.listed(Some(&owner), "private").await;
+            let url = server.url("private");
+            let every = "+refs/requests/*:refs/remotes/scope/*";
+            let fetch = ["fetch", "--quiet", &url, every];
+            bridge.ok("mate", Some(&owner), &fetch).await;
+            let fetched = bridge.ok("mate", None, &["rev-parse", "scope/draft"]).await;
+            assert_eq!(fetched, request_oid(&listed, "draft"));
+            let show = ["show", "scope/draft:draft"];
+            assert!(bridge.git("mate", None, &show).await.stdout == draft);
+        }
+    }
 }

@@ -1,5 +1,5 @@
 use super::{
-    MAIN_GIT_REF, MAX_EXPORT_BYTES, MAX_LINKED_BYTES, RequestTip,
+    MAIN_GIT_REF, MAX_EXPORT_BYTES, MAX_LINKED_BYTES, RequestTip, Room,
     blob_packs::{Packs, packed},
     plan::{self, PlannedRequest},
     refs_conflict, stack_depth, total_bytes,
@@ -12,7 +12,7 @@ use std::{
     sync::Arc,
 };
 
-const CONCURRENT_REQUEST_LOADS: usize = 8;
+pub(super) const CONCURRENT_REQUEST_LOADS: usize = 8;
 
 fn reserve(
     request: &PlannedRequest,
@@ -43,10 +43,16 @@ pub(super) struct Accepted<'a> {
     wanted: BTreeMap<ObjectId, u64>,
 }
 
+impl Accepted<'_> {
+    pub(super) fn bytes(&self) -> u64 {
+        total_bytes(self.wanted.values())
+    }
+}
+
 pub(super) async fn request_packs(
     state: &AppState,
     repo: &NativeRepo,
-    accepted: &[Accepted<'_>],
+    (accepted, at_once): (&[Accepted<'_>], usize),
 ) -> Vec<Result<Arc<Packs>, ApiError>> {
     let loads = accepted
         .iter()
@@ -56,7 +62,7 @@ pub(super) async fn request_packs(
         })
         .collect::<Vec<_>>();
     futures_util::stream::iter(loads)
-        .buffered(CONCURRENT_REQUEST_LOADS)
+        .buffered(at_once)
         .collect()
         .await
 }
@@ -68,10 +74,7 @@ pub(super) async fn accept_requests<'a>(
     requests: &'a [RequestTip],
 ) -> Result<(Vec<Accepted<'a>>, bool), ApiError> {
     let mut held = plan.sizes();
-    let limit = match total_bytes(held.values()) {
-        0..=MAX_EXPORT_BYTES => MAX_EXPORT_BYTES,
-        _ => MAX_LINKED_BYTES,
-    };
+    let main_fits = total_bytes(held.values()) <= MAX_EXPORT_BYTES;
     let mut crowded = false;
     let mut tips = requests.iter().collect::<Vec<_>>();
     tips.sort_by_cached_key(|tip| (stack_depth(tip, requests), tip.git_ref.clone()));
@@ -92,6 +95,10 @@ pub(super) async fn accept_requests<'a>(
         let Some(request) = plan::plan_request(state, repo, context, tip, parent.copied()).await?
         else {
             continue;
+        };
+        let limit = match main_fits && tip.room == Room::Shared {
+            true => MAX_EXPORT_BYTES,
+            false => MAX_LINKED_BYTES,
         };
         let Some(wanted) = reserve(&request, (&mut held, limit)) else {
             tracing::warn!(

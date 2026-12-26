@@ -371,6 +371,10 @@ async fn export_with_requests(
     match haves {
         None => git_export::list_refs(state, repo, tips).await,
         Some(haves) => {
+            let tips = tips
+                .into_iter()
+                .map(RequestTip::with_room_alone)
+                .collect::<Vec<_>>();
             git_export::export_recorded(state, repo, &tips, History::Recent(haves)).await
         }
     }
