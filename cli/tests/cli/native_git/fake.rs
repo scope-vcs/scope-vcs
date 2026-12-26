@@ -54,6 +54,7 @@ pub(super) struct Fake {
     pub(super) requests: Arc<Mutex<BTreeMap<String, Value>>>,
     visibility: Arc<Mutex<Value>>,
     pub(super) config: Arc<Mutex<Value>>,
+    pub(super) max_push_bytes: Arc<Mutex<Option<u64>>>,
     pub(super) seen: Arc<Mutex<Vec<String>>>,
     pub(super) reject_reparent: Arc<Mutex<bool>>,
     pub(super) fail_state: Arc<Mutex<bool>>,
@@ -82,10 +83,6 @@ fn config_json() -> Value {
         "files": {"default": "private", "rules": []},
         "history": {"rewrites": []},
     })
-}
-
-fn access() -> Value {
-    json!({"actor": "Owner", "view": "private", "can_push": true, "can_change_file_visibility": true, "can_manage_members": true, "can_delete_repo": true})
 }
 
 pub(super) fn summary(name: &str, base: Value, author: &str, view: &str) -> Value {
@@ -127,6 +124,11 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
 }
 
 impl Fake {
+    fn access(&self) -> Value {
+        let max_push_bytes = *self.max_push_bytes.lock().unwrap();
+        json!({"actor": "Owner", "view": "private", "can_push": true, "can_change_file_visibility": true, "can_manage_members": true, "can_delete_repo": true, "max_push_bytes": max_push_bytes})
+    }
+
     fn record(&self, entry: String) {
         self.seen.lock().unwrap().push(entry);
     }
@@ -325,7 +327,7 @@ async fn repository(State(fake): State<Fake>, headers: HeaderMap) -> Json<Value>
     Json(repository_response(json!({
         "vcs_backend": "native",
         "git_remote_url": format!("http://{host}/git/private/owner/repo"),
-        "access": access(),
+        "access": fake.access(),
     })))
 }
 
@@ -338,7 +340,7 @@ async fn repo_config(State(fake): State<Fake>) -> Json<Value> {
         "config": config,
         "config_hash": scope_domain::repo_config::repo_config_fingerprint(&parsed).unwrap(),
         "lifecycle_state": "Ready",
-        "access": access(),
+        "access": fake.access(),
         "head_oid": null,
         "vcs_backend": "native",
     }))
@@ -555,6 +557,7 @@ impl Native {
             requests: Arc::default(),
             visibility: Arc::default(),
             config: Arc::new(Mutex::new(config_json())),
+            max_push_bytes: Arc::default(),
             seen: Arc::default(),
             reject_reparent: Arc::default(),
             fail_state: Arc::default(),

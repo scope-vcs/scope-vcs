@@ -139,6 +139,8 @@ contract_types! {
         pub can_change_file_visibility: bool,
         pub can_manage_members: bool,
         pub can_delete_repo: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub max_push_bytes: Option<u64>,
     }
 
     pub struct RepoInitResponse {

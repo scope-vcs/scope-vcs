@@ -4,7 +4,7 @@ use scope_domain::views::ZoneId;
 use scope_vcs::{DeltaOp, ObjectId, UploadedObject, blob_id};
 use std::collections::BTreeMap;
 
-pub(super) const MAX_UPLOAD_BYTES: u64 = 48 * 1024 * 1024;
+pub(crate) const MAX_UPLOAD_BYTES: u64 = 48 * 1024 * 1024;
 
 #[derive(Default)]
 pub(super) struct Uploads(BTreeMap<ObjectId, Vec<u8>>);

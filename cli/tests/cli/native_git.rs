@@ -562,3 +562,37 @@ fn native_git_restack_conflicts_keep_the_recorded_base_until_they_finish() {
     assert!(!restacking.status.success(), "{restacking:?}");
     native.assert_native_only();
 }
+
+#[test]
+fn a_push_over_the_servers_limit_stops_before_anything_is_uploaded() {
+    let native = Native::start();
+    let work = native.checkout("work");
+    let limit = |bytes: Option<u64>| *native.fake.max_push_bytes.lock().unwrap() = bytes;
+    let refused = |args: &[&str]| {
+        native.fake.seen.lock().unwrap().clear();
+        let failed = scope_json_error(native.command(&work).arg("--json").args(args));
+        assert_eq!(failed["code"], "payload_too_large", "{failed}");
+        assert!(failed["message"].as_str().unwrap().contains("big.txt"));
+        let seen = native.fake.seen.lock().unwrap();
+        let wrote = |entry: &String| entry == "push" || entry.starts_with("POST");
+        assert!(!seen.iter().any(wrote), "{seen:?}");
+    };
+    limit(Some(1000));
+    fs::write(work.join("copy.txt"), "a".repeat(1000)).unwrap();
+    commit(&work, "same.txt", &"a".repeat(1000));
+    native.scope(&work, ["push", "--main", "--no-review"]);
+
+    commit(&work, "big.txt", &"b".repeat(1001));
+    refused(&["push", "--main", "--no-review"]);
+    run_git(&work, ["switch", "--quiet", "-c", "topic"]);
+    refused(&["request", "start", "topic", "--current-branch"]);
+
+    limit(Some(1001));
+    native.scope(&work, ["request", "start", "topic", "--current-branch"]);
+    let head = commit(&work, "more.txt", "more\n");
+    refused(&["request", "push"]);
+    limit(None);
+    native.scope(&work, ["request", "push"]);
+    native.scope(&work, ["push", "--main", "--no-review"]);
+    assert_eq!(native.remote_ref("refs/heads/main").unwrap(), head);
+}

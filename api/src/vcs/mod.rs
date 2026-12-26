@@ -79,6 +79,7 @@ tokio::task_local! {
 
 pub(crate) use git_export::{BlobPacks, GIT_EXPORT_DIR, TipIndex};
 pub(crate) use merge::{MainMerge, merge_onto_main};
+pub(crate) use objects::MAX_UPLOAD_BYTES;
 pub(crate) use requests::{child_facts as stack_child_facts, current_policy};
 pub(crate) use slab_reads::SlabReads;
 
