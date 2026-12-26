@@ -55,14 +55,14 @@ pub(crate) async fn checks_view(
     if !needs_refresh(request, &view) {
         return Ok(view);
     }
-    let flight = state.check_refreshes.slot(repo, request);
+    let flight = state.check_refreshes.slot(request);
     let _flight = flight.lock().await;
     Box::pin(refresh_checks(state, repo, request)).await?;
     recorded_checks_view(state, request).await
 }
 
 pub(crate) fn refresh_checks_in_background(state: &AppState, repo: &RepoRecord, request: &Request) {
-    let Ok(flight) = state.check_refreshes.slot(repo, request).try_lock_owned() else {
+    let Ok(flight) = state.check_refreshes.slot(request).try_lock_owned() else {
         return;
     };
     let (state, repo, request) = (state.clone(), repo.clone(), request.clone());

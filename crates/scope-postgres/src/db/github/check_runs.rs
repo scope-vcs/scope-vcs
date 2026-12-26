@@ -75,6 +75,27 @@ impl RequestStore {
         row.u64("started_reads", "GitHub check read")
     }
 
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "start_old_github_check_read"))]
+    pub async fn start_old_github_check_read(
+        &self,
+        commit: &GitHubCheckCommit,
+        started_by_unix: u64,
+    ) -> Result<Option<u64>, PostgresError> {
+        let mut values = commit.key_values()?;
+        values.push(started_by_unix.to_i64("GitHub check read time")?.into());
+        self.db
+            .pg_one(
+                "UPDATE scope_github_check_refreshes SET started_reads = started_reads + 1
+                  WHERE repo_id = $1 AND github_repository_id = $2 AND commit_oid = $3
+                    AND started_reads = applied_read AND applied_read_started_at_unix <= $4
+                 RETURNING started_reads",
+                values,
+            )
+            .await?
+            .map(|row| row.u64("started_reads", "GitHub check read"))
+            .transpose()
+    }
+
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "apply_github_check_read"))]
     pub async fn apply_github_check_read(
         &self,

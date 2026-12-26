@@ -22,8 +22,8 @@ use scope_domain::{
     requests::{
         AuthorRecord, GitHubBranch, GitHubPullRequest, GitHubPullRequestStatus,
         GitHubPullRequestStatusState, GitHubPushStatus, RequestCheck, RequestCheckEvaluationState,
-        RequestCheckResults, RequestCheckReviewer, RequestMergeSubject, RequestViewer,
-        request_actor_role, request_checks_message, request_list_mergeability,
+        RequestCheckResults, RequestCheckReviewer, RequestViewer, request_actor_role,
+        request_checks_message,
     },
 };
 use scope_postgres::db::GitHubWorkflowRunReference;
@@ -112,15 +112,7 @@ pub(crate) fn snapshot_response(
     let evaluation = &snapshot.evaluation;
     let results = &snapshot.results;
     let outcome = snapshot.checks_outcome();
-    let decision = request_list_mergeability(
-        RequestMergeSubject::new(request, &snapshot.view_mains)
-            .checked_against(&snapshot.main_check),
-        &viewer,
-        views,
-        outcome,
-        snapshot.reviews_outcome(),
-        snapshot.repository.record.lifecycle_state,
-    );
+    let decision = super::request_state::mergeability(snapshot, &viewer);
     let mergeability = RequestMains {
         viewer_main_oid: snapshot.current_main_oid.as_deref(),
         view_mains: &snapshot.view_mains,

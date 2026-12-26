@@ -17,7 +17,7 @@ use std::{
     collections::HashMap,
     sync::{
         Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -80,6 +80,8 @@ pub(super) struct FakeGitHub {
     collaborator_permissions: Mutex<HashMap<String, Option<(&'static str, u64)>>>,
     pub(super) permission_reads: AtomicUsize,
     pub(super) pulls: pulls::FakePulls,
+    pub(super) check_run_answers: tokio::sync::RwLock<()>,
+    pub(super) check_runs_unavailable: AtomicBool,
     git_root: GitRoot,
 }
 
@@ -393,6 +395,10 @@ async fn check_runs(h: Hit) -> Response {
     assert_eq!(h.bearer(), format!("installation-token-{INSTALLATION_ID}"));
     assert_eq!(h.query["filter"], "all");
     h.fake.check_run_reads.fetch_add(1, Ordering::SeqCst);
+    let _answer = h.fake.check_run_answers.read().await;
+    if h.fake.check_runs_unavailable.load(Ordering::SeqCst) {
+        return message(StatusCode::BAD_GATEWAY, "Server Error");
+    }
     let runs = h.first_page(|| {
         let runs = h.fake.check_runs.lock().unwrap();
         runs.get(&h.path["sha"]).cloned().unwrap_or_default()
