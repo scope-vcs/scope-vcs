@@ -1,13 +1,13 @@
 use super::{
-    ExportedRepo, RECENT_COMMITS, RequestTip,
-    anchored::{chain_of, export_onto, export_recorded, query, record_anchors},
+    ExportedRepo, History, RECENT_COMMITS, RequestTip,
+    anchored::{chain_of, export_recorded, query, record_anchors},
+    window::export_onto,
 };
 use crate::{
     error::ApiError,
     state::AppState,
     vcs::{access::NativeRepo, rebuild::ensure_current_policy},
 };
-use axum::http::StatusCode;
 use scope_postgres::db::NativeAnchorQuery;
 
 const MAX_HISTORY_COMMITS: usize = 4096;
@@ -26,7 +26,7 @@ pub(in crate::vcs) async fn export_full_history(
             return Ok(exported);
         }
     }
-    export_recorded(state, repo, tips, Some(haves)).await
+    export_recorded(state, repo, tips, History::Recent(haves)).await
 }
 
 async fn longest_history(
@@ -51,17 +51,18 @@ async fn longest_history(
         if chain.len() <= RECENT_COMMITS {
             return Ok(None);
         }
-        match export_onto(state, repo, target, (tips, &found)).await {
-            Ok(Some(exported))
-                if [chain.first(), chain.last()]
-                    .into_iter()
-                    .flatten()
-                    .all(|end| exported.commit_seqs.contains_key(&end.commit.oid)) =>
+        let request = (tips, &found, History::Recent(&[]));
+        match export_onto(state, repo, target, request).await? {
+            Some(exported)
+                if exported.shortened
+                    || [chain.first(), chain.last()]
+                        .into_iter()
+                        .flatten()
+                        .all(|end| exported.commit_seqs.contains_key(&end.commit.oid)) =>
             {
                 return Ok(Some(exported));
             }
-            Err(error) if error.status() != StatusCode::PAYLOAD_TOO_LARGE => return Err(error),
-            Ok(_) | Err(_) => {
+            _ => {
                 tracing::warn!(
                     view = %repo.view,
                     commits = chain.len(),

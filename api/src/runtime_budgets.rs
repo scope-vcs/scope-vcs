@@ -2,14 +2,16 @@ use crate::{
     config::{MAX_RECEIVE_PACK_BYTES, parse_positive_usize_env, parse_usize_env},
     error::ApiError,
     git::GitTransferLimits,
+    vcs::keyed_locks::KeyedLocks,
 };
 use std::{
     convert::Infallible,
     sync::{Arc, OnceLock},
     time::Duration,
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedMutexGuard, OwnedSemaphorePermit, Semaphore};
 
+const LONG_HISTORY_CONCURRENCY: usize = 2;
 const SLOWEST_COMPLETING_TRANSFER_BYTES_PER_SEC: usize = 150 * 1024;
 const SLOWEST_COMPLETING_PACK_PROCESSING_BYTES_PER_SEC: usize = 2 * 1024 * 1024;
 
@@ -74,6 +76,8 @@ pub(crate) struct RuntimeBudgets {
     upload_pack: Arc<Semaphore>,
     native_vcs_write: Arc<Semaphore>,
     native_vcs_read: Arc<Semaphore>,
+    long_history: Arc<Semaphore>,
+    long_history_turns: KeyedLocks,
     config: RuntimeBudgetConfig,
 }
 
@@ -89,6 +93,8 @@ impl RuntimeBudgets {
             upload_pack: slots(config.upload_pack_concurrency),
             native_vcs_write: slots(config.native_vcs_write_concurrency),
             native_vcs_read: slots(config.native_vcs_read_concurrency),
+            long_history: slots(LONG_HISTORY_CONCURRENCY),
+            long_history_turns: KeyedLocks::default(),
             config,
         }
     }
@@ -113,6 +119,20 @@ impl RuntimeBudgets {
     pub(crate) async fn admit_native_vcs_read(&self) -> Result<RuntimePermit, ApiError> {
         self.admit(&self.native_vcs_read, "Native VCS object read")
             .await
+    }
+
+    pub(crate) async fn admit_long_history(&self, repo_id: &str) -> Result<LongHistory, ApiError> {
+        let turn = self.long_history_turns.get(repo_id).try_lock_owned();
+        let turn = turn.map_err(|_| {
+            ApiError::too_many_requests(
+                "another clone of this repository is catching up on a long history; retry later",
+            )
+        })?;
+        let permit = self.admit(&self.long_history, "Long Git history").await?;
+        Ok(LongHistory {
+            _permit: permit,
+            _turn: turn,
+        })
     }
 
     pub(crate) fn git_command_timeout(&self) -> Duration {
@@ -150,6 +170,11 @@ impl RuntimeBudgets {
             ApiError::too_many_requests(format!("{operation} capacity is exhausted; retry later"))
         })
     }
+}
+
+pub(crate) struct LongHistory {
+    _permit: RuntimePermit,
+    _turn: OwnedMutexGuard<()>,
 }
 
 pub(crate) struct RuntimePermit {

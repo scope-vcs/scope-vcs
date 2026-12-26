@@ -2,12 +2,12 @@ use super::access::NativeRepo;
 use crate::{
     error::ApiError,
     git::fetch_timing::{self, Phase},
+    runtime_budgets::LongHistory,
     state::AppState,
 };
-use blob_packs::{Packs, packed};
+use accepted::{Accepted, accept_requests, request_packs};
+use blob_packs::packed;
 use fast_import::{import_blobs, materialize};
-use futures_util::StreamExt as _;
-use plan::PlannedRequest;
 use scope_domain::{policy::ScopePath, views::ZoneId};
 use scope_postgres::db::{GitHubMergeParents, NativeExportSnapshot, NativeRequestRevision};
 use scope_vcs::{ObjectId, ZoneEntry};
@@ -17,6 +17,7 @@ use std::{
     sync::Arc,
 };
 
+mod accepted;
 mod anchored;
 mod blob_packs;
 mod fast_import;
@@ -25,6 +26,7 @@ mod plan;
 mod pushed;
 mod release;
 mod tip_index;
+mod window;
 
 pub(crate) use anchored::{PushListing, RECENT_COMMITS};
 pub(crate) use anchored::{export_anchored, record_anchors};
@@ -38,14 +40,15 @@ pub(super) use pushed::remember_pushed;
 pub(crate) use pushed::{PushedTree, pushed_tree};
 pub(super) use release::prepare_main;
 pub(crate) use tip_index::TipIndex;
+pub(crate) use window::History;
 
 const MAX_EXPORT_CHANGES: usize = 256;
 pub(crate) const MAIN_GIT_REF: &str = "refs/heads/main";
 pub(crate) const REQUEST_GIT_REF_PREFIX: &str = "refs/requests/";
-const MAX_EXPORT_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_EXPORT_BYTES: u64 = if cfg!(test) { 4 } else { 256 } * 1024 * 1024;
+const MAX_LINKED_BYTES: u64 = 2 * MAX_EXPORT_BYTES;
 const SNAPSHOT_MESSAGE: &str = "Scope snapshot\n";
 const BARE_REPO: &str = "repo.git";
-const CONCURRENT_REQUEST_LOADS: usize = 8;
 
 pub(crate) type ZoneSeqs = BTreeMap<ZoneId, u64>;
 type Tree = BTreeMap<ScopePath, ZoneEntry>;
@@ -116,6 +119,7 @@ pub(crate) struct Anchors {
     roots: Vec<MainAnchor>,
     chain: Chain,
     exact: Chain,
+    reach: window::Reach,
 }
 
 impl RequestTip {
@@ -164,6 +168,7 @@ impl RequestTip {
 
 pub(crate) struct ExportedRepo {
     _dir: tempfile::TempDir,
+    _long_history: Option<Arc<LongHistory>>,
     repo: PathBuf,
     pub(crate) zone_heads: ZoneSeqs,
     pub(crate) head_repo_seq: u64,
@@ -174,6 +179,7 @@ pub(crate) struct ExportedRepo {
     invalid: Vec<InvalidAnchor>,
     rerooted: bool,
     pub(crate) lacks_older_commits: bool,
+    pub(crate) shortened: bool,
 }
 
 impl ExportedRepo {
@@ -334,6 +340,7 @@ struct Plan {
     main_tip: Option<usize>,
     states: Vec<(ZoneSeqs, u64, Option<usize>)>,
     request_tips: Vec<(String, usize)>,
+    shortened: bool,
 }
 
 impl Plan {
@@ -393,53 +400,6 @@ fn total_bytes<'a>(sizes: impl IntoIterator<Item = &'a u64>) -> u64 {
         .fold(0_u64, |total, size| total.saturating_add(*size))
 }
 
-fn reserve(
-    request: &PlannedRequest,
-    held: &mut BTreeMap<ObjectId, u64>,
-) -> Option<BTreeMap<ObjectId, u64>> {
-    let mut wanted = request.sizes();
-    wanted.retain(|id, _| !held.contains_key(id));
-    let extra = request
-        .blobs
-        .iter()
-        .map(|(id, bytes)| (*id, bytes.len() as u64))
-        .filter(|(id, _)| !held.contains_key(id));
-    let added = wanted
-        .iter()
-        .map(|(id, size)| (*id, *size))
-        .chain(extra)
-        .collect::<BTreeMap<_, _>>();
-    if total_bytes(held.values()).saturating_add(total_bytes(added.values())) > MAX_EXPORT_BYTES {
-        return None;
-    }
-    held.extend(added);
-    Some(wanted)
-}
-
-struct Accepted<'a> {
-    tip: &'a RequestTip,
-    request: PlannedRequest,
-    wanted: BTreeMap<ObjectId, u64>,
-}
-
-async fn request_packs(
-    state: &AppState,
-    repo: &NativeRepo,
-    accepted: &[Accepted<'_>],
-) -> Vec<Result<Arc<Packs>, ApiError>> {
-    let loads = accepted
-        .iter()
-        .map(|accepted| {
-            let request_id = Some(accepted.tip.revision.request_id.as_str());
-            packed(state, repo, request_id, accepted.wanted.clone())
-        })
-        .collect::<Vec<_>>();
-    futures_util::stream::iter(loads)
-        .buffered(CONCURRENT_REQUEST_LOADS)
-        .collect()
-        .await
-}
-
 async fn credit_authors(state: &AppState, plan: &mut Plan) -> Result<(), ApiError> {
     let ids = plan
         .commits
@@ -463,8 +423,9 @@ async fn plan_main_of(
     anchors: &Anchors,
 ) -> Result<(NativeExportSnapshot, Plan), ApiError> {
     let store = state.metadata.native_vcs();
-    if let Some(replayed) = plan::replay_published(state, repo, anchors).await? {
-        return Ok(replayed);
+    if let Some((snapshot, plan)) = plan::replay_published(state, repo, anchors).await? {
+        let plan = window::fitted(repo, &snapshot, (plan, anchors))?;
+        return Ok((snapshot, plan));
     }
     let snapshot = store
         .export_snapshot(&repo.repo_id, &repo.zones, MAX_EXPORT_CHANGES)
@@ -477,6 +438,7 @@ async fn plan_main_of(
         }
         None => plan::plan_main(repo, &snapshot),
     };
+    let plan = window::fitted(repo, &snapshot, (plan, anchors))?;
     Ok((snapshot, plan))
 }
 
@@ -520,47 +482,32 @@ async fn export(
         .iter()
         .map(|(zone, export)| (zone.clone(), export.head.head_seq))
         .collect::<ZoneSeqs>();
-    let mut held = plan.sizes();
-    if total_bytes(held.values()) > MAX_EXPORT_BYTES {
-        return Err(too_large());
-    }
-    let main = packed(state, &repo, None, held.clone()).await?;
-    let mut tips = requests.iter().collect::<Vec<_>>();
-    tips.sort_by_cached_key(|tip| (stack_depth(tip, requests), tip.git_ref.clone()));
-    let mut refs = BTreeSet::from([MAIN_GIT_REF]);
-    let mut parents = BTreeMap::<&str, &RequestTip>::new();
-    let mut accepted = Vec::new();
     let mut trees = plan::BaseTrees::default();
-    for tip in tips {
-        let git_ref = tip.git_ref.as_str();
-        if refs.iter().any(|kept| refs_conflict(kept, git_ref)) {
-            tracing::warn!(
-                git_ref,
-                "skipping a Git request ref that collides with another ref"
-            );
-            continue;
-        }
-        let parent = tip.parent.as_deref().and_then(|id| parents.get(id));
+    let context = (&plan, &snapshot, anchors, &mut trees);
+    let (mut accepted, mut crowded) = accept_requests(state, &repo, context, requests).await?;
+    let over_limit = plan.shortened || total_bytes(plan.sizes().values()) > MAX_EXPORT_BYTES;
+    if crowded && over_limit && window::making_room(&mut plan, anchors) {
         let context = (&plan, &snapshot, anchors, &mut trees);
-        let Some(request) = plan::plan_request(state, &repo, context, tip, parent.copied()).await?
-        else {
-            continue;
-        };
-        let Some(wanted) = reserve(&request, &mut held) else {
-            tracing::warn!(
-                git_ref,
-                "skipping a Git request ref that would exceed the export size limit"
-            );
-            continue;
-        };
-        refs.insert(git_ref);
-        parents.insert(&tip.revision.request_id, tip);
-        accepted.push(Accepted {
-            tip,
-            request,
-            wanted,
-        });
+        (accepted, crowded) = accept_requests(state, &repo, context, requests).await?;
     }
+    if crowded && over_limit && matches!(anchors.reach, window::Reach::Since(_)) {
+        return Err(ApiError::payload_too_large(window::TOO_MUCH_AT_ONCE));
+    }
+    let sizes = plan.sizes();
+    let long_history = match total_bytes(sizes.values()) {
+        0..=MAX_EXPORT_BYTES => None,
+        _ => Some(Arc::new(
+            state
+                .runtime_budgets
+                .admit_long_history(&repo.repo_id)
+                .await?,
+        )),
+    };
+    let main = packed(state, &repo, None, (sizes, long_history.clone())).await?;
+    let parents = accepted
+        .iter()
+        .map(|accepted| accepted.tip.revision.request_id.as_str())
+        .collect::<BTreeSet<_>>();
     let loaded = request_packs(state, &repo, &accepted).await;
     fetch_timing::phase(Phase::Metadata);
     let mut available = main.oids().keys().copied().collect::<BTreeSet<_>>();
@@ -576,7 +523,7 @@ async fn export(
                 let orphaned = tip
                     .parent
                     .as_deref()
-                    .is_some_and(|id| parents.contains_key(id) && !planned_tips.contains_key(id));
+                    .is_some_and(|id| parents.contains(id) && !planned_tips.contains_key(id));
                 if orphaned || request.sizes().keys().any(|id| !available.contains(id)) {
                     tracing::warn!(
                         git_ref,
@@ -644,6 +591,7 @@ async fn export(
     Ok(ExportedRepo {
         repo: dir.path().join(BARE_REPO),
         _dir: dir,
+        _long_history: long_history,
         zone_heads,
         head_repo_seq: plan.states.last().map_or(0, |(_, repo_seq, _)| *repo_seq),
         ref_heads,
@@ -653,6 +601,7 @@ async fn export(
         invalid,
         rerooted: false,
         lacks_older_commits: plan.lacks_older_commits(),
+        shortened: plan.shortened,
     })
 }
 

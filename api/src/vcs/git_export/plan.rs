@@ -24,6 +24,12 @@ const MAX_REPLAY: NativeReplayLimits = NativeReplayLimits {
 };
 
 pub(super) type BaseTrees = BTreeMap<String, Option<Tree>>;
+pub(super) type Context<'a> = (
+    &'a Plan,
+    &'a NativeExportSnapshot,
+    &'a Anchors,
+    &'a mut BaseTrees,
+);
 
 enum Parent {
     Commit(Option<usize>),
@@ -136,7 +142,7 @@ fn apply(tree: &mut Tree, edits: &[Edit]) {
     }
 }
 
-fn snapshot_commit(git_ref: &str, tree: Tree) -> Planned {
+pub(super) fn snapshot_commit(git_ref: &str, tree: Tree) -> Planned {
     Planned {
         git_ref: git_ref.to_string(),
         parent: None,
@@ -434,7 +440,7 @@ pub(super) async fn tree_at(
 pub(super) async fn plan_request(
     state: &AppState,
     repo: &NativeRepo,
-    (plan, snapshot, anchors, trees): (&Plan, &NativeExportSnapshot, &Anchors, &mut BaseTrees),
+    (plan, snapshot, anchors, trees): Context<'_>,
     tip: &RequestTip,
     stacked_on: Option<&RequestTip>,
 ) -> Result<Option<PlannedRequest>, ApiError> {

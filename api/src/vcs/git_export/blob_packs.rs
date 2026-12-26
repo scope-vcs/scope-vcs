@@ -1,4 +1,7 @@
-use super::{BARE_REPO, Blobs, GIT_EXPORT_DIR, MAX_EXPORT_BYTES, fast_import, private_temp_dir};
+use super::{
+    BARE_REPO, Blobs, GIT_EXPORT_DIR, MAX_EXPORT_BYTES, MAX_LINKED_BYTES, fast_import,
+    private_temp_dir, window::batches,
+};
 use crate::{
     error::ApiError,
     git::{
@@ -6,6 +9,7 @@ use crate::{
         fetch_timing::{self, Phase},
         run_blocking,
     },
+    runtime_budgets::LongHistory,
     state::AppState,
     vcs::{access::NativeRepo, storage},
 };
@@ -109,7 +113,7 @@ impl Packs {
         oids.extend(fast_import::import_blobs(&repo, blobs, timeout)?);
         let packs = Self::of(dir, oids)?;
         let split = self.count == 0 && packs.count > 1;
-        if !split && packs.count <= MAX_PACKS {
+        if !split && packs.count <= MAX_PACKS && packs.bytes <= MAX_LINKED_BYTES {
             return Ok(packs);
         }
         Ok(packs
@@ -475,7 +479,7 @@ pub(super) async fn packed(
     state: &AppState,
     repo: &NativeRepo,
     request_id: Option<&str>,
-    wanted: BTreeMap<ObjectId, u64>,
+    (wanted, long_history): (BTreeMap<ObjectId, u64>, Option<Arc<LongHistory>>),
 ) -> Result<Arc<Packs>, ApiError> {
     if wanted.is_empty() {
         return Ok(Arc::default());
@@ -495,7 +499,10 @@ pub(super) async fn packed(
     }
     let (state, repo) = (state.clone(), repo.clone());
     let filling = async move {
-        let _filling = fill.lock().await;
+        let _filling = match long_history {
+            Some(_) => None,
+            None => Some(fill.lock().await),
+        };
         let _slot = state
             .blob_packs
             .fills
@@ -519,7 +526,9 @@ pub(super) async fn packed(
             return Ok(packs);
         }
         let packs = filled(&state, &repo, packs, (wanted, published_only), None).await?;
-        state.blob_packs.publish(&scope, &packs);
+        if long_history.is_none() {
+            state.blob_packs.publish(&scope, &packs);
+        }
         Ok(packs)
     };
     tokio::spawn(fetch_timing::inherit(filling).in_current_span())
@@ -550,32 +559,35 @@ pub(super) async fn prepare(
 async fn filled(
     state: &AppState,
     repo: &NativeRepo,
-    packs: Arc<Packs>,
+    mut packs: Arc<Packs>,
     (wanted, published_only): (BTreeMap<ObjectId, u64>, bool),
     deadline: Option<Instant>,
 ) -> Result<Arc<Packs>, ApiError> {
     let missing = wanted
-        .keys()
-        .filter(|id| !packs.oids.contains_key(*id))
-        .copied()
-        .collect::<Vec<_>>();
+        .iter()
+        .filter(|(id, _)| !packs.oids.contains_key(*id));
+    let batches = batches(missing, MAX_EXPORT_BYTES);
+    let wanted = Arc::new(wanted);
     fetch_timing::path("full");
-    let blobs =
-        storage::load_objects(state, repo, &missing, MAX_EXPORT_BYTES, published_only).await?;
-    if let Some(lost) = missing.iter().find(|id| !blobs.contains_key(id)) {
-        return Err(ApiError::internal_message(format!(
-            "native object {lost} is missing from storage"
-        )));
+    for missing in batches {
+        let blobs =
+            storage::load_objects(state, repo, &missing, MAX_EXPORT_BYTES, published_only).await?;
+        if let Some(lost) = missing.iter().find(|id| !blobs.contains_key(id)) {
+            return Err(ApiError::internal_message(format!(
+                "native object {lost} is missing from storage"
+            )));
+        }
+        let root = state.data_dir.join(GIT_EXPORT_DIR);
+        let timeout = match deadline {
+            Some(deadline) => deadline.saturating_duration_since(Instant::now()) / 2,
+            None => state.runtime_budgets.git_command_timeout(),
+        };
+        let wanted = wanted.clone();
+        fetch_timing::phase(Phase::Materialize);
+        let extend = move || packs.extended(&root, blobs, &wanted, timeout).map(Arc::new);
+        packs = run_blocking(extend).await?;
+        fetch_timing::phase(Phase::Metadata);
     }
-    let root = state.data_dir.join(GIT_EXPORT_DIR);
-    let timeout = match deadline {
-        Some(deadline) => deadline.saturating_duration_since(Instant::now()) / 2,
-        None => state.runtime_budgets.git_command_timeout(),
-    };
-    fetch_timing::phase(Phase::Materialize);
-    let packs =
-        run_blocking(move || packs.extended(&root, blobs, &wanted, timeout).map(Arc::new)).await?;
-    fetch_timing::phase(Phase::Metadata);
     Ok(packs)
 }
 

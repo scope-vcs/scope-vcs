@@ -353,7 +353,7 @@ async fn settle(
             }
             (None, None) => {
                 return Err(ApiError::conflict(
-                    "request branches must be based on refs/heads/main",
+                    "request branches must start from a recent refs/heads/main commit; fetch, rebase onto refs/heads/main, then push again",
                 ));
             }
         };

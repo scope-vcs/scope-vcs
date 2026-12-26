@@ -190,3 +190,33 @@ async fn a_release_prepares_recent_repositories_once_and_leaves_only_encrypted_f
     let quiet = restarted(old);
     assert_eq!(quiet.prepare_for_release("fourth", limit).await, 0);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_release_prepares_only_what_fits_and_needs_no_turn_to_send_long_histories() {
+    let bridge = ViewRepo::serve(native().await).await;
+    let owner = owner();
+    for version in 0..8 {
+        let model = slabs::large(700 * 1024, version);
+        let files = [("/model", &model[..])];
+        bridge.native.push_files("private", &owner, &files).await;
+        bridge.remote_main("private", &owner).await;
+    }
+    let released = restarted(bridge.state());
+    let slots = &released.runtime_budgets;
+    let turn = slots.admit_long_history(TEST_REPO_ID).await.ok();
+    assert!(turn.is_some());
+    let written = || {
+        let files = files_on_disk(&released);
+        let sizes = files.iter().map(|path| path.metadata().unwrap().len());
+        sizes.sum::<u64>()
+    };
+    let before = written();
+    let limit = Duration::from_secs(30);
+    assert_eq!(released.prepare_for_release("large", limit).await, 1);
+    let prepared = written() - before;
+    assert!((1..=4 * 1024 * 1024).contains(&prepared), "{prepared}");
+    let idle = without_storage(&released).await;
+    idle.clone_ok("private", Some(&owner), "prepared").await;
+    let count = ["rev-list", "--count", "HEAD"];
+    assert_eq!(idle.ok("prepared", None, &count).await, "5");
+}
