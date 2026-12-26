@@ -34,6 +34,7 @@ pub(crate) fn repository_response(overrides: Value) -> Value {
 
 pub(crate) fn request_detail(request: Value) -> Value {
     serde_json::json!({
+        "author": {"id": request["author_user_id"], "handle": "owner"},
         "request": request,
         "links": {"resolves": [], "resolved_by": [], "close_named": null},
         "resolution_rollup": {"total": 0, "merged": 0, "open": 0},

@@ -1,7 +1,4 @@
-use super::{
-    Anchor, Blobs, Content, Edit, InvalidAnchor, Plan, Planned, SYSTEM_IDENTITY,
-    plan::existing_commit,
-};
+use super::{Anchor, Blobs, Content, Edit, InvalidAnchor, Plan, Planned, plan::existing_commit};
 use crate::{
     error::ApiError,
     git::command::{
@@ -10,7 +7,7 @@ use crate::{
     },
 };
 use flate2::{Compression, write::ZlibEncoder};
-use scope_domain::policy::ScopePath;
+use scope_domain::{git_commit::CommitText, policy::ScopePath};
 use scope_git_process::{ProcessLimits, run_with_stdin_reader};
 use scope_vcs::{ObjectId, ZoneEntry};
 use sha1::{Digest, Sha1};
@@ -42,25 +39,8 @@ pub(super) fn quote_path(path: &ScopePath) -> String {
     quoted
 }
 
-pub(super) fn git_identity(handle: &str) -> String {
-    let name = handle
-        .chars()
-        .filter(|character| {
-            !matches!(character, '<' | '>') && !character.is_control() && !character.is_whitespace()
-        })
-        .collect::<String>();
-    if name.is_empty() {
-        return SYSTEM_IDENTITY.to_string();
-    }
-    format!("{name} <{name}@users.noreply.scopevcs.com>")
-}
-
-fn commit_text(commit: &Planned) -> (String, i64, String) {
-    let mut message = commit.message.clone();
-    if !message.ends_with('\n') {
-        message.push('\n');
-    }
-    (git_identity(&commit.author), commit.time.max(0), message)
+fn commit_text(commit: &Planned) -> CommitText {
+    CommitText::new(&commit.author, commit.time, &commit.message)
 }
 
 fn commit_stream(
@@ -86,7 +66,11 @@ fn commit_stream(
         } else {
             commit.git_ref.clone()
         };
-        let (identity, time, message) = commit_text(commit);
+        let CommitText {
+            identity,
+            time,
+            message,
+        } = commit_text(commit);
         stream.push_str(&format!(
             "commit {git_ref}\nmark :{}\nauthor {identity} {time} +0000\ncommitter {identity} {time} +0000\ndata {}\n{message}",
             commit_mark(index),
@@ -372,10 +356,7 @@ fn existing_commits(repo: &Path, plan: &Plan) -> Result<BTreeMap<usize, String>,
 }
 
 pub(super) fn commit_anchor(commit: &Planned, parent: &str, tree: &str) -> Anchor {
-    let (identity, time, message) = commit_text(commit);
-    let object = format!(
-        "tree {tree}\nparent {parent}\nauthor {identity} {time} +0000\ncommitter {identity} {time} +0000\n\n{message}"
-    );
+    let object = commit_text(commit).object(parent, tree);
     let oid = hex::encode(Sha1::digest(loose_object("commit", object.as_bytes())));
     Anchor { oid, object }
 }

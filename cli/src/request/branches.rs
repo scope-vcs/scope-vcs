@@ -190,7 +190,7 @@ pub(super) fn push_request_branch(
         git_repo,
         api,
         &context,
-        &detail.request,
+        &detail,
         (&branch, &request_head_oid),
     )?;
     let recover = |stage, error| {

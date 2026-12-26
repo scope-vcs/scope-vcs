@@ -4,6 +4,7 @@ pub mod content_ref;
 pub mod dependency_analysis;
 pub mod dependency_graph;
 pub mod error;
+pub mod git_commit;
 pub mod git_oid;
 pub mod github;
 pub mod history;

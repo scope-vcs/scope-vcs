@@ -4,7 +4,7 @@ use std::{
     collections::BTreeSet,
     env,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 
 #[derive(Debug)]
@@ -164,6 +164,29 @@ pub(crate) fn git_line(repo: &Path, args: &[&str]) -> anyhow::Result<String> {
 
 pub(crate) fn tree_oid(repo: &Path, commit: &str) -> anyhow::Result<String> {
     git_line(repo, &["rev-parse", &format!("{commit}^{{tree}}")])
+}
+
+pub(crate) fn write_commit_object(repo: &Path, object: &str) -> anyhow::Result<String> {
+    use std::io::Write;
+    let mut child = Command::new("git")
+        .current_dir(repo)
+        .args(["hash-object", "-t", "commit", "-w", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("run git hash-object")?;
+    let written = child
+        .stdin
+        .take()
+        .context("open git hash-object input")?
+        .write_all(object.as_bytes());
+    let output = child.wait_with_output()?;
+    written?;
+    if !output.status.success() {
+        bail!("git hash-object refused a commit");
+    }
+    Ok(String::from_utf8(output.stdout)?.trim().to_string())
 }
 
 pub(crate) fn is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> anyhow::Result<bool> {

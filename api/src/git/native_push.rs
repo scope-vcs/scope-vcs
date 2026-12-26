@@ -8,7 +8,7 @@ use crate::{
 };
 use axum::body::{Body, BodyDataStream, Bytes};
 use futures_util::{StreamExt, stream};
-use scope_domain::policy::ScopePath;
+use scope_domain::{git_commit::pushed_message, policy::ScopePath};
 use scope_git_process::ProcessLimits;
 use scope_vcs::{DeltaOp, FileMode, UploadedObject, blob_id};
 use std::{
@@ -27,7 +27,6 @@ const REPLAY_CHUNK_BYTES: usize = 64 * 1024;
 const MISSING_OBJECTS: &str = "missing necessary objects";
 pub(super) const ZERO_OID: &str = "0000000000000000000000000000000000000000";
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-const DEFAULT_MESSAGE: &str = "Push from Git";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct RefUpdate {
@@ -518,11 +517,8 @@ pub(super) fn read_change(
         (None, MAX_MESSAGE_BYTES + MAX_OID_BYTES),
         timeout,
     )?)?)?;
-    let message = match message.trim_end() {
-        "" => DEFAULT_MESSAGE,
-        message => message,
-    };
-    read_files(repo, (old, new), message.to_string(), timeout)
+    let message = pushed_message(&message).to_string();
+    read_files(repo, (old, new), message, timeout)
 }
 
 pub(super) fn read_files(

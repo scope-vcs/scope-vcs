@@ -289,11 +289,29 @@ fn native_git_requests_push_to_request_refs_with_revision_guards() {
     assert_eq!(tree(&work, &first), tree(&native.bare(), &exported));
     assert_eq!(config(&work, "branch.feature.scopePushedLocal"), first);
     let second = commit(&work, "feature.txt", "two\n");
+    let downloads = native.downloads();
     native.scope(&work, ["request", "push"]);
+    assert_eq!(native.downloads(), downloads);
     let exported = native.remote_ref("refs/requests/feature").unwrap();
     assert_eq!(tree(&work, &second), tree(&native.bare(), &exported));
 
     let seed = native.dir("seed");
+    let main = commit(&seed, "upstream.txt", "upstream\n");
+    native.publish("seed", "HEAD:refs/heads/main");
+    commit(&work, "feature.txt", "two again\n");
+    native.scope(&work, ["request", "push"]);
+    assert_eq!(native.downloads(), downloads + 1);
+    assert_eq!(git_stdout(&work, ["rev-parse", "scope/main"]), main);
+
+    let mut requests = native.fake.requests.lock().unwrap();
+    requests.get_mut("feature").unwrap()["change"]["pushed_at_unix"] = json!(2);
+    drop(requests);
+    let unguessed = commit(&work, "feature.txt", "recorded at another time\n");
+    native.scope(&work, ["request", "push"]);
+    assert_eq!(native.downloads(), downloads + 2);
+    let exported = native.remote_ref("refs/requests/feature").unwrap();
+    assert_eq!(tree(&work, &unguessed), tree(&native.bare(), &exported));
+
     native.fetch_into(&seed, "refs/requests/feature");
     commit(&seed, "other.txt", "concurrent\n");
     native.publish("seed", "HEAD:refs/requests/feature");
@@ -308,6 +326,8 @@ fn native_git_requests_push_to_request_refs_with_revision_guards() {
         "{refused}"
     );
     assert_eq!(native.remote_ref("refs/requests/feature").unwrap(), theirs);
+    assert_eq!(native.downloads(), downloads + 3);
+    run_git(&work, ["fsck", "--full", "--strict", "--no-dangling"]);
     native.assert_native_only();
 }
 

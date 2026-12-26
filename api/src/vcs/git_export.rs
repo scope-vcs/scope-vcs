@@ -43,7 +43,6 @@ const MAX_EXPORT_CHANGES: usize = 256;
 pub(crate) const MAIN_GIT_REF: &str = "refs/heads/main";
 pub(crate) const REQUEST_GIT_REF_PREFIX: &str = "refs/requests/";
 const MAX_EXPORT_BYTES: u64 = 256 * 1024 * 1024;
-const SYSTEM_IDENTITY: &str = "Scope <noreply@scopevcs.com>";
 const SNAPSHOT_MESSAGE: &str = "Scope snapshot\n";
 const BARE_REPO: &str = "repo.git";
 const CONCURRENT_REQUEST_LOADS: usize = 8;
