@@ -57,7 +57,11 @@ pub(crate) async fn reopen_request(
             )
             .with_source(source),
         ),
-        AfterCommit::request_summary(&repo.incarnation(), RepoChangeReason::RequestReopened),
+        AfterCommit::request_change(
+            &repo.incarnation(),
+            &request.view,
+            RepoChangeReason::RequestReopened,
+        ),
     ]);
     crate::use_cases::request_auto_merge::after_auto_merges_stopped(state, stopped_auto_merges);
     crate::use_cases::request_checks::best_effort_evaluate_saved_head(

@@ -73,7 +73,8 @@ fn only_listed_reasons_skip_access_revalidation_and_unknown_reasons_revalidate()
     }
     assert!(affects_repository_access(
         &RepoChangeKind::RepositoryChanged {
-            reason: "repository-transferred".to_string()
+            reason: "repository-transferred".to_string(),
+            request_view: None,
         }
     ));
 }
@@ -130,6 +131,16 @@ fn request_state(repo_id: &str, request_id: &str, view: &str) -> RepoChangeEvent
     }
 }
 
+fn request_change(repo_id: &str, view: &str) -> RepoChangeEvent {
+    RepoChangeEvent {
+        kind: RepoChangeKind::RepositoryChanged {
+            reason: RepoChangeReason::RequestRevised.as_str().to_string(),
+            request_view: Some(ViewId::parse(view).unwrap().into()),
+        },
+        ..request_state(repo_id, "request", view)
+    }
+}
+
 fn replayed_request_ids(events: &[RepoChangeEvent]) -> Vec<String> {
     events
         .iter()
@@ -142,6 +153,13 @@ fn replayed_request_ids(events: &[RepoChangeEvent]) -> Vec<String> {
             } = &event.kind
             {
                 return format!("timeline@{through_position}");
+            }
+            if let RepoChangeKind::RepositoryChanged {
+                reason,
+                request_view: Some(view),
+            } = &event.kind
+            {
+                return format!("{reason}@{}", view.as_str());
             }
             format!("{:?}", event.kind)
         })
@@ -156,6 +174,9 @@ fn long_gap_replays_coalesced_changed_keys_instead_of_lagging() {
     recent.record(&request_state("repo", "req_a", "public"), 25_000);
     recent.record(&request_state("repo", "req_a", "private"), 30_000);
     recent.record(&request_state("other", "req_c", "private"), 30_500);
+    for view in ["private", "public", "private"] {
+        recent.record(&request_change("repo", view), 30_600);
+    }
     for position in 0..400 {
         recent.record(&timeline("repo", position), 31_000 + position);
     }
@@ -169,6 +190,8 @@ fn long_gap_replays_coalesced_changed_keys_instead_of_lagging() {
             "req_b@private",
             "req_a@public",
             "req_a@private",
+            "request-revised@public",
+            "request-revised@private",
             "timeline@399"
         ]
     );

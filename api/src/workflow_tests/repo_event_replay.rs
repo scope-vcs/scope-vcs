@@ -195,6 +195,16 @@ async fn a_reconnected_viewer_gets_exactly_what_their_open_stream_would_have_sho
             events.push(request_state(id, view_id));
             events.push(timeline(id, view_id, 1));
         }
+        for reason in [
+            RepoChangeReason::RequestRevised,
+            RepoChangeReason::RequestClosed,
+        ] {
+            let kind = RepoChangeKind::RepositoryChanged {
+                reason: reason.as_str().to_string(),
+                request_view: Some(view(view_id).into()),
+            };
+            events.push(repo_event(&test_repo_incarnation(), 0, kind));
+        }
         for id in ["req_media", "req_draft"] {
             for attachment_id in [published, unpublished, "attachment_missing"] {
                 events.push(attachment(id, attachment_id, view_id));
@@ -235,6 +245,7 @@ async fn a_reconnected_viewer_gets_exactly_what_their_open_stream_would_have_sho
             live.push(next_application_event(&mut open).await);
         }
         assert_eq!(replayed, live);
+        assert!(!live.concat().contains("request_view"), "{live:?}");
         assert!(
             live.last()
                 .is_some_and(|event| event.contains(r#""through_position":3"#)),

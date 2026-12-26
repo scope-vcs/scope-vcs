@@ -142,7 +142,13 @@ fn coalescing_key(kind: &RepoChangeKind) -> Option<String> {
         RepoChangeKind::GitHubWorkflowRunChanged { github_run_id } => {
             format!("workflow-run\0{github_run_id}")
         }
-        RepoChangeKind::RepositoryChanged { reason } => format!("repository\0{reason}"),
+        RepoChangeKind::RepositoryChanged {
+            reason,
+            request_view,
+        } => {
+            let view = request_view.as_ref().map_or("", |view| view.as_str());
+            format!("repository\0{reason}\0{view}")
+        }
         RepoChangeKind::RequestStateChanged { request_id, view } => {
             format!("request-state\0{request_id}\0{}", view.as_str())
         }

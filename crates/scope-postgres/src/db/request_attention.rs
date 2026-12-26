@@ -4,11 +4,14 @@ use super::{
     request_invitees::request_is_invitee,
 };
 use crate::error::PostgresError;
-use scope_domain::requests::{
-    ApplyRequestAttentionInput, Request, RequestAttention, RequestAttentionAction, RequestClaim,
-    RequestQueueClassification, RequestQueueFacts, apply_request_attention_action,
-    classify_request_queue_item, reactivate_author_attention_for_github_review,
-    reactivate_request_attention,
+use scope_domain::{
+    requests::{
+        ApplyRequestAttentionInput, Request, RequestAttention, RequestAttentionAction,
+        RequestClaim, RequestQueueClassification, RequestQueueFacts,
+        apply_request_attention_action, classify_request_queue_item,
+        reactivate_author_attention_for_github_review, reactivate_request_attention,
+    },
+    views::ViewId,
 };
 use sea_orm::{
     ColumnTrait, ConnectionTrait, EntityTrait, IntoActiveModel, QueryFilter, QuerySelect,
@@ -31,6 +34,7 @@ pub struct RequestAttentionResult {
     pub attention: RequestQueueClassification,
     pub claim: Option<RequestClaim>,
     pub activity_version: u64,
+    pub request_view: ViewId,
 }
 
 impl RequestStore {
@@ -91,6 +95,7 @@ impl RequestStore {
             attention: classification,
             claim: mutation.claim,
             activity_version: request.activity_version,
+            request_view: request.view,
         })
     }
 }

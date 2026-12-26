@@ -30,9 +30,14 @@ use scope_product_analytics::{EventSource, ProductEvent, ProductOperation, Reque
 fn summary_changed(
     state: &AppState,
     incarnation: &RepositoryIncarnation,
+    request: &Request,
     reason: RepoChangeReason,
 ) {
-    state.after_commit([AfterCommit::request_summary(incarnation, reason)]);
+    state.after_commit([AfterCommit::request_change(
+        incarnation,
+        &request.view,
+        reason,
+    )]);
 }
 
 #[tracing::instrument(skip_all, name = "use_case.request.start")]
@@ -63,7 +68,11 @@ pub(crate) async fn start_request(
             )
             .with_source(source),
         ),
-        AfterCommit::request_summary(incarnation, RepoChangeReason::RequestStarted),
+        AfterCommit::request_change(
+            incarnation,
+            &mutation.request.view,
+            RepoChangeReason::RequestStarted,
+        ),
     ]);
     Ok(mutation)
 }
@@ -79,7 +88,12 @@ pub(crate) async fn open_native_ask(
         .requests()
         .open_native_ask_request(command)
         .await?;
-    summary_changed(state, incarnation, RepoChangeReason::RequestStarted);
+    summary_changed(
+        state,
+        incarnation,
+        &mutation.request,
+        RepoChangeReason::RequestStarted,
+    );
     Ok(mutation)
 }
 
@@ -121,7 +135,11 @@ pub(crate) async fn submit_request(
             )
             .with_source(source),
         ),
-        AfterCommit::request_summary(&repo.incarnation(), RepoChangeReason::RequestSubmitted),
+        AfterCommit::request_change(
+            &repo.incarnation(),
+            &request.view,
+            RepoChangeReason::RequestSubmitted,
+        ),
         AfterCommit::Wake(Wakeup::GitHubPullRequests),
     ]);
     Ok(mutation)
@@ -184,7 +202,7 @@ pub(crate) async fn close_request(
             )
             .with_source(source),
         ),
-        AfterCommit::request_summary(&repo.incarnation(), reason),
+        AfterCommit::request_change(&repo.incarnation(), &request.view, reason),
     ]);
     crate::use_cases::request_auto_merge::after_auto_merges_stopped(state, stopped_auto_merges);
     Ok(mutation)
@@ -313,6 +331,7 @@ async fn saved(
     summary_changed(
         state,
         &repo.incarnation(),
+        &mutation.request,
         RepoChangeReason::RequestWorkChanged,
     );
     Ok(mutation)
@@ -327,6 +346,7 @@ pub(crate) async fn edit_request_identity(
     summary_changed(
         state,
         &repo.incarnation(),
+        &mutation.request,
         RepoChangeReason::RequestIdentityEdited,
     );
     Ok(mutation)
@@ -359,11 +379,10 @@ pub(crate) async fn add_request_invitee(
         .requests()
         .add_request_invitee(command)
         .await?;
-    summary_changed(
-        state,
+    state.after_commit([AfterCommit::request_summary(
         &repo.incarnation(),
         RepoChangeReason::RequestInviteeAdded,
-    );
+    )]);
     Ok(invitee)
 }
 
@@ -377,10 +396,9 @@ pub(crate) async fn remove_request_invitee(
         .requests()
         .remove_request_invitee(command)
         .await?;
-    summary_changed(
-        state,
+    state.after_commit([AfterCommit::request_summary(
         &repo.incarnation(),
         RepoChangeReason::RequestInviteeRemoved,
-    );
+    )]);
     Ok(invitee)
 }

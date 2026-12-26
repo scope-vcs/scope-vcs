@@ -9,8 +9,8 @@ use super::{
 use crate::db::{sql::IntColExt, sql::PgConnExt};
 use crate::error::PostgresError;
 use scope_domain::requests::{
-    AuthorizeRequestAutoMergeInput, CancelRequestAutoMergeInput, MergeGateInput, RequestActor,
-    RequestAutoMergeIntent, RequestAutoMergeMutation, RequestAutoMergeStopReason,
+    AuthorizeRequestAutoMergeInput, CancelRequestAutoMergeInput, MergeGateInput, Request,
+    RequestActor, RequestAutoMergeIntent, RequestAutoMergeMutation, RequestAutoMergeStopReason,
     RequestMergeSubject, RequestViewer, StoppedAutoMergeIntent, authorize_request_auto_merge,
     cancel_request_auto_merge, evaluate_merge_gate, request_auto_merge_readiness,
     request_checks_outcome, stop_request_auto_merge,
@@ -19,7 +19,7 @@ use sea_orm::{
     ActiveModelTrait,
     ActiveValue::Set,
     ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait, ExprTrait, IntoActiveModel,
-    QueryFilter, QueryOrder, QuerySelect, TransactionTrait,
+    QueryFilter, QueryOrder, QuerySelect, QueryTrait, TransactionTrait,
     sea_query::{Expr, Func, LockBehavior, LockType},
 };
 
@@ -377,6 +377,29 @@ pub(super) async fn make_auto_merge_due(
         [request_id.into()],
     )
     .await
+}
+
+pub(super) async fn requests_waiting_to_merge_for(
+    conn: &impl ConnectionTrait,
+    repo_id: &str,
+    actor_user_id: &str,
+) -> Result<Vec<Request>, PostgresError> {
+    use entities::request_auto_merge_intent::{ACTIVE, Column, Entity};
+    let active = Entity::find()
+        .select_only()
+        .column(Column::RequestId)
+        .filter(Column::RepoId.eq(repo_id))
+        .filter(Column::ActorUserId.eq(actor_user_id))
+        .filter(Column::Status.eq(ACTIVE))
+        .into_query();
+    entities::request::Entity::find()
+        .filter(entities::request::Column::Id.in_subquery(active))
+        .order_by_asc(entities::request::Column::Id)
+        .all(conn)
+        .await?
+        .into_iter()
+        .map(entities::request::Model::try_into_domain)
+        .collect()
 }
 
 pub(super) async fn stop_auto_merges_for_revoked_actor(

@@ -51,12 +51,16 @@ pub(crate) async fn create_request_rating(
                 &user.id,
                 &repo.record.incarnation_id,
                 &request.id,
-                request.view,
+                request.view.clone(),
                 rating.score,
             )
             .with_source(source),
         ),
-        AfterCommit::request_summary(&repo.incarnation(), RepoChangeReason::RequestRated),
+        AfterCommit::request_change(
+            &repo.incarnation(),
+            &request.view,
+            RepoChangeReason::RequestRated,
+        ),
     ]);
     let users = state
         .metadata

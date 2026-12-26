@@ -23,6 +23,7 @@ use scope_domain::{
         RepositoryMemberPermissions, normalize_repository_invite_email,
     },
     repository::{RepoRecord, RepositoryIncarnation, access::RepositoryAccessContext, repo_id},
+    requests::Request,
 };
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, TransactionTrait};
 use std::collections::BTreeMap;
@@ -196,7 +197,13 @@ impl RepositoryStore {
     pub async fn update_repository_member_permissions(
         &self,
         command: UpdateRepositoryMemberPermissionsCommand,
-    ) -> Result<RepositoryCollaborationMutation<RepositoryMember>, PostgresError> {
+    ) -> Result<
+        (
+            RepositoryCollaborationMutation<RepositoryMember>,
+            Vec<Request>,
+        ),
+        PostgresError,
+    > {
         let UpdateRepositoryMemberPermissionsCommand {
             owner,
             name,
@@ -205,16 +212,28 @@ impl RepositoryStore {
             permissions,
             now_unix,
         } = command;
-        mutate_collaboration(self, &owner, &name, |repo| {
-            update_repository_member_permissions(
-                repo,
-                &owner_user_id,
-                &member_user_id,
-                permissions,
-                now_unix,
-            )
-        })
-        .await
+        let tx = self.db.begin().await?;
+        let mut repo = lock_owned_collaboration(&tx, &owner, &name).await?;
+        let before = repo.clone();
+        let member = update_repository_member_permissions(
+            &mut repo,
+            &owner_user_id,
+            &member_user_id,
+            permissions,
+            now_unix,
+        )?;
+        save_collaboration_state(&tx, &before, &repo).await?;
+        let waiting_to_merge = super::request_auto_merge::requests_waiting_to_merge_for(
+            &tx,
+            &repo.record.id,
+            &member_user_id,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok((
+            RepositoryCollaborationMutation::committed(&repo.record, member),
+            waiting_to_merge,
+        ))
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "revoke_repository_invite"))]

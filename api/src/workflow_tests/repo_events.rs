@@ -1,3 +1,4 @@
+use super::request_auto_merge::{SECOND_HEAD, auto_merge_route, open_request_with_revision};
 use super::*;
 use crate::after_commit::AfterCommit;
 use crate::repo_events::{RepoChangeReason, repository_change_event};
@@ -258,6 +259,214 @@ async fn public_repo_stream_drops_private_request_identifiers() {
     assert!(visible.contains("req_public_stream"));
     assert!(visible.contains("discussion_open"));
     assert!(!visible.contains("req_private_stream"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_visitors_read_survives_an_invite_they_never_hear_about_but_not_a_push() {
+    let state = test_state_with_readme().await;
+    cache_test_jwks(&state);
+    let member = ("user_member", "member", "member@example.com");
+    add_test_member(&state, member, member_permissions(true, false)).await;
+    let member_id = scope_postgres::db::scope_user_id_for_auth_identity("clerk", "user_member");
+    let repositories = state.metadata.repositories();
+    let opened = async |viewer| {
+        let read = repositories.repository_read_access(TEST_REPO_OWNER, TEST_REPO_NAME, viewer);
+        let repo = read.await.unwrap().unwrap();
+        let main = repositories.repository_main_oid(&repo).await.unwrap();
+        (repo, main)
+    };
+    let visitor = opened(None).await;
+    let member = opened(Some(member_id.as_str())).await;
+    let continues = async |(repo, main): &(_, Option<String>)| {
+        let main_oid = repositories.repository_main_oid(repo).await;
+        let checked = repositories
+            .main_to_check_against(repo, main.as_deref())
+            .await;
+        [main_oid.is_ok(), checked.is_ok()]
+    };
+    assert_eq!(continues(&visitor).await, [true; 2]);
+    assert_eq!(continues(&member).await, [true; 2]);
+
+    let invite = serde_json::json!({
+        "email": "invitee@example.com",
+        "permissions": member_permissions(true, false),
+    });
+    state
+        .post("/v1/repos/owner/repo/invites", &bearer_header(), invite)
+        .ok()
+        .await;
+    assert_eq!(continues(&visitor).await, [true; 2]);
+    assert_eq!(continues(&member).await, [false; 2]);
+
+    seed_main(&state, "second", &[("/README.md", "changed")]).await;
+    assert_eq!(continues(&visitor).await, [false; 2]);
+}
+
+struct Visitor {
+    bearer: Option<String>,
+    stream: axum::body::BodyDataStream,
+    page: String,
+}
+
+impl Visitor {
+    async fn arrive(state: &AppState, bearer: Option<String>) -> Self {
+        Self {
+            stream: subscribe(state, bearer.as_deref()).await,
+            page: page(state, bearer.as_deref()).await,
+            bearer,
+        }
+    }
+
+    async fn hears(&mut self, state: &AppState, change: &str) -> bool {
+        let mut heard = Vec::new();
+        loop {
+            let event = next_application_event(&mut self.stream).await;
+            if event.contains("home-updated") {
+                break;
+            }
+            heard.push(event);
+        }
+        let page = page(state, self.bearer.as_deref()).await;
+        assert!(
+            page == self.page || !heard.is_empty(),
+            "{change} went unnoticed"
+        );
+        self.page = page;
+        !heard.is_empty()
+    }
+}
+
+async fn page(state: &AppState, bearer: Option<&str>) -> String {
+    let mut page = String::new();
+    for path in [
+        String::new(),
+        "/requests".to_string(),
+        "/requests/queue/bootstrap".to_string(),
+        "/requests/req_open/state".to_string(),
+        "/requests/req_open/auto-merge".to_string(),
+        "/requests/req_open/timeline".to_string(),
+        "/history".to_string(),
+        "/files".to_string(),
+    ] {
+        let read = state.get(format!("/v1/repos/owner/repo{path}"), bearer);
+        page += &read.ok().await.to_string();
+    }
+    page
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visitors_hear_of_every_change_to_their_page_and_of_no_private_one() {
+    let (state, revision) =
+        open_request_with_revision("req_open", test_owner_id(), view("public")).await;
+    let owner = bearer_header();
+    let member_subject = ("user_member", "member", "member@example.com");
+    let member = add_test_member(&state, member_subject, member_permissions(true, false)).await;
+    let member_id = scope_postgres::db::scope_user_id_for_auth_identity("clerk", "user_member");
+    let reader = bearer_header_for("user_reader", "reader@example.com");
+    let mut visitors = [
+        Visitor::arrive(&state, None).await,
+        Visitor::arrive(&state, Some(reader.clone())).await,
+    ];
+
+    let repo = "/v1/repos/owner/repo";
+    let open = &format!("{repo}/requests/req_open");
+    let permissions = |view: &str| serde_json::json!({"view": view, "can_push": true, "can_change_file_visibility": false});
+    let demotion = serde_json::json!({ "permissions": permissions("public") });
+    let promotion = serde_json::json!({ "permissions": permissions("private") });
+    let member_route = &format!("{repo}/members/{member_id}");
+    let secret = std::cell::RefCell::new(String::new());
+    let invite = std::cell::RefCell::new(String::new());
+    let title = |title: &str| serde_json::json!({ "title": title });
+
+    for (change, expected) in [
+        ("private request started", [false; 2]),
+        ("private request edited", [false; 2]),
+        ("private request deleted", [false; 2]),
+        ("public request edited", [true; 2]),
+        ("member demoted", [false; 2]),
+        ("member promoted", [false; 2]),
+        ("auto-merge enabled", [true; 2]),
+        ("member with auto-merge demoted", [true; 2]),
+        ("invite created", [false; 2]),
+        ("invite accepted", [false, true]),
+        ("member removed", [true; 2]),
+    ] {
+        let secret_route = format!("{repo}/requests/{}", secret.borrow());
+        match change {
+            "private request started" => {
+                *secret.borrow_mut() =
+                    super::requests::start_private_request(&state, "secret", None).await;
+            }
+            "private request edited" => {
+                state
+                    .patch(secret_route, &owner, title("Hidden plan"))
+                    .ok()
+                    .await;
+            }
+            "private request deleted" => {
+                state.delete(secret_route, &owner).ok().await;
+            }
+            "public request edited" => {
+                state.patch(open, &owner, title("Open plan")).ok().await;
+            }
+            "member demoted" | "member with auto-merge demoted" => {
+                state.patch(member_route, &owner, &demotion).ok().await;
+            }
+            "member promoted" => {
+                state.patch(member_route, &owner, &promotion).ok().await;
+            }
+            "auto-merge enabled" => {
+                let head = serde_json::json!({"expected_revision_id": revision, "expected_head_oid": SECOND_HEAD});
+                state
+                    .post(auto_merge_route("req_open"), &member, head)
+                    .ok()
+                    .await;
+            }
+            "invite created" => {
+                let body = serde_json::json!({"email": "reader@example.com", "permissions": permissions("private")});
+                let created = state
+                    .post(format!("{repo}/invites"), &owner, body)
+                    .ok()
+                    .await;
+                *invite.borrow_mut() = created["id"].as_str().unwrap().to_string();
+            }
+            "invite accepted" => {
+                let links = format!("{repo}/invites/{}/links", invite.borrow());
+                let link = state.post(links, &owner, None).ok().await;
+                let token = link["invite_url"]
+                    .as_str()
+                    .unwrap()
+                    .rsplit('/')
+                    .next()
+                    .unwrap()
+                    .to_string();
+                state
+                    .post(
+                        format!("/v1/repository-invites/{token}/accept"),
+                        &reader,
+                        None,
+                    )
+                    .ok()
+                    .await;
+            }
+            "member removed" => {
+                state.delete(member_route, &owner).ok().await;
+            }
+            other => panic!("{other}"),
+        }
+        state.after_commit([AfterCommit::home_invalidated(
+            &test_repo_incarnation(),
+            None,
+        )]);
+        for (visitor, expected) in visitors.iter_mut().zip(expected) {
+            let signed_in = visitor.bearer.is_some();
+            assert_eq!(
+                visitor.hears(&state, change).await,
+                expected,
+                "{change}, signed in: {signed_in}"
+            );
+        }
+    }
 }
 
 #[tokio::test]

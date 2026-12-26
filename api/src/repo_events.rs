@@ -46,6 +46,16 @@ macro_rules! repo_change_reasons {
                 }
             }
 
+            pub(crate) fn concerns_only_members(self) -> bool {
+                matches!(
+                    self,
+                    Self::InviteUpdated
+                        | Self::InviteRevoked
+                        | Self::MemberAdded
+                        | Self::MemberPermissionsChanged
+                )
+            }
+
             fn affects_request_visibility(self) -> bool {
                 match self {
                     $(Self::$reason => repo_change_reasons!(@flags $($flag)*).1),+
@@ -101,7 +111,7 @@ impl RepoChangeReason {
 pub(crate) fn affects_repository_access(kind: &RepoChangeKind) -> bool {
     match kind {
         RepoChangeKind::Lagged => true,
-        RepoChangeKind::RepositoryChanged { reason } => {
+        RepoChangeKind::RepositoryChanged { reason, .. } => {
             RepoChangeReason::parse(reason).is_none_or(RepoChangeReason::affects_repository_access)
         }
         RepoChangeKind::Synced { .. }
@@ -120,7 +130,7 @@ pub(crate) fn affects_repository_access(kind: &RepoChangeKind) -> bool {
 fn affects_request_visibility(kind: &RepoChangeKind) -> bool {
     match kind {
         RepoChangeKind::Lagged | RepoChangeKind::RequestStateChanged { .. } => true,
-        RepoChangeKind::RepositoryChanged { reason } => {
+        RepoChangeKind::RepositoryChanged { reason, .. } => {
             RepoChangeReason::parse(reason).is_none_or(RepoChangeReason::affects_request_visibility)
         }
         RepoChangeKind::Synced { .. }
@@ -449,6 +459,7 @@ pub(crate) fn repository_change_event(
     } else {
         RepoChangeKind::RepositoryChanged {
             reason: reason.as_str().to_string(),
+            request_view: None,
         }
     };
     repo_event(incarnation, version, kind)

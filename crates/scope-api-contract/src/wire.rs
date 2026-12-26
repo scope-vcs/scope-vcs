@@ -477,6 +477,9 @@ contract_types! {
         },
         RepositoryChanged {
             reason: String,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[cfg_attr(feature = "ts", ts(skip), schemars(skip))]
+            request_view: Option<ViewId>,
         },
         RequestStateChanged {
             request_id: String,
