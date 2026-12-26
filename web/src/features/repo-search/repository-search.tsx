@@ -2,18 +2,16 @@ import type { RepoParams } from '@/api/types'
 import type { RepoSummaryResponse } from '@/api/types.generated'
 import { Button } from '@/components/ui/button'
 import { isTypingTarget, overlayIsOpen } from '@/lib/keyboard-target'
-import { resourceErrorMessage, useCachedResource } from '@/lib/use-cached-resource'
+import { resourceErrorMessage } from '@/lib/use-cached-resource'
 import { useHydrated } from '@/lib/use-hydrated'
-import { loadRepoContent } from '@/routes/-repo-code-actions'
 import { useAuth } from '@clerk/tanstack-react-start'
 import * as Dialog from '@radix-ui/react-dialog'
 import { useLocation, useSearch } from '@tanstack/react-router'
 import { Search, X } from 'lucide-react'
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
-import { repoContentResource } from '../repo-detail/repo-content-cache'
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { useRepoScope } from '../repo-detail/repo-layout-context'
 import { parseRepositoryVersionSearch, repositoryVersion, repositoryVersionSearch } from '../repo-detail/repository-version'
-import { repoCodeCacheKeys, repoCodeRefreshVersion } from '../repo-detail/use-repo-code-resources'
+import { useRepoFileList } from '../repo-detail/use-repo-code-resources'
 import { useViewingAs } from '../repo-detail/use-viewing-as'
 import { QUEUE_SEARCH_LIMIT } from '../requests/workspace/use-request-queue'
 import { useRepositorySearch } from './repository-search-context'
@@ -157,22 +155,8 @@ function SearchPalette({ filter, initialQuery, input, params, repo }: SearchProp
   }, [search])
 
   const found = useRepositorySearchResults({ filter, params, query: settledQuery, repo, scope: settledQuery.length <= QUEUE_SEARCH_LIMIT ? scope : null, view })
-  const { owner, repo: repoName } = params
-  const loadFiles = useCallback(
-    (signal: AbortSignal) => loadRepoContent({
-      data: { owner, repo: repoName, view, ...repositoryVersionSearch(version) },
-      signal,
-    }),
-    [owner, repoName, version, view],
-  )
   const showFiles = filter === 'all' && repo.lifecycle_state === 'Ready'
-  const files = useCachedResource({
-    fallbackError: 'Repository files are unavailable.',
-    identity: showFiles ? repoCodeCacheKeys(repo, scope, view, null, version).contentIdentity : null,
-    load: loadFiles,
-    resource: repoContentResource,
-    version: repoCodeRefreshVersion(repo, version),
-  })
+  const files = useRepoFileList({ enabled: showFiles, params, repo, version })
   const pending = search !== settledQuery
   const { rows, total } = useMemo(() => repositorySearchRows({
     files: files.value?.files ?? [],

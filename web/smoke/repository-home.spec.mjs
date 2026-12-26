@@ -1,16 +1,19 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { serverFunctionName } from './server-functions-smoke.mjs'
+import { controlRepositoryEvents } from './repo-refresh-smoke.mjs'
 import { assertMobileFilesCollapsed, baseUrl, loadPagesInBrowser, repoPath, requestRepoPath, waitForClientHydration, withPage } from './browser-smoke.mjs'
 
 const viewport = { width: 1280, height: 900 }
 
 test('returning to Home reuses the layout, theme and visible content', async () => {
+  let listed
   await withPage(requestRepoPath, async page => {
+    await listed
     const reads = []
     page.on('request', request => {
       const name = serverFunctionName(request)
-      if (/^load(RepoHome|Theme|RepoContent|HistoryPage)_/.test(name)) reads.push(name)
+      if (/^load(RepoHome|Theme|RepoFileList|RepoFileSummary|HistoryPage)_/.test(name)) reads.push(name)
     })
     const primary = page.getByRole('navigation', { name: 'Primary' })
     const updates = page.getByRole('button', { name: 'Updates', exact: true })
@@ -26,7 +29,7 @@ test('returning to Home reuses the layout, theme and visible content', async () 
     await page.keyboard.press('Enter')
     await page.getByRole('option', { name: /Document release flow/ }).waitFor()
     assert.deepEqual(reads, [])
-  }, { viewport })
+  }, { viewport, prepare: page => { listed = page.waitForEvent('requestfinished', isFileList) } })
 })
 
 test('Home keeps the README, updates and source accessible from the overview', async () => {
@@ -56,6 +59,93 @@ test('Home keeps the README, updates and source accessible from the overview', a
     await page.locator('pre code').filter({ hasText: 'export function greet' }).waitFor()
   }, { viewport })
 })
+
+test('Home loads the file list once, after its own data, and not again for a push', async () => {
+  const log = []
+  let emit
+  let listed
+  await withPage(requestRepoPath, async page => {
+    await listed
+    const list = log.indexOf('start loadRepoFileList')
+    for (const name of ['loadRepoHome', 'loadRepoFileSummary', 'loadHistoryPage']) {
+      const finished = log.indexOf(`finish ${name}`)
+      assert.ok(finished !== -1 && finished < list, `${name} finishes before the file list starts`)
+    }
+    await Promise.all([
+      page.waitForResponse(response => serverFunctionName(response.request()).startsWith('loadRepoFileSummary_')),
+      emit({ RepositoryChanged: { reason: 'push-received' } }),
+    ])
+    await page.waitForLoadState('networkidle')
+    assert.equal(log.filter(entry => entry === 'start loadRepoFileList').length, 1)
+  }, { viewport, prepare: async page => {
+    await loadPagesInBrowser(page)
+    emit = await recordReads(page, log)
+    listed = page.waitForRequest(isFileList)
+  } })
+})
+
+test('Home leaves the file list alone when the visitor saves data', async () => {
+  const log = []
+  await withPage(requestRepoPath, async page => {
+    await page.waitForLoadState('networkidle')
+    assert.ok(log.includes('finish loadRepoFileSummary'))
+    assert.equal(log.includes('start loadRepoFileList'), false)
+  }, { viewport, prepare: async page => {
+    await loadPagesInBrowser(page)
+    await recordReads(page, log)
+    await page.addInitScript(() => Object.defineProperty(navigator, 'connection', { value: { saveData: true } }))
+  } })
+})
+
+test('a served Home page carries the file count without the file list', async () => {
+  const page = await (await fetch(`${baseUrl}${requestRepoPath}`)).text()
+  assert.match(page, /repoFileSummary/)
+  assert.doesNotMatch(page, /repoContent/)
+})
+
+test('leaving Home for Requests stops the early file list', async () => {
+  let held
+  await withPage(requestRepoPath, async page => {
+    const list = await held
+    await Promise.all([
+      page.waitForEvent('requestfailed', request => request === list),
+      page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: 'Requests' }).click(),
+    ])
+    await page.locator('main a[href*="/requests/req_"]').first().waitFor()
+  }, { viewport, settle: false, prepare: page => {
+    held = page.waitForRequest(isFileList)
+    return page.route('**/_serverFn/**', route => isFileList(route.request()) ? undefined : route.continue())
+  } })
+})
+
+test('Code opens after the early file list failed on Home', async () => {
+  let dropped = 0
+  await withPage(requestRepoPath, async page => {
+    await page.waitForLoadState('networkidle')
+    assert.equal(dropped, 1)
+    await page.locator('main a[href$="/code"]').first().evaluate(link => link.click())
+    await page.getByRole('tab', { name: 'README.md', exact: true }).waitFor()
+    assert.equal(await page.getByRole('button', { name: 'Retry', exact: true }).count(), 0)
+  }, { viewport, prepare: async page => {
+    await controlRepositoryEvents(page)
+    await page.route('**/_serverFn/**', route => {
+      if (dropped || !isFileList(route.request())) return route.continue()
+      dropped += 1
+      return route.abort()
+    })
+  } })
+})
+
+function isFileList(request) {
+  return serverFunctionName(request).startsWith('loadRepoFileList_')
+}
+
+function recordReads(page, log) {
+  const record = event => request => log.push(`${event} ${serverFunctionName(request).split('_')[0]}`)
+  page.on('request', record('start'))
+  page.on('requestfinished', record('finish'))
+  return controlRepositoryEvents(page)
+}
 
 test('Home loads the HTML preview on demand and keeps Clone on a narrow screen', async () => {
   await withPage(repoPath, async (page) => {

@@ -1,5 +1,5 @@
 import type { ViewId } from '@/api/types.generated'
-import type { RepoContent } from '@/api/types'
+import type { RepoContent, RepoFileSummary } from '@/api/types'
 import { createRepoResource, repoResourceKey } from './repo-resource'
 import { repositoryVersionKey, type RepositoryVersion } from './repository-version'
 
@@ -12,6 +12,11 @@ export const repoContentResource = createRepoResource<RepoContent>({
   maxEntries: 8,
   maxWeight: 8 * 1024 * 1024,
   weightOf: approximateContentBytes,
+})
+
+export const repoFileSummaryResource = createRepoResource<RepoFileSummary>({
+  name: 'repoFileSummary',
+  invalidatedBy: ['content'],
 })
 
 type RepoContentIdentity = {
@@ -29,7 +34,7 @@ export function repoContentCacheKey(identity: RepoContentIdentity) {
 
 function approximateContentBytes(content: RepoContent) {
   return content.clone_remote_url.length * 2 + content.files.reduce(
-    (bytes, file) => bytes + file.path.length * 2 + file.oid.length * 2 + 32,
+    (bytes, file) => bytes + file.path.length * 2 + 32,
     0,
   )
 }

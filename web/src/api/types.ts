@@ -82,7 +82,16 @@ export type ReviewFileDiff = Pick<
 
 export type RepoContent = {
   clone_remote_url: string
-  files: RepoFileResponse[]
+  files: RepoListedFile[]
+}
+
+export type RepoListedFile = Pick<RepoFileResponse, 'path' | 'label'>
+
+export type RepoFileListPayload = Omit<RepoContent, 'files'> & { packed_files: string }
+
+export type RepoFileSummary = {
+  file_count: number
+  landing_path: string | null
 }
 
 export type ReadableRepoSummary = RepoSummaryResponse & {

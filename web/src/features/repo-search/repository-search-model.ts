@@ -1,10 +1,10 @@
 import type {
   HistoryEntrySummaryResponse,
   HistoryFeed,
-  RepoFileResponse,
   RequestBacklogItemResponse,
   RequestQueueItemResponse,
 } from '../../api/types.generated'
+import type { RepoListedFile } from '../../api/types'
 import { displayRouteFilePath } from '../../lib/route-file'
 
 export type RepositorySearchFilter = 'all' | 'versions' | 'updates' | 'visibility' | 'requests'
@@ -70,7 +70,7 @@ export function repositorySearchRows({
   filter,
   limit,
 }: {
-  files: readonly RepoFileResponse[]
+  files: readonly RepoListedFile[]
   query: string
   results: RepositorySearchResults
   filter: RepositorySearchFilter

@@ -10,11 +10,9 @@ import { homeResource } from './repo-appearance-resources'
 import { repoResourceKey } from './repo-resource'
 import { fetchRepoResource } from './repo-resource-fetch'
 import type { RepoRouteContext } from './repo-route-context'
-import { preloadRepoCode } from './use-repo-code-resources'
+import { preloadRepoFileSummary } from './use-repo-code-resources'
 
 export const standardHome = parseHome('<scope-description/><scope-shortcuts/><scope-requests filter="needs-me"/><scope-updates/><a href="scope:requests">All requests</a><scope-readme/>')
-
-const MAIN = { kind: 'main' } as const
 
 export function homeIdentity(scope: string, view: string) {
   return repoResourceKey(scope, view)
@@ -28,7 +26,7 @@ export async function loadHomeLayout({ owner, repo }: RepoParams, shared: boolea
 
 export async function preloadRepoHome(
   params: RepoParams,
-  { live: { repo }, scope, view, viewerId }: RepoRouteContext,
+  { live: { repo }, scope, view, viewerId }: Pick<RepoRouteContext, 'live' | 'scope' | 'view' | 'viewerId'>,
   { preview, readmeOpen }: { preview: boolean; readmeOpen: boolean },
 ) {
   if (repo.lifecycle_state !== 'Ready') return
@@ -40,13 +38,13 @@ export async function preloadRepoHome(
     (signal) => loadHomeLayout(params, reader !== view, signal),
   ) ?? homeResource.peek(identity)
   const loads: Array<Promise<unknown>> = []
-  const code = (loadFile: boolean) => preloadRepoCode({ file: null, loadFile, params, repo, scope, version: MAIN, view })
+  const files = (loadReadme: boolean) => preloadRepoFileSummary({ loadReadme, params, repo, scope, view })
   const visit = (node: HomeElement | string) => {
     if (typeof node === 'string') return
     switch (node.tag) {
-      case 'scope-readme': loads.push(code(readmeOpen)); return
+      case 'scope-readme': loads.push(files(readmeOpen)); return
       case 'scope-files':
-      case 'scope-shortcuts': loads.push(code(false)); return
+      case 'scope-shortcuts': loads.push(files(false)); return
       case 'scope-requests':
         if (viewerId !== null || !node.filter) {
           loads.push(warmRequestQueue(requestQueueIdentity(scope, view), String(repo.change_version), requestQueueLoaders(params, view, null)))
