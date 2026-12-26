@@ -1,4 +1,4 @@
-import { type ReactNode, useMemo, useState } from 'react'
+import { memo, type ReactNode, useMemo, useState } from 'react'
 import { BlockSkeleton, TextSkeleton, type TextSkeletonLength } from '@/components/ui/skeleton'
 import { VisibilityBadge, VisibilityLegend } from '@/components/visibility-badge'
 import { cn } from '@/lib/utils'
@@ -70,7 +70,9 @@ export function FileSystemTreeSkeleton({
   )
 }
 
-export function FileSystemTree<TFile extends FileSystemTreeFileBase>({
+export const FileSystemTree = memo(FileSystemTreeContent) as typeof FileSystemTreeContent
+
+function FileSystemTreeContent<TFile extends FileSystemTreeFileBase>({
   expandFolders = false,
   files,
   folders,

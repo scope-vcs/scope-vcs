@@ -1,7 +1,6 @@
 import type { RequestSummaryResponse } from '@/api/types.generated'
 import { resourceErrorMessage } from '@/lib/use-cached-resource'
 import { reopenDiscussion, requestDiscussionThreadActions, resolveDiscussion } from '@/routes/-request-discussion-actions'
-import { useRepoLayout } from '@/features/repo-detail/repo-layout-context'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { mainScrollContainer } from '@/components/main-content'
@@ -30,6 +29,7 @@ import type {
   RequestDiscussion,
   RequestDiscussionView,
 } from './request-discussion-types'
+import { useRequestAttachments } from '../attachments/request-attachment-context'
 import { useRequestDiscussionReplies } from './use-request-discussion-replies'
 import {
   discussionAuthorName,
@@ -68,9 +68,9 @@ export const RequestDiscussionThread = memo(function RequestDiscussionThread({
   onRetryRoot?: (discussion: RequestDiscussionView) => Promise<boolean>
   params: { owner: string; repo: string; request_id: string }
 }) {
-  const { repo } = useRepoLayout()
+  const { isMaintainer } = useRequestAttachments()
   const canResolve = actor.id !== 'anonymous' && !discussion.pending && !['Closed', 'Merged'].includes(request.state) && (
-    repo.access.actor !== 'Public' ||
+    isMaintainer ||
     actor.id === discussionAuthorUserId(discussion.author) ||
     actor.id === request.author_user_id
   )

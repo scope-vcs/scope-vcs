@@ -1,12 +1,9 @@
 import { resourceErrorMessage } from '../../../lib/use-cached-resource'
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
-import { useAuth } from '@clerk/tanstack-react-start'
-import { useRepoLayout } from '../../repo-detail/repo-layout-context'
-import { repoResourceScope } from '../../repo-detail/repo-resource-scope'
 import { requestQueueResource } from '../workspace/request-queue-cache'
 import { repoResourceKey } from '../../repo-detail/repo-resource'
 import { runRequestContentSubmission } from '../attachments/request-attachment-drafts'
-import { useReplyDraftSubmission } from '../attachments/request-attachment-context'
+import { useReplyDraftSubmission, useRequestAttachments } from '../attachments/request-attachment-context'
 import {
   createRequestDiscussionReplyReads,
   openRequestDiscussionReplies,
@@ -61,9 +58,8 @@ export function useRequestDiscussionReplies({
   onPatch: (discussion: RequestDiscussion) => void
   params: { owner: string; repo: string; request_id: string }
 }) {
-  const { userId } = useAuth()
-  const { repo } = useRepoLayout()
-  const key = repoResourceKey(repoResourceScope(repo, actor.id), params.request_id, discussion.id)
+  const { accessScope } = useRequestAttachments()
+  const key = repoResourceKey(accessScope, params.request_id, discussion.id)
   const session = useMemo(() => openRequestDiscussionReplies(key), [key])
   const subscribe = useCallback((listener: () => void) => requestDiscussionRepliesResource.subscribe(key, listener), [key])
   const read = useCallback(() => requestDiscussionRepliesResource.peek(key) ?? session, [key, session])
@@ -156,7 +152,7 @@ export function useRequestDiscussionReplies({
       onExpandedChange(discussion.id, true)
       setQuotedReply(null)
       if (waitAfterReply) {
-        requestQueueResource.invalidateFor(repoResourceScope(repo, userId ?? null), [{ topic: 'requestList' }])
+        requestQueueResource.invalidateFor(accessScope, [{ topic: 'requestList' }])
       }
       return true
     } catch (error) {

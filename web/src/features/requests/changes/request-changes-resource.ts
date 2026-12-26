@@ -1,4 +1,5 @@
 import type { RequestComparisonMode, RequestRevisionListResponse } from '../../../api/types.generated'
+import { replaceEqualDeep } from '../../../lib/structural-sharing'
 import { affectsRequestKey, createRepoResource, repoResourceKey } from '../../repo-detail/repo-resource'
 
 export const requestChangesResource = createRepoResource<RequestRevisionListResponse>({
@@ -13,6 +14,10 @@ export const requestChangesResource = createRepoResource<RequestRevisionListResp
 export function requestChangesSelectionIdentity(scope: string, requestId: string, revision?: string, commit?: string, comparison?: RequestComparisonMode) {
   const query = requestChangesQuery({ comparison, commit, revision })
   return repoResourceKey(scope, requestId, query.revision_id ?? '', query.comparison, query.commit_oid ?? '')
+}
+
+export function keepUnchangedRevisions(identity: string | null, revisions: RequestRevisionListResponse) {
+  return identity ? replaceEqualDeep(requestChangesResource.peek(identity), revisions) : revisions
 }
 
 export function retainPinnedRequestChanges(

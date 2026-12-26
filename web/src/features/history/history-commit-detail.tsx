@@ -2,6 +2,8 @@ import { EmptyState, PanelState } from '@/components/empty-state'
 import { Entrance } from '@/components/entrance'
 import { FileSystemTree } from '@/components/file-system-tree'
 import { VisibilityBadge } from '@/components/visibility-badge'
+import { useStableCallback } from '@/lib/use-stable-callback'
+import type { CommitFileResponse } from '@/api/types.generated'
 import type { CommitDetailState } from '@/features/history/history-state'
 import { GitCommit, TriangleAlert } from 'lucide-react'
 import type { ReactNode } from 'react'
@@ -12,9 +14,22 @@ type CommitDetailPanelProps = Omit<ChangedFilesProps, 'onCloseDiff'> & {
   commitState: CommitDetailState
 }
 
+function commitFileMeta(file: CommitFileResponse) {
+  return (
+    <>
+      <abbr className="no-underline" title={file.kind}>{file.kind[0]}</abbr>
+      <VisibilityBadge compact visibility={file.label} />
+    </>
+  )
+}
+
 export function CommitDetailPanel(props: CommitDetailPanelProps) {
   const { commitContext, commitState, onSelectFile, selectedFilePath } = props
   const navigation = useChangedFileNavigation()
+  const selectFile = useStableCallback((file: CommitFileResponse) => {
+    onSelectFile(file.path)
+    navigation.setOpen(false)
+  })
   if (commitState.status === 'failed') {
     return (
       <PanelState tone="error">
@@ -58,17 +73,9 @@ export function CommitDetailPanel(props: CommitDetailPanelProps) {
                   key={commit.projected_id}
                   expandFolders
                   files={commit.files}
-                  renderFileMeta={(file) => (
-                    <>
-                      <abbr className="no-underline" title={file.kind}>{file.kind[0]}</abbr>
-                      <VisibilityBadge compact visibility={file.label} />
-                    </>
-                  )}
+                  renderFileMeta={commitFileMeta}
                   showVisibility={false}
-                  onSelectFile={(file) => {
-                    onSelectFile(file.path)
-                    navigation.setOpen(false)
-                  }}
+                  onSelectFile={selectFile}
                   selectedFilePath={selectedFilePath}
                 />
               </div>

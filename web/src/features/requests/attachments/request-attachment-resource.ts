@@ -6,6 +6,7 @@ import type {
 } from '@/api/types.generated'
 import { affectsRequestKey, createRepoResource, repoResourceKey, repoResourceKeyParts } from '../../repo-detail/repo-resource'
 import { perPage } from '../../../lib/page-state'
+import { replaceEqualDeep } from '../../../lib/structural-sharing'
 import { onViewerChange } from '../../../lib/viewer-state'
 import { repoResourceScopeOwner } from '../../repo-detail/repo-resource-scope'
 
@@ -58,6 +59,7 @@ export type RequestAttachmentLoaders = {
 }
 
 export async function loadRequestAttachmentValue(
+  identity: string,
   loaders: RequestAttachmentLoaders,
   params: RequestParams,
   signal?: AbortSignal,
@@ -66,11 +68,11 @@ export async function loadRequestAttachmentValue(
     loaders.list(params, signal),
     loaders.limits(params, signal),
   ])
-  return {
+  return replaceEqualDeep(requestAttachmentResource.peek(identity), {
     attachments: list.attachments,
     limits,
     mediaCacheKey: list.media_cache_key,
-  }
+  })
 }
 
 export function warmRequestAttachments(identity: string, load: (signal: AbortSignal) => Promise<RequestAttachmentResourceValue>) {

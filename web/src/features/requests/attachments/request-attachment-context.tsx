@@ -68,8 +68,8 @@ export function RequestAttachmentProvider({
     request_id: requestId,
   }), [live.repo.name, live.repo.owner_handle, requestId])
   const load = useCallback(
-    (signal: AbortSignal) => loadRequestAttachmentValue(actions, params, signal),
-    [actions, params],
+    (signal: AbortSignal) => loadRequestAttachmentValue(identity, actions, params, signal),
+    [actions, identity, params],
   )
   const resource = useCachedResource({
     fallbackError: 'Attachments could not be loaded.',

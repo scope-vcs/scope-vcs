@@ -8,6 +8,7 @@ import {
   waitForClientHydration,
   withPage,
 } from './browser-smoke.mjs'
+import { controlRepositoryEvents } from './repo-refresh-smoke.mjs'
 import { serverFunctionName } from './server-functions-smoke.mjs'
 
 test('public repository requests route is anonymously readable', async () => {
@@ -164,3 +165,47 @@ test('global search finds open asks by handle and by text', async () => {
     assert.equal(await firstRequest.getAttribute('href'), originalHref)
   })
 })
+
+for (const [page, path, component] of [
+  ['comments', `${requestRepoPath}/requests/req_demo_ready`, 'RequestDiscussionThread'],
+  ['changed files', `${requestRepoPath}/requests/req_demo_ready/changes`, 'FileSystemTreeNodeRow'],
+]) {
+  test(`activity elsewhere in the repository leaves a request's ${page} undrawn`, async () => {
+    let emit
+    await withPage(path, async (tab) => {
+      await tab.waitForFunction((name) => globalThis.__scopeDraws[name] > 0, component)
+      await tab.evaluate(() => { globalThis.__scopeDraws = {} })
+      await Promise.all([
+        tab.waitForResponse((response) => serverFunctionName(response.request()).startsWith('loadRequestState_')),
+        emit({ RepositoryChanged: { reason: 'request-identity-edited' } }),
+      ])
+      await tab.waitForLoadState('networkidle')
+      const draws = await tab.evaluate(() => globalThis.__scopeDraws)
+      assert.ok(draws.RepoLayoutProvider > 0, 'the event refreshed the page')
+      assert.equal(draws[component], undefined)
+    }, { prepare: async (tab) => {
+      await tab.addInitScript(countDraws)
+      emit = await controlRepositoryEvents(tab)
+    } })
+  })
+}
+
+function countDraws() {
+  const performedWork = 1
+  globalThis.__scopeDraws = {}
+  const count = (fiber) => {
+    for (let node = fiber; node; node = node.sibling) {
+      const name = node.type?.name ?? node.type?.type?.name
+      if (name && node !== node.alternate && node.flags & performedWork) globalThis.__scopeDraws[name] = (globalThis.__scopeDraws[name] ?? 0) + 1
+      if (node.child !== node.alternate?.child) count(node.child)
+    }
+  }
+  globalThis.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+    supportsFiber: true,
+    renderers: new Map(),
+    inject: () => 1,
+    onCommitFiberUnmount() {},
+    onPostCommitFiberRoot() {},
+    onCommitFiberRoot: (_renderer, root) => count(root.current),
+  }
+}

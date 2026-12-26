@@ -4,9 +4,12 @@ import { parseRepoParams } from '@/api/input-primitives'
 import type { RepoParams } from '@/api/types'
 import {
   acceptRepoSummary,
+  repoSummaryIdentity,
+  repoSummaryResource,
   type RepoSummaryLoadResult,
 } from '@/features/repo-detail/repo-summary-resource'
 import { fetchRepoResource, isRetryableRepoError } from '@/features/repo-detail/repo-resource-fetch'
+import { replaceEqualDeep } from '@/lib/structural-sharing'
 import { notFound } from '@tanstack/react-router'
 import { createServerFn } from '@tanstack/react-start'
 
@@ -32,5 +35,6 @@ const loadRepoLiveState = createServerFn({ method: 'GET' })
   })
 
 export async function loadRepoSummaryState({ owner, repo }: RepoParams, signal: AbortSignal) {
-  return acceptRepoSummary(await loadRepoLiveState({ data: { owner, repo }, fetch: fetchRepoResource, signal }))
+  const live = acceptRepoSummary(await loadRepoLiveState({ data: { owner, repo }, fetch: fetchRepoResource, signal }))
+  return replaceEqualDeep(repoSummaryResource.peek(repoSummaryIdentity({ owner, repo })), live)
 }
