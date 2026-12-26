@@ -3,6 +3,7 @@ use crate::{
     downloads::{Download, DownloadClient, DownloadSlots, Downloads},
     error::ApiError,
     git::GitTransferLimits,
+    keyed_slots::KeyedSlots,
     vcs::keyed_locks::KeyedLocks,
 };
 use std::{
@@ -13,6 +14,7 @@ use std::{
 use tokio::sync::{OwnedMutexGuard, OwnedSemaphorePermit, Semaphore};
 
 const LONG_HISTORY_CONCURRENCY: usize = 2;
+const REPOSITORY_PUSH_WAIT: Duration = Duration::from_secs(10);
 const SLOWEST_COMPLETING_TRANSFER_BYTES_PER_SEC: usize = 150 * 1024;
 const SLOWEST_COMPLETING_PACK_PROCESSING_BYTES_PER_SEC: usize = 2 * 1024 * 1024;
 
@@ -21,6 +23,7 @@ pub(crate) struct RuntimeBudgetConfig {
     receive_pack_concurrency: usize,
     upload_pack_concurrency: usize,
     native_vcs_write_concurrency: usize,
+    pushes_per_repository: usize,
     native_vcs_read_concurrency: usize,
     download_concurrency: usize,
     git_command_timeout: Duration,
@@ -53,6 +56,7 @@ impl RuntimeBudgetConfig {
             receive_pack_concurrency: positive("SCOPE_GIT_RECEIVE_PACK_CONCURRENCY", 16)?,
             upload_pack_concurrency: positive("SCOPE_GIT_UPLOAD_PACK_CONCURRENCY", 16)?,
             native_vcs_write_concurrency: positive("SCOPE_NATIVE_VCS_WRITE_CONCURRENCY", 16)?,
+            pushes_per_repository: positive("SCOPE_PUSHES_PER_REPOSITORY", 12)?,
             native_vcs_read_concurrency: positive("SCOPE_NATIVE_VCS_READ_CONCURRENCY", 16)?,
             download_concurrency: positive("SCOPE_DOWNLOAD_CONCURRENCY", 128)?,
             git_command_timeout: secs("SCOPE_GIT_COMMAND_TIMEOUT_SECS", 30)?,
@@ -87,6 +91,7 @@ pub(crate) struct RuntimeBudgets {
     receive_pack: Arc<Semaphore>,
     upload_pack: Arc<Semaphore>,
     native_vcs_write: Arc<Semaphore>,
+    repository_pushes: KeyedSlots<String>,
     native_vcs_read: Arc<Semaphore>,
     downloads: Downloads,
     long_history: Arc<Semaphore>,
@@ -105,6 +110,7 @@ impl RuntimeBudgets {
             receive_pack: slots(config.receive_pack_concurrency),
             upload_pack: slots(config.upload_pack_concurrency),
             native_vcs_write: slots(config.native_vcs_write_concurrency),
+            repository_pushes: KeyedSlots::new(config.pushes_per_repository),
             native_vcs_read: slots(config.native_vcs_read_concurrency),
             downloads: Downloads::new(
                 config.download_slots(),
@@ -125,8 +131,25 @@ impl RuntimeBudgets {
         self.admit(&self.upload_pack, "Git upload-pack").await
     }
 
-    pub(crate) async fn admit_native_vcs_write(&self) -> Result<RuntimePermit, ApiError> {
-        self.admit(&self.native_vcs_write, "Native VCS write").await
+    pub(crate) async fn admit_push(&self, repo_id: &str) -> Result<PushPermit, ApiError> {
+        let repository = self.repository_pushes.of(repo_id.to_string());
+        let turn = Self::admit_within(REPOSITORY_PUSH_WAIT, &repository, "Repository push").await?;
+        let write = self
+            .admit(&self.native_vcs_write, "Native VCS write")
+            .await?;
+        Ok(PushPermit {
+            _write: write,
+            _turn: turn,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_two_writers() -> Self {
+        Self::from_config(RuntimeBudgetConfig {
+            native_vcs_write_concurrency: 2,
+            pushes_per_repository: 1,
+            ..RuntimeBudgetConfig::default()
+        })
     }
 
     pub(crate) async fn admit_download(
@@ -197,18 +220,25 @@ impl RuntimeBudgets {
         semaphore: &Arc<Semaphore>,
         operation: &str,
     ) -> Result<RuntimePermit, ApiError> {
-        tokio::time::timeout(
-            self.config.git_admission_wait,
-            semaphore.clone().acquire_owned(),
-        )
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .map(|permit| RuntimePermit { _permit: permit })
-        .ok_or_else(|| {
-            tracing::warn!(operation, "runtime capacity admission timed out");
-            ApiError::too_many_requests(format!("{operation} capacity is exhausted; retry later"))
-        })
+        Self::admit_within(self.config.git_admission_wait, semaphore, operation).await
+    }
+
+    async fn admit_within(
+        wait: Duration,
+        semaphore: &Arc<Semaphore>,
+        operation: &str,
+    ) -> Result<RuntimePermit, ApiError> {
+        tokio::time::timeout(wait, semaphore.clone().acquire_owned())
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .map(|permit| RuntimePermit { _permit: permit })
+            .ok_or_else(|| {
+                tracing::warn!(operation, "runtime capacity admission timed out");
+                ApiError::too_many_requests(format!(
+                    "{operation} capacity is exhausted; retry later"
+                ))
+            })
     }
 }
 
@@ -219,4 +249,9 @@ pub(crate) struct LongHistory {
 
 pub(crate) struct RuntimePermit {
     _permit: OwnedSemaphorePermit,
+}
+
+pub(crate) struct PushPermit {
+    _write: RuntimePermit,
+    _turn: RuntimePermit,
 }

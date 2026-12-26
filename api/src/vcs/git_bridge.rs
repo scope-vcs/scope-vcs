@@ -69,6 +69,10 @@ impl NativeGitPusher {
     pub(crate) fn user_id(&self) -> &str {
         &self.user_id
     }
+
+    pub(crate) fn repo_id(&self) -> &str {
+        &self.repo.repo_id
+    }
 }
 
 pub(crate) struct GitPushChange {

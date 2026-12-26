@@ -2,16 +2,17 @@ use crate::{
     error::ApiError,
     git::{GitTransferClock, GitTransferLimits},
     http::request_limits::ClientAddress,
+    keyed_slots::KeyedSlots,
 };
 use axum::{body::Bytes, http::HeaderMap};
 use scope_api_contract::CAPACITY_EXHAUSTED_MESSAGE;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::VecDeque,
     fs::File,
     io,
     os::unix::fs::FileExt as _,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 use tokio::{
@@ -92,7 +93,7 @@ impl Downloads {
 struct Shares {
     for_anyone: Arc<Semaphore>,
     one_per_client: Arc<Semaphore>,
-    clients: Mutex<HashMap<DownloadClient, Weak<Semaphore>>>,
+    clients: KeyedSlots<DownloadClient>,
 }
 
 impl Shares {
@@ -100,21 +101,13 @@ impl Shares {
         Self {
             for_anyone: Arc::new(Semaphore::new(slots.div_ceil(2))),
             one_per_client: Arc::new(Semaphore::new(slots / 2)),
-            clients: Mutex::default(),
+            clients: KeyedSlots::new(1),
         }
     }
 
     fn of(&self, client: &DownloadClient) -> Share {
-        let mut clients = self.clients.lock().unwrap_or_else(PoisonError::into_inner);
-        let existing = clients.get(client).and_then(Weak::upgrade);
-        let own = existing.unwrap_or_else(|| {
-            clients.retain(|_, own| own.strong_count() > 0);
-            let own = Arc::new(Semaphore::new(1));
-            clients.insert(client.clone(), Arc::downgrade(&own));
-            own
-        });
         Share {
-            own,
+            own: self.clients.of(client.clone()),
             for_anyone: self.for_anyone.clone(),
             one_per_client: self.one_per_client.clone(),
         }

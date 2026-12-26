@@ -22,6 +22,7 @@ pub(crate) mod git;
 pub(crate) mod github;
 pub(crate) mod http;
 pub(crate) mod invite_mailer;
+pub(crate) mod keyed_slots;
 mod languages;
 mod lru;
 pub(crate) mod media_grants;
