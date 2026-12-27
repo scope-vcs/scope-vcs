@@ -1,5 +1,6 @@
 import { getCliInstallConnection } from '@/api/client'
-import type { CliInstallCommands, CliInstallState, CliPlatform } from '@/api/types'
+import { cliPlatformFor } from '@/api/cli-platform'
+import type { CliInstallCommands, CliInstallState } from '@/api/types'
 
 function buildCliInstallCommands(): CliInstallCommands {
   const baseUrl = getCliInstallConnection()
@@ -11,17 +12,9 @@ function buildCliInstallCommands(): CliInstallCommands {
 
 export async function loadCliInstallStateForRequest(): Promise<CliInstallState> {
   const { getRequestHeader } = await import('@tanstack/react-start/server')
-  const platformHeader = getRequestHeader('sec-ch-ua-platform')
-    ?? getRequestHeader('user-agent')
 
   return {
     cliInstallCommands: buildCliInstallCommands(),
-    initialCliPlatform: detectCliPlatform(platformHeader),
+    initialCliPlatform: cliPlatformFor(getRequestHeader),
   }
-}
-
-function detectCliPlatform(userAgent: string | undefined): CliPlatform {
-  return userAgent && /windows|win32|win64/i.test(userAgent)
-    ? 'windows'
-    : 'posix'
 }

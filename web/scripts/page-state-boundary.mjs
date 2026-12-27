@@ -52,6 +52,7 @@ const SHARED_ON_PURPOSE = {
   'src/server/instrumentation.ts resource': 'configuration',
   'src/server/instrumentation.ts tracerProvider': 'exports telemetry',
   'src/server/log.ts logger': 'exports telemetry',
+  'src/server/signed-out-answer-sharing.ts shareSignedOutAnswer': 'shares one answer among signed-out readers who asked the same before the work began, then drops it',
   'src/server/telemetry-shutdown.ts globalThis': 'one callback, set at startup',
 }
 
