@@ -28,6 +28,7 @@ impl ViewRepo {
 pub(super) fn restarted(state: &AppState) -> AppState {
     let mut state = state.clone();
     state.request_tips = Arc::new(TipIndex::default());
+    state.main_trees = Arc::default();
     state.slab_reads = Arc::new(SlabReads::new(false));
     state.blob_packs = Arc::new(BlobPacks::new(u64::MAX));
     state

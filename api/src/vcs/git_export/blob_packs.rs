@@ -36,7 +36,7 @@ const SEALED_PART_BYTES: u64 = 16 * 1024 * 1024;
 const SEALED_OIDS: &str = "oids";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct Scope {
+pub(super) struct Scope {
     repo_id: String,
     view: String,
     incarnation_id: String,
@@ -45,7 +45,7 @@ struct Scope {
 }
 
 impl Scope {
-    fn main(repo: &NativeRepo) -> Self {
+    pub(super) fn main(repo: &NativeRepo) -> Self {
         Self {
             repo_id: repo.repo_id.clone(),
             view: repo.view.as_str().to_string(),

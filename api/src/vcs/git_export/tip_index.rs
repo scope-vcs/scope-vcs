@@ -49,6 +49,12 @@ pub(super) struct Listed {
     pub(super) parent_oid: String,
 }
 
+pub(in crate::vcs) struct RecentRequest {
+    pub(super) revision_id: String,
+    pub(super) parent_oid: String,
+    pub(super) commit: Anchor,
+}
+
 pub(super) struct TipParents<'a> {
     pub(super) repo: &'a NativeRepo,
     pub(super) handles: &'a BTreeMap<String, String>,
@@ -136,6 +142,21 @@ impl TipIndex {
             request_id: key.request_id.clone(),
             revision_id: key.revision_id.clone(),
             parent_oid: key.parent_oid.clone(),
+        })
+    }
+
+    pub(super) fn recent(&self, repo: &NativeRepo, oid: &str) -> Option<RecentRequest> {
+        let Listed {
+            revision_id,
+            parent_oid,
+            ..
+        } = self.listed(repo, oid)?;
+        let entries = self.entries();
+        let commit = entries.commits.get(entries.by_oid.get(oid)?)?.clone();
+        Some(RecentRequest {
+            revision_id,
+            parent_oid,
+            commit,
         })
     }
 

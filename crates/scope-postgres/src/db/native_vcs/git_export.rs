@@ -13,7 +13,7 @@ use crate::{
 use scope_domain::views::ZoneId;
 use scope_vcs::ZoneEntry;
 use sea_orm::ConnectionTrait;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NativeExportZone {
@@ -74,6 +74,83 @@ impl NativeVcsStore {
     ) -> Result<Option<NativeExportSnapshot>, PostgresError> {
         self.export_snapshot_from(repo_id, zones, (Some(since_repo_seq), max_changes))
             .await
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_changes_after"))]
+    pub async fn changes_after(
+        &self,
+        repo_id: &str,
+        zones: &[ZoneId],
+        (since_repo_seq, max_changes): (u64, usize),
+    ) -> Result<Option<NativeExportSnapshot>, PostgresError> {
+        let most_rows = max_changes
+            .saturating_add(1)
+            .saturating_mul(zones.len().max(1));
+        let rows = self
+            .db
+            .pg_all(
+                format!(
+                    "SELECT {CHANGE_COLUMNS}, frontier_zone_id, head_seq, history_floor_seq,
+                            policy_digest, parent_seq
+                     FROM (
+                       SELECT log.zone_id, log.zone_seq, log.repo_seq, log.change_id,
+                              log.author_id, log.message, log.occurred_at_unix, log.ops_json,
+                              log.parent_seq, frontier.zone_id AS frontier_zone_id,
+                              frontier.head_seq, frontier.history_floor_seq,
+                              frontier.policy_digest, {OTHER_ZONES}
+                       FROM scope_vcs_zone_frontiers frontier
+                       LEFT JOIN scope_vcs_history log
+                         ON log.repo_id = frontier.repo_id AND log.zone_id = frontier.zone_id
+                        AND log.zone_seq > frontier.history_floor_seq
+                        AND log.zone_seq <= frontier.head_seq AND log.repo_seq > $3
+                       WHERE frontier.repo_id = $1 AND frontier.zone_id = ANY($2::text[])
+                     ) AS log
+                     ORDER BY repo_seq NULLS FIRST, zone_id LIMIT $4"
+                ),
+                vec![
+                    repo_id.into(),
+                    zone_ids(zones).into(),
+                    seq_column(since_repo_seq)?.into(),
+                    i64::try_from(most_rows).unwrap_or(i64::MAX).into(),
+                ],
+            )
+            .await?;
+        let mut snapshot = NativeExportSnapshot {
+            since_repo_seq,
+            zones: zones
+                .iter()
+                .map(|zone| (zone.clone(), NativeExportZone::default()))
+                .collect(),
+            changes: Vec::new(),
+        };
+        let mut changed = Vec::new();
+        let mut seen = BTreeSet::new();
+        for row in rows {
+            let zone = row.zone("frontier_zone_id")?;
+            let head = NativeZoneHead {
+                head_seq: row.seq("head_seq")?,
+                history_floor_seq: row.seq("history_floor_seq")?,
+                policy_digest: row.col("policy_digest")?,
+            };
+            let changes = row.col::<Option<String>>("zone_id")?.is_some();
+            if seen.insert(zone.clone()) {
+                let base_seq = match changes {
+                    true => row.seq("parent_seq")?,
+                    false => head.head_seq,
+                };
+                let export = NativeExportZone {
+                    head,
+                    base_seq,
+                    base_entries: Vec::new(),
+                };
+                snapshot.zones.insert(zone, export);
+            }
+            if changes {
+                changed.push(row);
+            }
+        }
+        snapshot.changes = group(changed)?.into_values().collect();
+        Ok((snapshot.changes.len() <= max_changes).then_some(snapshot))
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_oldest_replayable_seq"))]

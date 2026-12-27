@@ -1,4 +1,8 @@
-use super::{UploadPackPacket, upload_pack_oid, upload_pack_packets};
+use super::{
+    UploadPackPacket,
+    direct::{PlainFetch, RefListing},
+    upload_pack_oid, upload_pack_packets,
+};
 use crate::{
     error::ApiError,
     git::fetch_timing,
@@ -47,6 +51,7 @@ impl GitProtocol {
             (Self::V0, _) | (Self::V2, Some(FETCH_COMMAND)) => self.fetch(&packets),
             (Self::V2, Some(LS_REFS_COMMAND)) => {
                 fetch_timing::reason("ls_refs");
+                let shown = ref_listing(&packets);
                 let named_refs = packets
                     .iter()
                     .filter_map(|packet| packet.payload.strip_prefix(REF_PREFIX))
@@ -56,7 +61,7 @@ impl GitProtocol {
                             .map_err(|_| ApiError::bad_request("malformed Git ref prefix"))
                     })
                     .collect::<Result<_, _>>()?;
-                Ok(GitRead::List(RequestRefs::listed(named_refs)))
+                Ok(GitRead::List(RequestRefs::listed(named_refs), shown))
             }
             (Self::V2, _) => Err(ApiError::bad_request("unsupported Git protocol v2 command")),
         }
@@ -121,13 +126,26 @@ impl GitProtocol {
             (None, Self::V0) if haves.is_empty() => HistoryReach::RecentFirst,
             _ => HistoryReach::Recent,
         };
-        let negotiation = wants
+        let done = fallback == Some("done");
+        let quiet = packets
+            .iter()
+            .any(|packet| packet.payload.trim_ascii_end() == b"no-progress");
+        let round = wants
             .first()
-            .filter(|_| fallback.is_none() && !haves.is_empty())
+            .filter(|_| (done || fallback.is_none()) && !haves.is_empty())
             .map(|want| MainNegotiation {
                 want: want.clone(),
                 haves,
             });
+        let want_lines = packets
+            .iter()
+            .filter(|packet| packet.payload.starts_with(b"want "));
+        let one_want = want_lines.count() == 1;
+        let plain = round
+            .clone()
+            .filter(|_| one_want && packets.iter().all(is_plain))
+            .map(|round| PlainFetch { round, done, quiet });
+        let negotiation = round.filter(|_| !done);
         if by_ref {
             wants.clear();
         }
@@ -139,9 +157,49 @@ impl GitProtocol {
             anchor_hints,
             fetched,
             negotiation,
+            plain,
             reach,
         })
     }
+}
+
+fn is_plain(packet: &UploadPackPacket<'_>) -> bool {
+    let line = packet.payload.trim_ascii_end();
+    let known: [&[u8]; 6] = [
+        FETCH_COMMAND,
+        b"object-format=sha1",
+        b"thin-pack",
+        b"no-progress",
+        b"include-tag",
+        b"ofs-delta",
+    ];
+    let prefixes: [&[u8]; 4] = [b"agent=", b"session-id=", b"want ", b"have "];
+    line == b"done"
+        || known.contains(&line)
+        || prefixes.iter().any(|prefix| line.starts_with(prefix))
+}
+
+fn ref_listing(packets: &[UploadPackPacket<'_>]) -> Option<RefListing> {
+    let mut shown = RefListing::default();
+    for packet in packets {
+        let line = packet.payload.trim_ascii_end();
+        if let Some(prefix) = line.strip_prefix(REF_PREFIX) {
+            shown
+                .prefixes
+                .push(std::str::from_utf8(prefix).ok()?.to_string());
+        } else if line == b"symrefs" {
+            shown.symrefs = true;
+        } else if !is_plain_listing(line) {
+            return None;
+        }
+    }
+    Some(shown)
+}
+
+fn is_plain_listing(line: &[u8]) -> bool {
+    [LS_REFS_COMMAND, b"object-format=sha1", b"peel", b"unborn"].contains(&line)
+        || line.starts_with(b"agent=")
+        || line.starts_with(b"session-id=")
 }
 
 fn requested_depth(limit: &[u8]) -> usize {
@@ -196,15 +254,22 @@ mod tests {
         assert_eq!(v2, GitProtocol::V2);
         assert_eq!(
             v2.upload_pack_request(&ls_refs).unwrap(),
-            GitRead::List(RequestRefs::Skip)
+            GitRead::List(
+                RequestRefs::Skip,
+                Some(RefListing {
+                    prefixes: vec!["refs/heads/".into(), "refs/heads/fix-parser".into()],
+                    symrefs: false,
+                })
+            )
         );
         assert_eq!(
             v2.upload_pack_request(&fetch).unwrap(),
             GitRead::Fetch {
                 wants: BTreeSet::from([want.clone()]),
-                anchor_hints: vec![boundary, have.clone()],
+                anchor_hints: vec![boundary.clone(), have.clone()],
                 fetched: vec![have.clone()],
                 negotiation: None,
+                plain: None,
                 reach: HistoryReach::Recent,
             }
         );
@@ -223,6 +288,40 @@ mod tests {
                 ..
             }
         ));
+        let round = [format!("want {want}"), format!("have {have}")];
+        let with = |extra: &str| {
+            let read = request(&["command=fetch", "0001", &round[0], &round[1], extra, "0000"]);
+            match v2.upload_pack_request(&read).unwrap() {
+                GitRead::Fetch { plain, .. } => plain.is_some(),
+                GitRead::List(..) => false,
+            }
+        };
+        assert!(with("ofs-delta") && with("done"));
+        for unusual in [
+            "filter blob:none",
+            "deepen 1",
+            "deepen-since 1",
+            "deepen-not refs/heads/main",
+            &format!("shallow {boundary}"),
+            &format!("want {boundary}"),
+            "want-ref refs/heads/main",
+            "sideband-all",
+            "packfile-uris https",
+            "wait-for-done",
+        ] {
+            assert!(!with(unusual), "{unusual}");
+        }
+        let after_done = format!("want {boundary}");
+        let two_wants = [
+            "command=fetch",
+            "0001",
+            &round[0],
+            &round[1],
+            "done",
+            &after_done,
+        ];
+        let read = v2.upload_pack_request(&request(&two_wants)).unwrap();
+        assert!(matches!(read, GitRead::Fetch { plain: None, .. }));
         let object_info = request(&[
             "command=object-info",
             "0001",
@@ -240,6 +339,7 @@ mod tests {
                 anchor_hints: Vec::new(),
                 fetched: Vec::new(),
                 negotiation: None,
+                plain: None,
                 reach: HistoryReach::RecentFirst,
             }
         );
