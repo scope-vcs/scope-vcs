@@ -71,7 +71,7 @@ body {
   .application-topbar::after { display: none; }
 }
 
-.scope-content-enter,
+:root[data-navigated] .scope-content-enter,
 .scope-pending-enter {
   animation: scope-content-enter 180ms ease-out both;
 }

@@ -12,6 +12,7 @@ export function enterRef(element: HTMLElement | null) {
     return
   }
   if (entrance.href !== href) {
+    document.documentElement.dataset.navigated = ''
     entrance = { href, element }
     settleAfterEntering(element)
     return
