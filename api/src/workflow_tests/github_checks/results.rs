@@ -1,4 +1,6 @@
+use super::super::repo_events::{events_before_home_update, subscribe};
 use super::*;
+use crate::after_commit::AfterCommit;
 use scope_postgres::db::{
     ClaimDueRequestAutoMergesCommand, ClaimedRequestAutoMerge, ReleaseRequestAutoMergeClaimCommand,
 };
@@ -286,6 +288,87 @@ async fn stacked_carriers_descend_from_the_tested_parent_when_edits_overlap() {
     push_pass(state, unix_now()).await;
     assert_eq!(fake.branch_head(&bottom.branch()), None);
     assert_eq!(fake.branch_head(&middle.branch()), Some(queued));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn visitors_hear_one_change_per_merge_and_no_private_ci_or_github_copy() {
+    for view in ["private", "public"] {
+        let (native, fake) = connected_native(&[REQUIRED_CHECK]).await;
+        let request = OwnerRequest::start(native, fake, (view, owner()), "watched").await;
+        let state = &request.state;
+        request.revise("first\n").await;
+        request.native.submit(&owner(), &request.request_id).await;
+        request.settle().await;
+        super::github_main_publication::set_publication(state, true)
+            .ok()
+            .await;
+        push_pass(state, unix_now()).await;
+
+        let mut maintainer = subscribe(state, Some(&owner())).await;
+        let mut visitor = subscribe(state, None).await;
+        let mut heard = async || {
+            state.after_commit([AfterCommit::home_invalidated(
+                &test_repo_incarnation(),
+                None,
+            )]);
+            (
+                events_before_home_update(&mut maintainer).await,
+                events_before_home_update(&mut visitor).await,
+            )
+        };
+        let readable = usize::from(view == "public");
+
+        let superseded = request.deliver(&[(1, REQUIRED_CHECK, None)]).await;
+        let (maintainer, visitor) = heard().await;
+        assert_eq!(maintainer.len(), 1, "{view} CI: {maintainer:?}");
+        assert_eq!(visitor.len(), readable, "{view} CI: {visitor:?}");
+        assert!(
+            visitor
+                .iter()
+                .all(|event| event.contains("RequestStateChanged")),
+            "{visitor:?}"
+        );
+
+        request.revise("second\n").await;
+        request.settle().await;
+        push_pass(state, unix_now()).await;
+        heard().await;
+        deliver_check_run(state, GITHUB_REPOSITORY_ID, &superseded).await;
+        let (maintainer, visitor) = heard().await;
+        assert!(
+            maintainer.concat().contains("request-checks-updated"),
+            "{maintainer:?}"
+        );
+        assert_eq!(visitor.len(), readable, "{view} late CI: {visitor:?}");
+        assert!(!visitor.concat().contains("request-"), "{visitor:?}");
+
+        request
+            .deliver(&[(2, REQUIRED_CHECK, Some("success"))])
+            .await;
+        heard().await;
+        merge(state, &request.request_id).ok().await;
+        let (maintainer, visitor) = heard().await;
+        let merged = |events: &[String], reason| {
+            let reason = format!(r#""reason":"{reason}""#);
+            events
+                .iter()
+                .filter(|event| event.contains(&reason))
+                .count()
+        };
+        assert_eq!(merged(&maintainer, "request-merged"), 1, "{maintainer:?}");
+        assert_eq!(merged(&visitor, "repo-changed"), 1, "{visitor:?}");
+
+        push_pass(state, unix_now()).await;
+        let (maintainer, visitor) = heard().await;
+        assert!(
+            maintainer.concat().contains("github-connection-changed"),
+            "{maintainer:?}"
+        );
+        assert!(
+            !visitor.concat().contains("repo-changed") && (view == "public" || visitor.is_empty()),
+            "{view} copy to GitHub: {visitor:?}"
+        );
+    }
 }
 
 async fn queue_check_deliveries(state: &AppState, name: &str, commits: &[String], count: usize) {

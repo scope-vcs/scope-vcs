@@ -7,7 +7,7 @@ use crate::{
     persistence::unix_now,
     repo_events::RepoChangeReason,
     state::AppState,
-    use_cases::github::pull_requests::call_failure,
+    use_cases::github::{pull_requests::call_failure, review_imports::full_view_context},
 };
 use scope_domain::requests::main_publication_contains_merge;
 use scope_domain::{
@@ -541,10 +541,12 @@ async fn publish_push_change(state: &AppState, push: &GitHubPush) {
                 .await;
         }
         (Ok(Some(incarnation)), GitHubBranch::Main) => {
-            state.after_commit([AfterCommit::request_summary(
-                &incarnation,
-                RepoChangeReason::GitHubConnectionChanged,
-            )]);
+            let reason = RepoChangeReason::GitHubConnectionChanged;
+            let changed = match full_view_context(state, &push.repo_id).await {
+                Ok(repo) => AfterCommit::request_change(&incarnation, repo.views.full(), reason),
+                Err(_) => AfterCommit::request_summary(&incarnation, reason),
+            };
+            state.after_commit([changed]);
         }
         (Ok(None), _) => {}
         (Err(error), _) => tracing::warn!(

@@ -159,13 +159,13 @@ pub(crate) async fn merge_request(
             Ok(merged) => {
                 notify_repo_change(state, &writer.repo, RepoChangeReason::RequestMerged).await;
                 compaction::schedule(state, &writer.repo, &merged.committed_zones);
-                state.after_commit([
-                    AfterCommit::Analytics(command.analytics_event),
-                    AfterCommit::request_summary(
+                state.after_commit([AfterCommit::Analytics(command.analytics_event)]);
+                if merged.committed_zones.is_empty() {
+                    state.after_commit([AfterCommit::request_summary(
                         &context.incarnation(),
                         RepoChangeReason::RequestMerged,
-                    ),
-                ]);
+                    )]);
+                }
                 crate::use_cases::request_auto_merge::after_auto_merges_stopped(
                     state,
                     merged.stopped_auto_merges,

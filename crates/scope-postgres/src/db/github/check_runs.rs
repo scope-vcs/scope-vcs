@@ -4,8 +4,12 @@ use super::super::{
 };
 use crate::db::{sql::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::error::PostgresError;
-use scope_domain::requests::{
-    GitHubCheckRun, Request, RequestCheckEvaluation, RequestChecksOutcome, request_checks_outcome,
+use scope_domain::{
+    requests::{
+        GitHubCheckRun, Request, RequestCheckEvaluation, RequestChecksOutcome,
+        request_checks_outcome,
+    },
+    views::ViewId,
 };
 use sea_orm::{ConnectionTrait, FromQueryResult, TransactionTrait, Value};
 use std::collections::BTreeMap;
@@ -233,6 +237,25 @@ impl RequestStore {
         .into_iter()
         .map(super::super::entities::request::Model::try_into_domain)
         .collect()
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "views_that_tested_github_commit"))]
+    pub async fn views_that_tested_github_commit(
+        &self,
+        repo_id: &str,
+        commit_oid: &str,
+    ) -> Result<Vec<ViewId>, PostgresError> {
+        self.db
+            .pg_all(
+                "SELECT DISTINCT request.audience FROM scope_requests request
+                   JOIN scope_request_check_evaluations evaluation ON request.id = evaluation.request_id
+                  WHERE request.repo_id = $1 AND evaluation.tested_oid = $2",
+                [repo_id.into(), commit_oid.into()],
+            )
+            .await?
+            .iter()
+            .map(|row| ViewId::parse(&row.col::<String>("audience")?).map_err(PostgresError::internal))
+            .collect()
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "current_github_evaluations_testing"))]
