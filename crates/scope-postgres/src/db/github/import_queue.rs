@@ -39,16 +39,18 @@ impl GitHubImportQueue {
         } = self;
         conn.pg_model_all::<R>(
             format!(
-                "UPDATE {table} import
-                    SET state = 'running', lease_until_unix = $2, claim_token = $3,
-                        next_attempt_at_unix = $2, attempts = import.attempts + 1
-                   FROM (SELECT repo_id
+                "WITH due AS MATERIALIZED (
+                         SELECT repo_id
                            FROM {table}
                           WHERE (state = 'queued' AND next_attempt_at_unix <= $1)
                              OR (state = 'running' AND lease_until_unix <= $1)
                           ORDER BY next_attempt_at_unix, repo_id
                           LIMIT $4
-                          FOR UPDATE SKIP LOCKED) due
+                          FOR UPDATE SKIP LOCKED)
+                 UPDATE {table} import
+                    SET state = 'running', lease_until_unix = $2, claim_token = $3,
+                        next_attempt_at_unix = $2, attempts = import.attempts + 1
+                   FROM due
                   WHERE import.repo_id = due.repo_id
               RETURNING {}",
                 prefixed_columns(columns, "import.")

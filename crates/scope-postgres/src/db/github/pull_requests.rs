@@ -76,16 +76,18 @@ impl RequestStore {
             .as_ref()
             .pg_model_all::<PullRequestRow>(
                 format!(
-                    "UPDATE scope_github_pull_requests pull_request
-                    SET job_state = 'running', lease_until_unix = $2, claim_token = $3,
-                        attempts = pull_request.attempts + 1,
-                        updated_at_unix = greatest($1, pull_request.updated_at_unix)
-                   FROM (SELECT request_id FROM scope_github_pull_requests
+                    "WITH due AS MATERIALIZED (
+                         SELECT request_id FROM scope_github_pull_requests
                           WHERE (job_state = 'queued' AND next_attempt_at_unix <= $1)
                              OR (job_state = 'running' AND lease_until_unix <= $1)
                           ORDER BY next_attempt_at_unix, request_id
                           LIMIT $4
-                          FOR UPDATE SKIP LOCKED) due
+                          FOR UPDATE SKIP LOCKED)
+                 UPDATE scope_github_pull_requests pull_request
+                    SET job_state = 'running', lease_until_unix = $2, claim_token = $3,
+                        attempts = pull_request.attempts + 1,
+                        updated_at_unix = greatest($1, pull_request.updated_at_unix)
+                   FROM due
                   WHERE pull_request.request_id = due.request_id
               RETURNING {}",
                     prefixed_columns(SELECT_PULL_REQUEST, "pull_request.")

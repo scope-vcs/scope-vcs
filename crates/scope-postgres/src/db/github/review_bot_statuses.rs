@@ -37,9 +37,8 @@ impl RequestStore {
         self.db
             .pg_all(
                 format!(
-                    "UPDATE scope_github_pull_requests pull_request
-                        SET review_bots_due_at_unix = $2
-                       FROM (SELECT request_id FROM scope_github_pull_requests candidate
+                    "WITH due AS MATERIALIZED (
+                             SELECT request_id FROM scope_github_pull_requests candidate
                               WHERE review_bots_due_at_unix <= $1
                                 AND candidate.request_id IN (
                                     SELECT request_id FROM scope_github_pull_requests
@@ -50,7 +49,10 @@ impl RequestStore {
                                              WHERE bot.repo_id = candidate.repo_id)
                               ORDER BY review_bots_due_at_unix, request_id
                               LIMIT $3
-                              FOR UPDATE SKIP LOCKED) due
+                              FOR UPDATE SKIP LOCKED)
+                     UPDATE scope_github_pull_requests pull_request
+                        SET review_bots_due_at_unix = $2
+                       FROM due
                       WHERE pull_request.request_id = due.request_id
               RETURNING pull_request.request_id, pull_request.repo_id,
                         pull_request.installation_id, pull_request.github_repository_id,

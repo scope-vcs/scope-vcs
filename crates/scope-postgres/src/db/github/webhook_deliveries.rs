@@ -116,3 +116,34 @@ impl RepositoryStore {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::db::{MetadataStore, TestDatabaseTarget, sql::PgConnExt};
+
+    #[tokio::test]
+    async fn a_claim_takes_no_more_deliveries_than_asked() {
+        let target = TestDatabaseTarget::required().unwrap();
+        let store = MetadataStore::connect_fresh_for_tests(&target).unwrap();
+        let repositories = store.repositories();
+        for (received_at, id) in ["first", "second", "third"].into_iter().enumerate() {
+            repositories
+                .queue_github_webhook_delivery(id, "push", b"{}", received_at as u64)
+                .await
+                .unwrap();
+            if id == "first" {
+                let statistics = "ANALYZE scope_github_webhook_deliveries";
+                store.db.pg_run(statistics, []).await.unwrap();
+            }
+        }
+
+        for expected in ["first", "second", "third"] {
+            let claimed = repositories
+                .claim_due_github_webhook_deliveries(10, 100, 1)
+                .await
+                .unwrap();
+            let ids = claimed.into_iter().map(|delivery| delivery.delivery_id);
+            assert_eq!(ids.collect::<Vec<_>>(), [expected]);
+        }
+    }
+}

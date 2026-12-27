@@ -394,3 +394,35 @@ async fn a_repository_projecting_views_does_not_take_the_next_worker() {
             .is_some()
     );
 }
+
+#[tokio::test]
+async fn one_claim_leaves_the_other_repositories_to_the_next_worker() {
+    let store = seeded_store().await;
+    let enqueue = async || {
+        store
+            .jobs()
+            .enqueue_dependency_analysis_backfill(DEPENDENCY_ANALYZER_VERSION, NOW, 10)
+            .await
+            .unwrap()
+    };
+    assert_eq!(enqueue().await, 1);
+    let statistics = "ANALYZE scope_dependency_analysis_jobs";
+    store.db.pg_run(statistics, []).await.unwrap();
+    for name in ["second", "third"] {
+        let mut other = repository();
+        other.record.id = format!("dependency-owner/{name}");
+        other.record.name = name.into();
+        other.record.incarnation_id = format!("repoi_{name}");
+        seed_repository(&store, other, 'a').await;
+    }
+    assert_eq!(enqueue().await, 2);
+
+    let mut claimed = Vec::new();
+    while let Some(claim) = claim_job(&store, "worker", NOW, 60).await {
+        claimed.push(claim.incarnation.repository_id().to_owned());
+    }
+    assert_eq!(
+        claimed,
+        [REPO_ID, "dependency-owner/second", "dependency-owner/third"]
+    );
+}

@@ -202,9 +202,7 @@ impl JobStore {
             .pg_one(
                 format!(
                     r#"
-                    UPDATE scope_dependency_analysis_jobs job
-                    SET updated_at_unix = GREATEST(updated_at_unix, $1)
-                    FROM (
+                    WITH claimed AS MATERIALIZED (
                         SELECT candidate.repo_id
                         FROM scope_dependency_analysis_jobs candidate
                         JOIN scope_repositories repository ON repository.id = candidate.repo_id
@@ -222,7 +220,10 @@ impl JobStore {
                         ORDER BY candidate.updated_at_unix, candidate.repo_id
                         FOR UPDATE OF candidate SKIP LOCKED
                         LIMIT 1
-                    ) claimed
+                    )
+                    UPDATE scope_dependency_analysis_jobs job
+                    SET updated_at_unix = GREATEST(updated_at_unix, $1)
+                    FROM claimed
                     WHERE job.repo_id = claimed.repo_id
                     RETURNING job.*
                 "#
