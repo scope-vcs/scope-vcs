@@ -1,5 +1,12 @@
 const SYSTEM_IDENTITY: &str = "Scope <noreply@scopevcs.com>";
 const DEFAULT_PUSH_MESSAGE: &str = "Push from Git";
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+pub fn pruned_revision_commit(head_oid: &str) -> String {
+    format!(
+        "tree {EMPTY_TREE}\nauthor {SYSTEM_IDENTITY} 0 +0000\ncommitter {SYSTEM_IDENTITY} 0 +0000\n\nRevision {head_oid} was built on history that is gone\n"
+    )
+}
 
 pub fn git_identity(handle: &str) -> String {
     let name = handle

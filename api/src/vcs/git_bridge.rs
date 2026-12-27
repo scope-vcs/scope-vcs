@@ -379,7 +379,7 @@ async fn export_with_requests(
                 .into_iter()
                 .map(RequestTip::with_room_alone)
                 .collect::<Vec<_>>();
-            git_export::export_recorded(state, repo, &tips, History::Recent(haves)).await
+            git_export::export_for_push(state, repo, &tips, haves).await
         }
     }
 }
@@ -493,7 +493,7 @@ pub(crate) async fn list_for_push(
             &RequestRefs::Skip.with_editable(),
         )
         .await?;
-        git_export::list_push_refs(state, &pusher.repo, tips).await
+        git_export::list_for_push(state, &pusher.repo, tips).await
     })
     .await
 }

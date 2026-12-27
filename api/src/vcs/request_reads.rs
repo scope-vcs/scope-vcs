@@ -6,7 +6,7 @@ use super::{
     web::rendered,
 };
 use crate::{
-    error::ApiError,
+    error::{ApiError, ErrorKind},
     http::responses::{RepoFileContentResponse, RepoFileResponse, ReviewFileContentResponse},
     state::AppState,
     use_cases::{
@@ -292,9 +292,18 @@ async fn revision_list(
             revisions.push(listed(revision, Vec::new(), (reads_full, false)));
             continue;
         };
-        let changes = ahead.changes(&revision, &native).await?;
-        let visible = reads_full || !changes.is_empty();
         let selected = review_revision_id.as_deref() == Some(revision.id.as_str());
+        let changes = match ahead.changes(&revision, &native).await {
+            Err(error) if !selected && error.kind == ErrorKind::Conflict => {
+                revisions.push(ListedRequestRevision {
+                    inspection: RequestRevisionInspectionState::Incomplete,
+                    ..listed(revision, Vec::new(), (reads_full, false))
+                });
+                continue;
+            }
+            read => read?,
+        };
+        let visible = reads_full || !changes.is_empty();
         let mut request_files = None;
         if selected {
             if let Some(commit) = selection.commit.as_deref()

@@ -104,6 +104,18 @@ impl KnownStarts {
     }
 }
 
+pub(super) async fn current_floors(
+    state: &AppState,
+    repo: &NativeRepo,
+) -> Result<Floors, ApiError> {
+    let store = state.metadata.native_vcs();
+    let heads = store.zone_heads(&repo.repo_id, &repo.zones).await?;
+    Ok(heads
+        .into_iter()
+        .map(|(zone, head)| (zone, head.history_floor_seq))
+        .collect())
+}
+
 pub(super) async fn known_listing(
     state: &AppState,
     repo: &NativeRepo,
@@ -116,15 +128,7 @@ pub(super) async fn known_listing(
     if !tips.iter().any(|tip| unanchored(&known, tip)) {
         return Ok((known, tips));
     }
-    let heads = state
-        .metadata
-        .native_vcs()
-        .zone_heads(&repo.repo_id, &repo.zones)
-        .await?;
-    let floors = heads
-        .into_iter()
-        .map(|(zone, head)| (zone, head.history_floor_seq))
-        .collect::<Floors>();
+    let floors = current_floors(state, repo).await?;
     tips.retain(|tip| !(unanchored(&known, tip) && is_pruned(repo, &floors, tip.base())));
     let recalled = tips
         .iter()

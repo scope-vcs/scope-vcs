@@ -279,6 +279,20 @@ pub(super) fn write_commits<'a>(
     write_anchors(repo, commits.into_iter().map(|commit| (commit, false)))
 }
 
+pub(super) fn write_refs<'a>(
+    repo: &Path,
+    refs: impl IntoIterator<Item = (&'a String, &'a Anchor)>,
+) -> Result<(), ApiError> {
+    for (git_ref, tip) in refs {
+        let path = repo.join(git_ref);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(ApiError::internal)?;
+        }
+        std::fs::write(path, format!("{}\n", tip.oid)).map_err(ApiError::internal)?;
+    }
+    Ok(())
+}
+
 pub(super) fn advertise(
     repo: &Path,
     chain: Vec<Anchor>,
@@ -295,13 +309,7 @@ pub(super) fn advertise(
             .map(|(index, anchor)| (anchor, index == root))
             .chain(tips.iter().map(|(_, tip)| (tip, false))),
     )?;
-    for (git_ref, tip) in &tips {
-        let path = repo.join(git_ref);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(ApiError::internal)?;
-        }
-        std::fs::write(path, format!("{}\n", tip.oid)).map_err(ApiError::internal)?;
-    }
+    write_refs(repo, tips.iter().map(|(git_ref, tip)| (git_ref, tip)))?;
     let tip = chain.first().map(|anchor| format!("{}\n", anchor.oid));
     let main = repo.join("refs").join("heads").join("main");
     std::fs::write(main, tip.unwrap_or_default()).map_err(ApiError::internal)

@@ -123,9 +123,21 @@ async fn native_request_listings_match_single_file_reads_for_every_revision_and_
     assert_eq!(page.covered, 2);
     assert!(page.revisions.contains_key(&ids[2]));
 
+    let uri = request_uri(&request_id, "/changes?files=selected");
+    let first_version = "path = '/docs/a.md' AND zone_seq =
+        (SELECT min(zone_seq) FROM scope_vcs_path_versions WHERE path = '/docs/a.md')";
+    let set_object = |object: &str| {
+        format!("UPDATE scope_vcs_path_versions SET object_id = {object} WHERE {first_version}")
+    };
+    native.sql(&set_object("object_id || '-damaged'")).await;
+    let (status, damaged) = native.json("GET", &uri, &member(), None).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{damaged}");
+    native
+        .sql(&set_object("split_part(object_id, '-', 1)"))
+        .await;
+
     native.push_public("/docs/a.md", b"newest\n").await;
     native.prune_public().await;
-    let uri = request_uri(&request_id, "/changes?files=selected");
     let (status, pruned) = native.json("GET", &uri, &member(), None).await;
     assert_eq!(status, StatusCode::CONFLICT, "{pruned}");
     assert_eq!(

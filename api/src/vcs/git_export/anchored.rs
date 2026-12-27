@@ -114,7 +114,7 @@ pub(crate) enum PushListing {
         refs: BTreeMap<String, String>,
         shallow: Option<String>,
     },
-    Exported(ExportedRepo),
+    Exported(Box<ExportedRepo>),
 }
 
 struct CurrentRefs {
@@ -200,6 +200,7 @@ async fn advertised(state: &AppState, current: CurrentRefs) -> Result<ExportedRe
         zone_heads: heads,
         head_repo_seq: chain.first().map_or(0, |latest| latest.repo_seq),
         request_tips: BTreeMap::new(),
+        pruned_tips: BTreeMap::new(),
         main_states: Vec::new(),
         main_trees: Vec::new(),
         invalid: Vec::new(),
@@ -357,7 +358,7 @@ pub(in crate::vcs) async fn list_push_refs(
 ) -> Result<PushListing, ApiError> {
     Ok(match listed(state, repo, tips).await? {
         Listed::Current(current) => current.listing(),
-        Listed::Exported(exported) => PushListing::Exported(exported),
+        Listed::Exported(exported) => PushListing::Exported(Box::new(exported)),
     })
 }
 

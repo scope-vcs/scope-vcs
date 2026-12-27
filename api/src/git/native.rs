@@ -147,7 +147,7 @@ pub(super) async fn receive_advertisement(state: AppState, pusher: NativeGitPush
         fetch_timing::phase(Phase::ReceivePack);
         run_blocking(move || {
             let _permits = (receive, read);
-            let cgi = git_receive_pack_advertisement(exported.as_ref(), &remote_user)?;
+            let cgi = git_receive_pack_advertisement((*exported).as_ref(), &remote_user)?;
             Ok(cgi.into_response())
         })
         .await
@@ -397,14 +397,10 @@ async fn settle(
     let building = git_bridge::pushed_tree(state, exported, &base, (ops, git_blobs));
     let pushed = (revision_base, change, kept);
     fetch_timing::phase(Phase::Metadata);
-    let exported_revision_id = exported
-        .request_tips
-        .get(&request.id)
-        .map(|tip| tip.revision_id.as_str());
     let saving = git_bridge::push_request(
         state,
         pusher,
-        (&request, exported_revision_id),
+        (&request, exported.revision_of(&request.id)),
         pushed,
         selection,
     );

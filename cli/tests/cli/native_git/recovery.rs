@@ -424,3 +424,124 @@ fn a_restack_that_keeps_the_same_files_still_changes_the_base_after_a_stale_leas
     let base = &native.fake.find("req_child").unwrap()["change"]["base"];
     assert_eq!(base["kind"], "main");
 }
+
+fn strand(native: &Native, view: &str, name: &str) -> String {
+    let bare = native.bare_in(view);
+    let git_ref = format!("refs/requests/{name}");
+    let head = native.fake.find(name).unwrap()["change"]["head_oid"].clone();
+    commit(&native.dir("seed"), "main.txt", &format!("before {head}\n"));
+    native.publish("seed", "HEAD:refs/heads/main");
+    let object = scope_domain::git_commit::pruned_revision_commit(head.as_str().unwrap());
+    let file = native.dir("placeholder");
+    fs::write(&file, object).unwrap();
+    let file = file.to_str().unwrap();
+    let placeholder = git_stdout(&bare, ["hash-object", "-t", "commit", "-w", file]);
+    run_git(&bare, ["update-ref", &git_ref, &placeholder]);
+    run_git(&bare, ["config", "--add", "uploadpack.hideRefs", &git_ref]);
+    placeholder
+}
+
+fn refused_command<const N: usize>(native: &Native, work: &Path, args: [&str; N]) -> String {
+    let refused = native.scope_error(work, args);
+    let message = refused["message"].as_str().unwrap();
+    let (reason, command) = message.split_once("run: ").unwrap();
+    assert!(reason.contains("no record of having seen it"), "{refused}");
+    command.to_string()
+}
+
+#[test]
+fn a_request_git_stopped_serving_is_replaced_only_by_a_branch_that_saw_its_last_revision() {
+    let native = Native::start();
+    let work = native.checkout("work");
+    let feature = "refs/requests/feature";
+    let push = ["request", "push", "--request", "req_feature"];
+    let main = git_stdout(&work, ["rev-parse", "HEAD"]);
+    native.scope(&work, ["request", "start", "feature"]);
+    commit(&work, "feature.txt", "one\n");
+    native.scope(&work, ["request", "push"]);
+
+    let seed = native.dir("seed");
+    native.fetch_into(&seed, feature);
+    commit(&seed, "theirs.txt", "theirs\n");
+    native.publish("seed", &format!("HEAD:{feature}"));
+    run_git(&seed, ["reset", "--quiet", "--hard", &main]);
+    run_git(&work, ["switch", "--quiet", "-c", "stray", &main]);
+    commit(&work, "stray.txt", "stray\n");
+    let hook = work.join(".git/hooks/pre-push");
+    fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+    native.scope_error(&work, push);
+    fs::remove_file(&hook).unwrap();
+    let theirs = native.fake.find("feature").unwrap()["change"]["head_oid"].clone();
+    let recorded = config(&work, "branch.stray.scopeRequestRevision");
+    assert_eq!(theirs, json!(recorded));
+
+    let stranded = strand(&native, "private", "feature");
+    let earlier_push = ["config", "branch.stray.scopePushedLocal", &main];
+    for _ in 0..2 {
+        refused_command(&native, &work, push);
+        assert_eq!(native.remote_ref(feature).unwrap(), stranded);
+        run_git(&work, earlier_push);
+    }
+    run_git(&work, ["switch", "--quiet", "feature"]);
+    refused_command(&native, &work, push);
+    assert_eq!(native.remote_ref(feature).unwrap(), stranded);
+}
+
+#[test]
+fn a_branch_that_pushed_or_checked_out_the_last_revision_replaces_it_after_git_stops_serving_it() {
+    let native = Native::start();
+    let author = native.checkout("author");
+    native.scope(&author, ["request", "start", "feature"]);
+    commit(&author, "feature.txt", "one\n");
+    native.scope(&author, ["request", "push"]);
+    let other = native.checkout("other");
+    native.scope(&other, ["request", "checkout", "req_feature"]);
+
+    let feature = "refs/requests/feature";
+    for contents in ["checked out\n", "pushed\n"] {
+        commit(&other, "feature.txt", contents);
+        let stranded = strand(&native, "private", "feature");
+        native.scope(&other, ["request", "restack"]);
+        let exported = native.remote_ref(feature).unwrap();
+        assert_ne!(exported, stranded);
+        assert_eq!(tree(&other, "HEAD"), tree(&native.bare(), &exported));
+    }
+    let stranded = strand(&native, "private", "feature");
+    refused_command(&native, &author, ["request", "push"]);
+    assert_eq!(native.remote_ref(feature).unwrap(), stranded);
+}
+
+#[test]
+fn the_command_offered_for_an_unseen_revision_reaches_the_requests_own_view_without_a_login() {
+    let native = Native::start();
+    let work = native.checkout("work");
+    native.scope(&work, ["request", "start", "open", "--view", "public"]);
+    commit(&work, "open.txt", "one\n");
+    native.scope(&work, ["request", "push"]);
+    let stranded = strand(&native, "public", "open");
+    run_git(&work, ["config", "--unset", "branch.open.scopeRequestSeen"]);
+    let remote = git_stdout(&work, ["remote", "get-url", "scope"]);
+    let named = remote.replace("http://", "http://secret-login@");
+    run_git(&work, ["remote", "set-url", "scope", &named]);
+
+    commit(&work, "open.txt", "two\n");
+    let command = refused_command(&native, &work, ["request", "push"]);
+    let address = remote.replace("/git/private/", "/git/public/");
+    let expected = format!("git push --force {address} HEAD:refs/requests/open");
+    assert_eq!(command, expected);
+    run_git(&work, command.split(' ').skip(1));
+    let exported = native
+        .remote_ref_in("public", "refs/requests/open")
+        .unwrap();
+    assert_ne!(exported, stranded);
+
+    let bare = native.bare_in("public");
+    run_git(&bare, ["config", "--unset-all", "uploadpack.hideRefs"]);
+    let head = commit(&work, "open.txt", "three\n");
+    native.scope(&work, ["request", "push"]);
+    let exported = native
+        .remote_ref_in("public", "refs/requests/open")
+        .unwrap();
+    assert_eq!(tree(&work, &head), tree(&bare, &exported));
+}
