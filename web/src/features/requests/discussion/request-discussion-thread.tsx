@@ -56,7 +56,7 @@ export const RequestDiscussionThread = memo(function RequestDiscussionThread({
   params,
 }: {
   actor: { handle: string; id: string }
-  request: RequestSummaryResponse
+  request: Pick<RequestSummaryResponse, 'author_user_id' | 'permissions' | 'state'>
   reference?: ReactNode
   composerOpen: boolean
   discussion: RequestDiscussionView

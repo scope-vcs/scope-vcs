@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { useTakeServerRendered } from '@/lib/use-hydrated'
 import { CircleAlert, LoaderCircle, MessagesSquare } from 'lucide-react'
 import { useSearch } from '@tanstack/react-router'
-import { use, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { use, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   readRequestDiscussionScroll,
   readRequestThreadHeights,
@@ -74,6 +74,11 @@ function RetainedRequestDiscussion({
   const closeComposer = useCallback((id: string) => {
     setActiveComposer((current) => current === id ? null : current)
   }, [])
+  const { author_user_id, permissions, state: requestState } = request
+  const threadRequest = useMemo(
+    () => ({ author_user_id, permissions, state: requestState }),
+    [author_user_id, permissions, requestState],
+  )
 
   const stackOpen = useSearch({ strict: false, select: (search) => search.stack })
   const restoreScroll = use(RestoreDiscussionScrollContext)
@@ -159,7 +164,7 @@ function RetainedRequestDiscussion({
               onPatch={store.patch}
               onRetryRoot={store.retry}
               params={params}
-              request={request}
+              request={threadRequest}
             />
           ))}
         </div>
