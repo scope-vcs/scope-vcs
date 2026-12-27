@@ -85,7 +85,7 @@ function createCompressor(encoding: Encoding) {
   }
 }
 
-function preferredEncoding(acceptEncoding: string | null): Encoding | null {
+export function preferredEncoding(acceptEncoding: string | null): Encoding | null {
   if (!acceptEncoding) {
     return null
   }

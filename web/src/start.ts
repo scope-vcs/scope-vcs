@@ -1,4 +1,5 @@
 import { forceSignedOut, signedOutPublishableKey } from '@/auth-mode'
+import { answerFailed, FAILED_ANSWER_HEADER, markFailedAnswer } from '@/lib/failed-answer'
 import { fetchServerFunction } from '@/lib/stale-build'
 import { keepClerkKeysFresh } from '@/server/clerk-key-refresh'
 import { publicRequestOrigin } from '@/server/public-origin'
@@ -20,7 +21,9 @@ const serverFunctionCsrfMiddleware = createCsrfMiddleware({
 const serverFunctionRequestFailureMiddleware = createMiddleware().server(async ({ handlerType, next }) => {
   if (handlerType !== 'serverFn') return next({ context: { serverFunctionRequest: false } })
   try {
-    return await next({ context: { serverFunctionRequest: true } })
+    const result = await next({ context: { serverFunctionRequest: true } })
+    if (answerFailed()) result.response.headers.set(FAILED_ANSWER_HEADER, '1')
+    return result
   } catch (error) {
     const response = serverFunctionFailureResponse(error)
     if (response) return response
@@ -33,6 +36,7 @@ const serverFunctionFailureMiddleware = createMiddleware({ type: 'function' }).s
     return await next()
   } catch (error) {
     if (!isServerFunctionRequest()) throw error
+    markFailedAnswer()
     throw serverFunctionFailureResponse(error) ?? error
   }
 })

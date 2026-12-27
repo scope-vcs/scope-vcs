@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 
-const SERVER_FUNCTION_PATH = '/_serverFn/'
+export const SERVER_FUNCTION_PATH = '/_serverFn/'
 
 export async function revalidateServerFunction(request: Request, response: Response) {
   if (

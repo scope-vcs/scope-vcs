@@ -25,7 +25,7 @@ export class HttpError extends Error {
 
 const ACCESS_DENIED_STATUSES = new Set([401, 403, 404])
 
-function isAccessDeniedError(error: unknown) {
+export function isAccessDeniedError(error: unknown) {
   return error instanceof HttpError && ACCESS_DENIED_STATUSES.has(error.status)
 }
 

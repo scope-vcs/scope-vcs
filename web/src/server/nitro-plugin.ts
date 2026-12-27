@@ -12,6 +12,7 @@ import { readinessResponse } from './readiness'
 import { compressResponse } from './response-compression'
 import { clerkFrontendOrigin, CSP_NONCE_HEADER, secureResponse } from './security-headers'
 import { revalidateServerFunction } from './server-function-revalidation'
+import { shareSignedOutAnswer } from './signed-out-answer-sharing'
 import { shutdownTelemetry } from './telemetry-shutdown'
 
 export default definePlugin((nitroApp) => {
@@ -33,8 +34,11 @@ export default definePlugin((nitroApp) => {
     if (visual) return visual
     if (import.meta.env.DEV && new URL(request.url).pathname === '/__scope_visual') return runnerResponse(runner, "'self'")
     const nonce = randomBytes(18).toString('base64')
-    request.headers.set(CSP_NONCE_HEADER, nonce)
-    return secureResponse(compressResponse(request, await revalidateServerFunction(request, await route(request))), {
+    const answer = async (asked: Request) => {
+      asked.headers.set(CSP_NONCE_HEADER, nonce)
+      return compressResponse(asked, await revalidateServerFunction(asked, await route(asked)))
+    }
+    return secureResponse(await shareSignedOutAnswer(request, answer), {
       clerkOrigin,
       presentationOrigin: process.env.VITE_SCOPE_PRESENTATION_ORIGIN,
       nonce,

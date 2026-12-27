@@ -1,4 +1,5 @@
-import { loadJson, stripTrailingSlash } from './http'
+import { isAccessDeniedError, loadJson, stripTrailingSlash } from './http'
+import { markFailedAnswer } from '../lib/failed-answer'
 import { untilPageEnds } from '../lib/page-loads'
 import { SignInRequiredError } from './sign-in-required'
 import type { ApiValidator } from './validators.generated'
@@ -54,7 +55,10 @@ export function createApiClient() {
       headers,
       method,
       signal: untilPageEnds(options.signal),
-    }, options.maxResponseBytes)
+    }, options.maxResponseBytes).catch((error: unknown) => {
+      if (!isAccessDeniedError(error)) markFailedAnswer()
+      throw error
+    })
   }
 
   async function requestAuthToken() {
