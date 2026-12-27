@@ -210,16 +210,18 @@ impl RequestStore {
         self.db
             .as_ref()
             .pg_model_all::<ImportJobRow>(
-                "UPDATE scope_github_review_imports job
-                SET attempts = job.attempts + 1,
-                    next_attempt_at_unix = $2,
-                    claim_token = gen_random_uuid()::text
-               FROM (SELECT request_id, subject, github_subject_id
+                "WITH due AS MATERIALIZED (
+                     SELECT request_id, subject, github_subject_id
                        FROM scope_github_review_imports
                       WHERE next_attempt_at_unix <= $1
                       ORDER BY next_attempt_at_unix
                       LIMIT $3
-                      FOR UPDATE SKIP LOCKED) due
+                      FOR UPDATE SKIP LOCKED)
+             UPDATE scope_github_review_imports job
+                SET attempts = job.attempts + 1,
+                    next_attempt_at_unix = $2,
+                    claim_token = gen_random_uuid()::text
+               FROM due
               WHERE job.request_id = due.request_id
                 AND job.subject = due.subject
                 AND job.github_subject_id = due.github_subject_id

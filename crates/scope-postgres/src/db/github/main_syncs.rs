@@ -356,3 +356,47 @@ impl SyncRow {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::db::{
+        MetadataStore, TestDatabaseTarget,
+        sql::PgConnExt,
+        test_support::{ready_repository, test_user},
+    };
+
+    #[tokio::test]
+    async fn one_claim_leaves_the_other_repositories_due() {
+        let target = TestDatabaseTarget::required().unwrap();
+        let store = MetadataStore::connect_fresh_for_tests(&target).unwrap();
+        let owner = test_user("user_owner", "owner");
+        let repositories = store.repositories();
+        for name in ["first", "second", "third"] {
+            let repository = ready_repository(&owner, name, &format!("repoi_{name}"));
+            repositories
+                .replace_repository_for_tests(repository)
+                .await
+                .unwrap();
+            let due = "INSERT INTO scope_github_main_syncs (repo_id, github_repository_id,
+                    enabled_by_user_id, state, attempts, run_again, next_attempt_at_unix,
+                    queued_at_unix)
+                 VALUES ($1, 42, 'user_owner', 'queued', 0, FALSE, 1, 1)";
+            let repo_id = format!("owner/{name}");
+            store.db.pg_run(due, [repo_id.into()]).await.unwrap();
+            if name == "first" {
+                let statistics = "ANALYZE scope_github_main_syncs";
+                store.db.pg_run(statistics, []).await.unwrap();
+            }
+        }
+
+        let mut claimed = Vec::new();
+        while let Some(sync) = repositories
+            .claim_due_github_main_sync("claim", 1, 100)
+            .await
+            .unwrap()
+        {
+            claimed.push(sync.repository_id);
+        }
+        assert_eq!(claimed, ["owner/first", "owner/second", "owner/third"]);
+    }
+}

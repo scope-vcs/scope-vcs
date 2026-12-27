@@ -171,10 +171,7 @@ impl JobStore {
         let Some(job) = tx
             .pg_one(
                 r#"
-                    UPDATE scope_dependency_analysis_jobs job
-                    SET lease_generation = $3, lease_owner = $4,
-                        lease_expires_at_unix = $2, updated_at_unix = GREATEST(updated_at_unix, $1)
-                    FROM (
+                    WITH claimed AS MATERIALIZED (
                         SELECT repo_id FROM scope_dependency_analysis_jobs
                         WHERE next_run_at_unix <= $1
                           AND (lease_expires_at_unix IS NULL OR lease_expires_at_unix <= $1)
@@ -183,7 +180,11 @@ impl JobStore {
                           AND repo_id <> ALL($6::text[])
                         ORDER BY next_run_at_unix, updated_at_unix, repo_id
                         FOR UPDATE SKIP LOCKED LIMIT 1
-                    ) claimed
+                    )
+                    UPDATE scope_dependency_analysis_jobs job
+                    SET lease_generation = $3, lease_owner = $4,
+                        lease_expires_at_unix = $2, updated_at_unix = GREATEST(updated_at_unix, $1)
+                    FROM claimed
                     WHERE job.repo_id = claimed.repo_id
                     RETURNING job.*
                 "#,

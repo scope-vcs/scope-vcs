@@ -61,14 +61,16 @@ impl GitHubReadQueue {
         let time = format!("{label} time");
         conn.pg_model_all::<R>(
             format!(
-                "UPDATE {table} read
-                    SET attempts = read.attempts + 1, next_attempt_at_unix = $2
-                   FROM (SELECT {due_key}
+                "WITH due AS MATERIALIZED (
+                         SELECT {due_key}
                            FROM {table}
                           WHERE next_attempt_at_unix <= $1
                           ORDER BY next_attempt_at_unix
                           LIMIT $3
-                          FOR UPDATE SKIP LOCKED) due{joined}
+                          FOR UPDATE SKIP LOCKED)
+                 UPDATE {table} read
+                    SET attempts = read.attempts + 1, next_attempt_at_unix = $2
+                   FROM due{joined}
                   WHERE {matches_due}{joined_on}
               RETURNING {returning}"
             ),
