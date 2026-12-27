@@ -1,6 +1,6 @@
 use anyhow::Context;
 use api::{AppState, RuntimeRole, router, worker_router};
-use scope_service_runtime::{init_telemetry, shutdown_signal};
+use scope_service_runtime::{block_on_listening_runtime, init_telemetry, shutdown_signal};
 use std::{
     net::{Ipv6Addr, SocketAddr},
     process::ExitCode,
@@ -15,12 +15,11 @@ fn main() -> anyhow::Result<ExitCode> {
     }
     scope_git_process::install_pid1_reaper_if_needed()?;
     let telemetry = init_telemetry("api", "api=info,scope_postgres=info")?;
-    let result = run();
+    let result = block_on_listening_runtime(run());
     telemetry.shutdown();
-    result.map(|()| ExitCode::SUCCESS)
+    result?.map(|()| ExitCode::SUCCESS)
 }
 
-#[tokio::main]
 async fn run() -> anyhow::Result<()> {
     let port = scope_service_runtime::port_from_env(8080);
     let addr = SocketAddr::from((Ipv6Addr::UNSPECIFIED, port));
