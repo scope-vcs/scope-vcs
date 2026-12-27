@@ -236,7 +236,7 @@ async fn view_anchors(
 pub(super) struct Known {
     found: NativeGitAnchors,
     handles: BTreeMap<String, String>,
-    base_oids: BTreeMap<String, String>,
+    pub(super) base_oids: BTreeMap<String, String>,
     pub(super) commits: BTreeMap<String, Anchor>,
 }
 
@@ -281,15 +281,20 @@ pub(super) async fn known_tips(
     Ok(known)
 }
 
+fn ids(tips: &[RequestTip]) -> BTreeSet<String> {
+    tips.iter()
+        .map(|tip| tip.revision.request_id.clone())
+        .collect()
+}
+
 impl Known {
     fn missing(&self, tips: &[RequestTip]) -> BTreeSet<String> {
-        tips.iter()
-            .map(|tip| tip.revision.request_id.clone())
-            .filter(|id| !self.commits.contains_key(id))
-            .collect()
+        let mut missing = ids(tips);
+        missing.retain(|id| !self.commits.contains_key(id));
+        missing
     }
 
-    fn parents<'a>(&'a self, repo: &'a NativeRepo) -> TipParents<'a> {
+    pub(super) fn parents<'a>(&'a self, repo: &'a NativeRepo) -> TipParents<'a> {
         TipParents {
             repo,
             handles: &self.handles,
@@ -359,7 +364,7 @@ async fn listed(
     repo: &NativeRepo,
     tips: Vec<RequestTip>,
 ) -> Result<Listed, ApiError> {
-    let mut known = known_tips(state, repo, &tips, &[]).await?;
+    let (mut known, tips) = super::starts::known_listing(state, repo, tips).await?;
     let lock = state.request_tips.building(repo);
     let mut building = None;
     if known.missing(&tips).len() > MAX_PARALLEL_TIP_BUILD {
@@ -392,13 +397,17 @@ async fn listed(
     {
         return Ok(Listed::Exported(exported));
     }
+    let recognized = ids(&rest);
     let tips = built.into_iter().chain(rest).collect::<Vec<_>>();
-    let mut known = known_tips(state, repo, &tips, &[]).await?;
+    let (mut known, tips) = super::starts::known_listing(state, repo, tips).await?;
+    let still_recognized = known.missing(&tips).is_disjoint(&recognized);
     for (id, commit) in commits {
         known.commits.entry(id).or_insert(commit);
     }
     let listed = listing(&tips, &known.commits);
-    if let Some(current) = current_refs(state, repo, &known.found, listed).await? {
+    if still_recognized
+        && let Some(current) = current_refs(state, repo, &known.found, listed).await?
+    {
         return Ok(Listed::Current(current));
     }
     Ok(Listed::Exported(

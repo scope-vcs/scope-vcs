@@ -37,6 +37,11 @@ async fn remember_tips(
         .zip(objects)
         .map(|((tip, oid), object)| (tip, Anchor { oid, object }))
         .collect::<Vec<_>>();
+    let exported_tips = exported.request_tips.values();
+    state
+        .request_tips
+        .starts
+        .remember(parents.repo, exported_tips);
     let by_request = commits
         .iter()
         .map(|(tip, commit)| (tip.revision.request_id.clone(), commit.clone()))
