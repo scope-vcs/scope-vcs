@@ -9,6 +9,9 @@ use scope_api_contract::attachments::{
 };
 use std::time::Duration;
 
+const PART_TIMEOUT: Duration = Duration::from_secs(120);
+const SLOWEST_COMPLETING_PART_BYTES_PER_SEC: u64 = 16 * 1024;
+
 pub(crate) fn get_request_attachment_limits(
     api: ApiSession<'_>,
     target: RequestTarget<'_>,
@@ -69,11 +72,15 @@ pub(crate) fn upload_request_attachment_part(
     let response = client
         .put(url)
         .bearer_auth(grant)
-        .timeout(Duration::from_secs(120))
+        .timeout(part_timeout(bytes.len() as u64))
         .body(bytes)
         .send()
         .context("upload request attachment part")?;
     decode_json_response(response, "upload request attachment part")
+}
+
+fn part_timeout(part_bytes: u64) -> Duration {
+    PART_TIMEOUT + Duration::from_secs(part_bytes.div_ceil(SLOWEST_COMPLETING_PART_BYTES_PER_SEC))
 }
 
 fn upload_part_url(media_base_url: &str, upload_id: &str, part_number: u32) -> anyhow::Result<Url> {
@@ -95,4 +102,16 @@ fn upload_part_url(media_base_url: &str, upload_id: &str, part_number: u32) -> a
     segments.extend(["v1", "uploads", upload_id, "parts", &part_number]);
     drop(segments);
     Ok(url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_part_has_time_to_arrive_on_a_slow_link() {
+        let full_part = 8 * 1024 * 1024;
+        assert!(part_timeout(full_part) > Duration::from_secs(full_part / 20_000));
+        assert!(part_timeout(200 * 1024) < Duration::from_secs(150));
+    }
 }
