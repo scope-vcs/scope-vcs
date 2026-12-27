@@ -19,7 +19,25 @@ use std::{path::PathBuf, sync::Arc};
 use tokio::sync::Semaphore;
 
 #[derive(Clone)]
-pub struct AppState {
+pub struct AppState(Arc<SharedState>);
+
+impl std::ops::Deref for AppState {
+    type Target = SharedState;
+
+    fn deref(&self) -> &SharedState {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+impl std::ops::DerefMut for AppState {
+    fn deref_mut(&mut self) -> &mut SharedState {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+#[cfg_attr(test, derive(Clone))]
+pub struct SharedState {
     pub(crate) runtime_role: RuntimeRole,
     pub(crate) wakeups: Arc<BackgroundWakeups>,
     pub(crate) check_refreshes: Arc<crate::use_cases::request_checks::CheckRefreshes>,
@@ -162,7 +180,7 @@ impl AppState {
             product_analytics,
             git_public_url,
         } = services;
-        Self {
+        Self(Arc::new(SharedState {
             runtime_role,
             wakeups: Arc::default(),
             check_refreshes: Arc::default(),
@@ -204,7 +222,7 @@ impl AppState {
             test_object_backend: storage.test_object_backend,
             #[cfg(test)]
             _test_data_dir: storage.test_data_dir,
-        }
+        }))
     }
 
     pub(crate) fn cli_auth(&self) -> CliAuthService {
@@ -244,7 +262,7 @@ impl AppState {
     pub(crate) fn replica_for_tests(&self) -> Self {
         let test_data_dir = crate::persistence::test_data_dir();
         let data_dir = test_data_dir.path().to_path_buf();
-        Self {
+        Self(Arc::new(SharedState {
             wakeups: Arc::default(),
             check_refreshes: Arc::default(),
             opened_log_turns: Arc::default(),
@@ -259,8 +277,8 @@ impl AppState {
             view_files: Arc::default(),
             data_dir: Arc::new(data_dir),
             _test_data_dir: Some(test_data_dir),
-            ..self.clone()
-        }
+            ..SharedState::clone(self)
+        }))
     }
 }
 
@@ -276,4 +294,21 @@ fn install_test_tracing() {
             .with_test_writer()
             .init();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AppState;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn copies_share_one_handle_until_one_is_changed() {
+        let state = AppState::test_state();
+        let holders = Arc::strong_count(&state.wakeups);
+        let mut changed = state.clone();
+        assert_eq!(Arc::strong_count(&state.wakeups), holders);
+
+        changed.wakeups = Arc::default();
+        assert!(!Arc::ptr_eq(&state.wakeups, &changed.wakeups));
+    }
 }
