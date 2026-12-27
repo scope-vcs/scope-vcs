@@ -451,7 +451,6 @@ async fn an_answer_that_arrives_late_does_not_undo_a_newer_one() {
     let request = owner_request(&[REQUIRED_CHECK]).await;
     let (state, fake) = (&request.state, &request.fake);
     let commit = [request.report(&[(1, REQUIRED_CHECK, None)]).await];
-    let now = unix_now();
     queue_check_deliveries(state, "slow", &commit, 1).await;
     let slow_answer = answer_together(fake, 2);
 
@@ -462,11 +461,11 @@ async fn an_answer_that_arrives_late_does_not_undo_a_newer_one() {
             .report(&[(1, REQUIRED_CHECK, Some("success"))])
             .await;
         queue_check_deliveries(state, "newer", &commit, 1).await;
-        assert_eq!(process_deliveries(state, now).await, 1);
+        assert_eq!(process_deliveries(state, unix_now()).await, 1);
         assert_eq!(request.checks().await["outcome"], "clear");
         slow_answer.wait().await;
     };
-    let (processed, ()) = tokio::join!(process_deliveries(state, now), newer);
+    let (processed, ()) = tokio::join!(process_deliveries(state, unix_now()), newer);
     assert_eq!(processed, 1);
     assert_eq!(fake.check_run_reads.load(Ordering::SeqCst), 2);
     assert_eq!(request.checks().await["outcome"], "clear");
