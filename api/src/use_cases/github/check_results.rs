@@ -10,7 +10,7 @@ use scope_domain::{
         RequestCheckEvaluationState, RequestChecksOutcome, request_checks_outcome,
     },
 };
-use scope_postgres::db::GitHubCheckCommit;
+use scope_postgres::db::{AppliedGitHubCheckRead, GitHubCheckCommit};
 use scope_product_analytics::ProductEvent;
 use std::{
     collections::BTreeSet,
@@ -216,12 +216,34 @@ async fn finish_check_read(
                 ),
             )
         })?;
-    let Some(settled) = requests
+    let Some(applied) = requests
         .apply_github_check_read(commit, read.number, read.started_at_unix, &runs)
         .await?
     else {
         return Ok(());
     };
+    let announced = announce_check_read(state, connection, commit, applied).await;
+    if announced.is_err() {
+        state
+            .after_commit_for_repo(&connection.repository_id, |incarnation| {
+                [AfterCommit::request_summary(
+                    incarnation,
+                    RepoChangeReason::RequestChecksUpdated,
+                )]
+            })
+            .await?;
+    }
+    announced
+}
+
+async fn announce_check_read(
+    state: &AppState,
+    connection: &GitHubConnection,
+    commit: &GitHubCheckCommit,
+    AppliedGitHubCheckRead { settled, changes }: AppliedGitHubCheckRead,
+) -> Result<(), ApiError> {
+    let requests = state.metadata.requests();
+    let commit_oid = commit.commit_oid.as_str();
     for check in &settled {
         request_auto_merge::wake_waiting(state, &check.request_id).await;
     }
@@ -239,6 +261,12 @@ async fn finish_check_read(
                     check.elapsed_seconds,
                 ))
             }));
+        }
+        if !requests
+            .github_check_changes_shown(commit, &changes)
+            .await?
+        {
+            return Ok(());
         }
         let associated = requests
             .requests_testing_github_commit(&connection.repository_id, commit_oid)

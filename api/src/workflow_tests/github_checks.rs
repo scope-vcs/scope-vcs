@@ -17,6 +17,7 @@ use scope_api_contract::routes::{
 use scope_domain::requests::{Request as ScopeRequest, RequestCheckEvaluation};
 use std::sync::{Mutex, atomic::Ordering};
 
+mod announcements;
 mod approval;
 mod carrier_pull_requests;
 mod github_main_publication;

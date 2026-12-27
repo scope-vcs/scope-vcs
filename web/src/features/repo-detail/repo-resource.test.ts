@@ -203,7 +203,7 @@ test('a pushed revision refreshes its retained code and discussion references', 
   assert.equal(repoFileResource.peek(repoFileCacheKey({ ...code, path: 'README.md' })), oldFile)
 })
 
-test('GitHub workflow runs refresh the retained GitHub run lists, check list and request queues', () => {
+test('GitHub workflow runs refresh the retained GitHub run lists and check list, not the request queues', () => {
   seed()
   const checks = { workflows: [], checks: [] }
   repoGitHubChecksResource.write('viewer-a', checks)
@@ -230,7 +230,7 @@ test('GitHub workflow runs refresh the retained GitHub run lists, check list and
   assert.equal(repoGitHubChecksResource.getSnapshot('viewer-a').stale, true)
   assert.equal(repoGitHubChecksResource.peek('viewer-a'), checks)
   assert.equal(repoGitHubChecksResource.getSnapshot('viewer-b').stale, false)
-  assert.equal(requestQueueResource.getSnapshot(requestQueueIdentity('viewer-a', 'private')).stale, true)
+  assert.equal(requestQueueResource.getSnapshot(requestQueueIdentity('viewer-a', 'private')).stale, false)
   assert.equal(repositoryActivityResource.getSnapshot(repositoryActivityIdentity('viewer-a', 'public')).stale, false)
 
   githubWorkflowRunsResource.write(all, runs)
