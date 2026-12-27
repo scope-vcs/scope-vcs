@@ -60,6 +60,19 @@ pub(super) async fn next_application_event(stream: &mut axum::body::BodyDataStre
     }
 }
 
+pub(super) async fn events_before_home_update(
+    stream: &mut axum::body::BodyDataStream,
+) -> Vec<String> {
+    let mut events = Vec::new();
+    loop {
+        let event = next_application_event(stream).await;
+        if event.contains("home-updated") {
+            return events;
+        }
+        events.push(event);
+    }
+}
+
 async fn private_repo_with_readme(state: &AppState) -> Repository {
     set_test_default_zone(state, "private").await;
     repo_with_readme(state).await
@@ -318,14 +331,7 @@ impl Visitor {
     }
 
     async fn hears(&mut self, state: &AppState, change: &str) -> bool {
-        let mut heard = Vec::new();
-        loop {
-            let event = next_application_event(&mut self.stream).await;
-            if event.contains("home-updated") {
-                break;
-            }
-            heard.push(event);
-        }
+        let heard = events_before_home_update(&mut self.stream).await;
         let page = page(state, self.bearer.as_deref()).await;
         assert!(
             page == self.page || !heard.is_empty(),

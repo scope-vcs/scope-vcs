@@ -244,10 +244,14 @@ async fn finish_check_read(
             .requests_testing_github_commit(&connection.repository_id, commit_oid)
             .await?;
         if associated.is_empty() {
-            state.after_commit([AfterCommit::request_summary(
-                &incarnation,
-                RepoChangeReason::RequestChecksUpdated,
-            )]);
+            let views = requests
+                .views_that_tested_github_commit(&connection.repository_id, commit_oid)
+                .await?;
+            let reason = RepoChangeReason::RequestChecksUpdated;
+            state.after_commit([match views.as_slice() {
+                [view] => AfterCommit::request_change(&incarnation, view, reason),
+                _ => AfterCommit::request_summary(&incarnation, reason),
+            }]);
         }
         for request in associated {
             state.after_commit([AfterCommit::request_state(&incarnation, &request)]);

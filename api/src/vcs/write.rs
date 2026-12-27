@@ -7,7 +7,7 @@ use super::{
 use crate::{
     after_commit::{AfterCommit, Wakeup},
     error::ApiError,
-    repo_events::RepoChangeReason,
+    repo_events::{REQUEST_SUMMARY_REFRESH_VERSION, RepoChangeReason},
     state::AppState,
 };
 use scope_domain::{
@@ -61,13 +61,18 @@ pub(super) async fn notify_repo_change(
     else {
         return;
     };
-    let Ok(Some(version)) = state
+    let version = match state
         .metadata
         .native_vcs()
         .repository_change_version(&repo.repo_id)
         .await
-    else {
-        return;
+    {
+        Ok(Some(version)) => version,
+        Ok(None) => return,
+        Err(error) => {
+            tracing::warn!(repo_id = repo.repo_id, %error, "announcing a repository change without its version");
+            REQUEST_SUMMARY_REFRESH_VERSION
+        }
     };
     state.after_commit([
         AfterCommit::repo_change(&incarnation, version, reason),
