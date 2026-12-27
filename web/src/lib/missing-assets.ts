@@ -1,6 +1,8 @@
 const RELOADED_KEY = 'scope-reloaded-for:'
 const ROUTER_RELOADS_ONCE_PER_MESSAGE = 'Failed to fetch dynamically imported module'
 
+export const OFFLINE_PAGE_MESSAGE = 'You’re offline. This page opens when you’re back online.'
+
 export const recoverLostFiles = `(function () {
   var styleAskedAgain = {}
   var scriptAskedAgain = false
@@ -67,6 +69,6 @@ export const recoverLostFiles = `(function () {
 export function reloadOncePerBuildForMissingAssets() {
   window.addEventListener('vite:preloadError', ({ payload }) => {
     const runningBuild = import.meta.url
-    payload.message = `${ROUTER_RELOADS_ONCE_PER_MESSAGE} for ${runningBuild}`
+    payload.message = navigator.onLine ? `${ROUTER_RELOADS_ONCE_PER_MESSAGE} for ${runningBuild}` : OFFLINE_PAGE_MESSAGE
   })
 }

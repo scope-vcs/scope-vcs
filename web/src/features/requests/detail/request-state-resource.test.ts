@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test, { mock } from 'node:test'
 import type { RepoChangeEvent, RequestLinksResponse, RequestPresentationResponse, RequestStackNavigationResponse, RequestStateResponse } from '@/api/types.generated'
-import { invalidateRepoResources, topicsOf } from '../../repo-detail/repo-resource'
+import { TemporaryFailureError } from '../../../api/temporary-failure'
+import { invalidateRepoResources, rereadLostRepoResources, topicsOf } from '../../repo-detail/repo-resource'
 import { resetViewerState } from '../../../lib/viewer-state'
 import { deferred } from '../discussion/request-discussion-test-fixtures'
 import { presentationReply } from '../presentation/presentation-reply'
@@ -27,6 +28,17 @@ test('navigation and reopening share the complete request snapshot in the viewer
   const retained = await loadRequestStateValue(identity, async () => { throw new Error('offline') })
   assert.equal(retained?.state?.detail.request.change?.head_oid, 'head')
   assert.equal((requestStateResource.getSnapshot(identity).error as Error).message, 'offline')
+})
+
+test('a request whose first read is lost opens its own error and recovers, while a refusal fails the page', async () => {
+  const lost = async () => { throw new TemporaryFailureError() }
+  assert.equal(await loadRequestStateValue(identity, lost), null)
+  assert.ok(requestStateResource.getSnapshot(identity).error instanceof TemporaryFailureError)
+  rereadLostRepoResources('viewer-access')
+  const recovered = await requestStateResource.ensure(identity, '', async () => ({ state: state() }))
+  assert.equal(recovered?.state?.detail.request.change?.head_oid, 'head')
+  requestStateResource.clear()
+  await assert.rejects(loadRequestStateValue(identity, async () => { throw new Error('access denied') }), /access denied/)
 })
 
 test('a presentation survives a failed lookup only for the same visible revision', async () => {

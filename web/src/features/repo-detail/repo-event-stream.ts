@@ -319,7 +319,7 @@ function normalizeSseLineEndings(buffer: string) {
   return buffer.replace(/\r\n/g, '\n').replace(/\r(?!$)/g, '\n')
 }
 
-function abortableDelay(milliseconds: number, signal: AbortSignal) {
+export function abortableDelay(milliseconds: number, signal: AbortSignal) {
   return new Promise<void>((resolve) => {
     if (signal.aborted) {
       resolve()

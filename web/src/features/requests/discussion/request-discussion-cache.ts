@@ -1,4 +1,4 @@
-import { createRepoResource, repoTimelineGeneration } from '../../repo-detail/repo-resource'
+import { createRepoResource, repoResourceKey, repoTimelineGeneration } from '../../repo-detail/repo-resource'
 import { perPage } from '../../../lib/page-state'
 import { resourceErrorMessage } from '../../../lib/use-cached-resource'
 import { collectionFromPage, mergeRefreshedDiscussionPage, type DiscussionCollection } from './request-discussion-model'
@@ -44,7 +44,7 @@ export function requestDiscussionCacheKey({ repoId, requestId, viewerId }: {
   requestId: string
   viewerId: string
 }) {
-  return [viewerId, repoId, requestId].join('\0')
+  return repoResourceKey(repoId, viewerId, requestId)
 }
 
 function requestDiscussionState(page: RequestDiscussionPage): RequestDiscussionState {

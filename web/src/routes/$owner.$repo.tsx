@@ -13,6 +13,7 @@ import { loadRepoRouteContext } from '@/features/repo-detail/repo-route-context'
 import { startRepoServerRender } from '@/features/repo-detail/repo-server-render'
 import { useRepoLiveRefresh } from '@/features/repo-detail/repo-live-refresh'
 import { loadRepoSummary, repoSummaryIdentity } from '@/features/repo-detail/repo-summary-resource'
+import { useRepoReturn } from '@/features/repo-detail/use-repo-return'
 import { useRepoSummary } from '@/features/repo-detail/use-repo-summary'
 import { parseViewingAsSearch } from '@/features/repo-detail/viewing-as'
 import { loadsForServerRender, RouteData, settleRouteData } from '@/lib/route-data'
@@ -54,6 +55,14 @@ function loadLive(params: RepoParams) {
 }
 
 function RepoLayoutError({ error }: { error: unknown }) {
+  const { owner, repo } = Route.useParams()
+  const router = useRouter()
+  useRepoReturn({
+    error,
+    identity: repoSummaryIdentity({ owner, repo }),
+    load: useCallback((signal: AbortSignal) => loadRepoSummaryState({ owner, repo }, signal), [owner, repo]),
+    onAnswer: useCallback(() => void router.invalidate(), [router]),
+  })
   return (
     <RouteErrorPage
       error={error}

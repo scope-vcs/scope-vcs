@@ -1,3 +1,4 @@
+import { TemporaryFailureError } from '../../../api/temporary-failure'
 import type { RequestChildrenPageResponse, RequestDetailResponse, RequestStateResponse } from '../../../api/types.generated'
 import { createRepoResource, repoResourceKey } from '../../repo-detail/repo-resource'
 import { replaceEqualDeep } from '../../../lib/structural-sharing'
@@ -50,7 +51,7 @@ export async function loadRequestStateValue(
   } catch (error) {
     const { value, version, pending, stale } = requestStateResource.getSnapshot(identity)
     if (value) return value
-    if (version !== null && (pending || stale)) return null
+    if (version !== null && (pending || stale || error instanceof TemporaryFailureError)) return null
     throw error
   }
 }

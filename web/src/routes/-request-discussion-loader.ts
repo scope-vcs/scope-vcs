@@ -1,3 +1,4 @@
+import { TemporaryFailureError } from '@/api/temporary-failure'
 import type { RequestParams } from '@/api/types'
 import { loadRequestDiscussion, requestDiscussionCacheKey } from '@/features/requests/discussion/request-discussion-cache'
 import type { RequestDiscussionPage } from '@/features/requests/discussion/request-discussion-types'
@@ -24,5 +25,5 @@ export function loadRequestDiscussionRoute(
       return page
     },
   })
-  return available === true ? true : available.catch(() => false)
+  return available === true ? true : available.catch((error: unknown) => error instanceof TemporaryFailureError)
 }

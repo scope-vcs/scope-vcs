@@ -4,11 +4,12 @@ import test from 'node:test'
 import type { GitHubWorkflowJobLogResponse, GitHubWorkflowRunDetailResponse, RepoChangeEvent } from '../../api/types.generated'
 import { repositoryActivityIdentity, repositoryActivityResource } from './repository-activity-resource'
 import { requestActivityIdentity, requestActivityResource } from '../requests/detail/request-activity-resource'
-import { createRepoResource, invalidateRepoResources, repoResourceKey, resyncTopics, topicsOf } from './repo-resource'
+import { createRepoResource, invalidateRepoResources, rereadLostRepoResources, repoResourceKey, resyncTopics, topicsOf } from './repo-resource'
 import { homeResource, themeResource } from './repo-appearance-resources'
 import { parseHome } from './home-layout'
 import { resetViewerState } from '../../lib/viewer-state'
 import { SignInRequiredError } from '../../api/sign-in-required'
+import { TemporaryFailureError } from '../../api/temporary-failure'
 import { repositoryDependencyClosureResource, repositoryRequestDependenciesResource } from './repository-dependency-map-resources'
 import { historyFeedResource } from '../history/history-resource-cache'
 import { repoContentCacheKey, repoContentResource, repoFileSummaryResource } from './repo-content-cache'
@@ -351,3 +352,33 @@ test('public code with unchanged version refreshes retained tree and file on rep
   assert.equal(repoFileResource.getSnapshot(fileKey).stale, true)
 })
 
+
+test('a lost read is asked for again at most three times and a refused one never', async () => {
+  const resource = createRepoResource<{ text: string }>({ name: 'lost-reads', invalidatedBy: ['content'] })
+  const reads = new Map<string, number>()
+  const open = async (scope: string, key: string, answer: () => Promise<{ text: string }>) => {
+    const identity = repoResourceKey(scope, key)
+    await resource.ensure(identity, '', () => {
+      reads.set(identity, (reads.get(identity) ?? 0) + 1)
+      return answer()
+    })
+    return reads.get(identity)
+  }
+  const lost = () => Promise.reject<{ text: string }>(new TemporaryFailureError())
+  const refused = () => Promise.reject<{ text: string }>(new Error('repository access denied'))
+  const reopenAll = async () => [await open('mine', 'lost', lost), await open('mine', 'refused', refused), await open('other', 'lost', lost)]
+
+  assert.deepEqual(await reopenAll(), [1, 1, 1])
+  for (const calls of [2, 3, 4, 4, 4]) {
+    rereadLostRepoResources('mine')
+    assert.deepEqual(await reopenAll(), [calls, 1, 1])
+  }
+  resource.invalidate(repoResourceKey('mine', 'lost'))
+  assert.equal(await open('mine', 'lost', () => Promise.resolve({ text: 'back' })), 5)
+  rereadLostRepoResources('mine')
+  assert.equal(resource.peek(repoResourceKey('mine', 'lost'))?.text, 'back')
+  resource.invalidate(repoResourceKey('mine', 'lost'))
+  assert.equal(await open('mine', 'lost', lost), 6)
+  rereadLostRepoResources('mine')
+  assert.equal(await open('mine', 'lost', lost), 7)
+})

@@ -1,3 +1,4 @@
+import { TemporaryFailureError } from '../../api/temporary-failure'
 import type { RepoChangeEvent } from '../../api/types.generated'
 import { perPage } from '../../lib/page-state'
 import { createCachedResource, type CachedResourceOptions, type CachedResourceStore } from '../../lib/cached-resource'
@@ -93,10 +94,12 @@ type RepoResourceEntry<T extends object> = {
 
 type RegisteredRepoResource = {
   invalidateFor: (scope: string, changes: RepoChange[]) => boolean
+  rereadLost: (scope: string) => void
   supersedes: readonly RepoTopic[]
 }
 
 const repoResources: RegisteredRepoResource[] = []
+const REREADS_PER_LOST_READ = 3
 
 export function repoResourceKey(scope: string, ...parts: Array<string | number>) {
   return [scope, ...parts].join('\0')
@@ -120,6 +123,7 @@ export function createRepoResource<T extends object>({
 }: RepoResourceOptions<T>) {
   if (maxEntries === 0) throw new RangeError('Repository resources must retain at least one entry')
   const cache = createCachedResource<T>({ ...options, maxEntries })
+  const rereads = perPage(() => new Map<string, number>())
   const resource = {
     ...cache,
     supersedes,
@@ -137,6 +141,17 @@ export function createRepoResource<T extends object>({
         else cache.invalidate(identity, coalesceOnChange?.(relevant, key))
       }
       return invalidated
+    },
+    rereadLost(scope: string) {
+      for (const identity of cache.identities()) {
+        const snapshot = cache.getSnapshot(identity)
+        if (snapshot.version !== null && snapshot.error === null && !snapshot.pending && !snapshot.stale) rereads().delete(identity)
+        const reread = rereads().get(identity) ?? 0
+        if (!(snapshot.error instanceof TemporaryFailureError) || reread === REREADS_PER_LOST_READ || !keyIn(scope, { identity, snapshot })) continue
+        rereads().set(identity, reread + 1)
+        onInvalidate?.(identity)
+        cache.invalidate(identity)
+      }
     },
   }
   repoResources.push(resource)
@@ -169,6 +184,10 @@ export function invalidateRepoResources(scope: string, changes: RepoChange[]) {
   for (const resource of repoResources) {
     if (resource.supersedes.length === 0) resource.invalidateFor(scope, remaining)
   }
+}
+
+export function rereadLostRepoResources(scope: string) {
+  for (const resource of repoResources) resource.rereadLost(scope)
 }
 
 export function resyncTopics({ versioned = false }: RepoResync = {}): RepoChange[] {
