@@ -55,3 +55,20 @@ for (const [page, path, ahead] of [['Home', repoPath, loadedAheadOfCode], ['Code
     }, { prepare: (tab) => tab.addInitScript(recordFirstPaint), viewport })
   })
 }
+
+test('a page the server filled in is readable before its scripts run', async () => {
+  await withPage(repoPath, async () => {}, { viewport })
+  await withPage(repoPath, async (tab) => {
+    const heading = tab.getByRole('heading', { level: 1 })
+    for (let attempt = 0; attempt < 5 && await heading.count() === 0; attempt++) await tab.reload()
+    assert.equal(await heading.evaluate((element) => element.checkVisibility({ opacityProperty: true })), true)
+  }, {
+    javaScriptEnabled: false,
+    prepare: async (tab) => {
+      const animations = await tab.context().newCDPSession(tab)
+      await animations.send('Animation.enable')
+      await animations.send('Animation.setPlaybackRate', { playbackRate: 0 })
+    },
+    viewport,
+  })
+})
