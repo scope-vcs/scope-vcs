@@ -16,14 +16,14 @@ import { Link, useLocation } from '@tanstack/react-router'
 import { ChevronRight, FolderOpen, History } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 import { useRepoScope } from './repo-layout-context'
+import { homeRunsResource } from './repo-appearance-resources'
+import { canShowHomeRuns, loadHomeRuns } from './repo-home-data'
 import { ReadmeSkeleton } from './repository-code-skeletons'
 import { RepositoryFileContent } from './repository-file-content'
 import { useRepoFileSummary, useSelectedRepoFile } from './use-repo-code-resources'
 import { useViewingAs } from './use-viewing-as'
 import { useCachedResource } from '@/lib/use-cached-resource'
-import { loadRepoRunPage } from '@/routes/-run-history-actions'
 import { githubRunResult } from '../runs/github-run-status'
-import { runsPageResource } from '../runs/runs-page-resource'
 import type { HomeElement } from './home-layout'
 import { SharedLayoutComponent } from './shared-layout-component'
 import { isSharedLayoutComponent } from './shared-layout-components'
@@ -35,7 +35,7 @@ type HomeProps = { params: RepoParams; repo: ReadableRepoSummary }
 type Options = Pick<HomeElement, 'limit' | 'filter'>
 
 export function HomeComponent({ params, repo, node }: HomeProps & { node: HomeElement }) {
-  const { reader, view } = useViewingAs()
+  const { view } = useViewingAs()
   const { filter, limit, tag } = node
   const shared = tag.slice('scope-'.length)
   if (isSharedLayoutComponent(shared)) return <SharedLayoutComponent name={shared} />
@@ -46,7 +46,7 @@ export function HomeComponent({ params, repo, node }: HomeProps & { node: HomeEl
     case 'scope-shortcuts': return <HomeFiles params={params} repo={repo} shortcuts={tag === 'scope-shortcuts'} />
     case 'scope-requests': return <HomeRequests params={params} repo={repo} filter={filter} limit={limit} />
     case 'scope-updates': return <RecentUpdates params={params} limit={limit} />
-    case 'scope-runs': return reader === view && repo.access.actor !== 'Public'
+    case 'scope-runs': return canShowHomeRuns(repo, view)
       ? <HomeRuns params={params} repo={repo} filter={filter} limit={limit} /> : null
   }
   return null
@@ -126,13 +126,18 @@ function RepositoryShortcuts({ files, open, params }: { files?: number; open?: n
   )
 }
 
-function HomeRequests({ params, repo, filter, limit = 4 }: HomeProps & Options) {
+export function useHomeQueue({ params, repo, filter }: HomeProps & Options) {
   const { isSignedIn } = useAuth()
   const scope = useRepoScope(repo)
   const { view } = useViewingAs()
   const identity = scope && (isSignedIn || !filter) ? requestQueueIdentity(scope, view) : null
   const loaders = useMemo(() => requestQueueLoaders(params, view, null), [params, view])
   const queue = useRequestQueue(scope, identity, String(repo.change_version), loaders)
+  return { identity, queue }
+}
+
+function HomeRequests({ params, repo, filter, limit = 4 }: HomeProps & Options) {
+  const { identity, queue } = useHomeQueue({ params, repo, filter })
   const pages = queue.value?.pages
   const items = filter ? pages?.active.requests.filter((item) => item.attention.group === 'needs_you')
     : pages && [...pages.active.requests, ...pages.unclaimed.requests, ...pages.set_aside.requests]
@@ -198,16 +203,17 @@ function HomeRuns({ params, repo, limit = 4, filter }: HomeProps & Options) {
   const page = useCachedResource({
     fallbackError: 'Runs are unavailable.',
     identity: scope,
-    load: useCallback((signal: AbortSignal) => loadRepoRunPage({ data: params, signal }), [params]),
-    resource: runsPageResource,
+    load: useCallback((signal: AbortSignal) => loadHomeRuns(params, signal), [params]),
+    resource: homeRunsResource,
   })
-  if (page.error) return <Retry message="Runs unavailable." retry={page.retry} />
-  if (!page.value) return <TextSkeleton length="long" />
-  if (page.value.kind !== 'github') return null
+  const error = page.error ? <Retry message="Runs unavailable." retry={page.retry} /> : null
+  if (!page.value) return error ?? <TextSkeleton length="long" />
+  if (!page.value.github) return null
   const runs = page.value.github.workflow_runs.filter(run => !filter || githubRunResult(run.status, run.conclusion).state === 'failed')
   return (
     <section>
       <h2 className={heading}>{filter ? 'Recent failures' : 'Recent runs'}</h2>
+      {error}
       {runs.length === 0 && <p className="mt-3 text-sm text-muted-foreground">{filter ? 'No failures in recent runs.' : 'No recent runs.'}</p>}
       {runs.slice(0, limit).map(run => (
         <Link className="flex min-h-11 items-center justify-between gap-3 text-sm hover:underline" key={run.id}

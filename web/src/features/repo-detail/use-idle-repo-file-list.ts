@@ -1,4 +1,5 @@
 import type { RepoParams } from '@/api/types'
+import { savesData, whenIdle } from '@/lib/when-idle'
 import { useAuth } from '@clerk/tanstack-react-start'
 import { useRouter } from '@tanstack/react-router'
 import { useEffect, useEffectEvent } from 'react'
@@ -13,16 +14,17 @@ export function useIdleRepoFileList({ params, preview }: { params: RepoParams; p
   const { userId } = useAuth()
   const { view } = useViewingAs()
   const router = useRouter()
-  const settleHome = useEffectEvent(async () => {
-    if (scope) await preloadRepoHome(params, { live, scope, view, viewerId: userId ?? null }, { preview, readmeOpen: Boolean(window.location.hash) })
-  })
-  const loadFileList = useEffectEvent(() => scope ? preloadShownRepoFileList({ params, repo: live.repo, scope, view }) : undefined)
+  const settleHome = useEffectEvent((scope: string) =>
+    preloadRepoHome(params, { live, scope, view, viewerId: userId ?? null }, { preview, readmeOpen: Boolean(window.location.hash) }))
+  const loadFileList = useEffectEvent((linksToCode: boolean) => scope
+    ? preloadShownRepoFileList({ params, repo: live.repo, scope, view, linksToCode })
+    : undefined)
   useEffect(() => {
     if (!scope || savesData()) return
     let left = false
     let stopLoading: (() => void) | undefined
-    void settleHome().then(() => whenIdle(() => {
-      if (!left) stopLoading = loadFileList()
+    void settleHome(scope).then(linksToCode => whenIdle(() => {
+      if (!left) stopLoading = loadFileList(linksToCode)
     }))
     const unsubscribe = router.subscribe('onBeforeNavigate', ({ pathChanged, toLocation }) => {
       if (!pathChanged || toLocation.pathname.endsWith('/code')) return
@@ -34,13 +36,4 @@ export function useIdleRepoFileList({ params, preview }: { params: RepoParams; p
       unsubscribe()
     }
   }, [router, scope, view])
-}
-
-function savesData() {
-  return (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData === true
-}
-
-function whenIdle(run: () => void) {
-  if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(run)
-  else setTimeout(run)
 }

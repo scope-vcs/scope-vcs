@@ -30,7 +30,7 @@ const viewerOf = (authorization) => authorization
 
 const OID = 'b'.repeat(40)
 const AT = 1_798_000_000
-const ACTORS = { owner: 'Owner', member: 'Member' }
+const ACTORS = { owner: 'Owner', member: 'Member', limited: 'Member' }
 const VIEWS = [
   { id: 'public', name: 'Public', zones: ['public'], readers: 'anyone' },
   { id: 'private', name: 'Private', zones: 'all', readers: 'assigned' },
@@ -48,6 +48,14 @@ function answer(viewer, path, query) {
   const actor = ACTORS[viewer] ?? 'Public'
   const view = query.get('view') ?? 'any'
   const marked = mark(viewer, view)
+  if (path === '/v1/repos/adamblumoff/scope-vcs') {
+    return { ...repository(actor, 'scope-vcs', marked), owner_handle: 'adamblumoff', id: 'adamblumoff/scope-vcs' }
+  }
+  if (path === '/v1/repos/adamblumoff/scope-vcs/home/effective' && actor === 'Owner') {
+    const counts = Array.from({ length: 35 }, (_, i) => [new Date(Date.UTC(2026, 10, 23 + i)).toISOString().slice(0, 10), i])
+    return { version: 1, html: '<a href="scope:requests">Review</a><scope-requests/><scope-runs/>', daily_merges: Object.fromEntries(counts) }
+  }
+  path = path.replace('/v1/repos/adamblumoff/scope-vcs/', '/v1/repos/acme/scope-vcs/')
   if (path === '/v1/account/theme') return { version: 1, theme: JSON.stringify({ name: marked }) }
   if (path === '/v1/session') return { identity: null, user: viewer && { id: 'usr', handle: viewer, email: `${viewer}@scope.test`, email_verified: true } }
   if (path === '/v1/users/acme/repos') return { handle: 'acme', repositories: [repository(actor, 'app', marked)] }
@@ -58,8 +66,16 @@ function answer(viewer, path, query) {
   const summary = { stack_parent: null, id: REQUEST_ID, handle: 'fix', title: marked, author_user_id: 'usr', author_role: 'Owner', view: 'public', change, state: 'Open', submitted_at_unix: AT, updated_at_unix: AT, mergeability }
   const empty = { requests: [], next_cursor: null, next_attention_at_unix: null }
   switch (rest) {
-    case '': return repository(actor, name, marked)
-    case 'home/effective': case 'home/repository': return { version: 1, html: `<h1>${marked}</h1><scope-description/><scope-files/><scope-updates/>` }
+    case '': {
+      const repo = repository(actor, name, marked)
+      if (viewer === 'limited') repo.access.view = 'public'
+      return repo
+    }
+    case 'home/effective': case 'home/repository': return name === 'plain'
+      ? { version: 0, html: null }
+      : { version: 1, html: `<h1>${marked}</h1><scope-description/><scope-files/><scope-updates/>` }
+    case 'github/workflow-runs': return { configured: true, github: { actions_url: 'https://example.com/actions', workflow_runs: [], next_cursor: null } }
+    case 'github/workflow-names': return { workflows: [] }
     case 'files': return [{ path: '/README.md', oid: OID, tracked: true, label: 'public' }, { path: `/${marked}.ts`, oid: OID, tracked: true, label: 'public' }]
     case 'files/content': return { path: query.get('path'), oid: OID, label: 'public', size_bytes: 200, content: { kind: 'text', text: `// ${marked} ${HOSTILE}\n` } }
     case 'languages': return [{ name: 'TypeScript', color: '#2F74C0', bytes: 10 }]

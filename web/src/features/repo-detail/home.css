@@ -1,7 +1,4 @@
-.standard-home { margin-top: 1rem; }
-.standard-home > :not(:first-child, .grid) { margin-top: 1.75rem; }
-
-.custom-home {
+.standard-home, .custom-home {
   margin-top: 1.5rem;
   overflow-wrap: anywhere;
   isolation: isolate;
@@ -10,7 +7,7 @@
   padding: 0.5rem;
   margin-inline: -0.5rem;
 }
-.custom-home > :where(:not(:first-child)), .home-element:not(p, a, span, em, small, strong) > section + section { margin-top: 1.5rem; }
+:is(.standard-home, .custom-home) > :where(:not(:first-child)), .home-element:not(p, a, span, em, small, strong) > section + section { margin-top: 1.5rem; }
 .home-element { min-width: 0; max-width: 100%; flex-wrap: wrap; }
 .home-element:is(h2, h3) { font-weight: 600; line-height: 1.2; letter-spacing: -0.025em; }
 .home-element.home-title { font-size: clamp(1.75rem, 5vw, 2.5rem); }

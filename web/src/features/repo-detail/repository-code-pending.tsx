@@ -29,14 +29,10 @@ function RepositoryHomePending() {
           <BlockSkeleton className="h-8 w-44" />
           <BlockSkeleton className="h-7 w-24" />
         </div>
-        <BlockSkeleton className="mt-4 h-6 w-96" />
-        <div className="my-8 grid grid-cols-3 justify-items-center sm:my-10">
-          {['files', 'requests', 'updates'].map(item => (
-            <div className="flex flex-col items-center gap-2" key={item}>
-              <BlockSkeleton className="size-12 rounded-xl sm:size-14" />
-              <BlockSkeleton className="h-4 w-16 sm:h-5" />
-            </div>
-          ))}
+        <div className="mt-8 mb-6 flex h-10 items-center gap-5">
+          <BlockSkeleton className="h-10 w-16" />
+          <BlockSkeleton className="h-4 w-10" />
+          <BlockSkeleton className="h-4 w-14" />
         </div>
         <div className="border-b pb-2">
           <BlockSkeleton className="h-5 w-24" />

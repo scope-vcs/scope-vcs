@@ -1,0 +1,76 @@
+.peaks-home {
+  --inset: clamp(14px, 3vw, 32px);
+  margin-top: 1rem;
+  background: #0d1020;
+  color: #f9f7ee;
+  padding: var(--inset);
+  border-radius: 12px;
+  font-size: 14px;
+}
+
+.peaks-home header, .peaks-home h2 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.peaks-home header strong {
+  font: normal clamp(42px, 6vw, 64px)/1 Georgia, serif;
+  letter-spacing: -0.04em;
+  margin-right: 4px;
+}
+
+.peaks-home header > :last-child, .peaks-home h2 span {
+  font-size: 12px;
+  color: #b8bfd6;
+  text-align: right;
+}
+
+.peaks-home time { color: #f9f7ee; }
+.peaks-home h2 { margin-top: 18px; font-weight: 500; }
+.peaks-home h2 span { font-weight: 400; }
+.peaks-chart {
+  position: relative;
+  margin: 8px calc(-1 * var(--inset)) 0;
+  width: calc(100% + 2 * var(--inset));
+  height: clamp(175px, min(42vw, 38svh), 355px);
+  cursor: crosshair;
+}
+
+.peaks-chart svg { width: 100%; height: 100%; }
+.peaks-chart span {
+  position: absolute;
+  width: 15px;
+  height: 15px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 2px solid white;
+  outline: 2px solid #ffffff80;
+  outline-offset: 4px;
+  pointer-events: none;
+}
+
+.peaks-days, .peaks-weeks { display: flex; }
+.peaks-days { margin-inline: calc(-1 * var(--inset)); }
+.peaks-home [role=alert] { color: #bec6df; }
+:is(.peaks-days, .peaks-weeks) button { min-width: 0; flex: 1; color: #bec6df; padding-block: 10px; font-size: 13px; }
+.peaks-home :focus-visible { outline: 2px solid white; outline-offset: 2px; }
+:is(.peaks-days, .peaks-weeks) button:focus-visible { outline-offset: -3px; }
+.peaks-days button { border-bottom: 2px solid #343753; }
+:is(.peaks-days, .peaks-weeks) button:is([aria-pressed=true], :hover) { background: #ffffff10; color: white; }
+.peaks-days button[aria-pressed=true] { border-color: #ff985c; }
+.peaks-weeks { gap: 4px; margin-top: 8px; }
+.peaks-weeks button { display: grid; justify-items: center; gap: 3px; border-radius: 6px; }
+.peaks-weeks span { width: 20px; height: 4px; border-radius: 4px; margin-bottom: 4px; }
+.peaks-weeks strong { font-size: 18px; font-weight: 500; }
+.peaks-home footer { margin-top: 16px; border-top: 1px solid #37394c; }
+.peaks-home footer h2 a { color: #afedcf; font-size: 13px; }
+.peaks-home footer > a { display: block; margin-top: 6px; color: #c5cada; overflow-wrap: anywhere; }
+.peaks-home a:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+@media (max-width: 480px) {
+  :is(.peaks-days, .peaks-weeks) button, .peaks-home header > :last-child, .peaks-home h2 span { font-size: 12px; }
+  .peaks-weeks { gap: 0; }
+  .peaks-weeks strong { font-size: 16px; }
+}

@@ -446,7 +446,7 @@ export type RequestDiffStatResponse = { additions: number, deletions: number, ch
 
 export type RequestStateResponse = { viewer: RequestActorSummaryResponse | null, detail: RequestDetailResponse, checks: RequestChecksResponse, auto_merge: RequestAutoMergeResponse, };
 
-export type HomeResponse = { version: number, html: string | null, };
+export type HomeResponse = { version: number, html: string | null, daily_merges?: { [key in string]: number } | null, };
 
 export type PublishHome = { expected_version: number, html: string | null, };
 

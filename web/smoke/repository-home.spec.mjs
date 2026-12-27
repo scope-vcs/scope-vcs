@@ -13,7 +13,7 @@ test('returning to Home reuses the layout, theme and visible content', async () 
     const reads = []
     page.on('request', request => {
       const name = serverFunctionName(request)
-      if (/^load(RepoHome|Theme|RepoFileList|RepoFileSummary|HistoryPage)_/.test(name)) reads.push(name)
+      if (/^load(RepoHome|Theme|RepoFileList|RequestQueueBootstrap)_/.test(name)) reads.push(name)
     })
     const primary = page.getByRole('navigation', { name: 'Primary' })
     const updates = page.getByRole('button', { name: 'Updates', exact: true })
@@ -24,19 +24,34 @@ test('returning to Home reuses the layout, theme and visible content', async () 
     await page.getByRole('link', { name: 'Terms', exact: true }).click()
     await updates.waitFor({ state: 'detached' })
     await page.goBack()
-    await page.getByText('Document release flow', { exact: true }).waitFor()
+    await page.getByRole('link', { name: /Add bounded retry timing/ }).waitFor()
+    assert.deepEqual(reads, [])
     await updates.focus()
     await page.keyboard.press('Enter')
     await page.getByRole('option', { name: /Document release flow/ }).waitFor()
-    assert.deepEqual(reads, [])
   }, { viewport, prepare: page => { listed = page.waitForEvent('requestfinished', isFileList) } })
 })
 
-test('Home keeps the README, updates and source accessible from the overview', async () => {
+async function previewReadme(page) {
+  const chooser = page.getByLabel('Preview a home on this device')
+  await waitForClientHydration(chooser)
+  await chooser.setInputFiles({ name: 'index.html', mimeType: 'text/html', buffer: Buffer.from('<scope-readme/>') })
+  return page.locator('summary').filter({ hasText: 'README' })
+}
+
+test('existing README links still open their document on the standard home', async () => {
+  await withPage(`${requestRepoPath}#readme`, async page => {
+    await page.getByRole('region', { name: 'Repository README' }).locator('article h1').waitFor()
+  })
+})
+
+test('Standard home opens review, updates and source without exposing runs publicly', async () => {
   await withPage(requestRepoPath, async (page) => {
-    await page.locator('summary').filter({ hasText: 'README' }).click()
-    const readme = page.getByRole('region', { name: 'Repository README' })
-    await readme.locator('article h1').waitFor()
+    const nav = page.locator('.standard-home nav')
+    assert.equal(await nav.getByRole('link', { name: 'Runs' }).count(), 0)
+    assert.equal(await nav.getByRole('link', { name: 'Review' }).getAttribute('href'), `${requestRepoPath}/requests`)
+    assert.equal(await nav.getByRole('link', { name: 'Files' }).getAttribute('href'), `${requestRepoPath}/code`)
+    await page.getByRole('link', { name: /Add bounded retry timing/ }).waitFor()
     assert.equal(await page.getByLabel('Repository file navigator').count(), 0)
     const updates = page.getByRole('button', { name: 'Updates', exact: true })
     await waitForClientHydration(updates)
@@ -67,12 +82,12 @@ test('Home loads the file list once, after its own data, and not again for a pus
   await withPage(requestRepoPath, async page => {
     await listed
     const list = log.indexOf('start loadRepoFileList')
-    for (const name of ['loadRepoHome', 'loadRepoFileSummary', 'loadHistoryPage']) {
+    for (const name of ['loadRepoHome', 'loadRequestQueueBootstrap']) {
       const finished = log.indexOf(`finish ${name}`)
       assert.ok(finished !== -1 && finished < list, `${name} finishes before the file list starts`)
     }
     await Promise.all([
-      page.waitForResponse(response => serverFunctionName(response.request()).startsWith('loadRepoFileSummary_')),
+      page.waitForResponse(response => serverFunctionName(response.request()).startsWith('loadRequestQueueBootstrap_')),
       emit({ RepositoryChanged: { reason: 'push-received' } }),
     ])
     await page.waitForLoadState('networkidle')
@@ -88,7 +103,7 @@ test('Home leaves the file list alone when the visitor saves data', async () => 
   const log = []
   await withPage(requestRepoPath, async page => {
     await page.waitForLoadState('networkidle')
-    assert.ok(log.includes('finish loadRepoFileSummary'))
+    assert.ok(log.includes('finish loadRequestQueueBootstrap'))
     assert.equal(log.includes('start loadRepoFileList'), false)
   }, { viewport, prepare: async page => {
     await loadPagesInBrowser(page)
@@ -97,10 +112,10 @@ test('Home leaves the file list alone when the visitor saves data', async () => 
   } })
 })
 
-test('a served Home page carries the file count without the file list', async () => {
+test('a served standard home carries requests without the file list or file count', async () => {
   const page = await (await fetch(`${baseUrl}${requestRepoPath}`)).text()
-  assert.match(page, /repoFileSummary/)
-  assert.doesNotMatch(page, /repoContent/)
+  assert.match(page, /requestQueue/)
+  assert.doesNotMatch(page, /repoContent|repoFileSummary/)
 })
 
 test('leaving Home for Requests stops the early file list', async () => {
@@ -148,8 +163,8 @@ function recordReads(page, log) {
 }
 
 test('Home loads the HTML preview on demand and keeps Clone on a narrow screen', async () => {
-  await withPage(repoPath, async (page) => {
-    const readme = page.locator('summary').filter({ hasText: 'README' })
+  await withPage(`${repoPath}?preview=home`, async (page) => {
+    const readme = await previewReadme(page)
     await waitForClientHydration(readme)
     const preview = page.locator('iframe[title="README.html preview"]')
     assert.equal(await preview.count(), 0)
@@ -234,22 +249,23 @@ test('local home preview replaces the overview and preserves repository navigati
   await withPage(`${requestRepoPath}?preview=home`, async page => {
     const chooser = page.getByLabel('Preview a home on this device')
     await waitForClientHydration(chooser)
-    const publicCount = await page.getByRole('link', { name: /^\d+ files?$/ }).innerText()
+    const review = page.getByRole('link', { name: 'Review', exact: true })
+    await review.waitFor()
     const open = html => chooser.setInputFiles({ name: 'index.html', mimeType: 'text/html', buffer: Buffer.from(html) })
     await open('<a href="https://outside.example">Unsafe</a>')
     await page.getByRole('alert').waitFor()
     await open('<h2>Review desk</h2><nav><a href="scope:code">Browse source</a><a href="scope:updates">Latest changes</a></nav><scope-files/><scope-requests/>')
     const title = page.getByRole('heading', { name: 'Review desk' })
     await title.waitFor()
-    const files = page.getByRole('link', { name: publicCount, exact: true })
+    const files = page.getByRole('link', { name: /^\d+ files?$/ })
     await files.waitFor()
-    assert.equal(await page.getByText('README', { exact: true }).count(), 0)
+    assert.equal(await review.count(), 0)
     await page.getByRole('button', { name: 'Latest changes' }).click()
     await page.getByRole('option', { name: /Document release flow/ }).waitFor()
     await page.keyboard.press('Escape')
     await page.getByRole('button', { name: 'Standard home' }).click()
-    await page.getByText('README', { exact: true }).waitFor()
-    await files.waitFor()
+    await review.waitFor()
+    assert.equal(await files.count(), 0)
     await page.getByRole('button', { name: 'Custom home' }).click()
     await files.waitFor()
     await page.getByRole('link', { name: 'Browse source' }).click()
@@ -262,7 +278,7 @@ test('a failed custom home keeps the standard home usable and offers a retry', a
   await withPage(requestRepoPath, async page => {
     const alert = page.getByRole('alert').filter({ hasText: 'Couldn’t load the custom home' })
     await alert.waitFor()
-    await page.getByRole('link', { name: 'All requests' }).waitFor()
+    await page.getByRole('link', { name: 'Review', exact: true }).waitFor()
     await page.unroute('**/_serverFn/**')
     const retried = page.waitForResponse(response => isHome(response.request()) && response.ok())
     await alert.getByRole('button', { name: 'Retry' }).click()

@@ -151,3 +151,27 @@ test('any setting but server turns server rendering off', async () => {
     await off.stop()
   }
 })
+
+test('standard home carries requests for everyone and runs only for eligible viewers', async () => {
+  stack.calls.expect(1)
+  for (const { viewer, search, view } of [...VISITORS, { viewer: 'limited', view: 'public' }]) {
+    const { html } = await visit(viewer, '/acme/plain' + (search ? '?' + search : ''))
+    assert.ok(carried(html, 'requestQueue'))
+    assert.equal(carried(html, 'homeRuns'), view === 'private')
+    assert.equal(html.includes('href="/acme/plain/runs"'), view === 'private')
+    assert.doesNotMatch(html, /Weekly merges/)
+  }
+})
+
+test('Peaks renders with the owner queue and stays out of other views and local previews', async () => {
+  stack.calls.expect(1)
+  const path = '/adamblumoff/scope-vcs'
+  const { html } = await visit('owner', path)
+  assert.match(html, /Weekly merges/)
+  assert.match(html, /Standard home/)
+  assert.ok(carried(html, 'requestQueue'))
+  for (const [viewer, suffix] of [['owner', '?view=public'], ['owner', '?preview=home'], ['member', ''], [null, '']]) {
+    const other = await visit(viewer, path + suffix)
+    assert.doesNotMatch(other.html, /Weekly merges|2026-11-23/)
+  }
+})

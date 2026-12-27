@@ -163,14 +163,15 @@ export async function preloadRepoFileSummary({ loadReadme, params, repo, scope, 
   if (loadReadme) await preloadSelectedFile(params, repo, scope, summary?.landing_path ?? null, MAIN, view)
 }
 
-export function preloadShownRepoFileList({ params, repo, scope, view }: {
+export function preloadShownRepoFileList({ params, repo, scope, view, linksToCode }: {
+  linksToCode: boolean
   params: RepoCodeParams
   repo: RepoSummaryResponse
   scope: string
   view: ViewId
 }) {
   const { contentIdentity } = repoCodeCacheKeys(repo, scope, view, null, MAIN)
-  if (!contentIdentity || !repoFileSummaryResource.peek(contentIdentity)) return
+  if (!contentIdentity || (!linksToCode && !repoFileSummaryResource.peek(contentIdentity))) return
   void preloadRepoFileList({ params, repo, scope, version: MAIN, view }).then(() => {
     if (repoContentResource.getSnapshot(contentIdentity).error !== null) repoContentResource.invalidate(contentIdentity)
   })

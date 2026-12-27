@@ -4,8 +4,9 @@ use super::{
     sql::{IntColExt, PgConnExt, RowExt},
 };
 use crate::error::PostgresError;
-use scope_domain::repository::RepositoryIncarnation;
+use scope_domain::repository::{RepositoryIncarnation, access::RepositoryActor};
 use sea_orm::{DatabaseTransaction, TransactionTrait};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum HomeTarget {
@@ -18,6 +19,7 @@ pub enum HomeTarget {
 pub struct HomeRead {
     pub version: u64,
     pub html: Option<String>,
+    pub daily_merges: Option<BTreeMap<String, u64>>,
 }
 
 impl RepositoryStore {
@@ -26,6 +28,7 @@ impl RepositoryStore {
         repo_id: &str,
         viewer_user_id: Option<&str>,
         target: HomeTarget,
+        include_owner_activity: bool,
     ) -> Result<HomeRead, PostgresError> {
         let (tx, repo) = self
             .begin_read_access_snapshot(repo_id, viewer_user_id)
@@ -42,6 +45,13 @@ impl RepositoryStore {
         let mut home = current(&tx, incarnation, personal).await?;
         if target == HomeTarget::Effective && personal.is_some() && home.html.is_none() {
             home = current(&tx, incarnation, None).await?;
+        }
+        if include_owner_activity
+            && target == HomeTarget::Effective
+            && repo.access.actor == RepositoryActor::Owner
+            && repo.reads_full_view()
+        {
+            home.daily_merges = Some(daily_merges(&tx, repo_id).await?);
         }
         tx.commit().await?;
         Ok(home)
@@ -106,6 +116,34 @@ impl RepositoryStore {
     }
 }
 
+async fn daily_merges(
+    tx: &DatabaseTransaction,
+    repo_id: &str,
+) -> Result<BTreeMap<String, u64>, PostgresError> {
+    tx.pg_all(
+        "WITH calendar AS (
+            SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'America/Chicago')::date AS today
+         ), days AS (
+            SELECT today - n AS day FROM calendar, generate_series(0, 34) n
+         ), totals AS (
+            SELECT (to_timestamp(merged_at_unix) AT TIME ZONE 'America/Chicago')::date AS day,
+                   count(*) AS merges
+            FROM scope_requests
+            WHERE repo_id = $1 AND merged_at_unix IS NOT NULL
+              AND COALESCE(closed_at_unix, merged_at_unix) >=
+                extract(epoch FROM ((SELECT min(day) FROM days)::timestamp AT TIME ZONE 'America/Chicago'))::bigint
+            GROUP BY 1
+         )
+         SELECT to_char(days.day, 'YYYY-MM-DD') AS day, coalesce(merges, 0) AS merges
+         FROM days LEFT JOIN totals USING (day)",
+        [repo_id.into()],
+    )
+    .await?
+    .into_iter()
+    .map(|row| Ok((row.col("day")?, row.u64("merges", "merge count")?)))
+    .collect()
+}
+
 async fn current(
     tx: &DatabaseTransaction,
     incarnation_id: &str,
@@ -126,5 +164,6 @@ async fn current(
     Ok(HomeRead {
         version: row.u64("version", "home version")?,
         html: row.col("html")?,
+        daily_merges: None,
     })
 }
