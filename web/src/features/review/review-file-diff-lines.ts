@@ -6,6 +6,8 @@ export type ReviewDiffLineRange = { side: RequestDiffSide; start_line: number; e
 
 export type ReviewDiffRenderedLines = Record<RequestDiffSide, ReadonlySet<number>>
 
+export const DIFF_NOTE_CLASS = 'px-3 py-2 font-sans text-xs whitespace-normal'
+
 const ANNOTATION_ATTRIBUTE = 'data-scope-annotation'
 const CONTENT_ROW = /<div\b[^>]*\sdata-line-type="[^"]+"[^>]*>/g
 

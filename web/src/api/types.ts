@@ -60,10 +60,18 @@ export type ReviewDiffOmittedReason = 'hunks' | 'input' | 'lines' | 'output'
 
 export type ReviewDiffRenderBudget = 'full' | 'standard'
 
+export type ReviewPlainDiffRow = {
+  kind: 'addition' | 'context' | 'deletion' | 'gap'
+  line: number | null
+  text: string
+}
+
+export type ReviewPlainDiff = { lineCount: number; rows: ReviewPlainDiffRow[] }
+
 export type ReviewDiffPresentation =
   | { kind: 'binary'; sides: ReviewDiffBinarySide[] }
   | { kind: 'empty' }
-  | { html: string; kind: 'html' }
+  | { html: string; kind: 'html'; plain?: ReviewPlainDiff }
   | {
       binary: ReviewDiffBinarySide[]
       kind: 'mixed'

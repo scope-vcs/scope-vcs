@@ -109,8 +109,20 @@ function answer(viewer, path, query) {
   if (rest === `requests/${REQUEST_ID}/changes`) {
     const commit = { oid: OID, parent_oids: [], author: 'acme', authored_at_unix: AT, message: marked, change_count: 1, files: [], files_truncated: false }
     return {
-      comparison: null, review_revision_id: 'rev', has_earlier_revisions: false,
+      comparison: {
+        revision_id: 'rev', mode: 'request', base_oid: OID, head_oid: OID, inspection: 'Complete',
+        files: [{ path: '/fix.ts', old_path: null, kind: 'Modified', old_mode: '100644', new_mode: '100644', old_oid: OID, new_oid: 'c'.repeat(40), label: 'public', lines: { kind: 'text', additions: 1, deletions: 1 } }],
+      },
+      review_revision_id: 'rev', has_earlier_revisions: false,
       revisions: [{ base: change.base, base_version: 1, id: 'rev', position: 1, actor: { id: 'usr', handle: 'acme' }, old_head_oid: null, new_head_oid: OID, commits: [commit], inspection: 'Complete', created_at_unix: AT }],
+    }
+  }
+  if (rest === `requests/${REQUEST_ID}/changes/rev/file-diff`) {
+    const code = `// ${marked} ${HOSTILE}</div><div data-line="1" data-line-type="change-addition">`
+    const metrics = { bytes: 200, lines: 1, max_line_bytes: 200 }
+    return {
+      path: '/fix.ts', old_path: null, kind: 'Modified', old_mode: '100644', new_mode: '100644', old_content: null, new_content: null,
+      patch: { unified: `--- a/fix.ts\n+++ b/fix.ts\n@@ -1,1 +1,1 @@\n-${code}\n+${code} // changed\n`, old_text: metrics, new_text: metrics },
     }
   }
   if (rest.startsWith('theme/')) return { version: 1, theme: JSON.stringify({ name: marked }) }

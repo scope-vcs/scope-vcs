@@ -24,6 +24,7 @@ import {
   loadRequestStateForViewer,
   requestStateForViewer,
 } from '@/routes/-request-state-actions'
+import { startRequestChanges } from '@/routes/-request-changes-start'
 import { loadRequestDiscussionFirstPage, loadRequestDiscussionRoute } from '@/routes/-request-discussion-loader'
 import { loadRepoSummaryState } from '@/routes/-repo-summary-actions'
 import { createFileRoute, Outlet } from '@tanstack/react-router'
@@ -41,13 +42,13 @@ export const Route = createFileRoute('/$owner/$repo/requests/$requestId')({
   }),
   loaderDeps: ({ search }) => ({ discussion: search.discussion }),
   ssr: ({ location, params, search }) => params.status === 'success' && search.status === 'success'
-    && loadsForServerRender(() => loadRequestPage(params.value, search.value.discussion, location.pathname)),
-  loader: ({ deps, params, location }) => loadRequestPage(params, deps.discussion, location.pathname),
+    && loadsForServerRender(() => loadRequestPage(params.value, search.value.discussion, location)),
+  loader: ({ deps, params, location }) => loadRequestPage(params, deps.discussion, location),
   pendingComponent: RequestRoutePending,
   component: RequestRoute,
 })
 
-async function loadRequestPage(params: RequestRouteParams, discussionId: string | undefined, pathname: string) {
+async function loadRequestPage(params: RequestRouteParams, discussionId: string | undefined, { pathname, search }: { pathname: string; search: Record<string, unknown> }) {
   const data = requestParamsForRoute(params)
   const repoParams = { owner: params.owner, repo: params.repo }
   const summaryIdentity = repoSummaryIdentity(repoParams)
@@ -62,6 +63,7 @@ async function loadRequestPage(params: RequestRouteParams, discussionId: string 
   const answered = activeViewerId === undefined ? await (started?.state ?? loadRequestState({ data })) : null
   const viewerId = answered ? answered.viewerId : activeViewerId ?? null
   const scope = repoResourceScope(live.repo, viewerId)
+  if (!showsDiscussion) startRequestChanges(data, scope, search)
   const attachments = !started || unchanged()
     ? warmRequestAttachments(requestAttachmentResourceIdentity(scope, data.request_id), async (signal) => {
         const loaded = await (started?.attachments ?? loadRequestAttachmentsForViewer({ data, signal }))

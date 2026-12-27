@@ -1,4 +1,4 @@
-import type { ReviewDiffOmittedReason } from '../../api/types'
+import type { ReviewDiffOmittedReason, ReviewPlainDiff } from '../../api/types'
 
 export const CODE_RENDER_STARTUP_DEADLINE_MS = 10_000
 
@@ -33,7 +33,7 @@ export type CodeRenderFileInput = {
 export type CodeRenderWorkerInput = CodeRenderDiffInput | CodeRenderFileInput | CodeRenderPatchInput
 
 export type CodeRenderWorkerResult =
-  | { html: string; kind: 'html' }
+  | { html: string; kind: 'html'; plain?: ReviewPlainDiff }
   | { kind: 'empty' }
   | { kind: 'error' }
   | {

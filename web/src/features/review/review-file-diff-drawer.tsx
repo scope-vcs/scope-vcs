@@ -3,6 +3,7 @@ import type {
   ReviewDiffRenderBudget,
   ReviewDiffTextSide,
   ReviewFileDiff,
+  ReviewPlainDiff,
 } from '@/api/types'
 import type { FileLineChangesResponse } from '@/api/types.generated'
 import { CodeLines } from '@/components/code-lines'
@@ -18,6 +19,7 @@ import { File, FileText, TriangleAlert, X } from 'lucide-react'
 import { type ReactNode, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
+  DIFF_NOTE_CLASS,
   diffLineAt,
   installLineNumberHoverStyle,
   markSelectedDiffLines,
@@ -28,6 +30,7 @@ import {
 } from './review-file-diff-lines'
 import type { ReviewDiffFullRender } from './review-file-diff-resource'
 import { mountPrerenderedCode } from '../code-render/prerendered-code'
+import { PlainDiffView } from './plain-diff-view'
 import { Entrance } from '@/components/entrance'
 
 export type ReviewDiffAnnotations = {
@@ -148,7 +151,7 @@ export function ReviewFileDiffDrawer({
             <>
               {annotations?.fileNotes}
               {diff?.presentation.kind === 'html'
-                ? <PrerenderedDiff annotations={annotations} html={diff.presentation.html} />
+                ? <PrerenderedDiff annotations={annotations} html={diff.presentation.html} plain={diff.presentation.plain} />
                 : <ReviewFileDiffFallback diff={diff} fullRender={fullRender} />}
             </>
           )}
@@ -185,9 +188,11 @@ function ReviewFileDiffFallback({
 function PrerenderedDiff({
   annotations,
   html,
+  plain,
 }: {
   annotations?: ReviewDiffAnnotations
   html: string
+  plain?: ReviewPlainDiff
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
   const [host, setHost] = useState<HTMLElement | null>(null)
@@ -228,6 +233,7 @@ function PrerenderedDiff({
 
   return (
     <>
+      {!host && plain && <PlainDiffView annotations={annotations} plain={plain} />}
       <Entrance
         className="prerendered-code"
         ref={containerRef}
@@ -236,7 +242,7 @@ function PrerenderedDiff({
       {host && lines?.length ? createPortal(
         lines.map((line) => (
           <div
-            className="px-3 py-2 font-sans text-xs whitespace-normal"
+            className={DIFF_NOTE_CLASS}
             key={reviewDiffSlotName(line)}
             slot={reviewDiffSlotName(line)}
           >

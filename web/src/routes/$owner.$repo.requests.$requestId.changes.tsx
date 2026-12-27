@@ -22,11 +22,10 @@ import { RequestAttachmentProvider } from '@/features/requests/attachments/reque
 import { requestAttachmentActions } from '@/routes/-request-attachment-actions'
 import { loadDiscussionReferencePage } from '@/features/requests/changes/request-changes-discussion-references'
 import { keepUnchangedRevisions, requestChangesResource, requestChangesSelectionIdentity, requestChangesQuery, retainPinnedRequestChanges, warmRequestChanges } from '@/features/requests/changes/request-changes-resource'
+import { loadRequestChangesFirstPage } from '@/features/requests/changes/request-changes-first-page'
 import { useCachedResource } from '@/lib/use-cached-resource'
-import {
-  RequestChangesWorkbench,
-  type RequestChangesSearch,
-} from '@/features/requests/changes/request-changes-workbench'
+import { parseRequestChangesSearch } from '@/features/requests/changes/request-changes-search'
+import { RequestChangesWorkbench } from '@/features/requests/changes/request-changes-workbench'
 import { RequestChangesBodyPending } from '@/features/requests/changes/request-changes-body-pending'
 import { RequestChangesPending } from '@/features/requests/detail/request-page-pending'
 import { RequestChangesScreen } from '@/features/requests/changes/request-changes-screen'
@@ -37,7 +36,6 @@ import {
 import { useRequestState } from '@/features/requests/detail/request-state-context'
 import { requestParamsForRoute } from '@/features/requests/detail/request-route-data'
 import { useRepoLayout } from '@/features/repo-detail/repo-layout-context'
-import { parseRouteFilePathSearch } from '@/lib/route-file'
 import { repoResourceScope } from '@/features/repo-detail/repo-resource-scope'
 import { repoTimelineGeneration } from '@/features/repo-detail/repo-resource'
 import { repoSummaryIdentity, retainedRepoSummary } from '@/features/repo-detail/repo-summary-resource'
@@ -88,14 +86,9 @@ const loadDiscussionsForView = (data: LoadDiscussionsInput) =>
 export const Route = createFileRoute(
   '/$owner/$repo/requests/$requestId/changes',
 )({
-  validateSearch: (search: Record<string, unknown>): RequestChangesSearch => ({
-    comparison: search.comparison === 'push' ? 'push' : search.comparison === 'commit' ? 'commit' : search.comparison === 'request' ? 'request' : search.commit ? 'commit' : undefined,
-    commit: searchText(search.commit),
-    path: parseRouteFilePathSearch(search.path),
-    revision: searchText(search.revision),
-  }),
+  validateSearch: parseRequestChangesSearch,
   loaderDeps: ({ search }) => ({ comparison: search.comparison, commit: search.commit, revision: search.revision }),
-  loader: ({ abortController, deps, params, parentMatchPromise }) => {
+  loader: ({ abortController, deps, location, params, parentMatchPromise }) => {
     const data = { ...requestParamsForRoute(params), ...requestChangesQuery(deps) }
     const generation = repoTimelineGeneration()
     const summary = retainedRepoSummary(repoSummaryIdentity(params))
@@ -116,7 +109,22 @@ export const Route = createFileRoute(
       signal: abortController.signal,
       unchanged: () => repoTimelineGeneration() === generation,
     })
-    return onServer ? settlesBy(routeDataDeadline(), warmed) : undefined
+    if (!onServer) return
+    return settlesBy(routeDataDeadline(), warmed.then(async () => {
+      const scope = (await parentMatchPromise).loaderData?.scope
+      const repo = retainedRepoSummary(repoSummaryIdentity(params))?.repo
+      const revisions = scope && requestChangesResource.peek(requestChangesSelectionIdentity(scope, params.requestId, deps.revision, deps.commit, deps.comparison))
+      if (!repo || !revisions) return
+      await loadRequestChangesFirstPage({
+        loadDiff: loadDiffForView,
+        loadDiscussions: loadDiscussionsForView,
+        params: requestParamsForRoute(params),
+        repo,
+        revisions,
+        scope,
+        search: parseRequestChangesSearch(location.search),
+      })
+    }))
   },
   pendingComponent: RequestChangesPending,
   component: RequestChangesRoute,
@@ -285,8 +293,4 @@ function RequestChangesUnavailable({
       title="changes couldn't load"
     />
   )
-}
-
-function searchText(value: unknown) {
-  return typeof value === 'string' && value.trim() ? value.trim() : undefined
 }

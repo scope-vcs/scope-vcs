@@ -11,7 +11,7 @@ import { createCodeRenderWorkerPool } from './code-render-worker-pool'
 
 const COLD_MODULE_COMPILATION_DEADLINE_MS = 30_000
 
-test('hunk patches render the same HTML as the whole texts they came from', async (t) => {
+test('hunk patches render the same as the whole texts they came from, with the same lines in plain text', async (t) => {
   const workers: Worker[] = []
   const run = createCodeRenderWorkerPool(() => {
     const worker = new Worker(pathToFileURL(resolve(process.cwd(), 'src/features/code-render/code-render-worker.ts')))
@@ -29,6 +29,12 @@ test('hunk patches render the same HTML as the whole texts they came from', asyn
   edited[122] = 'export const value123 = 0\n'
   const cases: Array<[string, string, string, string]> = [
     ['two hunks with trailing context', source.join(''), edited.join(''), substitutionPatch(path, source, edited)],
+    [
+      'code that looks like the markup around it',
+      'one\n</div>\nthree\n',
+      'one\n</div><div data-line="9" data-line-type="change-addition">&lt;b&gt; &amp; </script>\nthree\n',
+      `--- a/${path}\n+++ b/${path}\n@@ -1,3 +1,3 @@\n one\n-</div>\n+</div><div data-line="9" data-line-type="change-addition">&lt;b&gt; &amp; </script>\n three\n`,
+    ],
     ['an added file', '', 'const a = 1\nconst b = 2\n', `--- /dev/null\n+++ b/${path}\n@@ -0,0 +1,2 @@\n+const a = 1\n+const b = 2\n`],
     ['a deleted file', 'const a = 1\n', '', `--- a/${path}\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-const a = 1\n`],
     [
@@ -41,7 +47,8 @@ test('hunk patches render the same HTML as the whole texts they came from', asyn
   for (const [name, oldText, newText, patch] of cases) {
     const fromText = await render({ budget, kind: 'diff', newText, oldText, path })
     const fromPatch = await render(patchInput(patch, oldText, newText, path, budget))
-    assert.equal(fromText.kind, 'html', name)
+    assert.ok(fromText.kind === 'html', name)
+    assert.deepEqual(fromText.plain?.rows, highlightedRows(fromText.html), name)
     assert.deepEqual(fromPatch, fromText, name)
   }
   assert.deepEqual(
@@ -57,6 +64,19 @@ test('hunk patches render the same HTML as the whole texts they came from', asyn
     { kind: 'error' },
   )
 })
+
+function highlightedRows(html: string) {
+  const rows = html.slice(html.indexOf('<div data-content')).split(/(?=<div data-(?:line|no-newline|separator)[= ])/).slice(1)
+  return rows.map((row) => {
+    const type = /^[^>]*data-line-type="(?:change-)?(\w+)/.exec(row)?.[1]
+    const line = /^<div data-line="(\d+)"/.exec(row)?.[1]
+    return {
+      kind: type ?? 'gap',
+      line: line ? Number(line) : null,
+      text: row.replace(/<[^>]*>/g, '').replace(/\n$/, '').replace(/&#x(\w+);/g, (_, code: string) => String.fromCodePoint(Number.parseInt(code, 16))),
+    }
+  })
+}
 
 function patchInput(
   patch: string,

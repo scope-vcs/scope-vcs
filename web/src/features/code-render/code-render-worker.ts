@@ -9,6 +9,7 @@ import {
 } from '@pierre/diffs'
 import { preloadFile, preloadFileDiff } from '@pierre/diffs/ssr'
 import { parentPort } from 'node:worker_threads'
+import type { ReviewPlainDiff, ReviewPlainDiffRow } from '../../api/types'
 import type {
   CodeRenderDiffInput,
   CodeRenderFileInput,
@@ -62,6 +63,7 @@ async function renderFileDiff(
     return { kind: 'omitted', reason: 'lines' }
   }
 
+  const plain = plainDiff(fileDiff)
   const { prerenderedHTML } = await preloadFileDiff({
     fileDiff,
     options: {
@@ -69,7 +71,50 @@ async function renderFileDiff(
       tokenizeMaxLength: budget.maxRenderedLines,
     },
   })
-  return boundedHtml(prerenderedHTML, budget.maxOutputBytes)
+  const rendered = boundedHtml(prerenderedHTML, budget.maxOutputBytes)
+  return rendered.kind === 'html' ? { ...rendered, plain } : rendered
+}
+
+function plainDiff({ additionLines, deletionLines, hunks }: FileDiffMetadata): ReviewPlainDiff {
+  const rows: ReviewPlainDiffRow[] = []
+  let shownNew = 0
+  const addRows = (kind: ReviewPlainDiffRow['kind'], source: string[], from: number, count: number) => {
+    for (let index = from; index < from + count; index++) {
+      rows.push({ kind, line: index + 1, text: (source[index] ?? '').replace(/\r?\n$/, '') })
+    }
+  }
+  const addUnchangedUntil = (end: number) => {
+    const count = end - shownNew
+    if (count === 1) addRows('context', additionLines, shownNew, 1)
+    else if (count > 1) rows.push({ kind: 'gap', line: null, text: `${count} unmodified lines` })
+  }
+  const addMissingNewline = (kind: ReviewPlainDiffRow['kind']) =>
+    rows.push({ kind, line: null, text: 'No newline at end of file' })
+
+  for (const hunk of hunks) {
+    let newIndex = Math.max(hunk.additionCount === 0 ? hunk.additionStart : hunk.additionStart - 1, 0)
+    let oldIndex = Math.max(hunk.deletionCount === 0 ? hunk.deletionStart : hunk.deletionStart - 1, 0)
+    addUnchangedUntil(newIndex)
+    const last = hunk.hunkContent.at(-1)
+    for (const content of hunk.hunkContent) {
+      const additions = content.type === 'context' ? content.lines : content.additions
+      const deletions = content.type === 'context' ? content.lines : content.deletions
+      if (content.type === 'context') {
+        addRows('context', additionLines, newIndex, additions)
+        if (content === last && (hunk.noEOFCRAdditions || hunk.noEOFCRDeletions)) addMissingNewline('context')
+      } else {
+        addRows('deletion', deletionLines, oldIndex, deletions)
+        if (content === last && deletions > 0 && hunk.noEOFCRDeletions) addMissingNewline('deletion')
+        addRows('addition', additionLines, newIndex, additions)
+        if (content === last && additions > 0 && hunk.noEOFCRAdditions) addMissingNewline('addition')
+      }
+      newIndex += additions
+      oldIndex += deletions
+    }
+    shownNew = newIndex
+  }
+  addUnchangedUntil(additionLines.length)
+  return { lineCount: Math.max(additionLines.length, deletionLines.length), rows }
 }
 
 function fileDiffFromPatch(

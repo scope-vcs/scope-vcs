@@ -126,12 +126,12 @@ test('renders hunk patches with their whole-side line counts and the same input 
   const render = createReviewFileDiffRenderer({
     isolatedRender: async (input) => {
       inputs.push(input)
-      return { kind: 'html', html: 'rendered' }
+      return { kind: 'html', html: 'rendered', plain: { lineCount: 1, rows: [] } }
     },
   })
   const unified = '--- a/fixture.ts\n+++ b/fixture.ts\n@@ -1,1 +1,1 @@\n-a\n+b\n'
   const result = await render(patchDiff(unified, 300, 301), 'standard')
-  assert.equal(result.presentation.kind, 'html')
+  assert.deepEqual(result.presentation, { kind: 'html', html: 'rendered' })
   assert.deepEqual(inputs, [{
     budget: {
       maxHunks: REVIEW_FILE_DIFF_RENDER_BUDGETS.standard.maxHunks,
@@ -144,7 +144,8 @@ test('renders hunk patches with their whole-side line counts and the same input 
     patch: unified,
     path: '/fixture.ts',
   }])
-  await render(patchDiff(unified, 300, 301), 'standard')
+  const forFirstPage = await render(patchDiff(unified, 300, 301), 'standard', undefined, true)
+  assert.deepEqual(forFirstPage.presentation, { kind: 'html', html: 'rendered', plain: { lineCount: 1, rows: [] } })
   assert.equal(inputs.length, 1, 'identical patches reuse the cached presentation')
 
   await render(patchDiff(unified, 300, 302), 'standard')
