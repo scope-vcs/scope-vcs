@@ -272,6 +272,7 @@ test('a failed custom home keeps the standard home usable and offers a retry', a
     viewport: { width: 375, height: 812 },
     prepare: async page => {
       await loadPagesInBrowser(page)
+      await controlRepositoryEvents(page)
       await page.route('**/_serverFn/**', route => isHome(route.request()) ? route.abort() : route.continue())
     },
   })

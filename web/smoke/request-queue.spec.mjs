@@ -114,7 +114,10 @@ test('one retry from the collapsed Requests sidebar recovers the queue and its f
     assert.equal(await filter.inputValue(), query)
     await filter.clear()
     await sidebar.getByRole('link', { name: /Add bounded retry timing/ }).waitFor()
-  }, { prepare: (page) => page.route('**/_serverFn/**', interrupt) })
+  }, { prepare: async (page) => {
+    await controlRepositoryEvents(page)
+    await page.route('**/_serverFn/**', interrupt)
+  } })
 })
 
 test('global search finds open asks by handle and by text', async () => {
