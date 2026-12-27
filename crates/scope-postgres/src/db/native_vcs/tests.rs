@@ -17,11 +17,12 @@ use scope_domain::{
     views::ZoneId,
 };
 use scope_vcs::{ChangeId, CommittedZone, DeltaOp, FileMode, ZoneEntry, ZoneManifest, blob_id};
-use sea_orm::{ConnectionTrait, TransactionTrait};
+use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
 use std::collections::BTreeMap;
 
 mod anchors;
 mod history;
+mod stored_files;
 
 const REPO: &str = "owner/repo";
 
@@ -708,15 +709,9 @@ fn rows_read(plan: &serde_json::Value) -> f64 {
     own + children.map(rows_read).sum::<f64>()
 }
 
-#[tokio::test]
-async fn native_vcs_push_checks_probe_once_per_file_when_statistics_miss_the_repository() {
-    const FILES: usize = 1_000;
-    let store = store_with_repo().await;
-    let vcs = store.native_vcs();
-    store
-        .db
-        .execute_unprepared(
-            "INSERT INTO scope_repositories (
+async fn analyze_only_another_repository(db: &DatabaseConnection) {
+    db.execute_unprepared(
+        "INSERT INTO scope_repositories (
                 id, owner_handle, name, owner_user_id, publication_state, change_version,
                 content_version, repo_config, policy, incarnation_id, vcs_backend
              ) SELECT 'owner/other', owner_handle, 'other', owner_user_id, publication_state,
@@ -731,9 +726,17 @@ async fn native_vcs_push_checks_probe_once_per_file_when_statistics_miss_the_rep
              SELECT 'owner/other', 'public', lpad(n::text, 64, '0'), 'inline', '', 0
              FROM generate_series(1, 10000) n;
              ANALYZE scope_vcs_path_versions, scope_vcs_objects;",
-        )
-        .await
-        .unwrap();
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn native_vcs_push_checks_probe_once_per_file_when_statistics_miss_the_repository() {
+    const FILES: usize = 1_000;
+    let store = store_with_repo().await;
+    let vcs = store.native_vcs();
+    analyze_only_another_repository(&store.db).await;
     let first_push = commit(
         vec![zone_commit(
             "public",

@@ -493,14 +493,16 @@ impl NativeVcsStore {
             for row in self
                 .db
                 .pg_all(
-                    "SELECT probe.zone_id, probe.at_seq, probe.path, version.zone_seq, version.mode,
+                    "WITH repo_of_unknown_size AS MATERIALIZED (SELECT $1::text AS id)
+                     SELECT probe.zone_id, probe.at_seq, probe.path, version.zone_seq, version.mode,
                             version.object_id, version.size_bytes, version.deleted
                      FROM unnest($2::text[], $3::text[], $4::bigint[])
                        AS probe(zone_id, path, at_seq)
                      CROSS JOIN LATERAL (
                        SELECT zone_seq, mode, object_id, size_bytes, deleted
                        FROM scope_vcs_path_versions
-                       WHERE repo_id = $1 AND zone_id = probe.zone_id AND path = probe.path
+                       WHERE repo_id = (SELECT id FROM repo_of_unknown_size)
+                         AND zone_id = probe.zone_id AND path = probe.path
                          AND zone_seq <= probe.at_seq
                        ORDER BY zone_seq DESC
                        LIMIT 1

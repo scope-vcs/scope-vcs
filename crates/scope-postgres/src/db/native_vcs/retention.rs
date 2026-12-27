@@ -270,14 +270,15 @@ pub(super) async fn path_states<C: ConnectionTrait>(
     let mut states = BTreeMap::new();
     for row in db
         .pg_all(
-            "SELECT probe.path, version.zone_seq, version.mode, version.object_id,
+            "WITH repo_of_unknown_size AS MATERIALIZED (SELECT $1::text AS id)
+             SELECT probe.path, version.zone_seq, version.mode, version.object_id,
                     version.size_bytes, version.deleted
              FROM unnest($3::text[]) AS probe(path)
              CROSS JOIN LATERAL (
                SELECT zone_seq, mode, object_id, size_bytes, deleted
                FROM scope_vcs_path_versions
-               WHERE repo_id = $1 AND zone_id = $2 AND path = probe.path
-                 AND zone_seq <= $4
+               WHERE repo_id = (SELECT id FROM repo_of_unknown_size)
+                 AND zone_id = $2 AND path = probe.path AND zone_seq <= $4
                ORDER BY zone_seq DESC
                LIMIT 1
              ) AS version",
