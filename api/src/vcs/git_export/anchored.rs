@@ -489,11 +489,15 @@ pub(in crate::vcs) async fn narrowed(
         return Ok((tips, held));
     }
     let mut tips = tips;
-    for oid in missing {
-        let Some(id) = restore_listed(state, (repo, &known), &mut tips, &oid).await? else {
+    let mut restored = BTreeSet::new();
+    while let Some(oid) = missing.pop_first() {
+        let Some((id, parent)) = restore_listed(state, (repo, &known), &mut tips, &oid).await?
+        else {
             return Ok((tips, held));
         };
         chosen.insert(id);
+        restored.insert(oid);
+        missing.extend(parent.filter(|parent| !restored.contains(parent)));
     }
     tips.iter_mut()
         .for_each(|tip| tip.room = super::Room::Asked);
@@ -510,7 +514,7 @@ async fn restore_listed(
     (repo, known): (&NativeRepo, &Known),
     tips: &mut [RequestTip],
     oid: &str,
-) -> Result<Option<String>, ApiError> {
+) -> Result<Option<(String, Option<String>)>, ApiError> {
     let Some(listed) = tip_index::listed(state, repo, oid).await? else {
         return Ok(None);
     };
@@ -530,11 +534,19 @@ async fn restore_listed(
         return Ok(None);
     };
     let current_parent = tip.parent.as_ref().and_then(|id| known.commits.get(id));
-    if current_parent.is_none_or(|parent| parent.oid != listed.parent_oid) {
+    let listed_parent = match (&tip.parent, current_parent) {
+        (Some(id), None) => tip_index::listed(state, repo, &listed.parent_oid)
+            .await?
+            .filter(|parent| parent.request_id == *id)
+            .map(|_| listed.parent_oid.clone()),
+        _ => None,
+    };
+    let parent_oid = current_parent.map(|parent| &parent.oid);
+    if parent_oid.or(listed_parent.as_ref()) != Some(&listed.parent_oid) {
         tip.parent = None;
     }
     tip.revision = revision;
-    Ok(Some(listed.request_id))
+    Ok(Some((listed.request_id, listed_parent)))
 }
 
 pub(in crate::vcs) async fn only_knows_retired_main(
