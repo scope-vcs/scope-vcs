@@ -345,3 +345,40 @@ function routeAppFile(page, handle) {
     await handle(route)
   })
 }
+
+test('opening search leaves the open file’s styles alone', async () => {
+  await withPage(`${repoPath}/code`, async (page) => {
+    await waitForClientHydration(page.getByRole('button', { name: 'Search repository' }))
+    const addedLines = 5_000
+    await page.locator('main').evaluate((main, count) => {
+      const code = document.createElement('div')
+      code.className = 'prerendered-code'
+      code.append(...Array.from({ length: count }, () => document.createElement('i')))
+      main.append(code)
+    }, addedLines)
+    const search = page.getByRole('dialog', { name: 'Search files and requests' })
+    const restyled = await countRestyledElements(page, async () => {
+      await page.keyboard.press('Control+k')
+      await search.waitFor()
+      await page.keyboard.press('Escape')
+      await search.waitFor({ state: 'detached' })
+    })
+    assert.ok(restyled > 0)
+    assert.ok(restyled < addedLines, `${restyled} elements were restyled`)
+  })
+})
+
+async function countRestyledElements(page, run) {
+  const session = await page.context().newCDPSession(page)
+  let restyled = 0
+  session.on('Tracing.dataCollected', ({ value }) => {
+    for (const event of value) if (event.name === 'UpdateLayoutTree') restyled += event.args.elementCount ?? 0
+  })
+  await page.evaluate(() => new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(resolve)) }))
+  await session.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { includedCategories: ['devtools.timeline'] } })
+  await run()
+  const complete = new Promise((resolve) => { session.once('Tracing.tracingComplete', resolve) })
+  await session.send('Tracing.end')
+  await complete
+  return restyled
+}

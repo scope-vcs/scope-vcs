@@ -10,7 +10,7 @@
   padding: 0.5rem;
   margin-inline: -0.5rem;
 }
-.custom-home > * + *, .home-element:not(p, a, span, em, small, strong) > section + section { margin-top: 1.5rem; }
+.custom-home > :where(:not(:first-child)), .home-element:not(p, a, span, em, small, strong) > section + section { margin-top: 1.5rem; }
 .home-element { min-width: 0; max-width: 100%; flex-wrap: wrap; }
 .home-element:is(h2, h3) { font-weight: 600; line-height: 1.2; letter-spacing: -0.025em; }
 .home-element.home-title { font-size: clamp(1.75rem, 5vw, 2.5rem); }
