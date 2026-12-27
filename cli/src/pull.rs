@@ -7,9 +7,9 @@ use crate::{
     api::{EarlyReads, RepoSummaryResponse, api_url, get_repo, http_client, routes},
     git_repo::{
         EarlyListing, GitRepo, GitSnapshot, ServerRefs, branch_config_value,
-        clear_scope_push_address, current_branch, ensure_git_repo_ready,
-        fetch_scope_refspecs_with_bearer, fetch_scope_remote_refs_with_bearer, head_oid,
-        install_scope_fetch_auth, run_git_in_repo,
+        clear_scope_push_address, current_branch, discover_git_repo,
+        fetch_scope_refspecs_with_bearer, fetch_scope_remote_refs_with_bearer, git_repo_has_head,
+        head_oid, install_scope_fetch_auth, run_git_in_repo,
     },
     git_transport::ScopeRemote,
     login::session_from_cache_or_browser,
@@ -27,7 +27,13 @@ use serde_json::json;
 use std::{collections::BTreeMap, process::Command};
 
 pub fn run(explicit_remote: Option<&str>) -> anyhow::Result<()> {
-    let repo = ensure_git_repo_ready("scope pull")?;
+    let repo = discover_git_repo("scope pull")?;
+    if !git_repo_has_head(&repo) {
+        return Err(CliError::usage(
+            "this checkout has no commits yet. To bring in Scope main, run git pull --update-shallow <remote> main",
+        )
+        .into());
+    }
     let branch = current_branch(&repo)?;
     let previous_head = head_oid(&repo)?;
     let api_url = api_url()?;
