@@ -25,7 +25,7 @@
 .theme-paper { margin-top: 14px; padding: clamp(16px, 3cqw, 28px); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--background); color: var(--foreground); font: 14px/1.5 var(--font-sans); overflow-wrap: anywhere; }
 .theme-crumb { color: var(--muted-foreground); font-size: 12px; flex-wrap: wrap; }
 .theme-paper strong { display: block; font: var(--heading-weight) clamp(21px,3.5cqw,30px)/1.13 var(--font-heading); letter-spacing: -.035em; }
-.theme-paper > * + * { margin-top: var(--theme-gap); }
+.theme-paper > :where(:not(:first-child)) { margin-top: var(--theme-gap); }
 .theme-graph { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; row-gap: calc(var(--theme-gap) / 2); font: 12px var(--font-mono); text-align: right; color: var(--muted-foreground); align-items: center; }
 .theme-graph div { display: contents; }
 .theme-graph i { background: var(--theme-accent); border-radius: var(--radius-sm); height: 9px; }

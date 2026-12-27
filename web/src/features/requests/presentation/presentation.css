@@ -94,7 +94,7 @@
   font-size: 13px;
 }
 
-:where(.presentation, :is(section, article, main, div).presentation-element) > * + * { margin-top: 18px; }
+:where(.presentation, :is(section, article, main, div).presentation-element) > :where(:not(:first-child)) { margin-top: 18px; }
 .presentation :where(small + h1, h2 + p, h3 + p).presentation-element { margin-top: 7px; }
 .presentation :where(ul, ol).presentation-element { padding-left: 1.5em; list-style: revert; }
 .presentation :where(p).presentation-element { max-width: 66ch; color: var(--muted-foreground); }

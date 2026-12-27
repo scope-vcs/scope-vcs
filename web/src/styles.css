@@ -1,5 +1,10 @@
 @import "tailwindcss";
 
+@property --removed-body-scroll-bar-size {
+  syntax: "*";
+  inherits: false;
+}
+
 @custom-variant dark (&:is(.dark *));
 
 html {
@@ -12,6 +17,7 @@ html.dark {
 }
 
 body {
+  position: relative;
   min-width: 320px;
   margin: 0;
   background: var(--background);
@@ -329,6 +335,10 @@ body [data-sonner-toaster][data-sonner-theme] {
   line-height: 20px;
 }
 
+.prerendered-code {
+  pointer-events: auto;
+}
+
 .prerendered-code diffs-container {
   color-scheme: inherit;
   --diffs-light: var(--foreground);
@@ -371,7 +381,7 @@ body [data-sonner-toaster][data-sonner-theme] {
 html[data-appearance~="--font-heading"] :is(h1, h2, h3, .page-title) { font-family: var(--font-heading); }
 html[data-appearance~="--heading-weight"] :is(h1, h2, h3, .page-title) { font-weight: var(--heading-weight); }
 html[data-appearance~="--theme-accent"] :is(.home-link, a.underline, .presentation-element a) { color: var(--theme-accent); }
-html[data-appearance~="--theme-gap"] :is(.custom-home, .standard-home, .presentation, section.presentation-element, article.presentation-element) > * + * {
+html[data-appearance~="--theme-gap"] :is(.custom-home, .standard-home, .presentation, section.presentation-element, article.presentation-element) > :where(:not(:first-child)) {
   margin-top: var(--theme-gap);
 }
 html[data-appearance~="--theme-leading"] .prerendered-code diffs-container { --diffs-line-height: var(--theme-leading); }
