@@ -100,7 +100,10 @@ test('Back returns to the comment being read in a discussion of long comments', 
     await page.getByRole('link', { name: 'Discussion', exact: true }).first().click()
     const comments = page.getByRole('region', { name: 'Request discussion' }).getByRole('article')
     await comments.first().waitFor()
-    await comments.nth(3).evaluate((comment) => comment.scrollIntoView())
+    await comments.nth(3).evaluate((comment) => new Promise((resolve) => {
+      document.addEventListener('scroll', resolve, { capture: true, once: true })
+      comment.scrollIntoView()
+    }))
     const place = () => comments.nth(3).evaluate((comment) => Math.round(comment.getBoundingClientRect().top))
     const before = await place()
     await page.locator('a[href$="/req_demo_ready/changes"]').first().evaluate((link) => link.click())
@@ -115,6 +118,34 @@ test('Back returns to the comment being read in a discussion of long comments', 
     return route.fulfill({ response, body: lengthenComments(await response.text()) })
   }) })
 })
+
+test('Back returns to the place a reader scrolled to before the scripts loaded', async () => {
+  const place = 150
+  await withPage(`${requestRepoPath}/requests/req_demo_ready`, async (page) => {
+    const top = () => page.evaluate(() => document.getElementById('main-content').scrollTop)
+    assert.equal(await top(), place)
+    await page.locator('a[href$="/req_demo_ready/changes"]').first().evaluate((link) => link.click())
+    await page.waitForFunction(() => globalThis.__TSR_ROUTER__.state.resolvedLocation.pathname.endsWith('/changes'))
+    await page.goBack()
+    await page.waitForFunction(() => !globalThis.__TSR_ROUTER__.state.resolvedLocation.pathname.endsWith('/changes'))
+    assert.equal(await top(), place)
+  }, { viewport: { width: 375, height: 400 }, prepare: async (page) => {
+    let scrolled
+    await page.route('**/*', async (route) => {
+      if (route.request().resourceType() === 'script') await (scrolled ??= scrollBeforeScripts(page, place))
+      return route.continue()
+    })
+  } })
+})
+
+async function scrollBeforeScripts(page, place) {
+  await page.waitForFunction((place) => {
+    const container = document.getElementById('main-content')
+    if (container) container.scrollTop = place
+    return container?.scrollTop === place
+  }, place)
+  await page.evaluate(() => new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(resolve)) }))
+}
 
 function lengthenComments(body) {
   return JSON.stringify(JSON.parse(body, (_key, value) => {

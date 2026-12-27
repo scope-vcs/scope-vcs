@@ -1,7 +1,7 @@
 import { createRouter } from '@tanstack/react-router'
 import { createIsomorphicFn } from '@tanstack/react-start'
 import { getRequestHeader } from '@tanstack/react-start/server'
-import { MAIN_CONTENT_ID } from './components/main-content'
+import { MAIN_CONTENT_ID, mainScrollContainer } from './components/main-content'
 import { endFirstLoad, PendingSurface } from './components/pending-surface'
 import { handOverPageResources, receivePageResources, type HandedOverResources } from './lib/cached-resource'
 import { onServer } from './lib/page-state'
@@ -30,6 +30,7 @@ export function getRouter() {
       const entering = entry !== renderedEntry
       const scrolledBeforeScripts = renderedEntry === undefined && visitorHasScrolled()
       renderedEntry = entry
+      if (scrolledBeforeScripts) letRouterSeeScroll()
       return entering && !scrolledBeforeScripts
     },
     scrollToTopSelectors: [`#${MAIN_CONTENT_ID}`],
@@ -49,6 +50,10 @@ export function getRouter() {
 
 function visitorHasScrolled() {
   return !onServer && (window.scrollY > 0 || (document.getElementById(MAIN_CONTENT_ID)?.scrollTop ?? 0) > 0)
+}
+
+function letRouterSeeScroll() {
+  for (const target of [document, mainScrollContainer()]) target?.dispatchEvent(new Event('scroll'))
 }
 
 declare module '@tanstack/react-router' {
