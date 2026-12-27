@@ -404,6 +404,31 @@ pub(crate) fn git_fetch_refs_auth_plan(
     )
 }
 
+pub(super) fn git_listing_command(repo: &Path, url: &str, bearer_token: &str) -> Command {
+    let plan = git_auth_plan(
+        [
+            "-c",
+            "protocol.version=2",
+            "-c",
+            "credential.helper=",
+            "ls-remote",
+            url,
+        ]
+        .map(String::from)
+        .to_vec(),
+        url,
+        &[format!("Authorization: Bearer {bearer_token}")],
+        inherited_git_config_count(),
+    );
+    let mut command = git_command(plan, Some(repo));
+    command
+        .env("GIT_ASKPASS", "")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    command
+}
+
 fn git_auth_plan(
     args: Vec<String>,
     destination: &str,

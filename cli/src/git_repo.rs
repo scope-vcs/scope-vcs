@@ -38,6 +38,8 @@ const SCOPE_GIT_ORIGIN_CONFIG_KEY: &str = "scope.gitOrigin";
 
 mod changes;
 mod config;
+mod listing;
+pub(crate) use listing::{EarlyListing, ServerRefs};
 mod rebase;
 pub(crate) use rebase::*;
 mod snapshot;

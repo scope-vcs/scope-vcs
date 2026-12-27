@@ -10,6 +10,7 @@ use std::{
 mod early_questions;
 mod fake;
 mod ignored_files;
+mod pull_listing;
 #[cfg(unix)]
 mod recovery;
 use fake::{NATIVE_HEAD, Native, summary};

@@ -89,6 +89,31 @@ impl GitSnapshot {
         }
     }
 
+    pub(crate) fn fetches_only_branches(&self, remote: &str) -> bool {
+        let own = format!("remote.{remote}.");
+        let default = format!("+refs/heads/*:refs/remotes/{remote}/*");
+        let usual = |entry: &ConfigEntry| match entry.key.strip_prefix(&own) {
+            Some("fetch") => entry.value == default,
+            Some(name) => matches!(name, "url" | "pushurl"),
+            None => {
+                entry.key == "fetch.prune"
+                    || entry.key != "submodule.recurse" && !entry.key.starts_with("fetch.")
+            }
+        };
+        let fetched = format!("{own}fetch");
+        self.config.iter().all(usual)
+            && self
+                .config
+                .iter()
+                .filter(|entry| entry.key == fetched)
+                .count()
+                == 1
+    }
+
+    pub(crate) fn prunes_on_fetch(&self) -> bool {
+        self.config.iter().any(|entry| entry.key == "fetch.prune")
+    }
+
     pub(crate) fn remote_names(&self) -> impl Iterator<Item = &str> {
         self.remotes.iter().map(|remote| remote.name.as_str())
     }

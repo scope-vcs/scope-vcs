@@ -14,7 +14,10 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 use tokio::sync::Semaphore;
 
@@ -67,6 +70,7 @@ pub(super) struct Fake {
     pub(super) fetching_elsewhere: Arc<Mutex<Option<PathBuf>>>,
     pub(super) before_state: Arc<Mutex<Option<Interruption>>>,
     pub(super) finished_import_checks: Arc<Semaphore>,
+    pub(super) listings: Arc<AtomicUsize>,
     exports: Arc<Mutex<Exports>>,
 }
 
@@ -502,6 +506,9 @@ async fn git_route(
         let wanted = body.windows(5).filter(|line| line == b"want ").count();
         (0..wanted).for_each(|_| fake.record("download".into()));
     }
+    if body.windows(15).any(|line| line == b"command=ls-refs") {
+        fake.listings.fetch_add(1, Ordering::SeqCst);
+    }
     let connection = *fake.connection.lock().unwrap();
     if connection == Connection::Down || receives && connection == Connection::LosesPush {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
@@ -591,6 +598,7 @@ impl Native {
             fetching_elsewhere: Arc::default(),
             before_state: Arc::default(),
             finished_import_checks: Arc::new(Semaphore::new(0)),
+            listings: Arc::default(),
             exports: Arc::default(),
         };
         for view in VIEWS {
