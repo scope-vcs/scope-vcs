@@ -30,6 +30,7 @@ pub(crate) struct GitHubRepository {
     pub(crate) id: u64,
     pub(crate) full_name: String,
     pub(crate) private: bool,
+    pub(crate) default_branch: Option<String>,
     #[serde(default)]
     permissions: Option<RepositoryPermissions>,
 }

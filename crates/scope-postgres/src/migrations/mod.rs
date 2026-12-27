@@ -15,6 +15,7 @@ mod m0157_visibility_review;
 mod m0158_additive_github_main_sync;
 mod m0159_additive_request_git_tips;
 mod m0160_additive_search_and_delete_indexes;
+mod m0161_additive_github_import_once;
 
 #[cfg(test)]
 pub(crate) use baseline::schema_inventory;
@@ -70,6 +71,7 @@ fn migration_registry() -> Vec<Box<dyn MigrationTrait>> {
         Box::new(m0158_additive_github_main_sync::Migration),
         Box::new(m0159_additive_request_git_tips::Migration),
         Box::new(m0160_additive_search_and_delete_indexes::Migration),
+        Box::new(m0161_additive_github_import_once::Migration),
     ]
 }
 

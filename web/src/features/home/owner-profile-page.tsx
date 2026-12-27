@@ -1,5 +1,5 @@
 import type { ProfileState } from '@/api/types'
-import type { RepoSummaryResponse } from '@/api/types.generated'
+import type { GitHubAuthorizeResponse, RepoSummaryResponse } from '@/api/types.generated'
 import { ApplicationTopbar } from '@/components/application-topbar'
 import { AppShell } from '@/components/app-shell'
 import { PageContent, PageHeader } from '@/components/page-header'
@@ -11,7 +11,11 @@ import { CheckCircle2, Eye, Plus, Settings, X } from 'lucide-react'
 import { useState } from 'react'
 import { FirstRepositoryWalkthrough } from './first-repository-walkthrough'
 
-export function OwnerProfilePage({ state, preview }: { state: ProfileState; preview: boolean }) {
+export function OwnerProfilePage({ state, preview, startImport }: {
+  state: ProfileState
+  preview: boolean
+  startImport: () => Promise<GitHubAuthorizeResponse>
+}) {
   const flash = useHomeFlash()
   const { account, profile: { handle, repositories } } = state
   const ownProfile = account.user?.handle === handle
@@ -65,6 +69,7 @@ export function OwnerProfilePage({ state, preview }: { state: ProfileState; prev
             hasRepositories={hasRepositories}
             initialCliPlatform={state.initialCliPlatform}
             owner={handle}
+            startImport={startImport}
           />
         )}
         {hasRepositories ? (

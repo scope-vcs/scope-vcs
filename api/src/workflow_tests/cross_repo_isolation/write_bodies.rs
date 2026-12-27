@@ -37,6 +37,13 @@ pub(super) fn write_bodies(params: &BTreeMap<&'static str, String>) -> WriteBodi
         "POST /v1/cli/exchange-grants/exchange": { "exchange_token": "unheld" },
         "POST /v1/cli/session/rotation": { "session_token": format!("scope_cli_{}", "0".repeat(64)) },
         "POST /v1/github/setup": { "state": "unheld", "code": "unheld" },
+        "POST /v1/github/import": {
+            "grant": "unheld",
+            "github_repository_id": 1,
+            "name": "isolation-imported",
+            "keep_in_sync": true,
+        },
+        "POST /v1/github/import/authorize": {},
     });
     let repository = json!({
         "PUT /visibility-policy": { "require_independent_review": true },

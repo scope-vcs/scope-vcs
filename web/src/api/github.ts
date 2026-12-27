@@ -2,12 +2,14 @@ import { createApiClient, type ApiClient } from '@/api/client'
 import type {
   ConnectRepoGitHubInput,
   GitHubSetupInput,
+  ImportGitHubRepositoryInput,
   RepoGitHubAuthorizeInput,
   RepoGitHubWorkflowJobLogInput,
   RepoGitHubWorkflowRunInput,
   RepoGitHubWorkflowRunsInput,
   RepoParams,
   SetRepoGitHubMainPublicationInput,
+  SetRepoGitHubMainSyncInput,
   SetRepoGitHubRequiredChecksInput,
   SetRepoGitHubReviewBotsInput,
   SetRepoGitHubReviewBotPullRequestsInput,
@@ -27,6 +29,7 @@ import {
   GitHubWorkflowNamesResponseValidator,
   GitHubWorkflowRunDetailResponseValidator,
   GitHubWorkflowRunsResponseValidator,
+  RepoSummaryResponseValidator,
 } from './validators.generated'
 
 export async function loadRepoGitHubConnectionForRequest(
@@ -51,6 +54,22 @@ export async function startRepoGitHubAuthorizationForRequest(
     apiPath(ApiRouteTemplates.repoGitHubAuthorize, data),
     GitHubAuthorizeResponseValidator,
     { auth: 'required', body: { web_origin: data.web_origin } },
+  )
+}
+
+export async function startGitHubImportAuthorizationForRequest(data: { web_origin: string | null }) {
+  return createApiClient().post(
+    ApiRouteTemplates.githubImportAuthorize,
+    GitHubAuthorizeResponseValidator,
+    { auth: 'required', body: { web_origin: data.web_origin } },
+  )
+}
+
+export async function importGitHubRepositoryForRequest(data: ImportGitHubRepositoryInput) {
+  return createApiClient().post(
+    ApiRouteTemplates.githubImport,
+    RepoSummaryResponseValidator,
+    { auth: 'required', body: data },
   )
 }
 
@@ -99,6 +118,10 @@ export async function setRepoGitHubReviewBotsForRequest(data: SetRepoGitHubRevie
 
 export async function setRepoGitHubMainPublicationForRequest(data: SetRepoGitHubMainPublicationInput) {
   return changeRepoGitHub('put', ApiRouteTemplates.repoGitHubMainPublication, data, { enabled: data.enabled })
+}
+
+export async function setRepoGitHubMainSyncForRequest(data: SetRepoGitHubMainSyncInput) {
+  return changeRepoGitHub('put', ApiRouteTemplates.repoGitHubMainSync, data, { enabled: data.enabled })
 }
 
 export async function confirmRepoGitHubPublicForRequest(data: RepoParams) {

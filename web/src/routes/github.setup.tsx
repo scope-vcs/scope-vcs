@@ -19,6 +19,7 @@ import { invalidateRepoSettings } from '@/features/repo-detail/repo-settings-res
 import { readAndClearSessionValue, storeSessionValue } from '@/lib/session-storage'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { createServerFn } from '@tanstack/react-start'
+import { importGitHubRepository, startGitHubImportAuthorization } from './-github-import-actions'
 import { startRepoGitHubAuthorization } from './-repo-settings-actions'
 
 const completeGitHubSetup = createServerFn({ method: 'POST' })
@@ -46,6 +47,8 @@ function GitHubSetupRoute() {
     <GitHubSetupView
       completeSetup={(data) => completeGitHubSetup({ data })}
       connect={(data) => connectRepoGitHub({ data })}
+      importRepository={(data) => importGitHubRepository({ data })}
+      onImported={({ owner_handle: owner, name: repo }) => navigate({ params: { owner, repo }, to: '/$owner/$repo' })}
       onConnected={async (setup) => {
         invalidateRepoSettings(`${setup.owner_handle}/${setup.repo_name}`)
         await navigate({
@@ -58,7 +61,9 @@ function GitHubSetupRoute() {
       rememberPendingTarget={(target) =>
         storeSessionValue(PENDING_GITHUB_TARGET_KEY, encodePendingGitHubTarget(target))}
       search={search}
-      startAuthorization={startRepoGitHubAuthorization}
+      startAuthorization={(target) => target === 'import'
+        ? startGitHubImportAuthorization()
+        : startRepoGitHubAuthorization(target)}
       takePendingTarget={() =>
         parsePendingGitHubTarget(readAndClearSessionValue(PENDING_GITHUB_TARGET_KEY))}
     />

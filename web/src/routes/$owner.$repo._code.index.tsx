@@ -1,3 +1,4 @@
+import type { RepoParams } from '@/api/types'
 import { RepoContentError } from '@/components/repo-content-error'
 import { preloadRepoHome } from '@/features/repo-detail/repo-home-data'
 import { RepoHomePage } from '@/features/repo-detail/repo-home-page'
@@ -6,6 +7,13 @@ import { loadRepoRouteContext } from '@/features/repo-detail/repo-route-context'
 import { RepositoryCodePending } from '@/features/repo-detail/repository-code-pending'
 import { RouteData, settleRouteData } from '@/lib/route-data'
 import { createFileRoute, useLocation } from '@tanstack/react-router'
+import { setRepoGitHubMainSync } from './-github-import-actions'
+import { loadRepoSettingsData } from './-repo-settings-actions'
+
+const importActions = {
+  loadSettings: loadRepoSettingsData,
+  retryImport: (params: RepoParams) => setRepoGitHubMainSync({ data: { ...params, enabled: true } }),
+}
 
 export const Route = createFileRoute('/$owner/$repo/_code/')({
   validateSearch: (search: Record<string, unknown>): { preview?: string } => ({
@@ -38,5 +46,5 @@ function RepoHome() {
   const params = Route.useParams()
   const { repo } = useRepoLayout()
   const { preview } = Route.useSearch()
-  return <RepoHomePage preview={preview === 'home'} params={params} repo={repo} />
+  return <RepoHomePage importActions={importActions} preview={preview === 'home'} params={params} repo={repo} />
 }

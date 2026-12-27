@@ -38,6 +38,7 @@ const CALLER_SCOPED_SUCCESSES: &[(&str, &str)] = &[
     ("POST", routes::CLI_DEVICE_LOGIN),
     ("POST", routes::CLI_EXCHANGE_GRANTS),
     ("POST", routes::REPOS),
+    ("POST", routes::GITHUB_IMPORT_AUTHORIZE),
     ("POST", routes::CLI_BROWSER_LOGIN),
     ("DELETE", routes::ACCOUNT),
 ];

@@ -289,12 +289,15 @@ pub(in crate::db) async fn queue_github_push(
     target_oid: Option<&str>,
     destination: &GitHubPushDestination,
     now_unix: u64,
-) -> Result<String, PostgresError> {
+) -> Result<Option<String>, PostgresError> {
     if target_oid.is_none() && !branch.owned_by_scope() {
         return Err(PostgresError::internal_message(format!(
             "Scope does not delete {} on GitHub",
             branch.name()
         )));
+    }
+    if super::main_syncs::imports_once(conn, repo_id).await? {
+        return Ok(None);
     }
     let git_ref = branch.git_ref();
     let request_id = match branch {
@@ -358,6 +361,7 @@ pub(in crate::db) async fn queue_github_push(
     .await?
     .ok_or_else(|| PostgresError::internal_message("GitHub push insert returned no row"))?
     .col("id")
+    .map(Some)
 }
 
 #[cfg(test)]
@@ -370,7 +374,9 @@ pub(in crate::db) async fn queue_github_push_for_tests(
     now_unix: u64,
 ) -> Result<String, PostgresError> {
     crate::db::locks::in_transaction(db, async |tx| {
-        queue_github_push(tx, repo_id, branch, target_oid, destination, now_unix).await
+        queue_github_push(tx, repo_id, branch, target_oid, destination, now_unix)
+            .await
+            .map(Option::unwrap)
     })
     .await
 }
@@ -483,7 +489,7 @@ pub(in crate::db) async fn queue_main_publication(
     else {
         return Ok(false);
     };
-    queue_github_push(
+    let queued = queue_github_push(
         conn,
         repo_id,
         &GitHubBranch::Main,
@@ -492,7 +498,7 @@ pub(in crate::db) async fn queue_main_publication(
         now_unix,
     )
     .await?;
-    Ok(true)
+    Ok(queued.is_some())
 }
 
 pub(in crate::db) async fn queue_current_main_publication(

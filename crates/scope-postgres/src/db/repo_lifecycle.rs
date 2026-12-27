@@ -33,22 +33,8 @@ impl RepositoryStore {
         &self,
         command: CreateRepositoryCommand,
     ) -> Result<Repository, PostgresError> {
-        let CreateRepositoryCommand {
-            owner_user_id,
-            name,
-            default_zone,
-        } = command;
-        let owner = entities::user::Entity::find_by_id(owner_user_id)
-            .one(self.db.as_ref())
-            .await?
-            .ok_or_else(|| PostgresError::internal_message("signed-in user was not persisted"))?
-            .into_domain();
-        let incarnation_id = generate_id(GeneratedIdKind::RepositoryIncarnation)?;
-        let repo = create_repo_command(&owner, &name, default_zone, incarnation_id)?;
         let tx = self.db.begin().await?;
-        lock_repository(&tx, &repo.record.id, RepositoryLock::Lifecycle).await?;
-        ensure_repository_absent(&tx, &repo.record.id).await?;
-        insert_repository(&tx, &repo).await?;
+        let repo = create_repository(&tx, command).await?;
         tx.commit().await?;
         Ok(repo)
     }
@@ -79,6 +65,28 @@ impl RepositoryStore {
         tx.commit().await?;
         Ok(deleted)
     }
+}
+
+pub(super) async fn create_repository(
+    tx: &DatabaseTransaction,
+    command: CreateRepositoryCommand,
+) -> Result<Repository, PostgresError> {
+    let CreateRepositoryCommand {
+        owner_user_id,
+        name,
+        default_zone,
+    } = command;
+    let owner = entities::user::Entity::find_by_id(owner_user_id)
+        .one(tx)
+        .await?
+        .ok_or_else(|| PostgresError::internal_message("signed-in user was not persisted"))?
+        .into_domain();
+    let incarnation_id = generate_id(GeneratedIdKind::RepositoryIncarnation)?;
+    let repo = create_repo_command(&owner, &name, default_zone, incarnation_id)?;
+    lock_repository(tx, &repo.record.id, RepositoryLock::Lifecycle).await?;
+    ensure_repository_absent(tx, &repo.record.id).await?;
+    insert_repository(tx, &repo).await?;
+    Ok(repo)
 }
 
 pub(super) async fn delete_locked_repository(

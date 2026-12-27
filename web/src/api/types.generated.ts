@@ -300,11 +300,13 @@ export type GitHubAuthorizeResponse = { authorize_url: string, };
 
 export type GitHubSetupRequest = { state: string, code: string, };
 
-export type GitHubSetupResponse = { owner_handle: string, repo_name: string, repositories: Array<GitHubRepositoryResponse>, install_url: string, grant: string, run_import_count: number, };
+export type GitHubSetupResponse = { owner_handle: string, repo_name: string | null, repositories: Array<GitHubRepositoryResponse>, install_url: string, grant: string, run_import_count: number, };
 
-export type GitHubRepositoryResponse = { id: number, full_name: string, private: boolean, };
+export type GitHubRepositoryResponse = { id: number, full_name: string, private: boolean, default_branch?: string | null, };
 
 export type ConnectGitHubRepositoryRequest = { grant: string, github_repository_id: number, acknowledge_public: boolean, run_import_count: number, };
+
+export type ImportGitHubRepositoryRequest = { grant: string, github_repository_id: number, name: string, file_default_zone: ZoneId | null, acknowledge_public: boolean, keep_in_sync: boolean, };
 
 export type SetGitHubRequiredChecksRequest = { names: Array<string>, };
 
@@ -682,6 +684,8 @@ export const ApiRouteTemplates = {
   repoGitHubRunImport: "/v1/repos/{owner}/{repo}/github/run-import",
   repoGitHubIssueImport: "/v1/repos/{owner}/{repo}/github/issue-import",
   githubSetup: "/v1/github/setup",
+  githubImport: "/v1/github/import",
+  githubImportAuthorize: "/v1/github/import/authorize",
   repoDependencyFile: "/v1/repos/{owner}/{repo}/dependencies/file",
   repoDependencyClosure: "/v1/repos/{owner}/{repo}/dependencies/closure",
   repoDependencyReachability: "/v1/repos/{owner}/{repo}/dependencies/reachability",

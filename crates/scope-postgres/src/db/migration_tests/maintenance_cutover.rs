@@ -94,7 +94,8 @@ async fn database_before_the_search_index() -> (Arc<DatabaseConnection>, Arc<Tes
         .await
         .unwrap();
     db.execute_unprepared(
-        "DELETE FROM seaql_migrations WHERE version = 'm0160_additive_search_and_delete_indexes';
+        "DELETE FROM seaql_migrations WHERE version >= 'm0160';
+         ALTER TABLE scope_github_main_syncs DROP COLUMN ends_after_import;
          DROP INDEX idx_scope_requests_search, idx_scope_requests_current_check_evaluation,
              idx_scope_request_discussion_replies_quoted, idx_scope_request_auto_merge_request,
              idx_scope_requests_parent_revision, idx_scope_request_revisions_parent_revision,

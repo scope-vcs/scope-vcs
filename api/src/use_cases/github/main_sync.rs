@@ -165,7 +165,7 @@ async fn sync_main(
             "The Scope GitHub App can no longer reach this GitHub repository.".to_string(),
         ));
     };
-    if let Some(refusal) = connection.main_publication_refusal() {
+    if let Some(refusal) = sync.refusal(&connection) {
         return Err(JobFailure::GiveUp(refusal.to_string()));
     }
     let repositories = state.metadata.repositories();

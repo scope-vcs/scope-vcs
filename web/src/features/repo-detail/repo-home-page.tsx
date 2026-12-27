@@ -1,5 +1,4 @@
 import type { ReadableRepoSummary, RepoParams } from '@/api/types'
-import { CopyableCodeBlock } from '@/components/copyable-code-block'
 import { PageContent } from '@/components/page-header'
 import { Button } from '@/components/ui/button'
 import { useRepositorySearch } from '@/features/repo-search/repository-search-context'
@@ -12,6 +11,7 @@ import { homeIdentity, loadHomeLayout, standardHome } from './repo-home-data'
 import { HomeComponent, Retry } from './home-components'
 import { maxHomeBytes, parseHome, type HomeElement } from './home-layout'
 import { useRepoScope, useRepoViews } from './repo-layout-context'
+import { RepoFirstFilesPage, type RepoImportActions } from './repo-first-files-page'
 import { useIdleRepoFileList } from './use-idle-repo-file-list'
 import { RepoViewingAsPicker, useViewingAs } from './use-viewing-as'
 import { ViewingAsStatus } from './viewing-as-picker'
@@ -19,21 +19,10 @@ import './home.css'
 
 type HomeProps = { params: RepoParams; repo: ReadableRepoSummary; preview: boolean }
 
-export function RepoHomePage({ params, repo, preview }: HomeProps) {
+export function RepoHomePage({ importActions, params, repo, preview }: HomeProps & { importActions: RepoImportActions }) {
   const scope = useRepoScope(repo)
   if (repo.lifecycle_state !== 'Ready') {
-    return (
-      <PageContent>
-        <h1 className="page-title">Waiting for the first push</h1>
-        {repo.access.actor === 'Owner' ? (
-          <div className="mt-4 space-y-4 text-sm">
-            <p>Commit your changes and keep the default visibility rules for the first push.</p>
-            <CopyableCodeBlock copyLabel="Copy visibility command" value="scope visibility show" />
-            <CopyableCodeBlock copyLabel="Copy first push command" value="scope push --main" />
-          </div>
-        ) : <p className="mt-3 text-sm text-muted-foreground">The owner hasn’t published any files yet.</p>}
-      </PageContent>
-    )
+    return <RepoFirstFilesPage actions={importActions} params={params} repo={repo} />
   }
   return <RepositoryOverview key={JSON.stringify([scope, preview])} params={params} repo={repo} preview={preview} />
 }

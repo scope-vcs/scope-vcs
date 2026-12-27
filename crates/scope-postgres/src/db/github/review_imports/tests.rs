@@ -83,6 +83,7 @@ async fn connect_github(store: &MetadataStore) {
                 github_full_name: "octo/repo".to_string(),
                 github_private: true,
                 acknowledge_public: false,
+                sends_nothing: false,
                 run_import_count: 0,
                 user_id: "user_owner".to_string(),
                 now_unix: 4,

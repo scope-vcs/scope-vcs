@@ -8,15 +8,14 @@ pub(crate) const GITHUB_SETUP_TTL_SECS: u64 = 10 * 60;
 const SETUP_STATE_KIND: &str = "scope.github-setup";
 const CONNECT_GRANT_KIND: &str = "scope.github-connect";
 const KEY_DERIVATION_CONTEXT: &[u8] = b"scope.github-setup.signing-key.v1";
-const INVALID_SETUP: &str =
-    "This GitHub setup expired or is not valid. Start again from repository settings.";
+const INVALID_SETUP: &str = "This GitHub setup expired or is not valid. Start again.";
 type HmacSha256 = Hmac<Sha256>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub(crate) struct SetupState {
     kind: String,
     pub(crate) owner: String,
-    pub(crate) repo: String,
+    pub(crate) repo: Option<String>,
     pub(crate) user_id: String,
     expires_at_unix: u64,
 }
@@ -25,7 +24,7 @@ pub(crate) struct SetupState {
 pub(crate) struct ConnectGrant {
     kind: String,
     pub(crate) owner: String,
-    pub(crate) repo: String,
+    pub(crate) repo: Option<String>,
     pub(crate) user_id: String,
     repositories: Vec<GrantedRepository>,
     expires_at_unix: u64,
@@ -61,11 +60,17 @@ impl SetupTokenSigner {
         }
     }
 
-    pub(crate) fn setup_state(&self, owner: &str, repo: &str, user_id: &str, now: u64) -> String {
+    pub(crate) fn setup_state(
+        &self,
+        owner: &str,
+        repo: Option<&str>,
+        user_id: &str,
+        now: u64,
+    ) -> String {
         self.sign(&SetupState {
             kind: SETUP_STATE_KIND.to_string(),
             owner: owner.to_string(),
-            repo: repo.to_string(),
+            repo: repo.map(str::to_string),
             user_id: user_id.to_string(),
             expires_at_unix: now.saturating_add(GITHUB_SETUP_TTL_SECS),
         })
@@ -139,11 +144,11 @@ mod tests {
     #[test]
     fn setup_state_round_trips_until_it_expires() {
         let signer = SetupTokenSigner::from_client_secret("client-secret");
-        let token = signer.setup_state("owner", "repo", "user_owner", NOW);
+        let token = signer.setup_state("owner", Some("repo"), "user_owner", NOW);
         let state = signer.open_setup_state(&token, NOW + 1).unwrap();
         assert_eq!(
-            (state.owner.as_str(), state.repo.as_str()),
-            ("owner", "repo")
+            (state.owner.as_str(), state.repo.as_deref()),
+            ("owner", Some("repo"))
         );
         assert_eq!(state.user_id, "user_owner");
 
@@ -157,7 +162,7 @@ mod tests {
     #[test]
     fn tampered_or_foreign_tokens_are_rejected() {
         let signer = SetupTokenSigner::from_client_secret("client-secret");
-        let token = signer.setup_state("owner", "repo", "user_owner", NOW);
+        let token = signer.setup_state("owner", Some("repo"), "user_owner", NOW);
         let other = SetupTokenSigner::from_client_secret("rotated-secret");
         assert!(other.open_setup_state(&token, NOW).is_err());
 
@@ -173,7 +178,7 @@ mod tests {
     #[test]
     fn setup_state_and_connect_grant_are_not_interchangeable() {
         let signer = SetupTokenSigner::from_client_secret("client-secret");
-        let state_token = signer.setup_state("owner", "repo", "user_owner", NOW);
+        let state_token = signer.setup_state("owner", Some("repo"), "user_owner", NOW);
         let state = signer.open_setup_state(&state_token, NOW).unwrap();
         let granted = GrantedRepository {
             id: 42,

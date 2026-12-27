@@ -10,6 +10,7 @@ use super::{
 use crate::db::{
     NativeVcsStore,
     github::main_syncs::lock_claimed_github_main_sync,
+    locks::{self, RepositoryLock},
     sql::{IntColExt, PgConnExt, RowExt},
 };
 use crate::error::PostgresError;
@@ -176,10 +177,11 @@ impl NativeVcsStore {
     ) -> Result<Option<LandedGitHubMain>, PostgresError> {
         let overlap = overlap_query(commit);
         let tx = self.db.begin().await?;
+        locks::lock_repository(&tx, claim.repo_id, RepositoryLock::MainRead).await?;
+        lock_repository(&tx, claim.repo_id).await?;
         if !lock_claimed_github_main_sync(&tx, claim.repo_id, claim.claim_token).await? {
             return Ok(None);
         }
-        lock_repository(&tx, claim.repo_id).await?;
         fence_repository(
             &tx,
             claim.repo_id,
@@ -207,10 +209,11 @@ impl NativeVcsStore {
         now_unix: u64,
     ) -> Result<bool, PostgresError> {
         let tx = self.db.begin().await?;
+        locks::lock_repository(&tx, claim.repo_id, RepositoryLock::MainRead).await?;
+        lock_repository(&tx, claim.repo_id).await?;
         if !lock_claimed_github_main_sync(&tx, claim.repo_id, claim.claim_token).await? {
             return Ok(false);
         }
-        lock_repository(&tx, claim.repo_id).await?;
         fence_repository(&tx, claim.repo_id, claim.incarnation_id, None).await?;
         require_main_at(&tx, claim.repo_id, &at.zone_seqs).await?;
         claim.record(&tx, at, landing).await?;

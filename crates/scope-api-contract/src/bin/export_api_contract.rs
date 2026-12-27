@@ -94,7 +94,7 @@ fn export_api_contract(output_path: &Path, schema_output_path: &Path) {
         GitHubMainSyncResponse, SetGitHubMainSyncRequest,
         GitHubDisconnectReasonResponse, GitHubAuthorizeRequest, GitHubAuthorizeResponse,
         GitHubSetupRequest, GitHubSetupResponse, GitHubRepositoryResponse,
-        ConnectGitHubRepositoryRequest, SetGitHubRequiredChecksRequest, GitHubReviewBotResponse,
+        ConnectGitHubRepositoryRequest, ImportGitHubRepositoryRequest, SetGitHubRequiredChecksRequest, GitHubReviewBotResponse,
         GitHubUnlistedReviewBotResponse, SetGitHubReviewBotsRequest, GitHubReviewBotRequest,
         SetGitHubReviewBotPullRequestsRequest, SetGitHubReviewRequestCommentRequest,
         SetGitHubRunImportCountRequest, GitHubImportStateResponse, GitHubRunImportResponse,

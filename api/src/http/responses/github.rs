@@ -11,10 +11,11 @@ pub(crate) use scope_api_contract::{
     GitHubUnlistedReviewBotResponse, GitHubWorkflowJobLogResponse, GitHubWorkflowJobResponse,
     GitHubWorkflowNamesResponse, GitHubWorkflowRunDetailResponse, GitHubWorkflowRunListResponse,
     GitHubWorkflowRunResponse, GitHubWorkflowRunsResponse, GitHubWorkflowStepResponse,
-    GitHubWorkflowSummaryResponse, SetGitHubMainPublicationRequest, SetGitHubMainSyncRequest,
-    SetGitHubRequiredChecksRequest, SetGitHubReviewBotPullRequestsRequest,
-    SetGitHubReviewBotsRequest, SetGitHubReviewRequestCommentRequest,
-    SetGitHubRunImportCountRequest, StartGitHubIssueImportRequest,
+    GitHubWorkflowSummaryResponse, ImportGitHubRepositoryRequest, SetGitHubMainPublicationRequest,
+    SetGitHubMainSyncRequest, SetGitHubRequiredChecksRequest,
+    SetGitHubReviewBotPullRequestsRequest, SetGitHubReviewBotsRequest,
+    SetGitHubReviewRequestCommentRequest, SetGitHubRunImportCountRequest,
+    StartGitHubIssueImportRequest,
 };
 use scope_domain::{
     github::check_catalog::{
@@ -278,5 +279,6 @@ pub(crate) fn github_repository_response(repository: GitHubRepository) -> GitHub
         id: repository.id,
         full_name: repository.full_name,
         private: repository.private,
+        default_branch: repository.default_branch,
     }
 }

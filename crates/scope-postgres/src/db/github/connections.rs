@@ -2,7 +2,7 @@ use super::super::{
     RepositoryStore, acquire_aggregate_lock,
     entities::{decode_enum, encode_enum},
     github::issue_imports::delete_github_issue_import,
-    github::main_syncs::delete_github_main_sync,
+    github::main_syncs::{delete_github_main_sync, imports_once},
     github::pushes::queue_current_main_publication,
     github::run_imports::{
         delete_github_run_import, queue_github_run_import, save_run_import_count,
@@ -104,86 +104,7 @@ impl RepositoryStore {
         still_reachable: impl AsyncFnOnce() -> Result<bool, E>,
     ) -> Result<(GitHubConnection, RepositoryIncarnation), E> {
         let tx = self.db.begin().await.map_err(PostgresError::internal)?;
-        let repo_id = command.repository_id.clone();
-        lock_repository(&tx, &repo_id, RepositoryLock::Lifecycle).await?;
-        acquire_aggregate_lock(&tx, "github-connection", &repo_id).await?;
-        acquire_aggregate_lock(
-            &tx,
-            "github-repository",
-            &command.github_repository_id.to_string(),
-        )
-        .await?;
-        acquire_installation_lock(&tx, command.installation_id).await?;
-        let context = repository_access(&tx, &repo_id, Some(&command.user_id))
-            .await?
-            .ok_or_else(|| PostgresError::not_found("repo not found"))?;
-        let current = repository_github_connection(&tx, &repo_id).await?;
-        let github_repository_link =
-            connected_github_repository(&tx, command.github_repository_id, "").await?;
-        let run_import_count = command.run_import_count;
-        let connection = connect_github_repository(
-            context.access.clone(),
-            current.as_ref(),
-            github_repository_link.as_ref(),
-            command,
-        )
-        .map_err(PostgresError::from)?;
-        if !still_reachable().await? {
-            return Err(PostgresError::permission_denied(
-                "The Scope GitHub App cannot reach that repository. Add it to the installation on GitHub, then connect again.",
-            )
-            .into());
-        }
-        tx.execute_raw(pg_statement(
-            "INSERT INTO scope_github_connections (repo_id, installation_id,
-                github_repository_id, github_full_name, connected_by_user_id,
-                connected_at_unix, status, disconnect_reason, disconnected_at_unix,
-                github_visibility, open_review_bot_pull_requests, review_request_comment,
-                publishes_main, link_id)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
-                gen_random_uuid()::text)
-             ON CONFLICT (repo_id) DO UPDATE SET
-                link_id = EXCLUDED.link_id,
-                installation_id = EXCLUDED.installation_id,
-                github_repository_id = EXCLUDED.github_repository_id,
-                github_full_name = EXCLUDED.github_full_name,
-                connected_by_user_id = EXCLUDED.connected_by_user_id,
-                connected_at_unix = EXCLUDED.connected_at_unix,
-                status = EXCLUDED.status,
-                disconnect_reason = EXCLUDED.disconnect_reason,
-                disconnected_at_unix = EXCLUDED.disconnected_at_unix,
-                github_visibility = EXCLUDED.github_visibility,
-                open_review_bot_pull_requests = EXCLUDED.open_review_bot_pull_requests,
-                review_request_comment = EXCLUDED.review_request_comment,
-                publishes_main = EXCLUDED.publishes_main",
-            connection_values(&connection)?,
-        ))
-        .await
-        .map_err(|error| {
-            unique_conflict(
-                error,
-                "this GitHub repository is already connected to another Scope repository",
-            )
-        })?;
-        if !current
-            .as_ref()
-            .is_some_and(|current| current.is_connected_to(connection.github_repository_id))
-        {
-            clear_github_commits(&tx, &connection.repository_id).await?;
-        }
-        if !github_review_bots_survive(current.as_ref(), &connection) {
-            delete_review_bots(&tx, &connection.repository_id).await?;
-        }
-        delete_review_imports(&tx, &connection.repository_id).await?;
-        delete_github_issue_import(&tx, &connection.repository_id).await?;
-        delete_github_main_sync(&tx, &connection.repository_id).await?;
-        invalidate_request_check_destinations(&tx, &connection).await?;
-        requeue_started_github_evaluations(&tx, &connection).await?;
-        save_run_import_count(&tx, &connection.repository_id, run_import_count).await?;
-        match GitHubRunImport::queue(&connection, run_import_count, connection.connected_at_unix) {
-            Some(import) => queue_github_run_import(&tx, &import).await?,
-            None => delete_github_run_import(&tx, &connection.repository_id).await?,
-        }
+        let (connection, context) = connect(&tx, command, still_reachable).await?;
         tx.commit().await.map_err(PostgresError::internal)?;
         Ok((connection, context.incarnation()))
     }
@@ -253,12 +174,18 @@ impl RepositoryStore {
             current.as_ref(),
             enabled,
         )?;
+        if enabled && imports_once(&tx, repo_id).await? {
+            return Err(PostgresError::conflict(
+                "Scope is importing main once and then disconnects from GitHub. Turn publishing on after you connect again.",
+            ));
+        }
         tx.pg_exec(
             "UPDATE scope_github_connections SET publishes_main = $2 WHERE repo_id = $1",
             [repo_id.into(), connection.publishes_main.into()],
         )
         .await?;
         if !connection.publishes_main {
+            super::end_one_time_import(&tx, repo_id).await?;
             delete_github_main_sync(&tx, repo_id).await?;
         }
         let queued = queue_current_main_publication(&tx, repo_id, now_unix).await?;
@@ -421,6 +348,94 @@ impl RepositoryStore {
     }
 }
 
+pub(super) async fn connect<E: From<PostgresError>>(
+    tx: &DatabaseTransaction,
+    command: ConnectGitHubRepository,
+    still_reachable: impl AsyncFnOnce() -> Result<bool, E>,
+) -> Result<(GitHubConnection, RepositoryAccessContext), E> {
+    let repo_id = command.repository_id.clone();
+    lock_repository(tx, &repo_id, RepositoryLock::Lifecycle).await?;
+    acquire_aggregate_lock(tx, "github-connection", &repo_id).await?;
+    acquire_aggregate_lock(
+        tx,
+        "github-repository",
+        &command.github_repository_id.to_string(),
+    )
+    .await?;
+    acquire_installation_lock(tx, command.installation_id).await?;
+    let context = repository_access(tx, &repo_id, Some(&command.user_id))
+        .await?
+        .ok_or_else(|| PostgresError::not_found("repo not found"))?;
+    let current = repository_github_connection(tx, &repo_id).await?;
+    let github_repository_link =
+        connected_github_repository(tx, command.github_repository_id, "").await?;
+    let run_import_count = command.run_import_count;
+    let connection = connect_github_repository(
+        context.access.clone(),
+        current.as_ref(),
+        github_repository_link.as_ref(),
+        command,
+    )
+    .map_err(PostgresError::from)?;
+    if !still_reachable().await? {
+        return Err(PostgresError::permission_denied(
+            "The Scope GitHub App cannot reach that repository. Add it to the installation on GitHub, then connect again.",
+        )
+        .into());
+    }
+    tx.execute_raw(pg_statement(
+        "INSERT INTO scope_github_connections (repo_id, installation_id,
+            github_repository_id, github_full_name, connected_by_user_id,
+            connected_at_unix, status, disconnect_reason, disconnected_at_unix,
+            github_visibility, open_review_bot_pull_requests, review_request_comment,
+            publishes_main, link_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+            gen_random_uuid()::text)
+         ON CONFLICT (repo_id) DO UPDATE SET
+            link_id = EXCLUDED.link_id,
+            installation_id = EXCLUDED.installation_id,
+            github_repository_id = EXCLUDED.github_repository_id,
+            github_full_name = EXCLUDED.github_full_name,
+            connected_by_user_id = EXCLUDED.connected_by_user_id,
+            connected_at_unix = EXCLUDED.connected_at_unix,
+            status = EXCLUDED.status,
+            disconnect_reason = EXCLUDED.disconnect_reason,
+            disconnected_at_unix = EXCLUDED.disconnected_at_unix,
+            github_visibility = EXCLUDED.github_visibility,
+            open_review_bot_pull_requests = EXCLUDED.open_review_bot_pull_requests,
+            review_request_comment = EXCLUDED.review_request_comment,
+            publishes_main = EXCLUDED.publishes_main",
+        connection_values(&connection)?,
+    ))
+    .await
+    .map_err(|error| {
+        unique_conflict(
+            error,
+            "this GitHub repository is already connected to another Scope repository",
+        )
+    })?;
+    if !current
+        .as_ref()
+        .is_some_and(|current| current.is_connected_to(connection.github_repository_id))
+    {
+        clear_github_commits(tx, &connection.repository_id).await?;
+    }
+    if !github_review_bots_survive(current.as_ref(), &connection) {
+        delete_review_bots(tx, &connection.repository_id).await?;
+    }
+    delete_review_imports(tx, &connection.repository_id).await?;
+    delete_github_issue_import(tx, &connection.repository_id).await?;
+    delete_github_main_sync(tx, &connection.repository_id).await?;
+    invalidate_request_check_destinations(tx, &connection).await?;
+    requeue_started_github_evaluations(tx, &connection).await?;
+    save_run_import_count(tx, &connection.repository_id, run_import_count).await?;
+    match GitHubRunImport::queue(&connection, run_import_count, connection.connected_at_unix) {
+        Some(import) => queue_github_run_import(tx, &import).await?,
+        None => delete_github_run_import(tx, &connection.repository_id).await?,
+    }
+    Ok((connection, context))
+}
+
 async fn save_visibility<C: ConnectionTrait>(
     conn: &C,
     connection: &GitHubConnection,
@@ -436,7 +451,11 @@ async fn save_visibility<C: ConnectionTrait>(
     )
     .await?;
     if !connection.publishes_main {
-        delete_github_main_sync(conn, &connection.repository_id).await?;
+        conn.pg_run(
+            "DELETE FROM scope_github_main_syncs WHERE repo_id = $1 AND NOT ends_after_import",
+            [connection.repository_id.clone().into()],
+        )
+        .await?;
     }
     Ok(())
 }
