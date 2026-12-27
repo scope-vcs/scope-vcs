@@ -30,7 +30,7 @@ fn file(path: &str) -> VisibilityTarget<'_> {
 
 #[test]
 fn folder_toggle_canonicalizes_subtree_rules() {
-    let cases: [(Rules, _, Rules); 5] = [
+    let cases: [(Rules, _, Rules); 6] = [
         (
             &[("/src/private.clone()/**", "public")],
             vec!["/src/lib.rs", "/src/private.clone()/key"],
@@ -55,6 +55,15 @@ fn folder_toggle_canonicalizes_subtree_rules() {
             &[("/src/**", "public"), ("/src/secrets/**", "private")],
             vec!["/src/lib.rs", "/src/secrets/key"],
             &[],
+        ),
+        (
+            &[
+                ("/Docs/key", "private"),
+                ("/docs/**", "private"),
+                ("/src/lib.rs", "public"),
+            ],
+            vec!["/src/lib.rs", "/src/secret.rs"],
+            &[("/src/**", "public")],
         ),
     ];
     for (rules, paths, expected) in cases {
