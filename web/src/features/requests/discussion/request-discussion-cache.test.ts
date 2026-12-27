@@ -4,10 +4,12 @@ import {
   consumeFreshRequestDiscussion,
   loadRequestDiscussionState,
   markRequestDiscussionFresh,
+  requestDiscussionCacheKey,
   requestDiscussionResource,
   syncRequestDiscussionProjections,
 } from './request-discussion-cache'
-import { invalidateRepoResources } from '../../repo-detail/repo-resource'
+import { TemporaryFailureError } from '../../../api/temporary-failure'
+import { invalidateRepoResources, rereadLostRepoResources } from '../../repo-detail/repo-resource'
 import { deferred, discussion } from './request-discussion-test-fixtures'
 import type { RequestDiscussionPage } from './request-discussion-types'
 import '../../../lib/page-state-test-fixtures'
@@ -96,4 +98,14 @@ test('a slower reload for an earlier push cannot replace the positions of the la
   abandoned.resolve(projectedPage('rev-b', 2))
   await toB
   assert.equal(shown(), 'rev-c')
+})
+
+test('a lost discussion is read again with the rest of its repository', async () => {
+  const key = requestDiscussionCacheKey({ repoId: 'lost\0scope', requestId: 'request', viewerId: 'viewer' })
+  await requestDiscussionResource.ensure(key, '', () => loadRequestDiscussionState(async () => { throw new TemporaryFailureError() }))
+  rereadLostRepoResources('other\0scope')
+  assert.equal(requestDiscussionResource.getSnapshot(key).stale, false)
+  rereadLostRepoResources('lost\0scope')
+  const recovered = await requestDiscussionResource.ensure(key, '', () => loadRequestDiscussionState(async () => page))
+  assert.deepEqual(recovered?.collection.order, ['one'])
 })

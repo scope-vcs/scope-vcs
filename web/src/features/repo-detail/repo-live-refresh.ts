@@ -7,7 +7,7 @@ import { onViewerChange } from '../../lib/viewer-state'
 import { eventStreamUrlSince, runVisibleRepoEventStream, streamRepoEvents, syncedThrough } from './repo-event-stream'
 import { createRepoContentContinuity } from './repo-content-continuity'
 import { repoResourceScope } from './repo-resource-scope'
-import { invalidateRepoResources, resyncTopics, topicsOf } from './repo-resource'
+import { invalidateRepoResources, rereadLostRepoResources, resyncTopics, topicsOf } from './repo-resource'
 
 const REPO_RETURN_GRACE_MS = 10_000
 const departures = perPage(() => new Map<string, { timer: number; throughUnixMs: number }>())
@@ -79,6 +79,7 @@ export function useRepoLiveRefresh(live: RepoLiveState | null) {
     const followChange = createRepoContentContinuity(scope)
     const onEvent = (event: RepoChangeEvent) => {
       synced.throughUnixMs = Math.max(synced.throughUnixMs, syncedThrough(event) ?? 0)
+      if (event.repo_id === repoId && syncedThrough(event) !== null) rereadLostRepoResources(scope)
       if (event.repo_id === repoId) {
         const repo = currentRepo()
         if (repo) followChange(event, repo)
