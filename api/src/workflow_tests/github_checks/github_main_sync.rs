@@ -107,6 +107,12 @@ impl Synced {
         self.fake.branch_head("main").unwrap()
     }
 
+    fn parents(&self, name: &str) -> usize {
+        let args = ["rev-list", "--parents", "--max-count=1", name];
+        let listed = git_stdout_text(&self.fake.repository_path(), &args, "list parents");
+        listed.unwrap().split_whitespace().count() - 1
+    }
+
     fn revision(&self, name: &str) -> String {
         let args = ["rev-parse", "--verify", name];
         let oid = crate::git::command::git_stdout_text(&self.fake.repository_path(), &args, "read");
@@ -565,6 +571,25 @@ async fn states_sharing_a_commit_still_publish_the_merged_github_commit() {
     assert_eq!(synced.notified_sync().await, Value::Null);
     synced.publish().await;
     assert_eq!(synced.revision("main^2"), github);
+    synced.scope_push("/b.txt", "b\n").await;
+    synced.publish().await;
+    assert_eq!(synced.parents("main"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conflict_right_after_a_history_change_opens_a_request() {
+    let old = "/secret/old.txt";
+    let (synced, shared) = with_rewritten_history(old, (old, "public")).await;
+    assert_eq!(shared, 1);
+    synced.publish().await;
+    synced.pull();
+    let scope = FILE.replace("one", "scope");
+    synced.scope_push("/a.txt", &scope).await;
+    synced.commit("Conflicts", &[("a.txt", &FILE.replace("one", "github"))]);
+    synced.push();
+    let error = synced.notified_sync().await;
+    let status = synced.status().await;
+    assert!(status["conflict_request_id"].is_string(), "{error}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

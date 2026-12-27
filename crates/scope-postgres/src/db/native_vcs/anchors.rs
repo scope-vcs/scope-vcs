@@ -5,7 +5,7 @@ use crate::db::{sql::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::{db::NativeVcsStore, error::PostgresError};
 use scope_domain::views::{ViewId, ZoneId};
 use sea_orm::{ConnectionTrait, QueryResult, TransactionTrait, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 const RETIRED_VIEW_SUFFIX: &str = "/retired";
 pub(super) const CURRENT_REPOSITORY: &str = "SELECT id FROM scope_repositories
@@ -99,7 +99,7 @@ fn anchor(row: &QueryResult) -> Result<NativeGitAnchor, PostgresError> {
     })
 }
 
-fn keys(anchors: &[&NativeGitAnchor]) -> (Vec<String>, Vec<String>) {
+fn keys(anchors: &[NativeGitAnchor]) -> (Vec<String>, Vec<String>) {
     anchors
         .iter()
         .map(|anchor| (native_state_key(&anchor.zone_seqs), anchor.git_oid.clone()))
@@ -114,19 +114,15 @@ pub(super) async fn insert_anchors(
     if anchors.is_empty() {
         return Ok(false);
     }
-    let mut seen = BTreeSet::new();
-    let mut kept = anchors.iter().collect::<Vec<_>>();
-    kept.sort_by_key(|anchor| anchor.repo_seq);
-    kept.retain(|anchor| seen.insert(anchor.git_oid.as_str()));
-    let repo_seqs = kept
+    let repo_seqs = anchors
         .iter()
         .map(|anchor| seq_column(anchor.repo_seq))
         .collect::<Result<Vec<_>, _>>()?;
-    let objects = kept
+    let objects = anchors
         .iter()
         .map(|anchor| anchor.commit_object.clone())
         .collect::<Vec<_>>();
-    let (states, oids) = keys(&kept);
+    let (states, oids) = keys(anchors);
     let (table, key) = target.table();
     let filter = target.filter();
     let mut values = target.params()?;
@@ -147,7 +143,7 @@ pub(super) async fn insert_anchors(
         values,
     )
     .await?;
-    let (states, oids) = keys(&anchors.iter().collect::<Vec<_>>());
+    let (states, oids) = keys(anchors);
     let mut values = target.params()?;
     values.extend([states.into(), oids.into()]);
     let row = conn

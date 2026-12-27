@@ -1,6 +1,6 @@
 use super::*;
 use crate::db::{
-    NativeAnchorScope, NativeAnchorTarget, NativeGitAnchor, NativeReplayLimits,
+    NativeAnchorQuery, NativeAnchorScope, NativeAnchorTarget, NativeGitAnchor, NativeReplayLimits,
     native_vcs::anchors::insert_anchors,
 };
 use sea_orm::TransactionTrait;
@@ -34,6 +34,28 @@ async fn recording_commits_holds_off_deletion_without_blocking_a_merge() {
     };
     lock("NO KEY UPDATE").await.unwrap();
     assert!(lock("UPDATE").await.is_err());
+}
+
+#[tokio::test]
+async fn versions_sharing_a_commit_keep_the_newest_position_and_every_request_base() {
+    let store = store_with_repo().await;
+    let vcs = &store.native_vcs();
+    let shared = NativeGitAnchor {
+        git_oid: recorded(1).git_oid,
+        ..recorded(2)
+    };
+    let versions = [recorded(1), shared.clone()];
+    vcs.record_git_anchors(TARGET, &versions, false)
+        .await
+        .unwrap();
+    let bases = [recorded(1).zone_seqs];
+    let query = NativeAnchorQuery {
+        bases: &bases,
+        ..NativeAnchorQuery::default()
+    };
+    let found = vcs.git_anchors(TARGET, query).await.unwrap();
+    assert_eq!(found.chain, [shared]);
+    assert_eq!(found.exact, [recorded(1)]);
 }
 
 #[tokio::test]
