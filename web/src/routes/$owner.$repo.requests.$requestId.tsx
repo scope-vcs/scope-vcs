@@ -85,7 +85,7 @@ async function loadRequestPage(params: RequestRouteParams, discussionId: string 
     await attachments
     if (await discussionAvailable === false && loaded?.state) throw new Error('Discussion is unavailable.')
   }
-  return { scope, viewerId, discussionAvailable }
+  return { scope, viewerId, showsDiscussion }
 }
 
 function startRequestPageLoads(data: RequestParams, showsDiscussion: boolean, discussionId: string | undefined) {

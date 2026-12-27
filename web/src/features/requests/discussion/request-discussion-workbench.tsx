@@ -97,15 +97,16 @@ function RetainedRequestDiscussion({
     }
   }, [store.cacheKey, takeServerRendered])
 
+  const focusedLoaded = focusedDiscussionId !== undefined && store.collection.byId.has(focusedDiscussionId)
   useEffect(() => {
-    if (!focusedDiscussionId) return
+    if (!focusedDiscussionId || !focusedLoaded) return
     const frame = requestAnimationFrame(() => {
       document
         .querySelector(`#discussion-${CSS.escape(focusedDiscussionId)}`)
         ?.scrollIntoView({ block: 'start' })
     })
     return () => cancelAnimationFrame(frame)
-  }, [focusedDiscussionId, store.cacheKey])
+  }, [focusedDiscussionId, focusedLoaded, store.cacheKey])
 
   const canStartDiscussion =
     request.permissions.can_open_discussion &&

@@ -72,11 +72,9 @@ export const Route = createFileRoute('/$owner/$repo/requests/$requestId/_discuss
   loaderDeps: ({ search }) => ({ discussion: search.discussion }),
   loader: async ({ deps, params, parentMatchPromise }) => {
     const page = (await parentMatchPromise).loaderData
-    if (!page) return null
-    const { scope, viewerId } = page
-    const discussionAvailable = page.discussionAvailable
-      ?? loadRequestDiscussionRoute(requestParamsForRoute(params), scope, viewerId, deps.discussion)
-    return { scope, discussionAvailable }
+    if (page && !page.showsDiscussion) {
+      void loadRequestDiscussionRoute(requestParamsForRoute(params), page.scope, page.viewerId, deps.discussion)
+    }
   },
   pendingComponent: RequestDetailPagePending,
   component: RequestDiscussionLayout,
