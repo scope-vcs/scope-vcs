@@ -2,9 +2,9 @@ use crate::support::*;
 use serde_json::json;
 use std::{
     fs,
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, BufReader, Read, Write},
     path::Path,
-    process::Stdio,
+    process::{Command, Stdio},
 };
 
 mod fake;
@@ -673,4 +673,63 @@ fn a_push_over_the_servers_limit_stops_before_anything_is_uploaded() {
     native.scope(&work, ["request", "push"]);
     native.scope(&work, ["push", "--main", "--no-review"]);
     assert_eq!(native.remote_ref("refs/heads/main").unwrap(), head);
+}
+
+#[test]
+fn a_push_names_everything_scope_cannot_store_before_anything_is_uploaded() {
+    let native = Native::start();
+    let work = native.checkout("work");
+    let limit = |bytes: Option<u64>| *native.fake.max_push_bytes.lock().unwrap() = bytes;
+    let commit_index = |entries: &[u8]| {
+        let mut index = Command::new("git")
+            .current_dir(&work)
+            .args(["update-index", "-z", "--index-info"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        index.stdin.take().unwrap().write_all(entries).unwrap();
+        assert!(index.wait().unwrap().success());
+        run_git(&work, ["commit", "--quiet", "-m", "index only"]);
+    };
+    let submodule = |path: &str| format!("160000 {}\t{path}\0", "1".repeat(40)).into_bytes();
+    let blob = git_stdout(&work, ["rev-parse", "HEAD:README.md"]);
+    let refused = |args: &[&str], code: &str, named: &[&str]| {
+        native.fake.seen.lock().unwrap().clear();
+        let failed = scope_json_error(native.command(&work).arg("--json").args(args));
+        assert_eq!(failed["code"], code, "{failed}");
+        let message = failed["message"].as_str().unwrap();
+        assert!(named.iter().all(|path| message.contains(path)), "{message}");
+        assert!(!message.contains("vendor/kept"), "{message}");
+        let seen = native.fake.seen.lock().unwrap();
+        let wrote = |entry: &String| entry == "push" || entry.starts_with("POST");
+        assert!(!seen.iter().any(wrote), "{seen:?}");
+    };
+    let push_main = ["push", "--main", "--no-review"];
+    commit_index(&submodule("vendor/kept"));
+    native.scope(&work, push_main);
+
+    limit(Some(1000));
+    let mut entries = [submodule("vendor/one"), submodule("vendor/two")].concat();
+    entries.extend_from_slice(format!("100644 {blob}\tcaf").as_bytes());
+    entries.extend_from_slice(b"\xe9.txt\0");
+    commit_index(&entries);
+    let named = ["vendor/one", "vendor/two", r"caf\xe9.txt"];
+    refused(&push_main, "bad_request", &named);
+
+    fs::write(work.join("big.txt"), "b".repeat(1001)).unwrap();
+    run_git(&work, ["add", "big.txt"]);
+    run_git(&work, ["commit", "--quiet", "-m", "big"]);
+    refused(
+        &push_main,
+        "payload_too_large",
+        &[&named[..], &["big.txt"]].concat(),
+    );
+
+    let mut entries = format!("0 {}\tvendor/one\0", "0".repeat(40)).into_bytes();
+    entries.extend_from_slice(format!("0 {}\tbig.txt\0", "0".repeat(40)).as_bytes());
+    entries.extend_from_slice(format!("100644 {blob}\tvendor/two\0").as_bytes());
+    entries.extend_from_slice(format!("0 {}\tcaf", "0".repeat(40)).as_bytes());
+    entries.extend_from_slice(b"\xe9.txt\0");
+    commit_index(&entries);
+    native.scope(&work, push_main);
 }

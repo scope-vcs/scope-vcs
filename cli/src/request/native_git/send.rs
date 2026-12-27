@@ -1,6 +1,6 @@
 use super::unconfirmed::{landed_without_reply, unchanged_since_last_push};
 use super::*;
-use crate::push::{SPLIT_REQUEST, refuse_oversized_push};
+use crate::push::{SPLIT_REQUEST, refuse_unstorable_push};
 
 pub(super) fn push_ref(
     repo: &GitRepo,
@@ -10,7 +10,7 @@ pub(super) fn push_ref(
     (fetched_tip, headers): (Option<String>, &[String]),
 ) -> anyhow::Result<PushedState> {
     let max_bytes = context.repo.max_push_bytes;
-    refuse_oversized_push(repo, max_bytes, (Some(fork), head), SPLIT_REQUEST)?;
+    refuse_unstorable_push(repo, max_bytes, (Some(fork), head), SPLIT_REQUEST)?;
     let change = change::request_change(request)?;
     let name = &change.branch_name;
     let first_push_onto_main = change.pushed_at_unix.is_none()
