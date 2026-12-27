@@ -166,6 +166,36 @@ test('global search finds open asks by handle and by text', async () => {
   })
 })
 
+test('an update to the open request leaves its comments undrawn', async () => {
+  let emit
+  let updated = false
+  await withPage(`${requestRepoPath}/requests/req_demo_ready`, async (page) => {
+    await page.waitForFunction(() => globalThis.__scopeDraws.RequestDiscussionThread > 0)
+    await page.evaluate(() => { globalThis.__scopeDraws = {} })
+    updated = true
+    await emit({ RepositoryChanged: { reason: 'push-received' } })
+    await page.getByRole('heading', { level: 1, name: 'A newer title' }).waitFor()
+    assert.equal(await page.evaluate(() => globalThis.__scopeDraws.RequestDiscussionThread), undefined)
+  }, { prepare: async (page) => {
+    await page.addInitScript(countDraws)
+    emit = await controlRepositoryEvents(page)
+    await page.route('**/_serverFn/**', async (route) => {
+      if (!updated || !serverFunctionName(route.request()).startsWith('loadRequestState_')) return route.continue()
+      updated = false
+      const response = await route.fetch()
+      return route.fulfill({ response, body: retitled(await response.text()) })
+    })
+  } })
+})
+
+function retitled(body) {
+  return JSON.stringify(JSON.parse(body, (_key, value) => {
+    const at = value?.k?.indexOf?.('title') ?? -1
+    if (at >= 0) value.v[at] = { t: 1, s: 'A newer title' }
+    return value
+  }))
+}
+
 for (const [page, path, component] of [
   ['comments', `${requestRepoPath}/requests/req_demo_ready`, 'RequestDiscussionThread'],
   ['changed files', `${requestRepoPath}/requests/req_demo_ready/changes`, 'FileSystemTreeNodeRow'],
