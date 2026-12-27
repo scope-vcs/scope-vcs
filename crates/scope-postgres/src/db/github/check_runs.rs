@@ -25,6 +25,18 @@ pub struct SettledGitHubCheck {
     pub elapsed_seconds: u64,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct AppliedGitHubCheckRead {
+    pub settled: Vec<SettledGitHubCheck>,
+    pub changes: GitHubCheckChanges,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct GitHubCheckChanges {
+    names: Vec<String>,
+    first_or_no_runs: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitHubCheckRefreshCandidate {
     pub commit: GitHubCheckCommit,
@@ -103,7 +115,7 @@ impl RequestStore {
         read: u64,
         started_at_unix: u64,
         runs: &[GitHubCheckRun],
-    ) -> Result<Option<Vec<SettledGitHubCheck>>, PostgresError> {
+    ) -> Result<Option<AppliedGitHubCheckRead>, PostgresError> {
         let tx = self.db.begin().await?;
         let applied = tx
             .pg_one(
@@ -147,7 +159,7 @@ impl RequestStore {
                 .collect::<Vec<_>>()
         };
         let started_at = started_at_unix.to_i64("GitHub check read time")?;
-        store_commit_check_runs(&tx, commit, started_at, runs).await?;
+        let changes = store_commit_check_runs(&tx, commit, started_at, runs).await?;
         let mut values = commit.key_values()?;
         values.extend([read.to_i64("GitHub check read")?.into(), started_at.into()]);
         tx.pg_exec(
@@ -192,7 +204,38 @@ impl RequestStore {
                 .collect()
         };
         tx.commit().await?;
-        Ok(Some(settled))
+        Ok(Some(AppliedGitHubCheckRead { settled, changes }))
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "github_check_changes_shown"))]
+    pub async fn github_check_changes_shown(
+        &self,
+        commit: &GitHubCheckCommit,
+        changes: &GitHubCheckChanges,
+    ) -> Result<bool, PostgresError> {
+        if changes.first_or_no_runs {
+            return Ok(true);
+        }
+        self.db
+            .pg_one(
+                "SELECT coalesce(bool_or(EXISTS (
+                            SELECT 1 FROM jsonb_array_elements(evaluation.checks) required
+                             WHERE required ->> 'name' = ANY($3::text[]))), true) AS shown
+                   FROM scope_requests request
+                   JOIN scope_request_check_evaluations evaluation
+                     ON request.id = evaluation.request_id
+                    AND request.current_check_evaluation_id = evaluation.id
+                  WHERE request.repo_id = $1 AND evaluation.tested_oid = $2
+                    AND jsonb_array_length(evaluation.checks) > 0",
+                [
+                    commit.repo_id.clone().into(),
+                    commit.commit_oid.clone().into(),
+                    changes.names.clone().into(),
+                ],
+            )
+            .await?
+            .ok_or_else(|| PostgresError::internal_message("shown checks query returned no row"))?
+            .col("shown")
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "settled_github_check_read_started_at"))]
@@ -401,7 +444,7 @@ async fn store_commit_check_runs<C: ConnectionTrait>(
     commit: &GitHubCheckCommit,
     updated_at_unix: i64,
     runs: &[GitHubCheckRun],
-) -> Result<(), PostgresError> {
+) -> Result<GitHubCheckChanges, PostgresError> {
     let mut last_row_per_run = BTreeMap::new();
     for run in runs
         .iter()
@@ -421,22 +464,26 @@ async fn store_commit_check_runs<C: ConnectionTrait>(
         );
     }
     let (ids, rows): (Vec<i64>, Vec<serde_json::Value>) = last_row_per_run.into_iter().unzip();
+    let run_count = ids.len();
     let mut values = commit.key_values()?;
     values.push(ids.into());
-    conn.pg_run(
-        "DELETE FROM scope_github_check_runs
-          WHERE repo_id = $1 AND github_repository_id = $2 AND commit_oid = $3
-            AND NOT (github_check_run_id = ANY($4::bigint[]))",
-        values,
-    )
-    .await?;
+    let deleted = conn
+        .pg_all(
+            "DELETE FROM scope_github_check_runs
+              WHERE repo_id = $1 AND github_repository_id = $2 AND commit_oid = $3
+                AND NOT (github_check_run_id = ANY($4::bigint[]))
+             RETURNING name, NULL::text AS previous_name, false AS added",
+            values,
+        )
+        .await?;
     let mut values = commit.key_values()?;
     values.extend([
         updated_at_unix.into(),
         serde_json::Value::Array(rows).into(),
     ]);
-    conn.pg_run(
-        "INSERT INTO scope_github_check_runs AS stored (github_check_run_id, repo_id,
+    let stored = conn
+        .pg_all(
+            "INSERT INTO scope_github_check_runs AS stored (github_check_run_id, repo_id,
             github_repository_id, commit_oid, name, status, conclusion, details_url,
             updated_at_unix, check_suite_id)
          SELECT run.id, $1, $2, $3, run.name, run.status, run.conclusion, run.details_url,
@@ -458,10 +505,23 @@ async fn store_commit_check_runs<C: ConnectionTrait>(
                 IS DISTINCT FROM
                 (EXCLUDED.repo_id, EXCLUDED.github_repository_id, EXCLUDED.commit_oid,
                  EXCLUDED.name, EXCLUDED.status, EXCLUDED.conclusion, EXCLUDED.details_url,
-                 EXCLUDED.check_suite_id)",
-        values,
-    )
-    .await
+                 EXCLUDED.check_suite_id)
+         RETURNING stored.name, old.name AS previous_name,
+            old.commit_oid IS DISTINCT FROM stored.commit_oid AS added",
+            values,
+        )
+        .await?;
+    let mut names = Vec::new();
+    let mut added = 0;
+    for row in deleted.iter().chain(&stored) {
+        names.push(row.col("name")?);
+        names.extend(row.col::<Option<String>>("previous_name")?);
+        added += usize::from(row.col::<bool>("added")?);
+    }
+    Ok(GitHubCheckChanges {
+        names,
+        first_or_no_runs: added == run_count,
+    })
 }
 
 async fn current_github_evaluations_testing_in_tx<C: ConnectionTrait>(

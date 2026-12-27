@@ -6,6 +6,7 @@ import { perPage } from '../../lib/page-state'
 import { onViewerChange } from '../../lib/viewer-state'
 import { eventStreamUrlSince, runVisibleRepoEventStream, streamRepoEvents, syncedThrough } from './repo-event-stream'
 import { createRepoContentContinuity } from './repo-content-continuity'
+import { joinRequestRefreshes } from './repo-refresh-joining'
 import { repoResourceScope } from './repo-resource-scope'
 import { invalidateRepoResources, resyncTopics, topicsOf } from './repo-resource'
 
@@ -77,17 +78,18 @@ export function useRepoLiveRefresh(live: RepoLiveState | null) {
     if (syncedRef.current?.scope !== scope) syncedRef.current = { scope, throughUnixMs: loadedAtUnixMs() }
     const synced = syncedRef.current
     const followChange = createRepoContentContinuity(scope)
+    const refreshes = joinRequestRefreshes((changes) => invalidateRepoResources(scope, changes))
     const onEvent = (event: RepoChangeEvent) => {
       synced.throughUnixMs = Math.max(synced.throughUnixMs, syncedThrough(event) ?? 0)
       if (event.repo_id === repoId) {
         const repo = currentRepo()
         if (repo) followChange(event, repo)
-        invalidateRepoResources(scope, topicsOf(event, { versioned }))
+        refreshes.onEvent(event, topicsOf(event, { versioned }))
       }
       notifyListeners(event)
     }
 
-    return runVisibleRepoEventStream({
+    const stopStream = runVisibleRepoEventStream({
       connect: (deliver, signal) => streamRepoEvents(
         { event_stream_url: eventStreamUrlSince(eventStreamUrl, synced.throughUnixMs), clerk_token_template: tokenTemplate },
         getToken,
@@ -97,6 +99,10 @@ export function useRepoLiveRefresh(live: RepoLiveState | null) {
       onEvent,
       resync,
     })
+    return () => {
+      stopStream()
+      refreshes.stop()
+    }
   }, [getToken, repoId, scope, eventStreamUrl, tokenTemplate, versioned])
 
   const acceptedRef = useRef<{ live: RepoLiveState; scope: string } | null>(null)

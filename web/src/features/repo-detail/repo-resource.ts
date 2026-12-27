@@ -188,7 +188,7 @@ export function topicsOf(event: RepoChangeEvent, { versioned = false }: RepoResy
       case 'DependenciesChanged':
         return [{ topic: 'dependencies' }, summary]
       case 'GitHubWorkflowRunsChanged':
-        return [{ topic: 'checks', workflowRunsOnly: true }, requestList]
+        return [{ topic: 'checks', workflowRunsOnly: true }]
       case 'GitHubWorkflowRunsExpired':
         return [{ topic: 'checks', workflowRunsOnly: true }, requestList, { topic: 'workflowRun', expired: true }]
       default:
