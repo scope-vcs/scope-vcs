@@ -219,7 +219,7 @@ pub(super) async fn drop_unreferenced_objects(
     tx: &DatabaseTransaction,
     (repo_id, zone): (&str, &ZoneId),
     ids: Vec<String>,
-    keep_open_requests: bool,
+    keep_requested: bool,
 ) -> Result<u64, PostgresError> {
     if ids.is_empty() {
         return Ok(0);
@@ -238,12 +238,8 @@ pub(super) async fn drop_unreferenced_objects(
                  ))
                  AND NOT ($4 AND EXISTS (
                    SELECT 1 FROM scope_vcs_request_objects requested
-                   JOIN scope_vcs_request_revisions revision
-                     ON revision.revision_id = requested.revision_id
-                   JOIN scope_requests request ON request.id = revision.request_id
                    WHERE requested.repo_id = $1 AND requested.zone_id = $2
                      AND requested.object_id = object.object_id
-                     AND request.merged_at_unix IS NULL AND request.closed_at_unix IS NULL
                  ))
                RETURNING object.object_id
              ),
@@ -257,7 +253,7 @@ pub(super) async fn drop_unreferenced_objects(
                 repo_id.into(),
                 zone.as_str().into(),
                 ids.into(),
-                keep_open_requests.into(),
+                keep_requested.into(),
             ],
         )
         .await?
