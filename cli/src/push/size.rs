@@ -3,6 +3,7 @@ use crate::{
     error::CliError,
     git_repo::{git_output_in_repo, is_ancestor},
 };
+use scope_domain::policy::ScopePath;
 use std::{
     collections::BTreeMap,
     io::{Seek, SeekFrom, Write},
@@ -11,6 +12,7 @@ use std::{
 };
 
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+const GIT_SUBMODULE_MODE: &str = "160000";
 const LISTED_FILES: usize = 5;
 
 pub(crate) const SPLIT_PUSH: &str =
@@ -22,7 +24,14 @@ struct AddedFile {
     bytes: u64,
 }
 
-pub(crate) fn refuse_oversized_push(
+#[derive(Default)]
+struct PushedFiles {
+    added: Vec<AddedFile>,
+    submodules: Vec<String>,
+    unreadable_names: Vec<String>,
+}
+
+pub(crate) fn refuse_unstorable_push(
     repo: &Path,
     limit: Option<u64>,
     (base, head): (Option<&str>, &str),
@@ -31,16 +40,44 @@ pub(crate) fn refuse_oversized_push(
     let Some(limit) = limit else {
         return Ok(());
     };
-    let Ok(Some(mut added)) = measured_files(repo, base, head) else {
+    let Ok(Some(mut files)) = pushed_files(repo, base, head) else {
         return Ok(());
     };
-    let total = added.iter().map(|file| file.bytes).sum::<u64>();
-    if total <= limit {
+    let total = files.added.iter().map(|file| file.bytes).sum::<u64>();
+    let mut problems = Vec::new();
+    if total > limit {
+        files
+            .added
+            .sort_by_key(|file| std::cmp::Reverse(file.bytes));
+        problems.push(oversized(&files.added, (total, limit), how_to_split));
+    }
+    if !files.submodules.is_empty() {
+        problems.push(format!(
+            "Scope cannot store submodules:{}\nReplace each one with its files or remove it, then commit and push again.",
+            path_list(&files.submodules)
+        ));
+    }
+    if !files.unreadable_names.is_empty() {
+        problems.push(format!(
+            "Scope cannot store file names that are not valid UTF-8 paths:{}\nRename them, then commit and push again.",
+            path_list(&files.unreadable_names)
+        ));
+    }
+    if problems.is_empty() {
         return Ok(());
     }
-    added.sort_by_key(|file| std::cmp::Reverse(file.bytes));
+    let message = format!("Nothing was uploaded.\n{}", problems.join("\n"));
+    Err(if total > limit {
+        CliError::payload_too_large(message)
+    } else {
+        CliError::usage(message)
+    }
+    .into())
+}
+
+fn oversized(added: &[AddedFile], (total, limit): (u64, u64), how_to_split: &str) -> String {
     let mut message = format!(
-        "this push adds {} of files, and Scope accepts at most {} in one push. Nothing was uploaded.\nBiggest files:",
+        "This push adds {} of files, and Scope accepts at most {} in one push. Biggest files:",
         mebibytes(total),
         mebibytes(limit),
     );
@@ -59,7 +96,14 @@ pub(crate) fn refuse_oversized_push(
             mebibytes(limit)
         ));
     }
-    Err(CliError::payload_too_large(message).into())
+    message
+}
+
+fn path_list(paths: &[String]) -> String {
+    paths
+        .iter()
+        .map(|path| format!("\n  {}", terminal_text(path)))
+        .collect()
 }
 
 fn mebibytes(bytes: u64) -> String {
@@ -70,11 +114,11 @@ fn mebibytes(bytes: u64) -> String {
     }
 }
 
-fn measured_files(
+fn pushed_files(
     repo: &Path,
     base: Option<&str>,
     head: &str,
-) -> anyhow::Result<Option<Vec<AddedFile>>> {
+) -> anyhow::Result<Option<PushedFiles>> {
     if let Some(base) = base
         && !is_ancestor(repo, base, head)?
     {
@@ -86,6 +130,7 @@ fn measured_files(
     if !changes.status.success() {
         return Ok(None);
     }
+    let mut files = PushedFiles::default();
     let mut distinct_contents = BTreeMap::new();
     let mut fields = changes.stdout.split(|byte| *byte == 0);
     while let (Some(change), Some(path)) = (fields.next(), fields.next()) {
@@ -93,9 +138,21 @@ fn measured_files(
         let [_, mode, _, oid, status] = change.split(' ').collect::<Vec<_>>()[..] else {
             return Ok(None);
         };
-        if status != "D" && mode != "160000" {
-            let path = String::from_utf8_lossy(path).into_owned();
-            distinct_contents.entry(oid.to_string()).or_insert(path);
+        let name = match std::str::from_utf8(path) {
+            Ok(name) if ScopePath::parse(format!("/{name}")).is_ok() => name.to_string(),
+            Ok(_) | Err(_) => {
+                let name = path.escape_ascii().to_string();
+                files.unreadable_names.push(name.clone());
+                name
+            }
+        };
+        if status == "D" {
+            continue;
+        }
+        if mode == GIT_SUBMODULE_MODE {
+            files.submodules.push(name);
+        } else {
+            distinct_contents.entry(oid.to_string()).or_insert(name);
         }
     }
     let mut oids = tempfile::tempfile()?;
@@ -115,10 +172,10 @@ fn measured_files(
     if sizes.len() != distinct_contents.len() {
         return Ok(None);
     }
-    let files = distinct_contents.into_values().zip(sizes);
-    Ok(Some(
-        files
-            .map(|(path, bytes)| AddedFile { path, bytes })
-            .collect(),
-    ))
+    files.added = distinct_contents
+        .into_values()
+        .zip(sizes)
+        .map(|(path, bytes)| AddedFile { path, bytes })
+        .collect();
+    Ok(Some(files))
 }

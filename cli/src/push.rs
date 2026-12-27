@@ -156,7 +156,7 @@ pub(super) fn push_to_main(
     };
     let max_bytes = push_context.max_push_bytes;
     let pushed = (scope_main.as_deref(), reviewed_head_oid);
-    refuse_oversized_push(git_repo, max_bytes, pushed, SPLIT_PUSH)?;
+    refuse_unstorable_push(git_repo, max_bytes, pushed, SPLIT_PUSH)?;
     progress.set_stage("Preparing review…")?;
     let reviewed_base_oid = if no_review {
         None
