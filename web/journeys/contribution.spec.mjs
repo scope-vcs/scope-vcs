@@ -114,6 +114,9 @@ test('a custom Home follows the selected view after loading private files', asyn
   await page.getByRole('menuitemradio', { name: 'Public', exact: true }).click()
   await count(publicFiles.length).waitFor()
   await page.getByRole('button', { name: 'Standard home' }).click()
+  await page.getByRole('link', { name: 'Review', exact: true }).waitFor()
+  assert.equal(await page.locator('.standard-home a[href$="/runs"]').count(), 0)
+  await page.getByRole('button', { name: 'Custom home' }).click()
   await count(publicFiles.length).waitFor()
 })
 

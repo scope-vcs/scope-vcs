@@ -5,7 +5,7 @@ import type { GitHubWorkflowJobLogResponse, GitHubWorkflowRunDetailResponse, Rep
 import { repositoryActivityIdentity, repositoryActivityResource } from './repository-activity-resource'
 import { requestActivityIdentity, requestActivityResource } from '../requests/detail/request-activity-resource'
 import { createRepoResource, invalidateRepoResources, rereadLostRepoResources, repoResourceKey, resyncTopics, topicsOf } from './repo-resource'
-import { homeResource, themeResource } from './repo-appearance-resources'
+import { homeResource, homeRunsResource, themeResource } from './repo-appearance-resources'
 import { parseHome } from './home-layout'
 import { resetViewerState } from '../../lib/viewer-state'
 import { SignInRequiredError } from '../../api/sign-in-required'
@@ -218,9 +218,14 @@ test('GitHub workflow runs refresh the retained GitHub run lists and check list,
   const lint = githubWorkflowRunsIdentity('viewer-a', 'lint')
   const other = githubWorkflowRunsIdentity('viewer-b', null)
   for (const identity of [all, lint, other]) githubWorkflowRunsResource.write(identity, runs)
+  const page = { configured: true, github: runs.list }
+  homeRunsResource.write('viewer-a', page)
+  homeRunsResource.write('viewer-b', page)
   githubWorkflowNamesResource.write('viewer-a', { workflows: ['ci'] })
   githubWorkflowNamesResource.write('viewer-b', { workflows: ['ci'] })
   invalidate('viewer-a', event('GitHubWorkflowRunsChanged'))
+  assert.equal(homeRunsResource.getSnapshot('viewer-a').stale, true)
+  assert.equal(homeRunsResource.getSnapshot('viewer-b').stale, false)
   assert.equal(githubWorkflowRunsResource.getSnapshot(all).stale, true)
   assert.equal(githubWorkflowRunsResource.getSnapshot(lint).stale, true)
   assert.equal(githubWorkflowRunsResource.peek(all), runs)

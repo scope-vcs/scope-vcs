@@ -28,11 +28,17 @@ pub(crate) async fn get_home(
     let home = state
         .metadata
         .repositories()
-        .home(&repo_id, viewer.user_id(), home_target(&target)?)
+        .home(
+            &repo_id,
+            viewer.user_id(),
+            home_target(&target)?,
+            repo_id == "adamblumoff/scope-vcs",
+        )
         .await?;
     Ok(Json(HomeResponse {
         version: home.version,
         html: home.html,
+        daily_merges: home.daily_merges,
     }))
 }
 
@@ -70,5 +76,6 @@ pub(crate) async fn put_home(
     Ok(Json(HomeResponse {
         version,
         html: input.html,
+        daily_merges: None,
     }))
 }

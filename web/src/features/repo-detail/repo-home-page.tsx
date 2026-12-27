@@ -2,12 +2,11 @@ import type { ReadableRepoSummary, RepoParams } from '@/api/types'
 import { PageContent } from '@/components/page-header'
 import { Button } from '@/components/ui/button'
 import { useRepositorySearch } from '@/features/repo-search/repository-search-context'
-import { Link } from '@tanstack/react-router'
-import { ArrowRight } from 'lucide-react'
+import { Link, useLocation } from '@tanstack/react-router'
 import { createElement, useCallback, useState, type ReactNode } from 'react'
 import { useCachedResource, useRetryOnReconnect } from '@/lib/use-cached-resource'
 import { homeResource } from './repo-appearance-resources'
-import { homeIdentity, loadHomeLayout, standardHome } from './repo-home-data'
+import { canShowHomeRuns, homeIdentity, loadHomeLayout, peaksVersion, standardLayout } from './repo-home-data'
 import { HomeComponent, Retry } from './home-components'
 import { maxHomeBytes, parseHome, type HomeElement } from './home-layout'
 import { useRepoScope, useRepoViews } from './repo-layout-context'
@@ -15,6 +14,7 @@ import { RepoFirstFilesPage, type RepoImportActions } from './repo-first-files-p
 import { useIdleRepoFileList } from './use-idle-repo-file-list'
 import { RepoViewingAsPicker, useViewingAs } from './use-viewing-as'
 import { ViewingAsStatus } from './viewing-as-picker'
+import { PeaksHome } from './peaks-home'
 import './home.css'
 
 type HomeProps = { params: RepoParams; repo: ReadableRepoSummary; preview: boolean }
@@ -34,12 +34,15 @@ function RepositoryOverview({ params, repo, preview }: HomeProps) {
   const search = useRepositorySearch()
   const [local, setLocal] = useState<ReturnType<typeof parseHome> | null>(null)
   const [standard, setStandard] = useState(false)
+  const readmeOpen = useLocation({ select: location => Boolean(location.hash) })
   const [error, setError] = useState('')
   const { owner, repo: name } = params
   const shared = reader !== view
+  const activity = preview ? null : peaksVersion(repo, view)
   const home = useCachedResource({
     identity: !preview && scope ? homeIdentity(scope, view) : null,
     resource: homeResource,
+    version: activity ?? '',
     fallbackError: 'Custom home unavailable.',
     load: useCallback((signal: AbortSignal) => loadHomeLayout({ owner, repo: name }, shared, signal), [owner, name, shared]),
   })
@@ -59,6 +62,7 @@ function RepositoryOverview({ params, repo, preview }: HomeProps) {
     }
   }
 
+  const peaks = activity !== null && home.value?.dailyMerges
   const custom = layout && !standard
   function render(node: HomeElement | string, key: number): ReactNode {
     if (typeof node === 'string') return node
@@ -67,11 +71,6 @@ function RepositoryOverview({ params, repo, preview }: HomeProps) {
     const children = node.children.map(render)
     if (tag === 'h1') return <h2 key={key} className="home-element home-title" style={style}>{children}</h2>
     if (!destination) return createElement(tag, { key, className: 'home-element', style }, ...children)
-    if (!custom) return (
-      <Button key={key} asChild size="sm" variant="secondary">
-        <Link params={params} to="/$owner/$repo/requests">{children} <ArrowRight /></Link>
-      </Button>
-    )
     const [kind = '', id] = destination.split('/')
     const props = { className: 'home-element home-link', style, children }
     switch (kind) {
@@ -82,7 +81,7 @@ function RepositoryOverview({ params, repo, preview }: HomeProps) {
       case 'updates': return id
         ? <Link key={key} {...props} params={{ ...params, entryId: id }} to="/$owner/$repo/updates/$entryId" />
         : <button key={key} {...props} type="button" onClick={() => search.open('updates')} />
-      case 'runs': return shared || repo.access.actor === 'Public' ? null : id
+      case 'runs': return !canShowHomeRuns(repo, view) ? null : id
         ? <Link key={key} {...props} params={{ ...params, runId: id }} to="/$owner/$repo/runs/$runId" />
         : <Link key={key} {...props} params={params} to="/$owner/$repo/runs" />
     }
@@ -111,10 +110,12 @@ function RepositoryOverview({ params, repo, preview }: HomeProps) {
         </div>
       )}
       {home.error && <Retry message={home.value ? "Couldn’t refresh the saved home." : "Couldn’t load the custom home. Showing the standard home."} retry={home.retry} />}
-      {layout && <Button type="button" className="mt-2 -ml-2.5 text-muted-foreground" size="sm" variant="ghost" onClick={() => setStandard(!standard)}>
-        {standard ? 'Custom home' : 'Standard home'}
+      {(layout ?? peaks) && <Button type="button" className="mt-2 -ml-2.5 text-muted-foreground" size="sm" variant="ghost" onClick={() => setStandard(!standard)}>
+        {standard ? (peaks ? 'Peaks' : 'Custom home') : 'Standard home'}
       </Button>}
-      <div className={custom ? 'custom-home' : 'standard-home'}>{(custom ? layout : standardHome).map(render)}</div>
+      {peaks && !standard
+        ? <PeaksHome counts={peaks} params={params} repo={repo} refresh={home.retry} />
+        : <div className={custom ? 'custom-home' : 'standard-home'}>{(custom ? layout : standardLayout(readmeOpen)).map(render)}</div>}
     </PageContent>
   )
 }

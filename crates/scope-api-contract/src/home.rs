@@ -1,9 +1,11 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 contract_types! {
     pub struct HomeResponse {
         pub version: u64,
         pub html: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub daily_merges: Option<BTreeMap<String, u64>>,
     }
 
     #[serde(deny_unknown_fields)]
