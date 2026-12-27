@@ -2,6 +2,7 @@ use super::*;
 
 const COMMITS: usize = 300;
 const PARTIAL: &str = "this history is partial";
+const JOIN: &str = "--update-shallow";
 
 impl ViewRepo {
     async fn count(&self, dir: &str) -> usize {
@@ -113,6 +114,16 @@ async fn clones_and_deep_fetches_bring_every_commit_the_view_may_see() {
         let objects = bridge.ok(&dir, None, &every).await;
         assert!(!objects.contains("line 1\n"), "{objects}");
         assert_eq!(objects.contains("log.txt"), view == "private", "{objects}");
+        let (url, dir) = (bridge.url(view), format!("{view}-empty"));
+        let init = ["init", "--quiet", "-b", "main", &dir];
+        bridge.ok("", None, &init).await;
+        let pull = ["pull", &url, "main"];
+        let refused = text(&bridge.git(&dir, Some(&owner), &pull).await);
+        assert!(refused.contains(JOIN), "{refused}");
+        let joined = ["pull", "--quiet", JOIN, &url, "main"];
+        bridge.ok(&dir, Some(&owner), &joined).await;
+        let head = bridge.ok(&dir, None, &["rev-parse", "HEAD"]).await;
+        assert_eq!(head, bridge.remote_main(view, &owner).await);
     }
 }
 

@@ -37,10 +37,10 @@ pub(crate) fn partial_history_notice(reach: HistoryReach) -> Option<&'static str
     match reach {
         HistoryReach::Recent => None,
         HistoryReach::RecentFirst => Some(
-            "Scope: this history is partial. Run git fetch --unshallow to get the older commits.",
+            "Scope: this history is partial. Run git fetch --unshallow to get the older commits. If Git leaves main out or reports missing objects, add --update-shallow to git fetch or git pull.",
         ),
         HistoryReach::Full => Some(
-            "Scope: this history is partial. Scope cannot send the older commits of this repository.",
+            "Scope: this history is partial. Scope cannot send the older commits of this repository. If Git leaves main out or reports missing objects, add --update-shallow to git fetch or git pull.",
         ),
     }
 }
