@@ -126,7 +126,7 @@ pub(crate) async fn get_request_revision_commit_file_diff(
         path,
     )
     .await?;
-    Ok(Json(formatted_file_diff(diff, input.format)))
+    Ok(Json(formatted_file_diff(diff, input.format).await?))
 }
 
 async fn request_diff_file_response(
@@ -178,7 +178,7 @@ pub(crate) async fn get_request_revision_file_diff(
         path,
     )
     .await?;
-    Ok(Json(formatted_file_diff(diff, input.format)))
+    Ok(Json(formatted_file_diff(diff, input.format).await?))
 }
 
 #[derive(Deserialize)]
