@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { requestRepoPath, withPage } from './browser-smoke.mjs'
+import { countDraws } from './count-draws.mjs'
 import { controlRepositoryEvents } from './repo-refresh-smoke.mjs'
 import { serverFunctionName } from './server-functions-smoke.mjs'
 
@@ -27,6 +28,46 @@ test('a request keeps its comments when the reader’s access changes while it i
     })
   } })
 })
+
+test('opening a request shows a discussion that already arrived without a placeholder', async () => {
+  let discussionArrived
+  const discussion = new Promise((resolve) => { discussionArrived = resolve })
+  await withPage(`${requestRepoPath}/requests`, async (page) => {
+    await openFromList(page)
+    const draws = await page.evaluate(() => globalThis.__scopeDraws)
+    assert.ok(draws.RequestDiscussionThread > 0)
+    assert.equal(draws.RequestDiscussionPending, undefined)
+  }, { prepare: async (page) => {
+    await page.addInitScript(countDraws)
+    await page.route('**/_serverFn/**', async (route) => {
+      const name = serverFunctionName(route.request())
+      if (name.startsWith('loadRequestDiscussionPage_')) {
+        await route.fulfill({ response: await route.fetch() })
+        await page.evaluate(() => new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(resolve)) }))
+        return discussionArrived()
+      }
+      if (name.startsWith('loadRequestState')) await discussion
+      return route.continue()
+    })
+  } })
+})
+
+test('a refresh keeps the open discussion in place', async () => {
+  await withPage(`${requestRepoPath}/requests`, async (page) => {
+    const comment = await openFromList(page)
+    const opened = await comment.elementHandle()
+    await page.evaluate(() => globalThis.__TSR_ROUTER__.invalidate({ sync: true }))
+    assert.equal(await opened.evaluate((element) => element.isConnected), true)
+  })
+})
+
+async function openFromList(page) {
+  const comment = page.getByRole('region', { name: 'Request discussion' }).getByRole('article').first()
+  await page.evaluate(() => { globalThis.__TSR_ROUTER__.options.defaultPendingMs = Infinity })
+  await page.locator('a[href$="/requests/req_demo_ready"]').first().click()
+  await comment.waitFor()
+  return comment
+}
 
 test('a request says why its changes cannot load', async () => {
   await withPage(`${requestRepoPath}/requests/req_demo_ready`, async (page) => {

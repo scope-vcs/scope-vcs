@@ -6,18 +6,15 @@ import {
   createRequestDiscussionForRequest,
   loadRequestDiscussionsForRequest,
 } from '@/features/requests/discussion/request-discussion-api'
-import { RequestDiscussionPageBoundary } from '@/features/requests/discussion/request-discussion-page-boundary'
 import type { RequestDiscussionActions } from '@/features/requests/discussion/request-discussion-store'
 import { RequestDiscussionView } from '@/features/requests/discussion/request-discussion-view'
 import { RequestDiscussionPending } from '@/features/requests/detail/request-page-pending'
 import { useRepoLayout } from '@/features/repo-detail/repo-layout-context'
-import { createFileRoute, getRouteApi } from '@tanstack/react-router'
+import { createFileRoute } from '@tanstack/react-router'
 import { createServerFn } from '@tanstack/react-start'
 import { useRequestState } from '@/features/requests/detail/request-state-context'
 import { loadRequestDiscussionChanges, loadRequestDiscussionPage, markDiscussionRead } from '@/routes/-request-discussion-actions'
 import { MessageSquare } from 'lucide-react'
-
-const discussionRoute = getRouteApi('/$owner/$repo/requests/$requestId/_discussion')
 
 const loadDiscussions = createServerFn({ method: 'GET' })
   .validator(parseLoadDiscussionsInput)
@@ -42,12 +39,11 @@ export const Route = createFileRoute('/$owner/$repo/requests/$requestId/_discuss
 
 function RequestDiscussionRoute() {
   const page = useRequestState()
-  const loaded = discussionRoute.useLoaderData()
   const params = Route.useParams()
   const search = Route.useSearch()
   const live = useRepoLayout()
 
-  if (!page.state || !loaded) return null
+  if (!page.state) return null
   const detail = page.state.detail
   const viewer = page.state.viewer
   const unavailable = (
@@ -59,7 +55,7 @@ function RequestDiscussionRoute() {
       </p>
     </section>
   )
-  const renderDiscussion = (available: boolean) => !available ? unavailable : (
+  return (
     <RequestDiscussionView
       viewer={viewer}
       viewerId={page.viewerId}
@@ -71,10 +67,5 @@ function RequestDiscussionRoute() {
       pending={<RequestDiscussionPending />}
       unavailable={unavailable}
     />
-  )
-  return (
-    <RequestDiscussionPageBoundary available={loaded.scope !== page.scope || loaded.discussionAvailable} fallback={<RequestDiscussionPending />}>
-      {renderDiscussion}
-    </RequestDiscussionPageBoundary>
   )
 }
