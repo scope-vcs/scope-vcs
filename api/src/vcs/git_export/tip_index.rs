@@ -1,4 +1,4 @@
-use super::{Anchor, Content, Planned, RequestTip, fast_import, stack_depth};
+use super::{Anchor, Content, Planned, RequestTip, fast_import, stack_depth, starts::KnownStarts};
 use crate::{
     error::ApiError,
     state::AppState,
@@ -41,6 +41,7 @@ fn size(commit: &Anchor) -> usize {
 pub(crate) struct TipIndex {
     entries: Mutex<Entries>,
     building: KeyedLocks,
+    pub(super) starts: KnownStarts,
 }
 
 pub(super) struct Listed {

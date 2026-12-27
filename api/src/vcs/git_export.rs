@@ -11,6 +11,7 @@ use fast_import::{import_blobs, materialize};
 use scope_domain::{policy::ScopePath, views::ZoneId};
 use scope_postgres::db::{GitHubMergeParents, NativeExportSnapshot, NativeRequestRevision};
 use scope_vcs::{ObjectId, ZoneEntry};
+use starts::LoneStart;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -28,6 +29,7 @@ mod held;
 mod plan;
 mod pushed;
 mod release;
+mod starts;
 mod tip_index;
 mod turns;
 mod window;
@@ -93,6 +95,7 @@ pub(crate) struct ExportedTip {
     pub(crate) oid: String,
     pub(crate) revision_id: String,
     pub(crate) base_zone_seqs: ZoneSeqs,
+    lone_start: Option<LoneStart>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -611,6 +614,7 @@ async fn export(
     for (git_ref, index) in &plan.request_tips {
         ref_heads.insert(git_ref.clone(), oids[*index].clone());
     }
+    let mut lone_starts = starts::built(&snapshot, (&plan, &oids));
     let request_tips = planned_tips
         .into_iter()
         .filter_map(|(id, tip)| {
@@ -619,6 +623,7 @@ async fn export(
                 oid: ref_heads.get(&tip.git_ref)?.clone(),
                 revision_id: tip.revision.revision_id.clone(),
                 base_zone_seqs: tip.revision.base_zone_seqs.clone(),
+                lone_start: lone_starts.remove(tip.git_ref.as_str()),
             };
             Some((id.to_string(), exported))
         })

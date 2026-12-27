@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeSet;
 
 const PULL: [&str; 3] = ["pull", "--quiet", "--ff-only"];
 
@@ -110,4 +111,34 @@ async fn removing_a_group_whose_files_are_gone_keeps_the_repository_readable() {
     assert_history_continues(&bridge, "three\n").await;
     let fetch = bridge.git("behind", Some(&owner()), &["fetch"]).await;
     assert!(text(&fetch).contains("Clone again"), "{}", text(&fetch));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn showing_a_file_again_never_brings_back_an_older_request_start() {
+    let bridge = ViewRepo::serve(native().await).await;
+    let native = &bridge.native;
+    let owner = owner();
+    let moved = ("/moved.md", "extra");
+    set_rules(&native.state, true, &[moved]).await;
+    let files: [(&str, &[u8]); 2] = [("/guide.md", b"one\n"), ("/moved.md", b"one\n")];
+    native.push_files("private", &owner, &files).await;
+    bridge.listed(Some(&owner), "private").await;
+    let request = native.start_request_id(&owner, "waiting", "private").await;
+    let draft: [(&str, &[u8]); 1] = [("/draft.md", b"draft\n")];
+    native
+        .revise_files(("private", &owner), &request, &draft)
+        .await;
+
+    let moved = ("/moved.md", "private");
+    let hidden = ("/guide.md", "private");
+    let mut seen = BTreeSet::new();
+    for rules in [&[moved][..], &[moved, hidden], &[moved]] {
+        set_rules(&native.state, true, rules).await;
+        let listed = bridge.listed(Some(&owner), "private").await;
+        assert_eq!(listed, bridge.rebuilt(Some(&owner), "private").await);
+        let again = bridge.listed(Some(&owner), "private").await;
+        assert_eq!(again, listed);
+        seen.insert(super::request_tips::request_oid(&listed, "waiting"));
+    }
+    assert_eq!(seen.len(), 2);
 }

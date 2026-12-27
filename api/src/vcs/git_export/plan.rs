@@ -404,6 +404,16 @@ pub(super) fn squash_main(
     plan
 }
 
+fn pruned_zone(base: &ZoneSeqs, floor: impl Fn(&ZoneId) -> u64) -> Option<(&ZoneId, &u64)> {
+    base.iter()
+        .find(|(zone, seq)| **seq > 0 && **seq < floor(zone))
+}
+
+pub(super) fn is_pruned(repo: &NativeRepo, floors: &ZoneSeqs, base: &ZoneSeqs) -> bool {
+    let floor = |zone: &ZoneId| floors.get(zone).copied().unwrap_or(0);
+    pruned_zone(&normalized(repo, base), floor).is_some()
+}
+
 pub(super) async fn tree_at(
     state: &AppState,
     repo: &NativeRepo,
@@ -416,10 +426,7 @@ pub(super) async fn tree_at(
             .get(zone)
             .map_or(0, |export| export.head.history_floor_seq)
     };
-    if let Some((zone, seq)) = base
-        .iter()
-        .find(|(zone, seq)| **seq > 0 && **seq < floor(zone))
-    {
+    if let Some((zone, seq)) = pruned_zone(base, floor) {
         tracing::warn!(
             git_ref,
             %zone,

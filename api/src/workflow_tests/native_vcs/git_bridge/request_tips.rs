@@ -778,3 +778,57 @@ async fn a_request_opened_before_a_visibility_change_stays_listed_beside_newer_o
         bridge.ok("", Some(&owner), &list).await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn requests_from_before_a_visibility_change_are_listed_without_a_rebuild() {
+    let bridge = ViewRepo::serve(native().await).await;
+    let (owner, member) = (owner(), member());
+    bridge.native.seed_main().await;
+    let native = &bridge.native;
+    let large = |seed| slabs::large(300 * 1024, seed);
+    let (asset, first, second, third) = (large(5), large(6), large(7), large(8));
+    let open = async |user, view, name, files: &[(&str, &[u8])]| {
+        let request = native.start_request_id(user, name, view).await;
+        native.revise_files((view, user), &request, files).await;
+        request
+    };
+    native
+        .push_files(
+            "private",
+            &owner,
+            &[("/moving", b"one\n"), ("/asset", &asset)],
+        )
+        .await;
+    open(&owner, "private", "cut-off", &[("/first", &first)]).await;
+    open(&member, "public", "cut-off-too", &[("/first", &first)]).await;
+    native
+        .push_files("private", &owner, &[("/newer", b"one\n")])
+        .await;
+    let parent = open(&owner, "private", "parent", &[("/second", &second)]).await;
+    let child = bridge.start_stacked_on(&parent, "child").await;
+    native
+        .revise_files(("private", &owner), &child, &[("/child", b"child\n")])
+        .await;
+    open(&member, "public", "other", &[("/third", &third)]).await;
+    bridge.listed(Some(&owner), "private").await;
+    native
+        .set_rules(&[("/secret/**", "private"), ("/moving", "private")])
+        .await;
+
+    let listed = bridge
+        .assert_listing_matches_a_rebuild(Some(&owner), "private")
+        .await;
+    assert_eq!(request_oid(&listed, "parent").len(), 40);
+    assert_eq!(request_oid(&listed, "child").len(), 40);
+    assert!(!listed.contains("cut-off"), "{listed}");
+    let public = bridge
+        .assert_listing_matches_a_rebuild(Some(&member), "public")
+        .await;
+    assert_eq!(public.matches("refs/requests/").count(), 1, "{public}");
+
+    let mut unreadable = restarted_without_contents(bridge.state());
+    unreadable.request_tips = bridge.state().request_tips.clone();
+    let unreadable = ViewRepo::serve(Native::of(unreadable)).await;
+    assert_eq!(unreadable.listed(Some(&owner), "private").await, listed);
+    assert_eq!(unreadable.listed(Some(&member), "public").await, public);
+}
