@@ -84,7 +84,7 @@ async fn page_after(
     range: RequestDiffRange,
     after: Option<ScopePath>,
 ) -> Result<RequestFileDiffPageResponse, ApiError> {
-    let changes = range_changes(reader, revision, &range)
+    let changes = range_changes(reader, revision, &range, None)
         .await?
         .ok_or_else(revision_not_recorded)?;
     let (page, next_after) = page_of(&changes, after.as_ref());
