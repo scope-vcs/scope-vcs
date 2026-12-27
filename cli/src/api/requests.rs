@@ -23,7 +23,7 @@ impl RequestTarget<'_> {
         )
     }
 
-    pub(super) fn route(self, route: fn(&str, &str, &str) -> String) -> String {
+    pub(crate) fn route(self, route: fn(&str, &str, &str) -> String) -> String {
         route(self.owner, self.repo, self.request_id)
     }
 
@@ -216,6 +216,10 @@ pub(crate) fn request_file_diff_page(
     ))
     .query(query)
     .execute(target.ctx("inspect request file diffs"))
+}
+
+pub(crate) fn ask_dependencies_early(api: ApiSession<'_>, target: RequestTarget<'_>) {
+    api.ask_early(target.route(routes::repo_request_dependencies));
 }
 
 pub(crate) fn request_dependencies(

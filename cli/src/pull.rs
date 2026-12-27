@@ -3,7 +3,7 @@ mod remote_migration;
 use crate::api::ApiSession;
 use crate::display::short_oid;
 use crate::{
-    api::{RepoSummaryResponse, api_url, get_repo, http_client},
+    api::{EarlyReads, RepoSummaryResponse, api_url, get_repo, http_client, routes},
     git_repo::{
         GitRepo, GitSnapshot, branch_config_value, clear_scope_push_address, current_branch,
         ensure_git_repo_ready, fetch_scope_refspecs_with_bearer,
@@ -34,7 +34,14 @@ pub fn run(explicit_remote: Option<&str>) -> anyhow::Result<()> {
         crate::context::select_scope_remote(&snapshot, &api_url, explicit_remote, None)?;
     let remote = configured.remote.clone();
     let client = http_client()?;
-    let session = session_from_cache_or_browser(&client, &api_url)?;
+    let (owner, name) = (configured.owner.clone(), configured.repo.clone());
+    let early = EarlyReads::ask(&client, &api_url, move |api| {
+        vec![
+            api.get(routes::repo(&owner, &name)),
+            api.get(routes::repo_config(&owner, &name)),
+        ]
+    });
+    let session = session_from_cache_or_browser(&client, &api_url)?.answering(early);
     let api = session.api();
     let summary = get_repo(api, &configured.owner, &configured.repo)?;
     let target = configured.at_origin_of(&summary.git_remote_url)?;

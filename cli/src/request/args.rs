@@ -171,7 +171,7 @@ pub(super) struct RequestRestackArgs {
     pub(super) abort: bool,
 }
 
-#[derive(Args)]
+#[derive(Args, Clone)]
 pub(super) struct RequestTargetArgs {
     #[arg(long, help = "Scope Git remote for the target repository")]
     pub(super) remote: Option<String>,
@@ -183,7 +183,7 @@ pub(super) struct RequestTargetArgs {
     pub(super) request: Option<String>,
 }
 
-#[derive(Args)]
+#[derive(Args, Clone)]
 pub(super) struct InspectedRequestArgs {
     #[arg(
         value_name = "REQUEST",

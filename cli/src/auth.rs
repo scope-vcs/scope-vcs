@@ -1,7 +1,7 @@
 mod git_validation;
 
 use crate::api::{
-    ApiSession, AuthenticatedSession, Bearer, CliSessionRotation, cli_session_status,
+    ApiSession, AuthenticatedSession, Bearer, CliSessionRotation, EarlyReads, cli_session_status,
     rotate_cli_session,
 };
 use crate::error::CliError;
@@ -203,6 +203,16 @@ impl StoredCliSession {
 
 pub(crate) use git_validation::git_session_token;
 
+pub(crate) fn settled_cli_token(api_url: &str) -> Option<String> {
+    let tokens = OsSessionTokens {
+        api_url: api_url.to_string(),
+    };
+    match tokens.read(TokenSlot::Pending) {
+        Ok(None) => tokens.read(TokenSlot::Current).ok().flatten(),
+        Ok(Some(_)) | Err(_) => None,
+    }
+}
+
 pub(crate) fn cached_cli_session(
     client: &Client,
     api_url: &str,
@@ -220,6 +230,7 @@ fn validated_session(
         checked_status(&credentials, &token)?.map(|status| AuthenticatedSession {
             credentials,
             user: status.user,
+            early: EarlyReads::default(),
         }),
     )
 }

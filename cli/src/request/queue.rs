@@ -218,6 +218,10 @@ fn queue_row_line(row: &QueueRow, now_unix: u64) -> String {
     )
 }
 
+pub(super) fn sections(section: Option<RequestQueueSection>) -> Vec<RequestQueueSection> {
+    section.map_or(DEFAULT_SECTIONS.to_vec(), |section| vec![section])
+}
+
 pub(super) fn queue_outcome(
     command: &'static str,
     api: ApiSession<'_>,
@@ -226,8 +230,7 @@ pub(super) fn queue_outcome(
     search: Option<&str>,
     limit: u32,
 ) -> anyhow::Result<RequestCommandOutcome> {
-    let sections = section.map_or(DEFAULT_SECTIONS.to_vec(), |section| vec![section]);
-    let rows = load_queue(api, &context, &sections, search, limit)?;
+    let rows = load_queue(api, &context, &sections(section), search, limit)?;
     let mut human_lines = repo_access_lines(&context.repo);
     human_lines.extend(queue_lines(&rows, section.is_none(), crate::unix_now()));
     Ok(RequestCommandOutcome::new(

@@ -7,6 +7,7 @@ use std::{
     process::Stdio,
 };
 
+mod early_questions;
 mod fake;
 mod ignored_files;
 #[cfg(unix)]

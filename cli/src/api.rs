@@ -15,10 +15,12 @@ use scope_domain::repo_config::RepoConfig as DomainRepoConfig;
 use serde::de::DeserializeOwned;
 use std::{io::Read as _, time::Duration};
 
+mod early;
 mod history;
 mod request_attachments;
 mod requests;
 mod visibility;
+pub use early::EarlyReads;
 pub(crate) use history::*;
 pub(crate) use request_attachments::*;
 pub(crate) use requests::*;
@@ -30,11 +32,20 @@ pub(crate) const MAX_RESPONSE_BYTES: u64 = 1 << 30;
 pub struct AuthenticatedSession {
     pub(crate) credentials: StoredCliSession,
     pub(crate) user: UserResponse,
+    pub(crate) early: EarlyReads,
 }
 
 impl AuthenticatedSession {
     pub fn api(&self) -> ApiSession<'_> {
-        self.credentials.api()
+        ApiSession {
+            early: Some(&self.early),
+            ..self.credentials.api()
+        }
+    }
+
+    #[must_use]
+    pub fn answering(self, early: EarlyReads) -> Self {
+        Self { early, ..self }
     }
 }
 
@@ -58,6 +69,7 @@ pub struct ApiSession<'a> {
     pub(crate) client: &'a Client,
     pub(crate) base_url: &'a str,
     pub(crate) bearer: Bearer<'a>,
+    early: Option<&'a EarlyReads>,
 }
 
 impl<'a> ApiSession<'a> {
@@ -66,6 +78,13 @@ impl<'a> ApiSession<'a> {
             client,
             base_url,
             bearer,
+            early: None,
+        }
+    }
+
+    pub(crate) fn ask_early(self, path: impl AsRef<str>) {
+        if let Some(early) = self.early {
+            early.add(self.get(path));
         }
     }
 
@@ -75,10 +94,11 @@ impl<'a> ApiSession<'a> {
                 .client
                 .request(method, format!("{}{}", self.base_url, path.as_ref())),
             bearer: self.bearer,
+            early: self.early,
         }
     }
 
-    fn get(self, path: impl AsRef<str>) -> AuthenticatedRequest<'a> {
+    pub(crate) fn get(self, path: impl AsRef<str>) -> AuthenticatedRequest<'a> {
         self.request(reqwest::Method::GET, path)
     }
 
@@ -102,10 +122,11 @@ impl<'a> ApiSession<'a> {
 pub(crate) struct AuthenticatedRequest<'a> {
     builder: RequestBuilder,
     bearer: Bearer<'a>,
+    early: Option<&'a EarlyReads>,
 }
 
 impl AuthenticatedRequest<'_> {
-    fn query<T: serde::Serialize + ?Sized>(mut self, query: &T) -> Self {
+    pub(crate) fn query<T: serde::Serialize + ?Sized>(mut self, query: &T) -> Self {
         self.builder = self.builder.query(query);
         self
     }
@@ -116,7 +137,11 @@ impl AuthenticatedRequest<'_> {
     }
 
     fn send(self) -> anyhow::Result<Response> {
-        Ok(self.builder.bearer_auth(self.bearer.current()?).send()?)
+        let token = self.bearer.current()?;
+        let (client, request) = self.builder.bearer_auth(&token).build_split();
+        let request = request?;
+        let answered = self.early.and_then(|early| early.answer(&request, &token));
+        Ok(answered.unwrap_or_else(|| client.execute(request))?)
     }
 
     fn execute<R: DeserializeOwned>(self, context: impl Into<String>) -> anyhow::Result<R> {
