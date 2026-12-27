@@ -1,13 +1,15 @@
 mod remote_migration;
 
 use crate::api::ApiSession;
+use crate::auth::settled_cli_token;
 use crate::display::short_oid;
 use crate::{
     api::{RepoSummaryResponse, api_url, get_repo, http_client},
     git_repo::{
-        GitRepo, GitSnapshot, branch_config_value, clear_scope_push_address, current_branch,
-        ensure_git_repo_ready, fetch_scope_refspecs_with_bearer,
-        fetch_scope_remote_refs_with_bearer, head_oid, install_scope_fetch_auth, run_git_in_repo,
+        EarlyListing, GitRepo, GitSnapshot, ServerRefs, branch_config_value,
+        clear_scope_push_address, current_branch, ensure_git_repo_ready,
+        fetch_scope_refspecs_with_bearer, fetch_scope_remote_refs_with_bearer, head_oid,
+        install_scope_fetch_auth, run_git_in_repo,
     },
     git_transport::ScopeRemote,
     login::session_from_cache_or_browser,
@@ -32,6 +34,8 @@ pub fn run(explicit_remote: Option<&str>) -> anyhow::Result<()> {
     let snapshot = GitSnapshot::read(&repo)?;
     let configured =
         crate::context::select_scope_remote(&snapshot, &api_url, explicit_remote, None)?;
+    let listing = settled_cli_token(&api_url)
+        .and_then(|token| EarlyListing::ask(&repo, &configured.url(), &token));
     let remote = configured.remote.clone();
     let client = http_client()?;
     let session = session_from_cache_or_browser(&client, &api_url)?;
@@ -52,18 +56,17 @@ pub fn run(explicit_remote: Option<&str>) -> anyhow::Result<()> {
         install_scope_fetch_auth(&repo.root, &target.url(), &api_url)?;
         clear_scope_push_address(&repo.root, &remote)?;
         let before = remote_refs(&repo, &remote)?;
-        fetch_scope_remote_refs_with_bearer(
-            &repo,
-            &target.url(),
-            &remote,
-            session.credentials.bearer(),
-        )?;
-        let refspec = format!(
-            "+refs/requests/*:refs/scope/requests/{remote}/{}/*",
-            target.view
-        );
+        let listed = listing.and_then(|listing| listing.at(&target.url()));
+        let view = target.view.as_str();
+        let new = |has_new: &dyn Fn(&ServerRefs) -> bool| listed.as_ref().is_none_or(has_new);
         let bearer = session.credentials.bearer();
-        fetch_scope_refspecs_with_bearer(&repo, &target.url(), &[refspec], bearer)?;
+        if new(&|listed| listed.has_new_branches(&repo, &snapshot, &remote)) {
+            fetch_scope_remote_refs_with_bearer(&repo, &target.url(), &remote, bearer)?;
+        }
+        if new(&|listed| listed.has_new_requests(&repo, &snapshot, (&remote, view))) {
+            let refspec = format!("+refs/requests/*:refs/scope/requests/{remote}/{view}/*");
+            fetch_scope_refspecs_with_bearer(&repo, &target.url(), &[refspec], bearer)?;
+        }
         let after = remote_refs(&repo, &remote)?;
         let mut lines = ref_change_lines(&remote, &before, &after);
         if visibility_sync == WorktreeRepoConfigSync::Created {

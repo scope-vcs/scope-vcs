@@ -203,6 +203,16 @@ impl StoredCliSession {
 
 pub(crate) use git_validation::git_session_token;
 
+pub(crate) fn settled_cli_token(api_url: &str) -> Option<String> {
+    let tokens = OsSessionTokens {
+        api_url: api_url.to_string(),
+    };
+    match tokens.read(TokenSlot::Pending) {
+        Ok(None) => tokens.read(TokenSlot::Current).ok().flatten(),
+        Ok(Some(_)) | Err(_) => None,
+    }
+}
+
 pub(crate) fn cached_cli_session(
     client: &Client,
     api_url: &str,
