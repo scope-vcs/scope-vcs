@@ -7,7 +7,7 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct GitRepo {
     pub root: PathBuf,
 }

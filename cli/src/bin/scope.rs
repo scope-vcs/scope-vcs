@@ -303,6 +303,7 @@ fn run_request(args: RequestArgs) -> anyhow::Result<()> {
     let command = prepare_request_command(args)?;
     let api_url = api_url()?;
     let client = http_client()?;
-    let session = session_from_cache_or_browser(&client, &api_url)?;
+    let early = command.ask_early(&client, &api_url);
+    let session = session_from_cache_or_browser(&client, &api_url)?.answering(early);
     run_request_command(command, session.api())?.render()
 }

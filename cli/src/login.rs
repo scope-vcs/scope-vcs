@@ -4,7 +4,7 @@ use crate::{
     api::{
         AuthenticatedSession, BrowserLoginExchangeRequest, BrowserLoginStartRequest,
         BrowserLoginStartResponse, CliExchangeGrantExchangeRequest, CliSessionTokenResponse,
-        DeviceLoginPollResponse, DeviceLoginStartResponse, DeviceLoginStatus, api_url,
+        DeviceLoginPollResponse, DeviceLoginStartResponse, DeviceLoginStatus, EarlyReads, api_url,
         cli_browser_login_exchange_path, cli_device_login_poll_path, cli_session_status,
         decode_json_response, display_user, http_client, revoke_cli_session, routes,
     },
@@ -319,6 +319,7 @@ fn signed_in_session(
     Ok(AuthenticatedSession {
         credentials,
         user: status.user,
+        early: EarlyReads::default(),
     })
 }
 

@@ -563,15 +563,23 @@ pub(super) fn show_one_request(
         auto_merge,
         viewer: _,
     } = crate::api::get_request_state(api, api_target(&context, &request_id))?;
+    let reads_imports = || {
+        anyhow::Ok(
+            detail.request.change.is_some()
+                && detail.request.permissions.can_read_change
+                && crate::repository_views::reads_full_view(&context.repo)?,
+        )
+    };
+    if reads_imports().unwrap_or(false) {
+        crate::api::ask_dependencies_early(api, api_target(&context, &request_id));
+    }
     let activity = full_request_activity(
         api,
         api_target(&context, &request_id),
         0,
         detail.request.activity_version,
     )?;
-    let reads_imports = detail.request.change.is_some()
-        && detail.request.permissions.can_read_change
-        && crate::repository_views::reads_full_view(&context.repo)?;
+    let reads_imports = reads_imports()?;
     let mut human_lines = request_detail_lines(&detail, &context.views);
     human_lines.extend(super::render::review_bots_detail_lines(&checks));
     human_lines.extend(auto_merge_status_lines(&auto_merge));

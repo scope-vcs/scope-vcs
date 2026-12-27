@@ -381,6 +381,20 @@ pub(super) fn request_remote_ref(remote: &str, request_name: &str) -> String {
     format!("refs/remotes/{remote}/{request_name}")
 }
 
+pub(super) fn known_request_id(
+    checkout: Option<&GitSnapshot>,
+    target: &ScopeRemote,
+    selector: Option<String>,
+) -> Option<String> {
+    if let Some(selector) = normalized_optional_arg(selector) {
+        return selector.starts_with("req_").then_some(selector);
+    }
+    let checkout = checkout?;
+    let attached = request_attachment(checkout, checkout.branch()?)?;
+    (attached.owner == Some(target.owner.as_str()) && attached.repo == Some(target.repo.as_str()))
+        .then(|| attached.id.to_string())
+}
+
 fn normalized_optional_arg(value: Option<String>) -> Option<String> {
     value
         .map(|value| value.trim().to_string())
