@@ -1,7 +1,7 @@
 use crate::github::{connection::GitHubConnection, import::GitHubImportState};
 
 pub const GITHUB_MAIN_MISSING_MESSAGE: &str = "This GitHub repository has no main branch. \
-    Rename its default branch to main on GitHub, then sync again.";
+    Push to main on GitHub, or rename its default branch to main, then try again.";
 pub const GITHUB_MAIN_EMPTY_MESSAGE: &str =
     "GitHub main has no files yet. Push a file to it, then sync again.";
 pub const GITHUB_MAIN_DELETED_MESSAGE: &str = "GitHub no longer has a main branch. Restore it, \
@@ -40,11 +40,19 @@ pub struct GitHubMainSync {
     pub attempts: u32,
     pub last_error: Option<String>,
     pub finished_at_unix: Option<u64>,
+    pub ends_after_import: bool,
 }
 
 impl GitHubMainSync {
     pub fn is_of(&self, connection: &GitHubConnection) -> bool {
         self.github_repository_id == connection.github_repository_id
+    }
+
+    pub fn refusal(&self, connection: &GitHubConnection) -> Option<&'static str> {
+        if self.ends_after_import {
+            return None;
+        }
+        connection.main_publication_refusal()
     }
 }
 

@@ -75,6 +75,7 @@ pub struct ConnectGitHubRepository {
     pub github_full_name: String,
     pub github_private: bool,
     pub acknowledge_public: bool,
+    pub sends_nothing: bool,
     pub run_import_count: u32,
     pub user_id: String,
     pub now_unix: u64,
@@ -195,10 +196,12 @@ pub fn connect_github_repository(
         GitHubRepositoryVisibility::Private
     } else {
         ensure_can_publish(access)?;
-        if !command.acknowledge_public {
+        if !command.acknowledge_public && !command.sends_nothing {
             return Err(DomainError::conflict(PUBLIC_GITHUB_REPOSITORY_CONFIRMATION));
         }
-        GitHubRepositoryVisibility::Public { acknowledged: true }
+        GitHubRepositoryVisibility::Public {
+            acknowledged: command.acknowledge_public,
+        }
     };
     Ok(GitHubConnection {
         repository_id: command.repository_id,

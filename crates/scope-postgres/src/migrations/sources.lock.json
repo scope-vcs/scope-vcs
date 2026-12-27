@@ -15,5 +15,6 @@
   "m0157_visibility_review.rs": "899ce0f5b54c224f252c6c2f7a5337cab6b8ee6484f45bbec9e58a804e3540c7",
   "m0158_additive_github_main_sync.rs": "51f7ed3cebb7fa9cb43dddd69cd2554dfa0893ff5152acc17f510adfc2ce74d4",
   "m0159_additive_request_git_tips.rs": "4034d7345579e03e26db38df1f5612913c43b9783a0ea33e04c23afc5b553729",
-  "m0160_additive_search_and_delete_indexes.rs": "5c0700b2d8da6140838e033c602b1d3fad25eb1497c98e0f64f486f469200a67"
+  "m0160_additive_search_and_delete_indexes.rs": "5c0700b2d8da6140838e033c602b1d3fad25eb1497c98e0f64f486f469200a67",
+  "m0161_additive_github_import_once.rs": "3ea078d2b33a357492a4cb3d78252cc715a49fda8939972fb1da81c9bd70c5c9"
 }

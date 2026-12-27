@@ -21,6 +21,7 @@ use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
 use std::collections::BTreeMap;
 
 mod anchors;
+mod github_sync;
 mod history;
 mod stored_files;
 

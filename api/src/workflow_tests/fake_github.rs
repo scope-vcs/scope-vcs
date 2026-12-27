@@ -490,6 +490,7 @@ pub(super) async fn connect_repository(
                 github_full_name: github_full_name.to_string(),
                 github_private: true,
                 acknowledge_public: false,
+                sends_nothing: false,
                 run_import_count,
                 user_id: test_owner_id(),
                 now_unix: unix_now(),

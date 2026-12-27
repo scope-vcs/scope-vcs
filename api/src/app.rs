@@ -149,6 +149,8 @@ pub fn router(state: AppState) -> Router {
             .put(github::set_github_run_import_count);
         REPO_GITHUB_ISSUE_IMPORT => post(github::start_github_issue_import);
         GITHUB_SETUP => post(github::complete_github_setup);
+        GITHUB_IMPORT => post(github::imports::import_github_repository);
+        GITHUB_IMPORT_AUTHORIZE => post(github::imports::start_github_import_authorization);
         GITHUB_WEBHOOKS => post(github::receive_github_webhook);
         REPO_PUSH_INTENTS => post(repos::create_push_intent);
         REPO_FILES => get(repos::get_files);

@@ -1,4 +1,5 @@
 use crate::config::public_app_origin;
+pub(crate) mod imports;
 pub(crate) mod runs;
 
 use super::responses::{
@@ -16,7 +17,8 @@ use crate::after_commit::{AfterCommit, Wakeup};
 use crate::{
     error::ApiError,
     github::{
-        setup_tokens::GrantedRepository,
+        GitHubApp, GitHubRepository,
+        setup_tokens::{ConnectGrant, GrantedRepository},
         webhook::{GITHUB_DELIVERY_HEADER, GITHUB_EVENT_HEADER, GITHUB_SIGNATURE_HEADER},
     },
     http::extract::{
@@ -43,6 +45,7 @@ use scope_domain::{
     github::connection_test::{GitHubInstallationState, require_connected},
     github::issue_import::default_github_issue_import_view,
     github::review_bots::GitHubReviewBotInput,
+    github::run_import::GITHUB_RUN_IMPORT_DEFAULT_COUNT,
     repository::{RepositoryIncarnation, access::RepositoryAccessContext, repo_id},
     views::ViewId,
 };
@@ -131,16 +134,24 @@ pub(crate) async fn start_github_authorization(
     State(state): State<AppState>,
     WithBody(maintainer, Json(input)): MaintainerJson<GitHubAuthorizeRequest>,
 ) -> Result<Json<GitHubAuthorizeResponse>, ApiError> {
+    let record = &maintainer.context.record;
+    let target = (record.owner_handle.as_str(), Some(record.name.as_str()));
+    authorization(&state, target, &maintainer.user_id, &input)
+}
+
+fn authorization(
+    state: &AppState,
+    (owner, repo): (&str, Option<&str>),
+    user_id: &str,
+    input: &GitHubAuthorizeRequest,
+) -> Result<Json<GitHubAuthorizeResponse>, ApiError> {
     let app = state.github_app()?;
-    let setup_state = app.setup_tokens().setup_state(
-        &maintainer.context.record.owner_handle,
-        &maintainer.context.record.name,
-        &maintainer.user_id,
-        unix_now()?,
-    );
+    let setup_state = app
+        .setup_tokens()
+        .setup_state(owner, repo, user_id, unix_now()?);
     let callback = format!(
         "{}/github/setup",
-        callback_origin(&state, input.web_origin.as_deref())?
+        callback_origin(state, input.web_origin.as_deref())?
     );
     Ok(Json(GitHubAuthorizeResponse {
         authorize_url: app.authorize_url(&setup_state, &callback),
@@ -156,11 +167,13 @@ pub(crate) async fn complete_github_setup(
     let setup_state = app.setup_tokens().open_setup_state(&input.state, now)?;
     if setup_state.user_id != user.id {
         return Err(ApiError::forbidden(
-            "Another Scope account started this GitHub setup. Start again from repository settings.",
+            "Another Scope account started this GitHub setup. Start again.",
         ));
     }
-    let context =
-        maintainer_access(&state, &setup_state.owner, &setup_state.repo, &user.id).await?;
+    let context = match &setup_state.repo {
+        Some(repo) => Some(maintainer_access(&state, &setup_state.owner, repo, &user.id).await?),
+        None => None,
+    };
     let user_token = app.exchange_user_code(&input.code).await?;
     let pushable = app.user_pushable_repositories(&user_token).await?;
     let grant = app.setup_tokens().connect_grant(
@@ -174,15 +187,19 @@ pub(crate) async fn complete_github_setup(
             .collect(),
         now,
     );
-    let run_import_count = state
-        .metadata
-        .repositories()
-        .github_run_import_count(&context.record.id)
-        .await?;
+    let repositories = state.metadata.repositories();
+    let run_import_count = match &context {
+        Some(context) => {
+            repositories
+                .github_run_import_count(&context.record.id)
+                .await?
+        }
+        None => GITHUB_RUN_IMPORT_DEFAULT_COUNT,
+    };
     Ok(Json(GitHubSetupResponse {
         run_import_count,
-        owner_handle: context.record.owner_handle,
-        repo_name: context.record.name,
+        owner_handle: setup_state.owner,
+        repo_name: context.map(|context| context.record.name),
         repositories: pushable
             .into_iter()
             .map(|pushable| github_repository_response(pushable.repository))
@@ -190,6 +207,41 @@ pub(crate) async fn complete_github_setup(
         install_url: app.install_url(),
         grant,
     }))
+}
+
+async fn granted_repository(
+    app: &GitHubApp,
+    grant: &ConnectGrant,
+    github_repository_id: u64,
+) -> Result<(u64, GitHubRepository), ApiError> {
+    let Some(installation_id) = grant.installation_for(github_repository_id) else {
+        return Err(ApiError::forbidden(
+            "Your GitHub account cannot push that repository through the Scope GitHub App.",
+        ));
+    };
+    let repository = app
+        .installation_repository(installation_id, github_repository_id)
+        .await?
+        .ok_or_else(|| {
+            ApiError::forbidden(
+                "The Scope GitHub App cannot reach that repository. Add it to the installation on GitHub, then connect again.",
+            )
+        })?;
+    Ok((installation_id, repository))
+}
+
+async fn still_reachable(
+    app: &GitHubApp,
+    installation_id: u64,
+    github_repository_id: u64,
+) -> Result<bool, ApiError> {
+    Ok(
+        app.installation(installation_id).await?.state == GitHubInstallationState::Active
+            && app
+                .installation_repository(installation_id, github_repository_id)
+                .await?
+                .is_some(),
+    )
 }
 
 pub(crate) async fn connect_github_repository(
@@ -200,24 +252,17 @@ pub(crate) async fn connect_github_repository(
     let grant = app
         .setup_tokens()
         .open_connect_grant(&input.grant, unix_now()?)?;
-    if grant.user_id != m.user_id || repo_id(&grant.owner, &grant.repo) != m.repo_id() {
+    let granted = grant
+        .repo
+        .as_deref()
+        .map(|repo| repo_id(&grant.owner, repo));
+    if grant.user_id != m.user_id || granted.as_deref() != Some(m.repo_id()) {
         return Err(ApiError::forbidden(
             "This GitHub setup was for another repository or account. Start again from repository settings.",
         ));
     }
-    let Some(installation_id) = grant.installation_for(input.github_repository_id) else {
-        return Err(ApiError::forbidden(
-            "Your GitHub account cannot push that repository through the Scope GitHub App.",
-        ));
-    };
-    let repository = app
-        .installation_repository(installation_id, input.github_repository_id)
-        .await?
-        .ok_or_else(|| {
-            ApiError::forbidden(
-                "The Scope GitHub App cannot reach that repository. Add it to the installation on GitHub, then connect again.",
-            )
-        })?;
+    let (installation_id, repository) =
+        granted_repository(app, &grant, input.github_repository_id).await?;
     let repository_id = repository.id;
     let (_, incarnation) = state
         .metadata
@@ -230,20 +275,12 @@ pub(crate) async fn connect_github_repository(
                 github_full_name: repository.full_name,
                 github_private: repository.private,
                 acknowledge_public: input.acknowledge_public,
+                sends_nothing: false,
                 run_import_count: input.run_import_count,
                 user_id: m.user_id.clone(),
                 now_unix: unix_now()?,
             },
-            async || {
-                Ok::<_, ApiError>(
-                    app.installation(installation_id).await?.state
-                        == GitHubInstallationState::Active
-                        && app
-                            .installation_repository(installation_id, repository_id)
-                            .await?
-                            .is_some(),
-                )
-            },
+            async || still_reachable(app, installation_id, repository_id).await,
         )
         .await?;
     state.after_commit([

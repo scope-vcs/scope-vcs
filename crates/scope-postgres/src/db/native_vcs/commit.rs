@@ -165,6 +165,7 @@ pub(super) async fn publish_commit(
         )
         .await?;
         let now_unix = u64::try_from(commit.occurred_at_unix).unwrap_or_default();
+        crate::db::github::end_one_time_import(tx, &commit.repo_id).await?;
         super::advance_main(tx, &commit.repo_id, now_unix).await?;
     }
     Ok(heads)

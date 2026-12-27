@@ -18,6 +18,7 @@ import { useState, type ReactNode, useId } from 'react'
 import { openGitHubAuthorization } from '../github/github-authorization'
 import { CiStatus, CiStrip, CiLedgerNote, CiLedgerRow } from './repo-ci-ledger'
 import { RepoGitHubImports } from './repo-github-imports'
+import { RepoGitHubMainSync } from './repo-github-main-sync'
 import { RepoGitHubWorkflows } from './repo-github-workflows'
 import { useRepoViews } from './repo-layout-context'
 import { RepoRequiredChecks } from './repo-required-checks'
@@ -25,6 +26,7 @@ import { RepoReviewBots } from './repo-review-bots'
 import { CiSection } from './repo-settings-sections'
 import { useSettingsAction } from './use-settings-action'
 import { GitHubChangeDialog, GitHubSharing } from './repo-github-sharing'
+import { mainPublicationBlock } from './repo-github-main-model'
 import { formatUnixDateUtc, formatUnixMonthDay } from '../../lib/date-format'
 import { Switch } from '@/components/ui/switch'
 
@@ -32,6 +34,7 @@ export type RepoCiActions = {
   confirmPublic: () => Promise<GitHubConnectionResponse>
   disconnect: () => Promise<GitHubConnectionResponse>
   setMainPublication: (enabled: boolean) => Promise<GitHubConnectionResponse>
+  setMainSync: (enabled: boolean) => Promise<GitHubConnectionResponse>
   setRequiredChecks: (names: string[]) => Promise<GitHubConnectionResponse>
   setReviewBots: (bots: GitHubReviewBotRequest[]) => Promise<GitHubConnectionResponse>
   setReviewBotPullRequests: (enabled: boolean) => Promise<GitHubConnectionResponse>
@@ -58,6 +61,7 @@ function RepoCiSettings({
   disconnect,
   github,
   setMainPublication,
+  setMainSync,
   setRequiredChecks,
   setReviewBots,
   setReviewBotPullRequests,
@@ -208,6 +212,8 @@ function RepoCiSettings({
             {view.kind === 'connected' && (
               <RepoGitHubMainPublication github={github} setEnabled={setMainPublication} />
             )}
+
+            {view.kind === 'connected' && <RepoGitHubMainSync github={github} setEnabled={setMainSync} />}
 
             {view.kind === 'connected' && <RepoGitHubWorkflows checks={checks} repositoryUrl={view.url} />}
 
@@ -394,11 +400,6 @@ function RepoGitHubMainPublication({
   )
 }
 
-const MAIN_PUBLICATION_NOT_ALLOWED =
-  'Only a maintainer who reads the full view and can change file visibility can turn this on.'
-const MAIN_PUBLICATION_UNCONFIRMED =
-  'Review public sharing above before publishing main.'
-
 type GitHubMainPublicationView = {
   enabled: boolean
   blockedReason: string | null
@@ -427,12 +428,5 @@ function githubMainPublicationView(
     : latest.state === 'failed'
       ? { text: latest.error, failed: true }
       : { text: `The last attempt failed: ${latest.error}`, failed: false }
-  const blockedReason = publication.enabled
-    ? null
-    : !github.can_publish_main
-      ? MAIN_PUBLICATION_NOT_ALLOWED
-      : !connection.public_confirmed
-        ? MAIN_PUBLICATION_UNCONFIRMED
-        : null
-  return { enabled: publication.enabled, blockedReason, summary, attempt }
+  return { enabled: publication.enabled, blockedReason: mainPublicationBlock(github), summary, attempt }
 }

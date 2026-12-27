@@ -1,12 +1,14 @@
 import type {
   ConnectRepoGitHubInput,
   GitHubSetupInput,
+  ImportGitHubRepositoryInput,
   RepoGitHubAuthorizeInput,
   RepoGitHubWorkflowJobLogInput,
   RepoGitHubWorkflowRunInput,
   RepoGitHubWorkflowRunsInput,
   RunActionInput,
   SetRepoGitHubMainPublicationInput,
+  SetRepoGitHubMainSyncInput,
   SetRepoGitHubRequiredChecksInput,
   SetRepoGitHubReviewBotsInput,
   SetRepoGitHubReviewBotPullRequestsInput,
@@ -20,7 +22,7 @@ import { parseViewId } from './repo-views'
 export const GITHUB_RUN_IMPORT_MAX_COUNT = 1000
 export const REVIEW_REQUEST_COMMENT_MAX_CHARS = 500
 
-const SETUP_INCOMPLETE = 'GitHub did not send everything needed to finish connecting. Start again from repository settings.'
+const SETUP_INCOMPLETE = 'GitHub did not send everything needed to finish connecting. Start again.'
 
 export function parseGitHubSetupInput(input: unknown): GitHubSetupInput {
   const data = input as Partial<GitHubSetupInput> | null
@@ -30,12 +32,24 @@ export function parseGitHubSetupInput(input: unknown): GitHubSetupInput {
   }
 }
 
+export function parseGitHubAuthorizeInput(input: unknown): { web_origin: string | null } {
+  const origin = (input as { web_origin?: unknown } | null)?.web_origin
+  return { web_origin: typeof origin === 'string' && origin ? origin : null }
+}
+
 export function parseRepoGitHubAuthorizeInput(input: unknown): RepoGitHubAuthorizeInput {
-  const params = parseRepoParams(input)
-  const data = input as Partial<RepoGitHubAuthorizeInput>
+  return { ...parseRepoParams(input), ...parseGitHubAuthorizeInput(input) }
+}
+
+export function parseImportGitHubRepositoryInput(input: unknown): ImportGitHubRepositoryInput {
+  const data = input as Partial<ImportGitHubRepositoryInput> | null
   return {
-    ...params,
-    web_origin: typeof data.web_origin === 'string' && data.web_origin ? data.web_origin : null,
+    grant: requiredText(data?.grant, SETUP_INCOMPLETE),
+    github_repository_id: positiveId(data?.github_repository_id, 'Choose a GitHub repository.'),
+    name: requiredText(data?.name, 'Enter a repository name.'),
+    file_default_zone: data?.file_default_zone === 'public' ? 'public' : 'private',
+    acknowledge_public: data?.acknowledge_public === true,
+    keep_in_sync: data?.keep_in_sync !== false,
   }
 }
 
@@ -88,6 +102,13 @@ export function parseSetRepoGitHubMainPublicationInput(input: unknown): SetRepoG
   const params = parseRepoParams(input)
   const enabled = (input as Partial<SetRepoGitHubMainPublicationInput>).enabled
   if (typeof enabled !== 'boolean') throw new Error('Choose whether to publish main to GitHub.')
+  return { ...params, enabled }
+}
+
+export function parseSetRepoGitHubMainSyncInput(input: unknown): SetRepoGitHubMainSyncInput {
+  const params = parseRepoParams(input)
+  const enabled = (input as Partial<SetRepoGitHubMainSyncInput>).enabled
+  if (typeof enabled !== 'boolean') throw new Error('Choose whether to sync main from GitHub.')
   return { ...params, enabled }
 }
 

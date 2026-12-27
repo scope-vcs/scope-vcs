@@ -5,7 +5,9 @@ import type {
   ConnectGitHubRepositoryRequest,
   GitHubAuthorizeRequest,
   GitHubSetupRequest,
+  ImportGitHubRepositoryRequest,
   SetGitHubMainPublicationRequest,
+  SetGitHubMainSyncRequest,
   SetGitHubRequiredChecksRequest,
   SetGitHubReviewBotsRequest,
   SetGitHubReviewBotPullRequestsRequest,
@@ -154,6 +156,8 @@ export type RepoInviteInput = RepoParams & {
 
 export type GitHubSetupInput = GitHubSetupRequest
 
+export type ImportGitHubRepositoryInput = ImportGitHubRepositoryRequest
+
 export type RepoGitHubAuthorizeInput = RepoParams & GitHubAuthorizeRequest
 
 export type ConnectRepoGitHubInput = RepoParams & ConnectGitHubRepositoryRequest
@@ -173,6 +177,8 @@ export type SetRepoGitHubReviewBotPullRequestsInput = RepoParams & SetGitHubRevi
 export type SetRepoGitHubReviewRequestCommentInput = RepoParams & SetGitHubReviewRequestCommentRequest
 
 export type SetRepoGitHubMainPublicationInput = RepoParams & SetGitHubMainPublicationRequest
+
+export type SetRepoGitHubMainSyncInput = RepoParams & SetGitHubMainSyncRequest
 
 export type RepoGitHubWorkflowRunsInput = RepoParams & {
   workflow?: string

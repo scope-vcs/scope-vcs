@@ -66,6 +66,7 @@ pub(crate) async fn connect_to(
                 github_full_name: format!("octo/checks-{github_repository_id}"),
                 github_private: true,
                 acknowledge_public: false,
+                sends_nothing: false,
                 run_import_count: 0,
                 user_id: OWNER.to_string(),
                 now_unix: 1,

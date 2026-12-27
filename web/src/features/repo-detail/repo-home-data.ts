@@ -1,6 +1,7 @@
 import type { RepoParams } from '@/api/types'
 import { preloadHistoryFeed } from '@/features/history/history-feed'
 import { requestQueueIdentity, warmRequestQueue } from '@/features/requests/workspace/request-queue-cache'
+import { loadRepoSettingsData } from '@/routes/-repo-settings-actions'
 import { loadRepoHome } from '@/routes/-repo-summary-actions'
 import { requestQueueLoaders } from '@/routes/-request-workspace-actions'
 import { loadRepoRunPage } from '@/routes/-run-history-actions'
@@ -10,6 +11,7 @@ import { homeResource } from './repo-appearance-resources'
 import { repoResourceKey } from './repo-resource'
 import { fetchRepoResource } from './repo-resource-fetch'
 import type { RepoRouteContext } from './repo-route-context'
+import { repoSettingsResource } from './repo-settings-resource'
 import { preloadRepoFileSummary } from './use-repo-code-resources'
 
 export const standardHome = parseHome('<scope-description/><scope-shortcuts/><scope-requests filter="needs-me"/><scope-updates/><a href="scope:requests">All requests</a><scope-readme/>')
@@ -29,7 +31,12 @@ export async function preloadRepoHome(
   { live: { repo }, scope, view, viewerId }: Pick<RepoRouteContext, 'live' | 'scope' | 'view' | 'viewerId'>,
   { preview, readmeOpen }: { preview: boolean; readmeOpen: boolean },
 ) {
-  if (repo.lifecycle_state !== 'Ready') return
+  if (repo.lifecycle_state !== 'Ready') {
+    if (repo.access.actor === 'Owner') {
+      await repoSettingsResource.ensure(scope, '', (signal) => loadRepoSettingsData(params, signal))
+    }
+    return
+  }
   const reader = repo.access.view
   const identity = homeIdentity(scope, view)
   const home = preview ? null : await homeResource.ensure(

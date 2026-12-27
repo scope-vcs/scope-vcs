@@ -1,9 +1,12 @@
 import type { CliInstallState, CliPlatform } from '@/api/types'
+import type { GitHubAuthorizeResponse } from '@/api/types.generated'
 import { CliInstallCommand } from '@/components/cli-install-command'
 import { CopyableCodeBlock } from '@/components/copyable-code-block'
 import { Button } from '@/components/ui/button'
 import { Link } from '@tanstack/react-router'
-import { ArrowRight, ChevronDown } from 'lucide-react'
+import { openGitHubAuthorization } from '@/features/github/github-authorization'
+import { useSettingsAction } from '@/features/repo-detail/use-settings-action'
+import { ArrowRight, ChevronDown, Download, LoaderCircle } from 'lucide-react'
 import { useState } from 'react'
 
 export function FirstRepositoryWalkthrough({
@@ -12,10 +15,12 @@ export function FirstRepositoryWalkthrough({
   onPlatformChange,
   owner,
   hasRepositories = false,
+  startImport,
 }: CliInstallState & {
   onPlatformChange?: (platform: CliPlatform) => void
   owner?: string
   hasRepositories?: boolean
+  startImport?: () => Promise<GitHubAuthorizeResponse>
 }) {
   const [current, setCurrent] = useState(hasRepositories ? 1 : 0)
   const steps = [
@@ -77,6 +82,12 @@ export function FirstRepositoryWalkthrough({
           </Link>
         )}
       </div>
+      {startImport && (
+        <>
+          <GitHubImportStart start={startImport} />
+          <h3 className="mt-8 font-semibold tracking-tight">Or push from a Git checkout</h3>
+        </>
+      )}
       <p className="mt-2 max-w-[62ch] text-sm leading-6 text-pretty text-muted-foreground">
         Run these commands in your Git checkout. You choose which files to share after the first push.
       </p>
@@ -124,5 +135,22 @@ export function FirstRepositoryWalkthrough({
         ))}
       </ol>
     </section>
+  )
+}
+
+function GitHubImportStart({ start }: { start: () => Promise<GitHubAuthorizeResponse> }) {
+  const { act, errorAlert, pending } = useSettingsAction<'import'>()
+  return (
+    <div className="mt-4 space-y-4">
+      <Button
+        disabled={pending !== null}
+        onClick={() => void act('import', 'GitHub could not be opened', () => openGitHubAuthorization(start), true)}
+        type="button"
+      >
+        {pending ? <LoaderCircle className="animate-spin" /> : <Download />}
+        Import from GitHub
+      </Button>
+      {errorAlert}
+    </div>
   )
 }

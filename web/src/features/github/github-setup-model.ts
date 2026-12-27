@@ -1,4 +1,4 @@
-import type { ConnectRepoGitHubInput, RepoParams } from '../../api/types'
+import type { ConnectRepoGitHubInput, ImportGitHubRepositoryInput, RepoParams } from '../../api/types'
 import type { GitHubRepositoryResponse, GitHubSetupResponse } from '../../api/types.generated'
 
 export type GitHubSetupSearch = {
@@ -7,29 +7,41 @@ export type GitHubSetupSearch = {
   state?: string
 }
 
+export type GitHubSetupTarget = RepoParams | 'import'
+export type GitHubConnectionSetup = GitHubSetupResponse & { repo_name: string }
+
 type GitHubSetupStep =
   | { kind: 'callback'; code: string; state: string }
   | { kind: 'declined' }
-  | { kind: 'resume'; target: RepoParams }
+  | { kind: 'resume'; target: GitHubSetupTarget }
   | { kind: 'incomplete' }
 
 export const PENDING_GITHUB_TARGET_KEY = 'scope.github-setup.pending-repository'
 
-export function githubSetupStep(search: GitHubSetupSearch, pending: RepoParams | null): GitHubSetupStep {
+export function connectsRepository(setup: GitHubSetupResponse): setup is GitHubConnectionSetup {
+  return setup.repo_name !== null
+}
+
+export function githubSetupTarget(setup: GitHubSetupResponse): GitHubSetupTarget {
+  return connectsRepository(setup) ? { owner: setup.owner_handle, repo: setup.repo_name } : 'import'
+}
+
+export function githubSetupStep(search: GitHubSetupSearch, pending: GitHubSetupTarget | null): GitHubSetupStep {
   if (search.code && search.state) return { kind: 'callback', code: search.code, state: search.state }
   if (search.error) return { kind: 'declined' }
   if (pending) return { kind: 'resume', target: pending }
   return { kind: 'incomplete' }
 }
 
-export function encodePendingGitHubTarget(target: RepoParams) {
-  return JSON.stringify({ owner: target.owner, repo: target.repo })
+export function encodePendingGitHubTarget(target: GitHubSetupTarget) {
+  return target === 'import' ? JSON.stringify(target) : JSON.stringify({ owner: target.owner, repo: target.repo })
 }
 
-export function parsePendingGitHubTarget(value: string | null): RepoParams | null {
+export function parsePendingGitHubTarget(value: string | null): GitHubSetupTarget | null {
   if (!value) return null
   try {
     const target: unknown = JSON.parse(value)
+    if (target === 'import') return target
     if (typeof target !== 'object' || target === null) return null
     const { owner, repo } = target as Partial<RepoParams>
     return isSegment(owner) && isSegment(repo) ? { owner, repo } : null
@@ -54,8 +66,42 @@ export function githubReturnPath(stored: string | null, connected: RepoParams) {
   return samePage && rest !== '/settings' ? `${base}${rest}` : `${base}/settings?section=github`
 }
 
-export function githubConnectionInput(
+export type GitHubImportChoice = {
+  approvedPublicId: number | null
+  keepInSync: boolean
+  name: string
+  visibility: 'private' | 'public'
+}
+
+export function canImportGitHubRepository(repository: GitHubRepositoryResponse) {
+  return !repository.default_branch || repository.default_branch === 'main'
+}
+
+export function needsPublicSharingConsent(source: GitHubRepositoryResponse, choice: GitHubImportChoice) {
+  return !source.private && choice.keepInSync
+}
+
+export function githubImportInput(
   setup: GitHubSetupResponse,
+  source: GitHubRepositoryResponse | undefined,
+  choice: GitHubImportChoice,
+): ImportGitHubRepositoryInput | null {
+  const name = choice.name.trim()
+  if (!source || !name || !canImportGitHubRepository(source)) return null
+  const needsConsent = needsPublicSharingConsent(source, choice)
+  if (needsConsent && choice.approvedPublicId !== source.id) return null
+  return {
+    grant: setup.grant,
+    github_repository_id: source.id,
+    name,
+    file_default_zone: choice.visibility,
+    acknowledge_public: needsConsent,
+    keep_in_sync: choice.keepInSync,
+  }
+}
+
+export function githubConnectionInput(
+  setup: GitHubConnectionSetup,
   destination: GitHubRepositoryResponse | undefined,
   approvedPublicId: number | null,
   runImportCount: number | null,

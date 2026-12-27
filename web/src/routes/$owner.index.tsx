@@ -6,6 +6,7 @@ import { OwnerProfilePage } from '@/features/home/owner-profile-page'
 import { OwnerProfilePending } from '@/features/home/owner-profile-pending'
 import { createFileRoute, notFound } from '@tanstack/react-router'
 import { createServerFn } from '@tanstack/react-start'
+import { startGitHubImportAuthorization } from './-github-import-actions'
 
 const loadOwnerProfile = createServerFn({ method: 'GET' })
   .validator((input: { owner: string; preview: boolean }) => input)
@@ -41,5 +42,11 @@ function OwnerProfileRoutePending() {
 
 function OwnerProfileRoute() {
   const { preview } = Route.useSearch()
-  return <OwnerProfilePage preview={preview === 'public'} state={Route.useLoaderData()} />
+  return (
+    <OwnerProfilePage
+      preview={preview === 'public'}
+      startImport={startGitHubImportAuthorization}
+      state={Route.useLoaderData()}
+    />
+  )
 }

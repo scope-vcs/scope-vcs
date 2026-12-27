@@ -1,8 +1,9 @@
-import type { ConnectRepoGitHubInput, GitHubSetupInput, RepoParams } from '@/api/types'
+import type { ConnectRepoGitHubInput, GitHubSetupInput, ImportGitHubRepositoryInput } from '@/api/types'
 import type {
   GitHubAuthorizeResponse,
   GitHubConnectionResponse,
   GitHubSetupResponse,
+  RepoSummaryResponse,
 } from '@/api/types.generated'
 import { PageHeader } from '@/components/page-header'
 import { AccessLayout } from '@/features/auth/access-layout'
@@ -19,7 +20,17 @@ import {
   RUN_IMPORT_COUNT_HINT,
   parseRunImportCount,
 } from '../repo-detail/repo-github-run-import-model'
-import { githubConnectionInput, githubSetupStep, type GitHubSetupSearch } from './github-setup-model'
+import { GitHubImportForm } from './github-import-form'
+import { GitHubPublicSharingConsent } from './github-public-sharing-consent'
+import {
+  connectsRepository,
+  githubConnectionInput,
+  githubSetupStep,
+  githubSetupTarget,
+  type GitHubConnectionSetup,
+  type GitHubSetupSearch,
+  type GitHubSetupTarget,
+} from './github-setup-model'
 
 type SetupState =
   | { kind: 'starting' }
@@ -32,10 +43,12 @@ type SetupState =
 type SetupActions = {
   completeSetup: (input: GitHubSetupInput) => Promise<GitHubSetupResponse>
   connect: (input: ConnectRepoGitHubInput) => Promise<GitHubConnectionResponse>
-  onConnected: (setup: GitHubSetupResponse) => Promise<void>
-  rememberPendingTarget: (target: RepoParams) => void
-  startAuthorization: (target: RepoParams) => Promise<GitHubAuthorizeResponse>
-  takePendingTarget: () => RepoParams | null
+  importRepository: (input: ImportGitHubRepositoryInput) => Promise<RepoSummaryResponse>
+  onConnected: (setup: GitHubConnectionSetup) => Promise<void>
+  onImported: (repo: RepoSummaryResponse) => Promise<void>
+  rememberPendingTarget: (target: GitHubSetupTarget) => void
+  startAuthorization: (target: GitHubSetupTarget) => Promise<GitHubAuthorizeResponse>
+  takePendingTarget: () => GitHubSetupTarget | null
 }
 
 export function GitHubSetupView({ search, ...actions }: SetupActions & { search: GitHubSetupSearch }) {
@@ -51,20 +64,19 @@ function GitHubSetup({ actions, search }: { actions: SetupActions; search: GitHu
   const [state, setState] = useState<SetupState>({ kind: 'starting' })
   const started = useRef(false)
 
-  function authorize(target: RepoParams, setup: GitHubSetupResponse | null) {
+  function authorize(target: GitHubSetupTarget, setup: GitHubSetupResponse | null) {
     setState({ kind: 'pending', setup })
     startAuthorization(actions, target).catch((error: unknown) => {
       setState({ kind: 'error', message: resourceErrorMessage(error, 'GitHub could not be opened.'), setup })
     })
   }
 
-  async function connectRepository(setup: GitHubSetupResponse, choice: ConnectRepoGitHubInput) {
+  async function finish(setup: GitHubSetupResponse, fallback: string, work: () => Promise<void>) {
     setState({ kind: 'pending', setup })
     try {
-      await actions.connect(choice)
-      await actions.onConnected(setup)
+      await work()
     } catch (error) {
-      setState({ kind: 'error', message: resourceErrorMessage(error, 'Connecting failed. Try again.'), setup })
+      setState({ kind: 'error', message: resourceErrorMessage(error, fallback), setup })
     }
   }
 
@@ -77,7 +89,7 @@ function GitHubSetup({ actions, search }: { actions: SetupActions; search: GitHu
   if (state.kind === 'declined') {
     return (
       <Closed
-        description="GitHub did not authorize the Scope GitHub App, so nothing was connected. Start again from repository settings."
+        description="GitHub did not authorize the Scope GitHub App, so nothing was connected."
         title="GitHub authorization was cancelled"
       />
     )
@@ -85,7 +97,7 @@ function GitHubSetup({ actions, search }: { actions: SetupActions; search: GitHu
   if (state.kind === 'incomplete') {
     return (
       <Closed
-        description="Start from GitHub connection in repository settings."
+        description="Start from New repository, or from GitHub connection in repository settings."
         title="Nothing to connect"
       />
     )
@@ -93,26 +105,26 @@ function GitHubSetup({ actions, search }: { actions: SetupActions; search: GitHu
 
   const setup = state.kind === 'starting' || !('setup' in state) ? null : state.setup
   const pending = state.kind === 'pending'
+  const connection = setup && connectsRepository(setup) ? setup : null
+  const importing = setup !== null && !connection
 
   return (
     <>
       <div>
         <PageHeader
-          description={setup
-            ? 'Choose where Scope sends requests for GitHub Actions checks.'
-            : 'Finishing the connection with GitHub.'}
-          title="Connect GitHub"
+          description={connection ? 'Choose where Scope sends requests for GitHub Actions checks.' : undefined}
+          title={importing ? 'Import from GitHub' : 'Connect GitHub'}
         />
-        {setup && (
+        {connection && (
           <dl className="mt-6 text-sm">
             <dt className="text-muted-foreground">Scope repository</dt>
-            <dd className="mt-1 font-mono">{setup.owner_handle}/{setup.repo_name}</dd>
+            <dd className="mt-1 font-mono">{connection.owner_handle}/{connection.repo_name}</dd>
           </dl>
         )}
       </div>
       <div className="space-y-6 text-sm">
-        {state.kind === 'error' && (
-          <PageErrorAlert className="mt-0" title={setup ? 'Repository not connected' : 'GitHub setup failed'}>
+        {state.kind === 'error' && (!importing || setup.repositories.length === 0) && (
+          <PageErrorAlert className="mt-0" title={connection ? 'Repository not connected' : 'GitHub setup failed'}>
             {state.message}
           </PageErrorAlert>
         )}
@@ -136,21 +148,34 @@ function GitHubSetup({ actions, search }: { actions: SetupActions; search: GitHu
         )}
         {!isLoaded && <BlockSkeleton className="h-8 w-24" />}
 
-        {setup && setup.repositories.length > 0 && (
+        {importing && setup.repositories.length > 0 && (
+          <GitHubImportForm
+            error={state.kind === 'error' ? state.message : null}
+            onImport={(input) => void finish(setup, 'The import could not start. Try again.', async () => {
+              await actions.onImported(await actions.importRepository(input))
+            })}
+            pending={pending}
+            setup={setup}
+          />
+        )}
+        {connection && connection.repositories.length > 0 && (
           <RepositoryChoice
-            onChoose={(selected) => setState({ kind: 'choosing', setup, selected })}
-            onConnect={(choice) => void connectRepository(setup, choice)}
+            onChoose={(selected) => setState({ kind: 'choosing', setup: connection, selected })}
+            onConnect={(choice) => void finish(connection, 'Connecting failed. Try again.', async () => {
+              await actions.connect(choice)
+              await actions.onConnected(connection)
+            })}
             pending={pending}
             selected={state.kind === 'choosing' ? state.selected : null}
-            setup={setup}
+            setup={connection}
           />
         )}
 
         {setup && (
           <InstallPrompt
             empty={setup.repositories.length === 0}
-            onCheckAgain={() => authorize({ owner: setup.owner_handle, repo: setup.repo_name }, setup)}
-            onInstall={() => actions.rememberPendingTarget({ owner: setup.owner_handle, repo: setup.repo_name })}
+            onCheckAgain={() => authorize(githubSetupTarget(setup), setup)}
+            onInstall={() => actions.rememberPendingTarget(githubSetupTarget(setup))}
             pending={pending}
             setup={setup}
           />
@@ -183,7 +208,7 @@ async function setupStateForStep(
   }
 }
 
-async function startAuthorization(actions: SetupActions, target: RepoParams) {
+async function startAuthorization(actions: SetupActions, target: GitHubSetupTarget) {
   const { authorize_url } = await actions.startAuthorization(target)
   window.location.assign(authorize_url)
 }
@@ -199,7 +224,7 @@ function RepositoryChoice({
   onConnect: (choice: ConnectRepoGitHubInput) => void
   pending: boolean
   selected: number | null
-  setup: GitHubSetupResponse
+  setup: GitHubConnectionSetup
 }) {
   const [approvedPublicId, setApprovedPublicId] = useState<number | null>(null)
   const [runImportDraft, setRunImportDraft] = useState(String(setup.run_import_count))
@@ -242,23 +267,12 @@ function RepositoryChoice({
               including files from restricted views.
             </p>
           ) : (
-            <>
-              <p className="border-l-2 border-warning pl-3 font-medium text-warning-strong">
-                Anyone can read everything Scope sends to {chosen.full_name}, including private requests
-                and files from restricted views. Copies may remain public after you disconnect.
-              </p>
-              <label className="flex cursor-pointer items-start gap-3">
-                <input
-                  checked={approvedPublicId === chosen.id}
-                  className="mt-0.5 size-4 shrink-0 accent-success"
-                  disabled={pending}
-                  onChange={(event) => setApprovedPublicId(event.target.checked ? chosen.id : null)}
-                  required
-                  type="checkbox"
-                />
-                <span>I allow public sharing from all views with {chosen.full_name}, including future requests.</span>
-              </label>
-            </>
+            <GitHubPublicSharingConsent
+              approved={approvedPublicId === chosen.id}
+              disabled={pending}
+              fullName={chosen.full_name}
+              onChange={(approved) => setApprovedPublicId(approved ? chosen.id : null)}
+            />
           )}
           <p className="text-muted-foreground">Publishing <code>main</code> is off by default. It requires separate approval in settings.</p>
         </div>
@@ -339,7 +353,7 @@ function InstallPrompt({
           <RefreshCw className="size-3.5" />
           <span>Check again</span>
         </Button>
-        {empty && (
+        {empty && connectsRepository(setup) && (
           <Button asChild size="sm" variant="ghost">
             <Link params={{ owner: setup.owner_handle, repo: setup.repo_name }} search={{ section: 'github' }} to="/$owner/$repo/settings">
               Back to settings

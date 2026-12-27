@@ -486,7 +486,7 @@ pub(super) async fn queue_tested_commit_push(
     let Some(connection) = repository_github_connection(tx, &request.repo_id).await? else {
         return Ok(false);
     };
-    queue_github_push(
+    let queued = queue_github_push(
         tx,
         &request.repo_id,
         &GitHubBranch::Request(request.id.clone()),
@@ -495,7 +495,7 @@ pub(super) async fn queue_tested_commit_push(
         now_unix,
     )
     .await?;
-    Ok(true)
+    Ok(queued.is_some())
 }
 
 pub(super) async fn evaluation_for_head<C: ConnectionTrait>(

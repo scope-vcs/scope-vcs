@@ -12,12 +12,12 @@ use crate::db::{sql::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::error::PostgresError;
 use scope_domain::{
     github::{
-        connection::set_github_main_publication,
+        connection::{GitHubConnection, set_github_main_publication},
         main_sync::{GITHUB_MAIN_SYNC_UNAUTHORIZED_MESSAGE, GitHubMainSync},
     },
     repository::{
         RepoLifecycleState, RepositoryIncarnation,
-        access::{MainPushMode, RepositoryAccess},
+        access::{MainPushMode, RepositoryAccess, RepositoryAccessContext},
     },
     views::Views,
 };
@@ -26,7 +26,7 @@ use sea_orm::{ConnectionTrait, DatabaseTransaction, FromQueryResult, Transaction
 const MAIN_SYNCS: GitHubImportQueue = GitHubImportQueue {
     table: "scope_github_main_syncs",
     columns: "repo_id, github_repository_id, enabled_by_user_id, state, attempts, last_error, \
-        finished_at_unix",
+        finished_at_unix, ends_after_import",
     label: "GitHub main sync",
 };
 
@@ -48,6 +48,7 @@ struct SyncRow {
     attempts: i32,
     last_error: Option<String>,
     finished_at_unix: Option<i64>,
+    ends_after_import: bool,
 }
 
 impl RepositoryStore {
@@ -68,56 +69,23 @@ impl RepositoryStore {
             )
             .await?;
         let current = locked_repository_github_connection(&tx, repo_id).await?;
-        let connection = set_github_main_publication(
-            &context.access,
-            &context.views,
-            current.as_ref(),
-            enabled,
-        )?;
-        if !enabled {
+        let importing_once = imports_once(&tx, repo_id).await?;
+        let connection = match current {
+            Some(connection) if importing_once && enabled => connection,
+            current => set_github_main_publication(
+                &context.access,
+                &context.views,
+                current.as_ref(),
+                enabled,
+            )?,
+        };
+        if enabled {
+            let started_by = (&connection, user_id);
+            start(&tx, &context, started_by, importing_once, now_unix).await?;
+        } else {
+            super::end_one_time_import(&tx, repo_id).await?;
             delete_github_main_sync(&tx, repo_id).await?;
-            tx.commit().await?;
-            return Ok(context.incarnation());
         }
-        if !may_push_full_main(
-            &context.access,
-            context.record.lifecycle_state,
-            &context.views,
-        ) {
-            return Err(PostgresError::permission_denied(
-                "Only maintainers who can push to main can keep it in sync with GitHub.",
-            ));
-        }
-        tx.pg_exec(
-            "UPDATE scope_github_connections SET publishes_main = TRUE WHERE repo_id = $1",
-            [repo_id.into()],
-        )
-        .await?;
-        tx.pg_exec(
-            "INSERT INTO scope_github_main_syncs (repo_id, github_repository_id,
-                enabled_by_user_id, state, attempts, last_error, run_again,
-                next_attempt_at_unix, queued_at_unix)
-             VALUES ($1, $2, $3, 'queued', 0, NULL, FALSE, $4, $4)
-             ON CONFLICT (repo_id) DO UPDATE SET
-                github_repository_id = EXCLUDED.github_repository_id,
-                enabled_by_user_id = EXCLUDED.enabled_by_user_id, state = EXCLUDED.state,
-                attempts = EXCLUDED.attempts, last_error = EXCLUDED.last_error,
-                run_again = EXCLUDED.run_again,
-                next_attempt_at_unix = EXCLUDED.next_attempt_at_unix,
-                lease_until_unix = NULL, claim_token = NULL,
-                queued_at_unix = EXCLUDED.queued_at_unix, finished_at_unix = NULL",
-            [
-                repo_id.into(),
-                connection
-                    .github_repository_id
-                    .to_i64("GitHub repository id")?
-                    .into(),
-                user_id.into(),
-                now_unix.to_i64("GitHub main sync time")?.into(),
-            ],
-        )
-        .await?;
-        queue_current_main_publication(&tx, repo_id, now_unix).await?;
         tx.commit().await?;
         Ok(context.incarnation())
     }
@@ -288,6 +256,66 @@ impl RepositoryStore {
     }
 }
 
+pub(in crate::db) async fn imports_once(
+    tx: &DatabaseTransaction,
+    repo_id: &str,
+) -> Result<bool, PostgresError> {
+    let sync = MAIN_SYNCS.load::<SyncRow>(tx, repo_id).await?;
+    Ok(sync.is_some_and(|sync| sync.ends_after_import))
+}
+
+pub(super) async fn start(
+    tx: &DatabaseTransaction,
+    context: &RepositoryAccessContext,
+    (connection, user_id): (&GitHubConnection, &str),
+    ends_after_import: bool,
+    now_unix: u64,
+) -> Result<(), PostgresError> {
+    let repo_id = context.record.id.as_str();
+    if !may_push_full_main(
+        &context.access,
+        context.record.lifecycle_state,
+        &context.views,
+    ) {
+        return Err(PostgresError::permission_denied(
+            "Only maintainers who can push to main can keep it in sync with GitHub.",
+        ));
+    }
+    tx.pg_exec(
+        "UPDATE scope_github_connections SET publishes_main = $2 WHERE repo_id = $1",
+        [repo_id.into(), (!ends_after_import).into()],
+    )
+    .await?;
+    tx.pg_exec(
+        "INSERT INTO scope_github_main_syncs (repo_id, github_repository_id,
+            enabled_by_user_id, state, attempts, last_error, run_again,
+            next_attempt_at_unix, queued_at_unix, ends_after_import)
+         VALUES ($1, $2, $3, 'queued', 0, NULL, FALSE, $4, $4, $5)
+         ON CONFLICT (repo_id) DO UPDATE SET
+            github_repository_id = EXCLUDED.github_repository_id,
+            enabled_by_user_id = EXCLUDED.enabled_by_user_id, state = EXCLUDED.state,
+            attempts = EXCLUDED.attempts, last_error = EXCLUDED.last_error,
+            run_again = EXCLUDED.run_again,
+            next_attempt_at_unix = EXCLUDED.next_attempt_at_unix,
+            lease_until_unix = NULL, claim_token = NULL,
+            queued_at_unix = EXCLUDED.queued_at_unix, finished_at_unix = NULL,
+            ends_after_import = EXCLUDED.ends_after_import",
+        [
+            repo_id.into(),
+            connection
+                .github_repository_id
+                .to_i64("GitHub repository id")?
+                .into(),
+            user_id.into(),
+            now_unix.to_i64("GitHub main sync time")?.into(),
+            ends_after_import.into(),
+        ],
+    )
+    .await?;
+    queue_current_main_publication(tx, repo_id, now_unix).await?;
+    Ok(())
+}
+
 fn may_push_full_main(
     access: &RepositoryAccess,
     lifecycle_state: RepoLifecycleState,
@@ -353,6 +381,7 @@ impl SyncRow {
             finished_at_unix: self
                 .finished_at_unix
                 .to_u64("GitHub main sync finish time")?,
+            ends_after_import: self.ends_after_import,
         })
     }
 }

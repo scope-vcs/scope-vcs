@@ -1,4 +1,4 @@
-use crate::{GitHubCheckConclusion, GitHubCheckStatus, RequestActorSummaryResponse};
+use crate::{GitHubCheckConclusion, GitHubCheckStatus, RequestActorSummaryResponse, ZoneId};
 use scope_domain::github::{
     connection::GitHubDisconnectReason, connection_test::GitHubConnectionTestStep,
     import::GitHubImportState,
@@ -271,7 +271,7 @@ contract_types! {
 
     pub struct GitHubSetupResponse {
         pub owner_handle: String,
-        pub repo_name: String,
+        pub repo_name: Option<String>,
         pub repositories: Vec<GitHubRepositoryResponse>,
         pub install_url: String,
         pub grant: String,
@@ -282,6 +282,8 @@ contract_types! {
         pub id: u64,
         pub full_name: String,
         pub private: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub default_branch: Option<String>,
     }
 
     pub struct ConnectGitHubRepositoryRequest {
@@ -290,6 +292,16 @@ contract_types! {
         #[serde(default)]
         pub acknowledge_public: bool,
         pub run_import_count: u32,
+    }
+
+    pub struct ImportGitHubRepositoryRequest {
+        pub grant: String,
+        pub github_repository_id: u64,
+        pub name: String,
+        pub file_default_zone: Option<ZoneId>,
+        #[serde(default)]
+        pub acknowledge_public: bool,
+        pub keep_in_sync: bool,
     }
 
     #[derive(Default)]

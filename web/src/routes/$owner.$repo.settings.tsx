@@ -62,6 +62,7 @@ import { repoGitHubChecksResource } from '@/features/repo-detail/repo-github-che
 import { useHydrated } from '@/lib/use-hydrated'
 import { createFileRoute, useLocation } from '@tanstack/react-router'
 import { createServerFn } from '@tanstack/react-start'
+import { setRepoGitHubMainSync } from './-github-import-actions'
 import { loadRepoGitHubChecks, loadRepoSettingsData, startRepoGitHubAuthorization } from './-repo-settings-actions'
 
 const testRepoGitHubConnection = createServerFn({ method: 'POST' })
@@ -237,6 +238,7 @@ function RepoSettingsRoute() {
     confirmPublic: () => retainGitHub(confirmRepoGitHubPublic({ data: params })),
     disconnect: () => retainGitHub(disconnectRepoGitHub({ data: params })),
     setMainPublication: (enabled) => retainGitHub(setRepoGitHubMainPublication({ data: { ...params, enabled } })),
+    setMainSync: (enabled) => retainGitHub(setRepoGitHubMainSync({ data: { ...params, enabled } })),
     setRequiredChecks: (names) => retainGitHub(setRepoGitHubRequiredChecks({ data: { ...params, names } })),
     setReviewBots: (bots) => retainGitHub(setRepoGitHubReviewBots({ data: { ...params, bots } })),
     setReviewBotPullRequests: (enabled) =>
