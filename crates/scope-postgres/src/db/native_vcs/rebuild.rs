@@ -229,12 +229,13 @@ pub(super) async fn drop_unreferenced_objects(
             "WITH dropped AS (
                DELETE FROM scope_vcs_objects object
                WHERE object.repo_id = $1 AND object.zone_id = $2
-                 AND object.object_id = ANY($3::text[])
-                 AND NOT EXISTS (
-                   SELECT 1 FROM scope_vcs_path_versions version
+                 AND object.object_id = ANY(ARRAY(
+                   SELECT unnest($3::text[])
+                   EXCEPT
+                   SELECT version.object_id FROM scope_vcs_path_versions version
                    WHERE version.repo_id = $1 AND version.zone_id = $2
-                     AND version.object_id = object.object_id
-                 )
+                     AND version.object_id = ANY($3::text[])
+                 ))
                  AND NOT ($4 AND EXISTS (
                    SELECT 1 FROM scope_vcs_request_objects requested
                    JOIN scope_vcs_request_revisions revision
