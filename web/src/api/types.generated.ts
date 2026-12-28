@@ -342,7 +342,7 @@ export type GitHubCheckRunsVerdictResponse = "yes" | "maybe" | "no";
 
 export type GitHubCheckRunsResponse = { verdict: GitHubCheckRunsVerdictResponse, reason: string | null, };
 
-export type GitHubChecksResponse = { workflows: Array<GitHubWorkflowSummaryResponse>, checks: Array<GitHubCatalogCheckResponse>, };
+export type GitHubChecksResponse = { workflows: Array<GitHubWorkflowSummaryResponse>, checks: Array<GitHubCatalogCheckResponse>, incomplete?: boolean | null, };
 
 export type GitHubWorkflowSummaryResponse = { path: string, name: string, runs: GitHubCheckRunsResponse, triggers: Array<string>, runtime_named_jobs: Array<string>, };
 

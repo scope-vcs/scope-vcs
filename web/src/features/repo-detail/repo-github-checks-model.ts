@@ -67,9 +67,15 @@ export function workflowFileUrl(repositoryUrl: string, path: string) {
   return `${repositoryUrl}/blob/main/${path.split('/').map(encodeURIComponent).join('/')}`
 }
 
+export const GITHUB_CHECKS_INCOMPLETE = 'This list is incomplete, because Scope could not read all of the workflow files on main.'
+
 export type GitHubCheckStatus = { text: string; tone: 'muted' | 'warning' }
 
-export function githubCheckStatus(check: GitHubCatalogCheckResponse | undefined): GitHubCheckStatus {
+export function githubCheckStatus(
+  check: GitHubCatalogCheckResponse | undefined,
+  incomplete: boolean,
+): GitHubCheckStatus {
+  if (!check && incomplete) return { text: 'Not in this list, which is incomplete', tone: 'muted' }
   if (!check) return { text: 'Not found in workflows or on GitHub', tone: 'warning' }
   const required = check.required_on_github ? ', required on GitHub' : ''
   switch (check.runs?.verdict) {

@@ -97,6 +97,7 @@ fn step_job() -> WorkflowValue {
 
 fn sources(files: Vec<GitHubWorkflowFile>) -> GitHubCheckSources {
     GitHubCheckSources {
+        workflow_files_left_out: false,
         workflow_files: files,
         workflow_states: Vec::new(),
         required_on_github: Vec::new(),
@@ -162,6 +163,7 @@ fn this_repository_runs_on_request_branches_and_flags_conditional_jobs() {
     assert_eq!(
         github_check_catalog(sources(vec![file])),
         GitHubCheckCatalog {
+            incomplete: false,
             workflows: vec![GitHubWorkflowSummary {
                 path: CI.to_string(),
                 name: "CI".to_string(),

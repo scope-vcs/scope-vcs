@@ -16,6 +16,7 @@ import { CircleCheck, ChevronRight, CircleHelp, ExternalLink, RefreshCw, Triangl
 import { useState } from 'react'
 import { CiLedgerRow, CiStatus } from './repo-ci-ledger'
 import {
+  GITHUB_CHECKS_INCOMPLETE,
   GITHUB_TRIGGER_SNIPPET,
   githubWorkflowsView,
   searchWorkflows,
@@ -139,6 +140,9 @@ function WorkflowsDialogBody({
           Some jobs set their result names while they run, so those names appear once they report on main:
           {' '}{view.runtimeNamed.join('; ')}.
         </p>
+      )}
+      {checks.value?.incomplete && (
+        <p className="leading-5 text-warning-strong">{GITHUB_CHECKS_INCOMPLETE}</p>
       )}
       {checks.error && (
         <p className="leading-5 text-danger-strong" role="alert">

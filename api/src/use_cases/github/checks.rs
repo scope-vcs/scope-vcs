@@ -1,7 +1,12 @@
-use crate::{error::ApiError, state::AppState, vcs::github_export};
+use crate::{
+    error::ApiError,
+    runtime_budgets::{CheckListPermit, RuntimePermit},
+    state::AppState,
+    vcs::github_export::{self, MainWorkflowFiles},
+};
 use scope_domain::{
     github::check_catalog::{
-        GitHubCheckCatalog, GitHubCheckSources, GitHubWorkflowFile, WorkflowValue,
+        GitHubCheckCatalog, GitHubCheckSources, GitHubWorkflowFile, WorkflowUnread, WorkflowValue,
         github_check_catalog,
     },
     github::connection::GitHubConnection,
@@ -9,26 +14,28 @@ use scope_domain::{
         GitHubConnectionTestResult, GitHubInstallationState, GitHubRepositoryFacts,
         test_github_connection,
     },
-    repository::RepoRecord,
     requests::GitHubBranch,
 };
 use std::collections::HashMap;
 use yaml_rust2::{
     Yaml, YamlLoader,
-    parser::{Event, Parser},
+    parser::{Event, Parser, Tag},
+    scanner::ScanError,
 };
 
 const MAX_WORKFLOW_BYTES: u64 = 512 * 1024;
 const MAX_WORKFLOW_NODES: usize = 100_000;
 const MAX_WORKFLOW_EXPANDED_BYTES: usize = 4 * 1024 * 1024;
 const MAX_WORKFLOW_NESTING: usize = 64;
-const LARGEST_WORKFLOWS_READ: usize = 8;
+const LARGEST_WORKFLOWS_READ: usize = 4;
+const MAX_YAML_ERROR_CHARS: usize = 200;
 const TOO_MANY_VALUES: &str = "The file expands to more values than Scope reads.";
 
 pub(crate) async fn read_github_check_catalog(
     state: &AppState,
     connection: &GitHubConnection,
-) -> Result<GitHubCheckCatalog, ApiError> {
+    user_id: &str,
+) -> Result<(GitHubCheckCatalog, RuntimePermit), ApiError> {
     let app = state.github_app()?;
     let installation_id = connection.installation_id;
     let full_name = &connection.github_full_name;
@@ -51,8 +58,7 @@ pub(crate) async fn read_github_check_catalog(
             .await;
         Some((oid, runs))
     };
-    let (workflow_files, branch, workflow_states, runs_on_known_main) = tokio::try_join!(
-        main_workflow_files(state, record.as_ref()),
+    let (branch, workflow_states, runs_on_known_main) = tokio::try_join!(
         app.branch_checks(installation_id, full_name, &main),
         app.workflow_states(installation_id, full_name),
         async { Ok(runs_on_known_main.await) },
@@ -70,59 +76,76 @@ pub(crate) async fn read_github_check_catalog(
         .into_iter()
         .map(|run| run.name)
         .collect();
-    Ok(github_check_catalog(GitHubCheckSources {
-        workflow_files,
-        workflow_states,
-        required_on_github: branch.map(|branch| branch.required).unwrap_or_default(),
-        reported_on_main,
-        opens_pull_requests: connection.review_bots.open_pull_requests,
-    }))
+    let required_on_github = branch.map(|branch| branch.required).unwrap_or_default();
+    let opens_pull_requests = connection.review_bots.open_pull_requests;
+    let permit = state.runtime_budgets.admit_check_list(user_id).await?;
+    let on_main = match &record {
+        Some(record) => {
+            github_export::main_workflow_files(state, record, MAX_WORKFLOW_BYTES).await?
+        }
+        None => MainWorkflowFiles::default(),
+    };
+    tokio::task::spawn_blocking(move || {
+        let CheckListPermit { making, until_sent } = permit;
+        let catalog = github_check_catalog(GitHubCheckSources {
+            workflow_files: read_workflows(on_main.read),
+            workflow_files_left_out: on_main.left_out,
+            workflow_states,
+            required_on_github,
+            reported_on_main,
+            opens_pull_requests,
+        });
+        drop(making);
+        (catalog, until_sent)
+    })
+    .await
+    .map_err(ApiError::internal)
 }
 
-async fn main_workflow_files(
-    state: &AppState,
-    record: Option<&RepoRecord>,
-) -> Result<Vec<GitHubWorkflowFile>, ApiError> {
-    let Some(record) = record else {
-        return Ok(Vec::new());
-    };
-    let files = github_export::main_workflow_files(state, record, MAX_WORKFLOW_BYTES).await?;
+fn read_workflows(files: Vec<(String, Result<Vec<u8>, u64>)>) -> Vec<GitHubWorkflowFile> {
     let mut read = ExpandedSize::default();
-    Ok(files
+    files
         .into_iter()
         .map(|(path, content)| GitHubWorkflowFile {
             document: content
-                .map_err(|_| "The file is larger than 512 KiB.".to_string())
+                .map_err(|_| by_scope("The file is larger than 512 KiB."))
                 .and_then(|bytes| parse_workflow(&bytes, &mut read)),
             path,
         })
-        .collect())
+        .collect()
 }
 
-fn parse_workflow(bytes: &[u8], read: &mut ExpandedSize) -> Result<WorkflowValue, String> {
-    let text = std::str::from_utf8(bytes).map_err(|_| "The file is not UTF-8 text.".to_string())?;
-    let size = expanded_size(text)?;
-    let read_with_file = read.plus(size);
-    if !read_with_file.within_budget(LARGEST_WORKFLOWS_READ) {
-        return Err(TOO_MANY_VALUES.to_string());
+fn yaml_error(error: ScanError) -> WorkflowUnread {
+    let error = error.to_string();
+    WorkflowUnread::ByGitHub(error.chars().take(MAX_YAML_ERROR_CHARS).collect())
+}
+
+fn by_github(error: &str) -> WorkflowUnread {
+    WorkflowUnread::ByGitHub(error.to_string())
+}
+
+fn by_scope(error: &str) -> WorkflowUnread {
+    WorkflowUnread::ByScope(error.to_string())
+}
+
+fn parse_workflow(bytes: &[u8], read: &mut ExpandedSize) -> Result<WorkflowValue, WorkflowUnread> {
+    let text = std::str::from_utf8(bytes).map_err(|_| by_github("The file is not UTF-8 text."))?;
+    let too_many_values = || by_scope(TOO_MANY_VALUES);
+    if !read.within_budget(LARGEST_WORKFLOWS_READ) {
+        return Err(too_many_values());
     }
-    *read = read_with_file;
-    let documents = YamlLoader::load_from_str(text).map_err(|error| error.to_string())?;
+    let mut nodes = ExpandedNodes::default();
+    let counted = nodes.read_all(text);
+    *read = read.plus(nodes.expanded());
+    counted?;
+    if !read.within_budget(LARGEST_WORKFLOWS_READ) {
+        return Err(too_many_values());
+    }
+    let documents = YamlLoader::load_from_str(text).map_err(yaml_error)?;
     documents
         .into_iter()
         .next()
         .map_or(Ok(WorkflowValue::Null), workflow_value)
-}
-
-fn expanded_size(text: &str) -> Result<ExpandedSize, String> {
-    let mut nodes = ExpandedNodes::default();
-    let mut parser = Parser::new_from_str(text);
-    loop {
-        match parser.next_token().map_err(|error| error.to_string())? {
-            (Event::StreamEnd, _) => return Ok(nodes.total),
-            (event, _) => nodes.read(event)?,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -146,6 +169,14 @@ impl ExpandedSize {
             nodes: 1,
             bytes: 0,
             nesting: 1,
+        }
+    }
+
+    fn tagged(self, tag: Option<Tag>) -> Self {
+        let bytes = tag.map_or(0, |tag| tag.handle.len() + tag.suffix.len());
+        Self {
+            bytes: self.bytes.saturating_add(bytes),
+            ..self
         }
     }
 
@@ -178,25 +209,41 @@ struct ExpandedNodes {
 }
 
 impl ExpandedNodes {
-    fn add(&mut self, size: ExpandedSize) -> Result<(), String> {
+    fn add(&mut self, size: ExpandedSize) -> Result<(), WorkflowUnread> {
         self.check_nesting(size)?;
         match self.open.last_mut() {
             Some((_, open)) => *open = open.holding(size),
             None => self.total = self.total.plus(size),
         }
-        let expanded = self
-            .open
+        self.check_size()
+    }
+
+    fn read_all(&mut self, text: &str) -> Result<(), WorkflowUnread> {
+        let mut parser = Parser::new_from_str(text);
+        loop {
+            match parser.next_token().map_err(yaml_error)? {
+                (Event::StreamEnd, _) => return Ok(()),
+                (event, _) => self.read(event)?,
+            }
+        }
+    }
+
+    fn expanded(&self) -> ExpandedSize {
+        self.open
             .iter()
-            .fold(self.total, |expanded, (_, open)| expanded.plus(*open));
-        if !expanded.within_budget(1) {
-            return Err(TOO_MANY_VALUES.to_string());
+            .fold(self.total, |expanded, (_, open)| expanded.plus(*open))
+    }
+
+    fn check_size(&self) -> Result<(), WorkflowUnread> {
+        if !self.expanded().within_budget(1) {
+            return Err(by_scope(TOO_MANY_VALUES));
         }
         Ok(())
     }
 
-    fn check_nesting(&self, size: ExpandedSize) -> Result<(), String> {
+    fn check_nesting(&self, size: ExpandedSize) -> Result<(), WorkflowUnread> {
         if self.open.len() + size.nesting > MAX_WORKFLOW_NESTING {
-            return Err("The file nests values deeper than Scope reads.".to_string());
+            return Err(by_scope("The file nests values deeper than Scope reads."));
         }
         Ok(())
     }
@@ -208,10 +255,10 @@ impl ExpandedNodes {
         }
     }
 
-    fn read(&mut self, event: Event) -> Result<(), String> {
+    fn read(&mut self, event: Event) -> Result<(), WorkflowUnread> {
         match event {
-            Event::Scalar(text, _, anchor, _) => {
-                let size = ExpandedSize::scalar(&text);
+            Event::Scalar(text, _, anchor, tag) => {
+                let size = ExpandedSize::scalar(&text).tagged(tag);
                 self.remember(anchor, size);
                 self.add(size)
             }
@@ -222,10 +269,11 @@ impl ExpandedNodes {
                     ..size
                 })
             }
-            Event::SequenceStart(anchor, _) | Event::MappingStart(anchor, _) => {
-                self.check_nesting(ExpandedSize::list())?;
-                self.open.push((anchor, ExpandedSize::list()));
-                Ok(())
+            Event::SequenceStart(anchor, tag) | Event::MappingStart(anchor, tag) => {
+                let list = ExpandedSize::list().tagged(tag);
+                self.check_nesting(list)?;
+                self.open.push((anchor, list));
+                self.check_size()
             }
             Event::SequenceEnd | Event::MappingEnd => match self.open.pop() {
                 Some((anchor, size)) => {
@@ -243,7 +291,7 @@ impl ExpandedNodes {
     }
 }
 
-fn workflow_value(yaml: Yaml) -> Result<WorkflowValue, String> {
+fn workflow_value(yaml: Yaml) -> Result<WorkflowValue, WorkflowUnread> {
     Ok(match yaml {
         Yaml::Null => WorkflowValue::Null,
         Yaml::Boolean(value) => WorkflowValue::Bool(value),
@@ -262,22 +310,22 @@ fn workflow_value(yaml: Yaml) -> Result<WorkflowValue, String> {
             entries
                 .into_iter()
                 .map(|(key, value)| Ok((mapping_key(key)?, workflow_value(value)?)))
-                .collect::<Result<_, String>>()?,
+                .collect::<Result<_, WorkflowUnread>>()?,
         ),
         Yaml::Alias(_) | Yaml::BadValue => {
-            return Err("The file has a value GitHub cannot read.".to_string());
+            return Err(by_github("The file has a value GitHub cannot read."));
         }
     })
 }
 
-fn mapping_key(key: Yaml) -> Result<String, String> {
+fn mapping_key(key: Yaml) -> Result<String, WorkflowUnread> {
     match key {
         Yaml::String(key) | Yaml::Real(key) => Ok(key),
         Yaml::Integer(key) => Ok(key.to_string()),
         Yaml::Boolean(key) => Ok(key.to_string()),
         Yaml::Null => Ok("null".to_string()),
         Yaml::Array(_) | Yaml::Hash(_) | Yaml::Alias(_) | Yaml::BadValue => {
-            Err("The file uses a mapping key GitHub cannot read.".to_string())
+            Err(by_github("The file uses a mapping key GitHub cannot read."))
         }
     }
 }
@@ -313,7 +361,7 @@ mod tests {
         format!("{}{value}{}", "[".repeat(levels), "]".repeat(levels))
     }
 
-    fn read(text: &str) -> Result<WorkflowValue, String> {
+    fn read(text: &str) -> Result<WorkflowValue, WorkflowUnread> {
         parse_workflow(text.as_bytes(), &mut ExpandedSize::default())
     }
 
@@ -321,7 +369,7 @@ mod tests {
     fn workflow_files_have_a_nesting_limit() {
         assert!(read(&nested(MAX_WORKFLOW_NESTING, "a")).is_ok());
         let too_deep = read(&nested(MAX_WORKFLOW_NESTING + 1, "a")).unwrap_err();
-        assert!(too_deep.contains("deeper"), "{too_deep}");
+        assert!(matches!(&too_deep, WorkflowUnread::ByScope(error) if error.contains("deeper")));
 
         let half = MAX_WORKFLOW_NESTING / 2;
         let through_alias = |levels: usize| {
@@ -333,15 +381,45 @@ mod tests {
     }
 
     #[test]
+    fn a_reading_error_never_repeats_a_long_file() {
+        let key = "k".repeat(10_000);
+        let error = read(&format!("? {key}\n: a\n? {key}\n: b\n")).unwrap_err();
+        let WorkflowUnread::ByGitHub(error) = error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(error.chars().count(), MAX_YAML_ERROR_CHARS);
+    }
+
+    #[test]
+    fn everything_the_reader_copies_counts_towards_the_size_of_a_file() {
+        let size = |text: &str| {
+            let mut size = ExpandedSize::default();
+            parse_workflow(text.as_bytes(), &mut size).unwrap();
+            size.bytes
+        };
+        for value in ["a", "[a]", "{a: a}"] {
+            let tagged = |tag: &str| format!("%TAG ! tag:{tag}\n---\n[!x {value}, !x {value}]\n");
+            let longer = "a".repeat(100);
+            assert_eq!(
+                size(&tagged(&longer)) - size(&tagged("a")),
+                2 * 99,
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
     fn the_workflow_files_of_a_project_share_a_size_limit() {
         let mut size = ExpandedSize {
             nodes: LARGEST_WORKFLOWS_READ * MAX_WORKFLOW_NODES - 3,
             ..ExpandedSize::default()
         };
         assert!(parse_workflow(b"[a, b]", &mut size).is_ok());
+        assert!(parse_workflow(b"[a, b", &mut size).is_err());
+        assert_eq!(size.nodes, LARGEST_WORKFLOWS_READ * MAX_WORKFLOW_NODES + 3);
         assert_eq!(
             parse_workflow(b"[a, b]", &mut size),
-            Err(TOO_MANY_VALUES.to_string())
+            Err(by_scope(TOO_MANY_VALUES))
         );
     }
 }

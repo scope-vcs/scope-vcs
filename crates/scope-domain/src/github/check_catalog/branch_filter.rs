@@ -1,5 +1,8 @@
 use super::WorkflowValue;
 
+const LONGEST_PATTERN_READ: usize = 1_000;
+const STEPS_PER_PATTERN_BYTE: usize = 8;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Repeat {
     Once,
@@ -41,6 +44,16 @@ pub(super) fn filter_values(value: &WorkflowValue) -> Vec<String> {
             .collect(),
         None => value.scalar_text().into_iter().collect(),
     }
+}
+
+pub(super) fn steps(filter: &WorkflowValue) -> usize {
+    filter_values(filter)
+        .iter()
+        .map(|pattern| match pattern.len() {
+            0..=LONGEST_PATTERN_READ => (pattern.len() + 1) * STEPS_PER_PATTERN_BYTE,
+            _ => usize::MAX,
+        })
+        .fold(0, usize::saturating_add)
 }
 
 pub(super) fn includes(filter: &WorkflowValue, branch: &str) -> bool {

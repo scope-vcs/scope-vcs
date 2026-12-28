@@ -16,7 +16,7 @@ import { resourceErrorMessage } from '@/lib/use-cached-resource'
 import { Plus, TriangleAlert } from 'lucide-react'
 import { useState } from 'react'
 import { CiLedgerRow, CiStatus } from './repo-ci-ledger'
-import { githubCheckStatus, type GitHubCheckStatus } from './repo-github-checks-model'
+import { GITHUB_CHECKS_INCOMPLETE, githubCheckStatus, type GitHubCheckStatus } from './repo-github-checks-model'
 
 export function RepoRequiredChecks({
   checks,
@@ -190,9 +190,16 @@ function RequiredChecksEditor({
           <p className="py-2.5 leading-5 text-muted-foreground">
             {total > 0
               ? 'No results match.'
-              : checks
+              : checks?.incomplete
+                ? 'No results listed. Enter an exact name.'
+                : checks
                 ? 'No results found. Add a workflow that runs on Scope requests, or enter an exact name.'
                 : 'No results selected.'}
+          </p>
+        )}
+        {checks?.incomplete && (
+          <p className="leading-5 text-warning-strong">
+            {GITHUB_CHECKS_INCOMPLETE}
           </p>
         )}
         <form
@@ -283,7 +290,7 @@ function requiredCheckRows(
     .map((name) => ({
       name,
       selected: selection.names.includes(name),
-      status: checks ? githubCheckStatus(catalog.get(name)) : null,
+      status: checks ? githubCheckStatus(catalog.get(name), checks.incomplete === true) : null,
     }))
   return { rows, total: candidates.length }
 }
@@ -300,6 +307,6 @@ function requiredChecksSummary(saved: string[], checks: GitHubChecksResponse | n
   return {
     first: saved[0] ?? null,
     more: Math.max(0, saved.length - 1),
-    warning: checks !== null && saved.some((name) => githubCheckStatus(catalog.get(name)).tone === 'warning'),
+    warning: checks !== null && saved.some((name) => githubCheckStatus(catalog.get(name), checks.incomplete === true).tone === 'warning'),
   }
 }

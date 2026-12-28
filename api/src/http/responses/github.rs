@@ -49,6 +49,7 @@ pub(crate) fn github_connection_test_response(
 
 pub(crate) fn github_checks_response(catalog: GitHubCheckCatalog) -> GitHubChecksResponse {
     GitHubChecksResponse {
+        incomplete: catalog.incomplete.then_some(true),
         workflows: catalog
             .workflows
             .into_iter()
