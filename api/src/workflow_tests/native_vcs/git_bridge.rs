@@ -5,6 +5,7 @@ mod direct_pushes;
 mod first_push;
 mod full_history;
 mod held_requests;
+mod large_files;
 mod long_gaps;
 mod over_limit;
 mod request_tips;

@@ -12,7 +12,8 @@ use crate::{
         fetch_timing::{self, Phase},
         github_main::GitHubMainRepo,
         http_backend::{
-            ReceivePackRun, git_receive_pack_advertisement, receive_pack, receive_pack_listing,
+            ReceivePackRun, ReceivedPack, git_receive_pack_advertisement, receive_pack,
+            receive_pack_listing,
         },
         run_blocking,
         upload::{
@@ -34,6 +35,9 @@ use axum::{body::Body, extract::Request, response::Response};
 use scope_domain::{requests::RequestBase, views::ViewId};
 use scope_postgres::db::NativeGitCommit;
 
+const TOO_LARGE_TO_UNPACK: &str = "a file in this push unpacks to more than 512 MiB; take it out of every commit you push, then push again";
+const OUT_OF_MEMORY: &str = "out of memory";
+const TOO_MUCH_TO_UNPACK: &str = "this push takes too much memory to unpack; push fewer commits at a time, or take very large files out of every commit, then push again";
 const UPLOAD_RESULT: &str = "application/x-git-upload-pack-result";
 const RECEIVE_REQUEST: &str = "application/x-git-receive-pack-request";
 const RECEIVE_RESULT: &str = "application/x-git-receive-pack-result";
@@ -220,7 +224,7 @@ async fn receive_push(
     .including_selected(state, pusher, selection.as_ref())
     .await?;
     let accepts_shallow = pusher.awaits_first_push() && commands.only_creates(MAIN_GIT_REF);
-    let unpack = async |refs: &RequestRefs, body: Body| {
+    let unpack = async |refs: &RequestRefs, body: Body, one_thread: bool| {
         let wanted = (refs, Some(commands.haves.as_slice()));
         let exported = git_bridge::export_for_push(state, pusher, wanted).await?;
         fetch_timing::phase(Phase::ReceivePack);
@@ -231,26 +235,34 @@ async fn receive_push(
             content_type: input.content_type.clone(),
             remote_user: pusher.user_id(),
             accepts_shallow,
+            one_thread,
         };
         let unpacked = match receive_pack(state, run, body).await? {
-            None => Ok(GitReport::abandoned()),
-            Some(cgi) if !cgi.status.is_success() => Err(cgi.into_response()),
-            Some(cgi) => Ok(native_push::parse_report(&cgi.body).ok_or_else(|| {
-                ApiError::infrastructure_unavailable(
-                    "git receive-pack returned an unreadable report",
-                )
-            })?),
+            ReceivedPack::Abandoned => Ok(GitReport::abandoned("Git could not read the upload")),
+            ReceivedPack::OutOfMemory => Ok(GitReport::abandoned(OUT_OF_MEMORY)),
+            ReceivedPack::TooLarge => Ok(refused(&commands.updates, TOO_LARGE_TO_UNPACK)),
+            ReceivedPack::Answered(cgi) if !cgi.status.is_success() => Err(cgi.into_response()),
+            ReceivedPack::Answered(cgi) => {
+                Ok(native_push::parse_report(&cgi.body).ok_or_else(|| {
+                    ApiError::infrastructure_unavailable(
+                        "git receive-pack returned an unreadable report",
+                    )
+                })?)
+            }
         };
         Ok::<_, ApiError>((exported, unpacked))
     };
     let (saved, body) = SavedPush::of(commands.body, &state.data_dir)?;
-    let (mut exported, mut unpacked) = unpack(&refs, body).await?;
+    let (mut exported, mut unpacked) = unpack(&refs, body, false).await?;
     if unpacked.as_ref().is_ok_and(GitReport::lacks_objects) {
-        tracing::info!("retrying a push beside every request its listing named");
+        tracing::info!("retrying a push on one thread beside every request its listing named");
         drop(exported);
-        (exported, unpacked) = unpack(&refs.with_editable(), saved.replay().await?).await?;
+        (exported, unpacked) = unpack(&refs.with_editable(), saved.replay().await?, true).await?;
     }
     let report = match unpacked {
+        Ok(report) if report.unpack == OUT_OF_MEMORY => {
+            refused(&commands.updates, TOO_MUCH_TO_UNPACK)
+        }
         Ok(report) => report,
         Err(response) => return Ok(response),
     };
@@ -285,6 +297,14 @@ async fn receive_push(
         RECEIVE_RESULT,
         native_push::report_body(commands.client, &report.unpack, &statuses),
     ))
+}
+
+fn refused(updates: &[RefUpdate], reason: &str) -> GitReport {
+    let refused = |update: &RefUpdate| (update.refname.clone(), Err(reason.to_string()));
+    GitReport {
+        unpack: "ok".to_string(),
+        refs: updates.iter().map(refused).collect(),
+    }
 }
 
 async fn settle(
