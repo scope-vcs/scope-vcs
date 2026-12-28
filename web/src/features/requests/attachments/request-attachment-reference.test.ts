@@ -39,3 +39,7 @@ test('content capacity follows Markdown references and ignores code or unused de
   const text = '[photo][image] ![same][IMAGE]\n\n[image]: /request-attachments/one\n[unused]: /request-attachments/two\n\n`![code](/request-attachments/three)`'
   assert.equal(requestAttachmentContentCount(text, []), 1)
 })
+
+test('content capacity finds attachments in deeply nested text', () => {
+  assert.equal(requestAttachmentContentCount(`${'>'.repeat(12_000)} ![deep](/request-attachments/one)`, []), 1)
+})
