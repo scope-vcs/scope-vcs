@@ -1,7 +1,7 @@
 use imara_diff::{Algorithm, Diff, Hunk, Token};
 use std::{iter::once, ops::Range};
 
-const MAX_LOOK_BACK_STEPS: usize = 5_000_000;
+pub(crate) const MAX_LOOK_BACK_STEPS: usize = 5_000_000;
 const MAX_LINES_BETWEEN_MARKERS: usize = 250;
 
 pub(crate) fn repetitive_hunks(
@@ -55,7 +55,7 @@ fn without_common_ends<'a>(
     )
 }
 
-fn look_back_steps(lines: &[Token], other: &[Token], num_tokens: u32) -> usize {
+pub(crate) fn look_back_steps(lines: &[Token], other: &[Token], num_tokens: u32) -> usize {
     let mut occurrences = vec![0_usize; num_tokens as usize];
     for line in other {
         occurrences[line.0 as usize] += 1;
