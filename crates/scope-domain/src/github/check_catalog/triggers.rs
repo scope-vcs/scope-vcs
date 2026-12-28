@@ -31,21 +31,26 @@ pub(super) fn events(document: &WorkflowValue) -> Vec<Event<'_>> {
     }
 }
 
-pub(super) fn steps(events: &[Event<'_>]) -> usize {
-    events
-        .iter()
-        .filter_map(|(_, config)| *config)
-        .flat_map(|config| ["branches", "branches-ignore"].map(|filter| config.get(filter)))
-        .flatten()
-        .map(branch_filter::steps)
-        .fold(0, usize::saturating_add)
-}
-
 pub(super) fn only_reusable(events: &[Event<'_>]) -> bool {
     !events.is_empty() && events.iter().all(|(event, _)| event == "workflow_call")
 }
 
 impl ScopePushes {
+    pub(super) fn filter_steps(&self, events: &[Event<'_>]) -> Option<usize> {
+        events
+            .iter()
+            .filter(|(event, _)| match event.as_str() {
+                "push" => true,
+                "pull_request" => self.opens_pull_requests,
+                _ => false,
+            })
+            .filter_map(|(_, config)| *config)
+            .flat_map(|config| ["branches", "branches-ignore"].map(|filter| config.get(filter)))
+            .flatten()
+            .map(branch_filter::steps)
+            .sum()
+    }
+
     pub(super) fn verdict(&self, events: &[Event<'_>]) -> GitHubCheckRuns {
         let triggered = events
             .iter()

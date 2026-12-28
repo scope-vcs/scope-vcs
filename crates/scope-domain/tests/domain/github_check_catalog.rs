@@ -2,7 +2,7 @@ use scope_domain::github::check_catalog::{
     GITHUB_JOB_CONDITION_MESSAGE, GITHUB_MAIN_PULL_REQUESTS_MESSAGE, GITHUB_PATH_FILTER_MESSAGE,
     GITHUB_PULL_REQUEST_OPENED_ONLY_MESSAGE, GITHUB_PULL_REQUEST_PUSHES_ONLY_MESSAGE,
     GITHUB_STACKED_PULL_REQUESTS_MESSAGE, GitHubCatalogCheck, GitHubCheckCatalog, GitHubCheckRuns,
-    GitHubCheckSources, GitHubWorkflowFile, GitHubWorkflowSummary, WorkflowValue,
+    GitHubCheckSources, GitHubWorkflowFile, GitHubWorkflowSummary, WorkflowUnread, WorkflowValue,
     github_check_catalog,
 };
 use serde::Deserialize;
@@ -331,4 +331,20 @@ fn reusable_calls_stop_past_the_depth_limit() {
     let (deep, deep_runtime) = job_names(uses(1), chain);
     assert!(deep.is_empty());
     assert_eq!(deep_runtime, ["build"]);
+}
+
+#[test]
+fn a_list_missing_any_workflow_is_marked_incomplete() {
+    let listed = || workflow(CI, WorkflowValue::String("push".to_string()), step_job());
+    let mut long_name = listed();
+    long_name.document = Ok(mapping(vec![
+        ("name", WorkflowValue::String("n".repeat(2 * 1024 * 1024))),
+        ("on", WorkflowValue::String("push".to_string())),
+    ]));
+    let mut unread = listed();
+    unread.document = Err(WorkflowUnread::ByScope("too large".to_string()));
+    for (file, incomplete) in [(listed(), false), (long_name, true), (unread, true)] {
+        let catalog = github_check_catalog(sources(vec![file]));
+        assert_eq!(catalog.incomplete, incomplete);
+    }
 }
