@@ -4,6 +4,7 @@ use crate::{
     id::{FileMode, ObjectId, blob_id},
     line_merge::{LineMerge, looks_binary, merge_lines},
     line_room::with_room_for_lines,
+    line_search::MergeWork,
     manifest::ZoneEntry,
 };
 use scope_domain::policy::ScopePath;
@@ -101,6 +102,7 @@ enum ContentMerge {
 
 struct ContentMerger<'a, L> {
     load_blob: L,
+    work: &'a mut MergeWork,
     memo: BTreeMap<[ObjectId; 3], ContentMerge>,
     merged_blobs: &'a mut BTreeMap<ObjectId, Vec<u8>>,
     output_bytes: u64,
@@ -108,9 +110,14 @@ struct ContentMerger<'a, L> {
 }
 
 impl<L: FnMut(&ObjectId) -> Result<Vec<u8>, VcsError>> ContentMerger<'_, L> {
-    fn merge(&mut self, ids: [ObjectId; 3]) -> Result<ContentMerge, VcsError> {
+    fn merge(&mut self, sides: [VersionSide; 3]) -> Result<ContentMerge, VcsError> {
+        let ids = sides.map(|side| side.object_id);
         if let Some(known) = self.memo.get(&ids) {
             return Ok(*known);
+        }
+        let bytes = sides.iter().map(|side| side.size_bytes).sum();
+        if self.work.read_bytes(bytes).is_none() {
+            return Ok(ContentMerge::Conflict);
         }
         let [base, ours, theirs] = ids;
         let base = load_verified(&mut self.load_blob, &base)?;
@@ -123,7 +130,7 @@ impl<L: FnMut(&ObjectId) -> Result<Vec<u8>, VcsError>> ContentMerger<'_, L> {
             ContentMerge::Binary
         } else {
             match with_room_for_lines(&[&base, &ours, &theirs], || {
-                merge_lines(&base, &ours, &theirs)
+                merge_lines(&base, &ours, &theirs, self.work)
             })? {
                 LineMerge::Clean(bytes) => {
                     let object_id = blob_id(&bytes);
@@ -162,6 +169,7 @@ pub fn merge_zone_deltas<H: MainHistory + ?Sized>(
     history: &H,
     req_ops: &[DeltaOp],
     max_output_bytes: u64,
+    work: &mut MergeWork,
     load_blob: impl FnMut(&ObjectId) -> Result<Vec<u8>, VcsError>,
 ) -> Result<ZoneMergeOutcome, VcsError> {
     if req_ops
@@ -177,6 +185,7 @@ pub fn merge_zone_deltas<H: MainHistory + ?Sized>(
     let mut merged_blobs = BTreeMap::new();
     let mut merger = ContentMerger {
         load_blob,
+        work,
         memo: BTreeMap::new(),
         merged_blobs: &mut merged_blobs,
         output_bytes: 0,
@@ -273,23 +282,21 @@ impl Sides<'_> {
         if [base.mode, ours.mode, theirs.mode].contains(&FileMode::Symlink) {
             return Ok(Resolution::Conflict(MergeConflictKind::Content));
         }
-        Ok(
-            match merger.merge([base.object_id, ours.object_id, theirs.object_id])? {
-                ContentMerge::Clean {
+        Ok(match merger.merge([base, ours, theirs])? {
+            ContentMerge::Clean {
+                object_id,
+                size_bytes,
+            } => Resolution::Apply(
+                VersionSide {
+                    mode,
                     object_id,
                     size_bytes,
-                } => Resolution::Apply(
-                    VersionSide {
-                        mode,
-                        object_id,
-                        size_bytes,
-                    }
-                    .upsert(self.path),
-                ),
-                ContentMerge::Binary => Resolution::Conflict(MergeConflictKind::Binary),
-                ContentMerge::Conflict => Resolution::Conflict(MergeConflictKind::Content),
-            },
-        )
+                }
+                .upsert(self.path),
+            ),
+            ContentMerge::Binary => Resolution::Conflict(MergeConflictKind::Binary),
+            ContentMerge::Conflict => Resolution::Conflict(MergeConflictKind::Content),
+        })
     }
 }
 

@@ -1,5 +1,8 @@
-use crate::repetitive_diff::MAX_LOOK_BACK_STEPS;
-use imara_diff::{Algorithm, Diff, Hunk, Token};
+use crate::{
+    line_search::{MergeWork, changed_lines},
+    repetitive_diff::MAX_LOOK_BACK_STEPS,
+};
+use imara_diff::{Hunk, Token};
 use std::{iter::once, ops::Range};
 
 const MAX_REPEATS_OF_AN_ANCHOR: usize = 63;
@@ -8,21 +11,23 @@ pub(crate) fn settled_hunks(
     base: &[Token],
     sides: [&[Token]; 2],
     num_tokens: u32,
-) -> [Vec<Hunk>; 2] {
+    work: &mut MergeWork,
+) -> Option<[Vec<Hunk>; 2]> {
     let compare = if sides
         .iter()
         .any(|side| whole_files_are_slow_to_compare(base, side, num_tokens))
     {
-        compare_between_common_ends
+        changed_lines
     } else {
         compare_whole_files
     };
-    sides.map(|side| {
-        let (mut removed, mut added) = compare(base, side, num_tokens);
+    let mut settled = |side| {
+        let (mut removed, mut added) = compare(base, side, num_tokens, work)?;
         settle(base, &mut removed, &added);
         settle(side, &mut added, &removed);
-        hunks(&removed, &added)
-    })
+        Some(hunks(&removed, &added))
+    };
+    Some([settled(sides[0])?, settled(sides[1])?])
 }
 
 fn whole_files_are_slow_to_compare(base: &[Token], side: &[Token], num_tokens: u32) -> bool {
@@ -39,40 +44,29 @@ fn whole_files_are_slow_to_compare(base: &[Token], side: &[Token], num_tokens: u
     })
 }
 
-fn compare_whole_files(base: &[Token], side: &[Token], num_tokens: u32) -> (Vec<bool>, Vec<bool>) {
+fn compare_whole_files(
+    base: &[Token],
+    side: &[Token],
+    num_tokens: u32,
+    work: &mut MergeWork,
+) -> Option<(Vec<bool>, Vec<bool>)> {
     let with_own_ends = |lines: &[Token], end: u32| {
         once(Token(end))
             .chain(lines.iter().copied())
             .chain(once(Token(end + 1)))
             .collect::<Vec<_>>()
     };
-    let (mut removed, mut added) = compare_between_common_ends(
+    let (mut removed, mut added) = changed_lines(
         &with_own_ends(base, num_tokens),
         &with_own_ends(side, num_tokens + 2),
         num_tokens + 4,
-    );
+        work,
+    )?;
     for changed in [&mut removed, &mut added] {
         changed.pop();
         changed.remove(0);
     }
-    (removed, added)
-}
-
-fn compare_between_common_ends(
-    base: &[Token],
-    side: &[Token],
-    num_tokens: u32,
-) -> (Vec<bool>, Vec<bool>) {
-    let mut diff = Diff::default();
-    diff.compute_with(Algorithm::Histogram, base, side, num_tokens);
-    (
-        (0..base.len() as u32)
-            .map(|line| diff.is_removed(line))
-            .collect(),
-        (0..side.len() as u32)
-            .map(|line| diff.is_added(line))
-            .collect(),
-    )
+    Some((removed, added))
 }
 
 fn settle(lines: &[Token], changed: &mut [bool], opposite: &[impl Copy + Into<bool>]) {

@@ -1,4 +1,6 @@
-use crate::{repetitive_diff::repetitive_hunks, settled_diff::settled_hunks};
+use crate::{
+    line_search::MergeWork, repetitive_diff::repetitive_hunks, settled_diff::settled_hunks,
+};
 use imara_diff::{Algorithm, Diff, Hunk, Interner, Token, TokenSource};
 use std::ops::Range;
 
@@ -73,14 +75,61 @@ pub fn line_changes(before: &[u8], after: &[u8]) -> Option<(u64, u64)> {
     .ok()
 }
 
-pub(crate) fn merge_lines(base: &[u8], ours: &[u8], theirs: &[u8]) -> LineMerge {
+fn only_hunks_differ(base: &[Token], side: &[Token], hunks: &[Hunk]) -> bool {
+    let (mut before, mut after) = (0, 0);
+    let end = Hunk {
+        before: base.len() as u32..base.len() as u32,
+        after: side.len() as u32..side.len() as u32,
+    };
+    hunks.iter().chain([&end]).all(|hunk| {
+        let kept = base.get(before..hunk.before.start as usize);
+        let same = side.get(after..hunk.after.start as usize);
+        (before, after) = (hunk.before.end as usize, hunk.after.end as usize);
+        kept.is_some() && kept == same
+    })
+}
+
+pub(crate) fn merge_lines(
+    base: &[u8],
+    ours: &[u8],
+    theirs: &[u8],
+    work: &mut MergeWork,
+) -> LineMerge {
+    let lines = [base, ours, theirs]
+        .iter()
+        .map(|file| 1 + file.iter().filter(|byte| **byte == b'\n').count())
+        .sum();
+    if work.read_lines(lines).is_none() {
+        return LineMerge::Conflict;
+    }
     let mut interner = Interner::new(base.len() / 32 + ours.len() / 32 + theirs.len() / 32 + 16);
     let base_tokens = intern_lines(&mut interner, base);
     let ours_tokens = intern_lines(&mut interner, ours);
     let theirs_tokens = intern_lines(&mut interner, theirs);
-    let num_tokens = interner.num_tokens();
-    let [ours_hunks, theirs_hunks] =
-        settled_hunks(&base_tokens, [&ours_tokens, &theirs_tokens], num_tokens);
+    let sides = [&ours_tokens[..], &theirs_tokens];
+    let hunks = work.for_file(lines, |work| {
+        settled_hunks(&base_tokens, sides, interner.num_tokens(), work)
+    });
+    let Some(merged) = hunks.and_then(|hunks| merge_hunks(&base_tokens, sides, hunks)) else {
+        return LineMerge::Conflict;
+    };
+    let mut bytes = Vec::with_capacity(ours.len().max(theirs.len()));
+    for token in merged {
+        bytes.extend_from_slice(interner[token]);
+    }
+    LineMerge::Clean(bytes)
+}
+
+fn merge_hunks(
+    base_tokens: &[Token],
+    [ours_tokens, theirs_tokens]: [&[Token]; 2],
+    [ours_hunks, theirs_hunks]: [Vec<Hunk>; 2],
+) -> Option<Vec<Token>> {
+    if !only_hunks_differ(base_tokens, ours_tokens, &ours_hunks)
+        || !only_hunks_differ(base_tokens, theirs_tokens, &theirs_hunks)
+    {
+        return None;
+    }
 
     let mut merged: Vec<Token> = Vec::with_capacity(base_tokens.len().max(ours_tokens.len()));
     let (mut next_ours, mut next_theirs, mut base_pos) = (0, 0, 0_u32);
@@ -104,7 +153,7 @@ pub(crate) fn merge_lines(base: &[u8], ours: &[u8], theirs: &[u8]) -> LineMerge 
                 let left = &ours_tokens[ours_range.start as usize..ours_range.end as usize];
                 let right = &theirs_tokens[theirs_range.start as usize..theirs_range.end as usize];
                 if left != right {
-                    return LineMerge::Conflict;
+                    return None;
                 }
                 left
             }
@@ -116,9 +165,37 @@ pub(crate) fn merge_lines(base: &[u8], ours: &[u8], theirs: &[u8]) -> LineMerge 
         base_pos = end;
     }
     merged.extend_from_slice(&base_tokens[base_pos as usize..]);
-    let mut bytes = Vec::with_capacity(ours.len().max(theirs.len()));
-    for token in merged {
-        bytes.extend_from_slice(interner[token]);
+    Some(merged)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lines_kept_by_both_sides_are_compared_again() {
+        let lines = |lines: [u32; 4]| lines.map(Token);
+        let (base, side) = (lines([1, 2, 3, 4]), lines([1, 9, 3, 4]));
+        let differ = |before: Range<u32>, after: Range<u32>| {
+            only_hunks_differ(&base, &side, &[Hunk { before, after }])
+        };
+        assert!(differ(1..2, 1..2));
+        assert!(differ(0..4, 0..4));
+        assert!(!only_hunks_differ(&base, &side, &[]));
+        assert!(!differ(2..3, 2..3));
+        assert!(!differ(1..2, 1..3));
+        assert!(!differ(1..5, 1..5));
+
+        let merge = |hunks| merge_hunks(&base, [&side, &lines([1, 2, 3, 8])], hunks);
+        let changed = |line: u32| {
+            vec![Hunk {
+                before: line..line + 1,
+                after: line..line + 1,
+            }]
+        };
+        let merged = Some(lines([1, 9, 3, 8]).to_vec());
+        assert_eq!(merge([changed(1), changed(3)]), merged);
+        assert_eq!(merge([vec![], changed(3)]), None);
+        assert_eq!(merge([changed(1), vec![]]), None);
     }
-    LineMerge::Clean(bytes)
 }

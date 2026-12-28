@@ -21,7 +21,7 @@ use scope_postgres::db::{
     NativeZoneHead, NativeZoneSeqs,
 };
 use scope_vcs::{
-    DeltaOp, FileMode, MainHistory, MergeConflict, ObjectId, VcsError, VersionSide,
+    DeltaOp, FileMode, MainHistory, MergeConflict, MergeWork, ObjectId, VcsError, VersionSide,
     merge_zone_deltas,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -173,13 +173,14 @@ fn merge_plans(
     plans: Vec<ZonePlan>,
     blobs: &BTreeMap<ObjectId, Vec<u8>>,
 ) -> Result<BTreeMap<ZoneId, ZoneMerge>, ApiError> {
-    merge_plans_with_limit(plans, blobs, MAX_MERGE_OUTPUT_BYTES)
+    merge_plans_within(plans, blobs, MAX_MERGE_OUTPUT_BYTES, MergeWork::default())
 }
 
-fn merge_plans_with_limit(
+fn merge_plans_within(
     plans: Vec<ZonePlan>,
     blobs: &BTreeMap<ObjectId, Vec<u8>>,
     max_output_bytes: u64,
+    mut work: MergeWork,
 ) -> Result<BTreeMap<ZoneId, ZoneMerge>, ApiError> {
     let mut remaining_output_bytes = max_output_bytes;
     let mut merges = BTreeMap::new();
@@ -189,6 +190,7 @@ fn merge_plans_with_limit(
             &plan.history,
             &plan.ops,
             remaining_output_bytes,
+            &mut work,
             |id| blobs.get(id).cloned().ok_or(VcsError::MissingObject(*id)),
         )
         .map_err(merge_error)?;
