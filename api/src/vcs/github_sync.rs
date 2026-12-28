@@ -10,6 +10,7 @@ use crate::{
     error::ApiError,
     git::github_main::{GitHubCommit, GitHubMainRepo, TreeMerge},
     github::push::{GITHUB_MAIN_REF, GitHubFetchFailure, GitHubPushRemote, MAX_MAIN_FETCH_BYTES},
+    runtime_budgets::GitHubMainSyncTurn,
     state::AppState,
 };
 use scope_domain::{
@@ -292,6 +293,7 @@ impl<'a> GitHubMainSyncer<'a> {
     pub(crate) async fn run(
         &self,
         remote: GitHubPushRemote,
+        turn: &mut GitHubMainSyncTurn,
     ) -> Result<MainSyncOutcome, MainSyncStop> {
         let github_id = self.connection.github_repository_id;
         let target = self.claim().target(NativeAnchorScope::GitHub(github_id));
@@ -306,7 +308,8 @@ impl<'a> GitHubMainSyncer<'a> {
             .map(Known::from);
         let exported = github_export::export_main(self.state, self.record, github_id).await?;
         let scope_is_empty = exported.main_oid().is_none();
-        let Some(fetched) = self.fetch(exported, anchor.as_ref(), remote).await? else {
+        let fetched = self.fetch(exported, anchor.as_ref(), remote);
+        let Some(fetched) = turn.lend_during(fetched).await? else {
             return match (anchor, scope_is_empty) {
                 (Some(_), _) => Err(MainSyncStop::Paused(
                     GITHUB_MAIN_DELETED_MESSAGE.to_string(),

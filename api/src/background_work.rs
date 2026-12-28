@@ -165,7 +165,7 @@ impl BackgroundWork {
     fn start_global_workers(&mut self) {
         use github::{
             check_results::reconcile_github_checks_once, issue_imports::import_due_github_issues,
-            job_logs::read_due_github_job_logs, main_sync::sync_due_github_main,
+            job_logs::read_due_github_job_logs, main_sync,
             pull_requests::run_due_github_pull_requests, pushes,
             review_bot_statuses::reconcile_due_review_bot_statuses,
             review_imports::import_due_github_reviews, run_imports::import_due_github_runs,
@@ -201,11 +201,16 @@ impl BackgroundWork {
             "GitHub pull request pass", 5, GitHubPullRequests => run_due_github_pull_requests;
             "GitHub run import pass", 10, GitHubRunImports => import_due_github_runs;
             "GitHub issue import pass", 10, GitHubIssueImports => import_due_github_issues;
-            "GitHub main sync pass", 15, GitHubMainSyncs => sync_due_github_main;
             "GitHub review import pass", 30, GitHubReviewImports => import_due_github_reviews;
             "GitHub review bot status pass", 30, GitHubReviewBotStatuses =>
                 reconcile_due_review_bot_statuses;
             "GitHub job read pass", 30, GitHubJobReads => retry_github_workflow_job_reads_once;
+        }
+        for _ in 0..main_sync::WORKERS {
+            let wakeup = Some(Wakeup::GitHubMainSyncs);
+            self.after("GitHub main sync pass", 15, wakeup, |state| async move {
+                main_sync::sync_due_github_main(&state, unix_now()?).await
+            });
         }
         let queue = Arc::new(pushes::Queue::default());
         for worker in 0..pushes::WORKERS {

@@ -29,6 +29,7 @@ use scope_domain::{
 use scope_postgres::db::GitHubJobOutcome;
 use scope_product_analytics::EventSource;
 
+pub(crate) const WORKERS: usize = 2;
 const BATCH_SIZE: usize = 2;
 const LEASE_SECS: u64 = 25 * 60;
 const IDLE_RECHECK_SECS: u64 = 15 * 60;
@@ -184,7 +185,8 @@ async fn sync_main(
         })?;
     let token = installation_token(app, connection.installation_id).await?;
     let remote = app.push_remote(&connection.github_full_name, &token);
-    match syncer.run(remote).await? {
+    let mut turn = state.runtime_budgets.github_main_sync_turn().await;
+    match syncer.run(remote, &mut turn).await? {
         MainSyncOutcome::Settled => Ok(()),
         MainSyncOutcome::MoreToBringIn => {
             request_github_main_sync(state, connection.github_repository_id).await?;
