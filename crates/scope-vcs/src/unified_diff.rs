@@ -56,14 +56,14 @@ pub fn unified_diff(path: &str, old: Option<&str>, new: Option<&str>, context: u
         let mut group_end = group_start + 1;
         while group_end < hunks.len()
             && hunks[group_end].before.start - hunks[group_end - 1].before.end
-                <= context.saturating_mul(2)
+                <= context.saturating_mul(2).saturating_add(1)
         {
             group_end += 1;
         }
         let first = &hunks[group_start];
         let last = &hunks[group_end - 1];
-        let leading = first.before.start.min(context);
-        let trailing = (old_lines - last.before.end).min(context);
+        let leading = context_without_hiding_one_line(first.before.start, context);
+        let trailing = context_without_hiding_one_line(old_lines - last.before.end, context);
         let old_start = first.before.start - leading;
         let new_start = first.after.start - leading;
         let old_len = last.before.end + trailing - old_start;
@@ -95,6 +95,14 @@ pub fn unified_diff(path: &str, old: Option<&str>, new: Option<&str>, context: u
         group_start = group_end;
     }
     patch
+}
+
+fn context_without_hiding_one_line(unchanged: u32, context: u32) -> u32 {
+    if unchanged <= context.saturating_add(1) {
+        unchanged
+    } else {
+        context
+    }
 }
 
 fn header_start(start: u32, len: u32) -> u32 {
@@ -161,6 +169,32 @@ mod tests {
             @@ -1,16 +1,16 @@\n line 1\n line 2\n line 3\n line 4\n-line 5\n+line five\n line 6\n line 7\n line 8\n line 9\n line 10\n line 11\n-line 12\n+line twelve\n line 13\n line 14\n line 15\n line 16\n\
             @@ -26,9 +26,9 @@\n line 26\n line 27\n line 28\n line 29\n-line 30\n+line thirty\n line 31\n line 32\n line 33\n line 34\n";
         assert_eq!(patch(Some(&old), Some(&new)), expected);
+    }
+
+    #[test]
+    fn a_single_unchanged_line_is_shown_instead_of_hidden() {
+        let old = numbered(1..32);
+        let changed = |lines: &[u32]| {
+            lines.iter().fold(old.clone(), |text, line| {
+                text.replace(&format!("line {line}\n"), &format!("changed {line}\n"))
+            })
+        };
+        let headers = |lines: &[u32]| {
+            patch(Some(&old), Some(&changed(lines)))
+                .lines()
+                .filter(|line| line.starts_with("@@"))
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(headers(&[6, 16, 26]), ["@@ -1,31 +1,31 @@"]);
+        assert_eq!(
+            headers(&[7, 18, 25]),
+            ["@@ -3,9 +3,9 @@", "@@ -14,16 +14,16 @@"]
+        );
+        let shown = patch(Some(&old), Some(&changed(&[6, 16, 26])));
+        for line in [1, 11, 21, 31] {
+            assert!(shown.contains(&format!("\n line {line}\n")), "{shown}");
+        }
     }
 
     #[test]
