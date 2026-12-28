@@ -9,7 +9,12 @@ use scope_domain::{
 const KEPT_RUN: u64 = 1;
 const EXPIRED_RUN: u64 = 2;
 
-async fn failed_run(state: &AppState, run_id: u64, log: GitHubJobLogState) -> u64 {
+pub(in crate::workflow_tests) async fn failed_run(
+    state: &AppState,
+    repo_id: &str,
+    run_id: u64,
+    log: GitHubJobLogState,
+) -> u64 {
     let repositories = state.metadata.repositories();
     let (now, job_id) = (unix_now(), run_id * 10);
     let run = GitHubWorkflowRun {
@@ -39,11 +44,11 @@ async fn failed_run(state: &AppState, run_id: u64, log: GitHubJobLogState) -> u6
         steps: Vec::new(),
     };
     repositories
-        .save_github_workflow_run(TEST_REPO_ID, GITHUB_REPOSITORY_ID, &run, now)
+        .save_github_workflow_run(repo_id, GITHUB_REPOSITORY_ID, &run, now)
         .await
         .unwrap();
     repositories
-        .save_github_workflow_jobs(TEST_REPO_ID, GITHUB_REPOSITORY_ID, &[failed], now)
+        .save_github_workflow_jobs(repo_id, GITHUB_REPOSITORY_ID, &[failed], now)
         .await
         .unwrap();
     repositories
@@ -55,7 +60,7 @@ async fn failed_run(state: &AppState, run_id: u64, log: GitHubJobLogState) -> u6
         read_at_unix: now,
     };
     repositories
-        .replace_github_jobs_read(TEST_REPO_ID, run_id, None, Some(read))
+        .replace_github_jobs_read(repo_id, run_id, None, Some(read))
         .await
         .unwrap();
     job_id
@@ -76,8 +81,14 @@ async fn a_run_page_is_sent_its_failed_log_unless_it_already_holds_that_log() {
         text: "assertion failed".into(),
         truncated: false,
     });
-    let kept_job = failed_run(&state, KEPT_RUN, kept).await;
-    let expired_job = failed_run(&state, EXPIRED_RUN, GitHubJobLogState::Expired).await;
+    let kept_job = failed_run(&state, TEST_REPO_ID, KEPT_RUN, kept).await;
+    let expired_job = failed_run(
+        &state,
+        TEST_REPO_ID,
+        EXPIRED_RUN,
+        GitHubJobLogState::Expired,
+    )
+    .await;
 
     for held in [None, Some(expired_job)] {
         let log = opening_log(&state, KEPT_RUN, held).await;

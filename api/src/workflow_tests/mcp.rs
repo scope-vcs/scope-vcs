@@ -844,3 +844,125 @@ async fn request_backlog_matches_http_for_filtered_pages_and_view_access() {
     assert_eq!(denied["isError"], true);
     assert!(denied["structuredContent"]["requests"].is_null());
 }
+
+#[tokio::test]
+async fn agents_search_only_visible_builds_and_compare_without_leaking_whole_logs() {
+    use scope_domain::github::workflow_jobs::{GitHubJobLog, GitHubJobLogState};
+    let (mut state, _) = signed_in_app().await;
+    let _fake = github_checks::connect_github(&mut state, &[]).await;
+    let app = router(state.clone());
+    let resource = public_mcp_resource().unwrap();
+    grant(
+        &state,
+        OWNER_AGENT,
+        TEST_CLERK_USER_ID,
+        &["read"],
+        &resource,
+    );
+    grant(&state, OUTSIDER_AGENT, OUTSIDER_ID, &["read"], &resource);
+    let call = async |agent: &str, tool: &str, mut args: Value| {
+        args["repo"] = json!(TEST_REPO_ID);
+        let response = rpc(&app, Some(agent), legacy_call(tool, args)).await;
+        expect_json(response, StatusCode::OK).await["result"].clone()
+    };
+    for run in 1..=18 {
+        let text = if run == 1 {
+            format!(
+                "unrelated output\n{}[x].*\n{}",
+                "界".repeat(210),
+                "[x].*\n".repeat(16)
+            )
+        } else {
+            "no match".to_owned()
+        };
+        let log = GitHubJobLogState::Kept(GitHubJobLog {
+            text,
+            truncated: run == 1,
+        });
+        github_checks::failed_run(&state, TEST_REPO_ID, run, log).await;
+    }
+    github_checks::failed_run(&state, TEST_REPO_ID, 19, GitHubJobLogState::Expired).await;
+    state
+        .metadata
+        .repositories()
+        .queue_github_workflow_job_read(
+            TEST_REPO_ID,
+            fake_github::GITHUB_REPOSITORY_ID,
+            19,
+            unix_now(),
+        )
+        .await
+        .unwrap();
+    let mut other = test_repo(&test_owner_id());
+    other.record.id = "owner/other".into();
+    other.record.name = "other".into();
+    other.record.incarnation_id = "repoi_other".into();
+    replace_test_repo(&state, other).await;
+    github_checks::failed_run(
+        &state,
+        "owner/other",
+        20,
+        GitHubJobLogState::Kept(GitHubJobLog {
+            text: "private [x].*".into(),
+            truncated: false,
+        }),
+    )
+    .await;
+    let compare = json!({"run_id":"19","baseline_run_id":1});
+    let history = json!({"query":"[x].*"});
+    let job = json!({"run_id":"1","job_id":10,"query":"[x].*"});
+    for (tool, args) in [
+        ("ci_runs", json!({})),
+        ("ci_run_compare", compare.clone()),
+        ("ci_log_search", history.clone()),
+        ("ci_log_search", job.clone()),
+    ] {
+        assert_eq!(call(OUTSIDER_AGENT, tool, args).await["isError"], true);
+    }
+    let runs = call(OWNER_AGENT, "ci_runs", json!({"workflow":"ci"})).await;
+    assert_eq!(
+        runs["structuredContent"]["github"]["workflow_runs"][0]["id"],
+        19
+    );
+    let compared = call(OWNER_AGENT, "ci_run_compare", compare).await;
+    assert_eq!(
+        compared["structuredContent"]["current"]["refresh_pending"],
+        true
+    );
+    let jobs = &compared["structuredContent"]["jobs"]["test"];
+    assert_eq!(jobs["current"][0]["job_id"], 190);
+    assert_eq!(jobs["baseline"][0]["job_id"], 10);
+    assert!(!compared.to_string().contains("unrelated output"));
+    let search = async |args| call(OWNER_AGENT, "ci_log_search", args).await;
+    let first = search(json!({"query":"no match"})).await;
+    let cursor = &first["structuredContent"]["next_cursor"];
+    let last = search(json!({"query":"no match","cursor":cursor})).await;
+    assert_eq!(last["structuredContent"]["matches"][0]["run_id"], 2);
+    let found = search(history).await;
+    assert_eq!(found["structuredContent"]["logs_searched"], 18);
+    assert_eq!(found["structuredContent"]["logs_unavailable"], 1);
+    assert_eq!(
+        found["structuredContent"]["matches"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(found["structuredContent"]["truncated_logs"], 1);
+    let hit = &found["structuredContent"]["matches"][0];
+    assert_eq!(hit["job_id"], 10);
+    assert_eq!(hit["match"]["line"], 2);
+    assert!(hit["match"]["text"].as_str().unwrap().ends_with("[x].*"));
+    assert_eq!(hit["match"]["clipped"], true);
+    let mut job = job;
+    let page = search(job.clone()).await;
+    assert_eq!(page["structuredContent"]["truncated"], true);
+    job["cursor"] = page["structuredContent"]["next_cursor"].clone();
+    let last = search(job).await;
+    assert_eq!(last["structuredContent"]["matches"][0]["line"], 18);
+    assert_eq!(last["structuredContent"]["next_cursor"], Value::Null);
+    let wrong = search(json!({"run_id":19,"job_id":10,"query":"[x].*"})).await;
+    assert_eq!(wrong["isError"], true);
+    let expired = search(json!({"run_id":19,"job_id":190,"query":"[x].*"})).await;
+    assert_eq!(expired["structuredContent"]["state"], "expired");
+}

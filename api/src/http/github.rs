@@ -62,8 +62,8 @@ type MaintainerJson<T> = WithBody<GitHubMaintainer, Json<T>>;
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct GitHubWorkflowRunsQuery {
-    workflow: Option<String>,
-    after: Option<String>,
+    pub(crate) workflow: Option<String>,
+    pub(crate) after: Option<String>,
 }
 
 pub(crate) struct GitHubMaintainer {
@@ -488,19 +488,28 @@ pub(crate) async fn get_github_checks(
     }))
 }
 
+pub(crate) async fn run_history_connection(
+    state: &AppState,
+    user_id: &str,
+    owner: &str,
+    repo: &str,
+) -> Result<Option<GitHubConnection>, ApiError> {
+    let context = require_full_view_member(state, user_id, owner, repo).await?;
+    Ok(state
+        .metadata
+        .repositories()
+        .github_connection(&context.record.id)
+        .await?
+        .filter(|_| state.github.is_some()))
+}
+
 pub(crate) async fn get_github_workflow_runs(
     State(state): State<AppState>,
     Path((owner, repo)): RepoPath,
     Query(query): Query<GitHubWorkflowRunsQuery>,
     ScopeUser(user): ScopeUser,
 ) -> Result<Json<GitHubWorkflowRunsResponse>, ApiError> {
-    let context = require_full_view_member(&state, &user.id, &owner, &repo).await?;
-    let repositories = state.metadata.repositories();
-    let connection = repositories
-        .github_connection(&context.record.id)
-        .await?
-        .filter(|_| state.github.is_some());
-    let Some(connection) = connection else {
+    let Some(connection) = run_history_connection(&state, &user.id, &owner, &repo).await? else {
         return Ok(Json(GitHubWorkflowRunsResponse {
             configured: state.github.is_some(),
             github: None,
@@ -512,9 +521,11 @@ pub(crate) async fn get_github_workflow_runs(
         .as_deref()
         .map(parse_workflow_run_cursor)
         .transpose()?;
-    let runs = repositories
+    let runs = state
+        .metadata
+        .repositories()
         .github_workflow_run_page(GitHubWorkflowRunPageQuery {
-            repo_id: &context.record.id,
+            repo_id: &connection.repository_id,
             github_repository_id: connection.github_repository_id,
             workflow_name,
             after,

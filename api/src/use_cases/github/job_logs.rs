@@ -141,7 +141,7 @@ pub(in crate::use_cases) async fn queue_log_of_finished_failure(
     queue(state, &[job.github_job_id], now_unix).await
 }
 
-pub(in crate::use_cases) async fn queue_readable_logs(
+pub(crate) async fn queue_readable_logs(
     state: &AppState,
     jobs: &[GitHubWorkflowJob],
     now_unix: u64,

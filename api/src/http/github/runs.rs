@@ -37,7 +37,11 @@ pub(crate) async fn get_github_workflow_run(
     viewer: Viewer,
 ) -> Result<Json<GitHubWorkflowRunDetailResponse>, ApiError> {
     let OpenedRun { connection, detail } = open_run(&state, &viewer, &owner, &repo, run_id).await?;
-    let jobs = github::workflow_jobs::run_jobs(&state, &connection, &detail, unix_now()?).await?;
+    let now = unix_now()?;
+    let jobs = github::workflow_jobs::run_jobs(&state, &connection, &detail, now).await?;
+    if connection.is_connected() {
+        github::job_logs::queue_readable_logs(&state, &jobs.jobs, now).await?;
+    }
     let opening_job = github_opening_job(&detail.read.run, &jobs.jobs);
     let opening_job_log = match opening_job.filter(|job| job.is_completed()) {
         Some(job)
@@ -109,12 +113,12 @@ fn job_log_response(log: GitHubJobLogRead) -> GitHubWorkflowJobLogResponse {
     }
 }
 
-struct OpenedRun {
-    connection: GitHubConnection,
-    detail: GitHubWorkflowRunDetailRead,
+pub(crate) struct OpenedRun {
+    pub(crate) connection: GitHubConnection,
+    pub(crate) detail: GitHubWorkflowRunDetailRead,
 }
 
-async fn open_run(
+pub(crate) async fn open_run(
     state: &AppState,
     viewer: &Viewer,
     owner: &str,

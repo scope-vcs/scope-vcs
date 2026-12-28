@@ -31,7 +31,7 @@ mod homes;
 #[cfg(test)]
 mod transaction_cancellation_tests;
 pub use github::webhook_deliveries::GitHubWebhookDelivery;
-pub use github::workflow_jobs::GitHubWorkflowJobReadJob;
+pub use github::workflow_jobs::{GitHubLogSearchRow, GitHubWorkflowJobReadJob};
 mod locks;
 mod maintenance;
 #[cfg(test)]
