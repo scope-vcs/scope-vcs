@@ -212,3 +212,9 @@ test('Peaks renders with the owner queue and stays out of other views and local 
     assert.doesNotMatch(other.html, /Weekly merges|2026-11-23/)
   }
 })
+
+test('a long Markdown file is served formatted, and one past the limits as plain text', { timeout: 60_000 }, async () => {
+  const formatted = async () => /<h2 [^>]*id="markdown-part-59"/.test((await visit(null, '/acme/long/code?file=README.md')).html)
+  while (!await formatted()) await delay(100)
+  assert.ok(/<pre[^>]*>.*the last word/s.test((await visit(null, '/acme/heavy/code?file=README.md')).html))
+})

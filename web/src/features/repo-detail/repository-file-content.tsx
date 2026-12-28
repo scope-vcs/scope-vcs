@@ -7,8 +7,6 @@ import {
 } from '@/components/repository-html-renderer'
 import {
   isRepositoryMarkdownPath,
-  REPOSITORY_MARKDOWN_HEADING_PREFIX,
-  resolveRepositoryMarkdownUrl,
   type RepositoryMarkdownContext,
 } from '@/components/repository-markdown'
 import { formatBytes } from '@/lib/format-bytes'
@@ -17,9 +15,10 @@ import { CodeSourceView } from '../code-render/prerendered-code'
 import type { RepoFile } from './repo-file-highlight'
 import { repositoryVersionSearch, type RepositoryVersion } from './repository-version'
 import { cn } from '@/lib/utils'
-import rehypeSlug from 'rehype-slug'
-import { markdownComponents } from '../../components/markdown-components'
+import { markdownComponents } from '../../components/markdown-link'
+import { repositoryMarkdownOptions } from '../../components/repository-markdown-options'
 import { SafeMarkdown } from '../../components/safe-markdown'
+import { DrawnMarkdown, useMarkdownDrawing } from '../markdown/drawn-markdown'
 
 export function RepositoryFileContent({
   file,
@@ -81,6 +80,9 @@ function RepositoryMarkdownRenderer({
   repository: RepositoryMarkdownContext
   source: string
 }) {
+  const shown = useMarkdownDrawing({ repository, source })
+  if (shown === 'plain') return <CodeSourceView highlightedHtml={null} source={source} />
+
   return (
     <article
       className={cn(
@@ -88,13 +90,11 @@ function RepositoryMarkdownRenderer({
         className,
       )}
     >
-      <SafeMarkdown
-        components={markdownComponents('document')}
-        rehypePlugins={[[rehypeSlug, { prefix: REPOSITORY_MARKDOWN_HEADING_PREFIX }]]}
-        urlTransform={(url) => resolveRepositoryMarkdownUrl(url, repository)}
-      >
-        {source}
-      </SafeMarkdown>
+      {shown === 'in place' ? (
+        <SafeMarkdown components={markdownComponents('document')} {...repositoryMarkdownOptions(repository)}>
+          {source}
+        </SafeMarkdown>
+      ) : <DrawnMarkdown drawing={shown} />}
     </article>
   )
 }

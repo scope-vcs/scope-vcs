@@ -28,6 +28,11 @@ const viewerOf = (authorization) => authorization
   ? JSON.parse(Buffer.from(authorization.split('.')[1], 'base64url')).sub
   : null
 
+const README = {
+  long: Array.from({ length: 60 }, (_, part) => `## Part ${part}\n\nText with [a link](other.md) and **more**.`).join('\n\n'),
+  heavy: `${'|'.repeat(121_000)}the last word`,
+}
+
 const OID = 'b'.repeat(40)
 const AT = 1_798_000_000
 const ACTORS = { owner: 'Owner', member: 'Member', limited: 'Member' }
@@ -77,7 +82,7 @@ function answer(viewer, path, query) {
     case 'github/workflow-runs': return { configured: true, github: { actions_url: 'https://example.com/actions', workflow_runs: [], next_cursor: null } }
     case 'github/workflow-names': return { workflows: [] }
     case 'files': return [{ path: '/README.md', oid: OID, tracked: true, label: 'public' }, { path: `/${marked}.ts`, oid: OID, tracked: true, label: 'public' }]
-    case 'files/content': return { path: query.get('path'), oid: OID, label: 'public', size_bytes: 200, content: { kind: 'text', text: `// ${marked} ${HOSTILE}\n` } }
+    case 'files/content': return { path: query.get('path'), oid: OID, label: 'public', size_bytes: 200, content: { kind: 'text', text: README[name] ?? `// ${marked} ${HOSTILE}\n` } }
     case 'languages': return [{ name: 'TypeScript', color: '#2F74C0', bytes: 10 }]
     case 'history': return {
       feed: query.get('feed'), view, repo_id: `acme/${name}`, generation: 'one', head_oid: OID, next_cursor: null,

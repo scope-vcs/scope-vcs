@@ -19,6 +19,7 @@ export default defineConfig(({ mode }) => {
       fs: { allow: [searchForWorkspaceRoot(import.meta.dirname), legalDirectory, path.resolve(import.meta.dirname, '../crates/scope-api-contract/src/themes.json')] },
       port: 3000,
     },
+    worker: { plugins: () => [entitiesWithoutDocument()] },
     environments: {
       client: {
         build: {
@@ -68,6 +69,18 @@ export default defineConfig(({ mode }) => {
     ],
   }
 })
+
+function entitiesWithoutDocument(): Plugin {
+  return {
+    name: 'scope:entities-without-document',
+    enforce: 'pre',
+    async resolveId(source, importer) {
+      if (source !== 'decode-named-character-reference') return
+      const resolved = await this.resolve(source, importer, { skipSelf: true })
+      return resolved?.id.replace(/index\.dom\.js$/, 'index.js')
+    },
+  }
+}
 
 function isLibraryWithoutAppImports(id: string) {
   return id.includes('/node_modules/')

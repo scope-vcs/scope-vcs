@@ -1,11 +1,9 @@
-import { CodeLines } from '@/components/code-lines'
-import { cn } from '@/lib/utils'
-import type { ComponentProps, MouseEvent } from 'react'
+import { CodeLines } from './code-lines'
+import { cn } from '../lib/utils'
+import type { ComponentProps, ComponentType } from 'react'
 import Markdown from 'react-markdown'
-import { useRouter } from '@tanstack/react-router'
-import { markdownClientNavigationHref } from './markdown-link-navigation'
 
-type MarkdownScale = 'compact' | 'document'
+export type MarkdownScale = 'compact' | 'document'
 
 type MarkdownComponents = NonNullable<ComponentProps<typeof Markdown>['components']>
 
@@ -42,17 +40,19 @@ const SCALE_CLASSES = {
   },
 } as const
 
-function buildMarkdownComponents(scale: MarkdownScale) {
+export type MarkdownLinkProps = Omit<ComponentProps<'a'>, 'download'> & { download?: boolean | string }
+
+export function buildMarkdownComponents(scale: MarkdownScale, Link: ComponentType<MarkdownLinkProps>) {
   const classes = SCALE_CLASSES[scale]
   return {
     a: ({ children, className, href, ...props }: ComponentProps<'a'>) =>
-      <MarkdownLink
+      <Link
         className={cn('font-medium text-foreground underline underline-offset-4', classes.a, className)}
         href={href}
         {...props}
       >
         {children}
-      </MarkdownLink>,
+      </Link>,
     blockquote: ({ className, ...props }: ComponentProps<'blockquote'>) => (
       <blockquote className={cn('border-l-2 text-muted-foreground', classes.blockquote, className)} {...props} />
     ),
@@ -120,59 +120,15 @@ function buildMarkdownComponents(scale: MarkdownScale) {
   } satisfies MarkdownComponents
 }
 
-const MARKDOWN_COMPONENTS = {
-  compact: buildMarkdownComponents('compact'),
-  document: buildMarkdownComponents('document'),
-}
-
-export function markdownComponents(scale: MarkdownScale) {
-  return MARKDOWN_COMPONENTS[scale]
-}
-
-function MarkdownLink({
-  children,
-  download,
-  href,
-  onClick,
-  target,
-  ...props
-}: Omit<ComponentProps<'a'>, 'download'> & { download?: boolean | string }) {
-  const router = useRouter()
-
+export function MarkdownAnchor({ children, download, href, onClick, target, ...props }: MarkdownLinkProps) {
   if (!href) return <span className={props.className}>{children}</span>
-
-  const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
-    onClick?.(event)
-    const destination = markdownClientNavigationHref(
-      {
-        altKey: event.altKey,
-        button: event.button,
-        ctrlKey: event.ctrlKey,
-        defaultPrevented: event.defaultPrevented,
-        download,
-        href,
-        metaKey: event.metaKey,
-        shiftKey: event.shiftKey,
-        target,
-      },
-      window.location.href,
-      (pathname) => {
-        const [, , foundRoute] = router.getMatchedRoutes(pathname)
-        return foundRoute !== undefined
-      },
-    )
-    if (!destination) return
-
-    event.preventDefault()
-    void router.navigate({ href: destination })
-  }
 
   return (
     <a
       {...props}
       download={download}
       href={href}
-      onClick={handleClick}
+      onClick={onClick}
       rel={props.rel ?? 'noreferrer'}
       target={target}
     >

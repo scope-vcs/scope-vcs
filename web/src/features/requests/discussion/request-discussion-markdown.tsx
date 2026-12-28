@@ -1,51 +1,20 @@
-import { markdownComponents } from '@/components/markdown-components'
+import { markdownComponents } from '@/components/markdown-link'
 import { SafeMarkdown } from '@/components/safe-markdown'
 import { cn } from '@/lib/utils'
-import { type ComponentProps, type ReactNode, useMemo } from 'react'
+import { useMemo } from 'react'
+import { DrawnMarkdown, useMarkdownDrawing } from '../../markdown/drawn-markdown'
 import { RequestAttachmentMedia } from '../attachments/request-attachment-media'
-import {
-  requestAttachmentIdFromUrl,
-  requestAttachmentIdsInMarkdown,
-} from '../attachments/request-attachment-reference'
+import { requestAttachmentIdsInMarkdown } from '../attachments/request-attachment-reference'
+import { requestMarkdownComponents } from './request-markdown-components'
 
-const compactMarkdownComponents = markdownComponents('compact')
+const defaultRequestMarkdown = createRequestMarkdown(new Set())
 
-function createRequestMarkdownComponents(priorityIds: ReadonlySet<string>) {
-  return {
-    ...compactMarkdownComponents,
-    a: ({ children, href, ...props }: ComponentProps<'a'>) => {
-      const attachmentId = requestAttachmentIdFromUrl(href)
-      return attachmentId
-        ? (
-          <RequestAttachmentMedia
-            attachmentId={attachmentId}
-            label={textOf(children)}
-            priority={priorityIds.has(attachmentId)}
-          />
-        )
-        : compactMarkdownComponents.a({ children, href, ...props })
-    },
-    img: ({ alt, src }: ComponentProps<'img'>) => {
-      const attachmentId = requestAttachmentIdFromUrl(src)
-      return attachmentId ? (
-        <RequestAttachmentMedia
-          attachmentId={attachmentId}
-          label={alt ?? ''}
-          priority={priorityIds.has(attachmentId)}
-        />
-      ) : (
-        <span className="my-3 block border-l-2 border-border pl-3 text-sm italic text-muted-foreground">
-          Image omitted{alt ? `: ${alt}` : ''}
-        </span>
-      )
-    },
-    p: ({ className, ...props }: ComponentProps<'p'>) => (
-      <div className={cn('my-2 text-pretty has-[>.request-attachment:only-child]:inline', className)} {...props} />
-    ),
-  }
+function createRequestMarkdown(priorityIds: ReadonlySet<string>) {
+  const attachment = (id: string, label: string) => (
+    <RequestAttachmentMedia attachmentId={id} label={label} priority={priorityIds.has(id)} />
+  )
+  return { attachment, components: requestMarkdownComponents(markdownComponents('compact'), attachment) }
 }
-
-const defaultRequestMarkdownComponents = createRequestMarkdownComponents(new Set())
 
 export function RequestDiscussionMarkdown({
   className,
@@ -56,31 +25,26 @@ export function RequestDiscussionMarkdown({
   priorityAttachments?: number
   source: string
 }) {
-  const priorityIdsKey = priorityAttachments > 0
-    ? requestAttachmentIdsInMarkdown(source).slice(0, priorityAttachments).join('\n')
-    : ''
-  const components = useMemo(
+  const shown = useMarkdownDrawing({ source })
+  const priorityIdsKey = priorityAttachments === 0 || shown === 'plain' ? '' : (
+    shown === 'in place' ? requestAttachmentIdsInMarkdown(source) : shown.attachments.map(([id]) => id)
+  ).slice(0, priorityAttachments).join('\n')
+  const { attachment, components } = useMemo(
     () => priorityIdsKey
-      ? createRequestMarkdownComponents(new Set(priorityIdsKey.split('\n')))
-      : defaultRequestMarkdownComponents,
+      ? createRequestMarkdown(new Set(priorityIdsKey.split('\n')))
+      : defaultRequestMarkdown,
     [priorityIdsKey],
   )
+  const classes = cn(
+    'min-w-0 text-[15px] leading-6 [overflow-wrap:anywhere] [&>:first-child]:mt-0 [&>:last-child]:mb-0',
+    className,
+  )
 
+  if (shown === 'plain') return <div className={cn(classes, 'whitespace-pre-wrap')}>{source}</div>
+  if (shown !== 'in place') return <DrawnMarkdown attachment={attachment} className={classes} drawing={shown} />
   return (
-    <SafeMarkdown
-      className={cn(
-        'min-w-0 text-[15px] leading-6 [overflow-wrap:anywhere] [&>:first-child]:mt-0 [&>:last-child]:mb-0',
-        className,
-      )}
-      components={components}
-    >
+    <SafeMarkdown className={classes} components={components}>
       {source}
     </SafeMarkdown>
   )
-}
-
-function textOf(node: ReactNode): string {
-  if (typeof node === 'string' || typeof node === 'number') return String(node)
-  if (Array.isArray(node)) return node.map(textOf).join('')
-  return ''
 }

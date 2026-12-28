@@ -216,3 +216,26 @@ test('route loaders and mounted views share the same pending request', async () 
   assert.equal(requests, 1)
 })
 
+
+test('work nobody waits for any more stops only when the last watcher is gone for good', async () => {
+  const store = createCachedResource<Value>({ name: `resource-${resources += 1}`, maxEntries: 4, stopsUnwatched: true })
+  let signal!: AbortSignal
+  const leaveFirst = store.subscribe('text', () => {})
+  const leaveSecond = store.subscribe('text', () => {})
+  void store.ensure('text', '', (nextSignal) => {
+    signal = nextSignal
+    return new Promise(() => {})
+  })
+  await Promise.resolve()
+  leaveFirst()
+  await Promise.resolve()
+  assert.equal(signal.aborted, false)
+  leaveSecond()
+  const leaveAgain = store.subscribe('text', () => {})
+  await Promise.resolve()
+  assert.equal(signal.aborted, false)
+  leaveAgain()
+  await Promise.resolve()
+  assert.equal(signal.aborted, true)
+  assert.equal(store.getSnapshot('text').pending, false)
+})

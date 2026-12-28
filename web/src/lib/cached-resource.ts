@@ -31,6 +31,7 @@ export type CachedResourceStore<T extends object> = ReturnType<typeof createCach
 
 type StoreOptions<T extends object> = BoundedCacheOptions<T> & {
   coalesceInvalidations?: boolean
+  stopsUnwatched?: boolean
   dropsValueOn?: (error: unknown) => boolean
   onHandedOver?: (value: T) => void
 }
@@ -118,7 +119,7 @@ export function createCachedResource<T extends object>({ name, retainAcrossViewe
   return resource
 }
 
-function createStore<T extends object>({ coalesceInvalidations = false, dropsValueOn = () => false, onHandedOver, ...options }: StoreOptions<T>) {
+function createStore<T extends object>({ coalesceInvalidations = false, stopsUnwatched = false, dropsValueOn = () => false, onHandedOver, ...options }: StoreOptions<T>) {
   const weights = new WeakMap<T, number>()
   const weightOfValue = (value: T) => {
     const known = weights.get(value)
@@ -282,6 +283,9 @@ function createStore<T extends object>({ coalesceInvalidations = false, dropsVal
         if (subscribers.size === 0) {
           listeners.delete(identity)
           visible.delete(identity)
+          if (stopsUnwatched) queueMicrotask(() => {
+            if (!listeners.has(identity) && attempts.has(identity)) remove(identity)
+          })
         }
       }
     },

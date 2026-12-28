@@ -1,11 +1,17 @@
 import { TemporaryFailureError } from '@/api/temporary-failure'
 import type { RequestParams } from '@/api/types'
+import { prepareMarkdown } from '@/features/markdown/markdown-drawing-resource'
 import { loadRequestDiscussion, requestDiscussionCacheKey } from '@/features/requests/discussion/request-discussion-cache'
 import type { RequestDiscussionPage } from '@/features/requests/discussion/request-discussion-types'
 import { loadRequestDiscussionPage } from './-request-discussion-actions'
 
-export function loadRequestDiscussionFirstPage(data: RequestParams, discussionId?: string) {
-  return loadRequestDiscussionPage({ data: { ...data, discussion_id: discussionId } })
+export async function loadRequestDiscussionFirstPage(data: RequestParams, discussionId?: string) {
+  const page = await loadRequestDiscussionPage({ data: { ...data, discussion_id: discussionId } })
+  const texts = page?.discussions.flatMap(({ body_markdown, latest_replies }) => [
+    body_markdown, ...latest_replies.map((reply) => reply.body_markdown),
+  ]) ?? []
+  await prepareMarkdown(texts.map((source) => ({ source })))
+  return page
 }
 
 export function loadRequestDiscussionRoute(
