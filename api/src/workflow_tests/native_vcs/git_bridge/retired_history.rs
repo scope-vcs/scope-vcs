@@ -142,3 +142,32 @@ async fn showing_a_file_again_never_brings_back_an_older_request_start() {
     }
     assert_eq!(seen.len(), 2);
 }
+
+#[tokio::test]
+async fn a_merge_after_removing_a_visibility_group_names_the_main_its_page_names() {
+    let native = native().await;
+    set_rules(&native.state, true, &[("/extra.md", "extra")]).await;
+    let bearer = owner();
+    let author = ("private", bearer.as_str());
+    let files: [(&str, &[u8]); 2] = [("/README.md", b"one\n"), ("/extra.md", b"extra\n")];
+    native.push_files("private", &bearer, &files).await;
+    set_rules(&native.state, false, &[]).await;
+    let id = native.start_request_id(&bearer, "after", "private").await;
+    native
+        .revise_files(author, &id, &[("/README.md", b"two\n")])
+        .await;
+    native.submit(&bearer, &id).await;
+    let page = requests::request_uri(&id, "");
+    let current_main = |answer: &serde_json::Value| {
+        let main = &answer["request"]["mergeability"]["current_main_oid"];
+        main.as_str().unwrap().to_string()
+    };
+
+    let before = native.json_ok("GET", &page, &bearer, None).await;
+    let merged = native
+        .json_ok("POST", &requests::request_uri(&id, "/merge"), &bearer, None)
+        .await;
+    let after = native.json_ok("GET", &page, &bearer, None).await;
+    assert_eq!(current_main(&merged), current_main(&after));
+    assert_ne!(current_main(&before), current_main(&after));
+}

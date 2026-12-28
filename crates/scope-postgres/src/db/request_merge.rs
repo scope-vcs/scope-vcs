@@ -4,7 +4,7 @@ use scope_domain::requests::StoppedAutoMergeIntent;
 mod evidence;
 mod native;
 mod steps;
-pub use native::{NativeRequestMergeCommand, NativeRequestMergeMutation};
+pub use native::{MergerView, NativeRequestMergeCommand, NativeRequestMergeMutation};
 use steps::{LockedMerge, MergeClaim, MergeLanding};
 
 #[derive(Clone, Debug)]

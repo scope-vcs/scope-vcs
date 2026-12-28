@@ -5,10 +5,13 @@ use crate::{
     vcs::request_merge::{MergeAttempts, NativeMergeCommand},
 };
 use scope_domain::{
-    repository::{RepoRecord, access::RepositoryAccessContext},
+    repository::RepoRecord,
     requests::{Request, request_actor_role},
 };
-use scope_postgres::{db::ExpectedRequestAutoMerge, error::PostgresError};
+use scope_postgres::{
+    db::{ExpectedRequestAutoMerge, MergerView},
+    error::PostgresError,
+};
 use scope_product_analytics::{EventSource, ProductEvent, ProductOperation, RequestMergeMode};
 
 mod gate;
@@ -36,8 +39,7 @@ impl MergeRequestCommand {
 }
 
 pub(crate) struct MergeRequestResult {
-    pub(crate) main_oid: Option<String>,
-    pub(crate) repo: RepositoryAccessContext,
+    pub(crate) merger: MergerView,
     pub(crate) actor_user_id: String,
     pub(crate) request: Request,
 }
@@ -138,7 +140,7 @@ async fn merge_authorized(
     .with_source(command.source);
     let merged_event_id = crate::persistence::generate_prefixed_id("event_request_merged")
         .map_err(RequestMergeFailure::Other)?;
-    let merged = crate::vcs::request_merge::merge_request(
+    let (request, merger) = crate::vcs::request_merge::merge_request(
         state,
         &context,
         NativeMergeCommand {
@@ -151,31 +153,8 @@ async fn merge_authorized(
         attempts,
     )
     .await?;
-    merged_result(state, command, merged)
-        .await
-        .map_err(|failure| RequestMergeFailure::Settled(failure.into_api_error()))
-}
-
-async fn merged_result(
-    state: &AppState,
-    command: &MergeRequestCommand,
-    request: Request,
-) -> Result<MergeRequestResult, RequestMergeFailure> {
-    let reader = crate::http::extract::find_read_access(
-        state,
-        &command.owner,
-        &command.repo_name,
-        Some(&command.actor_user_id),
-    )
-    .await?;
-    let main_oid = state
-        .metadata
-        .repositories()
-        .repository_main_oid(&reader)
-        .await?;
     Ok(MergeRequestResult {
-        main_oid,
-        repo: reader,
+        merger,
         actor_user_id: command.actor_user_id.clone(),
         request,
     })

@@ -12,6 +12,7 @@ use crate::{
     error::PostgresError,
 };
 use scope_domain::{
+    repository::access::RepositoryAccessContext,
     requests::{RequestBase, RequestLifecycleMutation, StoppedAutoMergeIntent},
     views::ZoneId,
 };
@@ -36,8 +37,14 @@ pub struct NativeRequestMergeCommand {
 pub struct NativeRequestMergeMutation {
     pub request: RequestLifecycleMutation,
     pub committed_zones: BTreeMap<ZoneId, CommittedZone>,
-    pub main_oid: String,
+    pub merger: MergerView,
     pub stopped_auto_merges: Vec<StoppedAutoMergeIntent>,
+}
+
+#[derive(Clone, Debug)]
+pub struct MergerView {
+    pub repository: RepositoryAccessContext,
+    pub main_oid: String,
 }
 
 const SAVEPOINT: &str = "native_request_merge";
@@ -123,14 +130,30 @@ async fn merge_in(
     };
     let stack_children =
         retargeted_children(tx, &locked, &command.expected_request_head_oid).await?;
+    let merger = merger_view(tx, &locked).await?;
     let finished = locked
         .finish(tx, outcome, &main_oid, (&stack_children, command.now_unix))
         .await?;
     Ok(NativeRequestMergeMutation {
         request: finished.request,
         committed_zones,
-        main_oid,
+        merger,
         stopped_auto_merges: finished.stopped_auto_merges,
+    })
+}
+
+async fn merger_view(
+    tx: &DatabaseTransaction,
+    locked: &LockedMerge,
+) -> Result<MergerView, PostgresError> {
+    let repository = &locked.context;
+    let reader = repository.access.required_reader_view()?;
+    let main_oid = native_vcs::view_main_oid(tx, &repository.record.id, &repository.views, reader)
+        .await?
+        .unwrap_or_else(|| native_empty_main_oid(&repository.record.incarnation_id));
+    Ok(MergerView {
+        repository: repository.clone(),
+        main_oid,
     })
 }
 

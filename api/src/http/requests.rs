@@ -31,12 +31,15 @@ use scope_api_contract::{
 };
 use scope_domain::requests::{
     AttachRequestChangeInput, CloseRequestMutation, EditRequestIdentityInput,
-    REQUEST_LIST_DEFAULT_PAGE_SIZE, REQUEST_LIST_MAX_PAGE_SIZE, RequestReference, RequestViewer,
-    RequestWorkInput, StartRequestInput, ensure_named_requests_within_limit, request_actor_role,
+    REQUEST_LIST_DEFAULT_PAGE_SIZE, REQUEST_LIST_MAX_PAGE_SIZE, RequestChecksOutcome,
+    RequestReference, RequestReviewsOutcome, RequestState, RequestViewer, RequestWorkInput,
+    StartRequestInput, ensure_named_requests_within_limit, request_actor_role,
     validate_start_request_view,
 };
 use scope_domain::views::ViewId;
-use scope_postgres::db::{OpenNativeAskCommand, RepositoryReadPolicy, RequestListCursor};
+use scope_postgres::db::{
+    MergerView, OpenNativeAskCommand, RepositoryReadPolicy, RequestListCursor,
+};
 use serde::Deserialize;
 
 mod access;
@@ -164,8 +167,9 @@ pub(crate) async fn submit_request(
         request,
         ..
     } = actor;
+    let current_main_oid = current_main_oid_for_context(&state, &repo).await?;
     let mutation = lifecycle::submit_request(&state, &repo, &request, &user.id, source).await?;
-    request_mutation_response(&state, &repo, &user.id, mutation.request).await
+    request_mutation_response(&state, &repo, &user.id, mutation.request, current_main_oid).await
 }
 
 pub(crate) async fn reopen_request(
@@ -179,10 +183,11 @@ pub(crate) async fn reopen_request(
         request,
         ..
     } = actor;
+    let current_main_oid = current_main_oid_for_context(&state, &repo).await?;
     let mutation =
         crate::use_cases::request_reopen::reopen_request(&state, &repo, &request, &user.id, source)
             .await?;
-    request_mutation_response(&state, &repo, &user.id, mutation.request).await
+    request_mutation_response(&state, &repo, &user.id, mutation.request, current_main_oid).await
 }
 
 pub(crate) async fn merge_request(
@@ -204,21 +209,30 @@ pub(crate) async fn merge_request(
         },
     )
     .await?;
-    merge_response(&state, result).await
+    merge_response(result)
 }
 
-async fn merge_response(
-    state: &AppState,
-    result: MergeRequestResult,
-) -> Result<Json<RequestMutationResponse>, ApiError> {
-    let request = request_summary_for_user(
-        state,
-        &result.repo,
-        &result.actor_user_id,
+fn merge_response(result: MergeRequestResult) -> Result<Json<RequestMutationResponse>, ApiError> {
+    let MergerView {
+        repository,
+        main_oid,
+    } = result.merger;
+    let request = request_response(
         result.request,
-        result.main_oid,
-    )
-    .await?;
+        RequestViewer::new(repository.access, Some(&result.actor_user_id), false),
+        &repository.views,
+        RequestMains {
+            viewer_main_oid: Some(&main_oid),
+            view_mains: &Default::default(),
+            check: &Default::default(),
+        },
+        Vec::new(),
+        RequestGateOutcomes {
+            checks: RequestChecksOutcome::Clear,
+            reviews: RequestReviewsOutcome::Clear,
+        },
+        repository.record.lifecycle_state,
+    )?;
     Ok(Json(RequestMutationResponse { request }))
 }
 
@@ -235,6 +249,11 @@ pub(crate) async fn close_request(
         request,
         ..
     } = ActorRequest::load(&state, caller, path).await?;
+    let current_main_oid = if request.state() == RequestState::Draft {
+        None
+    } else {
+        current_main_oid_for_context(&state, &repo).await?
+    };
     let mutation = crate::use_cases::request_lifecycle::close_request(
         &state,
         &repo,
@@ -249,13 +268,9 @@ pub(crate) async fn close_request(
     .await?;
     let request = match mutation {
         CloseRequestMutation::DeletedDraft { .. } => None,
-        CloseRequestMutation::Closed { request, .. } => {
-            let current_main_oid = current_main_oid_for_context(&state, &repo).await?;
-            Some(
-                request_summary_for_user(&state, &repo, &user.id, request, current_main_oid)
-                    .await?,
-            )
-        }
+        CloseRequestMutation::Closed { request, .. } => Some(
+            request_summary_for_user(&state, &repo, &user.id, request, current_main_oid).await?,
+        ),
     };
     Ok(Json(RequestCloseResponse {
         deleted: request.is_none(),
@@ -337,6 +352,7 @@ pub(crate) async fn open_request_ask(
     WithBody(ScopeUser(user), Json(input)): UserJson<CreateRequestAskRequest>,
 ) -> Result<Json<RequestMutationResponse>, ApiError> {
     let repo = read_policy(&state, &owner, &repo_name, Some(&user.id)).await?;
+    let current_main_oid = current_main_oid_for_context(&state, &repo.context).await?;
     let mutation = lifecycle::open_native_ask(
         &state,
         &repo.context.incarnation(),
@@ -352,13 +368,21 @@ pub(crate) async fn open_request_ask(
         },
     )
     .await?;
-    request_mutation_response(&state, &repo.context, &user.id, mutation.request).await
+    request_mutation_response(
+        &state,
+        &repo.context,
+        &user.id,
+        mutation.request,
+        current_main_oid,
+    )
+    .await
 }
 
 pub(crate) async fn edit_request_identity(
     State(state): State<AppState>,
     WithBody(actor, Json(input)): ActorJson<EditRequestIdentityRequest>,
 ) -> Result<Json<RequestMutationResponse>, ApiError> {
+    let current_main_oid = current_main_oid_for_context(&state, &actor.repo).await?;
     let mutation = lifecycle::edit_request_identity(
         &state,
         &actor.repo,
@@ -373,7 +397,14 @@ pub(crate) async fn edit_request_identity(
         },
     )
     .await?;
-    request_mutation_response(&state, &actor.repo, &actor.user.id, mutation.request).await
+    request_mutation_response(
+        &state,
+        &actor.repo,
+        &actor.user.id,
+        mutation.request,
+        current_main_oid,
+    )
+    .await
 }
 
 pub(crate) async fn add_request_invitee(
@@ -439,8 +470,16 @@ pub(crate) async fn start_request_work(
     actor: ActorRequest,
 ) -> Result<Json<RequestMutationResponse>, ApiError> {
     let input = work_input(&actor, "event_request_work_started")?;
+    let current_main_oid = current_main_oid_for_context(&state, &actor.repo).await?;
     let mutation = lifecycle::start_work(&state, &actor.repo, input).await?;
-    request_mutation_response(&state, &actor.repo, &actor.user.id, mutation.request).await
+    request_mutation_response(
+        &state,
+        &actor.repo,
+        &actor.user.id,
+        mutation.request,
+        current_main_oid,
+    )
+    .await
 }
 
 pub(crate) async fn release_request_work(
@@ -448,8 +487,16 @@ pub(crate) async fn release_request_work(
     actor: ActorRequest,
 ) -> Result<Json<RequestMutationResponse>, ApiError> {
     let input = work_input(&actor, "event_request_work_released")?;
+    let current_main_oid = current_main_oid_for_context(&state, &actor.repo).await?;
     let mutation = lifecycle::release_work(&state, &actor.repo, input).await?;
-    request_mutation_response(&state, &actor.repo, &actor.user.id, mutation.request).await
+    request_mutation_response(
+        &state,
+        &actor.repo,
+        &actor.user.id,
+        mutation.request,
+        current_main_oid,
+    )
+    .await
 }
 
 fn work_input(actor: &ActorRequest, event_prefix: &str) -> Result<RequestWorkInput, ApiError> {
@@ -472,6 +519,7 @@ pub(crate) async fn attach_request_change(
     let main_oid = current_main_oid_for_view(&state, &repo, request.view.clone())
         .await?
         .ok_or_else(|| ApiError::conflict("repo has no main branch to base a request on"))?;
+    let current_main_oid = current_main_oid_for_context(&state, &repo.context).await?;
     let mutation = lifecycle::attach_change(
         &state,
         &repo.context,
@@ -485,7 +533,14 @@ pub(crate) async fn attach_request_change(
         },
     )
     .await?;
-    request_mutation_response(&state, &repo.context, &user.id, mutation.request).await
+    request_mutation_response(
+        &state,
+        &repo.context,
+        &user.id,
+        mutation.request,
+        current_main_oid,
+    )
+    .await
 }
 
 pub(crate) async fn referenced_request_id(
