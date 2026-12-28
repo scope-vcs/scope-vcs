@@ -90,7 +90,7 @@ async fn native_vcs_reads_stored_paths_once_per_file_when_statistics_miss_the_re
 }
 
 #[tokio::test]
-async fn native_vcs_drops_exactly_the_files_no_path_version_or_open_request_needs() {
+async fn native_vcs_drops_exactly_the_files_no_path_version_or_request_needs() {
     const LATEST: &str = "a";
     const OLDER: &str = "b";
     const UNUSED: &str = "c";
@@ -158,18 +158,13 @@ async fn native_vcs_drops_exactly_the_files_no_path_version_or_open_request_need
     .map(|content| content.repeat(64))
     .to_vec();
     let everything = "1abcdef";
-    for (keep_open_requests, dropped, left, pins) in
-        [(true, 3, "1abd", IN_OPEN_REQUEST), (false, 1, "1ab", "")]
+    for (keep_requested, dropped, left, pins) in [(true, 1, "1abdef", "def"), (false, 3, "1ab", "")]
     {
         let public = zone("public");
-        let count = rebuild::drop_unreferenced_objects(
-            &tx,
-            (REPO, &public),
-            asked.clone(),
-            keep_open_requests,
-        )
-        .await
-        .unwrap();
+        let count =
+            rebuild::drop_unreferenced_objects(&tx, (REPO, &public), asked.clone(), keep_requested)
+                .await
+                .unwrap();
         let rows = tx
             .pg_one(
                 "SELECT (SELECT string_agg(left(object_id, 1), '' ORDER BY object_id COLLATE \"C\")
@@ -178,7 +173,7 @@ async fn native_vcs_drops_exactly_the_files_no_path_version_or_open_request_need
                          FROM scope_vcs_objects WHERE repo_id = 'owner/repo' AND zone_id = 'private') AS private,
                         (SELECT string_agg(left(object_id, 1), '' ORDER BY object_id COLLATE \"C\")
                          FROM scope_vcs_objects WHERE repo_id = 'owner/other') AS other,
-                        (SELECT coalesce(string_agg(left(object_id, 1), ''), '')
+                        (SELECT coalesce(string_agg(left(object_id, 1), '' ORDER BY object_id COLLATE \"C\"), '')
                          FROM scope_vcs_request_objects) AS pins",
                 [],
             )

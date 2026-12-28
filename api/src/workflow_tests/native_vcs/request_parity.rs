@@ -211,6 +211,43 @@ async fn native_closed_requests_reopen_with_pinned_objects_or_refuse_when_purged
 }
 
 #[tokio::test]
+async fn native_deleted_drafts_leave_shared_content_to_finished_requests() {
+    let native = native().await;
+    native.seed_main().await;
+    let owner_bearer = owner();
+    let author = ("private", owner_bearer.as_str());
+    let shared: &[(&str, &[u8])] = &[("/docs/shared.md", b"shared\n")];
+    let mut finished = Vec::new();
+    for name in ["closed", "merged"] {
+        let id = native.start_request_id(&owner(), name, "private").await;
+        let first = native.revise_files(author, &id, shared).await;
+        native
+            .revise_files(author, &id, &[("/docs/shared.md", name.as_bytes())])
+            .await;
+        finished.push((id, first.revision_id));
+    }
+    let [(closed, _), (merged, _)] = finished.as_slice() else {
+        unreachable!()
+    };
+    let (status, body) = native.submit_and_merge(merged).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    native.submit(&owner(), closed).await;
+    for round in ["first", "second"] {
+        native.close(closed).await;
+        let draft = native.start_request_id(&owner(), round, "private").await;
+        native.revise_files(author, &draft, shared).await;
+        native.close(&draft).await;
+        let (status, reopened) = native.reopen(closed).await;
+        assert_eq!(status, StatusCode::OK, "{reopened}");
+        for (id, step) in &finished {
+            let (status, diff) = native.file_diff(&owner(), id, step, "docs/shared.md").await;
+            assert_eq!(status, StatusCode::OK, "{round} {diff}");
+            assert_eq!(diff["new_content"]["text"], "shared\n", "{round} {diff}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn native_history_survives_both_maintenance_paths_by_default() {
     use crate::vcs::compaction::{archive_zone_history, sweep_history};
 
