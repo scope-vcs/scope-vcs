@@ -1,4 +1,5 @@
 import { fromMarkdown } from 'mdast-util-from-markdown'
+import { markdownNodes } from '../../../components/markdown-limits'
 
 const ATTACHMENT_PATH = /^\/request-attachments\/([^/?#]+)$/
 
@@ -51,24 +52,20 @@ type MarkdownNode = {
   children?: MarkdownNode[]
 }
 
-function labelOf(node: MarkdownNode): string {
-  return node.alt ?? node.value ?? (node.children ?? []).map(labelOf).join('')
+function labelOf(link: MarkdownNode) {
+  return [...markdownNodes(link)].map(([{ alt, value }]) => alt ?? value ?? '').join('')
 }
 
 export function requestAttachmentLabels(text: string): ReadonlyMap<string, string> {
-  const root = fromMarkdown(text)
+  const root: MarkdownNode = fromMarkdown(text)
   const definitions = new Map<string, string>()
   const labels = new Map<string, string>()
-  function visit(node: MarkdownNode, read: (node: MarkdownNode) => void) {
-    read(node)
-    for (const child of node.children ?? []) visit(child, read)
-  }
-  visit(root, (node) => {
+  for (const [node] of markdownNodes(root)) {
     if (node.type === 'definition' && node.identifier && node.url && !definitions.has(node.identifier.toUpperCase())) {
       definitions.set(node.identifier.toUpperCase(), node.url)
     }
-  })
-  visit(root, (node) => {
+  }
+  for (const [node] of markdownNodes(root)) {
     const url = node.type === 'link' || node.type === 'image'
       ? node.url
       : (node.type === 'linkReference' || node.type === 'imageReference') && node.identifier
@@ -76,7 +73,7 @@ export function requestAttachmentLabels(text: string): ReadonlyMap<string, strin
         : undefined
     const id = requestAttachmentIdFromUrl(url)
     if (id && !labels.has(id)) labels.set(id, labelOf(node))
-  })
+  }
   return labels
 }
 

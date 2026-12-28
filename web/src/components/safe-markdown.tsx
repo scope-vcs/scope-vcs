@@ -1,7 +1,8 @@
 import type { ComponentProps } from 'react'
 import Markdown, { type UrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { cn } from '@/lib/utils'
+import { cn } from '../lib/utils'
+import { limitMarkdown } from './markdown-limits'
 
 export function SafeMarkdown({
   children,
@@ -21,7 +22,7 @@ export function SafeMarkdown({
       <Markdown
         components={components}
         rehypePlugins={rehypePlugins}
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={[limitMarkdown, remarkGfm]}
         skipHtml
         urlTransform={urlTransform}
       >
