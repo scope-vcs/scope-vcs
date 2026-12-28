@@ -34,7 +34,8 @@ pub(crate) use answers::{GitAnswer, answer_read};
 use git_export::History;
 pub(crate) use git_export::{
     DirectPack, ExportedRepo, MAIN_GIT_REF, MainNegotiation, PushListing, PushedTree,
-    RECENT_COMMITS, REQUEST_GIT_REF_PREFIX, ReceivedPush, SentPush, ZoneSeqs, pushed_tree,
+    RECENT_COMMITS, REQUEST_GIT_REF_PREFIX, ReceivedPush, SentPush, ZoneSeqs, prepare_first_copy,
+    pushed_tree,
 };
 pub(crate) use received::{DirectPush, RequestPush, read_push};
 
@@ -63,7 +64,7 @@ impl NativeGitReader {
 }
 
 pub(crate) struct NativeGitPusher {
-    repo: NativeRepo,
+    pub(super) repo: NativeRepo,
     access: RepositoryAccess,
     user_id: String,
     owner: String,

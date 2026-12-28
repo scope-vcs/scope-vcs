@@ -13,6 +13,7 @@ use std::{
 };
 use tokio::sync::{OwnedMutexGuard, OwnedSemaphorePermit, Semaphore};
 
+const FIRST_GIT_COPY_CONCURRENCY: usize = 1;
 const LONG_HISTORY_CONCURRENCY: usize = 2;
 const CHECK_LIST_CONCURRENCY: usize = 2;
 const REPOSITORY_PUSH_WAIT: Duration = Duration::from_secs(10);
@@ -96,6 +97,7 @@ pub(crate) struct RuntimeBudgets {
     check_lists_per_person: KeyedSlots<String>,
     repository_pushes: KeyedSlots<String>,
     native_vcs_read: Arc<Semaphore>,
+    first_git_copy: Arc<Semaphore>,
     downloads: Downloads,
     long_history: Arc<Semaphore>,
     github_main_sync: Arc<Semaphore>,
@@ -118,6 +120,7 @@ impl RuntimeBudgets {
             check_lists_per_person: KeyedSlots::new(1),
             repository_pushes: KeyedSlots::new(config.pushes_per_repository),
             native_vcs_read: slots(config.native_vcs_read_concurrency),
+            first_git_copy: slots(FIRST_GIT_COPY_CONCURRENCY),
             downloads: Downloads::new(
                 config.download_slots(),
                 config.git_admission_wait,
@@ -207,6 +210,15 @@ impl RuntimeBudgets {
     pub(crate) async fn admit_native_vcs_read(&self) -> Result<RuntimePermit, ApiError> {
         self.admit(&self.native_vcs_read, "Native VCS object read")
             .await
+    }
+
+    pub(crate) async fn admit_first_git_copy(&self) -> Result<FirstGitCopyPermit, ApiError> {
+        let turn = self.admit(&self.first_git_copy, "First Git copy").await?;
+        let read = self.admit_native_vcs_read().await?;
+        Ok(FirstGitCopyPermit {
+            _read: read,
+            _turn: turn,
+        })
     }
 
     pub(crate) async fn admit_long_history(&self, repo_id: &str) -> Result<LongHistory, ApiError> {
@@ -301,6 +313,11 @@ pub(crate) struct RuntimePermit {
 pub(crate) struct CheckListPermit {
     pub(crate) making: RuntimePermit,
     pub(crate) until_sent: RuntimePermit,
+}
+
+pub(crate) struct FirstGitCopyPermit {
+    _read: RuntimePermit,
+    _turn: RuntimePermit,
 }
 
 pub(crate) struct PushPermit {

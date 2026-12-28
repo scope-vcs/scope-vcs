@@ -351,7 +351,11 @@ async fn settle(
         })
         .await?;
         fetch_timing::phase(Phase::Metadata);
-        return git_bridge::push_main(state, pusher, &exported.zone_heads, change).await;
+        git_bridge::push_main(state, pusher, &exported.zone_heads, change).await?;
+        if pusher.awaits_first_push() {
+            git_bridge::prepare_first_copy(state, pusher);
+        }
+        return Ok(());
     }
     let branch = update
         .refname
