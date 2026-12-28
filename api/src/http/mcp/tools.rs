@@ -114,7 +114,7 @@ operations! {
     RequestPresentationPublish => "request_presentation_publish", PublishPresentation,
         "Replace a request presentation or explicitly pass null to clear it. Requires presentation:publish and request edit access. Copy version and revision_id from request_presentation_show. On conflict, review the latest state before trying again.";
     RequestDiff => "request_diff", Read,
-        "Show what a request changes. Without a path, lists the changed files in its latest revision and returns review_revision_id. Other revisions give only a change_count; pass revision to list one of theirs. With a path and that revision ID, shows the file's diff as unified hunks; pass format full for both whole files instead. A revision whose inspection is Unavailable was pushed before its repository moved to native Scope VCS, so its changes weren't kept.";
+        "Show what a request changes. Without a path, lists the changed files in its latest revision and returns review_revision_id. Other revisions give only a change_count; pass revision to list one of theirs. A comparison whose inspection is Incomplete leaves out some changed files; the change_count of the revision it compares says how many there are, and you can still read any of them by path. With a path and that revision ID, shows the file's diff as unified hunks; pass format full for both whole files instead. A revision whose inspection is Unavailable was pushed before its repository moved to native Scope VCS, so its changes weren't kept.";
     RequestCi => "request_ci", Read,
         "Show CI for a request's current revision, its review bots, and whether it can merge.";
     DiscussionList => "discussion_list", Read,

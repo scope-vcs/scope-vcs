@@ -1,6 +1,7 @@
 import { displayRouteFilePath } from '../../../lib/route-file'
 import type { CommitDetail, CommitSummary } from '@/api/types'
 import type { RequestComparisonMode, RequestRevisionListResponse, ViewId } from '@/api/types.generated'
+import { exactCount } from '../../../lib/diff-stat'
 import type { RequestDiscussion } from '../discussion/request-discussion-types'
 
 export const revisionNotRecorded =
@@ -96,12 +97,20 @@ export function requestCommitForListId(
   return null
 }
 
-export function missingRequestCommitFileError(
-  commit: RequestRevisionListResponse['revisions'][number]['commits'][number],
+export function missingRequestFileError(
+  { files_truncated }: Pick<CommitDetail, 'files_truncated'>,
+  mode: RequestComparisonMode,
 ) {
-  return commit.files_truncated
-    ? 'This file is outside the bounded file list for the selected commit.'
-    : 'This file is not part of the selected commit.'
+  if (files_truncated) return 'This file is not in the list. Some changed files were left out of it.'
+  return `This file is not part of the selected ${mode === 'commit' ? 'commit' : 'comparison'}.`
+}
+
+export function leftOutFilesNote({ change_count, files, files_truncated }: CommitDetail) {
+  if (!files_truncated) return null
+  const listed = exactCount(files.length)
+  return change_count > files.length
+    ? `Showing ${listed} of ${exactCount(change_count)} changed files.`
+    : `Showing only ${listed} changed files. There are more.`
 }
 
 export function latestRequestRevision(revisions: RequestRevisionListResponse['revisions']) {
@@ -163,7 +172,7 @@ export function requestChangesPresentation(
     : commitSummary
   const selectedCommit = usesCommitFiles && selectedRevision && selectedCommitSummary
     ? commitDetail(selectedRevision.id, selectedCommitSummary, view, repoId)
-    : aggregate ? comparisonDetail(aggregate, view, repoId) : null
+    : aggregate && selectedRevision ? comparisonDetail(aggregate, selectedRevision, view, repoId) : null
   const error = aggregate?.inspection === 'Unavailable'
     ? 'This comparison could not be inspected.'
     : usesCommitFiles || !selectedRevision
@@ -214,9 +223,13 @@ function commitDetail(
 
 function comparisonDetail(
   comparison: NonNullable<RequestRevisionListResponse['comparison']>,
+  revision: RequestRevisionListResponse['revisions'][number],
   view: ViewId,
   repoId: string,
 ): CommitDetail {
+  const compared = comparison.mode === 'request'
+    ? revision.commits.find(({ oid }) => oid === comparison.head_oid)
+    : undefined
   return {
     view,
     repo_id: repoId,
@@ -224,7 +237,7 @@ function comparisonDetail(
     logical_commit_id: comparison.head_oid ?? '',
     author: null,
     message: comparison.mode === 'request' ? 'Request layer' : 'Changes in this push',
-    change_count: comparison.files.length,
+    change_count: compared?.change_count ?? comparison.files.length,
     files_truncated: comparison.inspection !== 'Complete',
     files: comparison.files.map((file) => ({ ...file, path: `/${displayRouteFilePath(file.path)}` })),
   }

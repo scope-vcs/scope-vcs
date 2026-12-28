@@ -64,7 +64,7 @@ export function CommitDetailPanel(props: CommitDetailPanelProps) {
         <div className="mt-4 px-(--app-inset)">
           <ChangedFilesWorkbench
             {...props}
-            mobileLabel={`Changed files (${commit.files.length})`}
+            mobileLabel={`Changed files (${commit.change_count})`}
             navigation={navigation}
             navigationLabel="Commit file navigator"
             navigator={showTree ? (
