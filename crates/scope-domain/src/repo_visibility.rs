@@ -177,20 +177,22 @@ pub fn canonicalize_visibility_rules(config: &mut RepoConfig) {
         })
         .collect();
 
-    while let Some(index) = redundant_rule_index(config) {
-        config.files.rules.remove(index);
-    }
+    while remove_redundant_rules(config) {}
     restore_rule_base_visibilities(config, &base_visibilities);
     sort_visibility_rules(config, &base_visibilities);
 }
 
-fn redundant_rule_index(config: &RepoConfig) -> Option<usize> {
-    config
-        .files
-        .rules
-        .iter()
-        .enumerate()
-        .find_map(|(index, rule)| rule_is_redundant(config, index, rule).then_some(index))
+fn remove_redundant_rules(config: &mut RepoConfig) -> bool {
+    let before = config.files.rules.len();
+    let mut index = 0;
+    while let Some(rule) = config.files.rules.get(index) {
+        if rule_is_redundant(config, index, rule) {
+            config.files.rules.remove(index);
+        } else {
+            index += 1;
+        }
+    }
+    config.files.rules.len() < before
 }
 
 fn rule_is_redundant(config: &RepoConfig, index: usize, rule: &RepoConfigFileRule) -> bool {
@@ -199,6 +201,10 @@ fn rule_is_redundant(config: &RepoConfig, index: usize, rule: &RepoConfigFileRul
             .map(|path| config.label_for_path_skipping_rule(&path, Some(index)))
             .unwrap_or(config.files.default.clone())
     };
+    let base = pattern_base_path(&rule.path);
+    if without_rule(base) != rule.zone {
+        return false;
+    }
     let decides_another_spelling = !config
         .views
         .zones()
@@ -213,8 +219,7 @@ fn rule_is_redundant(config: &RepoConfig, index: usize, rule: &RepoConfigFileRul
                 .enumerate()
                 .filter_map(|(other, ancestor)| (other != index).then_some(ancestor.path.as_str())),
         );
-    let base = pattern_base_path(&rule.path);
-    if decides_another_spelling || without_rule(base) != rule.zone {
+    if decides_another_spelling {
         return false;
     }
 
