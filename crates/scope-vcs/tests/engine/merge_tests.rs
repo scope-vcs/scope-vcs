@@ -104,6 +104,20 @@ fn additions_that_could_sit_in_two_places_are_placed_alike_on_both_sides() {
 }
 
 #[test]
+fn an_entry_stays_under_its_own_heading_when_main_adds_one_above() {
+    let base: &[u8] = b"## 1\n\nUnreleased\n\n\n\n## 0\n\n- z\n";
+    let main: &[u8] = b"## 2\n\nUnreleased\n\n\n## 1\n\nUnreleased\n\n\n## 0\n\n- z\n";
+    let request: &[u8] = b"## 1\n\nUnreleased\n\n- new\n\n\n\n## 0\n\n- z\n";
+    let merged: &[u8] = b"## 2\n\nUnreleased\n\n\n## 1\n\nUnreleased\n\n- new\n\n\n## 0\n\n- z\n";
+    let mut fixture = Fixture::new(&[("/doc.txt", base)], &[("/doc.txt", main)], &["/doc.txt"]);
+    fixture.blobs.insert(blob_id(request), request.to_vec());
+    let outcome = fixture
+        .merge(&[upsert("/doc.txt", request)], &Cell::new(0))
+        .unwrap();
+    assert_eq!(outcome.ops, [upsert("/doc.txt", merged)]);
+}
+
+#[test]
 fn merge_aborts_as_soon_as_merged_output_exceeds_budget() {
     let req_b: &[u8] = b"one\ntwo\nthree\nfour\nFIVE_B\n";
     let req_c: &[u8] = b"one\ntwo\nthree\nfour\nFIVE_C\n";

@@ -1,5 +1,5 @@
-use crate::repetitive_diff::repetitive_hunks;
-use imara_diff::{Algorithm, Diff, Hunk, Interner, NoSliderHeuristic, Token, TokenSource};
+use crate::{repetitive_diff::repetitive_hunks, settled_diff::settled_hunks};
+use imara_diff::{Algorithm, Diff, Hunk, Interner, Token, TokenSource};
 use std::ops::Range;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -22,13 +22,6 @@ fn intern_lines<'a>(interner: &mut Interner<&'a [u8]>, bytes: &'a [u8]) -> Vec<T
 fn hunks(algorithm: Algorithm, before: &[Token], after: &[Token], num_tokens: u32) -> Vec<Hunk> {
     let mut diff = Diff::default();
     diff.compute_with(algorithm, before, after, num_tokens);
-    diff.hunks().collect()
-}
-
-fn settled_hunks(base: &[Token], side: &[Token], num_tokens: u32) -> Vec<Hunk> {
-    let mut diff = Diff::default();
-    diff.compute_with(Algorithm::Histogram, base, side, num_tokens);
-    diff.postprocess_with(base, side, NoSliderHeuristic);
     diff.hunks().collect()
 }
 
@@ -85,8 +78,8 @@ pub(crate) fn merge_lines(base: &[u8], ours: &[u8], theirs: &[u8]) -> LineMerge 
     let ours_tokens = intern_lines(&mut interner, ours);
     let theirs_tokens = intern_lines(&mut interner, theirs);
     let num_tokens = interner.num_tokens();
-    let ours_hunks = settled_hunks(&base_tokens, &ours_tokens, num_tokens);
-    let theirs_hunks = settled_hunks(&base_tokens, &theirs_tokens, num_tokens);
+    let [ours_hunks, theirs_hunks] =
+        settled_hunks(&base_tokens, [&ours_tokens, &theirs_tokens], num_tokens);
 
     let mut merged: Vec<Token> = Vec::with_capacity(base_tokens.len().max(ours_tokens.len()));
     let (mut next_ours, mut next_theirs, mut base_pos) = (0, 0, 0_u32);
