@@ -5,10 +5,12 @@ use super::{
     },
 };
 use crate::{
-    error::ApiError,
+    error::{ApiError, ErrorKind},
     vcs::git_bridge::{GitPushChange, MAX_MESSAGE_BYTES},
 };
-use scope_domain::github::main_sync::GITHUB_MERGE_TOO_LARGE_MESSAGE;
+use scope_domain::github::main_sync::{
+    GITHUB_LFS_UNCHECKED_MESSAGE, GITHUB_MERGE_TOO_LARGE_MESSAGE,
+};
 use std::{collections::BTreeSet, path::Path, time::Duration};
 
 const MAX_LISTING_BYTES: usize = 16 * 1024 * 1024;
@@ -187,7 +189,7 @@ impl GitHubMainRepo<'_> {
         })
     }
 
-    pub(crate) fn uses_lfs(&self, revision: &str) -> Result<bool, ApiError> {
+    pub(crate) fn uses_lfs(&self, revision: &str, timeout: Duration) -> Result<bool, ApiError> {
         let args = [
             "grep",
             "--quiet",
@@ -197,7 +199,16 @@ impl GitHubMainRepo<'_> {
             "--",
             ":(glob)**/.gitattributes",
         ];
-        let output = bounded(self.path, &args, (None, MAX_LISTING_BYTES), self.timeout)?;
+        let output =
+            bounded(self.path, &args, (None, MAX_LISTING_BYTES), timeout).map_err(|error| {
+                if error.kind == ErrorKind::PayloadTooLarge {
+                    return error;
+                }
+                ApiError::upstream_unavailable(
+                    GITHUB_LFS_UNCHECKED_MESSAGE,
+                    error.into_operator_diagnostic(),
+                )
+            })?;
         match output.status.code() {
             Some(0) => Ok(true),
             Some(1) => Ok(false),

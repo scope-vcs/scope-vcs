@@ -4,9 +4,12 @@ use super::super::native_vcs::{
     requests::{changed_paths, paths, repo_uri, revision},
 };
 use super::*;
-use crate::git::command::git_command_output_with_timeout;
+use crate::{git::command::git_command_output_with_timeout, runtime_budgets::RuntimeBudgets};
 use scope_domain::{
-    github::main_sync::{GITHUB_MAIN_LFS_MESSAGE, GITHUB_MAIN_SYNC_UNAUTHORIZED_MESSAGE},
+    github::main_sync::{
+        GITHUB_LFS_UNCHECKED_MESSAGE, GITHUB_MAIN_LFS_MESSAGE,
+        GITHUB_MAIN_SYNC_UNAUTHORIZED_MESSAGE,
+    },
     requests::RequestState,
 };
 use scope_postgres::db::{
@@ -809,6 +812,28 @@ async fn syncing_pauses_when_github_starts_using_lfs() {
     synced.push();
     assert_eq!(synced.notified_sync().await, GITHUB_MAIN_LFS_MESSAGE);
     assert_eq!(synced.scope_file("/b.txt").await, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unfinished_lfs_check_is_named_and_tried_again() {
+    let mut synced = Synced::imported().await;
+    synced.commit("More", &[("b.txt", "b\n")]);
+    synced.push();
+    let usual = synced.state.runtime_budgets.clone();
+    let hurried = RuntimeBudgets::with_lfs_search_timeout(Duration::ZERO);
+    synced.state.runtime_budgets = Arc::new(hurried);
+    let unfinished = synced.notified_sync().await.to_string();
+    assert!(
+        unfinished.contains(GITHUB_LFS_UNCHECKED_MESSAGE),
+        "{unfinished}"
+    );
+    assert_eq!(synced.status().await["state"], "queued");
+    assert_eq!(synced.scope_file("/b.txt").await, None);
+
+    synced.state.runtime_budgets = usual;
+    let retried_at = unix_now() + 60;
+    assert_eq!(synced.sync_at(retried_at).await, Value::Null);
+    assert_eq!(synced.scope_file("/b.txt").await.as_deref(), Some("b\n"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
