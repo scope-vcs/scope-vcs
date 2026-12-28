@@ -3,7 +3,7 @@ mod jobs;
 mod triggers;
 
 use crate::requests::GitHubBranch;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const GITHUB_WORKFLOW_DISABLED_MESSAGE: &str = "Disabled on GitHub.";
 pub const GITHUB_PATH_FILTER_MESSAGE: &str =
@@ -18,7 +18,11 @@ pub const GITHUB_MAIN_PULL_REQUESTS_MESSAGE: &str =
 pub const GITHUB_STACKED_PULL_REQUESTS_MESSAGE: &str =
     "Runs only for stacked requests, not requests based on main.";
 
+pub const GITHUB_CHECKS_NOT_LISTED_MESSAGE: &str = "Scope could not list all of its checks, because the workflow files on main take too much work to read.";
+
 const REPRESENTATIVE_REQUEST_ID: &str = "req_00000000000000000000000000000000";
+
+const BYTES_READ_PER_STEP: usize = 16;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum WorkflowValue {
@@ -72,12 +76,30 @@ impl WorkflowValue {
             Self::Null | Self::Sequence(_) | Self::Mapping(_) => None,
         }
     }
+
+    fn reading_steps(&self) -> usize {
+        1 + match self {
+            Self::Null | Self::Bool(_) | Self::Integer(_) | Self::Real(_) => 0,
+            Self::String(text) => text.len() / BYTES_READ_PER_STEP,
+            Self::Sequence(items) => items.iter().map(Self::reading_steps).sum(),
+            Self::Mapping(entries) => entries
+                .iter()
+                .map(|(key, value)| 1 + key.len() / BYTES_READ_PER_STEP + value.reading_steps())
+                .sum(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct GitHubWorkflowFile {
     pub path: String,
-    pub document: Result<WorkflowValue, String>,
+    pub document: Result<WorkflowValue, WorkflowUnread>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkflowUnread {
+    ByGitHub(String),
+    ByScope(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,6 +111,7 @@ pub struct GitHubWorkflowState {
 #[derive(Clone, Debug, PartialEq)]
 pub struct GitHubCheckSources {
     pub workflow_files: Vec<GitHubWorkflowFile>,
+    pub workflow_files_left_out: bool,
     pub workflow_states: Vec<GitHubWorkflowState>,
     pub required_on_github: Vec<String>,
     pub reported_on_main: Vec<String>,
@@ -134,6 +157,7 @@ pub struct GitHubCatalogCheck {
 pub struct GitHubCheckCatalog {
     pub workflows: Vec<GitHubWorkflowSummary>,
     pub checks: Vec<GitHubCatalogCheck>,
+    pub incomplete: bool,
 }
 
 pub fn github_check_catalog(sources: GitHubCheckSources) -> GitHubCheckCatalog {
@@ -148,17 +172,24 @@ pub fn github_check_catalog(sources: GitHubCheckSources) -> GitHubCheckCatalog {
     let mut workflows = Vec::new();
     let mut checks = BTreeMap::<String, GitHubCatalogCheck>::new();
     let mut budget = jobs::CheckBudget::default();
+    let mut incomplete = sources.workflow_files_left_out;
+    let disabled = sources
+        .workflow_states
+        .iter()
+        .filter(|state| !state.active)
+        .map(|state| state.path.as_str())
+        .collect::<BTreeSet<_>>();
     for file in files {
-        let active = sources
-            .workflow_states
-            .iter()
-            .find(|state| state.path == file.path)
-            .is_none_or(|state| state.active);
-        let Some((summary, job_checks)) =
-            summarize_workflow(file, active, &pushes, &sources.workflow_files, &mut budget)
+        let active = !disabled.contains(file.path.as_str());
+        let Some(Summarized {
+            workflow: summary,
+            checks: job_checks,
+            complete,
+        }) = summarize_workflow(file, active, &pushes, &sources.workflow_files, &mut budget)
         else {
             continue;
         };
+        incomplete |= !complete;
         for job_check in job_checks {
             let runs = if job_check.conditional && summary.runs == GitHubCheckRuns::Yes {
                 GitHubCheckRuns::Maybe(GITHUB_JOB_CONDITION_MESSAGE.to_string())
@@ -197,6 +228,7 @@ pub fn github_check_catalog(sources: GitHubCheckSources) -> GitHubCheckCatalog {
     GitHubCheckCatalog {
         workflows,
         checks: checks.into_values().collect(),
+        incomplete,
     }
 }
 
@@ -215,37 +247,59 @@ fn listed_check<'a>(
         })
 }
 
+struct Summarized {
+    workflow: GitHubWorkflowSummary,
+    checks: Vec<jobs::JobCheck>,
+    complete: bool,
+}
+
 fn summarize_workflow(
     file: &GitHubWorkflowFile,
     active: bool,
     pushes: &triggers::ScopePushes,
     files: &[GitHubWorkflowFile],
     budget: &mut jobs::CheckBudget,
-) -> Option<(GitHubWorkflowSummary, Vec<jobs::JobCheck>)> {
+) -> Option<Summarized> {
     let file_name = file
         .path
         .rsplit('/')
         .next()
         .unwrap_or(&file.path)
         .to_string();
+    let unread = |runs, complete| Summarized {
+        workflow: GitHubWorkflowSummary {
+            path: file.path.clone(),
+            name: file_name.clone(),
+            runs,
+            triggers: Vec::new(),
+            runtime_named_jobs: Vec::new(),
+        },
+        checks: Vec::new(),
+        complete,
+    };
     let document = match &file.document {
         Ok(document) => document,
-        Err(error) => {
-            let summary = GitHubWorkflowSummary {
-                path: file.path.clone(),
-                name: file_name,
-                runs: GitHubCheckRuns::No(format!(
-                    "GitHub cannot read this workflow file: {error}"
-                )),
-                triggers: Vec::new(),
-                runtime_named_jobs: Vec::new(),
-            };
-            return Some((summary, Vec::new()));
+        Err(WorkflowUnread::ByGitHub(error)) => {
+            let reason = format!("GitHub cannot read this workflow file: {error}");
+            return Some(unread(GitHubCheckRuns::No(reason), true));
+        }
+        Err(WorkflowUnread::ByScope(error)) => {
+            let reason = format!("Scope could not read this workflow file: {error}");
+            return Some(unread(GitHubCheckRuns::Maybe(reason), false));
         }
     };
+    let not_listed = || GitHubCheckRuns::Maybe(GITHUB_CHECKS_NOT_LISTED_MESSAGE.to_string());
     let events = triggers::events(document);
     if triggers::only_reusable(&events) {
         return None;
+    }
+    let name = document
+        .get("name")
+        .and_then(WorkflowValue::scalar_text)
+        .unwrap_or_else(|| file_name.clone());
+    let texts = events.iter().map(|(event, _)| event.len()).sum::<usize>() + name.len();
+    if budget.spend_name(texts).is_none() || budget.spend_work(triggers::steps(&events)).is_none() {
+        return Some(unread(not_listed(), false));
     }
     let runs = if active {
         pushes.verdict(&events)
@@ -253,15 +307,20 @@ fn summarize_workflow(
         GitHubCheckRuns::No(GITHUB_WORKFLOW_DISABLED_MESSAGE.to_string())
     };
     let workflow_jobs = jobs::workflow_jobs(document, &file.path, files, budget);
-    let summary = GitHubWorkflowSummary {
-        path: file.path.clone(),
-        name: document
-            .get("name")
-            .and_then(WorkflowValue::scalar_text)
-            .unwrap_or(file_name),
-        runs,
-        triggers: events.into_iter().map(|(event, _)| event).collect(),
-        runtime_named_jobs: workflow_jobs.runtime_named,
+    let runs = if workflow_jobs.complete || matches!(runs, GitHubCheckRuns::No(_)) {
+        runs
+    } else {
+        not_listed()
     };
-    Some((summary, workflow_jobs.checks))
+    Some(Summarized {
+        workflow: GitHubWorkflowSummary {
+            path: file.path.clone(),
+            name,
+            runs,
+            triggers: events.into_iter().map(|(event, _)| event).collect(),
+            runtime_named_jobs: workflow_jobs.runtime_named,
+        },
+        checks: workflow_jobs.checks,
+        complete: workflow_jobs.complete,
+    })
 }

@@ -14,6 +14,7 @@ use std::{
 use tokio::sync::{OwnedMutexGuard, OwnedSemaphorePermit, Semaphore};
 
 const LONG_HISTORY_CONCURRENCY: usize = 2;
+const CHECK_LIST_CONCURRENCY: usize = 2;
 const REPOSITORY_PUSH_WAIT: Duration = Duration::from_secs(10);
 const SLOWEST_COMPLETING_TRANSFER_BYTES_PER_SEC: usize = 150 * 1024;
 const SLOWEST_COMPLETING_PACK_PROCESSING_BYTES_PER_SEC: usize = 2 * 1024 * 1024;
@@ -91,6 +92,8 @@ pub(crate) struct RuntimeBudgets {
     receive_pack: Arc<Semaphore>,
     upload_pack: Arc<Semaphore>,
     native_vcs_write: Arc<Semaphore>,
+    check_lists: Arc<Semaphore>,
+    check_lists_per_person: KeyedSlots<String>,
     repository_pushes: KeyedSlots<String>,
     native_vcs_read: Arc<Semaphore>,
     downloads: Downloads,
@@ -111,6 +114,8 @@ impl RuntimeBudgets {
             receive_pack: slots(config.receive_pack_concurrency),
             upload_pack: slots(config.upload_pack_concurrency),
             native_vcs_write: slots(config.native_vcs_write_concurrency),
+            check_lists: slots(CHECK_LIST_CONCURRENCY),
+            check_lists_per_person: KeyedSlots::new(1),
             repository_pushes: KeyedSlots::new(config.pushes_per_repository),
             native_vcs_read: slots(config.native_vcs_read_concurrency),
             downloads: Downloads::new(
@@ -131,6 +136,16 @@ impl RuntimeBudgets {
 
     pub(crate) async fn admit_upload_pack(&self) -> Result<RuntimePermit, ApiError> {
         self.admit(&self.upload_pack, "Git upload-pack").await
+    }
+
+    pub(crate) async fn admit_check_list(
+        &self,
+        user_id: &str,
+    ) -> Result<CheckListPermit, ApiError> {
+        let person = self.check_lists_per_person.of(user_id.to_string());
+        let until_sent = self.admit(&person, "Checks list").await?;
+        let making = self.admit(&self.check_lists, "Checks list").await?;
+        Ok(CheckListPermit { making, until_sent })
     }
 
     pub(crate) async fn admit_push(&self, repo_id: &str) -> Result<PushPermit, ApiError> {
@@ -159,6 +174,14 @@ impl RuntimeBudgets {
         client: DownloadClient,
     ) -> Result<Download, ApiError> {
         self.downloads.admit(client).await
+    }
+
+    #[cfg(test)]
+    pub(crate) fn without_waiting() -> Self {
+        Self::from_config(RuntimeBudgetConfig {
+            git_admission_wait: Duration::ZERO,
+            ..RuntimeBudgetConfig::default()
+        })
     }
 
     #[cfg(test)]
@@ -273,6 +296,11 @@ pub(crate) struct LongHistory {
 
 pub(crate) struct RuntimePermit {
     _permit: OwnedSemaphorePermit,
+}
+
+pub(crate) struct CheckListPermit {
+    pub(crate) making: RuntimePermit,
+    pub(crate) until_sent: RuntimePermit,
 }
 
 pub(crate) struct PushPermit {

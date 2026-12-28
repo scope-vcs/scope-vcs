@@ -101,6 +101,8 @@ contract_types! {
     pub struct GitHubChecksResponse {
         pub workflows: Vec<GitHubWorkflowSummaryResponse>,
         pub checks: Vec<GitHubCatalogCheckResponse>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub incomplete: Option<bool>,
     }
 
     pub struct GitHubWorkflowSummaryResponse {

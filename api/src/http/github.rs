@@ -4,10 +4,10 @@ pub(crate) mod runs;
 
 use super::responses::{
     ConnectGitHubRepositoryRequest, GitHubAuthorizeRequest, GitHubAuthorizeResponse,
-    GitHubChecksResponse, GitHubConnectionParts, GitHubConnectionResponse,
-    GitHubConnectionTestResponse, GitHubSetupRequest, GitHubSetupResponse,
-    GitHubWorkflowNamesResponse, GitHubWorkflowRunListResponse, GitHubWorkflowRunsResponse,
-    SetGitHubMainPublicationRequest, SetGitHubMainSyncRequest, SetGitHubRequiredChecksRequest,
+    GitHubConnectionParts, GitHubConnectionResponse, GitHubConnectionTestResponse,
+    GitHubSetupRequest, GitHubSetupResponse, GitHubWorkflowNamesResponse,
+    GitHubWorkflowRunListResponse, GitHubWorkflowRunsResponse, SetGitHubMainPublicationRequest,
+    SetGitHubMainSyncRequest, SetGitHubRequiredChecksRequest,
     SetGitHubReviewBotPullRequestsRequest, SetGitHubReviewBotsRequest,
     SetGitHubReviewRequestCommentRequest, SetGitHubRunImportCountRequest,
     StartGitHubIssueImportRequest, github_checks_response, github_connection_response,
@@ -33,10 +33,12 @@ use crate::{
 };
 use axum::{
     Json,
-    body::Bytes,
+    body::{Body, Bytes},
     extract::{Path, Query, State, rejection::PathRejection},
     http::{HeaderMap, StatusCode, request::Parts},
+    response::{IntoResponse as _, Response},
 };
+use futures_util::StreamExt as _;
 use scope_domain::{
     github::connection::{
         ConnectGitHubRepository, GitHubConnection, can_publish_main_to_github,
@@ -473,10 +475,17 @@ pub(crate) async fn test_github_connection(
 pub(crate) async fn get_github_checks(
     State(state): State<AppState>,
     maintainer: GitHubMaintainer,
-) -> Result<Json<GitHubChecksResponse>, ApiError> {
+) -> Result<Response, ApiError> {
     let connection = maintainer.connected(&state).await?;
-    let catalog = github::checks::read_github_check_catalog(&state, &connection).await?;
-    Ok(Json(github_checks_response(catalog)))
+    let (catalog, until_sent) =
+        github::checks::read_github_check_catalog(&state, &connection, &maintainer.user_id).await?;
+    let answer = Json(github_checks_response(catalog)).into_response();
+    Ok(answer.map(|body| {
+        Body::from_stream(body.into_data_stream().map(move |chunk| {
+            let _held = &until_sent;
+            chunk
+        }))
+    }))
 }
 
 pub(crate) async fn get_github_workflow_runs(

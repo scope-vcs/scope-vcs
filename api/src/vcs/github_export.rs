@@ -21,7 +21,8 @@ use scope_postgres::db::{
 use scope_vcs::FileMode;
 
 const WORKFLOWS: &str = "/.github/workflows/";
-const MAX_WORKFLOW_BUDGET: u64 = 8 * 1024 * 1024;
+const MAX_WORKFLOW_BUDGET: u64 = 4 * 1024 * 1024;
+const MAX_WORKFLOW_FILES: usize = 500;
 
 pub(crate) enum ExportedTested {
     Exported(Box<ExportedRepo>, String),
@@ -322,15 +323,21 @@ pub(crate) async fn export_tested(
     })
 }
 
+#[derive(Default)]
+pub(crate) struct MainWorkflowFiles {
+    pub(crate) read: Vec<(String, Result<Vec<u8>, u64>)>,
+    pub(crate) left_out: bool,
+}
+
 pub(crate) async fn main_workflow_files(
     state: &AppState,
     record: &RepoRecord,
     max_bytes: u64,
-) -> Result<Vec<(String, Result<Vec<u8>, u64>)>, ApiError> {
+) -> Result<MainWorkflowFiles, ApiError> {
     let config = repo_config(state, record).await?;
     let repo = full_repo(record, &config);
     let Some(main) = current_main(state, &repo).await? else {
-        return Ok(Vec::new());
+        return Ok(MainWorkflowFiles::default());
     };
     let store = state.metadata.native_vcs();
     let mut files = Vec::new();
@@ -349,6 +356,8 @@ pub(crate) async fn main_workflow_files(
         }
     }
     files.sort_by(|left, right| left.path.cmp(&right.path));
+    let on_main = files.len();
+    files.truncate(MAX_WORKFLOW_FILES);
     let mut budget = MAX_WORKFLOW_BUDGET;
     files.retain(|entry| {
         let size = (entry.size_bytes <= max_bytes).then_some(entry.size_bytes);
@@ -357,13 +366,14 @@ pub(crate) async fn main_workflow_files(
         budget = budget.saturating_sub(size);
         kept
     });
+    let left_out = files.len() < on_main;
     let small = files
         .iter()
         .filter(|entry| entry.size_bytes <= max_bytes)
         .map(|entry| entry.object_id)
         .collect::<Vec<_>>();
     let blobs = storage::load_objects(state, &repo, &small, MAX_WORKFLOW_BUDGET, true).await?;
-    files
+    let read = files
         .into_iter()
         .map(|entry| {
             let path = entry.path.as_str().trim_start_matches('/').to_string();
@@ -379,5 +389,6 @@ pub(crate) async fn main_workflow_files(
             };
             Ok((path, content))
         })
-        .collect()
+        .collect::<Result<_, ApiError>>()?;
+    Ok(MainWorkflowFiles { read, left_out })
 }
