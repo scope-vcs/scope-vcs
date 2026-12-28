@@ -3967,10 +3967,10 @@ Repository: "micromark/micromark-extension-gfm-strikethrough"
 license: text 0e99f2710dd25758c759e0578c135dfebc0cf8abb3f5f2b9ae7bec06912b44aa
 
 ==============================================================================
-micromark-extension-gfm-table 2.1.1
+micromark-extension-gfm-table 2.1.2
 Declared license: MIT
 Selected license: MIT
-Source: https://registry.npmjs.org/micromark-extension-gfm-table/-/micromark-extension-gfm-table-2.1.1.tgz
+Source: https://registry.npmjs.org/micromark-extension-gfm-table/-/micromark-extension-gfm-table-2.1.2.tgz
 
 Published author metadata: "Titus Wormer <tituswormer@gmail.com> (https://wooorm.com)"
 Repository: "micromark/micromark-extension-gfm-table"
