@@ -422,6 +422,8 @@ fn git_credential_error(error: ApiError) -> ApiError {
     }
 }
 
+pub(crate) const MAX_TRANSFER_MEMORY_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct GitTransferLimits {
     pub(crate) idle: Duration,
@@ -431,7 +433,9 @@ pub(crate) struct GitTransferLimits {
 
 impl GitTransferLimits {
     pub(crate) fn streaming_process(self) -> ProcessLimits {
-        ProcessLimits::new(self.total).with_stdout_idle_timeout(self.idle)
+        ProcessLimits::new(self.total)
+            .with_stdout_idle_timeout(self.idle)
+            .with_max_memory_bytes(MAX_TRANSFER_MEMORY_BYTES)
     }
 
     pub(crate) fn start(self) -> GitTransferClock {

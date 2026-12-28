@@ -31,7 +31,7 @@ use small::rewrite_capabilities;
 
 const MAX_PUSH_BLOB_BYTES: usize = MAX_UPLOAD_BYTES as usize;
 const MAX_DIFF_BYTES: usize = 64 * 1024 * 1024;
-const MAX_DIFF_MEMORY_BYTES: u64 = 512 * 1024 * 1024;
+pub(super) const MAX_DIFF_MEMORY_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_OID_BYTES: usize = 1024;
 const MAX_PUSH_HAVES: usize = 1024;
 const REPLAY_CHUNK_BYTES: usize = 64 * 1024;

@@ -115,6 +115,11 @@ impl ProcessLimits {
         self
     }
 
+    pub fn or_max_memory_bytes(mut self, max_memory_bytes: u64) -> Self {
+        self.max_memory_bytes.get_or_insert(max_memory_bytes);
+        self
+    }
+
     fn expiry(&self, activity: &StdoutActivity) -> Option<Expiry> {
         if activity.elapsed() >= self.timeout {
             return Some(Expiry::Timeout(self.timeout));

@@ -1,7 +1,8 @@
 use super::*;
 use crate::lifecycle::{child_process_state, wait_status_exit_code};
 use std::{
-    process::Command,
+    io::{BufRead as _, BufReader, Write as _},
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -213,4 +214,42 @@ fn a_memory_limit_stops_a_child_that_needs_more() {
     };
     assert!(copy(128 * MEBIBYTE).status.success());
     assert!(!copy(32 * MEBIBYTE).status.success());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_memory_limit_never_raises_one_the_child_already_has() {
+    let mut child = Command::new("sh")
+        .args(["-c", "ulimit -d 4096; echo ready; read -r _; ulimit -d"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map(crate::lifecycle::ChildGuard::new)
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    assert_eq!(lines.next().unwrap().unwrap(), "ready");
+    child.limit_memory(64 * 1024 * 1024).unwrap();
+    child.stdin.take().unwrap().write_all(b"go\n").unwrap();
+    assert_eq!(lines.next().unwrap().unwrap(), "4096");
+    child.reap().unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_child_gets_a_memory_limit_only_when_asked() {
+    let limit = |limits: ProcessLimits| {
+        let mut command = Command::new("sh");
+        command.args(["-c", "read -r _; ulimit -d"]);
+        let output = run(&mut command, Some(b"go\n".to_vec()), limits, "limit").unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let own = Command::new("sh")
+        .args(["-c", "ulimit -d"])
+        .output()
+        .unwrap();
+    let usual = ProcessLimits::new(Duration::from_secs(30));
+    assert_eq!(limit(usual).as_bytes(), own.stdout);
+    assert_eq!(limit(usual.or_max_memory_bytes(4096 * 1024)), "4096\n");
+    let asked = usual.with_max_memory_bytes(8192 * 1024);
+    assert_eq!(limit(asked.or_max_memory_bytes(4096 * 1024)), "8192\n");
 }

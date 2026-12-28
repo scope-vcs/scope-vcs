@@ -1,4 +1,7 @@
-use crate::{error::ApiError, runtime_budgets::RuntimeBudgets};
+use crate::{
+    error::{ApiError, ErrorKind},
+    runtime_budgets::RuntimeBudgets,
+};
 use scope_git_process::{
     ProcessCancellation, ProcessLimits, STDERR_DIAGNOSTIC_BYTES, run_cancellable, truncated_stderr,
 };
@@ -9,6 +12,9 @@ use std::{
     process::{Command, ExitStatus, Output},
     time::Duration,
 };
+
+pub(crate) const MAX_GIT_MEMORY_BYTES: u64 = 1024 * 1024 * 1024;
+pub(crate) const TOO_MUCH_MEMORY: &str = "Git needs more memory for this than Scope allows; the usual causes are very long commit messages and very large files";
 
 pub(crate) fn git_process_output(
     command: &mut Command,
@@ -26,7 +32,8 @@ pub(crate) fn cancellable_git_process_output(
 ) -> Result<Output, ApiError> {
     let span = prepare_git_subprocess(command)?;
     let _entered = span.enter();
-    run_cancellable(command, stdin, limits, "Git command", cancellation)
+    let limits = limits.or_max_memory_bytes(MAX_GIT_MEMORY_BYTES);
+    let output = run_cancellable(command, stdin, limits, "Git command", cancellation)
         .inspect(|output| record_git_exit(&span, output.status))
         .map_err(|error| {
             if error.is_stdout_limit() {
@@ -34,7 +41,35 @@ pub(crate) fn cancellable_git_process_output(
             } else {
                 ApiError::infrastructure_unavailable(error.to_string())
             }
+        })?;
+    if output.status.code().is_none() {
+        return Err(ApiError::infrastructure_unavailable("Git was killed"));
+    }
+    if !output.status.success() && ran_out_of_memory(&output.stderr) {
+        tracing::warn!("Git needed more memory than one step may use");
+        return Err(ApiError::payload_too_large(TOO_MUCH_MEMORY));
+    }
+    Ok(output)
+}
+
+fn ran_out_of_memory(stderr: &[u8]) -> bool {
+    const REPORTS: [&str; 8] = [
+        "Out of memory, ",
+        "inflate: out of memory",
+        "inflateInit: out of memory",
+        "inflateInit2: out of memory",
+        "deflate: out of memory",
+        "deflateInit: out of memory",
+        "deflateInit2: out of memory",
+        "mmap failed: Cannot allocate memory",
+    ];
+    String::from_utf8_lossy(stderr)
+        .split('\n')
+        .filter_map(|line| {
+            line.strip_prefix("fatal: ")
+                .or_else(|| line.strip_prefix("error: "))
         })
+        .any(|message| REPORTS.iter().any(|report| message.starts_with(report)))
 }
 
 pub(crate) fn prepare_git_subprocess(command: &mut Command) -> Result<tracing::Span, ApiError> {
@@ -215,6 +250,9 @@ pub(crate) fn run_git_output(
         ProcessLimits::new(RuntimeBudgets::default_git_command_timeout()),
     )
     .map_err(|error| {
+        if error.kind == ErrorKind::PayloadTooLarge {
+            return error;
+        }
         ApiError::infrastructure_unavailable(format!(
             "failed {action}: {}",
             error.operator_diagnostic()
@@ -290,6 +328,39 @@ mod tests {
                 .and_then(|(_, value)| value),
             Some(std::ffi::OsStr::new("0"))
         );
+    }
+
+    #[test]
+    fn only_messages_from_the_local_git_count_as_running_out_of_memory() {
+        for local in [
+            "fatal: Out of memory, malloc failed (tried to allocate 5 bytes)",
+            "warning: slow\nerror: Out of memory, malloc failed (tried to allocate 5 bytes)",
+            "fatal: inflate: out of memory\nfatal: fetch-pack: invalid index-pack output",
+        ] {
+            assert!(ran_out_of_memory(local.as_bytes()), "{local}");
+        }
+        for other in [
+            "remote: error: docs/Out of memory.md is not allowed",
+            "remote: fatal: Out of memory, malloc failed\nerror: failed to push some refs",
+            "remote: counting\rfatal: Out of memory, malloc failed",
+            "fatal: remote error: Out of memory, try again",
+            "error: open(\"Out of memory, notes.md\"): Permission denied",
+            "warning: suboptimal pack - out of memory",
+        ] {
+            assert!(!ran_out_of_memory(other.as_bytes()), "{other}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_git_command_gets_a_memory_limit_without_asking() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "read -r _; ulimit -d"]);
+        let input = Some(b"go\n".to_vec());
+        let limit =
+            git_command_output_with_timeout(&mut command, input, Duration::from_secs(30)).unwrap();
+        let limit = String::from_utf8(limit).unwrap();
+        assert_eq!(limit.trim(), (MAX_GIT_MEMORY_BYTES / 1024).to_string());
     }
 
     #[test]

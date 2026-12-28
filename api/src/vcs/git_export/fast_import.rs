@@ -2,8 +2,8 @@ use super::{Anchor, Blobs, Content, Edit, InvalidAnchor, Plan, Planned, plan::ex
 use crate::{
     error::ApiError,
     git::command::{
-        git_command_output_with_timeout, init_bare, prepare_git_subprocess, record_git_exit,
-        truncated_git_stderr,
+        MAX_GIT_MEMORY_BYTES, git_command_output_with_timeout, init_bare, prepare_git_subprocess,
+        record_git_exit, truncated_git_stderr,
     },
 };
 use flate2::{Compression, write::ZlibEncoder};
@@ -334,7 +334,7 @@ fn import(
         run_with_stdin_reader(
             &mut command,
             stream,
-            ProcessLimits::new(timeout),
+            ProcessLimits::new(timeout).with_max_memory_bytes(MAX_GIT_MEMORY_BYTES),
             "git fast-import",
         )
         .map_err(|error| ApiError::infrastructure_unavailable(error.to_string()))?

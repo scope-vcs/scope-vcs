@@ -1,10 +1,13 @@
 use super::GitHubApp;
 use crate::{
     error::ApiError,
-    git::command::{cancellable_git_process_output, truncated_git_stderr},
+    git::{
+        MAX_TRANSFER_MEMORY_BYTES,
+        command::{TOO_MUCH_MEMORY, cancellable_git_process_output, truncated_git_stderr},
+    },
 };
 use base64::Engine;
-use scope_domain::requests::GitHubBranch;
+use scope_domain::{github::main_sync::GITHUB_FETCH_TOO_LARGE_MESSAGE, requests::GitHubBranch};
 use scope_git_process::{ProcessCancellation, ProcessLimits, limit_file_size};
 use scope_postgres::db::GitHubMergeParents;
 use std::{path::Path, process::Command, time::Duration};
@@ -15,7 +18,7 @@ const PUSH_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 pub(crate) const MAX_MAIN_FETCH_BYTES: u64 = 1024 * 1024 * 1024;
 
 pub(crate) enum GitHubFetchFailure {
-    TooLarge,
+    TooLarge(&'static str),
     Failed(String),
 }
 
@@ -132,7 +135,12 @@ impl GitHubPushRemote {
         match self.output(repo, &args, Some(max_bytes)) {
             Ok(_) => Ok(true),
             Err(error) if error.contains("couldn't find remote ref") => Ok(false),
-            Err(error) if error.contains("File too large") => Err(GitHubFetchFailure::TooLarge),
+            Err(error) if error.contains("File too large") => {
+                Err(GitHubFetchFailure::TooLarge(GITHUB_FETCH_TOO_LARGE_MESSAGE))
+            }
+            Err(error) if error == TOO_MUCH_MEMORY => {
+                Err(GitHubFetchFailure::TooLarge(TOO_MUCH_MEMORY))
+            }
             Err(error) => Err(GitHubFetchFailure::Failed(error)),
         }
     }
@@ -215,7 +223,10 @@ impl GitHubPushRemote {
         args: &[&str],
         max_file_bytes: Option<u64>,
     ) -> Result<String, String> {
-        let mut command = Command::new("git");
+        let mut command = Command::new("sh");
+        let max_kib = MAX_TRANSFER_MEMORY_BYTES / 1024;
+        let limited = format!(r#"ulimit -d {max_kib}; exec git "$@""#);
+        command.args(["-c", &limited, "--"]);
         if let Some(max_bytes) = max_file_bytes {
             limit_file_size(&mut command, max_bytes);
         }
@@ -223,7 +234,7 @@ impl GitHubPushRemote {
             .arg("-C")
             .arg(repo)
             .args(args)
-            .env("GIT_CONFIG_COUNT", "3")
+            .env("GIT_CONFIG_COUNT", "4")
             .env("GIT_CONFIG_KEY_0", "http.extraHeader")
             .env("GIT_CONFIG_VALUE_0", &self.authorization)
             .env("GIT_CONFIG_KEY_1", "credential.helper")
@@ -232,8 +243,11 @@ impl GitHubPushRemote {
             .env(
                 "GIT_CONFIG_VALUE_2",
                 repo.join("shallow").is_file().to_string(),
-            );
-        let limits = ProcessLimits::new(PUSH_TIMEOUT);
+            )
+            .env("GIT_CONFIG_KEY_3", "pack.threads")
+            .env("GIT_CONFIG_VALUE_3", "4");
+        let limits =
+            ProcessLimits::new(PUSH_TIMEOUT).with_max_memory_bytes(MAX_TRANSFER_MEMORY_BYTES);
         let output = cancellable_git_process_output(&mut command, None, limits, &self.cancellation)
             .map_err(ApiError::into_operator_diagnostic)?;
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -258,6 +272,21 @@ impl GitHubPushRemote {
 mod tests {
     use super::*;
     use crate::git::command::run_git;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn programs_git_starts_at_once_to_reach_github_get_the_memory_limit() {
+        let folder = tempfile::tempdir().unwrap();
+        let remote = GitHubPushRemote {
+            url: String::new(),
+            authorization: String::new(),
+            cancellation: ProcessCancellation::new(),
+        };
+        let limit = ["-c", "alias.limit=!ulimit -d", "limit"];
+        let limit = remote.output(folder.path(), &limit, None).unwrap();
+        let expected = MAX_TRANSFER_MEMORY_BYTES / 1024;
+        assert_eq!(limit.trim(), expected.to_string());
+    }
 
     #[test]
     fn a_fetch_of_many_small_files_stops_at_the_size_limit() {
@@ -284,7 +313,7 @@ mod tests {
         let fetch = |max_bytes| remote.fetch_main(scope.path(), None, max_bytes);
         assert!(matches!(
             fetch(128 * 1024),
-            Err(GitHubFetchFailure::TooLarge)
+            Err(GitHubFetchFailure::TooLarge(_))
         ));
         assert!(matches!(fetch(1024 * 1024), Ok(true)));
     }

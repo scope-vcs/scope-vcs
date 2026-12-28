@@ -17,11 +17,10 @@ use scope_domain::{
     github::{
         connection::GitHubConnection,
         main_sync::{
-            GITHUB_FETCH_TOO_LARGE_MESSAGE, GITHUB_MAIN_COMMIT_UNREADABLE_MESSAGE,
-            GITHUB_MAIN_DELETED_MESSAGE, GITHUB_MAIN_EMPTY_MESSAGE, GITHUB_MAIN_IMPORT_CHANGE,
-            GITHUB_MAIN_LFS_MESSAGE, GITHUB_MAIN_MERGE_CHANGE, GITHUB_MAIN_MISSING_MESSAGE,
-            GITHUB_MAIN_REWRITTEN_MESSAGE, GITHUB_MAIN_UNRELATED_MESSAGE, github_change_author,
-            github_unmergeable_message,
+            GITHUB_MAIN_COMMIT_UNREADABLE_MESSAGE, GITHUB_MAIN_DELETED_MESSAGE,
+            GITHUB_MAIN_EMPTY_MESSAGE, GITHUB_MAIN_IMPORT_CHANGE, GITHUB_MAIN_LFS_MESSAGE,
+            GITHUB_MAIN_MERGE_CHANGE, GITHUB_MAIN_MISSING_MESSAGE, GITHUB_MAIN_REWRITTEN_MESSAGE,
+            GITHUB_MAIN_UNRELATED_MESSAGE, github_change_author, github_unmergeable_message,
         },
     },
     repository::RepoRecord,
@@ -375,9 +374,7 @@ impl<'a> GitHubMainSyncer<'a> {
             let found =
                 remote.fetch_main(exported.as_ref(), shared.as_deref(), MAX_MAIN_FETCH_BYTES);
             if !found.map_err(|failure| match failure {
-                GitHubFetchFailure::TooLarge => {
-                    ApiError::payload_too_large(GITHUB_FETCH_TOO_LARGE_MESSAGE)
-                }
+                GitHubFetchFailure::TooLarge(message) => ApiError::payload_too_large(message),
                 GitHubFetchFailure::Failed(error) => unavailable(error),
             })? {
                 return Ok(None);
