@@ -87,6 +87,7 @@ pub struct ProcessLimits {
     timeout: Duration,
     stdout_idle_timeout: Option<Duration>,
     max_stdout_bytes: Option<usize>,
+    max_memory_bytes: Option<u64>,
 }
 
 impl ProcessLimits {
@@ -95,6 +96,7 @@ impl ProcessLimits {
             timeout,
             stdout_idle_timeout: None,
             max_stdout_bytes: None,
+            max_memory_bytes: None,
         }
     }
 
@@ -105,6 +107,11 @@ impl ProcessLimits {
 
     pub fn with_max_stdout_bytes(mut self, max_stdout_bytes: usize) -> Self {
         self.max_stdout_bytes = Some(max_stdout_bytes);
+        self
+    }
+
+    pub fn with_max_memory_bytes(mut self, max_memory_bytes: u64) -> Self {
+        self.max_memory_bytes = Some(max_memory_bytes);
         self
     }
 
@@ -220,7 +227,7 @@ fn run_inner(
     }
     let wakeup = Wakeup::new();
     let (child, stdin_writer) =
-        spawn_with_stdin(command, StdinSource::from(input), action, &wakeup)?;
+        spawn_with_stdin(command, StdinSource::from(input), limits, action, &wakeup)?;
     wait_for_output(child, stdin_writer, limits, action, cancellation, &wakeup)
 }
 
@@ -237,6 +244,7 @@ where
     let (child, stdin_writer) = spawn_with_stdin(
         command,
         StdinSource::Reader(Box::new(input)),
+        limits,
         action,
         &wakeup,
     )?;
@@ -257,7 +265,7 @@ where
 {
     let wakeup = Wakeup::new();
     let (mut child, stdin_writer) =
-        spawn_with_stdin(command, StdinSource::from(input), action, &wakeup)?;
+        spawn_with_stdin(command, StdinSource::from(input), limits, action, &wakeup)?;
     let stdout = child
         .stdout
         .take()
@@ -353,6 +361,7 @@ type StdinWriter = Worker<std::io::Result<()>>;
 fn spawn_with_stdin(
     command: &mut Command,
     stdin: StdinSource,
+    limits: ProcessLimits,
     action: &str,
     wakeup: &Arc<Wakeup>,
 ) -> Result<(ChildGuard, Option<StdinWriter>), ProcessError> {
@@ -370,6 +379,14 @@ fn spawn_with_stdin(
             action: action.to_string(),
             source,
         })?;
+    if let Some(max_bytes) = limits.max_memory_bytes {
+        child
+            .limit_memory(max_bytes)
+            .map_err(|source| ProcessError::Io {
+                action: action.to_string(),
+                source,
+            })?;
+    }
     child.notify_exit(wakeup);
     let stdin_writer = match stdin {
         StdinSource::Null => None,

@@ -20,6 +20,10 @@ pub const GITHUB_MAIN_LFS_MESSAGE: &str = "This GitHub repository uses Git LFS, 
     cannot import yet.";
 pub const GITHUB_FETCH_TOO_LARGE_MESSAGE: &str =
     "GitHub main has more than 1 GiB of new data, which is too much for Scope to bring in.";
+pub const GITHUB_MERGE_TOO_LARGE_MESSAGE: &str = "GitHub main and Scope main both changed, and \
+    merging them takes more memory than Scope allows. The usual cause is one text file with \
+    millions of short lines that changed on both sides. Make the large files the same on both \
+    sides to sync again.";
 pub const GITHUB_MAIN_COMMIT_UNREADABLE_MESSAGE: &str = "The latest commit on GitHub main is not \
     UTF-8 text, so Scope cannot record it. Push another commit to GitHub main to sync again.";
 

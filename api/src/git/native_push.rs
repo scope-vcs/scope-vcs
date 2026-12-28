@@ -22,13 +22,16 @@ use std::{
 };
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _};
 
+mod comparison;
 mod small;
 
+pub(super) use comparison::{compared, too_many_files};
 pub(super) use small::ClientReport;
 use small::rewrite_capabilities;
 
 const MAX_PUSH_BLOB_BYTES: usize = MAX_UPLOAD_BYTES as usize;
 const MAX_DIFF_BYTES: usize = 64 * 1024 * 1024;
+const MAX_DIFF_MEMORY_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_OID_BYTES: usize = 1024;
 const MAX_PUSH_HAVES: usize = 1024;
 const REPLAY_CHUNK_BYTES: usize = 64 * 1024;
@@ -467,9 +470,7 @@ fn read_blobs(
         return Ok(BTreeMap::new());
     }
     if oids.len() > MAX_OPS {
-        return Err(ApiError::payload_too_large(format!(
-            "a Git push can change at most {MAX_OPS} files"
-        )));
+        return Err(too_many_files());
     }
     let input = oids
         .iter()
@@ -521,14 +522,18 @@ pub(super) fn read_change(
     new: &str,
     timeout: Duration,
 ) -> Result<GitPushChange, ApiError> {
+    let message = commit_message(repo, new, timeout)?;
+    read_files(repo, (old, new), message, timeout)
+}
+
+fn commit_message(repo: &Path, oid: &str, timeout: Duration) -> Result<String, ApiError> {
     let message = text(succeeded(bounded(
         repo,
-        &["show", "-s", "--format=%B", new],
+        &["log", "--no-walk", "--format=%B", oid],
         (None, MAX_MESSAGE_BYTES + MAX_OID_BYTES),
         timeout,
     )?)?)?;
-    let message = pushed_message(&message).to_string();
-    read_files(repo, (old, new), message, timeout)
+    Ok(pushed_message(&message).to_string())
 }
 
 pub(super) fn read_files(
@@ -538,11 +543,12 @@ pub(super) fn read_files(
     timeout: Duration,
 ) -> Result<GitPushChange, ApiError> {
     let old = old.unwrap_or(EMPTY_TREE);
-    let raw = succeeded(bounded(
+    let raw = succeeded(compared(
         repo,
         &["diff-tree", "-r", "-z", "--no-renames", old, new],
-        (None, MAX_DIFF_BYTES),
+        (MAX_DIFF_BYTES, MAX_DIFF_MEMORY_BYTES),
         timeout,
+        too_many_files,
     )?)?;
     let malformed = || ApiError::internal_message("git diff-tree returned malformed output");
     let mut fields = raw
@@ -571,6 +577,9 @@ pub(super) fn read_files(
             ));
         }
     }
+    if deletes.len() + upserts.len() > MAX_OPS {
+        return Err(too_many_files());
+    }
     let mut oids = upserts
         .iter()
         .map(|(_, _, oid)| oid.clone())
@@ -580,18 +589,22 @@ pub(super) fn read_files(
     let blobs = read_blobs(repo, &oids, timeout)?;
     let mut uploads = BTreeMap::new();
     let mut git_blobs = BTreeMap::new();
+    let mut stored = BTreeMap::new();
+    for (oid, bytes) in blobs {
+        let object_id = blob_id(&bytes);
+        stored.insert(oid.clone(), (object_id, bytes.len() as u64));
+        git_blobs.insert(object_id, oid);
+        uploads.insert(object_id, bytes);
+    }
     let mut ops = deletes;
     for (path, mode, oid) in upserts {
-        let bytes = blobs.get(&oid).ok_or_else(malformed)?;
-        let object_id = blob_id(bytes);
-        git_blobs.insert(object_id, oid);
+        let (object_id, size_bytes) = *stored.get(&oid).ok_or_else(malformed)?;
         ops.push(DeltaOp::Upsert {
             path,
             mode,
             object_id,
-            size_bytes: bytes.len() as u64,
+            size_bytes,
         });
-        uploads.entry(object_id).or_insert_with(|| bytes.clone());
     }
     Ok(GitPushChange {
         ops,
