@@ -517,6 +517,16 @@ pub(super) struct RequestCiArgs {
         help = "The head you reviewed; approval is refused if the request has moved past it (defaults to the head the server reports now)"
     )]
     pub(super) head: Option<String>,
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "540",
+        value_parser = clap::value_parser!(u64).range(1..=3600),
+        help = "Wait for CI to finish, then show its status once [default: 540 seconds]. Exits 0 if CI passed or is not required, 5 if it failed, 4 if it cannot finish without someone acting, and 6 if it is still running when the time is up"
+    )]
+    pub(super) wait: Option<u64>,
 }
 
 #[derive(Parser)]

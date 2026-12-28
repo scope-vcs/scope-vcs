@@ -28,6 +28,7 @@ mod args;
 mod attachments;
 mod branches;
 mod change;
+mod checks_wait;
 mod confirm;
 mod diff;
 mod discussion;

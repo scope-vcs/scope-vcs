@@ -164,3 +164,38 @@ fn a_push_checks_the_request_again_right_before_uploading() {
     assert_eq!(seen[2..], ["GET request", "push", "GET state"], "{seen:?}");
     assert!(seen[..2].contains(&"GET request".to_string()), "{seen:?}");
 }
+
+#[test]
+fn only_a_waiting_ci_read_reports_failed_ci_as_a_failure() {
+    let cwd = TempDir::new("ci-exit");
+    let asked = Arc::new(Mutex::new(0));
+    let seen = asked.clone();
+    let server = TestServer::new(Router::new().fallback(move |uri: Uri| async move {
+        *seen.lock().unwrap() += 1;
+        let mut answer = answer(uri.path());
+        if uri.path().ends_with("/checks") {
+            answer["outcome"] = json!("failed");
+        }
+        Json(answer)
+    }));
+    let read = |options: &[&str]| {
+        *asked.lock().unwrap() = 0;
+        let output = server
+            .command(cwd.path())
+            .args(["--json", "--non-interactive", "--repo", "owner/repo"])
+            .args(["request", "ci", "req_mine"])
+            .args(options)
+            .output()
+            .unwrap();
+        (output, *asked.lock().unwrap())
+    };
+    let (once, once_asked) = read(&[]);
+    let (waited, waited_asked) = read(&["--wait"]);
+
+    assert_eq!((once.status.code(), once_asked), (Some(0), 4));
+    assert!(once.stderr.is_empty());
+    assert_eq!((waited.status.code(), waited_asked), (Some(5), 4));
+    assert_eq!(waited.stdout, once.stdout);
+    let refusal: Value = serde_json::from_slice(&waited.stderr).unwrap();
+    assert_eq!(refusal["message"], "CI failed.");
+}
