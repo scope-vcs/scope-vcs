@@ -47,9 +47,9 @@ impl<'a> Token<'a> {
 const STRING_PREFIXES: &[&str] = &["b", "br", "f", "fr", "r", "rb", "rf", "rt", "t", "tr", "u"];
 
 const MAX_FORMATTED_NESTING: usize = 64;
+const MAX_BRACKETS_PYTHON_ACCEPTS: usize = 200;
 
-pub(crate) const FORMATTED_NESTING_EXCEEDED: &str =
-    "Python f-string nesting exceeds 64 levels; the rest of the file was not analyzed";
+pub(crate) const NESTING_EXCEEDED: &str = "Python nesting exceeds 64 f-string levels or 200 brackets; the rest of the file was not analyzed";
 
 pub(crate) fn tokenize(source: &str) -> Vec<Token<'_>> {
     tokenize_checked(source).unwrap_or_else(|tokens| tokens)
@@ -74,6 +74,7 @@ pub(crate) fn tokenize_checked(source: &str) -> Result<Vec<Token<'_>>, Vec<Token
 #[derive(Default)]
 struct Nesting {
     depth: usize,
+    brackets: usize,
     exceeded: bool,
 }
 
@@ -107,7 +108,9 @@ fn tokenize_into<'a>(
     let bytes = source.as_bytes();
     let mut depth = 0_usize;
     let mut index = 0;
-    while let Some(&byte) = bytes.get(index) {
+    while !nesting.exceeded
+        && let Some(&byte) = bytes.get(index)
+    {
         match byte {
             b' ' | b'\t' | b'\r' | b'\x0c' => {
                 let line_start = tokens.last().is_none_or(|last| *last == Token::Newline);
@@ -145,6 +148,10 @@ fn tokenize_into<'a>(
                 index = end;
             }
             b'(' | b'[' | b'{' => {
+                if nesting.brackets + depth == MAX_BRACKETS_PYTHON_ACCEPTS {
+                    nesting.exceeded = true;
+                    return;
+                }
                 depth += 1;
                 tokens.push(Token::Open(byte));
                 index += 1;
@@ -163,7 +170,10 @@ fn tokenize_into<'a>(
                 let quoted = matches!(bytes.get(index), Some(b'"' | b'\''));
                 if quoted && STRING_PREFIXES.contains(&word.to_ascii_lowercase().as_str()) {
                     index = if word.contains(['f', 'F', 't', 'T']) {
-                        formatted_string(source, index, is_raw(word), tokens, nesting)
+                        nesting.brackets += depth;
+                        let end = formatted_string(source, index, is_raw(word), tokens, nesting);
+                        nesting.brackets -= depth;
+                        end
                     } else {
                         let (end, body) = read_string(source, index);
                         tokens.push(Token::Str(Literal {

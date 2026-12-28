@@ -1,4 +1,4 @@
-use super::{tests::*, *};
+use super::{python_lexer::NESTING_EXCEEDED, tests::*, *};
 use std::collections::BTreeSet;
 
 pub(crate) const ENTRY: &str = "__main__.py";
@@ -158,6 +158,39 @@ fn python_dynamic_imports_through_bound_loaders_with_unknown_modules_are_gaps() 
 
         assert_eq!(result.gaps, BTreeSet::from([gap(ENTRY, reason)]), "{entry}");
         assert!(loaded_files(&result).is_empty(), "{entry}");
+    }
+}
+
+#[test]
+fn python_files_are_read_up_to_the_nesting_python_accepts() {
+    let nested = |outer: usize, inner: usize| {
+        format!(
+            "import plugin\nvalue = {}f\"{{{}1{}}}\"{}\nimport plugins.extra\n",
+            "(".repeat(outer),
+            "[".repeat(inner),
+            "]".repeat(inner),
+            ")".repeat(outer),
+        )
+    };
+    let everything = [PLUGIN, "plugins/__init__.py", "plugins/extra.py"];
+    for (outer, inner, expected, gaps) in [
+        (200, 0, &everything[..], vec![]),
+        (120, 80, &everything[..], vec![]),
+        (201, 0, &[PLUGIN][..], vec![NESTING_EXCEEDED]),
+        (120, 81, &[PLUGIN][..], vec![NESTING_EXCEEDED]),
+    ] {
+        let result = analyze(&nested(outer, inner));
+
+        assert_eq!(
+            loaded_files(&result),
+            expected.iter().map(|path| path.to_string()).collect(),
+            "{outer} {inner}"
+        );
+        assert_eq!(
+            result.gaps,
+            gaps.into_iter().map(|reason| gap(ENTRY, reason)).collect(),
+            "{outer} {inner}"
+        );
     }
 }
 
