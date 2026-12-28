@@ -59,7 +59,72 @@ const JOB_READS: GitHubReadQueue = GitHubReadQueue {
     label: "GitHub jobs read",
 };
 
+#[derive(FromQueryResult)]
+pub struct GitHubLogSearchRow {
+    pub run_id: i64,
+    pub job_id: i64,
+    pub name: String,
+    pub head_oid: String,
+    pub text: Option<String>,
+    pub lines_before: i32,
+    pub truncated: Option<bool>,
+    pub over_budget: bool,
+}
+
 impl RepositoryStore {
+    pub async fn github_log_search_page(
+        &self,
+        repo_id: &str,
+        github_repository_id: u64,
+        query: &str,
+        before: (i64, i64),
+        limit: i64,
+        context_chars: i32,
+    ) -> Result<Vec<GitHubLogSearchRow>, PostgresError> {
+        self.db
+            .as_ref()
+            .pg_model_all(
+                "WITH page AS MATERIALIZED (
+             SELECT job.github_run_id AS run_id, job.github_job_id AS job_id,
+                    job.name, run.head_oid
+               FROM scope_github_workflow_jobs job
+               JOIN scope_github_workflow_runs run
+                 USING (repo_id, github_repository_id, github_run_id, run_attempt)
+              WHERE job.repo_id = $1 AND job.github_repository_id = $2
+                AND (job.github_run_id, job.github_job_id) < ($4, $5)
+              ORDER BY job.github_run_id DESC, job.github_job_id DESC
+              LIMIT $6
+             ), sized AS (
+                SELECT page.*, log.truncated, log.log_text,
+                       sum(coalesce(octet_length(log.log_text), 0)) OVER (
+                           ORDER BY run_id DESC, job_id DESC
+                       ) > 16 * 1024 * 1024 AS over_budget
+                  FROM page LEFT JOIN scope_github_workflow_job_logs log
+                    ON log.github_job_id = page.job_id AND log.log_text IS NOT NULL
+             ), hits AS MATERIALIZED (
+                SELECT *, CASE WHEN NOT over_budget THEN strpos(log_text, $3) END AS pos FROM sized
+             )
+             SELECT run_id, job_id, name, head_oid, truncated, over_budget,
+                    CASE WHEN pos > 0 THEN substr(log_text, pos - $7, length($3) + 2 * $7) END AS text,
+                    CASE WHEN pos > $7 THEN
+                        length(prefix) - length(replace(prefix, chr(10), ''))
+                    ELSE 0 END AS lines_before
+               FROM hits
+              CROSS JOIN LATERAL (SELECT left(log_text, greatest(0, pos - $7 - 1)) AS prefix) prior
+              ORDER BY run_id DESC, job_id DESC",
+                [
+                    repo_id.into(),
+                    github_repository_id.to_i64("GitHub repository id")?.into(),
+                    query.into(),
+                    before.0.into(),
+                    before.1.into(),
+                    limit.into(),
+                    context_chars.into(),
+                ],
+            )
+            .await
+    }
+
     pub async fn queue_github_workflow_job_read(
         &self,
         repo_id: &str,

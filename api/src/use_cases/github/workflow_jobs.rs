@@ -17,6 +17,7 @@ const READ_LEASE_SECS: u64 = 5 * 60;
 pub(crate) struct GitHubRunJobs {
     pub(crate) jobs: Vec<GitHubWorkflowJob>,
     pub(crate) not_read_yet: bool,
+    pub(crate) refresh_pending: bool,
 }
 
 enum QueuedJobsRead {
@@ -93,16 +94,15 @@ pub(crate) async fn run_jobs(
             .await?;
         state.after_commit([AfterCommit::Wake(Wakeup::GitHubJobReads)]);
     }
-    if connection.is_connected() {
-        github::job_logs::queue_readable_logs(state, &jobs, now_unix).await?;
-    }
+    let refresh_pending = connection.is_connected() && (detail.jobs_read_queued || queued);
     Ok(GitHubRunJobs {
+        refresh_pending,
         not_read_yet: github_jobs_not_read_yet(
             run,
             detail.jobs_read,
             !jobs.is_empty(),
             connection.is_connected(),
-            detail.jobs_read_queued || queued,
+            refresh_pending,
             now_unix,
         ),
         jobs,

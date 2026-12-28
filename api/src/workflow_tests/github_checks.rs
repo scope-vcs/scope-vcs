@@ -30,6 +30,7 @@ mod results;
 mod review_bot_gate;
 mod review_imports;
 mod run_pages;
+pub(super) use run_pages::failed_run;
 
 pub(super) const REQUIRED_CHECK: &str = "ci / test";
 pub(super) const REQUEST_FILE: &str = "/request.txt";
