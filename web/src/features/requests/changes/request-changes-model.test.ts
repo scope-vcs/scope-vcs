@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { requestChangeSelection, requestRevisionPin, requestChangesPresentation, revisionNotRecorded } from './request-changes-model'
+import { leftOutFilesNote, requestChangeSelection, requestRevisionPin, requestChangesPresentation, revisionNotRecorded } from './request-changes-model'
+import { diffStatOfFiles } from '../../../lib/diff-stat'
 import type { RequestRevisionListResponse } from '@/api/types.generated'
 
 const revisions: RequestRevisionListResponse['revisions'] = [
@@ -141,6 +142,37 @@ test('selected-revision file lists drive every mode while other revisions keep o
     'repo',
   )
   assert.deepEqual(olderModel.commits.map(({ change_count }) => change_count), [40])
+})
+
+test('a cut file list says how many files it leaves out', () => {
+  const selected = revision('revision-1', 1, ['commit-new'])
+  const commit = selected.commits[0]!
+  commit.change_count = 12_055
+  commit.files_truncated = true
+  const detail = (mode: 'request' | 'push' | 'commit') => {
+    const { selectedCommit } = requestChangesPresentation({
+      comparison: {
+        revision_id: selected.id,
+        mode,
+        base_oid: 'base',
+        head_oid: 'commit-new',
+        files: commit.files,
+        inspection: 'Incomplete',
+      },
+      has_earlier_revisions: false,
+      review_revision_id: selected.id,
+      revisions: [selected],
+    }, { comparison: mode }, 'public', 'repo')
+    assert.ok(selectedCommit)
+    assert.equal(diffStatOfFiles(selectedCommit), null, mode)
+    return selectedCommit
+  }
+  for (const mode of ['request', 'commit'] as const) {
+    assert.match(leftOutFilesNote(detail(mode)) ?? '', /1 of 12,055/, mode)
+  }
+  const push = leftOutFilesNote(detail('push'))
+  assert.ok(push)
+  assert.doesNotMatch(push, /12,055/, 'a push can change fewer files than its request')
 })
 
 function revision(

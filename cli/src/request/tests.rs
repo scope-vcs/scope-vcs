@@ -236,3 +236,46 @@ fn file_diff_pages_are_followed_until_the_server_stops_helping() {
     let repeated = Some((200, page("a.md", r#""a.md""#)));
     assert_eq!(fetched(vec![repeated.clone(), repeated]).0, ["a.md"]);
 }
+
+#[test]
+fn a_cut_file_list_says_so_even_when_an_older_server_calls_it_complete() {
+    let note = |mode: &str, inspection: &str, change_count: usize| {
+        let head = "a".repeat(40);
+        let file = serde_json::json!({
+            "path": "a.md", "old_path": null, "kind": "Added", "old_mode": null, "new_mode": null,
+            "old_oid": null, "new_oid": null, "label": "public",
+            "lines": {"kind": "text", "additions": 1, "deletions": 0},
+        });
+        let list: scope_api_contract::RequestRevisionListResponse =
+            serde_json::from_value(serde_json::json!({
+                "comparison": {
+                    "revision_id": "rev_1", "mode": mode, "base_oid": head, "head_oid": head,
+                    "files": [file], "inspection": inspection,
+                },
+                "review_revision_id": "rev_1",
+                "revisions": [{
+                    "base": {"kind": "main", "review_base_oid": head},
+                    "base_version": 1, "id": "rev_1", "position": 1, "actor": null,
+                    "old_head_oid": null, "new_head_oid": head, "inspection": "Complete",
+                    "created_at_unix": 1,
+                    "commits": [{
+                        "oid": head, "parent_oids": [], "author": null, "authored_at_unix": 1,
+                        "message": "change", "change_count": change_count, "files": [],
+                        "files_truncated": change_count > 1,
+                    }],
+                }],
+                "has_earlier_revisions": false,
+            }))
+            .unwrap();
+        super::inspect::left_out_files(&list, &list.revisions[0])
+    };
+
+    let cut = note("request", "Complete", 3).unwrap();
+    assert!(
+        cut.contains("1 of 3") && cut.contains("2 are left out"),
+        "{cut}"
+    );
+    assert!(note("push", "Incomplete", 3).is_some());
+    assert_eq!(note("push", "Complete", 3), None);
+    assert_eq!(note("request", "Complete", 1), None);
+}

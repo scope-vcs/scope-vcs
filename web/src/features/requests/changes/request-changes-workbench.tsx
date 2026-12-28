@@ -40,7 +40,8 @@ import type { LoadDiscussionsInput } from '../discussion/request-discussion-api'
 import { type CreateLineDiscussion, useLineDiscussionAnnotations } from './request-changes-line-discussions-view'
 import {
   discussionsForRequestComparison,
-  missingRequestCommitFileError,
+  leftOutFilesNote,
+  missingRequestFileError,
   requestCommitForListId,
   requestChangesPresentation,
   revisionNotRecorded,
@@ -154,7 +155,6 @@ export function RequestChangesWorkbench({
   const commitContext = useMemo(
     () => model.selectedRevision ? (
       <RequestRevisionContext
-        commit={model.selectedCommitSummary}
         discussions={references}
         discussionReferences={discussionReferences}
         hasEarlierRevisions={revisions.has_earlier_revisions}
@@ -162,8 +162,9 @@ export function RequestChangesWorkbench({
         revision={model.selectedRevision}
       />
     ) : undefined,
-    [discussionReferences, model.selectedCommitSummary, model.selectedRevision, params, references, revisions.has_earlier_revisions],
+    [discussionReferences, model.selectedRevision, params, references, revisions.has_earlier_revisions],
   )
+  const leftOutNote = model.commitState.commit && leftOutFilesNote(model.commitState.commit)
   const emptyDescription = model.commitState.status === 'failed'
     ? model.commitState.error
     : 'Changes appear here after the request branch is pushed.'
@@ -231,10 +232,8 @@ export function RequestChangesWorkbench({
                 revision={model.selectedRevision}
                 summary={model.commitState.commit && model.selectedCommitSummary}
               />
-              {revisions.comparison?.inspection === 'Incomplete' ? (
-                <p role="status" className="px-(--app-inset) py-2 text-xs text-muted-foreground">
-                  This comparison’s file inspection is incomplete. Showing the available files.
-                </p>
+              {leftOutNote ? (
+                <p role="status" className="px-(--app-inset) py-2 text-xs text-warning-strong">{leftOutNote}</p>
               ) : null}
             </>
           ) : undefined}
@@ -371,9 +370,7 @@ function useRequestChangesModel({
     selectedFilePath && selectedCommit && !selectedFile
       ? {
           diff: null,
-          error: selectedCommitSummary
-            ? missingRequestCommitFileError(selectedCommitSummary)
-            : 'This file is not part of the selected comparison.',
+          error: missingRequestFileError(selectedCommit, mode),
           status: 'failed',
         }
       : resourceToDiffState(diffResource)
@@ -443,14 +440,12 @@ function RequestRevisionHeader({
 }
 
 function RequestRevisionContext({
-  commit,
   discussionReferences,
   discussions,
   hasEarlierRevisions,
   params,
   revision,
 }: {
-  commit: RequestRevisionListResponse['revisions'][number]['commits'][number] | null
   discussionReferences: DiscussionReferenceState
   discussions: RequestDiscussion[]
   hasEarlierRevisions: boolean
@@ -468,11 +463,6 @@ function RequestRevisionContext({
             revision.inspection === 'Unavailable' ? revisionNotRecorded : null,
             hasEarlierRevisions ? 'Earlier request revisions are omitted.' : null,
           ].filter(Boolean).join(' ')}
-        </p>
-      ) : null}
-      {commit?.files_truncated ? (
-        <p className="mt-2">
-          Showing {commit.files.length} of {commit.change_count} changed files because the file list is bounded.
         </p>
       ) : null}
       {discussions.length > 0 ? (

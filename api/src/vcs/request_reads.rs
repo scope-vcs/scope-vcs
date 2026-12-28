@@ -347,15 +347,16 @@ async fn revision_list(
             {
                 return Err(commit_not_found());
             }
-            let compared_files = match mode {
+            let (compared_files, compared) = match mode {
                 RequestComparisonMode::Push => {
                     let (pushed, _) = reader.inspect(&revision, &native, mode).await?;
-                    reader.files(&pushed, &BTreeMap::new()).await?
+                    let files = reader.files(&pushed, &BTreeMap::new()).await?;
+                    (files, pushed.len())
                 }
                 RequestComparisonMode::Request | RequestComparisonMode::Commit => {
                     let files = ahead.files(&revision, &changes).await?;
                     request_files = Some(files.clone());
-                    files
+                    (files, changes.len())
                 }
             };
             let base_oid = match mode {
@@ -370,8 +371,12 @@ async fn revision_list(
                 mode,
                 base_oid: shown(base_oid)?,
                 head_oid: shown(&native.head_oid)?,
+                inspection: if compared_files.len() < compared {
+                    RequestRevisionInspectionState::Incomplete
+                } else {
+                    RequestRevisionInspectionState::Complete
+                },
                 files: compared_files,
-                inspection: RequestRevisionInspectionState::Complete,
             });
         }
         let commits = if visible {

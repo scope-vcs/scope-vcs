@@ -4,7 +4,8 @@ use crate::api::{RequestFileDiffParams, RevisionFiles, request_file_diff, reques
 use crate::display::terminal_text;
 use args::{RequestCheckoutArgs, RequestCiArgs, RequestDiffArgs};
 use scope_api_contract::{
-    CommitFileResponse, RequestRevisionInspectionState, ReviewFileDiffResponse,
+    CommitFileResponse, GitOid, RequestComparisonMode, RequestRevisionInspectionState,
+    ReviewFileDiffResponse,
 };
 use std::{
     collections::HashMap,
@@ -96,6 +97,7 @@ pub(super) fn diff_request(
             terminal_text(&revision.id),
             comparison_mode.wire()
         ));
+        let left_out = left_out_files(&revisions, revision);
         let inspection = revisions
             .comparison
             .as_ref()
@@ -105,6 +107,8 @@ pub(super) fn diff_request(
                 "This revision was pushed before the repository moved to native Scope VCS, so its changes weren't kept."
                     .to_string(),
             );
+        } else if let Some(note) = &left_out {
+            lines.push(note.clone());
         } else if inspection != RequestRevisionInspectionState::Complete {
             lines.push(format!(
                 "Inspection is {:?}; the server has not provided a complete file list.",
@@ -184,7 +188,11 @@ pub(super) fn diff_request(
             lines.extend(super::diff::file_diff_lines(&diff));
             files.push(InspectedFile { commit_oid, diff });
         }
-        lines.extend(stat.summary());
+        lines.extend(
+            left_out
+                .filter(|_| args.path.is_none())
+                .or_else(|| stat.summary()),
+        );
     } else {
         lines.push("No visible request revisions.".to_string());
     }
@@ -198,6 +206,29 @@ pub(super) fn diff_request(
         },
         lines,
     ))
+}
+
+pub(super) fn left_out_files(
+    revisions: &scope_api_contract::RequestRevisionListResponse,
+    revision: &scope_api_contract::RequestRevisionResponse,
+) -> Option<String> {
+    let comparison = revisions.comparison.as_ref()?;
+    let listed = comparison.files.len();
+    let head = comparison.head_oid.as_ref().map(GitOid::as_str);
+    let changed = revision
+        .commits
+        .iter()
+        .find(|commit| Some(commit.oid.as_str()) == head)
+        .filter(|_| comparison.mode != RequestComparisonMode::Push)
+        .map_or(listed, |commit| commit.change_count);
+    if changed > listed {
+        return Some(format!(
+            "Only {listed} of {changed} changed files are listed; {} are left out.",
+            changed - listed
+        ));
+    }
+    (comparison.inspection == RequestRevisionInspectionState::Incomplete)
+        .then(|| format!("Only {listed} changed files are listed; the rest are left out."))
 }
 
 pub(super) fn file_diffs_together(
@@ -292,6 +323,16 @@ fn diff_entries<'a>(
                     file,
                 }),
         );
+        if let Some(path) = path
+            && entries.is_empty()
+            && left_out_files(revisions, revision).is_some()
+        {
+            entries.push(DiffEntry::Unlisted {
+                source,
+                commit_oid,
+                path,
+            });
+        }
         return entries;
     }
     for listed_commit in revision

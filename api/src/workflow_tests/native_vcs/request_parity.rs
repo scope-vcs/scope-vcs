@@ -162,6 +162,49 @@ async fn native_request_files_open_in_a_repository_of_more_than_ten_thousand_fil
 }
 
 #[tokio::test]
+async fn native_request_of_more_than_ten_thousand_files_says_its_list_is_cut() {
+    let native = native().await;
+    native.seed_main().await;
+    let id = native.start_request_id(&member(), "huge", "public").await;
+    let text = b"same text\n";
+    let ops = (0..10_000)
+        .map(|index| upsert(&format!("/src/file-{index:05}.rs"), text))
+        .chain([upsert("/plans/hidden-later.md", text)])
+        .collect::<Vec<_>>();
+    let body = revision(ops, vec![upload(text)]);
+    let pushed = native.revise("public", &member(), &id, &body).await;
+    native.submit(&member(), &id).await;
+    native
+        .set_rules(&[("/secret/**", "private"), ("/plans/**", "private")])
+        .await;
+
+    for (reader, total, inspection) in [
+        (owner(), 10_001, "Incomplete"),
+        (member(), 10_000, "Complete"),
+    ] {
+        for mode in ["request", "push"] {
+            let query = format!("?files=selected&comparison={mode}");
+            let changes = native.changes(&reader, &id, &query).await;
+            assert_eq!(changes["comparison"]["inspection"], inspection, "{mode}");
+            assert_eq!(
+                changes["comparison"]["files"].as_array().unwrap().len(),
+                10_000
+            );
+            let commit = &changes["revisions"][0]["commits"][0];
+            assert_eq!(commit["change_count"], total, "{mode}");
+        }
+        let last_page = format!(
+            "/changes/{}/file-diffs?after=src/file-09998.rs",
+            pushed.revision_id
+        );
+        let page = native
+            .json_ok("GET", &request_uri(&id, &last_page), &reader, None)
+            .await;
+        assert_eq!(paths(&page["files"]), ["src/file-09999.rs"]);
+    }
+}
+
+#[tokio::test]
 async fn native_closed_requests_reopen_with_pinned_objects_or_refuse_when_purged() {
     let native = native().await;
     native.seed_main().await;

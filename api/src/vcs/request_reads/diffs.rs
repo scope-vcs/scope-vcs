@@ -5,9 +5,7 @@ use crate::{
     error::ApiError,
     http::{file_diffs::binary_content_response, responses::ReviewFileContentResponse},
     state::AppState,
-    use_cases::request_revision_list::{
-        MAX_RENDERED_TEXT_BYTES, MAX_REQUEST_INSPECTION_PATHS, RequestDiffRange,
-    },
+    use_cases::request_revision_list::{MAX_RENDERED_TEXT_BYTES, RequestDiffRange},
 };
 use scope_api_contract::{RequestFileDiffPageResponse, ReviewFileDiffResponse};
 use scope_domain::{
@@ -99,7 +97,7 @@ fn page_of<'c>(
     after: Option<&ScopePath>,
 ) -> (Vec<&'c RevisionChange>, Option<String>) {
     let mut by_path = BTreeMap::new();
-    for change in changes.iter().take(MAX_REQUEST_INSPECTION_PATHS) {
+    for change in changes {
         by_path.entry(&change.path).or_insert(change);
     }
     let start = after.map_or(Bound::Unbounded, Bound::Excluded);
