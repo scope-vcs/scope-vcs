@@ -14,7 +14,7 @@ use findings::{Findings, repository_gap};
 use resolve::GroupContext;
 pub use roots::{RootDiscovery, discover_js_ts_roots, is_root_source};
 use scope_domain::dependency_analysis::{
-    AnalyzerOutput, DEPENDENCY_ANALYZER_VERSION, DependencyGap,
+    AnalyzerOutput, DEPENDENCY_ANALYZER_VERSION, DependencyGap, OVERSIZED_SETTINGS_GAP,
 };
 use serde::Serialize;
 pub use snapshot::{
@@ -149,6 +149,10 @@ fn analyze_inventory(inventory: &snapshot::Inventory) -> AnalyzerOutput {
         let config = match config_path {
             Some(config_path) => match configs.resolution_config(config_path) {
                 Ok(config) => Some(config),
+                Err(reason) if reason.ends_with(OVERSIZED_SETTINGS_GAP) => {
+                    findings.add_repository_gap(OVERSIZED_SETTINGS_GAP.into());
+                    None
+                }
                 Err(reason) => {
                     findings.add_gap(DependencyGap {
                         path: config_path.clone(),

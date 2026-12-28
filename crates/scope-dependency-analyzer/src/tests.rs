@@ -139,3 +139,37 @@ fn manifest_rejects_escaping_paths_and_incorrect_materialization() {
         );
     }
 }
+
+#[test]
+fn only_an_oversized_extended_settings_file_leaves_a_repository_gap() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("source");
+    fs::create_dir(&source).unwrap();
+    let app = "import '@int/c';\n";
+    fs::write(source.join("app.ts"), app).unwrap();
+    let settings_gap = repository_gap(OVERSIZED_SETTINGS_GAP.into());
+    for (extended, size_bytes, refused) in [
+        ("base.json", limits::MAX_SOURCE_BYTES + 1, true),
+        ("tsconfig.base", 70, false),
+        ("base.json5", 70, false),
+        ("package-lock.json", 70, false),
+    ] {
+        let config = format!(r#"{{"extends":"./{extended}"}}"#);
+        fs::write(source.join("tsconfig.json"), &config).unwrap();
+        let files = [
+            ("app.ts", app.len() as u64, true),
+            (extended, size_bytes, false),
+            ("tsconfig.json", config.len() as u64, true),
+        ];
+        let manifest = write_manifest(directory.path(), &files);
+
+        let gaps = analyze_snapshot_with_manifest(&source, &manifest).gaps;
+
+        assert_eq!(
+            gaps.contains(&settings_gap),
+            refused,
+            "{extended}: {gaps:?}"
+        );
+        assert!(gaps.iter().any(|gap| gap.path == "tsconfig.json") != refused);
+    }
+}

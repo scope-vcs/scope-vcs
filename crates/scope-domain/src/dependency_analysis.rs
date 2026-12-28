@@ -27,6 +27,8 @@ pub const GO_EXTRACTOR_VERSION: &str = "scope-go-1";
 pub const PATH_REF_EXTRACTOR: &str = "path-refs";
 pub const PATH_REF_EXTRACTOR_VERSION: &str = "scope-path-refs-1";
 pub const POLYGLOT_FAILURE_GAP: &str = "Rust, Python, Go, and path reference dependency analysis did not finish, so only JavaScript and TypeScript dependencies are shown.";
+pub const OVERSIZED_SETTINGS_GAP: &str =
+    "An import settings file is over 4 MB, so imports cannot be checked.";
 const POLYGLOT_EXTRACTOR_VERSIONS: [(&str, &str); 4] = [
     (RUST_EXTRACTOR, RUST_EXTRACTOR_VERSION),
     (PYTHON_EXTRACTOR, PYTHON_EXTRACTOR_VERSION),
@@ -426,8 +428,17 @@ pub fn is_analyzer_input(path: &str) -> bool {
     analyzer_language(path).is_some()
 }
 
+fn is_skipped_data_file(path: &str, size_bytes: u64) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    size_bytes > MAX_ANALYZER_FILE_BYTES
+        && matches!(analyzer_language(path), Some("json" | "html"))
+        && name != "package.json"
+        && !name.starts_with("tsconfig")
+        && !name.starts_with("jsconfig")
+}
+
 pub fn is_snapshot_materialized_input(path: &str, size_bytes: u64) -> bool {
-    is_analyzer_input(path)
+    (is_analyzer_input(path) && !is_skipped_data_file(path, size_bytes))
         || is_workflow_root_file(path)
         || (is_include_candidate(path) && size_bytes <= MAX_INCLUDE_CANDIDATE_BYTES)
 }

@@ -68,3 +68,22 @@ fn reads_never_follow_a_symlinked_ancestor_or_leaf_swapped_in_after_opening() {
     assert!(opened.read("lib/a.py").unwrap_err().contains("ancestor"));
     assert!(opened.read("app/b.py").is_err());
 }
+
+#[test]
+fn a_file_left_out_for_its_size_is_reported_as_too_large() {
+    let snapshot = tempfile::tempdir().unwrap();
+    let root = snapshot.path().join("source");
+    fs::create_dir(&root).unwrap();
+    let manifest = snapshot.path().join("manifest.json");
+    let entry = SnapshotManifestEntry {
+        path: "data/large.json".into(),
+        size_bytes: MAX_SOURCE_BYTES + 1,
+        materialized: false,
+    };
+    write_snapshot_manifest(&manifest, &SnapshotManifest { files: vec![entry] }).unwrap();
+
+    let opened = Snapshot::open(&root, Some(&manifest)).unwrap();
+
+    let reason = opened.read("data/large.json").unwrap_err();
+    assert!(reason.contains("over 4 MB"), "{reason}");
+}

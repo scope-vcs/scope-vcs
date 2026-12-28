@@ -1,8 +1,8 @@
-use super::snapshot::Snapshot;
+use super::snapshot::{DeterministicSnapshotError, Snapshot};
 use scope_domain::{
     dependency_analysis::{
-        AnalyzerOutput, DependencyGap, ExtractorVersions, POLYGLOT_FAILURE_GAP,
-        StoredDependencyAnalysis,
+        AnalyzerOutput, DependencyGap, ExtractorVersions, OVERSIZED_SETTINGS_GAP,
+        POLYGLOT_FAILURE_GAP, StoredDependencyAnalysis,
     },
     dependency_graph::DependencyGraph,
 };
@@ -29,19 +29,27 @@ pub(super) fn analyze_snapshot(
     commit_oid: &str,
     cancellation: &ProcessCancellation,
 ) -> anyhow::Result<DependencyGraph> {
-    match run_polyglot_graph(snapshot, commit_oid, cancellation) {
-        Ok(Some(graph)) => Ok(graph),
+    let graph = match run_polyglot_graph(snapshot, commit_oid, cancellation) {
+        Ok(Some(graph)) => graph,
         Ok(None) => {
             let output = run_analyzer(snapshot, cancellation)?;
-            js_ts_graph(commit_oid, &output, None)
+            js_ts_graph(commit_oid, &output, None)?
         }
-        Err(error) if cancellation.is_cancelled() => Err(error),
+        Err(error) if cancellation.is_cancelled() => return Err(error),
         Err(error) => {
             tracing::warn!(%error, "polyglot dependency analysis failed");
             let output = run_analyzer(snapshot, cancellation)?;
-            js_ts_graph(commit_oid, &output, Some(POLYGLOT_FAILURE_GAP))
+            js_ts_graph(commit_oid, &output, Some(POLYGLOT_FAILURE_GAP))?
         }
+    };
+    if graph
+        .gaps
+        .iter()
+        .any(|gap| gap.reason == OVERSIZED_SETTINGS_GAP)
+    {
+        return Err(DeterministicSnapshotError(OVERSIZED_SETTINGS_GAP.into()).into());
     }
+    Ok(graph)
 }
 
 pub(super) fn active_extractor_versions() -> ExtractorVersions {
