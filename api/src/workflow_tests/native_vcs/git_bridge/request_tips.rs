@@ -832,3 +832,57 @@ async fn requests_from_before_a_visibility_change_are_listed_without_a_rebuild()
     assert_eq!(unreadable.listed(Some(&owner), "private").await, listed);
     assert_eq!(unreadable.listed(Some(&member), "public").await, public);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stacked_requests_from_before_a_visibility_change_stay_fetchable_from_every_server() {
+    let bridge = ViewRepo::serve(native().await).await;
+    let (owner, member) = (owner(), member());
+    let native = &bridge.native;
+    let main: [(&str, &[u8]); 2] = [("/README.md", b"one\n"), ("/docs/a", b"a\n")];
+    native.push_files("private", &owner, &main).await;
+    let parent = native.start_request_id(&owner, "parent", "private").await;
+    native
+        .revise_files(("private", &owner), &parent, &[("/parent", b"parent\n")])
+        .await;
+    let child = bridge.start_stacked_on(&parent, "child").await;
+    native
+        .revise_files(("private", &owner), &child, &[("/child", b"child\n")])
+        .await;
+    let grandchild = bridge.start_stacked_on(&child, "grandchild").await;
+    native
+        .revise_files(("private", &owner), &grandchild, &[("/grand", b"grand\n")])
+        .await;
+    bridge.listed(Some(&owner), "private").await;
+    let hidden = [("/secret/**", "private"), ("/docs/**", "private")];
+    native.set_rules(&hidden).await;
+
+    let listed = bridge.listed(Some(&owner), "private").await;
+    let other = ViewRepo::serve(Native::of(restarted(bridge.state()))).await;
+    for (round, server) in [&bridge, &other, &bridge].into_iter().enumerate() {
+        for wanted in ["grandchild", "child", "parent", "*"] {
+            let dir = format!("reader-{round}-{}", wanted.len());
+            server.ok("", None, &["init", "--quiet", &dir]).await;
+            let refspec = format!("refs/requests/{wanted}:refs/remotes/scope/{wanted}");
+            let fetch = ["fetch", "--quiet", &server.url("private"), &refspec];
+            server.ok(&dir, Some(&owner), &fetch).await;
+            if wanted == "*" {
+                for name in ["grandchild", "child", "parent"] {
+                    let tip = ["rev-parse", &format!("scope/{name}")];
+                    let tip = server.ok(&dir, None, &tip).await;
+                    assert_eq!(tip, request_oid(&listed, name));
+                }
+            }
+        }
+        server
+            .ok("", None, &["init", "--quiet", &format!("outside-{round}")])
+            .await;
+        for name in ["grandchild", "child", "parent"] {
+            let wanted = request_oid(&listed, name);
+            let fetch = ["fetch", &server.url("public"), &wanted];
+            let dir = format!("outside-{round}");
+            let refused = server.git(&dir, Some(&member), &fetch).await;
+            assert!(!refused.status.success(), "{}", text(&refused));
+        }
+    }
+    assert_eq!(other.listed(Some(&owner), "private").await, listed);
+}
