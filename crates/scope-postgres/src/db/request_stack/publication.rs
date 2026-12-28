@@ -15,6 +15,7 @@ use sea_orm::{ConnectionTrait, DatabaseTransaction};
 pub(in crate::db) async fn validate_start<C: ConnectionTrait>(
     conn: &C,
     input: &mut scope_domain::requests::StartRequestInput,
+    infer_base: bool,
     repo: &RepositoryAccessContext,
 ) -> Result<u32, PostgresError> {
     let ancestors = ancestry(conn, &input.base).await?;
@@ -23,6 +24,13 @@ pub(in crate::db) async fn validate_start<C: ConnectionTrait>(
         Some(parent) => latest_revision_for_request(conn, &parent.id).await?,
         None => None,
     };
+    if infer_base && let Some(parent) = &revision {
+        input.base = RequestBase::Request {
+            request_id: parent.request_id.clone(),
+            revision_id: parent.id.clone(),
+            head_oid: parent.new_head_oid.clone(),
+        };
+    }
     let depth = validate_request_stack_base(
         &input.id,
         &input.repo_id,
@@ -131,6 +139,10 @@ pub(in crate::db) async fn validate_publication(
     };
     let ancestors = ancestry(tx, selected_base).await?;
     authorize_ancestors(tx, repo, &input.actor_user_id, &ancestors).await?;
+    if explicit_repin {
+        crate::db::request_approaches::ensure_independent_stack(tx, &request.id, &ancestors)
+            .await?;
+    }
     let parent = ancestors
         .first()
         .ok_or_else(|| PostgresError::conflict("request parent is unavailable"))?;

@@ -79,6 +79,20 @@ pub(super) struct RequestStartArgs {
     )]
     pub(super) base: Option<String>,
     #[arg(
+        long,
+        value_name = "REQUEST",
+        conflicts_with_all = ["base", "for_request", "view"],
+        help = "Try another approach to an open request, starting from its base in the same view"
+    )]
+    pub(super) alternative_to: Option<String>,
+    #[arg(
+        long,
+        value_name = "REQUEST",
+        requires = "alternative_to",
+        help = "Credit an approach at its current revision without copying files. Repeat for each source"
+    )]
+    pub(super) derived_from: Vec<String>,
+    #[arg(
         help = "Stable kebab-case request name, also the Git branch unless --current-branch is set"
     )]
     pub(super) name: String,

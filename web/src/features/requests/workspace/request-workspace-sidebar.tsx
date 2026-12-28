@@ -21,7 +21,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react'
-import { REQUEST_QUEUE_SECTION_ORDER, type RequestQueuePages } from './request-list-model'
+import { REQUEST_QUEUE_SECTION_ORDER, requestQueueSelectionId, type RequestQueuePages } from './request-list-model'
 import { RequestWorkspaceAsks } from './request-workspace-asks'
 import {
   RequestWorkspaceList,
@@ -83,7 +83,7 @@ export function RequestWorkspaceSidebar({
   onCustomSnooze,
   params,
   pendingId,
-  selectedId,
+  selectedId: requestId,
   focus,
   onFocusToggle,
   onHide,
@@ -232,6 +232,7 @@ export function RequestWorkspaceSidebar({
     })
   }
 
+  const selectedId = requestQueueSelectionId(pages, requestId)
   const common = {
     loading,
     skeleton,
@@ -266,7 +267,7 @@ export function RequestWorkspaceSidebar({
     onCollapseToggle: toggle,
     onFocusToggle: toggleFocus,
     rows: queued,
-    selectedId,
+    selectedId: requestId,
   })
   const activeHasMore = Boolean(pages?.active.next_cursor)
   const activeCount = (value: number) => pages ? `${value}${activeHasMore ? '+' : ''}` : null

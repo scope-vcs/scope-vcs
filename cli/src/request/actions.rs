@@ -390,6 +390,18 @@ pub(super) fn merge_request_command(
     {
         return Err(crate::error::CliError::conflict(refusal).into());
     }
+    let alternatives = before
+        .links
+        .alternatives
+        .into_iter()
+        .filter(|a| a.state == Some(crate::api::RequestState::Open))
+        .collect::<Vec<_>>();
+    if args.auto && !alternatives.is_empty() {
+        return Err(crate::error::CliError::conflict(
+            "Choose and merge one approach manually while alternatives are open.",
+        )
+        .into());
+    }
     if args.auto || args.cancel_auto {
         return update_request_auto_merge(
             api,
@@ -400,12 +412,38 @@ pub(super) fn merge_request_command(
             args.yes,
         );
     }
-    require_confirmation(
-        &format!("Merge request {} into main", before.request.handle),
-        args.yes,
+    let mut prompt = format!(
+        "Merge request {} into main",
+        terminal_text(&before.request.handle)
+    );
+    if !alternatives.is_empty() {
+        let handles = alternatives
+            .iter()
+            .map(|a| terminal_text(&a.handle))
+            .collect::<Vec<_>>()
+            .join(", ");
+        prompt.push_str(&format!(" and close the other approaches ({handles})"));
+    }
+    require_confirmation(&prompt, args.yes)?;
+    let expected_alternative_revision_ids = alternatives
+        .iter()
+        .map(|alternative| alternative.revision_id.clone())
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| {
+            crate::error::CliError::conflict("Refresh the alternatives before merging.")
+        })?;
+    let response = merge_request(
+        api,
+        api_target(&context, &request_id),
+        head_oid,
+        expected_alternative_revision_ids,
     )?;
-    let response = merge_request(api, api_target(&context, &request_id), head_oid)?;
-    let human_lines = request_mutation_receipt_lines("Merged", &response);
+    let mut human_lines = request_mutation_receipt_lines("Merged", &response);
+    human_lines.extend(
+        alternatives
+            .iter()
+            .map(|other| format!("Closed alternative {}", terminal_text(&other.handle))),
+    );
     Ok(RequestCommandOutcome::new(
         "request.merge",
         MutationResult {

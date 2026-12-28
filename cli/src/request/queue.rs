@@ -42,6 +42,14 @@ pub(super) struct QueueRow {
 
 fn reason_label(item: &RequestQueueItemResponse) -> String {
     use RequestAttentionReason as Reason;
+    if item.open_approaches > 1 {
+        let prefix = if item.next_step == scope_api_contract::RequestQueueNextStep::Review {
+            "Compare "
+        } else {
+            ""
+        };
+        return format!("{prefix}{} approaches", item.open_approaches);
+    }
     match item.attention.reason {
         Reason::Authored => "Your request".to_string(),
         Reason::Invited => "Review requested".to_string(),

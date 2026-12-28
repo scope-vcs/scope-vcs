@@ -107,31 +107,41 @@ impl RequestStore {
         &self,
         input: StartRequestInput,
     ) -> Result<RequestTimelineMutation, PostgresError> {
-        self.start_request_resolving(input, &[]).await
+        self.start_request_linked(input, Default::default()).await
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "start_request"))]
-    pub async fn start_request_resolving(
+    pub async fn start_request_linked(
         &self,
         input: StartRequestInput,
-        resolves: &[String],
+        links: super::StartRequestLinks,
     ) -> Result<RequestTimelineMutation, PostgresError> {
         let tx = self.db.begin().await?;
-        lock_repository(&tx, &input.repo_id, RepositoryLock::Work).await?;
+        let lock = if links.alternative_to.is_some() {
+            RepositoryLock::MainRead
+        } else {
+            RepositoryLock::Work
+        };
+        lock_repository(&tx, &input.repo_id, lock).await?;
         acquire_aggregate_lock(&tx, "request-start", &input.repo_id).await?;
+        ensure_user_exists(&tx, &input.author_user_id).await?;
+        let repo = repo_by_id(&tx, &input.repo_id, &input.author_user_id).await?;
+        let mut input = authorize_start_request(&repo, input)?;
+        links.prepare(&tx, &repo, &mut input).await?;
         let mut graph_ids = super::request_stack::ancestry(&tx, &input.base)
             .await?
             .into_iter()
             .map(|request| request.id)
             .collect::<std::collections::BTreeSet<_>>();
         graph_ids.insert(input.id.clone());
+        graph_ids.extend(links.alternative_to.iter().cloned());
+        graph_ids.extend(links.derived_from.iter().map(|(id, _)| id.clone()));
         for id in graph_ids {
             acquire_aggregate_lock(&tx, "request", &id).await?;
         }
-        ensure_user_exists(&tx, &input.author_user_id).await?;
-        let repo = repo_by_id(&tx, &input.repo_id, &input.author_user_id).await?;
-        let mut input = authorize_start_request(&repo, input)?;
-        let stack_depth = super::request_stack::validate_start(&tx, &mut input, &repo).await?;
+        links.validate_locked(&tx, &repo, &input).await?;
+        let stack_depth =
+            super::request_stack::validate_start(&tx, &mut input, links.infer_base, &repo).await?;
 
         let facts = StartRequestFacts {
             stack_depth,
@@ -165,13 +175,14 @@ impl RequestStore {
             .request;
         }
         insert_request_row(&tx, &mutation.request, &repo.views).await?;
+        links.insert(&tx, &mutation.request.id).await?;
         insert_request_event_row(&tx, &mutation.event).await?;
         super::request_links::link_started_request(
             &tx,
             &repo,
             &mutation.request,
             &author_user_id,
-            resolves,
+            &links.resolves,
         )
         .await?;
         tx.commit().await?;

@@ -12,6 +12,7 @@ export type RequestStackPlacement = {
 
 type StackRow = {
   item: {
+    open_approaches?: number
     request: {
       id: string
       stack_parent: { kind: 'available'; request: { id: string } } | { kind: 'unavailable' } | null
@@ -46,7 +47,9 @@ export function stackRequestRows<T extends StackRow>(rows: T[]): StackedRequestR
       roots.push(node)
       continue
     }
-    const key = parent.kind === 'available' ? parent.request.id : `unavailable:${row.item.request.id}`
+    const key = parent.kind === 'available'
+      ? (nodes.get(parent.request.id)?.row?.item.open_approaches ?? 0) > 1 ? `choice:${parent.request.id}` : parent.request.id
+      : `unavailable:${row.item.request.id}`
     let owner = nodes.get(key)
     if (!owner) {
       owner = { first: node.first, children: [] }

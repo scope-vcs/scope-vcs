@@ -424,7 +424,7 @@ export type RequestAttentionMutationResponse = { attention: RequestAttentionResp
 
 export type RequestCheckTriageResponse = { can_approve: boolean, changes_github_workflows: boolean, changes_build_scripts: boolean, private_request_on_public_github: boolean, };
 
-export type RequestQueueItemResponse = { attention_at_unix: number, request: RequestListItemResponse, author: RequestActorSummaryResponse | null, author_record: RequestAuthorRecordResponse | null, attention: RequestAttentionResponse, claimer: RequestActorSummaryResponse | null, next_step: RequestQueueNextStep, check_triage: RequestCheckTriageResponse | null, };
+export type RequestQueueItemResponse = { attention_at_unix: number, approach_ids: Array<string>, approach_title: string | null, open_approaches: number, request: RequestListItemResponse, author: RequestActorSummaryResponse | null, author_record: RequestAuthorRecordResponse | null, attention: RequestAttentionResponse, claimer: RequestActorSummaryResponse | null, next_step: RequestQueueNextStep, check_triage: RequestCheckTriageResponse | null, };
 
 export type RequestQueuePageResponse = { requests: Array<RequestQueueItemResponse>, next_cursor: string | null, next_attention_at_unix: number | null, };
 
@@ -502,9 +502,13 @@ export type RequestChangeResponse = { branch_name: string, base: RequestBase, ba
 
 export type RequestResolutionRollupResponse = { total: number, merged: number, open: number, };
 
-export type LinkedRequestResponse = { id: string, handle: string, title: string, author: RequestActorSummaryResponse | null, status: RequestMergeabilityStatus, };
+export type LinkedRequestResponse = { id: string, handle: string, title: string, author: RequestActorSummaryResponse | null, status: RequestMergeabilityStatus, state: RequestState | null, revision_id: string | null, };
 
-export type RequestLinksResponse = { resolves: Array<LinkedRequestResponse>, resolved_by: Array<LinkedRequestResponse>, close_named: LinkedRequestResponse | null, };
+export type RequestLinksResponse = { resolves: Array<LinkedRequestResponse>, resolved_by: Array<LinkedRequestResponse>, revision_id: string | null, alternatives: Array<LinkedRequestResponse>, derived_from: Array<RequestSourceResponse>, close_named: LinkedRequestResponse | null, };
+
+export type RequestSourceInput = { request_id: string, revision_id: string, };
+
+export type RequestSourceResponse = { request: LinkedRequestResponse, revision_id: string, };
 
 export type RequestSummaryResponse = { id: string, handle: string, title: string, description_markdown: string, ask: RequestAskResponse | null, change: RequestChangeResponse | null, author_user_id: string | null, author_role: RequestActorRole, view: ViewId, state: RequestState, activity_version: number, submitted_at_unix: number | null, closed_at_unix: number | null, closed_by_user_id: string | null, close_reason: RequestCloseReason | null, merged_at_unix: number | null, merged_by_user_id: string | null, merged_head_oid: GitOid | null, merged_main_oid: GitOid | null, created_at_unix: number, updated_at_unix: number, invitees: Array<RequestInviteeResponse>, permissions: RequestPermissionsResponse, mergeability: RequestMergeabilityResponse, };
 
@@ -622,7 +626,7 @@ export type RequestActivityPageResponse = { events: Array<RequestEventResponse>,
 
 export type RequestCloseResponse = { deleted: boolean, request: RequestSummaryResponse | null, };
 
-export type StartRequestRequest = { base: RequestBase | null, name: string, title: string | null, view: ViewId, resolves: Array<string>, };
+export type StartRequestRequest = { base: RequestBase | null, name: string, title: string | null, view: ViewId, resolves: Array<string>, alternative_to: string | null, derived_from: Array<RequestSourceInput>, description_markdown: string | null, };
 
 export type CreateRequestAskRequest = { title: string, text_markdown: string, view: ViewId | null, };
 
@@ -632,7 +636,7 @@ export type EditRequestLinksRequest = { resolve: Array<string>, stop_resolving: 
 
 export type SubmitRequestRequest = Record<symbol, never>;
 
-export type MergeRequestRequest = { expected_head_oid: GitOid, };
+export type MergeRequestRequest = { expected_alternative_revision_ids: Array<string>, expected_head_oid: GitOid, };
 
 export type ApproveRequestChecksRequest = { expected_head_oid: GitOid, };
 

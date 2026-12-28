@@ -33,6 +33,9 @@ export function requestConflictsWithMain({ attention, request }: RequestQueueIte
 }
 
 export function requestStatusLabel(item: RequestQueueItemResponse, hydrated: boolean) {
+  if (item.open_approaches > 1) return item.next_step === 'review'
+    ? `Compare ${item.open_approaches} approaches`
+    : `${item.open_approaches} approaches`
   return requestConflictsWithMain(item)
     ? requestMergeabilityLabel(item.request)
     : requestAttentionLabel(item, hydrated)

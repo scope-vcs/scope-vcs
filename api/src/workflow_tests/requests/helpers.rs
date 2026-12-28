@@ -124,6 +124,7 @@ pub(crate) async fn start_test_request(
         name: request_id.replace('_', "-"),
         author_user_id: author_user_id.to_string(),
         title: Some(title.to_string()),
+        description_markdown: None,
         author_role,
         author_view: ViewId::parse("private").unwrap(),
         view,

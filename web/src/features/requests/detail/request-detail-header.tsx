@@ -18,6 +18,7 @@ import {
 } from './request-labels'
 import { FeedbackLabel } from '../public-requests'
 import { RequestStateMark } from './request-state-mark'
+import { ApproachFacts } from './request-approaches'
 
 const DETAIL_CLASS = 'min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]'
 
@@ -33,7 +34,7 @@ export function RequestDetailHeader({
 }) {
   const { asker, author, closer, links, request, stack_navigation: navigation } = detail
   const views = useRepoViews()
-  const privateDraft = request.state === 'Draft' && request.author_role === 'Public' && !request.ask
+  const privateDraft = request.state === 'Draft' && request.view === views.anyone && !request.ask
   const publicNote = checks && request.permissions.can_read_change && !request.closed_at_unix ? requestPublicChecksNote(checks) : null
   const parent = navigation.parent?.kind === 'available' ? navigation.parent.request : null
   const waiting = request.change?.stack_status === 'waiting_for_parent' &&
@@ -66,6 +67,7 @@ export function RequestDetailHeader({
           {REQUEST_LINK_WORDS.resolves} <LinkedRequestLink params={params} request={resolved} />
         </p>
       ))}
+      <ApproachFacts detail={detail} params={params} />
       {!ownerInvitation && (
         <div className="request-decision">
           {waiting ? (

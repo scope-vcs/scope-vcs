@@ -142,6 +142,14 @@ impl RequestStore {
                 now_unix: command.now_unix,
             },
         )?;
+        if !super::request_transaction::alternatives::open_others(&tx, &request)
+            .await?
+            .is_empty()
+        {
+            return Err(PostgresError::conflict(
+                "Choose an approach to merge while multiple approaches are open.",
+            ));
+        }
         persist_new_auto_merge_mutation(&tx, &mutation).await?;
         tx.commit().await?;
         Ok(mutation)

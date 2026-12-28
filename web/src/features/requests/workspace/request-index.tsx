@@ -31,11 +31,11 @@ export function RequestIndexRow({ params, item }: { params: RepoParams; item: Re
   const attentionNeeded = attention.group === 'needs_you'
   const Icon = attentionNeeded ? GitPullRequest : attention.group === 'done' ? CircleCheck : CircleDashed
   const conflicts = requestConflictsWithMain(item)
-  const action = conflicts ? requestStatusLabel(item, hydrated) : steps[step]
+  const action = item.open_approaches > 1 ? null : conflicts ? requestStatusLabel(item, hydrated) : steps[step]
   return (
     <Link className={row} params={{ ...params, requestId: request.id }} preload={false} search={preserveView} to="/$owner/$repo/requests/$requestId">
       <Icon aria-hidden className={attentionNeeded ? 'text-success' : 'text-muted-foreground'} />
-      <span className={title}>{request.title}</span>
+      <span className={title}>{item.approach_title ?? request.title}</span>
       {attentionNeeded && action ? (
         <span className={`flex max-w-[40%] items-center gap-1 text-right text-xs font-medium ${step === 'fix_checks' || conflicts ? 'text-danger-strong' : 'text-success-strong'}`}>
           {action}<ChevronRight aria-hidden className="size-3.5 shrink-0" />

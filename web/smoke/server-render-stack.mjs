@@ -91,7 +91,7 @@ function answer(viewer, path, query) {
     case 'requests/backlog': return { requests: [], next_cursor: null, total: 0 }
     case 'requests/queue/bootstrap': return {
       active: { ...empty, requests: [{
-        attention_at_unix: AT, request: { ...summary, diff_stat: null }, author: { id: 'usr', handle: 'acme' }, author_record: null, claimer: null, next_step: 'wait', check_triage: null,
+        attention_at_unix: AT, approach_ids: [], approach_title: null, open_approaches: 0, request: { ...summary, diff_stat: null }, author: { id: 'usr', handle: 'acme' }, author_record: null, claimer: null, next_step: 'wait', check_triage: null,
         attention: { group: 'waiting', stack_group: 'waiting', state: 'active', reason: 'open', activity_version: 1, through_activity_version: 1, snoozed_until_unix: null, revision: 0, can_claim: false, can_set_aside: false, can_restore: false, can_release: false },
       }] },
       unclaimed: empty, set_aside: empty, done: empty,
@@ -118,7 +118,7 @@ function answer(viewer, path, query) {
           merged_main_oid: null, created_at_unix: AT, invitees: [],
           permissions: Object.fromEntries(['can_view_activity', 'can_open_discussion', 'can_reply_to_discussion', 'can_wait_after_reply', 'can_comment_on_change', 'can_edit_identity', 'can_read_change', 'can_pull_branch', 'can_push_branch', 'can_submit', 'can_start_work', 'can_release_work', 'can_attach_change', 'can_manage_invitees', 'can_leave_request', 'can_close', 'can_reopen', 'can_merge'].map((name) => [name, false])),
         },
-        author: { id: 'usr', handle: 'acme' }, author_record: null, claimer: null, closer: null, asker: null, diff_stat: null, links: { resolves: [], resolved_by: [], close_named: null }, resolution_rollup: { total: 0, merged: 0, open: 0 },
+        author: { id: 'usr', handle: 'acme' }, author_record: null, claimer: null, closer: null, asker: null, diff_stat: null, links: { resolves: [], resolved_by: [], close_named: null, alternatives: [], derived_from: [], revision_id: null }, resolution_rollup: { total: 0, merged: 0, open: 0 },
       },
       checks: {
         request_id: REQUEST_ID, head_oid: OID, state: 'no-checks', outcome: 'clear', message: null, checks: [], can_approve: false, github_push: null, github_pull_request: null, review_bots: [], review_bots_enforced: false,

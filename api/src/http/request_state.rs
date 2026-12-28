@@ -273,7 +273,7 @@ pub(crate) fn summary_response(
     viewer: RequestViewer<'_>,
 ) -> Result<RequestSummaryResponse, ApiError> {
     let checks = snapshot.checks_outcome();
-    super::responses::request_response(
+    let mut summary = super::responses::request_response(
         snapshot.request.clone(),
         viewer,
         &snapshot.repository.views,
@@ -293,5 +293,15 @@ pub(crate) fn summary_response(
             reviews: snapshot.reviews_outcome(),
         },
         snapshot.repository.record.lifecycle_state,
-    )
+    )?;
+    if snapshot
+        .links
+        .alternatives
+        .iter()
+        .any(|peer| peer.request.state() == scope_domain::requests::RequestState::Merged)
+    {
+        summary.permissions.can_reopen = false;
+        summary.permissions.can_submit = false;
+    }
+    Ok(summary)
 }

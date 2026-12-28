@@ -70,6 +70,7 @@ pub(crate) fn public_start_input() -> StartRequestInput {
         name: "fix-parser".to_string(),
         author_user_id: "user_public".to_string(),
         title: Some("Fix parser crash".to_string()),
+        description_markdown: None,
         author_role: RequestActorRole::Public,
         author_view: ViewId::parse("public").unwrap(),
         view: ViewId::parse("public").unwrap(),

@@ -74,6 +74,7 @@ async fn start(store: &MetadataStore, id: &str, base: RequestBase, now: u64) -> 
             name: id.into(),
             author_user_id: "user_owner".into(),
             title: None,
+            description_markdown: None,
             author_role: RequestActorRole::Owner,
             author_view: ViewId::parse("private").unwrap(),
             view: ViewId::parse("private").unwrap(),

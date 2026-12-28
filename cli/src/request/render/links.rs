@@ -27,6 +27,16 @@ pub(in crate::request) fn links_lines(detail: &RequestDetailResponse) -> Vec<Str
                 .iter()
                 .map(|resolving| linked("resolved by", resolving)),
         )
+        .chain(links.alternatives.iter().map(|other| {
+            let mut line = linked("alternative", other);
+            if let Some(source) = links.derived_from.iter().find(|s| s.request.id == other.id) {
+                line.push_str(&format!(
+                    " · derived from revision {}",
+                    terminal_text(&source.revision_id)
+                ));
+            }
+            line
+        }))
         .collect::<Vec<_>>();
     lines.extend(
         detail

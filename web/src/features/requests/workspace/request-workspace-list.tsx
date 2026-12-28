@@ -222,14 +222,17 @@ const RequestWorkspaceRow = memo(function RequestWorkspaceRow({
   const hydrated = useHydrated()
   const [showActions, setShowActions] = useState(false)
   const stackPressBounds = useRef<DOMRect | null>(null)
-  const { request, attention, author, author_record: authorRecord, check_triage: checkTriage } = item
+  const { request, attention, author, author_record: authorRecord } = item
+  const title = item.approach_title ?? request.title
+  const comparison = item.open_approaches > 1
+  const checkTriage = comparison ? null : item.check_triage
   const selected = selectedId === request.id
   const pending = pendingId === request.id
   const hot = attention.group === 'needs_you'
   const unread = requestHasNewActivity(item)
   const status = requestStatusLabel(item, hydrated)
-  const action = attention.reason === 'authored' ? undefined : REQUEST_NEXT_STEP_ACTIONS[item.next_step]
-  const handle = REVIEW_REASONS.has(attention.reason) || checkTriage?.can_approve ? actorHandle(author) : null
+  const action = comparison || attention.reason === 'authored' ? undefined : REQUEST_NEXT_STEP_ACTIONS[item.next_step]
+  const handle = !comparison && (REVIEW_REASONS.has(attention.reason) || checkTriage?.can_approve) ? actorHandle(author) : null
   const stackParent = requestStackParentLabel(item)
   const canApproveChecks = Boolean(checkTriage?.can_approve && request.change?.head_oid && onApproveChecks)
   const triageRecord = checkTriage?.can_approve && authorRecord ? authorRecordTriageLabel(authorRecord) : null
@@ -262,10 +265,10 @@ const RequestWorkspaceRow = memo(function RequestWorkspaceRow({
     },
     { action: 'release', label: 'Release', icon: UserRoundMinus, visible: attention.can_release },
   ] as const
-  const hasActions = canApproveChecks || actions.some(({ visible }) => visible)
+  const hasActions = !comparison && (canApproveChecks || actions.some(({ visible }) => visible))
   const link = {
     onClick: () => {
-      if (attention.reason === 'snooze_expired') onAction(item, { action: 'acknowledge' })
+      if (!comparison && attention.reason === 'snooze_expired') onAction(item, { action: 'acknowledge' })
     },
     params: { ...params, requestId: request.id },
     preload: false,
@@ -310,7 +313,7 @@ const RequestWorkspaceRow = memo(function RequestWorkspaceRow({
       </Tooltip>
       <div className="request-workspace-row-body">
         <div className="request-workspace-row-heading">
-          <RequestTitleTooltip disabled={!hints} title={request.title}>
+          <RequestTitleTooltip disabled={!hints} title={title}>
             {(titleRef) => (
               <Link
                 {...link}
@@ -322,7 +325,7 @@ const RequestWorkspaceRow = memo(function RequestWorkspaceRow({
                 )}
               >
                 <span className="request-workspace-row-title" ref={titleRef}>
-                  {request.title}
+                  {title}
                 </span>
                 <span className="sr-only" suppressHydrationWarning>
                   {[handle, triageRecord, triageDiffText, triageRisk, status, action, stackParent].filter(Boolean).map((detail) => `, ${detail}`)}
@@ -385,6 +388,7 @@ const RequestWorkspaceRow = memo(function RequestWorkspaceRow({
           )}
         </div>
         <div className="request-workspace-row-meta">
+          {comparison && <span aria-hidden="true" className="truncate">{status}</span>}
           {handle && (
             <span className="request-workspace-row-author">
               <span aria-hidden="true">{handle}</span>

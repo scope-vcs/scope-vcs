@@ -127,6 +127,7 @@ fn export_api_contract(output_path: &Path, schema_output_path: &Path) {
         RequestComparisonMode, RequestComparisonResponse, RequestCloseReason,
         RequestAskOriginResponse, RequestAskerResponse, RequestAskResponse, RequestChangeResponse,
         RequestResolutionRollupResponse, LinkedRequestResponse, RequestLinksResponse,
+        RequestSourceInput, RequestSourceResponse,
         RequestSummaryResponse, RequestInviteeResponse, AddRequestInviteeRequest,
         RemoveRequestInviteeRequest, RequestInviteeMutationResponse, LeaveRequestResponse,
         RequestPermissionsResponse, RequestMergeabilityStatus, RequestMergeabilityResponse,

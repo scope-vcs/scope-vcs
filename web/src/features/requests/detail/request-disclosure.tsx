@@ -7,12 +7,13 @@ type Trigger = {
   onClick: () => void
 }
 
-export function RequestDisclosure({ label, renderTrigger, renderPanel }: {
+export function RequestDisclosure({ label, renderTrigger, renderPanel, defaultOpen = false }: {
+  defaultOpen?: boolean
   label: string
   renderTrigger: (trigger: Trigger) => ReactNode
   renderPanel: (close: () => void) => ReactNode
 }) {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(defaultOpen)
   const id = useId()
   function close() {
     setOpen(false)

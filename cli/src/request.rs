@@ -24,6 +24,7 @@ use std::{
 };
 
 mod actions;
+mod alternatives;
 mod args;
 mod attachments;
 mod branches;

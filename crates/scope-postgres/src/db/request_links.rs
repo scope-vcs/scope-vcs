@@ -246,11 +246,13 @@ pub(super) async fn stored_links<C: ConnectionTrait>(
             .add(entities::request_link::Column::ResolvedRequestId.eq(&request.id)),
     )
     .await?;
+    let approaches = super::request_approaches::revisions(conn, &request.id).await?;
     let linked_ids = links
         .iter()
         .flat_map(|link| [&link.resolving_request_id, &link.resolved_request_id])
         .map(String::as_str)
         .chain(request.close_named_request_id())
+        .chain(approaches.keys().map(String::as_str))
         .filter(|id| *id != request.id)
         .map(str::to_string)
         .collect::<BTreeSet<_>>();
@@ -283,5 +285,9 @@ pub(super) async fn stored_links<C: ConnectionTrait>(
             })
         })
         .collect::<Result<_, PostgresError>>()?;
-    Ok(StoredRequestLinks { links, requests })
+    Ok(StoredRequestLinks {
+        approaches,
+        links,
+        requests,
+    })
 }

@@ -89,6 +89,53 @@ async fn one_queue_load_fills_every_section_to_its_own_limit() {
 }
 
 #[tokio::test]
+async fn submitted_approaches_take_one_place_before_pagination_but_remain_searchable() {
+    let (store, repo) = store_with_every_third_request_closed().await;
+    store
+        .admin()
+        .execute_for_tests(
+            "INSERT INTO scope_request_approaches (request_id, group_id) VALUES
+            ('req_2497', 'req_2497'), ('req_2498', 'req_2497'), ('req_2496', 'req_2497'),
+            ('req_2494', 'req_2494'), ('req_1', 'req_2494')",
+        )
+        .await
+        .unwrap();
+    let input = queue(&repo, None);
+    let pages = store
+        .requests()
+        .request_queue_bootstrap_pages(input.clone())
+        .await
+        .unwrap();
+    assert_eq!(ids(&pages.unclaimed), ["req_2497", "req_2495"]);
+    assert_eq!(ids(&pages.done), ["req_2499", "req_2493"]);
+    let decision = &pages.unclaimed[0];
+    assert_eq!(decision.approach_ids, ["req_2497", "req_2498", "req_2496"]);
+    assert_eq!(decision.open_approaches, 2);
+    assert_eq!(decision.approach_title.as_deref(), Some("Change 2497"));
+
+    let sections = [RequestQueueSection::Unclaimed];
+    let next = read_queue_rows(store.db.as_ref(), &sections, Some(&decision.cursor), &input)
+        .await
+        .unwrap();
+    assert_eq!(ids(&next), ["req_2495", "req_2494"]);
+    assert!(next[1].approach_ids.is_empty());
+    assert_eq!(next[1].open_approaches, 0);
+    assert!(next[1].approach_title.is_none());
+
+    let search = RequestSearch::parse("request 2498").unwrap();
+    let results = store
+        .requests()
+        .request_queue_bootstrap_pages(queue(&repo, Some(&search)))
+        .await
+        .unwrap();
+    assert_eq!(ids(&results.unclaimed), ["req_2498"]);
+    assert_eq!(
+        decision.cursor.updated_at_unix,
+        results.unclaimed[0].request.updated_at_unix
+    );
+}
+
+#[tokio::test]
 async fn a_search_reads_only_its_matches_on_a_connection_that_reuses_plans() {
     async fn request_pages_read(conn: &impl ConnectionTrait) -> i64 {
         conn.pg_scalar::<i64>(

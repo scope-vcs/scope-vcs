@@ -1,9 +1,10 @@
 use super::{
-    NamedRequest, PUBLIC_WORKING_REQUEST_LIMIT, REQUEST_TITLE_MAX_BYTES, Request, RequestActor,
-    RequestActorRole, RequestChange, RequestCloseReason, RequestEvent, RequestEventKind,
-    RequestEventPayload, RequestRevision, RequestState, RequestTimelineMutation,
-    advance_request_activity, ask::reserved_request_name, ensure_event_id_available,
-    ensure_request_matches, request_identity_audit_fact, validate_body_size, validate_required,
+    NamedRequest, PUBLIC_WORKING_REQUEST_LIMIT, REQUEST_DESCRIPTION_MAX_BYTES,
+    REQUEST_TITLE_MAX_BYTES, Request, RequestActor, RequestActorRole, RequestChange,
+    RequestCloseReason, RequestEvent, RequestEventKind, RequestEventPayload, RequestRevision,
+    RequestState, RequestTimelineMutation, advance_request_activity, ask::reserved_request_name,
+    ensure_event_id_available, ensure_request_matches, request_identity_audit_fact,
+    validate_body_size, validate_required,
 };
 use crate::error::DomainError;
 use crate::views::{ViewId, Views};
@@ -34,6 +35,7 @@ pub struct StartRequestInput {
     pub name: String,
     pub author_user_id: String,
     pub title: Option<String>,
+    pub description_markdown: Option<String>,
     pub author_role: RequestActorRole,
     pub author_view: ViewId,
     pub view: ViewId,
@@ -211,7 +213,7 @@ pub(super) fn open_request(
             pushed_at_unix: None,
         }),
         title,
-        description_markdown: String::new(),
+        description_markdown: input.description_markdown.unwrap_or_default(),
         ask: None,
         activity_version: 1,
         lifecycle: super::RequestLifecycle::default(),
@@ -539,6 +541,18 @@ fn validate_start_request_input(
     if let Some(title) = &input.title {
         validate_required("title", title)?;
         validate_body_size("request title", title, REQUEST_TITLE_MAX_BYTES)?;
+    }
+    if let Some(description) = &input.description_markdown {
+        validate_body_size(
+            "request description",
+            description,
+            REQUEST_DESCRIPTION_MAX_BYTES,
+        )?;
+        if !super::attachments::request_attachment_references(description)?.is_empty() {
+            return Err(DomainError::invalid_input(
+                "attach files after creating the request",
+            ));
+        }
     }
     validate_required("base main oid", &input.main_ancestor_oid)?;
     validate_required("event id", &input.event_id)?;

@@ -488,11 +488,17 @@ contract_types! {
         pub view: ViewId,
         #[serde(default)]
         pub resolves: Vec<String>,
+        pub alternative_to: Option<String>,
+        #[serde(default)]
+        pub derived_from: Vec<RequestSourceInput>,
+        pub description_markdown: Option<String>,
     }
 
     pub struct SubmitRequestRequest {}
 
     pub struct MergeRequestRequest {
+        #[serde(default)]
+        pub expected_alternative_revision_ids: Vec<String>,
         #[cfg_attr(
             feature = "ts",
             schemars(with = "crate::git_oid::GitOidSchema"),

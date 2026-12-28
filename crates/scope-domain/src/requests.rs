@@ -141,11 +141,11 @@ mod search;
 pub use search::RequestSearch;
 mod links;
 pub use links::{
-    CloseResolvedRequestInput, EditRequestLinksInput, LinkedRequest, NAMED_REQUEST_NOT_FOUND,
-    NamedRequest, REQUEST_RESOLVES_LIMIT, RequestLink, RequestLinks, RequestLinksMutation,
-    RequestResolutionRollup, ResolvingRequestSummary, StoredRequestLinks, VisibleLinkedRequest,
-    can_close_resolved_by_merge, close_request_resolved_by_merge, edit_request_links,
-    ensure_named_requests_within_limit,
+    ApproachRevisions, CloseResolvedRequestInput, EditRequestLinksInput, LinkedRequest,
+    NAMED_REQUEST_NOT_FOUND, NamedRequest, REQUEST_RESOLVES_LIMIT, RequestLink, RequestLinks,
+    RequestLinksMutation, RequestResolutionRollup, ResolvingRequestSummary, StoredRequestLinks,
+    VisibleLinkedRequest, can_close_resolved_by_merge, close_request_resolved_by_merge,
+    edit_request_links, ensure_named_requests_within_limit,
 };
 mod lifecycle;
 pub use lifecycle::{

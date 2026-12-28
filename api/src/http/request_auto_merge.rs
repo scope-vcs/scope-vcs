@@ -17,7 +17,8 @@ use scope_api_contract::{
     RequestAutoMergeIntentResponse, RequestAutoMergeResponse,
 };
 use scope_domain::requests::{
-    RequestViewer, request_actor_role, request_auto_merge_can_cancel, request_auto_merge_can_enable,
+    RequestState, RequestViewer, request_actor_role, request_auto_merge_can_cancel,
+    request_auto_merge_can_enable,
 };
 
 pub(crate) async fn get(
@@ -110,7 +111,11 @@ pub(crate) fn snapshot_response(
         readiness(&viewer),
         viewer.clone(),
         views,
-    );
+    ) && !snapshot
+        .links
+        .alternatives
+        .iter()
+        .any(|other| other.request.state() == RequestState::Open);
     let can_cancel = request_auto_merge_can_cancel(
         &snapshot.request,
         snapshot.auto_merge.as_ref(),

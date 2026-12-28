@@ -519,6 +519,104 @@ fn a_request_push_survives_another_worktree_fetching_main_first() {
 }
 
 #[test]
+fn an_alternative_starts_at_the_shared_parent_and_credits_exact_revisions() {
+    let native = Native::start();
+    let work = native.checkout("work");
+    native.scope(&work, ["request", "start", "parent"]);
+    commit(&work, "parent.txt", "parent\n");
+    native.scope(&work, ["request", "push"]);
+    let parent = native.remote_ref("refs/requests/parent").unwrap();
+    native.scope(&work, ["request", "start", "first", "--base", "req_parent"]);
+    commit(&work, "first.txt", "first\n");
+    native.scope(&work, ["request", "push"]);
+    let mut first = native.fake.find("req_first").unwrap();
+    first["change"]["base"]["revision_id"] = json!("rev_parent_earlier");
+    first["links"] = json!({
+        "resolves": [], "resolved_by": [], "revision_id": "rev_first",
+        "alternatives": [{"id":"req_second", "revision_id":"rev_second", "state":"Open",
+            "title":"Second", "handle":"second", "status":"Ready"}]
+    });
+    native.insert("first", first);
+
+    native.scope(
+        &work,
+        [
+            "request",
+            "start",
+            "combined",
+            "--alternative-to",
+            "req_first",
+            "--derived-from",
+            "first",
+            "--derived-from",
+            "second",
+        ],
+    );
+    assert_eq!(git_stdout(&work, ["rev-parse", "HEAD"]), parent);
+    assert!(!work.join("first.txt").exists());
+    let calls = native.fake.seen.lock().unwrap();
+    let start = calls
+        .iter()
+        .rev()
+        .find_map(|call| call.strip_prefix("POST request "))
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_str(start).unwrap();
+    assert_eq!(body["base"]["request_id"], "req_parent");
+    assert_eq!(body["base"]["revision_id"], "rev_req_parent");
+    assert_eq!(body["alternative_to"], "req_first");
+    assert_eq!(
+        body["derived_from"],
+        json!([
+            {"request_id":"req_first", "revision_id":"rev_first"},
+            {"request_id":"req_second", "revision_id":"rev_second"}
+        ])
+    );
+}
+
+#[test]
+fn merging_an_alternative_confirms_and_pins_only_other_open_approaches() {
+    let native = Native::start();
+    let work = native.checkout("work");
+    let mut first = summary("first", main_base(), "usr_test", "private");
+    first["links"] = json!({
+        "resolves": [], "resolved_by": [], "revision_id": "rev_first",
+        "alternatives": [
+            {"id":"req_second", "revision_id":"rev_second", "state":"Open",
+                "title":"Second", "handle":"second", "status":"Ready"},
+            {"id":"req_old", "revision_id":"rev_old", "state":"Closed",
+                "title":"Old", "handle":"old", "status":"Closed"}
+        ]
+    });
+    native.insert("first", first);
+    let args = ["request", "merge", "--request", "req_first"];
+    let prompt = native.scope_error(&work, args);
+    assert!(
+        prompt
+            .to_string()
+            .contains("close the other approaches (second)"),
+        "{prompt}"
+    );
+    let receipt = native
+        .command(&work)
+        .args(args)
+        .arg("--yes")
+        .output()
+        .unwrap();
+    assert_success(&receipt, "merge");
+    assert!(String::from_utf8_lossy(&receipt.stdout).contains("Closed alternative second"));
+    let calls = native.fake.seen.lock().unwrap();
+    let merge = calls
+        .iter()
+        .find_map(|call| call.strip_prefix("POST merge "))
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_str(merge).unwrap();
+    assert_eq!(
+        body["expected_alternative_revision_ids"],
+        json!(["rev_second"])
+    );
+}
+
+#[test]
 fn native_git_stacked_requests_restack_after_scope_reexports_the_child() {
     let native = Native::start();
     let work = native.checkout("work");
