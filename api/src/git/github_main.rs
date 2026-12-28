@@ -1,14 +1,17 @@
 use super::{
     command::git_is_ancestor,
-    native_push::{bounded, read_files, succeeded, text},
+    native_push::{bounded, compared, read_files, succeeded, text, too_many_files},
 };
 use crate::{
     error::ApiError,
     vcs::git_bridge::{GitPushChange, MAX_MESSAGE_BYTES},
 };
+use scope_domain::github::main_sync::GITHUB_MERGE_TOO_LARGE_MESSAGE;
 use std::{collections::BTreeSet, path::Path, time::Duration};
 
 const MAX_LISTING_BYTES: usize = 16 * 1024 * 1024;
+const MAX_LISTING_MEMORY_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_MERGE_MEMORY_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 pub(crate) struct GitHubCommit {
     pub(crate) object: String,
@@ -73,8 +76,9 @@ impl GitHubMainRepo<'_> {
             old,
             new,
         ];
-        Ok(self
-            .read(&args)?
+        let limits = (MAX_LISTING_BYTES, MAX_LISTING_MEMORY_BYTES);
+        let changed = compared(self.path, &args, limits, self.timeout, too_many_files)?;
+        Ok(succeeded(changed)?
             .split(|byte| *byte == 0)
             .filter(|path| !path.is_empty())
             .map(|path| String::from_utf8_lossy(path).into_owned())
@@ -162,7 +166,9 @@ impl GitHubMainRepo<'_> {
             ours,
             theirs,
         ];
-        let output = bounded(self.path, &args, (None, MAX_LISTING_BYTES), self.timeout)?;
+        let limits = (MAX_LISTING_BYTES, MAX_MERGE_MEMORY_BYTES);
+        let refusal = || ApiError::payload_too_large(GITHUB_MERGE_TOO_LARGE_MESSAGE);
+        let output = compared(self.path, &args, limits, self.timeout, refusal)?;
         let merged = match output.status.code() {
             Some(0 | 1) => output.stdout,
             _ => succeeded(output)?,

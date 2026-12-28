@@ -199,3 +199,18 @@ fn a_file_size_limit_stops_a_child_from_filling_the_disk() {
     assert!(!write(8 * 1024));
     assert_eq!(std::fs::metadata(&path).unwrap().len(), 8 * 1024);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_memory_limit_stops_a_child_that_needs_more() {
+    const MEBIBYTE: u64 = 1024 * 1024;
+    let copy = |max_bytes: u64| {
+        let mut command = Command::new("sh");
+        let copy_once_told = "read -r _; exec dd if=/dev/zero of=/dev/null bs=64M count=1";
+        command.args(["-c", copy_once_told]);
+        let limits = ProcessLimits::new(Duration::from_secs(30)).with_max_memory_bytes(max_bytes);
+        run(&mut command, Some(b"start\n".to_vec()), limits, "copy").unwrap()
+    };
+    assert!(copy(128 * MEBIBYTE).status.success());
+    assert!(!copy(32 * MEBIBYTE).status.success());
+}

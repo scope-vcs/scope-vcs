@@ -4,6 +4,7 @@ use super::super::native_vcs::{
     requests::{changed_paths, paths, repo_uri, revision},
 };
 use super::*;
+use crate::git::command::git_command_output_with_timeout;
 use scope_domain::{
     github::main_sync::{GITHUB_MAIN_LFS_MESSAGE, GITHUB_MAIN_SYNC_UNAUTHORIZED_MESSAGE},
     requests::RequestState,
@@ -12,6 +13,7 @@ use scope_postgres::db::{
     GitHubMainClaim, GitHubMainLanding, NativeAnchorScope, NativeCommit, NativeZoneCommit,
 };
 use serde_json::{Value, json};
+use std::time::Duration;
 
 mod agent_files;
 
@@ -807,6 +809,69 @@ async fn syncing_pauses_when_github_starts_using_lfs() {
     synced.push();
     assert_eq!(synced.notified_sync().await, GITHUB_MAIN_LFS_MESSAGE);
     assert_eq!(synced.scope_file("/b.txt").await, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn syncing_pauses_when_one_github_change_covers_too_many_files() {
+    let synced = Synced::imported().await;
+    let write = |args: &[&str], input: String| {
+        let mut command = std::process::Command::new("git");
+        command.arg("-C").arg(synced.github.path()).args(args);
+        let written = git_command_output_with_timeout(
+            &mut command,
+            Some(input.into_bytes()),
+            Duration::from_secs(30),
+        );
+        String::from_utf8(written.unwrap())
+            .unwrap()
+            .trim()
+            .to_string()
+    };
+    let folder = |entry: &str, names: usize| {
+        let lines = (0..names).map(|name| format!("{entry}\t{name}\n"));
+        let tree = write(&["mktree"], lines.collect());
+        format!("040000 tree {tree}")
+    };
+    let file = write(&["hash-object", "-w", "--stdin"], "x".to_string());
+    let many = folder(&folder(&format!("100644 blob {file}"), 1_000), 101);
+    let main = synced.main();
+    for scope_changed in [false, true] {
+        if scope_changed {
+            synced.scope_push("/scope.txt", "scope\n").await;
+        }
+        let kept = write(&["ls-tree", &main], String::new());
+        let tree = write(&["mktree"], format!("{kept}\n{many}\tmany\n"));
+        let tip = write(
+            &[
+                "-c",
+                "user.name=Ada",
+                "-c",
+                "user.email=ada@example.test",
+                "commit-tree",
+                &tree,
+                "-p",
+                &main,
+                "-m",
+                "Many",
+            ],
+            String::new(),
+        );
+        synced.git(&["update-ref", "refs/heads/main", &tip]);
+        synced.push();
+        let paused = synced.notified_sync().await;
+        assert!(
+            paused.to_string().contains("at most 100000 files"),
+            "{paused}"
+        );
+        assert_eq!(synced.scope_file("/a.txt").await.as_deref(), Some(FILE));
+        assert_eq!(synced.scope_file("/many/0/0").await, None);
+    }
+    synced.git(&["update-ref", "refs/heads/main", &main]);
+    synced.commit("Fewer", &[("fewer.txt", "fewer\n")]);
+    synced.push();
+    assert_eq!(synced.notified_sync().await, Value::Null);
+    let fewer = synced.scope_file("/fewer.txt").await;
+    assert_eq!(fewer.as_deref(), Some("fewer\n"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

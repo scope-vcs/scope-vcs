@@ -189,6 +189,14 @@ impl ChildGuard {
         }));
     }
 
+    pub(crate) fn limit_memory(&self, max_bytes: u64) -> std::io::Result<()> {
+        let limited = posix::limit_memory(self.child.id() as libc::pid_t, max_bytes);
+        limited.or_else(|error| match error.raw_os_error() {
+            Some(libc::ESRCH) => Ok(()),
+            _ => Err(error),
+        })
+    }
+
     pub(crate) fn has_exited(&self) -> bool {
         self.exit_watcher.as_ref().is_some_and(Worker::is_finished)
     }
