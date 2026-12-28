@@ -1,5 +1,10 @@
 use crate::display::terminal_text;
 use scope_api_contract::{ReviewFileContentResponse, ReviewFileDiffResponse};
+use scope_vcs::unified_diff;
+
+const CONTEXT_LINES: u32 = 3;
+const FILE_HEADER_LINES: usize = 2;
+const MAX_COMPARED_LINES: usize = 20_000;
 
 pub(super) fn file_diff_lines(diff: &ReviewFileDiffResponse) -> Vec<String> {
     let path = terminal_text(&diff.path);
@@ -37,7 +42,7 @@ pub(super) fn file_diff_lines(diff: &ReviewFileDiffResponse) -> Vec<String> {
             if old != new {
                 lines.push(format!("--- {old_header}"));
                 lines.push(format!("+++ {new_header}"));
-                lines.extend(text_hunk(old, new));
+                lines.extend(text_hunks(old, new));
             }
         }
         _ => {
@@ -52,11 +57,11 @@ pub(super) fn file_diff_lines(diff: &ReviewFileDiffResponse) -> Vec<String> {
             match (old, new) {
                 (Some(text), None) if !text.is_empty() => {
                     lines.push(format!("--- a/{old_path} (text)"));
-                    lines.extend(text_hunk(text, ""));
+                    lines.extend(text_hunks(text, ""));
                 }
                 (None, Some(text)) if !text.is_empty() => {
                     lines.push(format!("+++ b/{path} (text)"));
-                    lines.extend(text_hunk("", text));
+                    lines.extend(text_hunks("", text));
                 }
                 _ => {}
             }
@@ -73,7 +78,19 @@ fn text_content(content: &Option<ReviewFileContentResponse>) -> Option<&str> {
     }
 }
 
-fn text_hunk(old: &str, new: &str) -> Vec<String> {
+fn text_hunks(old: &str, new: &str) -> Vec<String> {
+    let too_long = |text: &str| text.matches('\n').count() > MAX_COMPARED_LINES;
+    if too_long(old) || too_long(new) {
+        return single_hunk(old, new);
+    }
+    unified_diff("", Some(old), Some(new), CONTEXT_LINES)
+        .split_terminator('\n')
+        .skip(FILE_HEADER_LINES)
+        .map(terminal_text)
+        .collect()
+}
+
+fn single_hunk(old: &str, new: &str) -> Vec<String> {
     let old = old.split_inclusive('\n').collect::<Vec<_>>();
     let new = new.split_inclusive('\n').collect::<Vec<_>>();
     let prefix = old

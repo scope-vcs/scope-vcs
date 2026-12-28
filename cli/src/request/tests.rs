@@ -129,6 +129,55 @@ fn inspecting_a_request_accepts_its_name_with_or_without_the_flag() {
 }
 
 #[test]
+fn a_file_diff_shows_distant_edits_without_the_lines_between_them() {
+    let diff_lines = |last_line: usize| {
+        let content = |first: &str, last: &str| {
+            let between = (2..last_line).map(|line| format!("line {line}\n"));
+            let text = format!("{first}\n{}{last}", between.collect::<String>());
+            serde_json::json!({"kind": "text", "text": text})
+        };
+        let diff = serde_json::from_value(serde_json::json!({
+            "path": "notes.txt",
+            "old_path": null,
+            "kind": "Modified",
+            "old_mode": null,
+            "new_mode": null,
+            "old_content": content("first", "last\n"),
+            "new_content": content("\u{1b}[2Jfirst", "last"),
+        }))
+        .unwrap();
+        super::diff::file_diff_lines(&diff)
+    };
+
+    assert_eq!(
+        diff_lines(40),
+        [
+            "diff --git a/notes.txt b/notes.txt",
+            "--- a/notes.txt",
+            "+++ b/notes.txt",
+            "@@ -1,4 +1,4 @@",
+            "-first",
+            "+ [2Jfirst",
+            " line 2",
+            " line 3",
+            " line 4",
+            "@@ -37,4 +37,4 @@",
+            " line 37",
+            " line 38",
+            " line 39",
+            "-last",
+            "+last",
+            "\\ No newline at end of file",
+        ]
+    );
+    assert_eq!(
+        diff_lines(20_001)[3],
+        "@@ -1,20001 +1,20001 @@",
+        "comparing longer files line by line can take minutes"
+    );
+}
+
+#[test]
 fn file_diff_pages_are_followed_until_the_server_stops_helping() {
     use std::io::Write;
     let page = |path: &str, next: &str| {
