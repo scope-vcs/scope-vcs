@@ -8,6 +8,7 @@ mod id;
 mod inline;
 mod keys;
 mod line_merge;
+mod line_room;
 mod manifest;
 mod manifest_chunks;
 mod merge;

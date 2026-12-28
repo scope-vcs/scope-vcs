@@ -3,6 +3,7 @@ use crate::{
     error::VcsError,
     id::{FileMode, ObjectId, blob_id},
     line_merge::{LineMerge, looks_binary, merge_lines},
+    line_room::with_room_for_lines,
     manifest::ZoneEntry,
 };
 use scope_domain::policy::ScopePath;
@@ -121,7 +122,9 @@ impl<L: FnMut(&ObjectId) -> Result<Vec<u8>, VcsError>> ContentMerger<'_, L> {
         {
             ContentMerge::Binary
         } else {
-            match merge_lines(&base, &ours, &theirs) {
+            match with_room_for_lines(&[&base, &ours, &theirs], || {
+                merge_lines(&base, &ours, &theirs)
+            })? {
                 LineMerge::Clean(bytes) => {
                     let object_id = blob_id(&bytes);
                     let size_bytes = bytes.len() as u64;
