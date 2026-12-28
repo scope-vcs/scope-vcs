@@ -47,7 +47,7 @@ pub(crate) async fn answer_read(
                     let tips = request_tips(state, repo, viewer, refs).await?;
                     return Ok(match git_export::list_push_refs(state, repo, tips).await? {
                         PushListing::Current { refs, .. } => GitAnswer::Listed(shown, refs),
-                        PushListing::Exported(exported) => GitAnswer::Exported(exported),
+                        PushListing::Exported(exported) => GitAnswer::Exported(*exported),
                     });
                 }
             }

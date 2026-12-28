@@ -22,7 +22,7 @@ use fetch::{fetch_main_with_request, fetch_request, request_refs, require_reques
 mod recorded;
 use recorded::restore_recorded_commit;
 mod send;
-use send::push_ref;
+use send::{push_ref, record_seen};
 mod unconfirmed;
 use unconfirmed::recover_unconfirmed_push;
 
@@ -31,6 +31,7 @@ const RESTACK_FROM_KEY: &str = "scopeRequestRestackFrom";
 const RESTACK_ONTO_KEY: &str = "scopeRequestRestackOnto";
 const RESTACK_BASE_KEY: &str = "scopeRequestRestackBase";
 const REVISION_KEY: &str = "scopeRequestRevision";
+const SEEN_KEY: &str = "scopeRequestSeen";
 const PUSHED_KEY: &str = "scopePushedLocal";
 const SENDING_KEY: &str = "scopeSendingLocal";
 
@@ -417,7 +418,7 @@ pub(super) fn checkout(
     if head == fetched {
         set_branch_config_value(repo, &branch, PUSHED_KEY, &fetched)?;
     }
-    set_branch_config_value(repo, &branch, REVISION_KEY, change.head_oid.as_str())?;
+    record_seen(repo, &branch, change.head_oid.as_str())?;
     let keep_existing_base =
         head != fetched && branch_config_value(repo, &branch, BASE_KEY)?.is_some();
     match current_base(repo, api, &context, &request) {

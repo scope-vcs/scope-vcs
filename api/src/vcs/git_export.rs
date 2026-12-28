@@ -27,6 +27,7 @@ mod folders;
 mod full_history;
 mod held;
 mod plan;
+mod pruned;
 mod pushed;
 mod release;
 mod starts;
@@ -46,6 +47,7 @@ pub(super) use direct::{main_pack, recent_request, request_pack};
 pub(crate) use folders::MainTrees;
 pub(super) use full_history::export_full_history;
 pub(super) use held::{Held, holds_request};
+pub(super) use pruned::{export_for_push, list_for_push};
 pub(super) use pushed::remember_pushed;
 pub(crate) use pushed::{PushedTree, pushed_tree};
 pub(super) use release::prepare_main;
@@ -201,6 +203,7 @@ pub(crate) struct ExportedRepo {
     pub(crate) ref_heads: BTreeMap<String, String>,
     pub(crate) commit_seqs: BTreeMap<String, ZoneSeqs>,
     pub(crate) request_tips: BTreeMap<String, ExportedTip>,
+    pruned_tips: BTreeMap<String, String>,
     pub(crate) main_states: Vec<(ZoneSeqs, u64, String)>,
     main_trees: Vec<folders::MainTree>,
     invalid: Vec<InvalidAnchor>,
@@ -267,6 +270,14 @@ impl ExportedRepo {
             main.clone_from(new);
         }
         Ok(())
+    }
+
+    pub(crate) fn revision_of(&self, request_id: &str) -> Option<&str> {
+        let exported = self.request_tips.get(request_id);
+        exported
+            .map(|tip| &tip.revision_id)
+            .or_else(|| self.pruned_tips.get(request_id))
+            .map(String::as_str)
     }
 
     pub(crate) fn main_oid(&self) -> Option<&String> {
@@ -646,6 +657,7 @@ async fn export(
         ref_heads,
         commit_seqs,
         request_tips,
+        pruned_tips: BTreeMap::new(),
         main_states,
         main_trees,
         invalid,

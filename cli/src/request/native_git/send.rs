@@ -1,6 +1,23 @@
 use super::unconfirmed::{landed_without_reply, unchanged_since_last_push};
 use super::*;
-use crate::push::{SPLIT_REQUEST, refuse_unstorable_push};
+use crate::{
+    git_repo::write_commit_object,
+    push::{SPLIT_REQUEST, refuse_unstorable_push},
+};
+use scope_domain::git_commit::pruned_revision_commit;
+
+pub(super) fn record_seen(repo: &GitRepo, branch: &str, revision: &str) -> anyhow::Result<()> {
+    set_branch_config_value(repo, branch, REVISION_KEY, revision)?;
+    set_branch_config_value(repo, branch, SEEN_KEY, revision)
+}
+
+fn unseen_revision(context: &local::RequestContext, view: &ViewId, name: &str) -> anyhow::Error {
+    let url = view_url(context, view);
+    CliError::conflict(format!(
+        "Git no longer serves this request's last revision, and this branch has no record of having seen it, so it may hold someone else's work. To replace it anyway, run: git push --force {url} HEAD:refs/requests/{name}"
+    ))
+    .into()
+}
 
 pub(super) fn push_ref(
     repo: &GitRepo,
@@ -28,19 +45,43 @@ pub(super) fn push_ref(
     }
     let fresh = get_request(api, api_target(context, &request.id))?.request;
     let fresh_head = change::request_change(&fresh)?.head_oid.as_str();
+    let hides_revision = fetched.is_none() && change.pushed_at_unix.is_some();
     if !unchanged_since_last_push(repo, branch, (server_head, fresh_head), fetched.as_deref())? {
-        return Err(local::request_moved_on_server().into());
+        if !hides_revision {
+            return Err(local::request_moved_on_server().into());
+        }
+        set_branch_config_value(repo, branch, SENDING_KEY, head)?;
+        return Err(unseen_revision(context, &request.view, name));
     }
-    set_branch_config_value(repo, branch, REVISION_KEY, fresh_head)?;
+    let saw_revision = branch_config_value(repo, branch, SEEN_KEY)?.as_deref() == Some(fresh_head);
+    if saw_revision || !hides_revision {
+        set_branch_config_value(repo, branch, REVISION_KEY, fresh_head)?;
+    }
     set_branch_config_value(repo, branch, SENDING_KEY, head)?;
-    let pushed = push_head_to_ref_with_bearer(
-        &view_url(context, &request.view),
-        head,
-        &format!("refs/requests/{name}"),
-        fetched.as_deref().unwrap_or_default(),
-        api.bearer,
-        headers,
-    );
+    let replace = |expected: &str| {
+        push_head_to_ref_with_bearer(
+            &view_url(context, &request.view),
+            head,
+            &format!("refs/requests/{name}"),
+            expected,
+            api.bearer,
+            headers,
+        )
+    };
+    let mut pushed = replace(fetched.as_deref().unwrap_or_default());
+    if hides_revision
+        && pushed
+            .as_ref()
+            .is_err_and(|error| error.is::<StaleRefLease>())
+    {
+        if !saw_revision {
+            return Err(unseen_revision(context, &request.view, name));
+        }
+        pushed = replace(&write_commit_object(
+            repo,
+            &pruned_revision_commit(fresh_head),
+        )?);
+    }
     if let Err(error) = pushed
         && !landed_without_reply(repo, api, (context, request), (head, fresh_head), &error)
     {
@@ -75,7 +116,7 @@ fn record_push(
         replaced.is_some_and(|before| now.activity_version == before.activity_version + 1);
     if only_ours_landed {
         let revision = &change::request_change(now)?.head_oid;
-        set_branch_config_value(repo, branch, REVISION_KEY, revision.as_str())?;
+        record_seen(repo, branch, revision.as_str())?;
         unset_branch_config_value(repo, branch, SENDING_KEY)?;
     }
     Ok(state)
