@@ -239,3 +239,53 @@ async fn requests_never_reach_github_through_a_one_time_import() {
         .await;
     assert_eq!(push_pass(&request.state, unix_now()).await, 0);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_import_lands_while_another_repository_is_still_downloading() {
+    let (state, fake) = github_state().await;
+    let slow = (INSTALLATION_ID, user_repository(45, "octo/slow", true));
+    for listed in [&fake.user_repositories, &fake.installation_repositories] {
+        listed.lock().unwrap().push(slow.clone());
+    }
+    fake.create_repository("octo/slow");
+    let github = tempfile::tempdir().unwrap();
+    commit(&fake, &github, "first.txt");
+    let slow = fake.repository_path_of("octo/slow");
+    let push = [
+        "push",
+        "--quiet",
+        slow.to_str().unwrap(),
+        "HEAD:refs/heads/main",
+    ];
+    run_git(Some(github.path()), &push, "fill the slow repository").unwrap();
+    let (head, kept) = (slow.join("HEAD"), slow.join("HEAD.kept"));
+    fs::rename(&head, &kept).unwrap();
+    rustix::fs::mkfifoat(rustix::fs::CWD, &head, rustix::fs::Mode::RWXU).unwrap();
+
+    let granted = grant(&state).await;
+    let mut import_slow = import(&granted, 45, true);
+    import_slow["name"] = json!("slow");
+    send(&state, import_slow, StatusCode::OK).await;
+    let downloading = tokio::spawn({
+        let state = state.clone();
+        async move { github::main_sync::sync_due_github_main(&state, unix_now()).await }
+    });
+    let pipe = tokio::task::spawn_blocking({
+        let head = head.clone();
+        move || fs::OpenOptions::new().write(true).open(head).unwrap()
+    });
+    let mut pipe = pipe.await.unwrap();
+
+    let import = import(&granted, GITHUB_REPOSITORY_ID, true);
+    send(&state, import, StatusCode::OK).await;
+    assert_eq!(sync(&state).await["main_sync"]["state"], "succeeded");
+    let slow = "/v1/repos/owner/slow";
+    let waiting = read(&state, slow).await;
+    assert_eq!(waiting["lifecycle_state"], "AwaitingFirstPush");
+
+    fs::rename(&kept, &head).unwrap();
+    std::io::Write::write_all(&mut pipe, &fs::read(&head).unwrap()).unwrap();
+    drop(pipe);
+    assert_eq!(downloading.await.unwrap().unwrap(), 1);
+    assert_eq!(read(&state, slow).await["lifecycle_state"], "Ready");
+}

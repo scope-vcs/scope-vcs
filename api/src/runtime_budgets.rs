@@ -95,6 +95,7 @@ pub(crate) struct RuntimeBudgets {
     native_vcs_read: Arc<Semaphore>,
     downloads: Downloads,
     long_history: Arc<Semaphore>,
+    github_main_sync: Arc<Semaphore>,
     long_history_turns: KeyedLocks,
     config: RuntimeBudgetConfig,
 }
@@ -118,6 +119,7 @@ impl RuntimeBudgets {
                 config.git_transfer_limits,
             ),
             long_history: slots(LONG_HISTORY_CONCURRENCY),
+            github_main_sync: slots(1),
             long_history_turns: KeyedLocks::default(),
             config,
         }
@@ -198,6 +200,14 @@ impl RuntimeBudgets {
         })
     }
 
+    pub(crate) async fn github_main_sync_turn(&self) -> GitHubMainSyncTurn {
+        let slot = self.github_main_sync.clone();
+        GitHubMainSyncTurn {
+            held: slot.clone().acquire_owned().await.ok(),
+            slot,
+        }
+    }
+
     pub(crate) fn git_command_timeout(&self) -> Duration {
         self.config.git_command_timeout
     }
@@ -239,6 +249,20 @@ impl RuntimeBudgets {
                     "{operation} capacity is exhausted; retry later"
                 ))
             })
+    }
+}
+
+pub(crate) struct GitHubMainSyncTurn {
+    slot: Arc<Semaphore>,
+    held: Option<OwnedSemaphorePermit>,
+}
+
+impl GitHubMainSyncTurn {
+    pub(crate) async fn lend_during<T>(&mut self, download: impl Future<Output = T>) -> T {
+        self.held = None;
+        let downloaded = download.await;
+        self.held = self.slot.clone().acquire_owned().await.ok();
+        downloaded
     }
 }
 
