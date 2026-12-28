@@ -14,7 +14,7 @@ use crate::{
 };
 use scope_domain::{
     repo_control::ROOT_AGENT_INSTRUCTIONS,
-    repository::access::MainPushMode,
+    repository::access::{MainPushMode, RepositoryActor},
     views::{ViewId, ZoneId},
 };
 use scope_vcs::ApplyResponse;
@@ -154,7 +154,7 @@ impl NativeVcsStore {
         git_commit: Option<&NativeGitCommit>,
     ) -> Result<NativePushResult, PostgresError> {
         let overlap = overlap_query(&commit);
-        let first_push_path = first_push::only_path(&commit);
+        let owner_path = first_push::only_path(&commit);
         let tx = self.begin_locked(&commit.repo_id, "commit").await?;
         fence_repository(
             &tx,
@@ -180,11 +180,12 @@ impl NativeVcsStore {
                 replayed: true,
             });
         }
-        if commit
-            .zones
-            .iter()
-            .flat_map(|zone| &zone.ops)
-            .any(|op| op.path().as_str() == ROOT_AGENT_INSTRUCTIONS)
+        if owner_path.is_some()
+            || commit
+                .zones
+                .iter()
+                .flat_map(|zone| &zone.ops)
+                .any(|op| op.path().as_str() == ROOT_AGENT_INSTRUCTIONS)
         {
             let current = crate::db::git_push_reads::git_push_state_for_id(
                 &*tx,
@@ -193,6 +194,13 @@ impl NativeVcsStore {
             )
             .await?
             .ok_or_else(|| PostgresError::not_found("repository not found"))?;
+            if let Some(path) = owner_path
+                && current.access.actor != RepositoryActor::Owner
+            {
+                return Err(PostgresError::permission_denied(format!(
+                    "only the repository owner can change {path}; leave it out and push again"
+                )));
+            }
             if !matches!(
                 current
                     .access
@@ -204,7 +212,6 @@ impl NativeVcsStore {
                 ));
             }
         }
-        first_push::require(&tx, &commit, first_push_path).await?;
         let first_commit = match git_commit {
             Some(git_commit) if main_position(&tx, &commit.repo_id).await?.repo_seq == 0 => {
                 Some(git_commit)

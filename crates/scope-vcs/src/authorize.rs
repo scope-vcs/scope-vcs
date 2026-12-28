@@ -6,7 +6,8 @@ use scope_domain::{
     policy::ScopePath,
     repo_config::RepoConfig,
     repo_control::{
-        ROOT_AGENT_INSTRUCTIONS, is_exact_agent_context_path, is_request_protected_path,
+        ROOT_AGENT_INSTRUCTIONS, is_agent_context_path, is_exact_agent_context_path,
+        is_request_protected_path,
     },
     views::{ViewId, ZoneId},
 };
@@ -48,10 +49,24 @@ impl fmt::Display for PathRejection {
                     file_path_bytes(path)
                 )
             }
-            PathRejectionReason::ProtectedPath => {
+            PathRejectionReason::ProtectedPath
+                if path.as_str() == ROOT_AGENT_INSTRUCTIONS || !is_agent_context_path(path) =>
+            {
                 write!(
                     f,
                     "requests cannot change maintainer-controlled path {path}; leave it out of the change and push again"
+                )
+            }
+            PathRejectionReason::ProtectedPath if is_exact_agent_context_path(path) => {
+                write!(
+                    f,
+                    "{path} guides coding agents, so only the repository owner can change it, as an ordinary file pushed straight to main in the full view; leave it out of the change and push again"
+                )
+            }
+            PathRejectionReason::ProtectedPath => {
+                write!(
+                    f,
+                    "{path} nearly matches the name of a file that guides coding agents; rename it or leave it out of the change and push again"
                 )
             }
             PathRejectionReason::OutsideView => {
@@ -70,6 +85,7 @@ pub enum WriteTarget {
     Request,
     Main,
     FirstMain,
+    OwnerMain,
 }
 
 impl WriteTarget {
@@ -95,13 +111,17 @@ impl WriteTarget {
     fn admits_agent_file(self, path: &ScopePath, mode: Option<FileMode>) -> bool {
         let root_edit = path.as_str() == ROOT_AGENT_INSTRUCTIONS
             && matches!(mode, None | Some(FileMode::Regular));
+        let agent_file = match mode {
+            Some(FileMode::Regular) => is_exact_agent_context_path(path),
+            Some(_) => false,
+            None => self == Self::OwnerMain && is_agent_context_path(path),
+        };
         match self {
             Self::Request => false,
             Self::Main => root_edit,
-            Self::FirstMain => {
+            Self::FirstMain | Self::OwnerMain => {
                 root_edit
-                    || (mode == Some(FileMode::Regular)
-                        && is_exact_agent_context_path(path)
+                    || (agent_file
                         && is_canonical_file_path(path)
                         && !is_reserved_workspace_path(path))
             }

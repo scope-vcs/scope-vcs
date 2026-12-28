@@ -431,7 +431,7 @@ fn workspace_push_accepts_root_guidance_only_in_the_full_view() {
 }
 
 #[test]
-fn workspace_push_brings_agent_files_only_into_an_empty_repository() {
+fn workspace_push_leaves_the_owner_check_for_agent_files_to_the_server() {
     let harness = Harness::serving(FakeRepo::default(), "private");
     harness.clone_view("private", "private");
     let private = harness.dir("private");
@@ -443,12 +443,21 @@ fn workspace_push_brings_agent_files_only_into_an_empty_repository() {
     let stored = || harness.repo.lock().unwrap().content("/CLAUDE.md");
     assert_eq!(stored().unwrap(), "first");
     fs::write(private.join("CLAUDE.md"), "second").unwrap();
+    let status = harness.run(&private, &["workspace", "status"]);
+    assert_eq!(status["protected_paths"], json!([]));
+    harness.run(&private, &push);
+    assert_eq!(stored().unwrap(), "second");
+
+    fs::remove_file(private.join("CLAUDE.md")).unwrap();
+    harness.run(&private, &push);
+    assert_eq!(stored(), None);
+
+    std::os::unix::fs::symlink("README.md", private.join("CLAUDE.md")).unwrap();
     let refused = harness.failure(&private, &push);
     assert!(
         refused.contains("local policy blocks this push"),
         "{refused}"
     );
-    assert_eq!(stored().unwrap(), "first");
 }
 
 #[test]

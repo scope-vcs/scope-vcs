@@ -2,7 +2,7 @@ use super::{requests::revision, *};
 use crate::workflow_tests::dependencies::analyze_main;
 
 const RULES: &[u8] = b"Follow AGENTS.md\n";
-const PROTECTED: &str = "maintainer-controlled path";
+const PROTECTED: &str = "only the repository owner can change it";
 const PUBLIC: [&str; 4] = [
     "/.claude/settings.json",
     "/AGENTS.md",
@@ -21,7 +21,7 @@ fn delete(path: &str) -> DeltaOp {
 }
 
 impl Native {
-    async fn refuses(&self, view: &str, bearer: &str, op: DeltaOp) {
+    async fn refuses(&self, view: &str, bearer: &str, op: DeltaOp, reason: &str) {
         let body = PrepareRequest {
             expected_zone_seqs: BTreeMap::new(),
             ops: vec![op],
@@ -30,7 +30,7 @@ impl Native {
         let (status, answer) = self.post("prepare", view, Some(bearer), &body).await;
         let answer = String::from_utf8_lossy(&answer);
         assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
-        assert!(answer.contains(PROTECTED), "{answer}");
+        assert!(answer.contains(reason), "{answer}");
     }
 }
 
@@ -134,7 +134,7 @@ async fn a_first_git_push_brings_agent_files_in_for_exactly_the_people_who_see_a
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn agent_files_stay_closed_to_everyone_once_main_has_content() {
+async fn only_the_owner_changes_agent_files_once_main_has_content() {
     let native = native_with(RepoLifecycleState::AwaitingFirstPush).await;
     let early = native.start_request_id(&owner(), "early", "private").await;
     let change = revision(
@@ -157,7 +157,6 @@ async fn agent_files_stay_closed_to_everyone_once_main_has_content() {
     )
     .await;
     for (view, bearer) in [
-        ("private", owner()),
         ("private", maintainer),
         ("public", owner()),
         ("public", member()),
@@ -167,37 +166,85 @@ async fn agent_files_stay_closed_to_everyone_once_main_has_content() {
             delete("/CLAUDE.md"),
             upsert("/docs/CLAUDE.md", b"new"),
         ] {
-            native.refuses(view, &bearer, op).await;
+            native.refuses(view, &bearer, op, PROTECTED).await;
         }
     }
+    for raw in ["/claude.md", "/docs/agents.md"] {
+        let near = upsert(raw, RULES);
+        native
+            .refuses("private", &owner(), near, "nearly matches")
+            .await;
+    }
+    native
+        .push_files("private", &owner(), &[("/CLAUDE.md", b"by the owner")])
+        .await;
     revise("private", &owner(), &early).await;
     for (view, bearer) in [("private", owner()), ("public", member())] {
         let request = native.start_request_id(&bearer, view, view).await;
         revise(view, &bearer, &request).await;
     }
-    assert_eq!(native.main_file("/CLAUDE.md").await.unwrap(), RULES);
+    assert_eq!(
+        native.main_file("/CLAUDE.md").await.unwrap(),
+        b"by the owner"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_owner_edits_moves_and_deletes_agent_files_only_by_pushing_main() {
+    let bridge = ViewRepo::serve(native().await).await;
+    let native = &bridge.native;
+    let files = [
+        ("/CLAUDE.md", RULES),
+        ("/docs/CLAUDE.md", b"docs rules\n"),
+        ("/docs/guide.md", b"guide\n"),
+        ("/old/.claude/settings.json", b"{}\n"),
+        ("/old/notes.md", b"notes\n"),
+    ];
+    native.push_files("private", &owner(), &files).await;
+    native.start_request_id(&owner(), "rules", "private").await;
+    bridge.clone_ok("private", Some(&owner()), "work").await;
+    bridge.ok("work", None, &["mv", "docs", "guides"]).await;
+    bridge.ok("work", None, &["rm", "-rq", "old"]).await;
+    let edited = [("CLAUDE.md", "Read the tests.\n")];
+    bridge.commit("work", &edited, "Tidy the rules").await;
+    let before = bridge.frontier().await;
+    let bearer = owner();
+    let work = ("work", bearer.as_str(), "private");
+    bridge
+        .push_err(work, "HEAD:refs/requests/rules", PROTECTED)
+        .await;
+    assert_eq!(bridge.frontier().await, before);
+    bridge
+        .push_ok("work", &owner(), "private", "HEAD:refs/heads/main")
+        .await;
+    let opened = native.open("private", &owner()).await;
+    assert_eq!(
+        manifest_paths(&opened, "public"),
+        ["/CLAUDE.md", "/guides/CLAUDE.md", "/guides/guide.md"]
+    );
+    assert_eq!(
+        native.main_file("/CLAUDE.md").await.unwrap(),
+        b"Read the tests.\n"
+    );
+
+    let pull = ["pull", "--quiet", "--rebase", "origin", "main"];
+    bridge.ok("work", Some(&owner()), &pull).await;
+    let runnable = ["update-index", "--chmod=+x", "CLAUDE.md"];
+    bridge.ok("work", None, &runnable).await;
+    let commit = ["commit", "--quiet", "-m", "Run the rules"];
+    bridge.ok("work", None, &commit).await;
+    let before = bridge.frontier().await;
+    bridge
+        .push_err(work, "HEAD:refs/heads/main", "as an ordinary file")
+        .await;
+    assert_eq!(bridge.frontier().await, before);
 }
 
 #[tokio::test]
-async fn emptying_a_repository_does_not_make_its_next_push_a_first_push() {
-    let native = native_with(RepoLifecycleState::AwaitingFirstPush).await;
-    native
-        .push_files("private", &owner(), &file("/README.md"))
-        .await;
-    let emptied = [delete("/README.md")];
-    native.push("private", &owner(), &emptied, Vec::new()).await;
-    native
-        .refuses("private", &owner(), upsert("/CLAUDE.md", RULES))
-        .await;
-}
-
-#[tokio::test]
-async fn a_first_push_whose_answer_was_lost_can_be_repeated_but_not_reused() {
+async fn an_agent_file_push_whose_answer_was_lost_repeats_only_for_its_author() {
     let native = native_with(RepoLifecycleState::AwaitingFirstPush).await;
     let ops = [upsert("/CLAUDE.md", RULES)];
     let lost = native.prepare("private", &owner(), &ops).await;
-    let other = [upsert("/docs/CLAUDE.md", RULES)];
-    let late = native.prepare("private", &owner(), &other).await;
     let missing = native
         .apply_raw(
             "private",
@@ -221,11 +268,27 @@ async fn a_first_push_whose_answer_was_lost_can_be_repeated_but_not_reused() {
     let read = |body: &[u8]| serde_json::from_slice::<ApplyResponse>(body).unwrap();
     assert_eq!(read(&first), read(&again));
 
-    let uploads = vec![upload(RULES)];
-    let (status, answer) = native
-        .apply_raw("private", &owner(), late.ticket_id, &other, uploads)
-        .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(String::from_utf8_lossy(&answer).contains(PROTECTED));
+    let maintainer = add_test_member(
+        &native.state,
+        ("user_full_pusher", "full-pusher", "full-pusher@example.com"),
+        member_permissions(true, false),
+    )
+    .await;
+    let other = [upsert("/docs/CLAUDE.md", RULES)];
+    for (bearer, ops, expected) in [
+        (maintainer, &ops, StatusCode::BAD_REQUEST),
+        (owner(), &other, StatusCode::CONFLICT),
+    ] {
+        let (status, _) = native
+            .apply_raw(
+                "private",
+                &bearer,
+                lost.ticket_id.clone(),
+                ops,
+                vec![upload(RULES)],
+            )
+            .await;
+        assert_eq!(status, expected);
+    }
     assert_eq!(native.main_file("/docs/CLAUDE.md").await, None);
 }

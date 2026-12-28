@@ -14,7 +14,7 @@ pub(crate) fn is_repo_rules_path(path: &ScopePath) -> bool {
 }
 
 pub fn is_request_protected_path(path: &ScopePath) -> bool {
-    is_filesystem_alias_of_repo_control_path(path) || is_agent_context_path(path)
+    is_filesystem_alias_of_repo_control_path(path) || folded_agent_context_names(path) > 0
 }
 
 fn is_filesystem_alias_of_repo_control_path(path: &ScopePath) -> bool {
@@ -55,13 +55,11 @@ pub fn is_exact_agent_context_path(path: &ScopePath) -> bool {
         .map(str::to_string)
         .collect::<Vec<_>>();
     let exact = agent_context_names(&segments, |segment, name| segment == name);
-    exact > 0
-        && exact == folded_agent_context_names(path)
-        && !is_filesystem_alias_of_repo_control_path(path)
+    is_agent_context_path(path) && exact == folded_agent_context_names(path)
 }
 
-fn is_agent_context_path(path: &ScopePath) -> bool {
-    folded_agent_context_names(path) > 0
+pub fn is_agent_context_path(path: &ScopePath) -> bool {
+    folded_agent_context_names(path) > 0 && !is_filesystem_alias_of_repo_control_path(path)
 }
 
 fn folded_agent_context_names(path: &ScopePath) -> usize {

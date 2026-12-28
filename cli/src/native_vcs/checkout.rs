@@ -13,7 +13,7 @@ use scope_domain::{
     repo_config::RepoConfig,
     views::{ViewId, Views, ZoneId},
 };
-use scope_vcs::{ChangeId, WriteTarget};
+use scope_vcs::ChangeId;
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
@@ -97,14 +97,6 @@ impl Workspace {
         match (visible.len(), visible.into_iter().next()) {
             (1, Some(zone)) => zone,
             _ => self.config.label_for_path(path),
-        }
-    }
-
-    pub(crate) fn main_target(&self) -> WriteTarget {
-        if self.marker.frontier.values().all(|head| *head == 0) {
-            WriteTarget::FirstMain
-        } else {
-            WriteTarget::Main
         }
     }
 
