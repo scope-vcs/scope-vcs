@@ -39,6 +39,8 @@ pub(super) fn exercise(maintainer: &Actor, suffix: &str) {
     run_git(&maintainer.repo, ["add", &path]);
     let restacked = maintainer.json(["request", "restack", "--continue"]);
     assert_eq!(restacked["result"]["status"], "pushed");
+    let checks = maintainer.run(["request", "ci", "--request", &id, "--wait=10"]);
+    assert_success(&checks, "evaluate the resolved revision");
     let resolved = maintainer.json(["request", "show", "--request", &id]);
     let mergeability = &resolved["result"]["request"]["mergeability"];
     assert_eq!(mergeability["status"], "Ready");
