@@ -62,7 +62,7 @@ export function useRequestKeyboard({
 
       const targetId = focusedRow?.dataset.requestId ?? selectedId
       const row = targetId ? rows.get(targetId) : undefined
-      if (!row) return
+      if (!row || row.item.open_approaches > 1) return
       const { item, section } = row
 
       if (event.key === 'e' && section === 'active' && item.attention.can_set_aside) {

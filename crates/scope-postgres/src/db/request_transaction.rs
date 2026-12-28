@@ -10,7 +10,9 @@ use super::{
         reply_by_client_id, reply_by_id, save_discussion, save_read_state,
     },
     request_invitees::request_is_invitee,
-    request_lifecycle_effects::{persist_deleted_draft, persist_lifecycle_mutation},
+    request_lifecycle_effects::{
+        persist_closed_request, persist_deleted_draft, persist_lifecycle_mutation,
+    },
     request_media::replace_bindings_for_markdown,
     request_revision_rows::revisions_for_request_ids,
     request_rows::{
@@ -35,6 +37,7 @@ use scope_domain::{
 };
 use sea_orm::{DatabaseTransaction, TransactionTrait};
 
+pub(super) mod alternatives;
 mod presentations;
 pub use presentations::RequestPresentationRead;
 
@@ -70,6 +73,21 @@ impl RequestStore {
         RequestTransaction::lock(tx, request_id, actor_user_id).await
     }
 
+    pub async fn begin_submission(
+        &self,
+        request_id: &str,
+        actor_user_id: &str,
+    ) -> Result<RequestTransaction, PostgresError> {
+        if super::request_approaches::member_ids(self.db.as_ref(), request_id)
+            .await?
+            .is_empty()
+        {
+            return self.begin_request(request_id, actor_user_id).await;
+        }
+        self.begin_request_with_stack(request_id, actor_user_id)
+            .await
+    }
+
     pub async fn begin_request_with_stack(
         &self,
         request_id: &str,
@@ -80,6 +98,7 @@ impl RequestStore {
             .await?
             .ok_or_else(|| PostgresError::not_found("request not found"))?;
         lock_repository(&tx, &observed.repo_id, RepositoryLock::MainWrite).await?;
+        alternatives::lock_graphs(&tx, &observed.repo_id, request_id, false).await?;
         super::request_stack::lock_graph(&tx, &observed, None).await?;
         RequestTransaction::lock(tx, request_id, actor_user_id).await
     }
@@ -156,11 +175,13 @@ impl RequestTransaction {
         &self,
         mutation: &RequestLifecycleMutation,
         now_unix: u64,
-    ) -> Result<(), PostgresError> {
+    ) -> Result<Vec<StoppedAutoMergeIntent>, PostgresError> {
+        let stopped = alternatives::opening(&self.tx, &mutation.request, now_unix).await?;
         persist_lifecycle_mutation(&self.tx, &mutation.request, &mutation.events).await?;
         self.reactivate_attention(&mutation.request).await?;
         self.queue_carrier_for_delivered_head(&mutation.request.id, now_unix)
-            .await
+            .await?;
+        Ok(stopped)
     }
 
     async fn reactivate_attention(&self, request: &Request) -> Result<(), PostgresError> {
@@ -277,9 +298,7 @@ impl RequestTransaction {
                 persist_deleted_draft(&self.tx, request, now_unix).await?;
             }
             CloseRequestMutation::Closed { request, event } => {
-                persist_lifecycle_mutation(&self.tx, request, std::slice::from_ref(event)).await?;
-                super::request_stack::close_children(&self.tx, request, now_unix, &mut stopped)
-                    .await?;
+                persist_closed_request(&self.tx, request, event, now_unix, &mut stopped).await?;
                 if let Some((locked, mutation)) = stopped_auto_merge {
                     persist_auto_merge_stop(&self.tx, locked.0.model, mutation, &mut stopped)
                         .await?;
@@ -327,7 +346,12 @@ impl RequestTransaction {
         stack_children: &[super::RequestStackChildFacts],
         now_unix: u64,
     ) -> Result<(Request, Vec<StoppedAutoMergeIntent>), PostgresError> {
-        let mut stopped = Vec::new();
+        if parent.is_some_and(|parent| !parent.is_terminal()) {
+            let parents = super::request_stack::ancestry(&self.tx, &request.change()?.base).await?;
+            super::request_approaches::ensure_independent_stack(&self.tx, &request.id, &parents)
+                .await?;
+        }
+        let mut stopped = alternatives::opening(&self.tx, &request, now_unix).await?;
         if !super::native_vcs::repin_request_head(
             &self.tx,
             &request.repo_id,

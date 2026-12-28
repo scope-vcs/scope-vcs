@@ -236,10 +236,21 @@ impl LockedMerge {
         tx: &DatabaseTransaction,
         outcome: MergeOutcome,
         main_oid: &str,
+        expected_alternative_revision_ids: &[String],
         (stack_children, now_unix): (&[RequestStackChildFacts], u64),
     ) -> Result<FinishedMerge, PostgresError> {
         self.checks?;
         persist_lifecycle_mutation(tx, &outcome.request.request, &outcome.request.events).await?;
+        let mut stopped_auto_merges = Vec::new();
+        crate::db::request_transaction::alternatives::close_others(
+            tx,
+            &outcome.request.request,
+            &self.context,
+            expected_alternative_revision_ids,
+            now_unix,
+            &mut stopped_auto_merges,
+        )
+        .await?;
         crate::db::request_links::close_requests_resolved_by_merge(
             tx,
             &outcome.request.request,
@@ -263,7 +274,6 @@ impl LockedMerge {
             }
             _ => outcome.request,
         };
-        let mut stopped_auto_merges = Vec::new();
         crate::db::request_stack::retarget_children(
             tx,
             &request.request,

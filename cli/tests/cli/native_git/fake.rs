@@ -422,6 +422,17 @@ async fn show(State(fake): State<Fake>, UriPath(reference): UriPath<String>) -> 
     }
 }
 
+async fn merge_request(
+    State(fake): State<Fake>,
+    UriPath(id): UriPath<String>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    fake.record(format!("POST merge {body}"));
+    let mut request = fake.find(&id).unwrap();
+    request["state"] = json!("Merged");
+    Json(json!({"request": request}))
+}
+
 async fn request_state(State(fake): State<Fake>, UriPath(id): UriPath<String>) -> Response {
     fake.record("GET state".into());
     if *fake.fail_state.lock().unwrap() {
@@ -629,6 +640,7 @@ impl Native {
                 .route(&format!("{repo}/push-intents"), post(refuse))
                 .route(&format!("{repo}/requests"), post(start))
                 .route(&format!("{repo}/requests/{{reference}}"), get(show))
+                .route(&format!("{repo}/requests/{{reference}}/merge"), post(merge_request))
                 .route(
                     &format!("{repo}/requests/{{reference}}/changes"),
                     get(revisions),

@@ -17,6 +17,14 @@ function layout(rows: ReturnType<typeof row>[]) {
   return stackRequestRows(rows).map(({ row, placement }) => [row.item.request.id, placement] as const)
 }
 
+test('a child of one approach stays separate from the comparison row', () => {
+  const choice = row('parent')
+  choice.item.open_approaches = 2
+  const result = layout([choice, row('child', 'parent')])
+  assert.equal(result[0]?.[1].children, false)
+  assert.equal(result[1]?.[1].elbow, 'elsewhere')
+})
+
 test('a stack moves to its most urgent request and lists parents before children', () => {
   assert.deepEqual(layout([row('other'), row('child', 'parent'), row('later'), row('parent'), row('grandchild', 'child')]), [
     ['other', { depth: 0, guides: [], elbow: null, children: false }],

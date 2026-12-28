@@ -67,6 +67,7 @@ pub(crate) fn start_input(author_role: RequestActorRole) -> StartRequestInput {
         name: "fix-parser".to_string(),
         author_user_id: "author".to_string(),
         title: Some("Fix parser".to_string()),
+        description_markdown: None,
         author_role,
         author_view: ViewId::public(),
         view: ViewId::public(),

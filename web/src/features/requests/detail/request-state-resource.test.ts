@@ -11,7 +11,7 @@ import '../../../lib/page-state-test-fixtures'
 
 const identity = requestStateIdentity('viewer-access', 'request')
 const event = (kind: RepoChangeEvent['kind']): RepoChangeEvent => ({ repo_id: 'repo', incarnation_id: 'incarnation', kind, version: 2 })
-const NO_LINKS: RequestLinksResponse = { resolves: [], resolved_by: [], close_named: null }
+const NO_LINKS: RequestLinksResponse = { resolves: [], resolved_by: [], close_named: null, alternatives: [], derived_from: [], revision_id: null }
 const NO_STACK: RequestStackNavigationResponse = {
   parent: null, ancestors: [], ancestors_unavailable: false, children: { requests: [], next_cursor: null },
 }
@@ -144,12 +144,18 @@ test('workflow imports refresh run links only where check results exist', () => 
   assert.equal(requestStateResource.getSnapshot(identity).stale, true)
 })
 
-for (const place of ['resolves', 'resolved_by', 'close_named'] as const) {
+for (const place of ['resolves', 'resolved_by', 'close_named', 'alternatives', 'derived_from'] as const) {
   test(`a request shown as a link refreshes the retained snapshot that shows it: ${place}`, () => {
     const other = requestStateIdentity('viewer-access', 'other')
     const shown = state()
-    const linked = { id: 'linked', handle: 'linked', title: 'Linked', author: null, status: 'ChecksPending' as const }
-    shown.detail.links = { ...shown.detail.links, [place]: place === 'close_named' ? linked : [linked] }
+    const linked = {
+      id: 'linked', handle: 'linked', title: 'Linked', author: null,
+      status: 'ChecksPending' as const, state: 'Open' as const, revision_id: 'current',
+    }
+    shown.detail.links = {
+      ...shown.detail.links,
+      [place]: place === 'close_named' ? linked : place === 'derived_from' ? [{ request: linked, revision_id: 'pin' }] : [linked],
+    }
     requestStateResource.write(identity, { state: shown })
     requestStateResource.write(other, { state: state() })
     invalidateRepoResources('viewer-access', topicsOf(event({ RequestStateChanged: { request_id: 'linked', view: 'public' } })))

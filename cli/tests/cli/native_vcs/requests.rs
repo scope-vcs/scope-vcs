@@ -126,6 +126,12 @@ async fn detail(
 ) -> Json<Value> {
     let mut response = match request_id.as_str() {
         "r-42" | "req_ask" => ask(!log.lock().unwrap().attached.is_empty()),
+        "req_original" => {
+            let mut original = submitted(&request_id);
+            original["request"]["links"] =
+                json!({"revision_id":"rev_original", "resolves":[], "resolved_by":[]});
+            original
+        }
         "req_public" => {
             let mut public = ask(false);
             public["request"]["id"] = json!("req_public");
@@ -338,6 +344,28 @@ fn native_request_start_for_binds_an_unedited_workspace_to_the_ask() {
     );
     assert_eq!(log.revisions.len(), 1);
     assert_eq!(log.revisions[0].0, "req_ask");
+}
+
+#[test]
+fn a_native_alternative_requires_server_support_before_sharing_edits() {
+    let harness = Harness::new();
+    let workspace = harness.clone_private();
+    fs::write(workspace.join("README.md"), "new approach\n").unwrap();
+    let start = |id| ["request", "start", "native-change", "--alternative-to", id];
+    harness
+        .requests
+        .lock()
+        .unwrap()
+        .submitted
+        .push("req_old".into());
+    let error = harness.failure(&workspace, &start("req_old"));
+    assert!(error.contains("supports alternatives"), "{error}");
+    assert!(harness.requests.lock().unwrap().started.is_empty());
+    harness.run(&workspace, &start("req_original"));
+    let log = harness.requests.lock().unwrap();
+    assert_eq!(log.started[0]["alternative_to"], "req_original");
+    assert_eq!(log.started[0]["base"]["kind"], "main");
+    assert_eq!(log.revisions[0].0, "req_native");
 }
 
 #[test]

@@ -316,6 +316,7 @@ impl ConflictRequest<'_> {
             id,
             author_user_id: self.user_id.to_string(),
             title: Some(GITHUB_MAIN_CONFLICT_TITLE.to_string()),
+            description_markdown: None,
             author_role: request_actor_role(context.access.clone()),
             author_view: view.clone(),
             view,
@@ -327,9 +328,15 @@ impl ConflictRequest<'_> {
             now_unix: unix_now()?,
         };
         let incarnation = context.incarnation();
-        lifecycle::start_request(self.state, &incarnation, &[], input, EventSource::Api)
-            .await
-            .map(|started| started.request)
+        lifecycle::start_request(
+            self.state,
+            &incarnation,
+            Default::default(),
+            input,
+            EventSource::Api,
+        )
+        .await
+        .map(|started| started.request)
     }
 
     async fn describe(&self, request: &Request, description: String) -> Result<(), ApiError> {

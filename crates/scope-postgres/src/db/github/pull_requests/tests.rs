@@ -32,6 +32,7 @@ async fn draft_full_view_request(store: &MetadataStore, id: &str) -> Request {
             name: format!("branch-{}", id.replace('_', "-")),
             author_user_id: OWNER.to_string(),
             title: Some("Carry me".to_string()),
+            description_markdown: None,
             author_role: RequestActorRole::Owner,
             author_view: ViewId::parse("private").unwrap(),
             view: ViewId::parse("private").unwrap(),

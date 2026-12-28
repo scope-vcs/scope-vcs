@@ -289,10 +289,11 @@ export function parseRequestActionInput(input: unknown): RequestActionInput {
     case 'remove_invitee':
       return { ...params, action: data.action, handle: id(data.handle, 'handle') }
     case 'merge': {
-      const { expected_head_oid } = validated('merge', MergeRequestRequestValidator, {
+      const { expected_head_oid, expected_alternative_revision_ids } = validated('merge', MergeRequestRequestValidator, {
         expected_head_oid: id(data.expected_head_oid, 'expected_head_oid'),
+        expected_alternative_revision_ids: data.expected_alternative_revision_ids ?? [],
       })
-      return { ...params, action: data.action, expected_head_oid }
+      return { ...params, action: data.action, expected_head_oid, expected_alternative_revision_ids }
     }
     case 'close':
       return {

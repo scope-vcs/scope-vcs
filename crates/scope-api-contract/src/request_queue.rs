@@ -26,6 +26,11 @@ contract_types! {
 
     pub struct RequestQueueItemResponse {
         pub attention_at_unix: u64,
+        #[serde(default)]
+        pub approach_ids: Vec<String>,
+        pub approach_title: Option<String>,
+        #[serde(default)]
+        pub open_approaches: u32,
         pub request: RequestListItemResponse,
         pub author: Option<RequestActorSummaryResponse>,
         pub author_record: Option<RequestAuthorRecordResponse>,

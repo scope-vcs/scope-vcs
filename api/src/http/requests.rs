@@ -203,7 +203,11 @@ pub(crate) async fn merge_request(
             request_id,
             actor_user_id: caller.user.id,
             expected_head_oid: input
+                .as_ref()
                 .map(|Json(input)| input.expected_head_oid.as_str().to_string()),
+            expected_alternative_revision_ids: input
+                .map(|Json(input)| input.expected_alternative_revision_ids)
+                .unwrap_or_default(),
             expected_auto_merge: None,
             source: caller.source,
         },
@@ -297,7 +301,13 @@ pub(crate) async fn start_request(
     let main_ancestor_oid = current_main_oid_for_view(&state, &repo, view.clone())
         .await?
         .ok_or_else(|| ApiError::conflict("repo has no main branch to base a request on"))?;
+    let infer_base = input.base.is_none();
     let base: scope_domain::requests::RequestBase = match input.base {
+        Some(scope_api_contract::RequestBase::Main { .. }) if input.alternative_to.is_some() => {
+            scope_domain::requests::RequestBase::Main {
+                review_base_oid: main_ancestor_oid.clone(),
+            }
+        }
         Some(scope_api_contract::RequestBase::Main { review_base_oid })
             if review_base_oid.as_str() != main_ancestor_oid =>
         {
@@ -314,16 +324,33 @@ pub(crate) async fn start_request(
     let request_id = crate::persistence::generate_prefixed_id("req")?;
     let now_unix = unix_now()?;
     let resolves = referenced_request_ids(&state, &repo.context.record.id, &input.resolves).await?;
+    let alternative_to = match input.alternative_to {
+        Some(reference) => {
+            Some(referenced_request_id(&state, &repo.context.record.id, &reference).await?)
+        }
+        None => None,
+    };
+    ensure_named_requests_within_limit(input.derived_from.len())?;
     let mutation = lifecycle::start_request(
         &state,
         &repo.context.incarnation(),
-        &resolves,
+        scope_postgres::db::StartRequestLinks {
+            resolves,
+            alternative_to,
+            infer_base,
+            derived_from: input
+                .derived_from
+                .into_iter()
+                .map(|source| (source.request_id, source.revision_id))
+                .collect(),
+        },
         StartRequestInput {
             id: request_id.clone(),
             repo_id: repo.context.record.id.clone(),
             name: input.name,
             author_user_id: user.id.clone(),
             title: input.title,
+            description_markdown: input.description_markdown,
             author_role: request_actor_role(access),
             author_view,
             view,

@@ -20,7 +20,7 @@ export type RequestActionCommand =
   | { action: 'reopen' }
   | { action: 'release_work' }
   | { action: 'start_work' }
-  | { action: 'merge'; expected_head_oid: string }
+  | { action: 'merge'; expected_head_oid: string; expected_alternative_revision_ids: string[] }
   | { action: 'submit' }
   | { action: 'remove_invitee'; handle: string }
 
@@ -67,7 +67,7 @@ function requestActionBody(input: RequestActionInput) {
   if (input.action === 'attach_change') return { name: input.name }
   if (input.action === 'rename') return { title: input.title }
   if (input.action === 'submit') return {}
-  if (input.action === 'merge') return { expected_head_oid: input.expected_head_oid }
+  if (input.action === 'merge') return { expected_head_oid: input.expected_head_oid, expected_alternative_revision_ids: input.expected_alternative_revision_ids }
   if (input.action === 'add_invitee' || input.action === 'remove_invitee') return { handle: input.handle }
   return undefined
 }

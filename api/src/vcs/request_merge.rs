@@ -24,6 +24,7 @@ use tokio::sync::Mutex;
 pub(crate) struct NativeMergeCommand<'a> {
     pub(crate) request: &'a Request,
     pub(crate) actor_user_id: &'a str,
+    pub(crate) expected_alternative_revision_ids: Vec<String>,
     pub(crate) expected_auto_merge: Option<ExpectedRequestAutoMerge>,
     pub(crate) merged_event_id: String,
     pub(crate) analytics_event: ProductEvent,
@@ -149,6 +150,9 @@ pub(crate) async fn merge_request(
                 actor_user_id: command.actor_user_id.to_string(),
                 merged_event_id: command.merged_event_id.clone(),
                 expected_request_head_oid: change.head_oid.clone(),
+                expected_alternative_revision_ids: command
+                    .expected_alternative_revision_ids
+                    .clone(),
                 expected_auto_merge: command.expected_auto_merge.clone(),
                 expected_merge_evidence: evidence.clone(),
                 prepared_repository_change_version: prepared,

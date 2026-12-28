@@ -53,6 +53,7 @@ async fn start_request(fixture: &Fixture, request_id: &str, name: &str, now_unix
             name: name.to_string(),
             author_user_id: OWNER_ID.to_string(),
             title: Some(format!("Request {name}")),
+            description_markdown: None,
             author_role: RequestActorRole::Owner,
             author_view: ViewId::parse("private").unwrap(),
             view: ViewId::parse("public").unwrap(),

@@ -571,6 +571,7 @@ async fn seed_request(
             author_user_id: author_id.to_string(),
             name: name.to_string(),
             title: Some(title.to_string()),
+            description_markdown: None,
             author_role: request_actor_role(access.clone()),
             author_view: access.required_reader_view()?.clone(),
             view,

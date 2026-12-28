@@ -114,6 +114,8 @@ pub(crate) async fn response(
         let outcomes = outcomes(&request.id);
         Ok::<_, ApiError>(LinkedRequestResponse {
             id: request.id.clone(),
+            state: Some(request.state().into()),
+            revision_id: linked.approach.as_ref().and_then(|a| a.current.clone()),
             handle: request.handle(),
             title: request.title.clone(),
             author: super::responses::recorded_actor_response(
@@ -132,7 +134,25 @@ pub(crate) async fn response(
             .into(),
         })
     };
+    let mut alternatives = Vec::new();
+    let mut derived_from = Vec::new();
+    for peer in &links.alternatives {
+        let request = linked(peer)?;
+        if let Some(revision_id) = peer.approach.as_ref().and_then(|a| a.source.clone()) {
+            derived_from.push(scope_api_contract::RequestSourceResponse {
+                request: request.clone(),
+                revision_id,
+            });
+        }
+        alternatives.push(request);
+    }
     Ok(RequestLinksResponse {
+        revision_id: snapshot
+            .revision
+            .as_ref()
+            .map(|revision| revision.id.clone()),
+        alternatives,
+        derived_from,
         resolves: links
             .resolves
             .iter()

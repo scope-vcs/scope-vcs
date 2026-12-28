@@ -52,7 +52,9 @@ import { actorHandle } from './request-actor'
 import { requestChecksSummary } from '../checks/request-check-rows'
 import { RequestDescription } from './request-description'
 import type { UpdateDescriptionInput } from '../discussion/request-discussion-api'
-import { RequestLifecycleActions } from './request-lifecycle-actions'
+import { RequestLifecycleActions, type MergePreview } from './request-lifecycle-actions'
+import { RequestCreateDialog } from '../workspace/request-create-dialog'
+import { RequestApproaches, ApproachFacts } from './request-approaches'
 import { RequestMoreMenu } from './request-more-menu'
 import { useRequestActions } from './use-request-actions'
 import { useRequestChecks, type RequestChecksController } from '../checks/use-request-checks'
@@ -191,8 +193,8 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
     status: state.auto_merge,
   })
   const requestActions = useRequestActions(performAction)
-  const [mergeHead, setMergeHead] = useState<string | null>(null)
-  const lifecycle = { actions: requestActions, autoMerge, request, viewerId: state.viewer?.id ?? 'anonymous', mergeHead, setMergeHead }
+  const [mergePreview, setMergePreview] = useState<MergePreview | null>(null)
+  const lifecycle = { actions: requestActions, autoMerge, request, viewerId: state.viewer?.id ?? 'anonymous', mergePreview, setMergePreview }
   const workspace = useRequestWorkspace()
   const [descriptionOverride, setDescriptionOverride] = useState<{
     server: string
@@ -251,6 +253,17 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
       params={params}
     />
   )
+  const canCreateApproach = Boolean(!props.preview && state.viewer && live.repo.access.actor !== 'Public' &&
+    live.repo.lifecycle_state === 'Ready' && request.state === 'Open' && request.change && request.permissions.can_read_change)
+  const approaches = state.detail.links.alternatives.length > 0 && (
+    <RequestApproaches
+      canCreate={canCreateApproach}
+      detail={state.detail}
+      key={`approaches:${request.id}`}
+      params={params}
+      scope={scope}
+    />
+  )
   const stack = (
     <RequestStackContext
       key={request.id}
@@ -262,7 +275,7 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
     />
   )
   const conflicts = <RequestMainConflicts key={identity} request={request} />
-  const ciApproval = sections.checks && matchingChecks && <RequestCiApproval controller={checks} detail={state.detail} key={identity} />
+  const ciApproval = sections.checks && matchingChecks && <RequestCiApproval controller={checks} detail={state.detail} key={`approval:${identity}`} />
   const ciNotice = sections.checks && !matchingChecks && <p className="text-xs text-warning-strong">No CI results for this head.</p>
   const publicNote = sections.checks && matchingChecks && requestPublicChecksNote(matchingChecks)
   const showChecks = sections.checks && matchingChecks && (
@@ -294,6 +307,8 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
           showChecks={Boolean(showChecks)}
           notices={<>
             {conflicts}
+            <ApproachFacts detail={state.detail} params={params} />
+            {approaches}
             {stack}
             {ciNotice}
             {!props.preview && ciApproval}
@@ -325,6 +340,15 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
                   detail={state.detail}
                 >
                   {activity.identity && <RequestActivityTimeline activity={activity} params={{ ...params, requestId: request.id }} />}
+                  <RequestCreateDialog
+                    alternativeTo={request.id}
+                    disabled={!canCreateApproach}
+                    hideTrigger={state.detail.links.alternatives.length > 0}
+                    kind="draft"
+                    params={params}
+                    scope={scope}
+                    view={request.view}
+                  />
                   <RequestMoreMenu
                     actions={requestActions}
                     changeCommands={publicAsk ? null : sections.changeCommands}
@@ -348,6 +372,7 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
                 {state.viewer && !request.mergeability.conflicts && (live.repo.access.actor === 'Public' || request.author_user_id === state.viewer.id) && (
                   <RequestContribution detail={state.detail} params={params} scope={scope} viewer={state.viewer.id} />
                 )}
+                {approaches}
                 {stack}
                 {ciNotice}
                 {checksSection}

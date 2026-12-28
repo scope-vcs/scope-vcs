@@ -7,16 +7,29 @@ import type {
   RequestQueueSection,
 } from '../../../api/types.generated'
 import { applyAttentionMoves } from './request-attention-moves'
+import { requestQueueSelectionId } from './request-list-model'
 import { refreshRequestQueue, requestQueueResource, type RequestQueueLoaders } from './request-queue-cache'
+import { requestStatusLabel } from './request-workspace-model'
 import '../../../lib/page-state-test-fixtures'
 
 function item(id: string) {
-  return { request: { id }, attention_at_unix: 1, attention: { revision: 1 } } as unknown as RequestQueueItemResponse
+  return { request: { id }, approach_ids: [], open_approaches: 0, attention_at_unix: 1, attention: { revision: 1 } } as unknown as RequestQueueItemResponse
 }
 
 function page(ids: string[], nextCursor: string | null = null): RequestQueuePageResponse {
   return { next_attention_at_unix: null, next_cursor: nextCursor, requests: ids.map(item) }
 }
+
+test('opening any approach selects the same row and only open approaches count toward comparison', () => {
+  const decision = { ...item('a'), next_step: 'review' as const, approach_ids: ['a', 'b', 'c'], open_approaches: 2 }
+  const active = { ...page([]), requests: [decision] }
+  const pages = { active, unclaimed: page(['other']), set_aside: page([]), done: page([]) }
+  assert.equal(requestStatusLabel(decision, true), 'Compare 2 approaches')
+  assert.equal(requestStatusLabel({ ...decision, next_step: 'wait' }, true), '2 approaches')
+  for (const id of decision.approach_ids) assert.equal(requestQueueSelectionId(pages, id), 'a')
+  assert.equal(requestQueueSelectionId(pages, 'other'), 'other')
+  assert.equal(requestQueueSelectionId({ ...pages, active: page(['b']) }, 'b'), 'b')
+})
 
 test('an unchanged refresh keeps the cached queue, and a partial change keeps unchanged rows', async () => {
   requestQueueResource.clear()

@@ -159,36 +159,10 @@ pub(super) fn maybe_request_id_for_context(
     context: &RequestContext,
     request_id: Option<String>,
 ) -> anyhow::Result<Option<String>> {
-    let explicit = normalized_optional_arg(request_id);
-    if let Some(request_id) = explicit
-        .as_deref()
-        .filter(|value| value.starts_with("req_"))
-    {
-        return Ok(Some(request_id.to_string()));
+    if let Some(reference) = normalized_optional_arg(request_id) {
+        return explicit_request_id(api, &context.target.owner, &context.target.repo, &reference);
     }
-    if let Some(reference) = explicit
-        .as_deref()
-        .filter(|value| !matches!(RequestReference::parse(value), RequestReference::Id(_)))
-    {
-        let target = RequestTarget {
-            owner: &context.target.owner,
-            repo: &context.target.repo,
-            request_id: reference,
-        };
-        match get_request(api, target) {
-            Ok(detail) => return Ok(Some(detail.request.id)),
-            Err(error)
-                if error
-                    .downcast_ref::<crate::error::CliError>()
-                    .is_some_and(|cli| {
-                        cli.response().code == scope_api_contract::ErrorCode::NotFound
-                    }) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    let request_name = if let Some(request_name) = explicit {
-        request_name
-    } else if let Some(checkout) = &context.checkout {
+    let request_name = if let Some(checkout) = &context.checkout {
         let Some(branch) = checkout.branch() else {
             return Ok(None);
         };
@@ -219,6 +193,33 @@ pub(super) fn maybe_request_id_for_context(
         &request_name,
     )?
     .map(|request| request.id))
+}
+
+pub(super) fn explicit_request_id(
+    api: ApiSession<'_>,
+    owner: &str,
+    repo: &str,
+    reference: &str,
+) -> anyhow::Result<Option<String>> {
+    if reference.starts_with("req_") {
+        return Ok(Some(reference.to_string()));
+    }
+    if !matches!(RequestReference::parse(reference), RequestReference::Id(_)) {
+        let target = RequestTarget {
+            owner,
+            repo,
+            request_id: reference,
+        };
+        match get_request(api, target) {
+            Ok(detail) => return Ok(Some(detail.request.id)),
+            Err(error)
+                if error.downcast_ref::<CliError>().is_some_and(|cli| {
+                    cli.response().code == scope_api_contract::ErrorCode::NotFound
+                }) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(request_named(api, owner, repo, reference)?.map(|request| request.id))
 }
 
 fn inferred_request_name(

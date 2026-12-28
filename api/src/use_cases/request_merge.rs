@@ -24,6 +24,7 @@ pub(crate) struct MergeRequestCommand {
     pub(crate) request_id: String,
     pub(crate) actor_user_id: String,
     pub(crate) expected_head_oid: Option<String>,
+    pub(crate) expected_alternative_revision_ids: Vec<String>,
     pub(crate) expected_auto_merge: Option<ExpectedRequestAutoMerge>,
     pub(crate) source: EventSource,
 }
@@ -146,6 +147,7 @@ async fn merge_authorized(
         NativeMergeCommand {
             request: &request,
             actor_user_id: &command.actor_user_id,
+            expected_alternative_revision_ids: command.expected_alternative_revision_ids.clone(),
             expected_auto_merge: command.expected_auto_merge.clone(),
             merged_event_id,
             analytics_event,

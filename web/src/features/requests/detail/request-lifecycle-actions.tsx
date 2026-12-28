@@ -18,18 +18,19 @@ import type { RequestAutoMergeController } from '../checks/use-request-auto-merg
 import type { RequestSummaryResponse } from '@/api/types.generated'
 
 type Dialog = 'attach' | 'submit' | null
+export type MergePreview = { head: string; alternativeRevisions: string[] }
 
 export function RequestLifecycleActions({
   actions,
   autoMerge,
   request,
   viewerId,
-  mergeHead,
-  setMergeHead,
+  mergePreview,
+  setMergePreview,
   mergeOnly = false,
 }: {
-  mergeHead: string | null
-  setMergeHead: (head: string | null) => void
+  mergePreview: MergePreview | null
+  setMergePreview: (preview: MergePreview | null) => void
   mergeOnly?: boolean
   actions: RequestActionController
   autoMerge: RequestAutoMergeController
@@ -39,6 +40,13 @@ export function RequestLifecycleActions({
   const [dialog, setDialog] = useState<Dialog>(null)
   const [branch, setBranch] = useState(request.ask?.suggested_branch_name ?? '')
   const [autoMergeDialogOpen, setAutoMergeDialogOpen] = useState(false)
+  const { state } = useRequestState()
+  const alternatives = state?.detail.links.alternatives ?? []
+  const competing = alternatives.filter(other => other.state === 'Open')
+  const decided = alternatives.some(other => other.state === 'Merged')
+  const mergeHead = mergePreview?.head ?? null
+  const changed = request.state === 'Open' && actions.pending !== 'merge' && mergePreview && (mergePreview.alternativeRevisions.length !== competing.length ||
+    competing.some(other => !other.revision_id || !mergePreview.alternativeRevisions.includes(other.revision_id)))
   const busy = actions.pending !== null || autoMerge.pending !== null
   const permissions = request.permissions
   const canMerge = canMergeRequest(request)
@@ -73,13 +81,13 @@ export function RequestLifecycleActions({
               Release
             </Button>
           ) : null}
-          {permissions.can_reopen ? (
+          {permissions.can_reopen && !decided ? (
             <Button disabled={busy} onClick={() => void actions.run({ action: 'reopen' })} size="sm" type="button" variant="secondary">
               <RotateCcw />
               Reopen
             </Button>
           ) : null}
-          {permissions.can_submit ? (
+          {permissions.can_submit && !decided ? (
             <Button disabled={busy} onClick={() => setDialog('submit')} size="sm" type="button">
               <CheckCircle2 />
               {submitLabel}
@@ -87,12 +95,14 @@ export function RequestLifecycleActions({
           ) : null}
         </>}
         {canMerge && request.change ? (
-          <Button disabled={busy || mergeHead !== null} onClick={() => setMergeHead(request.change?.head_oid ?? null)} size="sm" type="button" variant="success">
+          <Button disabled={busy || mergeHead !== null} onClick={() => {
+            if (request.change) setMergePreview({ head: request.change.head_oid, alternativeRevisions: competing.flatMap(other => other.revision_id ?? []) })
+          }} size="sm" type="button" variant="success">
             {mergeOnly && <GitMerge aria-hidden />}
             Merge
           </Button>
         ) : null}
-        {(!mergeOnly || autoMerge.status.intent?.status === 'Active') && <RequestAutoMergeActions
+        {((!mergeOnly && !competing.length) || autoMerge.status.intent?.status === 'Active') && <RequestAutoMergeActions
           autoMerge={autoMerge}
           disabled={busy}
           onDialogOpenChange={setAutoMergeDialogOpen}
@@ -119,6 +129,7 @@ export function RequestLifecycleActions({
       </RequestConfirmDialog>
       <RequestConfirmDialog
         confirmLabel={submitLabel}
+        confirmDisabled={decided || !permissions.can_submit}
         onConfirm={() => actions.run({ action: 'submit' })}
         onOpenChange={(open) => setDialog(open ? 'submit' : null)}
         open={dialog === 'submit'}
@@ -133,14 +144,17 @@ export function RequestLifecycleActions({
       </RequestConfirmDialog>
       <RequestConfirmDialog
         confirmLabel="Merge request"
-        confirmDisabled={mergeHead === null || Boolean(newHead) || !canMerge || busy}
+        confirmDisabled={mergeHead === null || Boolean(newHead) || Boolean(changed) || !canMerge || busy}
         onConfirm={async () => {
-          if (mergeHead === null) return false
-          const merged = await actions.run({ action: 'merge', expected_head_oid: mergeHead })
-          if (!merged) setMergeHead(null)
+          if (!mergePreview || changed) return false
+          const merged = await actions.run({
+            action: 'merge', expected_head_oid: mergePreview.head,
+            expected_alternative_revision_ids: mergePreview.alternativeRevisions,
+          })
+          if (!merged) setMergePreview(null)
           return merged
         }}
-        onOpenChange={() => setMergeHead(null)}
+        onOpenChange={() => setMergePreview(null)}
         open={mergeHead !== null}
         pending={actions.pending === 'merge'}
         title="Merge this request?"
@@ -153,7 +167,22 @@ export function RequestLifecycleActions({
             <p className="text-warning-strong" role="alert">
               A new push arrived ({shortOid(newHead)}). Cancel and review Changes before merging.
             </p>
-          ) : <AfterMerge />}
+          ) : changed ? (
+            <p className="text-warning-strong" role="alert">The open alternatives changed. Cancel and review them before merging.</p>
+          ) : (
+            <>
+              {competing.length > 0 && (
+                <div>
+                  <p className="font-medium">This also closes {competing.length === 1 ? 'this alternative' : 'these alternatives'}.</p>
+                  <ul className="list-inside list-disc">
+                    {competing.map(other => <li key={other.id}>{other.handle} · {other.title}</li>)}
+                  </ul>
+                  <p>Requests stacked on a closed alternative may be blocked.</p>
+                </div>
+              )}
+              <AfterMerge />
+            </>
+          )}
         </div>
       </RequestConfirmDialog>
     </>

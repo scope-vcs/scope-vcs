@@ -58,7 +58,8 @@ function RequestDetails({ actions, children, loadRatings, onRate, params, rating
   const { request } = detail
   const workspace = useRequestWorkspace()
   const selected = useRequestWorkspaceQueue()?.selected
-  const attention = selected?.request.id === request.id ? selected.attention : null
+  const comparing = request.state === 'Open' && detail.links.alternatives.some(peer => peer.state === 'Open')
+  const attention = selected?.request.id === request.id && !comparing ? selected.attention : null
   const claimAction = attention?.can_claim ? 'claim' : attention?.can_release ? 'release' : null
   const views = useRepoViews()
   const { view, options, select } = useViewingAs()

@@ -140,6 +140,7 @@ fn state_sql() -> &'static str {
             EXISTS (SELECT 1 FROM scope_request_invitees invitee
                     WHERE invitee.request_id = request.id AND invitee.user_id = $3) AS is_invitee,
             (request.close_named_request_id IS NOT NULL
+             OR EXISTS (SELECT 1 FROM scope_request_approaches peer WHERE peer.request_id = request.id)
              OR EXISTS (SELECT 1 FROM scope_request_links link
                         WHERE request.id IN (link.resolving_request_id, link.resolved_request_id))
             ) AS names_requests

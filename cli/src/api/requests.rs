@@ -311,9 +311,13 @@ pub(crate) fn merge_request(
     api: ApiSession<'_>,
     target: RequestTarget<'_>,
     expected_head_oid: GitOid,
+    expected_alternative_revision_ids: Vec<String>,
 ) -> anyhow::Result<RequestMutationResponse> {
     api.post(target.action("merge"))
-        .json(&MergeRequestRequest { expected_head_oid })
+        .json(&MergeRequestRequest {
+            expected_head_oid,
+            expected_alternative_revision_ids,
+        })
         .execute(target.ctx("merge request"))
 }
 

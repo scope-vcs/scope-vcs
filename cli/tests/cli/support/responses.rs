@@ -33,11 +33,18 @@ pub(crate) fn repository_response(overrides: Value) -> Value {
     repo
 }
 
-pub(crate) fn request_detail(request: Value) -> Value {
+pub(crate) fn request_detail(mut request: Value) -> Value {
+    let links = request
+        .as_object_mut()
+        .unwrap()
+        .remove("links")
+        .unwrap_or_else(
+            || serde_json::json!({"resolves": [], "resolved_by": [], "close_named": null}),
+        );
     serde_json::json!({
         "author": {"id": request["author_user_id"], "handle": "owner"},
         "request": request,
-        "links": {"resolves": [], "resolved_by": [], "close_named": null},
+        "links": links,
         "resolution_rollup": {"total": 0, "merged": 0, "open": 0},
         "stack_navigation": {"parent": null, "ancestors": [], "ancestors_unavailable": false,
             "children": {"requests": [], "next_cursor": null}},

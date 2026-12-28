@@ -133,20 +133,29 @@ pub(super) fn start(
         let id = workspace_request(api, &workspace, &reference)?.id;
         attach_request_change(api, target(&workspace, &id), name.clone())?
     } else {
-        if let Some(view) = &args.view {
+        let alternative = args.alternative(api, &workspace.marker.owner, &workspace.marker.repo)?;
+        if alternative
+            .as_ref()
+            .is_some_and(|a| matches!(a.base, crate::api::RequestBase::Request { .. }))
+        {
+            return Err(CliError::usage(
+                "start an alternative to a stacked request in a Git checkout",
+            )
+            .into());
+        }
+        if let Some(view) = alternative.as_ref().map(|a| &a.view).or(args.view.as_ref()) {
             require_workspace_view(&workspace, view)?;
         }
         start_request(
             api,
             &workspace.marker.owner,
             &workspace.marker.repo,
-            &crate::api::StartRequestRequest {
-                base: None,
-                name: name.clone(),
-                title: args.title.clone(),
-                view: workspace.marker.view.clone().into(),
-                resolves: args.resolves,
-            },
+            &args.start_input(
+                name.clone(),
+                workspace.marker.view.clone().into(),
+                None,
+                alternative,
+            ),
         )?
     };
     require_workspace_view(&workspace, &started.request.view)?;

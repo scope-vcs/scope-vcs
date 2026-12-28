@@ -26,8 +26,8 @@ use scope_api_contract::{
 use scope_domain::repository::access::RepositoryAccessContext;
 use scope_domain::requests::{
     REQUEST_LIST_DEFAULT_PAGE_SIZE, REQUEST_LIST_MAX_PAGE_SIZE, RequestQueueClassification,
-    RequestQueueGroup, RequestQueueSection, RequestQueueStackMember, RequestSearch,
-    RequestStackParent, RequestViewer, request_queue_group, request_queue_next_step,
+    RequestQueueGroup, RequestQueueNextStep, RequestQueueSection, RequestQueueStackMember,
+    RequestSearch, RequestStackParent, RequestViewer, request_queue_group, request_queue_next_step,
     request_queue_stack_groups,
 };
 use serde::Deserialize;
@@ -265,16 +265,22 @@ impl<'a> QueueSectionReads<'a> {
                     _ => None,
                 };
                 let mains = reads.mains(&row.request.id);
-                let next_step = request_queue_next_step(
-                    request_list_row_subject(&row.request, mains.view_mains)
-                        .checked_against(mains.check),
-                    &viewer,
-                    &repo.views,
-                    facts.outcomes.checks,
-                    facts.outcomes.reviews,
-                    repo.record.lifecycle_state,
-                    row.attention.reason,
-                );
+                let next_step = if row.decided_draft {
+                    RequestQueueNextStep::Wait
+                } else if row.open_approaches > 1 && repo.access.is_maintainer() {
+                    RequestQueueNextStep::Review
+                } else {
+                    request_queue_next_step(
+                        request_list_row_subject(&row.request, mains.view_mains)
+                            .checked_against(mains.check),
+                        &viewer,
+                        &repo.views,
+                        facts.outcomes.checks,
+                        facts.outcomes.reviews,
+                        repo.record.lifecycle_state,
+                        row.attention.reason,
+                    )
+                };
                 let group = request_queue_group(
                     row.attention.section,
                     row.attention.reason,
@@ -283,6 +289,9 @@ impl<'a> QueueSectionReads<'a> {
                 );
                 let item = RequestQueueItemResponse {
                     attention_at_unix: row.cursor.updated_at_unix,
+                    approach_ids: row.approach_ids,
+                    approach_title: row.approach_title,
+                    open_approaches: row.open_approaches,
                     request: request_list_item_response(
                         row.request,
                         &viewer,
@@ -301,12 +310,19 @@ impl<'a> QueueSectionReads<'a> {
                 Ok((item, group, parent_request_id))
             })
             .collect::<Result<Vec<_>, ApiError>>()?;
+        let pending_choices = requests
+            .iter()
+            .filter(|(item, _, _)| item.open_approaches > 1)
+            .flat_map(|(item, _, _)| item.approach_ids.iter().map(String::as_str))
+            .collect::<std::collections::BTreeSet<_>>();
         let stack_groups = request_queue_stack_groups(
             &requests
                 .iter()
                 .map(|(item, group, parent_request_id)| RequestQueueStackMember {
                     request_id: &item.request.id,
-                    parent_request_id: parent_request_id.as_deref(),
+                    parent_request_id: parent_request_id
+                        .as_deref()
+                        .filter(|id| !pending_choices.contains(id)),
                     group: *group,
                 })
                 .collect::<Vec<_>>(),

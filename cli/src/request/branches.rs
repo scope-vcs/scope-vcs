@@ -24,16 +24,23 @@ pub(super) fn start_request_branch(
         .map(|reference| get_request(api, api_target(&context, reference)))
         .transpose()?
         .map(|detail| detail.request);
+    let alternative = args.alternative(api, &context.target.owner, &context.target.repo)?;
+    let view = alternative.as_ref().map(|a| &a.view).or(args.view.as_ref());
+    let parent_id = alternative.as_ref().and_then(|a| match &a.base {
+        crate::api::RequestBase::Request { request_id, .. } => Some(request_id),
+        crate::api::RequestBase::Main { .. } => None,
+    });
     let mut native_parent = None;
-    let (view, base, base_oid, rebase_onto) = if let Some(selector) = args.base {
+    let parent = parent_id.or(args.base.as_ref());
+    let (view, base, base_oid, rebase_onto) = if let Some(selector) = parent {
         let (parent, pin, oid) =
-            native_git::parent_base(git_repo, api, &context, selector, args.view.as_ref())?;
+            native_git::parent_base(git_repo, api, &context, selector.clone(), view)?;
         native_parent = Some(parent.id);
         (parent.view, Some(pin), oid.clone(), oid)
     } else {
         let view = match &for_request {
             Some(request) => request.view.clone(),
-            None => start_view(&context.repo.access, &context.views, args.view)?,
+            None => start_view(&context.repo.access, &context.views, view.cloned())?,
         };
         let oid = refresh_main_projection(git_repo, &context.target, &view, api.bearer)?;
         let rebase_onto = format!(
@@ -62,13 +69,7 @@ pub(super) fn start_request_branch(
             api,
             &context.target.owner,
             &context.target.repo,
-            &crate::api::StartRequestRequest {
-                base,
-                name,
-                title: args.title,
-                view: view.clone(),
-                resolves: args.resolves,
-            },
+            &args.start_input(name, view.clone(), base, alternative),
         )?,
     };
     if !args.current_branch

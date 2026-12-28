@@ -7,7 +7,8 @@ use crate::{
         NativeCommit, RequestStackChildFacts, RequestStore,
         locks::{RepositoryLock, lock_repository},
         native_vcs,
-        request_stack::{children, lock_graphs},
+        request_stack::children,
+        request_transaction::alternatives,
     },
     error::PostgresError,
 };
@@ -26,6 +27,7 @@ pub struct NativeRequestMergeCommand {
     pub actor_user_id: String,
     pub merged_event_id: String,
     pub expected_request_head_oid: String,
+    pub expected_alternative_revision_ids: Vec<String>,
     pub expected_auto_merge: Option<ExpectedRequestAutoMerge>,
     pub expected_merge_evidence: ExpectedRequestMergeEvidence,
     pub prepared_repository_change_version: u64,
@@ -58,7 +60,7 @@ impl RequestStore {
         let repo_id = command.commit.repo_id.clone();
         let tx = self.db.begin().await.map_err(PostgresError::from)?;
         lock_repository(&tx, &repo_id, RepositoryLock::MainWrite).await?;
-        lock_graphs(&tx, &repo_id, &[command.request_id.as_str()]).await?;
+        alternatives::lock_graphs(&tx, &repo_id, &command.request_id, true).await?;
         match merge_in(&tx, &repo_id, &command).await {
             Ok(merged) => {
                 tx.commit().await.map_err(PostgresError::from)?;
@@ -132,7 +134,13 @@ async fn merge_in(
         retargeted_children(tx, &locked, &command.expected_request_head_oid).await?;
     let merger = merger_view(tx, &locked).await?;
     let finished = locked
-        .finish(tx, outcome, &main_oid, (&stack_children, command.now_unix))
+        .finish(
+            tx,
+            outcome,
+            &main_oid,
+            &command.expected_alternative_revision_ids,
+            (&stack_children, command.now_unix),
+        )
         .await?;
     Ok(NativeRequestMergeMutation {
         request: finished.request,

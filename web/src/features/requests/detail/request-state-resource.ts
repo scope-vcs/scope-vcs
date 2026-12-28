@@ -33,6 +33,8 @@ function requestsShownWith({ links, stack_navigation: navigation }: RequestDetai
     ...navigation.children.requests,
     ...links.resolves,
     ...links.resolved_by,
+    ...links.alternatives,
+    ...links.derived_from.map(source => source.request),
     links.close_named,
   ]
 }

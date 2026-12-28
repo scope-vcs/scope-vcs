@@ -8,6 +8,7 @@ use scope_vcs::{
 use serde::{Serialize, de::DeserializeOwned};
 
 mod agent_files;
+mod alternatives;
 mod archive;
 mod backends;
 mod busy_repository;

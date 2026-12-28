@@ -44,7 +44,7 @@ fn summary_changed(
 pub(crate) async fn start_request(
     state: &AppState,
     incarnation: &RepositoryIncarnation,
-    resolves: &[String],
+    links: scope_postgres::db::StartRequestLinks,
     input: StartRequestInput,
     source: EventSource,
 ) -> Result<RequestTimelineMutation, ApiError> {
@@ -54,7 +54,7 @@ pub(crate) async fn start_request(
     let mutation = state
         .metadata
         .requests()
-        .start_request_resolving(input, resolves)
+        .start_request_linked(input, links)
         .await?;
     state.after_commit([
         AfterCommit::Analytics(
@@ -114,7 +114,7 @@ pub(crate) async fn submit_request(
         };
         Ok(persist_submission(&state.metadata.requests(), input).await?)
     };
-    let mutation = ObservedOperation {
+    let (mutation, stopped_auto_merges) = ObservedOperation {
         actor_user_id,
         operation: ProductOperation::Submit,
         source,
@@ -123,6 +123,7 @@ pub(crate) async fn submit_request(
     }
     .run(state, persist)
     .await?;
+    crate::use_cases::request_auto_merge::after_auto_merges_stopped(state, stopped_auto_merges);
     state.after_commit([
         AfterCommit::Analytics(
             ProductEvent::request_submitted(
@@ -148,15 +149,15 @@ pub(crate) async fn submit_request(
 pub(crate) async fn persist_submission(
     store: &RequestStore,
     input: SubmitRequestInput,
-) -> Result<RequestLifecycleMutation, PostgresError> {
+) -> Result<(RequestLifecycleMutation, Vec<StoppedAutoMergeIntent>), PostgresError> {
     let tx = store
-        .begin_request(&input.request_id, &input.actor_user_id)
+        .begin_submission(&input.request_id, &input.actor_user_id)
         .await?;
     let now_unix = input.now_unix;
     let mutation = submit(tx.request(), tx.actor(), input)?;
-    tx.save_submission(&mutation, now_unix).await?;
+    let stopped = tx.save_submission(&mutation, now_unix).await?;
     tx.commit().await?;
-    Ok(mutation)
+    Ok((mutation, stopped))
 }
 
 #[tracing::instrument(skip_all, name = "use_case.request.close")]

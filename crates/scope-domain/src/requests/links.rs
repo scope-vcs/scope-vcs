@@ -149,12 +149,20 @@ pub struct LinkedRequest {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StoredRequestLinks {
+    pub approaches: BTreeMap<String, ApproachRevisions>,
     pub links: Vec<RequestLink>,
     pub requests: Vec<LinkedRequest>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApproachRevisions {
+    pub current: Option<String>,
+    pub source: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VisibleLinkedRequest {
+    pub approach: Option<ApproachRevisions>,
     pub request: Request,
     pub viewer_is_invitee: bool,
     viewer_reads_change: bool,
@@ -168,6 +176,7 @@ impl VisibleLinkedRequest {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RequestLinks {
+    pub alternatives: Vec<VisibleLinkedRequest>,
     pub resolves: Vec<VisibleLinkedRequest>,
     pub resolved_by: Vec<VisibleLinkedRequest>,
     pub close_named: Option<VisibleLinkedRequest>,
@@ -178,6 +187,7 @@ impl RequestLinks {
         self.resolves
             .iter()
             .chain(&self.resolved_by)
+            .chain(&self.alternatives)
             .chain(&self.close_named)
     }
 }
@@ -201,6 +211,10 @@ impl StoredRequestLinks {
                 policy.exact_visible.then(|| {
                     let id = linked.request.id.clone();
                     let visible = VisibleLinkedRequest {
+                        approach: self
+                            .approaches
+                            .remove(&id)
+                            .filter(|_| policy.change_visible),
                         request: if policy.change_visible {
                             linked.request
                         } else {
@@ -226,6 +240,11 @@ impl StoredRequestLinks {
                 ))
         });
         let mut links = RequestLinks {
+            alternatives: visible
+                .values()
+                .filter(|linked| linked.approach.is_some())
+                .cloned()
+                .collect(),
             close_named: request
                 .close_named_request_id()
                 .and_then(|id| visible.get(id).cloned()),

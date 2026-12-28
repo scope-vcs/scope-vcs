@@ -202,6 +202,7 @@ async fn public_repo_stream_drops_private_request_identifiers() {
                 name: name.to_string(),
                 author_user_id: test_owner_id(),
                 title: Some(title.to_string()),
+                description_markdown: None,
                 author_role: RequestActorRole::Owner,
                 author_view: ViewId::parse("private").unwrap(),
                 view: ViewId::parse(view).unwrap(),

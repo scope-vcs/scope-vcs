@@ -7,7 +7,7 @@ use crate::error::PostgresError;
 use scope_domain::requests::{
     DELETED_DRAFT_EFFECTS, DISCARDED_CHANGE_EFFECTS, DeletedDraftEffect, DiscardedChangeEffect,
     EndedRequestEffect, Request, RequestCarrierFacts, RequestEvent, RequestTimelineMutation,
-    ended_request_effects,
+    StoppedAutoMergeIntent, ended_request_effects,
 };
 use sea_orm::DatabaseTransaction;
 
@@ -29,6 +29,17 @@ pub(super) async fn persist_lifecycle_mutation(
         insert_request_event_row(tx, event).await?;
     }
     Ok(())
+}
+
+pub(super) async fn persist_closed_request(
+    tx: &DatabaseTransaction,
+    request: &Request,
+    event: &RequestEvent,
+    now_unix: u64,
+    stopped: &mut Vec<StoppedAutoMergeIntent>,
+) -> Result<(), PostgresError> {
+    persist_lifecycle_mutation(tx, request, std::slice::from_ref(event)).await?;
+    super::request_stack::close_children(tx, request, now_unix, stopped).await
 }
 
 async fn persist_ended_request_effects(
