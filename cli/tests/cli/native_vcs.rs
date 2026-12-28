@@ -44,6 +44,10 @@ impl Harness {
             &[("/internal/secret.ts", Some("export const secret = 2;\n"))],
             true,
         );
+        Self::serving(fake, view)
+    }
+
+    fn serving(fake: FakeRepo, view: &str) -> Self {
         let repo = Arc::new(Mutex::new(fake));
         let requests = requests::SharedRequests::default();
         let summary = {
@@ -424,6 +428,27 @@ fn workspace_push_accepts_root_guidance_only_in_the_full_view() {
         harness.repo.lock().unwrap().content("/AGENTS.md").unwrap(),
         "Review existing patterns"
     );
+}
+
+#[test]
+fn workspace_push_brings_agent_files_only_into_an_empty_repository() {
+    let harness = Harness::serving(FakeRepo::default(), "private");
+    harness.clone_view("private", "private");
+    let private = harness.dir("private");
+    let push = ["workspace", "push", "-m", "Import"];
+    fs::write(private.join("CLAUDE.md"), "first").unwrap();
+    let status = harness.run(&private, &["workspace", "status"]);
+    assert_eq!(status["protected_paths"], json!([]));
+    harness.run(&private, &push);
+    let stored = || harness.repo.lock().unwrap().content("/CLAUDE.md");
+    assert_eq!(stored().unwrap(), "first");
+    fs::write(private.join("CLAUDE.md"), "second").unwrap();
+    let refused = harness.failure(&private, &push);
+    assert!(
+        refused.contains("local policy blocks this push"),
+        "{refused}"
+    );
+    assert_eq!(stored().unwrap(), "first");
 }
 
 #[test]

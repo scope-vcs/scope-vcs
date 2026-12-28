@@ -5,7 +5,9 @@ use crate::{
 use scope_domain::{
     policy::ScopePath,
     repo_config::RepoConfig,
-    repo_control::{ROOT_AGENT_INSTRUCTIONS, is_request_protected_path},
+    repo_control::{
+        ROOT_AGENT_INSTRUCTIONS, is_exact_agent_context_path, is_request_protected_path,
+    },
     views::{ViewId, ZoneId},
 };
 use std::fmt;
@@ -49,7 +51,7 @@ impl fmt::Display for PathRejection {
             PathRejectionReason::ProtectedPath => {
                 write!(
                     f,
-                    "requests cannot change maintainer-controlled path {path}"
+                    "requests cannot change maintainer-controlled path {path}; leave it out of the change and push again"
                 )
             }
             PathRejectionReason::OutsideView => {
@@ -67,6 +69,7 @@ fn file_path_bytes(path: &ScopePath) -> usize {
 pub enum WriteTarget {
     Request,
     Main,
+    FirstMain,
 }
 
 impl WriteTarget {
@@ -83,14 +86,26 @@ impl WriteTarget {
                 reason: PathRejectionReason::TooLong,
             });
         }
-        if self == Self::Main
-            && path.as_str() == ROOT_AGENT_INSTRUCTIONS
-            && repo_config.views().is_full(view)
-            && matches!(mode, None | Some(FileMode::Regular))
-        {
+        if repo_config.views().is_full(view) && self.admits_agent_file(path, mode) {
             return Ok(repo_config.label_for_path(path));
         }
         authorize_path(repo_config, view, path, mode.is_some())
+    }
+
+    fn admits_agent_file(self, path: &ScopePath, mode: Option<FileMode>) -> bool {
+        let root_edit = path.as_str() == ROOT_AGENT_INSTRUCTIONS
+            && matches!(mode, None | Some(FileMode::Regular));
+        match self {
+            Self::Request => false,
+            Self::Main => root_edit,
+            Self::FirstMain => {
+                root_edit
+                    || (mode == Some(FileMode::Regular)
+                        && is_exact_agent_context_path(path)
+                        && is_canonical_file_path(path)
+                        && !is_reserved_workspace_path(path))
+            }
+        }
     }
 
     pub fn authorize_op(

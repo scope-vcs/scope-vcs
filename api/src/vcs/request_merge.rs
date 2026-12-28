@@ -17,7 +17,7 @@ use scope_postgres::{
     error::{PostgresError, PostgresErrorKind},
 };
 use scope_product_analytics::ProductEvent;
-use scope_vcs::MergeConflict;
+use scope_vcs::{MergeConflict, WriteTarget};
 use std::sync::{Arc, OnceLock};
 use tokio::sync::Mutex;
 
@@ -116,6 +116,7 @@ pub(crate) async fn merge_request(
     let writer = NativeWriter {
         repo,
         author_id: command.actor_user_id.to_string(),
+        main_target: WriteTarget::Main,
     };
     let message = format!("Merge request {}", request.title);
     let (uploads, staged) = (Uploads::default(), storage::StagedObjects::default());

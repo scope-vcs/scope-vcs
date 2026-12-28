@@ -244,6 +244,45 @@ async fn an_imported_repository_keeps_its_history_and_syncs_both_ways() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_import_brings_agent_files_in_but_later_changes_to_them_pause_syncing() {
+    let synced = Synced::empty().await;
+    let rules = ("CLAUDE.md", "one\n");
+    synced.commit("first", &[("a.txt", FILE), rules]);
+    let imported = synced.push();
+    synced.enable(true).await;
+    assert_eq!(synced.sync().await, Value::Null);
+    let stored = async || synced.scope_file("/CLAUDE.md").await;
+    assert_eq!(stored().await.as_deref(), Some("one\n"));
+    synced.publish().await;
+    assert_eq!(synced.main(), imported);
+    synced.scope_push("/b.txt", "from Scope\n").await;
+    synced.publish().await;
+    assert_eq!(
+        synced.revision("main:CLAUDE.md"),
+        synced.revision(&format!("{imported}:CLAUDE.md"))
+    );
+    assert_eq!(synced.notified_sync().await, Value::Null);
+
+    synced.pull();
+    synced.commit("rules", &[("CLAUDE.md", "two\n")]);
+    synced.push();
+    let paused = synced.notified_sync().await.to_string();
+    assert!(
+        paused.contains("maintainer-controlled path /CLAUDE.md"),
+        "{paused}"
+    );
+    assert_eq!(stored().await.as_deref(), Some("one\n"));
+    let github = synced.main();
+    synced.scope_push("/d.txt", "d\n").await;
+    synced.publish().await;
+    assert_eq!(synced.main(), github);
+    synced.commit("back", &[rules, ("c.txt", "c\n")]);
+    synced.push();
+    assert_eq!(synced.notified_sync().await, Value::Null);
+    assert_eq!(synced.scope_file("/c.txt").await.as_deref(), Some("c\n"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn changes_on_both_sides_merge_without_rewriting_github() {
     let synced = Synced::imported().await;
     synced

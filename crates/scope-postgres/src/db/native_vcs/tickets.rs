@@ -3,6 +3,7 @@ use super::{
     NativeAnchorScope, NativeAnchorTarget, NativeGitAnchor,
     anchors::insert_anchors,
     commit::{NativeCommit, fence_repository, overlap_query, publish_commit},
+    first_push,
     github_sync::main_position,
     rows::zone_ids,
 };
@@ -153,6 +154,7 @@ impl NativeVcsStore {
         git_commit: Option<&NativeGitCommit>,
     ) -> Result<NativePushResult, PostgresError> {
         let overlap = overlap_query(&commit);
+        let first_push_path = first_push::only_path(&commit);
         let tx = self.begin_locked(&commit.repo_id, "commit").await?;
         fence_repository(
             &tx,
@@ -202,6 +204,7 @@ impl NativeVcsStore {
                 ));
             }
         }
+        first_push::require(&tx, &commit, first_push_path).await?;
         let first_commit = match git_commit {
             Some(git_commit) if main_position(&tx, &commit.repo_id).await?.repo_seq == 0 => {
                 Some(git_commit)

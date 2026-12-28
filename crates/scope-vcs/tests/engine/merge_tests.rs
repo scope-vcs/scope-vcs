@@ -1,8 +1,9 @@
 use crate::support::{ManifestHistory, delete, manifest, partner_config, path, upsert, view};
 use scope_domain::policy::ScopePath;
 use scope_vcs::{
-    DeltaOp, MAX_FILE_PATH_BYTES, MergeConflictKind, ObjectId, PathRejectionReason, VcsError,
-    WriteTarget, ZoneManifest, ZoneMergeOutcome, authorize_op, blob_id, merge_zone_deltas,
+    DeltaOp, FileMode, MAX_FILE_PATH_BYTES, MergeConflictKind, ObjectId, PathRejectionReason,
+    VcsError, WriteTarget, ZoneManifest, ZoneMergeOutcome, authorize_op, blob_id,
+    merge_zone_deltas,
 };
 use std::{cell::Cell, collections::HashMap};
 
@@ -169,6 +170,55 @@ fn requests_cannot_touch_protected_or_reserved_paths() {
         rejection("private", upsert("/.git/config", b"x")),
         PathRejectionReason::NonCanonical
     );
+}
+
+#[test]
+fn only_the_first_full_view_push_to_main_brings_in_agent_files() {
+    let config = partner_config();
+    let with_mode = |raw: &str, mode| DeltaOp::Upsert {
+        path: path(raw),
+        mode,
+        object_id: blob_id(b"x"),
+        size_bytes: 1,
+    };
+    let allowed = |target: WriteTarget, viewer: &str, op: &DeltaOp| {
+        target.authorize_op(&config, &view(viewer), op).is_ok()
+    };
+    for raw in [
+        "/CLAUDE.md",
+        "/docs/AGENTS.md",
+        "/.claude/settings.json",
+        "/apps/web/.cursor/rules/a.mdc",
+        "/.github/copilot-instructions.md",
+        "/.github/instructions/rust.md",
+        "/.vscode/mcp.json",
+    ] {
+        let file = upsert(raw, b"x");
+        assert!(allowed(WriteTarget::FirstMain, "private", &file), "{raw}");
+        assert!(!allowed(WriteTarget::FirstMain, "public", &file), "{raw}");
+        assert!(!allowed(WriteTarget::Main, "private", &file), "{raw}");
+        assert!(!allowed(WriteTarget::Request, "private", &file), "{raw}");
+        for mode in [FileMode::Executable, FileMode::Symlink] {
+            let special = with_mode(raw, mode);
+            assert!(
+                !allowed(WriteTarget::FirstMain, "private", &special),
+                "{raw} {mode:?}"
+            );
+        }
+    }
+    for raw in [
+        "/claude.md",
+        "/CLAUDE\u{200c}.md",
+        "/.CLAUDE/CLAUDE.md",
+        "/.claude/CLAUDE\u{200c}.md",
+        "/.scope/CLAUDE.md",
+        "/.SCOPE/CLAUDE.md",
+        "/.scope-workspace.json/CLAUDE.md",
+        "/.git/CLAUDE.md",
+    ] {
+        let file = upsert(raw, b"x");
+        assert!(!allowed(WriteTarget::FirstMain, "private", &file), "{raw}");
+    }
 }
 
 #[test]

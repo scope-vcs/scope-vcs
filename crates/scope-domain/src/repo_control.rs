@@ -47,22 +47,45 @@ const AGENT_CONTEXT_SEGMENTS: [&str; 16] = [
 const AGENT_CONTEXT_SEGMENT_PAIRS: [(&str, &str); 2] =
     [(".github", "instructions"), (".vscode", "mcp.json")];
 
+pub fn is_exact_agent_context_path(path: &ScopePath) -> bool {
+    let segments = path
+        .as_str()
+        .trim_start_matches('/')
+        .split('/')
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    let exact = agent_context_names(&segments, |segment, name| segment == name);
+    exact > 0
+        && exact == folded_agent_context_names(path)
+        && !is_filesystem_alias_of_repo_control_path(path)
+}
+
 fn is_agent_context_path(path: &ScopePath) -> bool {
-    let segments: Vec<String> = path
+    folded_agent_context_names(path) > 0
+}
+
+fn folded_agent_context_names(path: &ScopePath) -> usize {
+    let segments = path
         .as_str()
         .trim_start_matches('/')
         .split('/')
         .map(without_hfs_ignored_characters)
-        .collect();
-    segments.iter().any(|segment| {
+        .collect::<Vec<_>>();
+    agent_context_names(&segments, str::eq_ignore_ascii_case)
+}
+
+fn agent_context_names(segments: &[String], same: fn(&str, &str) -> bool) -> usize {
+    let single = segments.iter().filter(|segment| {
         AGENT_CONTEXT_SEGMENTS
             .iter()
-            .any(|protected| segment.eq_ignore_ascii_case(protected))
-    }) || segments.windows(2).any(|pair| {
-        AGENT_CONTEXT_SEGMENT_PAIRS.iter().any(|(parent, child)| {
-            pair[0].eq_ignore_ascii_case(parent) && pair[1].eq_ignore_ascii_case(child)
-        })
-    })
+            .any(|protected| same(segment, protected))
+    });
+    let paired = segments.windows(2).filter(|pair| {
+        AGENT_CONTEXT_SEGMENT_PAIRS
+            .iter()
+            .any(|(parent, child)| same(&pair[0], parent) && same(&pair[1], child))
+    });
+    single.count() + paired.count()
 }
 
 pub(crate) fn is_private_control_path(path: &ScopePath) -> bool {

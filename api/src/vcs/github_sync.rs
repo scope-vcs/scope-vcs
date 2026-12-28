@@ -571,6 +571,7 @@ impl<'a> GitHubMainSyncer<'a> {
         let writer = NativeWriter {
             repo: self.writer.repo.clone(),
             author_id,
+            main_target: self.writer.main_target,
         };
         let files = (change.ops, Uploads::verify(change.uploads)?);
         let destination = (self.claim(), &expected.zone_seqs, landing);
