@@ -80,6 +80,30 @@ fn concurrent_edits_to_separate_lines_merge_cleanly() {
 }
 
 #[test]
+fn additions_that_could_sit_in_two_places_are_placed_alike_on_both_sides() {
+    let base: &[u8] = b"list\n\n- tea\n\n- milk\n";
+    let main: &[u8] = b"list\n\n- tea\n\n- bread\n\n- milk\n";
+    let same_addition: &[u8] = b"LIST\n\n- tea\n\n- bread\n\n- milk\n";
+    let other_addition: &[u8] = b"LIST\n\n- tea\n\n- eggs\n\n- milk\n";
+    let mut fixture = Fixture::new(&[("/doc.txt", base)], &[("/doc.txt", main)], &["/doc.txt"]);
+    for request in [same_addition, other_addition] {
+        fixture.blobs.insert(blob_id(request), request.to_vec());
+    }
+    let merge = |request| {
+        fixture
+            .merge(&[upsert("/doc.txt", request)], &Cell::new(0))
+            .unwrap()
+    };
+    assert_eq!(
+        merge(same_addition).ops,
+        [upsert("/doc.txt", same_addition)]
+    );
+    let refused = merge(other_addition);
+    assert!(refused.ops.is_empty());
+    assert_eq!(refused.conflicts[0].kind, MergeConflictKind::Content);
+}
+
+#[test]
 fn merge_aborts_as_soon_as_merged_output_exceeds_budget() {
     let req_b: &[u8] = b"one\ntwo\nthree\nfour\nFIVE_B\n";
     let req_c: &[u8] = b"one\ntwo\nthree\nfour\nFIVE_C\n";
