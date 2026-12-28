@@ -128,6 +128,40 @@ async fn native_request_files_compose_draft_and_stacked_trees_through_the_view()
 }
 
 #[tokio::test]
+async fn native_request_files_open_in_a_repository_of_more_than_ten_thousand_files() {
+    let native = native().await;
+    let text = b"same text\n";
+    let ops = (0..10_001)
+        .map(|index| upsert(&format!("/src/file-{index:05}.rs"), text))
+        .chain([upsert("/secret/key.txt", text)])
+        .collect::<Vec<_>>();
+    native
+        .push("private", &owner(), &ops, vec![upload(text)])
+        .await;
+    let id = native.start_request_id(&owner(), "large", "private").await;
+    let drafted: [(&str, &[u8]); 2] = [
+        ("/secret/draft.txt", b"hidden\n"),
+        ("/src/draft.rs", b"draft\n"),
+    ];
+    native
+        .revise_files(("private", &owner()), &id, &drafted)
+        .await;
+    for (view, added) in [
+        ("private", &["/secret/draft.txt", "/src/draft.rs"][..]),
+        ("public", &["/src/draft.rs"][..]),
+    ] {
+        let mut expected = native.files(&owner(), &format!("view={view}")).await;
+        assert!(expected.len() > 10_000);
+        expected.extend(added.iter().map(ToString::to_string));
+        expected.sort();
+        let listed = native
+            .files(&owner(), &format!("request={id}&view={view}"))
+            .await;
+        assert!(listed == expected, "{view}: {} files", listed.len());
+    }
+}
+
+#[tokio::test]
 async fn native_closed_requests_reopen_with_pinned_objects_or_refuse_when_purged() {
     let native = native().await;
     native.seed_main().await;

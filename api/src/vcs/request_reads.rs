@@ -631,11 +631,6 @@ pub(crate) async fn files(
     let repo = reading_repo(policy, reading.0);
     let tree = tree(state, policy, &repo, reading, None);
     let tree = rebuild::read_unchanged(state, &repo, tree).await?;
-    if tree.len() > MAX_REQUEST_INSPECTION_PATHS {
-        return Err(ApiError::infrastructure_unavailable(
-            "request tree exceeds its path budget",
-        ));
-    }
     Ok(tree
         .into_iter()
         .map(|(path, (_, entry))| RepoFileResponse {
