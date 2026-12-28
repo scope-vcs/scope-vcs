@@ -1,33 +1,41 @@
 import type { ComponentProps } from 'react'
-import Markdown, { type UrlTransform } from 'react-markdown'
+import Markdown, { defaultUrlTransform, type UrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { cn } from '../lib/utils'
-import { limitMarkdown } from './markdown-limits'
+import { limitAddresses, limitMarkdown } from './markdown-limits'
+
+export type SafeMarkdownOptions = {
+  components?: ComponentProps<typeof Markdown>['components']
+  rehypePlugins?: ComponentProps<typeof Markdown>['rehypePlugins']
+  urlTransform?: UrlTransform
+}
 
 export function SafeMarkdown({
   children,
   className,
-  components,
-  rehypePlugins,
-  urlTransform,
-}: {
+  ...options
+}: SafeMarkdownOptions & {
   children: string
   className?: string
-  components?: ComponentProps<typeof Markdown>['components']
-  rehypePlugins?: ComponentProps<typeof Markdown>['rehypePlugins']
-  urlTransform?: UrlTransform
 }) {
   return (
     <div className={cn(className)}>
-      <Markdown
-        components={components}
-        rehypePlugins={rehypePlugins}
-        remarkPlugins={[limitMarkdown, remarkGfm]}
-        skipHtml
-        urlTransform={urlTransform}
-      >
-        {children}
-      </Markdown>
+      <Markdown {...safeOptions(children, options)} />
     </div>
   )
+}
+
+export function drawSafeMarkdown(source: string, options: SafeMarkdownOptions) {
+  return Markdown(safeOptions(source, options))
+}
+
+function safeOptions(source: string, { components, rehypePlugins, urlTransform = defaultUrlTransform }: SafeMarkdownOptions) {
+  return {
+    children: source,
+    components,
+    rehypePlugins,
+    remarkPlugins: [limitMarkdown, remarkGfm],
+    skipHtml: true,
+    urlTransform: limitAddresses(source, urlTransform),
+  }
 }

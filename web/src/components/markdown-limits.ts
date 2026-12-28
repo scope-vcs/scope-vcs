@@ -1,3 +1,5 @@
+import type { UrlTransform } from 'react-markdown'
+
 type MarkdownNode = {
   align?: unknown
   alt?: string | null
@@ -13,6 +15,8 @@ type MarkdownNode = {
 const MAX_FILLED_CELLS = 10_000
 const MAX_NESTING = 100
 const MIN_REPEATED_ADDRESS_LENGTH = 100_000
+const MIN_FINISHED_ADDRESS_LENGTH = 1_000_000
+const FINISHED_ADDRESS_LENGTH_PER_CHARACTER = 4
 const HOLDS_ONLY_ROWS_OR_ITEMS = new Set(['list', 'table', 'tableRow'])
 
 export function limitMarkdown(this: { data: () => object }) {
@@ -47,6 +51,16 @@ function limitRepeatedAddresses(tree: MarkdownNode) {
     const length = lengths.get(node.identifier?.toUpperCase() ?? '') ?? 0
     if (length > room) node.identifier = ''
     else room -= length
+  }
+}
+
+export function limitAddresses(source: string, transform: UrlTransform): UrlTransform {
+  let room = Math.max(MIN_FINISHED_ADDRESS_LENGTH, source.length * FINISHED_ADDRESS_LENGTH_PER_CHARACTER)
+  return (...address) => {
+    const finished = transform(...address) ?? ''
+    if (finished.length > room) return ''
+    room -= finished.length
+    return finished
   }
 }
 

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { SafeMarkdown } from './safe-markdown'
+import { drawSafeMarkdown, SafeMarkdown } from './safe-markdown'
 
 const shown = (text: string) => renderToStaticMarkup(createElement(SafeMarkdown, null, text))
 const cells = (html: string) => html.split('<td').length - 1
@@ -42,4 +42,11 @@ test('references repeat addresses and titles up to one limit for the whole docum
 
   const long = `${'words '.repeat(25_000)}\n\n${'[one][a] '.repeat(170)}\n\n[a]: ${address}`
   assert.equal(linked(shown(long)), Math.floor(long.length / 1_000))
+})
+
+test('finished addresses have one limit for the whole document, however short they were typed', () => {
+  const finished = `/acme/app/code?file=${'folder%2F'.repeat(600)}a`
+  const html = renderToStaticMarkup(drawSafeMarkdown('[word](a) '.repeat(400), { urlTransform: () => finished }))
+  assert.equal(html.match(/<a href="\/acme/g)?.length, Math.floor(1_000_000 / finished.length))
+  assert.equal(html.match(/word/g)?.length, 400)
 })

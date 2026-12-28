@@ -14,6 +14,7 @@ import { loadRepoSummary, repoSummaryIdentity, retainedRepoSummary } from '@/fea
 import { repoChangeGeneration } from '@/features/repo-detail/repo-resource'
 import { repoResourceScope } from '@/features/repo-detail/repo-resource-scope'
 import type { RequestParams } from '@/api/types'
+import { prepareMarkdown } from '@/features/markdown/markdown-drawing-resource'
 import { onServer } from '@/lib/page-state'
 import { loadsForServerRender } from '@/lib/route-data'
 import { getCurrentViewerId } from '@/lib/viewer-state'
@@ -83,6 +84,11 @@ async function loadRequestPage(params: RequestRouteParams, discussionId: string 
         : (signal, held) => loadRequestStateForViewer(data, viewerId, signal, held),
     (cursor, signal) => loadRequestChildrenForViewer({ ...data, cursor }, viewerId, signal),
   )
+  const request = showsDiscussion ? loaded?.state?.detail.request : undefined
+  if (request) {
+    const texts = [request.description_markdown, request.ask?.text_markdown ?? '']
+    await prepareMarkdown(texts.map((source) => ({ source })))
+  }
   if (onServer) {
     await attachments
     if (await discussionAvailable === false && loaded?.state) throw new Error('Discussion is unavailable.')

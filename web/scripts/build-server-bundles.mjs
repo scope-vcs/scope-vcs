@@ -14,6 +14,12 @@ for (const bundle of [
     },
   },
   {
+    entry: '../src/features/markdown/draw-markdown-process.ts',
+    minify: true,
+    outDir: '../.output/server/_markdown',
+    output: { codeSplitting: false, entryFileNames: 'draw-markdown-process.mjs' },
+  },
+  {
     entry: '../src/server/instrumentation.ts',
     minify: false,
     outDir: '../.output/server/_instrumentation',

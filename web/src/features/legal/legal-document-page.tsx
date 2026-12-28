@@ -1,6 +1,6 @@
 import { ApplicationTopbar } from '@/components/application-topbar'
 import { AppShell } from '@/components/app-shell'
-import { markdownComponents } from '@/components/markdown-components'
+import { markdownComponents } from '@/components/markdown-link'
 import { PageContent } from '@/components/page-header'
 import { SafeMarkdown } from '@/components/safe-markdown'
 import { slug } from 'github-slugger'

@@ -1,6 +1,6 @@
 import type { ViewId } from '@/api/types.generated'
 import { CopyableCodeBlock } from '@/components/copyable-code-block'
-import { markdownComponents } from '@/components/markdown-components'
+import { markdownComponents } from '@/components/markdown-link'
 import { SafeMarkdown } from '@/components/safe-markdown'
 import { Button } from '@/components/ui/button'
 import {

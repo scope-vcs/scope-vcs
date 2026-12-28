@@ -7,6 +7,8 @@ import { displayRouteFilePath } from '@/lib/route-file'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { loadRepoFile, loadRepoFileList, loadRepoFileSummary } from '@/routes/-repo-code-actions'
 import { useCallback, useMemo } from 'react'
+import { isRepositoryMarkdownPath } from '../../components/repository-markdown'
+import { prepareMarkdown } from '../markdown/markdown-drawing-resource'
 import { repoContentCacheKey, repoContentResource, repoFileSummaryResource } from './repo-content-cache'
 import { loadRepoFileWhenReady, repositoryLandingPath } from './repo-code-route-data'
 import { repoFileCacheKey, repoFileResource } from './repo-file-cache'
@@ -245,5 +247,9 @@ async function loadAddressedFile(
     signal,
   })
   if (!file) throw new Error('This file is no longer available in the current scoped view.')
+  if (file.content.kind === 'text' && isRepositoryMarkdownPath(file.path)) {
+    const repository = { ...params, markdownPath: file.path, version: repositoryVersionSearch(version) }
+    await prepareMarkdown([{ repository, source: file.content.text }])
+  }
   return file
 }

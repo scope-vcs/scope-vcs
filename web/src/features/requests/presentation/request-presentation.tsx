@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button'
 import type { RepoParams } from '@/api/types'
 import { readPreferenceCookie, savePreferenceCookie } from '@/lib/preference-cookie'
 import type { RequestPresentation, RequestSummaryResponse } from '@/api/types.generated'
+import { useMarkdownDrawing } from '../../markdown/drawn-markdown'
 import { RequestAttachmentMedia } from '../attachments/request-attachment-media'
 import { requestAttachmentLabels } from '../attachments/request-attachment-reference'
 import { RestoreDiscussionScrollContext } from '../discussion/request-discussion-scroll-context'
@@ -62,7 +63,12 @@ export function PresentationView({ focusedDiscussionId, presentation, preview, s
     if (!layout || (!visualsEnabled && Object.keys(layout.visuals).length > 0)) return null
     try { return parseLayout(layout) } catch { return null }
   }, [layout])
-  const labels = useMemo(() => requestAttachmentLabels(request.description_markdown), [request.description_markdown])
+  const description = useMarkdownDrawing({ source: request.description_markdown })
+  const labels = useMemo(
+    () => description === 'plain' ? null
+      : description === 'in place' ? requestAttachmentLabels(request.description_markdown) : new Map(description.attachments),
+    [description, request.description_markdown],
+  )
   const standard = preferredStandard || !parsed
   const inlineDiscussion = parsed?.has('discussion') ?? false
   const open = expanded === undefined ? inlineDiscussion || Boolean(focusedDiscussionId) : Boolean(expanded)
@@ -127,7 +133,7 @@ export function PresentationView({ focusedDiscussionId, presentation, preview, s
       return <RequestVisual key={node.visual + source} name={node.visual} source={source} />
     }
     if ('media' in node) {
-      const label = labels.get(node.media)
+      const label = labels ? labels.get(node.media) : ''
       return label === undefined
         ? <p key={node.media} className="text-sm text-muted-foreground">This media isn’t in the request description.</p>
         : <RequestAttachmentMedia key={node.media} attachmentId={node.media} expanded label={label} priority />
