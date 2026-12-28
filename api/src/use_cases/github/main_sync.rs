@@ -234,6 +234,16 @@ impl ConflictRequest<'_> {
             }),
             None => None,
         };
+        let pushed = |request: &Request| {
+            let change = request.change().map_err(ApiError::from)?;
+            Ok::<_, ApiError>(change.pushed_at_unix.is_some())
+        };
+        let holds_conflict = bound.as_ref().map(pushed).transpose()?.unwrap_or(false);
+        if !holds_conflict && let Some(refusal) = syncer.conflict_refusal(&conflict) {
+            return Err(JobFailure::GiveUp(format!(
+                "{changed} Scope cannot open a request for this: {refusal}"
+            )));
+        }
         let request = match bound {
             Some(request) if request.state() == RequestState::Draft => request,
             Some(request) if request.state() == RequestState::Closed => {
@@ -245,12 +255,7 @@ impl ConflictRequest<'_> {
                 self.start(&conflict.git_oid).await?
             }
         };
-        if request
-            .change()
-            .map_err(ApiError::from)?
-            .pushed_at_unix
-            .is_none()
-        {
+        if !holds_conflict {
             let claim = (self.record.id.as_str(), self.claim_token);
             if !repositories
                 .bind_github_main_conflict(claim, github_id, &conflict.git_oid, &request.id)

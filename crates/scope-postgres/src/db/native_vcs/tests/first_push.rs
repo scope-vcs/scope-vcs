@@ -13,10 +13,7 @@ async fn set_state(store: &MetadataStore, state: &str) {
     store.db.execute_unprepared(&update).await.unwrap();
 }
 
-#[tokio::test]
-async fn publishing_agent_files_rechecks_that_the_author_owns_the_repository() {
-    let store = store_with_repo().await;
-    let vcs = store.native_vcs();
+async fn add_maintainer(store: &MetadataStore) {
     store
         .db
         .execute_unprepared(
@@ -29,6 +26,13 @@ async fn publishing_agent_files_rechecks_that_the_author_owns_the_repository() {
         )
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn publishing_agent_files_rechecks_that_the_author_owns_the_repository() {
+    let store = store_with_repo().await;
+    let vcs = store.native_vcs();
+    add_maintainer(&store).await;
     for (head, state) in [(0, "AwaitingFirstPush"), (1, "Ready")] {
         set_state(&store, state).await;
         for author in ["maintainer", "stranger"] {
@@ -77,9 +81,6 @@ async fn github_brings_agent_files_only_into_a_repository_without_changes() {
         )
         .await
         .unwrap();
-    vcs.commit_push(change("/README.md", 0), None, None)
-        .await
-        .unwrap();
     let claim = GitHubMainClaim {
         repo_id: REPO,
         incarnation_id: INCARNATION,
@@ -88,15 +89,24 @@ async fn github_brings_agent_files_only_into_a_repository_without_changes() {
     };
     let git_oid = "a".repeat(40);
     let landing = GitHubMainLanding::MergeParent { git_oid: &git_oid };
-    let current = BTreeMap::from([(zone("public"), 1)]);
+    let refuse = async |brought: NativeCommit, head| {
+        let current = BTreeMap::from([(zone("public"), head)]);
+        let landed = vcs.commit_github_main(claim, &brought, &current, landing);
+        let refused = landed.await.err().unwrap();
+        assert!(refused.to_string().contains("first push"), "{refused}");
+    };
+    add_maintainer(&store).await;
+    set_state(&store, "AwaitingFirstPush").await;
+    for author in ["maintainer", "github:owner"] {
+        let mut brought = change("/CLAUDE.md", 0);
+        brought.author_id = author.into();
+        refuse(brought, 0).await;
+    }
+    vcs.commit_push(change("/README.md", 0), None, None)
+        .await
+        .unwrap();
     for state in ["Ready", "AwaitingFirstPush"] {
         set_state(&store, state).await;
-        let brought = change("/CLAUDE.md", 1);
-        let refused = vcs
-            .commit_github_main(claim, &brought, &current, landing)
-            .await
-            .err()
-            .unwrap();
-        assert!(refused.to_string().contains("first push"), "{refused}");
+        refuse(change("/CLAUDE.md", 1), 1).await;
     }
 }

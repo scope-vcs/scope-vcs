@@ -36,6 +36,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod protected_files;
+
 const MAX_CHANGES_PER_TURN: usize = 100;
 
 pub(crate) enum MainSyncStop {
@@ -178,6 +180,10 @@ impl Comparison {
         let (base, change) = self
             .github_version(shared, head, &conflicts)?
             .ok_or_else(|| MainSyncStop::Paused(github_unmergeable_message(&conflicts)))?;
+        let change = self.without_settled_protected_files(head, change)?;
+        if change.ops.is_empty() {
+            return Err(MainSyncStop::Paused(github_unmergeable_message(&conflicts)));
+        }
         Ok(Step::Conflict(Box::new(GitHubConflict {
             git_oid: self.github.clone(),
             paths: conflicts,
@@ -568,6 +574,9 @@ impl<'a> GitHubMainSyncer<'a> {
         expected: &NativeMainPosition,
         landing: GitHubMainLanding<'_>,
     ) -> Result<NativeMainPosition, MainSyncStop> {
+        if let Some(refusal) = self.file_refusal(self.writer.main_target, &change.ops) {
+            return Err(MainSyncStop::Paused(refusal));
+        }
         let writer = NativeWriter {
             repo: self.writer.repo.clone(),
             author_id,
@@ -594,6 +603,16 @@ impl<'a> GitHubMainSyncer<'a> {
             true => Ok(()),
             false => Err(MainSyncStop::ClaimLost),
         }
+    }
+
+    pub(crate) fn conflict_refusal(&self, conflict: &GitHubConflict) -> Option<String> {
+        let repo = &self.writer.repo;
+        self.file_refusal(WriteTarget::Request, &conflict.change.ops)
+            .or_else(|| {
+                write::zone_ops(&repo.repo_config, &repo.view, &conflict.change.ops)
+                    .err()
+                    .map(ApiError::into_public_message)
+            })
     }
 
     pub(crate) async fn upload_conflict(

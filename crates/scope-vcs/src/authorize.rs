@@ -49,9 +49,13 @@ impl fmt::Display for PathRejection {
                     file_path_bytes(path)
                 )
             }
-            PathRejectionReason::ProtectedPath
-                if path.as_str() == ROOT_AGENT_INSTRUCTIONS || !is_agent_context_path(path) =>
-            {
+            PathRejectionReason::ProtectedPath if path.as_str() == ROOT_AGENT_INSTRUCTIONS => {
+                write!(
+                    f,
+                    "requests cannot change maintainer-controlled path {path}; a full-view maintainer makes the change by pushing it straight to Scope main as an ordinary file, so leave it out of requests and other pushes"
+                )
+            }
+            PathRejectionReason::ProtectedPath if !is_agent_context_path(path) => {
                 write!(
                     f,
                     "requests cannot change maintainer-controlled path {path}; leave it out of the change and push again"
@@ -60,7 +64,7 @@ impl fmt::Display for PathRejection {
             PathRejectionReason::ProtectedPath if is_exact_agent_context_path(path) => {
                 write!(
                     f,
-                    "{path} guides coding agents, so only the repository owner can change it, as an ordinary file pushed straight to main in the full view; leave it out of the change and push again"
+                    "{path} guides coding agents, so only the repository owner can change it, by pushing it straight to Scope main in the full view as an ordinary file; ask the owner to make this change there, and leave it out of requests and other pushes"
                 )
             }
             PathRejectionReason::ProtectedPath => {
