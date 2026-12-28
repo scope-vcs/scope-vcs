@@ -206,3 +206,51 @@ fn restricted_views_are_rejected_by_rules_not_by_hidden_file_existence() {
     );
     assert_eq!(allowed.unwrap().as_str(), "partner");
 }
+
+#[test]
+fn long_files_merge_whatever_room_the_caller_has_left() {
+    const IN_CHILD: &str = "SCOPE_MERGE_LONG_FILES";
+    if std::env::var_os(IN_CHILD).is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "merge_tests::long_files_merge_whatever_room_the_caller_has_left",
+                "--test-threads=1",
+            ])
+            .env(IN_CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(child.status.success(), "{child:?}");
+        return;
+    }
+    let book = |heading: &str| {
+        (1..=200_usize)
+            .map(|chapter| {
+                let lines = (0..chapter)
+                    .map(|line| format!("{chapter}.{line}\n"))
+                    .collect::<String>();
+                format!("{heading} {chapter}\n{lines}")
+            })
+            .collect::<String>()
+            .into_bytes()
+    };
+    let (base, request) = (book("Chapter"), book("Part"));
+    let ending = |book: &[u8]| [book, b"The end\n"].concat();
+    let (main, merged) = (ending(&base), ending(&request));
+    let ops = std::thread::Builder::new()
+        .stack_size(64 * 1024)
+        .spawn(move || {
+            let mut fixture = Fixture::new(
+                &[("/doc.txt", &base)],
+                &[("/doc.txt", &main)],
+                &["/doc.txt"],
+            );
+            let op = upsert("/doc.txt", &request);
+            fixture.blobs.insert(blob_id(&request), request);
+            fixture.merge(&[op], &Cell::new(0)).unwrap().ops
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(ops, [upsert("/doc.txt", &merged)]);
+}

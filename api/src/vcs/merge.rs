@@ -82,6 +82,7 @@ fn merge_error(error: VcsError) -> ApiError {
             ApiError::internal_message(format!("native merge failed: {error}"))
         }
         VcsError::OutputLimitExceeded { .. } => too_large("produce", MAX_MERGE_OUTPUT_BYTES),
+        VcsError::TooManyLines => ApiError::payload_too_large(error.to_string()),
         VcsError::Malformed(_)
         | VcsError::Authentication(_)
         | VcsError::UnsupportedVersion(_)

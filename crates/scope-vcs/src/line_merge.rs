@@ -50,16 +50,16 @@ pub fn line_changes(before: &[u8], after: &[u8]) -> Option<(u64, u64)> {
     if looks_binary(before) || looks_binary(after) {
         return None;
     }
-    let mut interner = Interner::new(before.len() / 32 + after.len() / 32 + 16);
-    let before_tokens = intern_lines(&mut interner, before);
-    let after_tokens = intern_lines(&mut interner, after);
-    let num_tokens = interner.num_tokens();
-    let algorithm = if before_tokens.len().max(after_tokens.len()) > MAX_HISTOGRAM_LINES {
-        Algorithm::Myers
-    } else {
-        Algorithm::Histogram
-    };
-    Some(
+    crate::line_room::with_room_for_lines(&[before, after], || {
+        let mut interner = Interner::new(before.len() / 32 + after.len() / 32 + 16);
+        let before_tokens = intern_lines(&mut interner, before);
+        let after_tokens = intern_lines(&mut interner, after);
+        let num_tokens = interner.num_tokens();
+        let algorithm = if before_tokens.len().max(after_tokens.len()) > MAX_HISTOGRAM_LINES {
+            Algorithm::Myers
+        } else {
+            Algorithm::Histogram
+        };
         repetitive_hunks(&before_tokens, &after_tokens, num_tokens)
             .unwrap_or_else(|| hunks(algorithm, &before_tokens, &after_tokens, num_tokens))
             .iter()
@@ -68,8 +68,9 @@ pub fn line_changes(before: &[u8], after: &[u8]) -> Option<(u64, u64)> {
                     additions + u64::from(hunk.after.end - hunk.after.start),
                     deletions + u64::from(hunk.before.end - hunk.before.start),
                 )
-            }),
-    )
+            })
+    })
+    .ok()
 }
 
 pub(crate) fn merge_lines(base: &[u8], ours: &[u8], theirs: &[u8]) -> LineMerge {

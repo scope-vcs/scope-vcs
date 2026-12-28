@@ -26,6 +26,8 @@ pub enum VcsError {
     UnknownView(String),
     #[error("output exceeds {limit} bytes")]
     OutputLimitExceeded { limit: u64 },
+    #[error("a file has too many lines to merge")]
+    TooManyLines,
 }
 
 pub(crate) fn random_bytes<const N: usize>() -> Result<[u8; N], VcsError> {
