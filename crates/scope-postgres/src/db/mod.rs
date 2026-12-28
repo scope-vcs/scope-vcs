@@ -200,7 +200,9 @@ pub use request_merge::{
     ExpectedGitHubCheckRead, ExpectedRequestAutoMerge, ExpectedRequestCheckEvaluation,
     ExpectedRequestMergeEvidence,
 };
-pub use request_merge::{NativeRequestMergeCommand, NativeRequestMergeMutation, RejectedMerge};
+pub use request_merge::{
+    MergerView, NativeRequestMergeCommand, NativeRequestMergeMutation, RejectedMerge,
+};
 pub use request_queue::{
     RequestQueueBootstrapPages, RequestQueueBootstrapQuery, RequestQueueCursor, RequestQueuePage,
     RequestQueuePageQuery, RequestQueueRow,

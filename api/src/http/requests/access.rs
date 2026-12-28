@@ -114,8 +114,8 @@ pub(crate) async fn request_mutation_response(
     repo: &RepositoryAccessContext,
     viewer_user_id: &str,
     request: Request,
+    current_main_oid: Option<String>,
 ) -> Result<Json<RequestMutationResponse>, ApiError> {
-    let current_main_oid = current_main_oid_for_context(state, repo).await?;
     let request =
         request_summary_for_user(state, repo, viewer_user_id, request, current_main_oid).await?;
     Ok(Json(RequestMutationResponse { request }))

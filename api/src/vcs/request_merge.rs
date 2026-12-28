@@ -13,7 +13,7 @@ use crate::{
 };
 use scope_domain::{repository::access::RepositoryAccessContext, requests::Request};
 use scope_postgres::{
-    db::{ExpectedRequestAutoMerge, NativeRequestMergeCommand},
+    db::{ExpectedRequestAutoMerge, MergerView, NativeRequestMergeCommand},
     error::{PostgresError, PostgresErrorKind},
 };
 use scope_product_analytics::ProductEvent;
@@ -84,7 +84,7 @@ pub(crate) async fn merge_request(
     context: &RepositoryAccessContext,
     command: NativeMergeCommand<'_>,
     attempts: &mut MergeAttempts,
-) -> Result<Request, RequestMergeFailure> {
+) -> Result<(Request, MergerView), RequestMergeFailure> {
     let request = command.request;
     let change = request.change().map_err(ApiError::from)?;
     let revision = state
@@ -171,7 +171,7 @@ pub(crate) async fn merge_request(
                     state,
                     merged.stopped_auto_merges,
                 );
-                return Ok(merged.request.request);
+                return Ok((merged.request.request, merged.merger));
             }
             Err(rejection) => rejection,
         };

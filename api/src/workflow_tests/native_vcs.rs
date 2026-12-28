@@ -14,6 +14,7 @@ mod busy_repository;
 mod checkout;
 mod dependencies;
 mod git_bridge;
+mod landed_changes;
 mod long_paths;
 mod payload_trimming;
 mod policy;
