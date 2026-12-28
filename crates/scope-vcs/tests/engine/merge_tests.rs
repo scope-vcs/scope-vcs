@@ -1,9 +1,9 @@
 use crate::support::{ManifestHistory, delete, manifest, partner_config, path, upsert, view};
 use scope_domain::policy::ScopePath;
 use scope_vcs::{
-    DeltaOp, FileMode, MAX_FILE_PATH_BYTES, MergeConflictKind, ObjectId, PathRejectionReason,
-    VcsError, WriteTarget, ZoneManifest, ZoneMergeOutcome, authorize_op, blob_id,
-    merge_zone_deltas,
+    DeltaOp, FileMode, MAX_FILE_PATH_BYTES, MergeConflictKind, MergeWork, ObjectId,
+    PathRejectionReason, VcsError, WriteTarget, ZoneManifest, ZoneMergeOutcome, authorize_op,
+    blob_id, merge_zone_deltas,
 };
 use std::{cell::Cell, collections::HashMap};
 
@@ -40,13 +40,14 @@ impl Fixture {
     }
 
     fn merge(&self, ops: &[DeltaOp], reads: &Cell<usize>) -> Result<ZoneMergeOutcome, VcsError> {
-        self.merge_bounded(ops, u64::MAX, reads)
+        self.merge_bounded(ops, u64::MAX, &mut MergeWork::default(), reads)
     }
 
     fn merge_bounded(
         &self,
         ops: &[DeltaOp],
         max_output_bytes: u64,
+        work: &mut MergeWork,
         reads: &Cell<usize>,
     ) -> Result<ZoneMergeOutcome, VcsError> {
         let history = ManifestHistory {
@@ -54,7 +55,7 @@ impl Fixture {
             head: &self.head,
             last_modified: |path: &ScopePath| self.modified.get(path).copied(),
         };
-        merge_zone_deltas(5, &history, ops, max_output_bytes, |id| {
+        merge_zone_deltas(5, &history, ops, max_output_bytes, work, |id| {
             reads.set(reads.get() + 1);
             self.blobs
                 .get(id)
@@ -119,6 +120,107 @@ fn an_entry_stays_under_its_own_heading_when_main_adds_one_above() {
 }
 
 #[test]
+fn a_file_past_the_work_limit_conflicts_and_leaves_the_others_alone() {
+    let numbered = |name: &str, changed: &dyn Fn(usize) -> bool| {
+        (0..900)
+            .map(|line| match changed(line) {
+                true => format!("{name} {line} changed\n"),
+                false => format!("{name} {line}\n"),
+            })
+            .collect::<String>()
+            .into_bytes()
+    };
+    let [b, c] = ["b", "c"].map(|name| {
+        [
+            numbered(name, &|_| false),
+            numbered(name, &|line| line % 4 == 0),
+            numbered(name, &|line| line == 2),
+            numbered(name, &|line| line % 4 == 0 || line == 2),
+        ]
+    });
+    let mut fixture = Fixture::new(
+        &[("/a", BASE), ("/b", &b[0]), ("/c", &c[0]), ("/d", BASE)],
+        &[("/a", MAIN), ("/b", &b[1]), ("/c", &c[1]), ("/d", MAIN)],
+        &["/a", "/b", "/c", "/d"],
+    );
+    for request in [&b[2], &c[2]] {
+        fixture.blobs.insert(blob_id(request), request.clone());
+    }
+    let ops = [
+        upsert("/a", REQUEST),
+        upsert("/b", &b[2]),
+        upsert("/c", &c[2]),
+        upsert("/d", REQUEST),
+    ];
+    let small: &[u8] = b"ONE\ntwo\nthree\nfour\nFIVE\n";
+    let merged = [("/a", small), ("/b", &b[3]), ("/c", &c[3]), ("/d", small)];
+    for (steps, refused) in [(0, &["/b", "/c"][..]), (200_000, &["/c"]), (300_000, &[])] {
+        let outcome = fixture
+            .merge_bounded(
+                &ops,
+                u64::MAX,
+                &mut MergeWork::new(steps, 1_000_000),
+                &Cell::new(0),
+            )
+            .unwrap();
+        let kept = merged
+            .iter()
+            .filter(|(raw, _)| !refused.contains(raw))
+            .map(|(raw, contents)| upsert(raw, contents))
+            .collect::<Vec<_>>();
+        assert_eq!(outcome.ops, kept);
+        assert_eq!(
+            outcome
+                .conflicts
+                .iter()
+                .map(|conflict| (conflict.path.clone(), conflict.kind))
+                .collect::<Vec<_>>(),
+            refused
+                .iter()
+                .map(|raw| (path(raw), MergeConflictKind::Content))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn every_line_of_a_file_counts_before_it_is_compared() {
+    let fixture = Fixture::new(&[("/doc.txt", BASE)], &[("/doc.txt", MAIN)], &["/doc.txt"]);
+    for (steps, conflicts) in [(500, 1), (1_000, 0)] {
+        let ops = [upsert("/doc.txt", REQUEST)];
+        let mut work = MergeWork::new(0, steps);
+        let outcome = fixture
+            .merge_bounded(&ops, u64::MAX, &mut work, &Cell::new(0))
+            .unwrap();
+        assert_eq!(outcome.conflicts.len(), conflicts, "{steps}");
+    }
+}
+
+#[test]
+fn versions_shared_by_files_count_for_every_file_that_merges_them() {
+    let note = |first: &str, last: &str| {
+        let detail = "-".repeat(500);
+        format!("{first}{detail}\ntwo\nthree\nfour\n{last}{detail}\n").into_bytes()
+    };
+    let (base, left, right) = (note("1", "5"), note("one", "5"), note("1", "five"));
+    let fixture = Fixture::new(
+        &[("/a", &base), ("/b", &base)],
+        &[("/a", &left), ("/b", &right)],
+        &["/a", "/b"],
+    );
+    let bytes_of_one_file = (base.len() + left.len() + right.len()) as u64;
+    let mut work = MergeWork::new(0, 2 * bytes_of_one_file - 1);
+    let reads = Cell::new(0);
+    let ops = [upsert("/a", &right), upsert("/b", &left)];
+    let outcome = fixture
+        .merge_bounded(&ops, u64::MAX, &mut work, &reads)
+        .unwrap();
+    assert_eq!(outcome.ops, [upsert("/a", &note("one", "five"))]);
+    assert_eq!(outcome.conflicts[0].path, path("/b"));
+    assert_eq!(reads.get(), 3);
+}
+
+#[test]
 fn merge_aborts_as_soon_as_merged_output_exceeds_budget() {
     let req_b: &[u8] = b"one\ntwo\nthree\nfour\nFIVE_B\n";
     let req_c: &[u8] = b"one\ntwo\nthree\nfour\nFIVE_C\n";
@@ -139,6 +241,7 @@ fn merge_aborts_as_soon_as_merged_output_exceeds_budget() {
                 upsert("/c.txt", req_c),
             ],
             first_merged_len,
+            &mut MergeWork::default(),
             &reads,
         )
         .unwrap_err();
@@ -154,6 +257,7 @@ fn merge_aborts_as_soon_as_merged_output_exceeds_budget() {
         .merge_bounded(
             &[upsert("/a.txt", REQUEST), upsert("/b.txt", REQUEST)],
             first_merged_len,
+            &mut MergeWork::default(),
             &dedup_reads,
         )
         .unwrap();

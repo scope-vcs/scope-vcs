@@ -39,7 +39,7 @@ pub(crate) fn repetitive_hunks(
     Some(hunks)
 }
 
-fn without_common_ends<'a>(
+pub(crate) fn without_common_ends<'a>(
     before: &'a [Token],
     after: &'a [Token],
 ) -> (usize, &'a [Token], &'a [Token]) {

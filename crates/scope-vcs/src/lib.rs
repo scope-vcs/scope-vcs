@@ -9,6 +9,7 @@ mod inline;
 mod keys;
 mod line_merge;
 mod line_room;
+mod line_search;
 mod manifest;
 mod manifest_chunks;
 mod merge;
@@ -43,6 +44,7 @@ pub use id::{ChangeId, FileMode, HashDomain, ObjectId, blob_id};
 pub use inline::{Incarnation, inline_key_version, open_inline_object, seal_inline_object};
 pub use keys::{MasterKey, MasterKeyRing, ZoneKek, derive_zone_kek, slab_storage_key};
 pub use line_merge::line_changes;
+pub use line_search::MergeWork;
 pub use manifest::{ZoneEntry, ZoneManifest};
 pub use manifest_chunks::{
     ManifestChunk, ManifestChunking, chunked_manifest_root, concat_chunks, group_ops_by_chunk,
