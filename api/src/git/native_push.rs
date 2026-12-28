@@ -22,6 +22,11 @@ use std::{
 };
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _};
 
+mod small;
+
+pub(super) use small::ClientReport;
+use small::rewrite_capabilities;
+
 const MAX_PUSH_BLOB_BYTES: usize = MAX_UPLOAD_BYTES as usize;
 const MAX_DIFF_BYTES: usize = 64 * 1024 * 1024;
 const MAX_OID_BYTES: usize = 1024;
@@ -36,12 +41,6 @@ pub(super) struct RefUpdate {
     pub(super) old: Option<String>,
     pub(super) new: Option<String>,
     pub(super) refname: String,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct ClientReport {
-    pub(super) report_status: bool,
-    pub(super) side_band_bytes: Option<usize>,
 }
 
 pub(super) struct PushCommands {
@@ -108,22 +107,6 @@ fn is_oid(raw: &[u8]) -> bool {
 
 fn oid(raw: &str) -> Option<String> {
     (raw != ZERO_OID).then(|| raw.to_string())
-}
-
-fn rewrite_capabilities(capabilities: &str) -> (String, ClientReport) {
-    let mut client = ClientReport::default();
-    let mut kept = vec!["report-status".to_string()];
-    for capability in capabilities.split(' ').filter(|value| !value.is_empty()) {
-        match capability {
-            "report-status" | "report-status-v2" => client.report_status = true,
-            "side-band-64k" => client.side_band_bytes = Some(65_515),
-            "side-band" => {
-                client.side_band_bytes = client.side_band_bytes.or(Some(995));
-            }
-            other => kept.push(other.to_string()),
-        }
-    }
-    (kept.join(" "), client)
 }
 
 struct ParsedCommands {
@@ -213,8 +196,8 @@ fn parse_commands(buffer: &[u8]) -> Result<Option<ParsedCommands>, ApiError> {
 
 const MAX_COMMAND_BYTES: usize = 1024 * 1024;
 
-fn replay(prefix: Vec<u8>, rest: BodyDataStream) -> Body {
-    let prefix = Bytes::from(prefix);
+fn replay(prefix: impl Into<Bytes>, rest: BodyDataStream) -> Body {
+    let prefix = prefix.into();
     Body::from_stream(stream::once(async move { Ok::<_, axum::Error>(prefix) }).chain(rest))
 }
 
@@ -674,6 +657,7 @@ mod tests {
             ClientReport {
                 report_status: true,
                 side_band_bytes: None,
+                ..ClientReport::default()
             },
             "ok",
             &refs,
@@ -688,6 +672,7 @@ mod tests {
             ClientReport {
                 report_status: true,
                 side_band_bytes: Some(995),
+                ..ClientReport::default()
             },
             "ok",
             &refs,

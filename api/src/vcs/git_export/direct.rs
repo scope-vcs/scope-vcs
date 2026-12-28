@@ -34,13 +34,13 @@ use std::{
 const MAX_CHANGES: usize = 64;
 const CATCH_UP_ATTEMPTS: usize = 3;
 const LONGEST_TURN_WAIT: Duration = Duration::from_millis(500);
-const MAX_CONTENT_BYTES: u64 = 1024 * 1024;
+pub(super) const MAX_CONTENT_BYTES: u64 = 1024 * 1024;
 const MAX_PACK_BYTES: usize = 64 * 1024;
 const COMMIT: u8 = 1;
 const TREE: u8 = 2;
 const BLOB: u8 = 3;
 
-type Contents = BTreeMap<ObjectId, Vec<u8>>;
+pub(super) type Contents = BTreeMap<ObjectId, Vec<u8>>;
 
 pub(super) struct Advanced {
     pub(super) chain: Vec<MainAnchor>,
@@ -61,7 +61,7 @@ fn or_export<T>(tried: Result<Option<T>, ApiError>) -> Option<T> {
     })
 }
 
-async fn contents(
+pub(super) async fn contents(
     state: &AppState,
     repo: &NativeRepo,
     (ids, published_only): (BTreeSet<ObjectId>, bool),
@@ -104,7 +104,7 @@ async fn newer_chain(state: &AppState, repo: &NativeRepo) -> Result<CatchUp, Api
     Ok(CatchUp::Moved(chain_of(&found.chain)))
 }
 
-async fn copied<T: Send + 'static>(
+pub(super) async fn copied<T: Send + 'static>(
     state: &AppState,
     copy: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
 ) -> Result<T, ApiError> {
@@ -313,7 +313,7 @@ pub(super) async fn remember_requests(
     }
 }
 
-async fn request_root(
+pub(super) async fn request_root(
     state: &AppState,
     repo: &NativeRepo,
     (tip, base): (&RequestTip, &MainTree),

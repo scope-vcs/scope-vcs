@@ -29,10 +29,12 @@ mod held;
 mod plan;
 mod pruned;
 mod pushed;
+mod receive;
 mod release;
 mod starts;
 mod tip_index;
 mod turns;
+mod unpack;
 mod window;
 
 pub(crate) use anchored::{PushListing, RECENT_COMMITS};
@@ -50,6 +52,8 @@ pub(super) use held::{Held, holds_request};
 pub(super) use pruned::{export_for_push, list_for_push};
 pub(super) use pushed::remember_pushed;
 pub(crate) use pushed::{PushedTree, pushed_tree};
+pub(super) use receive::receive_direct;
+pub(crate) use receive::{ReceivedPush, SentPush};
 pub(super) use release::prepare_main;
 pub(crate) use tip_index::TipIndex;
 pub(super) use tip_index::forget_unfetchable;
@@ -314,7 +318,7 @@ impl AsRef<Path> for ExportedRepo {
     }
 }
 
-fn valid_git_ref(git_ref: &str) -> bool {
+pub(super) fn valid_git_ref(git_ref: &str) -> bool {
     git_ref.strip_prefix("refs/").is_some_and(|name| {
         name.split('/').all(|part| {
             !part.is_empty()

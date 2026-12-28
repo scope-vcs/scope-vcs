@@ -4558,6 +4558,17 @@ LICENSE-APACHE: text e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130
 LICENSE-MIT: text 535a6aa345e8622e7a5cfd384e0c812d67f9c8f8f49f8b8369565fcb98c547fe
 
 ==============================================================================
+sha1-checked 0.11.0-rc.0
+Declared license: MIT OR Apache-2.0
+Selected license: MIT
+Source: https://static.crates.io/crates/sha1-checked/sha1-checked-0.11.0-rc.0.crate
+
+Published author metadata: ["RustCrypto Developers"]
+Repository: "https://github.com/RustCrypto/hashes"
+LICENSE-APACHE: text e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4
+LICENSE-MIT: text 5150ca1acb05f97c48ba0f157595b03ea90e9c9bc5c66a362faa167c6e145b9c
+
+==============================================================================
 sha2 0.11.1
 Declared license: MIT OR Apache-2.0
 Selected license: MIT
@@ -8152,6 +8163,11 @@ This product includes software from the chronoutil crate (MIT)
 This product includes software from the compact-thrift project (Apache 2.0)
  * Copyright Jörn Horstmann
  * https://github.com/jhorstmann/compact-thrift
+
+--- text 5150ca1acb05f97c48ba0f157595b03ea90e9c9bc5c66a362faa167c6e145b9c ---
+Copyright (c) 2024-2025 The RustCrypto Project Developers
+
+[Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
 
 --- text 51f778ffff2c0705f0392f4202c932c7c93124850ced31abb7eef1e937da42c4 ---
 Copyright (c) 2018 Carl Lerche

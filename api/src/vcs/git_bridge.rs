@@ -27,14 +27,16 @@ use scope_vcs::{DeltaOp, NativeRequestRevisionRequest, ObjectId, UploadedObject}
 use std::collections::{BTreeMap, BTreeSet};
 
 mod answers;
+mod received;
 
 pub(crate) use super::{write::MAX_MESSAGE_BYTES, write::MAX_OPS};
 pub(crate) use answers::{GitAnswer, answer_read};
 use git_export::History;
 pub(crate) use git_export::{
     DirectPack, ExportedRepo, MAIN_GIT_REF, MainNegotiation, PushListing, PushedTree,
-    RECENT_COMMITS, REQUEST_GIT_REF_PREFIX, ZoneSeqs, pushed_tree,
+    RECENT_COMMITS, REQUEST_GIT_REF_PREFIX, ReceivedPush, SentPush, ZoneSeqs, pushed_tree,
 };
+pub(crate) use received::{DirectPush, RequestPush, read_push};
 
 const UNBUILDABLE_PARENT: &str =
     "the parent request has no revision this view can build on; push the parent first";
@@ -511,7 +513,7 @@ pub(crate) async fn export_for_push(
 pub(crate) async fn push_main(
     state: &AppState,
     pusher: &NativeGitPusher,
-    exported: &ExportedRepo,
+    heads: &ZoneSeqs,
     (change, first_commit): (GitPushChange, Option<NativeGitCommit>),
 ) -> Result<(), ApiError> {
     let writer = access::writer_for_user(
@@ -533,7 +535,7 @@ pub(crate) async fn push_main(
         &writer,
         change.message,
         (change.ops, uploads),
-        (&exported.zone_heads, first_commit.as_ref()),
+        (heads, first_commit.as_ref()),
     )
     .await
 }

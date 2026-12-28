@@ -100,6 +100,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1",
+ "sha1-checked",
  "sha2",
  "tempfile",
  "tikv-jemallocator",
@@ -4143,6 +4144,16 @@ dependencies = [
  "cfg-if",
  "cpufeatures",
  "digest 0.11.3",
+]
+
+[[package]]
+name = "sha1-checked"
+version = "0.11.0-rc.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "791ea67ee2842fadd3df7482d5dcd572968573f7c2359adf2328b8d4c271de49"
+dependencies = [
+ "digest 0.11.3",
+ "sha1",
 ]
 
 [[package]]

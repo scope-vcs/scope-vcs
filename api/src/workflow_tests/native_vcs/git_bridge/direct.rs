@@ -21,7 +21,7 @@ fn delete(path: &str) -> DeltaOp {
 }
 
 impl ViewRepo {
-    async fn without_repositories(&self) -> Self {
+    pub(in crate::workflow_tests) async fn without_repositories(&self) -> Self {
         let mut state = self.state().clone();
         state.data_dir = Arc::new("/dev/null".into());
         Self::serve(Native::of(state)).await
@@ -48,7 +48,12 @@ impl ViewRepo {
         objects
     }
 
-    async fn assert_matches_a_rebuild(&self, (dir, view): (&str, &str), tip: &str, name: &str) {
+    pub(super) async fn assert_matches_a_rebuild(
+        &self,
+        (dir, view): (&str, &str),
+        tip: &str,
+        name: &str,
+    ) {
         let newest = format!(
             "DELETE FROM scope_vcs_git_anchors WHERE view_id = '{view}' AND repo_seq = (
                 SELECT MAX(repo_seq) FROM scope_vcs_git_anchors WHERE view_id = '{view}')"

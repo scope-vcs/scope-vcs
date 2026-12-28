@@ -237,7 +237,7 @@ async fn view_anchors(
 }
 
 pub(super) struct Known {
-    found: NativeGitAnchors,
+    pub(super) found: NativeGitAnchors,
     handles: BTreeMap<String, String>,
     pub(super) base_oids: BTreeMap<String, String>,
     pub(super) commits: BTreeMap<String, Anchor>,
