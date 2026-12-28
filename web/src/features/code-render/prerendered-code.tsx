@@ -1,5 +1,5 @@
-import { CodeLines, codeLineStyle } from '@/components/code-lines'
-import { useHydrated } from '@/lib/use-hydrated'
+import { CodeLines, codeLineStyle } from '../../components/code-lines'
+import { useHydrated } from '../../lib/use-hydrated'
 import DOMPurify from 'dompurify'
 import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { sourceBlocks } from './source-blocks'
@@ -55,7 +55,7 @@ function PlainCode({ source }: { source: string }) {
             key={block.start}
             style={long ? { containIntrinsicBlockSize: `auto calc(${block.lineCount} * 1lh)` } : undefined}
           >
-            {block.text}
+            <CodeLines text={block.text} />
           </span>
         ))}
       </code>
