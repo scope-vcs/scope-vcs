@@ -62,6 +62,25 @@ for (const [name, { path, carries }] of Object.entries(PAGES)) {
   })
 }
 
+test('a new server opens its first pages signed out before it says it is ready', async () => {
+  assert.ok(stack.beforeReady.includes('signed out GET /v1/repos/adamblumoff/scope-vcs/files/content'))
+  assert.deepEqual(stack.beforeReady.filter((call) => !call.startsWith('signed out GET ')), [])
+})
+
+for (const failure of ['broken', 'silent']) {
+  test(`a ${failure} API does not keep a new server from becoming ready`, async () => {
+    const starting = await startStack({}, failure)
+    try {
+      starting.fail(null)
+      const { html, status } = await starting.load(null, PAGES.Home.path)
+      assert.equal(status, 200)
+      assert.ok(carried(html, PAGES.Home.carries))
+    } finally {
+      await starting.stop()
+    }
+  })
+}
+
 test('a list of repositories says who it was drawn for', async () => {
   stack.calls.expect(1)
   for (const viewer of ['owner', null]) {

@@ -14,6 +14,7 @@ import { clerkFrontendOrigin, CSP_NONCE_HEADER, secureResponse } from './securit
 import { revalidateServerFunction } from './server-function-revalidation'
 import { shareSignedOutAnswer } from './signed-out-answer-sharing'
 import { shutdownTelemetry } from './telemetry-shutdown'
+import { warmStart } from './warm-start'
 
 export default definePlugin((nitroApp) => {
   const fetch = nitroApp.fetch
@@ -25,7 +26,7 @@ export default definePlugin((nitroApp) => {
     (await cliInstallerResponse(request, distribution.targets))
       ?? (await analyticsEndpointResponse(request))
       ?? (request.method === 'GET' && new URL(request.url).pathname === '/readyz'
-        ? readinessResponse()
+        ? warmed.then(() => readinessResponse())
         : withoutCachedAssetFailure(await fetch(request)))
 
   nitroApp.fetch = async (request) => {
@@ -45,6 +46,9 @@ export default definePlugin((nitroApp) => {
       production: process.env.NODE_ENV === 'production',
     })
   }
+  const warmed = import.meta.env.PROD
+    ? warmStart(async (request) => nitroApp.fetch(request))
+    : Promise.resolve()
   nitroApp.hooks.hook('close', async () => {
     await shutdownTelemetry()
     exitDespiteClerkKeyRefresh()
