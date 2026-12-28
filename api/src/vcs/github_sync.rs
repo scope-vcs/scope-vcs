@@ -30,7 +30,7 @@ use scope_postgres::db::{
     NativeMainPosition,
 };
 use scope_product_analytics::EventSource;
-use scope_vcs::NativeRequestRevisionRequest;
+use scope_vcs::{NativeRequestRevisionRequest, WriteTarget};
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -263,7 +263,7 @@ impl<'a> GitHubMainSyncer<'a> {
             .repositories()
             .current_repository_views(&record.id)
             .await?;
-        let writer = access::writer_for_user(
+        let mut writer = access::writer_for_user(
             state,
             user_id.to_string(),
             &record.owner_handle,
@@ -271,6 +271,9 @@ impl<'a> GitHubMainSyncer<'a> {
             views.full(),
         )
         .await?;
+        if writer.main_target == WriteTarget::OwnerMain {
+            writer.main_target = WriteTarget::Main;
+        }
         Ok(Self {
             state,
             record,

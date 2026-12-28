@@ -268,7 +268,7 @@ async fn an_import_brings_agent_files_in_but_later_changes_to_them_pause_syncing
     synced.push();
     let paused = synced.notified_sync().await.to_string();
     assert!(
-        paused.contains("maintainer-controlled path /CLAUDE.md"),
+        paused.contains("/CLAUDE.md guides coding agents"),
         "{paused}"
     );
     assert_eq!(stored().await.as_deref(), Some("one\n"));
@@ -280,6 +280,57 @@ async fn an_import_brings_agent_files_in_but_later_changes_to_them_pause_syncing
     synced.push();
     assert_eq!(synced.notified_sync().await, Value::Null);
     assert_eq!(synced.scope_file("/c.txt").await.as_deref(), Some("c\n"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_owner_push_of_agent_files_reaches_github_and_can_settle_a_paused_sync() {
+    let synced = Synced::empty().await;
+    synced.commit("first", &[("a.txt", FILE), ("CLAUDE.md", "one\n")]);
+    let imported = synced.push();
+    synced.enable(true).await;
+    assert_eq!(synced.sync().await, Value::Null);
+    synced.scope_push("/CLAUDE.md", "two\n").await;
+    synced.publish().await;
+    assert_eq!(synced.revision("main^"), imported);
+    let on_github = || github_file(&synced.fake, "main", "CLAUDE.md");
+    assert_eq!(on_github().as_deref(), Some("two\n"));
+    let scope_main = native_main_oid(&synced.state).await;
+    assert_eq!(synced.notified_sync().await, Value::Null);
+    assert_eq!(native_main_oid(&synced.state).await, scope_main);
+
+    for (extra, on_scope) in [("b.txt", None), ("c.txt", Some("scope's rules\n"))] {
+        synced.pull();
+        if let Some(on_scope) = on_scope {
+            synced.scope_push("/CLAUDE.md", on_scope).await;
+        }
+        let rules = format!("GitHub's rules with {extra}\n");
+        synced.commit("rules", &[("CLAUDE.md", &rules), (extra, "new\n")]);
+        let github = synced.push();
+        let refused = synced.notified_sync().await.to_string();
+        assert!(refused.contains("/CLAUDE.md"), "{refused}");
+        assert_eq!(synced.scope_file(&format!("/{extra}")).await, None);
+        synced.publish().await;
+        assert_eq!(synced.main(), github);
+
+        synced.scope_push("/CLAUDE.md", &rules).await;
+        synced.notify().await;
+        assert_eq!(synced.sync_at(unix_now() + 3600).await, Value::Null);
+        let brought = synced.scope_file(&format!("/{extra}")).await;
+        assert_eq!(brought.as_deref(), Some("new\n"));
+        synced.publish().await;
+        synced.assert_fast_forwarded_from(&github);
+        assert_eq!(on_github(), Some(rules));
+    }
+
+    synced.pull();
+    synced.scope_push("/a.txt", "scope\n").await;
+    synced.commit("elsewhere", &[("a.txt", "github\n")]);
+    synced.push();
+    assert!(synced.notified_sync().await.is_string());
+    let status = synced.status().await;
+    let request_id = status["conflict_request_id"].as_str().unwrap();
+    let changes = synced.native.changes(&owner(), request_id, "").await;
+    assert_eq!(changed_paths(&changes), ["a.txt"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

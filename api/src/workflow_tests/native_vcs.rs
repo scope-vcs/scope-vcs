@@ -388,9 +388,6 @@ async fn native_vcs_rejects_protected_and_hidden_paths_by_rule_alone() {
         ("public", member(), "/.scope/config.json"),
         ("public", member(), "/AGENTS.md"),
         ("public", owner(), "/AGENTS.md"),
-        ("private", owner(), "/agents.md"),
-        ("private", owner(), "/docs/AGENTS.md"),
-        ("private", owner(), "/docs/CLAUDE.md"),
         ("private", owner(), "/.scope/config.json"),
     ] {
         let (status, body) = native

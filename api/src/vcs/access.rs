@@ -251,10 +251,10 @@ pub(super) async fn writer_for_user(
     let push_mode = context
         .access
         .main_push_mode(context.lifecycle_state, views);
-    let main_target = if push_mode == MainPushMode::FirstPush {
-        WriteTarget::FirstMain
-    } else {
-        WriteTarget::Main
+    let main_target = match (push_mode, context.access.actor) {
+        (MainPushMode::FirstPush, _) => WriteTarget::FirstMain,
+        (_, RepositoryActor::Owner) => WriteTarget::OwnerMain,
+        _ => WriteTarget::Main,
     };
     Ok(NativeWriter {
         main_target,

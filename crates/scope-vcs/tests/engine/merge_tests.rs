@@ -173,7 +173,7 @@ fn requests_cannot_touch_protected_or_reserved_paths() {
 }
 
 #[test]
-fn only_the_first_full_view_push_to_main_brings_in_agent_files() {
+fn only_first_and_owner_full_view_pushes_to_main_change_agent_files() {
     let config = partner_config();
     let with_mode = |raw: &str, mode| DeltaOp::Upsert {
         path: path(raw),
@@ -194,16 +194,27 @@ fn only_the_first_full_view_push_to_main_brings_in_agent_files() {
         "/.vscode/mcp.json",
     ] {
         let file = upsert(raw, b"x");
-        assert!(allowed(WriteTarget::FirstMain, "private", &file), "{raw}");
-        assert!(!allowed(WriteTarget::FirstMain, "public", &file), "{raw}");
+        for target in [WriteTarget::FirstMain, WriteTarget::OwnerMain] {
+            assert!(allowed(target, "private", &file), "{raw}");
+            assert!(!allowed(target, "public", &file), "{raw}");
+            for mode in [FileMode::Executable, FileMode::Symlink] {
+                let special = with_mode(raw, mode);
+                assert!(!allowed(target, "private", &special), "{raw} {mode:?}");
+            }
+        }
         assert!(!allowed(WriteTarget::Main, "private", &file), "{raw}");
         assert!(!allowed(WriteTarget::Request, "private", &file), "{raw}");
-        for mode in [FileMode::Executable, FileMode::Symlink] {
-            let special = with_mode(raw, mode);
-            assert!(
-                !allowed(WriteTarget::FirstMain, "private", &special),
-                "{raw} {mode:?}"
-            );
+        assert!(
+            allowed(WriteTarget::OwnerMain, "private", &delete(raw)),
+            "{raw}"
+        );
+        for (target, viewer) in [
+            (WriteTarget::OwnerMain, "public"),
+            (WriteTarget::FirstMain, "private"),
+            (WriteTarget::Main, "private"),
+            (WriteTarget::Request, "private"),
+        ] {
+            assert!(!allowed(target, viewer, &delete(raw)), "{viewer} {raw}");
         }
     }
     for raw in [
@@ -211,13 +222,24 @@ fn only_the_first_full_view_push_to_main_brings_in_agent_files() {
         "/CLAUDE\u{200c}.md",
         "/.CLAUDE/CLAUDE.md",
         "/.claude/CLAUDE\u{200c}.md",
+    ] {
+        let file = upsert(raw, b"x");
+        assert!(!allowed(WriteTarget::FirstMain, "private", &file), "{raw}");
+        assert!(!allowed(WriteTarget::OwnerMain, "private", &file), "{raw}");
+        let gone = delete(raw);
+        assert!(allowed(WriteTarget::OwnerMain, "private", &gone), "{raw}");
+        assert!(!allowed(WriteTarget::Main, "private", &gone), "{raw}");
+    }
+    for raw in [
         "/.scope/CLAUDE.md",
         "/.SCOPE/CLAUDE.md",
         "/.scope-workspace.json/CLAUDE.md",
         "/.git/CLAUDE.md",
     ] {
-        let file = upsert(raw, b"x");
-        assert!(!allowed(WriteTarget::FirstMain, "private", &file), "{raw}");
+        for op in [upsert(raw, b"x"), delete(raw)] {
+            assert!(!allowed(WriteTarget::FirstMain, "private", &op), "{raw}");
+            assert!(!allowed(WriteTarget::OwnerMain, "private", &op), "{raw}");
+        }
     }
 }
 

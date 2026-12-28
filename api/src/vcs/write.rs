@@ -169,13 +169,7 @@ pub(super) async fn apply(
 ) -> Result<ApplyResponse, ApiError> {
     let repo = &writer.repo;
     validate_message(&request.message)?;
-    let (zone_ops, refusal) = match writer.main_ops(&request.ops) {
-        Ok(zone_ops) => (zone_ops, None),
-        Err(refusal) => match writer.first_main_ops(&request.ops) {
-            Ok(zone_ops) => (zone_ops, Some(refusal)),
-            Err(_) => return Err(refusal),
-        },
-    };
+    let zone_ops = writer.main_ops(&request.ops)?;
     let uploads = Uploads::verify(request.uploaded_objects)?;
     let canonical = serde_json::to_vec(&(
         &request.message,
@@ -189,20 +183,6 @@ pub(super) async fn apply(
         request_digest: hex::encode(Sha256::digest(canonical)),
     };
     let store = state.metadata.native_vcs();
-    let receipt = async || {
-        store
-            .push_receipt(
-                &attempt,
-                &repo.repo_id,
-                &repo.incarnation_id,
-                &writer.author_id,
-                &repo.policy_digest,
-            )
-            .await
-    };
-    if let Some(refusal) = refusal {
-        return receipt().await?.ok_or(refusal);
-    }
     let ticket = store
         .upload_ticket(&request.ticket_id)
         .await?
@@ -216,10 +196,19 @@ pub(super) async fn apply(
     let ticket = match ticket {
         Some(ticket) if ticket.expires_at_unix >= now => ticket,
         missing_or_expired => {
-            return receipt().await?.ok_or_else(|| match missing_or_expired {
-                Some(_) => ApiError::conflict("upload ticket expired; prepare again"),
-                None => ApiError::not_found("upload ticket not found"),
-            });
+            return store
+                .push_receipt(
+                    &attempt,
+                    &repo.repo_id,
+                    &repo.incarnation_id,
+                    &writer.author_id,
+                    &repo.policy_digest,
+                )
+                .await?
+                .ok_or_else(|| match missing_or_expired {
+                    Some(_) => ApiError::conflict("upload ticket expired; prepare again"),
+                    None => ApiError::not_found("upload ticket not found"),
+                });
         }
     };
     if ticket.policy_digest != repo.policy_digest {
@@ -382,15 +371,12 @@ pub(super) type ZoneOps = BTreeMap<ZoneId, Vec<DeltaOp>>;
 
 impl NativeWriter {
     fn main_ops(&self, ops: &[DeltaOp]) -> Result<ZoneOps, ApiError> {
-        self.ops_for(self.main_target, ops)
-    }
-
-    fn first_main_ops(&self, ops: &[DeltaOp]) -> Result<ZoneOps, ApiError> {
-        self.ops_for(WriteTarget::FirstMain, ops)
-    }
-
-    fn ops_for(&self, target: WriteTarget, ops: &[DeltaOp]) -> Result<ZoneOps, ApiError> {
-        group_ops(target, &self.repo.repo_config, &self.repo.view, ops)
+        group_ops(
+            self.main_target,
+            &self.repo.repo_config,
+            &self.repo.view,
+            ops,
+        )
     }
 }
 
