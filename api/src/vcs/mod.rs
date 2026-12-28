@@ -402,7 +402,7 @@ async fn apply(
             let writer = writer(&state, &headers, target).await?;
             let _permit = state
                 .runtime_budgets
-                .admit_push(&writer.repo.repo_id)
+                .admit_push(&writer.repo.repo_id, &writer.author_id)
                 .await?;
             let request = read_upload_body(&headers, body).await?;
             write::apply(&state, writer, request).await
@@ -424,7 +424,7 @@ async fn request_revision(
                 request_write_access(&state, &headers, (&owner, &repo, &view), &request_id).await?;
             let _permit = state
                 .runtime_budgets
-                .admit_push(&author.repo.repo_id)
+                .admit_push(&author.repo.repo_id, &author.author_id)
                 .await?;
             let request = read_upload_body(&headers, body).await?;
             requests::upload_revision(

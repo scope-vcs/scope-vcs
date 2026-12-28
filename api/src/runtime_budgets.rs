@@ -15,7 +15,7 @@ use tokio::sync::{OwnedMutexGuard, OwnedSemaphorePermit, Semaphore};
 
 const LONG_HISTORY_CONCURRENCY: usize = 2;
 const CHECK_LIST_CONCURRENCY: usize = 2;
-const REPOSITORY_PUSH_WAIT: Duration = Duration::from_secs(10);
+const PUSH_TURN_WAIT: Duration = Duration::from_secs(10);
 const SLOWEST_COMPLETING_TRANSFER_BYTES_PER_SEC: usize = 150 * 1024;
 const SLOWEST_COMPLETING_PACK_PROCESSING_BYTES_PER_SEC: usize = 2 * 1024 * 1024;
 
@@ -25,6 +25,7 @@ pub(crate) struct RuntimeBudgetConfig {
     upload_pack_concurrency: usize,
     native_vcs_write_concurrency: usize,
     pushes_per_repository: usize,
+    pushes_per_person: usize,
     native_vcs_read_concurrency: usize,
     download_concurrency: usize,
     git_command_timeout: Duration,
@@ -58,6 +59,7 @@ impl RuntimeBudgetConfig {
             upload_pack_concurrency: positive("SCOPE_GIT_UPLOAD_PACK_CONCURRENCY", 16)?,
             native_vcs_write_concurrency: positive("SCOPE_NATIVE_VCS_WRITE_CONCURRENCY", 16)?,
             pushes_per_repository: positive("SCOPE_PUSHES_PER_REPOSITORY", 12)?,
+            pushes_per_person: positive("SCOPE_PUSHES_PER_PERSON", 8)?,
             native_vcs_read_concurrency: positive("SCOPE_NATIVE_VCS_READ_CONCURRENCY", 16)?,
             download_concurrency: positive("SCOPE_DOWNLOAD_CONCURRENCY", 128)?,
             git_command_timeout: secs("SCOPE_GIT_COMMAND_TIMEOUT_SECS", 30)?,
@@ -95,6 +97,7 @@ pub(crate) struct RuntimeBudgets {
     check_lists: Arc<Semaphore>,
     check_lists_per_person: KeyedSlots<String>,
     repository_pushes: KeyedSlots<String>,
+    pushes_of_person: KeyedSlots<String>,
     native_vcs_read: Arc<Semaphore>,
     downloads: Downloads,
     long_history: Arc<Semaphore>,
@@ -117,6 +120,7 @@ impl RuntimeBudgets {
             check_lists: slots(CHECK_LIST_CONCURRENCY),
             check_lists_per_person: KeyedSlots::new(1),
             repository_pushes: KeyedSlots::new(config.pushes_per_repository),
+            pushes_of_person: KeyedSlots::new(config.pushes_per_person),
             native_vcs_read: slots(config.native_vcs_read_concurrency),
             downloads: Downloads::new(
                 config.download_slots(),
@@ -148,15 +152,30 @@ impl RuntimeBudgets {
         Ok(CheckListPermit { making, until_sent })
     }
 
-    pub(crate) async fn admit_push(&self, repo_id: &str) -> Result<PushPermit, ApiError> {
+    pub(crate) async fn admit_push(
+        &self,
+        repo_id: &str,
+        user_id: &str,
+    ) -> Result<PushPermit, ApiError> {
+        let person = self.pushes_of_person.of(user_id.to_string());
+        let own_turn = Self::admit_within(PUSH_TURN_WAIT, &person, "Personal push").await?;
         let repository = self.repository_pushes.of(repo_id.to_string());
-        let turn = Self::admit_within(REPOSITORY_PUSH_WAIT, &repository, "Repository push").await?;
+        let turn = Self::admit_within(PUSH_TURN_WAIT, &repository, "Repository push").await?;
         let write = self
             .admit(&self.native_vcs_write, "Native VCS write")
             .await?;
         Ok(PushPermit {
             _write: write,
             _turn: turn,
+            _own_turn: own_turn,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_one_push_per_person() -> Self {
+        Self::from_config(RuntimeBudgetConfig {
+            pushes_per_person: 1,
+            ..RuntimeBudgetConfig::default()
         })
     }
 
@@ -306,4 +325,25 @@ pub(crate) struct CheckListPermit {
 pub(crate) struct PushPermit {
     _write: RuntimePermit,
     _turn: RuntimePermit,
+    _own_turn: RuntimePermit,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn pushes_leave_places_for_other_people() {
+        let budgets = RuntimeBudgets::from_config(RuntimeBudgetConfig::default());
+        let mut held = Vec::new();
+        while let Ok(push) = budgets
+            .admit_push(&format!("repo-{}", held.len()), "ana")
+            .await
+        {
+            held.push(push);
+        }
+        assert!(budgets.admit_push("repo-0", "bo").await.is_ok());
+        held.pop();
+        assert!(budgets.admit_push("repo-0", "ana").await.is_ok());
+    }
 }
