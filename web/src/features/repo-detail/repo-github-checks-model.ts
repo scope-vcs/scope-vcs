@@ -86,6 +86,7 @@ export function githubCheckStatus(
     case 'no':
       return { text: `Does not run on Scope requests${required}`, tone: 'warning' }
     case undefined:
+      if (incomplete) return { text: `Its workflow may be missing from this incomplete list${required}`, tone: 'muted' }
       if (!check.reported_on_main) {
         return { text: 'Required on GitHub but not reported as a check run, so Scope cannot wait for it', tone: 'warning' }
       }

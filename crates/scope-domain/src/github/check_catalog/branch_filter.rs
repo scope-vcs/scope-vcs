@@ -46,14 +46,14 @@ pub(super) fn filter_values(value: &WorkflowValue) -> Vec<String> {
     }
 }
 
-pub(super) fn steps(filter: &WorkflowValue) -> usize {
+pub(super) fn steps(filter: &WorkflowValue) -> Option<usize> {
     filter_values(filter)
         .iter()
         .map(|pattern| match pattern.len() {
-            0..=LONGEST_PATTERN_READ => (pattern.len() + 1) * STEPS_PER_PATTERN_BYTE,
-            _ => usize::MAX,
+            0..=LONGEST_PATTERN_READ => Some((pattern.len() + 1) * STEPS_PER_PATTERN_BYTE),
+            _ => None,
         })
-        .fold(0, usize::saturating_add)
+        .sum()
 }
 
 pub(super) fn includes(filter: &WorkflowValue, branch: &str) -> bool {

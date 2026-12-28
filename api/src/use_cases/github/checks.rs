@@ -16,7 +16,7 @@ use scope_domain::{
     },
     requests::GitHubBranch,
 };
-use std::collections::HashMap;
+use std::{cell::Cell, collections::HashMap};
 use yaml_rust2::{
     Yaml, YamlLoader,
     parser::{Event, Parser, Tag},
@@ -28,8 +28,12 @@ const MAX_WORKFLOW_NODES: usize = 100_000;
 const MAX_WORKFLOW_EXPANDED_BYTES: usize = 4 * 1024 * 1024;
 const MAX_WORKFLOW_NESTING: usize = 64;
 const LARGEST_WORKFLOWS_READ: usize = 4;
+const MAX_READING_STEPS: usize = 10_000_000;
+const MARKS_AROUND_TEXT: usize = 64;
+const OPEN_LISTS_PER_STEP: usize = 8;
 const MAX_YAML_ERROR_CHARS: usize = 200;
 const TOO_MANY_VALUES: &str = "The file expands to more values than Scope reads.";
+const TOO_MUCH_WORK: &str = "The workflow files take too much work to read.";
 
 pub(crate) async fn read_github_check_catalog(
     state: &AppState,
@@ -135,7 +139,7 @@ fn parse_workflow(bytes: &[u8], read: &mut ExpandedSize) -> Result<WorkflowValue
         return Err(too_many_values());
     }
     let mut nodes = ExpandedNodes::default();
-    let counted = nodes.read_all(text);
+    let counted = nodes.read_all(text, MAX_READING_STEPS - read.steps);
     *read = read.plus(nodes.expanded());
     counted?;
     if !read.within_budget(LARGEST_WORKFLOWS_READ) {
@@ -153,6 +157,7 @@ struct ExpandedSize {
     nodes: usize,
     bytes: usize,
     nesting: usize,
+    steps: usize,
 }
 
 impl ExpandedSize {
@@ -160,15 +165,15 @@ impl ExpandedSize {
         Self {
             nodes: 1,
             bytes: text.len(),
-            nesting: 0,
+            ..Self::default()
         }
     }
 
     fn list() -> Self {
         Self {
             nodes: 1,
-            bytes: 0,
             nesting: 1,
+            ..Self::default()
         }
     }
 
@@ -185,6 +190,7 @@ impl ExpandedSize {
             nodes: self.nodes.saturating_add(other.nodes),
             bytes: self.bytes.saturating_add(other.bytes),
             nesting: self.nesting,
+            steps: self.steps + other.steps,
         }
     }
 
@@ -198,6 +204,55 @@ impl ExpandedSize {
     fn within_budget(self, files: usize) -> bool {
         self.nodes <= files * MAX_WORKFLOW_NODES
             && self.bytes <= files * MAX_WORKFLOW_EXPANDED_BYTES
+    }
+}
+
+struct ReadingWork {
+    left: Cell<usize>,
+    marks: Cell<usize>,
+    open_lists: Cell<usize>,
+    steps: Cell<usize>,
+}
+
+impl ReadingWork {
+    fn new(left: usize) -> Self {
+        Self {
+            left: Cell::new(left),
+            marks: Cell::new(0),
+            open_lists: Cell::new(0),
+            steps: Cell::new(0),
+        }
+    }
+
+    fn characters<'a>(&'a self, text: &'a str) -> impl Iterator<Item = char> + 'a {
+        text.chars()
+            .take_while(|character| !character.is_ascii_punctuation() || self.count(*character))
+    }
+
+    fn count(&self, mark: char) -> bool {
+        self.marks.update(|marks| marks + 1);
+        if matches!(mark, '[' | '{') {
+            self.open_lists.update(|lists| lists + 1);
+        }
+        let marks = if mark == ':' { self.marks.get() } else { 0 };
+        let steps = marks + self.open_lists.get() / OPEN_LISTS_PER_STEP;
+        self.steps.update(|earlier| earlier + steps);
+        self.steps.get() <= self.left.get()
+    }
+
+    fn finish(&self, event: Option<&Event>) -> Option<()> {
+        let marks_in_text = match event {
+            Some(Event::Scalar(text, ..)) => text.bytes().filter(u8::is_ascii_punctuation).count(),
+            _ => 0,
+        };
+        self.open_lists.set(0);
+        let marks = self.marks.take().saturating_sub(marks_in_text);
+        let steps = self.steps.take();
+        let left = self.left.get().checked_sub(steps);
+        if marks > MARKS_AROUND_TEXT {
+            self.left.set(left.unwrap_or(0));
+        }
+        left.map(|_| ())
     }
 }
 
@@ -218,10 +273,15 @@ impl ExpandedNodes {
         self.check_size()
     }
 
-    fn read_all(&mut self, text: &str) -> Result<(), WorkflowUnread> {
-        let mut parser = Parser::new_from_str(text);
+    fn read_all(&mut self, text: &str, steps: usize) -> Result<(), WorkflowUnread> {
+        let work = ReadingWork::new(steps);
+        let mut parser = Parser::new(work.characters(text));
         loop {
-            match parser.next_token().map_err(yaml_error)? {
+            let event = parser.next_token();
+            let finished = work.finish(event.as_ref().ok().map(|(event, _)| event));
+            self.total.steps = steps - work.left.get();
+            finished.ok_or_else(|| by_scope(TOO_MUCH_WORK))?;
+            match event.map_err(yaml_error)? {
                 (Event::StreamEnd, _) => return Ok(()),
                 (event, _) => self.read(event)?,
             }
@@ -405,6 +465,37 @@ mod tests {
                 2 * 99,
                 "{value}"
             );
+        }
+    }
+
+    #[test]
+    fn the_workflow_files_of_a_project_share_a_reading_limit() {
+        let steps = |text: &str| {
+            let mut read = ExpandedSize::default();
+            parse_workflow(text.as_bytes(), &mut read).unwrap();
+            read.steps
+        };
+        let jobs = |count: usize| format!("- [{}]\n", "{a: b}, ".repeat(40)).repeat(count);
+        assert!(steps(&jobs(1)) >= 40 * 40);
+        assert!(steps(&jobs(2)) - 2 * steps(&jobs(1)) < 50);
+        assert!(steps(&nested(MAX_WORKFLOW_NESTING, "a, a")) > steps(&nested(1, "a, a")));
+        let script = format!("run: |\n  {}\n", r#"{"a": [1]}, "#.repeat(40));
+        assert_eq!(steps(&script), 0);
+
+        let job = jobs(1);
+        let read_with = |steps| ReadingWork::new(steps).characters(&job).count();
+        assert_eq!(read_with(MAX_READING_STEPS), job.len());
+        assert!(read_with(steps(&job) / 10) < job.len());
+        let mut read = ExpandedSize {
+            steps: MAX_READING_STEPS - steps(&job),
+            ..ExpandedSize::default()
+        };
+        assert!(parse_workflow(job.as_bytes(), &mut read).is_ok());
+        read.steps = MAX_READING_STEPS - steps(&job) / 2;
+        for _ in 0..2 {
+            let refused = parse_workflow(job.as_bytes(), &mut read);
+            assert_eq!(refused, Err(by_scope(TOO_MUCH_WORK)));
+            assert_eq!(read.steps, MAX_READING_STEPS);
         }
     }
 

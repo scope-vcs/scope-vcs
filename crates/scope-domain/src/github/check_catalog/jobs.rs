@@ -224,9 +224,14 @@ fn combinations(matrix: &WorkflowValue, budget: &mut CheckBudget) -> Option<Vec<
             )?;
             let excluded_pairs = excluded.iter().map(|entry| entry.len() + 1).sum::<usize>();
             let combination_steps = dimensions.len() + combination_bytes / BYTES_READ_PER_STEP;
+            let most_combinations = dimensions
+                .iter()
+                .map(|(_, values)| values.len().max(1))
+                .fold(1, usize::saturating_mul);
             budget.spend_work(
                 (dimensions.len() + excluded_pairs)
-                    .saturating_mul(combination_steps * GITHUB_MATRIX_JOB_LIMIT),
+                    .saturating_mul(combination_steps)
+                    .saturating_mul(most_combinations),
             )?;
             let product =
                 dimensions
@@ -319,8 +324,8 @@ fn check_name(
 #[cfg(test)]
 mod tests {
     use super::super::{
-        GITHUB_CHECKS_NOT_LISTED_MESSAGE, GitHubCheckRuns, Summarized, summarize_workflow,
-        triggers::ScopePushes,
+        GITHUB_BRANCH_FILTER_TOO_LONG_MESSAGE, GITHUB_CHECKS_NOT_LISTED_MESSAGE, GitHubCheckRuns,
+        Summarized, summarize_workflow, triggers::ScopePushes,
     };
     use super::*;
 
@@ -424,7 +429,7 @@ mod tests {
         let pushes = ScopePushes {
             request_branch: "scope/requests/a".to_string(),
             base_branch: "main".to_string(),
-            opens_pull_requests: false,
+            opens_pull_requests: true,
         };
         summarize_workflow(&files[0], true, &pushes, files, budget).unwrap()
     }
@@ -436,12 +441,16 @@ mod tests {
     }
 
     fn matrix(axes: usize, exclude: usize) -> WorkflowValue {
-        let excluded = mapping(vec![("axis0", text("b"))]);
+        let excluded = mapping(vec![("axis0", text("e"))]);
         let exclude = (
             "exclude".to_string(),
             WorkflowValue::Sequence(vec![excluded; exclude]),
         );
-        let axes = (0..axes).map(|index| (format!("axis{index}"), axis(&["a"])));
+        let axes = (0..axes).map(|index| {
+            let values = ["a", "b", "c", "d"];
+            let count = if index == 0 { values.len() } else { 1 };
+            (format!("axis{index}"), axis(&values[..count]))
+        });
         mapping(vec![("matrix", mapping(axes.chain([exclude]).collect()))])
     }
 
@@ -462,24 +471,56 @@ mod tests {
             let strategy = ("strategy", matrix(axes, exclude));
             steps(&[one_job(vec![("name", text(name)), strategy])])
         };
-        let per_axis = GITHUB_MATRIX_JOB_LIMIT;
-        assert!(with_matrix("a", 40, 0) >= 40 * 40 * per_axis);
-        assert!(with_matrix("a", 1, 400) >= with_matrix("a", 1, 0) + 400 * per_axis);
+        let combinations = 4;
+        assert!(with_matrix("a", 40, 0) >= 40 * 40 * combinations);
+        let excluding = with_matrix("a", 1, 400) - with_matrix("a", 1, 0);
+        assert!((400 * combinations..=800 * combinations).contains(&excluding));
+        for decimal in [-5e-324, -f64::MIN_POSITIVE, f64::MIN] {
+            let decimal = WorkflowValue::Real(decimal);
+            let written = decimal.scalar_text().unwrap().len();
+            assert!(decimal.reading_steps() >= written / BYTES_READ_PER_STEP);
+        }
         let named = |times: usize| "${{ matrix.axis0 }}".repeat(times);
         assert!(with_matrix(&named(101), 40, 0) >= with_matrix(&named(1), 40, 0) + 100 * 40);
         let spaced = |spaces| format!("${{{{{}matrix.axis0}}}}", " ".repeat(spaces));
         assert!(with_matrix(&spaced(1_600), 1, 0) >= with_matrix(&spaced(0), 1, 0) + 100);
 
-        let filter = |length: usize| {
+        let filter = |kind: &str, length: usize| {
             let on = mapping(vec![(
                 "push",
-                mapping(vec![("branches", text(&"*".repeat(length)))]),
+                mapping(vec![(kind, text(&"*".repeat(length)))]),
             )]);
             workflow("a", on, WorkflowValue::Null)
         };
-        assert!(steps(&[filter(1_000)]) >= 1_000 * 8);
-        let mut budget = CheckBudget::default();
-        assert!(!listed(&[filter(1_001)], &mut budget).complete);
+        assert!(steps(&[filter("branches", 1_000)]) >= 1_000 * 8);
+        assert!(steps(&[filter("branches-ignore", 1_000)]) >= 1_000 * 8);
+    }
+
+    #[test]
+    fn a_branch_filter_too_long_to_read_leaves_the_rest_of_the_list_alone() {
+        let filtered = |event: &str| {
+            let long = mapping(vec![("branches", text(&"a".repeat(1_001)))]);
+            let mut on = vec![("push", WorkflowValue::Null)];
+            on.retain(|(other, _)| *other != event);
+            on.push((event, long));
+            workflow(
+                "a",
+                mapping(on),
+                mapping(vec![("test", mapping::<&str>(vec![]))]),
+            )
+        };
+        let too_long = GitHubCheckRuns::Maybe(GITHUB_BRANCH_FILTER_TOO_LONG_MESSAGE.to_string());
+        for (event, runs) in [
+            ("push", too_long.clone()),
+            ("pull_request", too_long),
+            ("workflow_run", GitHubCheckRuns::Yes),
+        ] {
+            let mut budget = CheckBudget::default();
+            let list = listed(&[filtered(event)], &mut budget);
+            assert_eq!((list.complete, list.workflow.runs), (true, runs));
+            assert_eq!(list.checks.len(), 1);
+            assert!(CATALOG_WORK_LIMIT - budget.work < 100);
+        }
     }
 
     #[test]
@@ -500,7 +541,7 @@ mod tests {
             (
                 vec![job()],
                 CheckBudget {
-                    work: 100,
+                    work: 10,
                     ..whole()
                 },
             ),
@@ -552,7 +593,7 @@ mod tests {
     fn nothing_more_is_listed_once_the_work_is_spent() {
         let files = [one_job(vec![("strategy", matrix(2, 0))])];
         let mut budget = CheckBudget {
-            work: 100,
+            work: 10,
             ..CheckBudget::default()
         };
         assert!(!listed(&files, &mut budget).complete);

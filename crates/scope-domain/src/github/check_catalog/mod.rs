@@ -19,10 +19,13 @@ pub const GITHUB_STACKED_PULL_REQUESTS_MESSAGE: &str =
     "Runs only for stacked requests, not requests based on main.";
 
 pub const GITHUB_CHECKS_NOT_LISTED_MESSAGE: &str = "Scope could not list all of its checks, because the workflow files on main take too much work to read.";
+pub const GITHUB_BRANCH_FILTER_TOO_LONG_MESSAGE: &str =
+    "Has a branch filter that is longer than Scope reads.";
 
 const REPRESENTATIVE_REQUEST_ID: &str = "req_00000000000000000000000000000000";
 
 const BYTES_READ_PER_STEP: usize = 16;
+const LONGEST_DECIMAL_BYTES: usize = 336;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum WorkflowValue {
@@ -79,7 +82,8 @@ impl WorkflowValue {
 
     fn reading_steps(&self) -> usize {
         1 + match self {
-            Self::Null | Self::Bool(_) | Self::Integer(_) | Self::Real(_) => 0,
+            Self::Null | Self::Bool(_) | Self::Integer(_) => 0,
+            Self::Real(_) => LONGEST_DECIMAL_BYTES / BYTES_READ_PER_STEP,
             Self::String(text) => text.len() / BYTES_READ_PER_STEP,
             Self::Sequence(items) => items.iter().map(Self::reading_steps).sum(),
             Self::Mapping(entries) => entries
@@ -298,13 +302,15 @@ fn summarize_workflow(
         .and_then(WorkflowValue::scalar_text)
         .unwrap_or_else(|| file_name.clone());
     let texts = events.iter().map(|(event, _)| event.len()).sum::<usize>() + name.len();
-    if budget.spend_name(texts).is_none() || budget.spend_work(triggers::steps(&events)).is_none() {
+    let filter_steps = pushes.filter_steps(&events);
+    if budget.spend_name(texts).is_none() || budget.spend_work(filter_steps.unwrap_or(0)).is_none()
+    {
         return Some(unread(not_listed(), false));
     }
-    let runs = if active {
-        pushes.verdict(&events)
-    } else {
-        GitHubCheckRuns::No(GITHUB_WORKFLOW_DISABLED_MESSAGE.to_string())
+    let runs = match filter_steps {
+        _ if !active => GitHubCheckRuns::No(GITHUB_WORKFLOW_DISABLED_MESSAGE.to_string()),
+        Some(_) => pushes.verdict(&events),
+        None => GitHubCheckRuns::Maybe(GITHUB_BRANCH_FILTER_TOO_LONG_MESSAGE.to_string()),
     };
     let workflow_jobs = jobs::workflow_jobs(document, &file.path, files, budget);
     let runs = if workflow_jobs.complete || matches!(runs, GitHubCheckRuns::No(_)) {
