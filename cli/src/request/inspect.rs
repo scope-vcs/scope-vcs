@@ -6,7 +6,10 @@ use args::{RequestCheckoutArgs, RequestCiArgs, RequestDiffArgs};
 use scope_api_contract::{
     CommitFileResponse, RequestRevisionInspectionState, ReviewFileDiffResponse,
 };
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 pub(super) fn checkout_request(
     git_repo: &GitRepo,
@@ -366,14 +369,26 @@ pub(super) fn request_ci(
     } else {
         crate::api::request_checks(api, target)?
     };
+    let (checks, unfinished) = match args.wait {
+        Some(seconds) => {
+            checks_wait::wait_for_ci(checks, Duration::from_secs(seconds), Instant::now(), || {
+                crate::api::request_checks(api, target)
+            })?
+        }
+        None => (checks, None),
+    };
     let lines =
         super::render::request_checks_lines(&checks, detail.request.permissions.can_push_branch);
-    Ok(RequestCommandOutcome::new(
+    let outcome = RequestCommandOutcome::new(
         "request.ci",
         ChecksResult {
             repo: context.repo,
             checks,
         },
         lines,
-    ))
+    );
+    Ok(match unfinished {
+        Some(error) => outcome.then_fail(error),
+        None => outcome,
+    })
 }

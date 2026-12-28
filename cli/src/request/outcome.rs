@@ -20,6 +20,15 @@ impl RequestCommandOutcome {
         }
     }
 
+    pub(super) fn then_fail(self, error: crate::error::CliError) -> Self {
+        Self {
+            render: Box::new(move || {
+                self.render()?;
+                Err(error.into())
+            }),
+        }
+    }
+
     pub fn render(self) -> anyhow::Result<()> {
         (self.render)()
     }
