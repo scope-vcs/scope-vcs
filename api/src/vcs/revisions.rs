@@ -280,24 +280,32 @@ pub(super) async fn line_counts(
         .map(|entry| entry.object_id)
         .collect();
     let blobs = storage::load_blobs(state, repo, ids, uploaded, MAX_COUNTED_BYTES).await?;
-    let bytes = |entry: &Option<ZoneEntry>| match entry {
-        Some(entry) => blobs.get(&entry.object_id).map(Vec::as_slice),
-        None => Some(&[][..]),
-    };
-    Ok(changes
+    let sides = changes
         .iter()
-        .map(|change| match (bytes(&change.old), bytes(&change.new)) {
-            (Some(old), Some(new)) => {
-                line_changes(old, new).map_or(FileLineChanges::Binary, |(additions, deletions)| {
-                    FileLineChanges::Text {
+        .map(|change| {
+            [&change.old, &change.new].map(|side| side.as_ref().map(|entry| entry.object_id))
+        })
+        .collect::<Vec<_>>();
+    storage::blocking("count changed lines", move || {
+        let bytes = |side: Option<ObjectId>| match side {
+            Some(id) => blobs.get(&id).map(Vec::as_slice),
+            None => Some(&[][..]),
+        };
+        sides
+            .into_iter()
+            .map(|[old, new]| match (bytes(old), bytes(new)) {
+                (Some(old), Some(new)) => line_changes(old, new).map_or(
+                    FileLineChanges::Binary,
+                    |(additions, deletions)| FileLineChanges::Text {
                         additions,
                         deletions,
-                    }
-                })
-            }
-            _ => FileLineChanges::Binary,
-        })
-        .collect())
+                    },
+                ),
+                _ => FileLineChanges::Binary,
+            })
+            .collect()
+    })
+    .await
 }
 
 pub(super) async fn diff_stat(

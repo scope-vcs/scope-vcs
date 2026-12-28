@@ -1,3 +1,4 @@
+use crate::repetitive_diff::repetitive_hunks;
 use imara_diff::{Algorithm, Diff, InternedInput};
 
 pub const UNIFIED_DIFF_CONTEXT_LINES: u32 = 4;
@@ -41,9 +42,12 @@ pub fn unified_diff(path: &str, old: Option<&str>, new: Option<&str>, context: u
     ));
 
     let input = InternedInput::new(before, after);
-    let mut diff = Diff::compute(Algorithm::Myers, &input);
-    diff.postprocess_lines(&input);
-    let hunks = diff.hunks().collect::<Vec<_>>();
+    let hunks = repetitive_hunks(&input.before, &input.after, input.interner.num_tokens())
+        .unwrap_or_else(|| {
+            let mut diff = Diff::compute(Algorithm::Myers, &input);
+            diff.postprocess_lines(&input);
+            diff.hunks().collect()
+        });
     let old_lines = input.before.len() as u32;
     let line = |tokens: &[imara_diff::Token], index: u32| input.interner[tokens[index as usize]];
 

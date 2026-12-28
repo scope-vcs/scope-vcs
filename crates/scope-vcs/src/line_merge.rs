@@ -1,3 +1,4 @@
+use crate::repetitive_diff::repetitive_hunks;
 use imara_diff::{Algorithm, Diff, Hunk, Interner, Token, TokenSource};
 use std::ops::Range;
 
@@ -8,6 +9,7 @@ pub(crate) enum LineMerge {
 }
 
 const BINARY_SNIFF_BYTES: usize = 8000;
+const MAX_HISTOGRAM_LINES: usize = 3_000;
 
 pub(crate) fn looks_binary(bytes: &[u8]) -> bool {
     bytes[..bytes.len().min(BINARY_SNIFF_BYTES)].contains(&0)
@@ -17,9 +19,9 @@ fn intern_lines<'a>(interner: &mut Interner<&'a [u8]>, bytes: &'a [u8]) -> Vec<T
     bytes.tokenize().map(|line| interner.intern(line)).collect()
 }
 
-fn hunks(before: &[Token], after: &[Token], num_tokens: u32) -> Vec<Hunk> {
+fn hunks(algorithm: Algorithm, before: &[Token], after: &[Token], num_tokens: u32) -> Vec<Hunk> {
     let mut diff = Diff::default();
-    diff.compute_with(Algorithm::Histogram, before, after, num_tokens);
+    diff.compute_with(algorithm, before, after, num_tokens);
     diff.hunks().collect()
 }
 
@@ -51,8 +53,15 @@ pub fn line_changes(before: &[u8], after: &[u8]) -> Option<(u64, u64)> {
     let mut interner = Interner::new(before.len() / 32 + after.len() / 32 + 16);
     let before_tokens = intern_lines(&mut interner, before);
     let after_tokens = intern_lines(&mut interner, after);
+    let num_tokens = interner.num_tokens();
+    let algorithm = if before_tokens.len().max(after_tokens.len()) > MAX_HISTOGRAM_LINES {
+        Algorithm::Myers
+    } else {
+        Algorithm::Histogram
+    };
     Some(
-        hunks(&before_tokens, &after_tokens, interner.num_tokens())
+        repetitive_hunks(&before_tokens, &after_tokens, num_tokens)
+            .unwrap_or_else(|| hunks(algorithm, &before_tokens, &after_tokens, num_tokens))
             .iter()
             .fold((0, 0), |(additions, deletions), hunk| {
                 (
@@ -69,8 +78,13 @@ pub(crate) fn merge_lines(base: &[u8], ours: &[u8], theirs: &[u8]) -> LineMerge 
     let ours_tokens = intern_lines(&mut interner, ours);
     let theirs_tokens = intern_lines(&mut interner, theirs);
     let num_tokens = interner.num_tokens();
-    let ours_hunks = hunks(&base_tokens, &ours_tokens, num_tokens);
-    let theirs_hunks = hunks(&base_tokens, &theirs_tokens, num_tokens);
+    let ours_hunks = hunks(Algorithm::Histogram, &base_tokens, &ours_tokens, num_tokens);
+    let theirs_hunks = hunks(
+        Algorithm::Histogram,
+        &base_tokens,
+        &theirs_tokens,
+        num_tokens,
+    );
 
     let mut merged: Vec<Token> = Vec::with_capacity(base_tokens.len().max(ours_tokens.len()));
     let (mut next_ours, mut next_theirs, mut base_pos) = (0, 0, 0_u32);

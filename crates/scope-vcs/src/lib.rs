@@ -14,6 +14,7 @@ mod merge;
 mod oid;
 mod open_pages;
 mod policy;
+mod repetitive_diff;
 mod slab;
 mod slab_format;
 mod slab_reader;

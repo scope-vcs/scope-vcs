@@ -60,5 +60,5 @@ pub(crate) async fn get_history_entry_file_diff(
     }
     let path = repo_scope_path(&input.path)?;
     let diff = web::history_file_diff(&state, &repo, &entry_id, &path).await?;
-    Ok(Json(formatted_file_diff(diff, input.format)))
+    Ok(Json(formatted_file_diff(diff, input.format).await?))
 }
