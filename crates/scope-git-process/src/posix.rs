@@ -19,9 +19,17 @@ pub(crate) fn limit_file_size(command: &mut Command, max_bytes: u64) {
 
 #[cfg(target_os = "linux")]
 pub(crate) fn limit_memory(process_id: libc::pid_t, max_bytes: u64) -> io::Result<()> {
+    let mut current = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    let unchanged = std::ptr::null();
+    if unsafe { libc::prlimit(process_id, libc::RLIMIT_DATA, unchanged, &mut current) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
     let limit = libc::rlimit {
-        rlim_cur: max_bytes,
-        rlim_max: max_bytes,
+        rlim_cur: max_bytes.min(current.rlim_cur),
+        rlim_max: max_bytes.min(current.rlim_max),
     };
     let previous = std::ptr::null_mut();
     if unsafe { libc::prlimit(process_id, libc::RLIMIT_DATA, &limit, previous) } == -1 {

@@ -1,6 +1,8 @@
 use super::{
     command::git_is_ancestor,
-    native_push::{bounded, compared, read_files, succeeded, text, too_many_files},
+    native_push::{
+        MAX_DIFF_MEMORY_BYTES, bounded, compared, read_files, succeeded, text, too_many_files,
+    },
 };
 use crate::{
     error::ApiError,
@@ -10,7 +12,6 @@ use scope_domain::github::main_sync::GITHUB_MERGE_TOO_LARGE_MESSAGE;
 use std::{collections::BTreeSet, path::Path, time::Duration};
 
 const MAX_LISTING_BYTES: usize = 16 * 1024 * 1024;
-const MAX_LISTING_MEMORY_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_MERGE_MEMORY_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 pub(crate) struct GitHubCommit {
@@ -76,7 +77,7 @@ impl GitHubMainRepo<'_> {
             old,
             new,
         ];
-        let limits = (MAX_LISTING_BYTES, MAX_LISTING_MEMORY_BYTES);
+        let limits = (MAX_LISTING_BYTES, MAX_DIFF_MEMORY_BYTES);
         let changed = compared(self.path, &args, limits, self.timeout, too_many_files)?;
         Ok(succeeded(changed)?
             .split(|byte| *byte == 0)

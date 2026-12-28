@@ -17,17 +17,12 @@ pub(in crate::git) fn compared(
     let limits = ProcessLimits::new(timeout)
         .with_max_stdout_bytes(max_stdout)
         .with_max_memory_bytes(max_memory);
-    let output = git_process_output(git(repo).args(args), None, limits).map_err(|error| {
+    git_process_output(git(repo).args(args), None, limits).map_err(|error| {
         if error.kind != ErrorKind::PayloadTooLarge {
             return error;
         }
         refusal()
-    })?;
-    let failure = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
-    if !output.status.success() && failure.contains("out of memory") {
-        return Err(refusal());
-    }
-    Ok(output)
+    })
 }
 
 pub(in crate::git) fn too_many_files() -> ApiError {
@@ -38,9 +33,15 @@ pub(in crate::git) fn too_many_files() -> ApiError {
 mod tests {
     use super::*;
     use crate::git::{
-        command::init_bare,
-        native_push::{MAX_OID_BYTES, bounded, commit_message, read_files, succeeded, text},
+        command::{git_is_ancestor, init_bare},
+        github_main::GitHubMainRepo,
+        native_push::{
+            MAX_OID_BYTES, bounded, commit_message, ensure_complete, keeps_tree, merge_base,
+            read_files, succeeded, text,
+        },
     };
+    use flate2::{Compression, write::ZlibEncoder};
+    use std::io::Write as _;
 
     const LIMIT: Duration = Duration::from_secs(30);
 
@@ -110,6 +111,43 @@ mod tests {
             compare(&large, 32 * MEBIBYTE),
             Err(ErrorKind::PayloadTooLarge)
         );
+    }
+
+    #[test]
+    fn a_history_that_needs_too_much_memory_is_never_taken_for_an_answer() {
+        let folder = tempfile::tempdir().unwrap();
+        let repo = folder.path();
+        init_bare(repo, LIMIT).unwrap();
+        let who = "scope <scope@example.com> 1 +0000";
+        let tree = written(repo, &["mktree"], String::new());
+        let object = format!("tree {tree}\nauthor {who}\ncommitter {who}\n\nhello\n");
+        let known = written(
+            repo,
+            &["hash-object", "-t", "commit", "-w", "--stdin"],
+            object,
+        );
+        let mut large = ZlibEncoder::new(Vec::new(), Compression::fast());
+        writeln!(large, "commit {}\0tree {tree}", 1_u64 << 47).unwrap();
+        let shared = repo.join("objects").join("11");
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::write(shared.join("1".repeat(38)), large.finish().unwrap()).unwrap();
+        let large = "1".repeat(40);
+        let github = GitHubMainRepo {
+            path: repo,
+            timeout: LIMIT,
+        };
+        let refused = [
+            git_is_ancestor(repo, &known, &large, "check").map(drop),
+            merge_base(repo, &known, &large, LIMIT).map(drop),
+            keeps_tree(repo, &known, (&known, &large), LIMIT).map(drop),
+            ensure_complete(repo, &large, LIMIT),
+            commit_message(repo, &large, LIMIT).map(drop),
+            github.keeps(&large, Some(&known)).map(drop),
+            github.commit(&large).map(drop),
+        ];
+        for refused in refused {
+            assert_eq!(refused.unwrap_err().kind, ErrorKind::PayloadTooLarge);
+        }
     }
 
     #[test]
