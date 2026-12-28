@@ -113,6 +113,23 @@ pub(super) fn receive_pack_listing(
     Ok(body)
 }
 
+const LARGEST_OBJECT_IN_MEMORY: &str = "513m";
+const MAX_UNPACK_MEMORY_KIB: u64 = 1280 * 1024;
+
+pub(super) enum ReceivedPack {
+    Answered(CgiResponse),
+    TooLarge,
+    OutOfMemory,
+    Abandoned,
+}
+
+fn git_with_memory(max_kib: u64) -> Command {
+    let mut command = Command::new("sh");
+    let limited = format!(r#"ulimit -d {max_kib}; exec git "$@""#);
+    command.args(["-c", &limited, "--"]);
+    command
+}
+
 pub(super) struct ReceivePackRun<'a> {
     pub(super) staging_repo: &'a FsPath,
     pub(super) content_length: Option<u64>,
@@ -120,13 +137,14 @@ pub(super) struct ReceivePackRun<'a> {
     pub(super) content_type: Option<String>,
     pub(super) remote_user: &'a str,
     pub(super) accepts_shallow: bool,
+    pub(super) one_thread: bool,
 }
 
 pub(super) async fn receive_pack(
     state: &AppState,
     run: ReceivePackRun<'_>,
     body: Body,
-) -> Result<Option<CgiResponse>, ApiError> {
+) -> Result<ReceivedPack, ApiError> {
     let clock = state.runtime_budgets.git_transfer_limits().start();
     let ReceivePackRun {
         staging_repo,
@@ -135,6 +153,7 @@ pub(super) async fn receive_pack(
         content_type,
         remote_user,
         accepts_shallow,
+        one_thread,
     } = run;
     let receive_started = Instant::now();
     if content_length.is_some_and(|length| length > max_bytes as u64) {
@@ -143,12 +162,16 @@ pub(super) async fn receive_pack(
         ));
     }
     let (staging_parent, repo_name) = cgi_repo(staging_repo)?;
-    let mut command = tokio::process::Command::new("git");
+    let mut command = tokio::process::Command::from(git_with_memory(MAX_UNPACK_MEMORY_KIB));
     if accepts_shallow {
         command.args(["-c", "receive.shallowUpdate=true"]);
     }
+    if one_thread {
+        command.args(["-c", "pack.threads=1"]);
+    }
     command
         .arg("http-backend")
+        .env("GIT_ALLOC_LIMIT", LARGEST_OBJECT_IN_MEMORY)
         .env("GIT_PROJECT_ROOT", staging_parent)
         .env("GIT_HTTP_EXPORT_ALL", "1")
         .env("REQUEST_METHOD", "POST")
@@ -237,21 +260,41 @@ pub(super) async fn receive_pack(
     };
     process_group.disarm();
     record_git_exit(&git_span, output.status);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stderr.contains("died of signal 9") {
+        return Err(ApiError::infrastructure_unavailable(
+            "Git was killed while it unpacked a push",
+        ));
+    }
+    if stderr.contains("over limit") {
+        tracing::warn!(
+            request_bytes,
+            "refused a push that unpacks to a very large file"
+        );
+        return Ok(ReceivedPack::TooLarge);
+    }
+    if stderr.to_ascii_lowercase().contains("out of memory") {
+        tracing::warn!(
+            request_bytes,
+            one_thread,
+            "Git ran out of memory for a push"
+        );
+        return Ok(ReceivedPack::OutOfMemory);
+    }
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
         let failure = format!("git http-backend failed: {}", stderr.trim());
         if output.status.code().is_none() {
             return Err(ApiError::infrastructure_unavailable(failure));
         }
         tracing::warn!(failure, "Git gave up on a push without a report");
-        return Ok(None);
+        return Ok(ReceivedPack::Abandoned);
     }
     tracing::info!(
         request_bytes,
         receive_ms = receive_started.elapsed().as_millis(),
         "streamed Git receive-pack body"
     );
-    CgiResponse::parse(output.stdout).map(Some)
+    CgiResponse::parse(output.stdout).map(ReceivedPack::Answered)
 }
 
 async fn read_git_pipe(mut pipe: impl tokio::io::AsyncRead + Unpin) -> std::io::Result<Vec<u8>> {
@@ -412,6 +455,18 @@ mod process_tests {
     use super::*;
     use std::fs;
     use tokio::io::{AsyncBufReadExt, BufReader};
+
+    #[test]
+    fn a_memory_limit_reaches_the_programs_git_starts() {
+        let hash_in_a_child = |max_kib: u64| {
+            let hashed = "alias.child=!head -c 32000000 /dev/zero | git hash-object --stdin";
+            let mut command = git_with_memory(max_kib);
+            command.args(["-c", hashed, "child"]).output().unwrap()
+        };
+        assert!(hash_in_a_child(128 * 1024).status.success());
+        let stopped = hash_in_a_child(16 * 1024);
+        assert!(String::from_utf8_lossy(&stopped.stderr).contains("ut of memory"));
+    }
 
     #[tokio::test]
     async fn terminating_git_child_reaps_child_and_kills_its_process_group() {

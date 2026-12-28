@@ -168,7 +168,7 @@ pub(crate) fn init_bare(repo: &FsPath, timeout: Duration) -> Result<(), ApiError
         .open(repo.join("config"))
         .map_err(ApiError::internal)?;
     config
-        .write_all(b"[core]\n\tfsync = none\n")
+        .write_all(b"[core]\n\tfsync = none\n\tbigFileThreshold = 64m\n")
         .map_err(ApiError::internal)
 }
 
@@ -310,6 +310,37 @@ mod tests {
                 .starts_with("checking ancestry:")
         );
         std::fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[test]
+    fn large_files_pass_through_a_repository_without_being_held_in_memory() {
+        const FILE_BYTES: u64 = 65 * 1024 * 1024;
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("large");
+        fs::File::create(&file)
+            .and_then(|file| file.set_len(FILE_BYTES))
+            .unwrap();
+        let with_little_memory = |repo: &FsPath, args: &[&str], input: Vec<u8>| {
+            let mut command = git_repo_command(Some(repo), args);
+            command.env("GIT_ALLOC_LIMIT", "32m");
+            let timeout = Duration::from_secs(60);
+            git_command_output_with_timeout(&mut command, Some(input), timeout).unwrap()
+        };
+        let sender = folder.path().join("sender");
+        init_bare(&sender, Duration::from_secs(60)).unwrap();
+        let write = ["hash-object", "-w", file.to_str().unwrap()];
+        let oid = with_little_memory(&sender, &write, Vec::new());
+        let pack = with_little_memory(&sender, &["pack-objects", "--stdout", "-q"], oid.clone());
+        for (name, unpack) in [
+            ("loose", &["unpack-objects", "-q"]),
+            ("packed", &["index-pack", "--stdin"]),
+        ] {
+            let receiver = folder.path().join(name);
+            init_bare(&receiver, Duration::from_secs(60)).unwrap();
+            with_little_memory(&receiver, unpack, pack.clone());
+            let read = with_little_memory(&receiver, &["cat-file", "--batch"], oid.clone());
+            assert!(read.len() as u64 > FILE_BYTES, "{name}");
+        }
     }
 
     fn temp_repo(label: &str) -> PathBuf {

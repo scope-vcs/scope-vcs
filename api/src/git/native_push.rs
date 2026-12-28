@@ -294,9 +294,9 @@ pub(super) struct GitReport {
 }
 
 impl GitReport {
-    pub(super) fn abandoned() -> Self {
+    pub(super) fn abandoned(unpack: &str) -> Self {
         Self {
-            unpack: "Git could not read the upload".to_string(),
+            unpack: unpack.to_string(),
             refs: BTreeMap::new(),
         }
     }
