@@ -115,6 +115,11 @@ pub(super) fn receive_pack_listing(
 
 const LARGEST_OBJECT_IN_MEMORY: &str = "513m";
 const MAX_UNPACK_MEMORY_KIB: u64 = 1280 * 1024;
+const FIRST_TRY_MEMORY_KIB: u64 = if cfg!(test) {
+    16 * 1024
+} else {
+    MAX_UNPACK_MEMORY_KIB
+};
 
 pub(super) enum ReceivedPack {
     Answered(CgiResponse),
@@ -162,7 +167,11 @@ pub(super) async fn receive_pack(
         ));
     }
     let (staging_parent, repo_name) = cgi_repo(staging_repo)?;
-    let mut command = tokio::process::Command::from(git_with_memory(MAX_UNPACK_MEMORY_KIB));
+    let max_memory_kib = match one_thread {
+        true => MAX_UNPACK_MEMORY_KIB,
+        false => FIRST_TRY_MEMORY_KIB,
+    };
+    let mut command = tokio::process::Command::from(git_with_memory(max_memory_kib));
     if accepts_shallow {
         command.args(["-c", "receive.shallowUpdate=true"]);
     }
@@ -193,7 +202,7 @@ pub(super) async fn receive_pack(
     let git_span = prepare_git_subprocess(command.as_std_mut())?;
     let mut child = command.spawn().map_err(ApiError::internal)?;
     let mut process_group = GitProcessGroupGuard::new(child.id());
-    let Some(mut stdin) = child.stdin.take() else {
+    let Some(stdin) = child.stdin.take() else {
         terminate_and_reap_git_child(&mut child, &mut process_group).await;
         return Err(ApiError::internal_message(
             "opening git http-backend stdin failed",
@@ -217,6 +226,7 @@ pub(super) async fn receive_pack(
     let writer = async move {
         let mut stream = body.into_data_stream();
         let mut written = 0usize;
+        let mut stdin = Some(stdin);
         while let Some(chunk) = clock.next_upload_chunk(&mut stream).await? {
             let chunk = chunk.map_err(ApiError::bad_request)?;
             written = written
@@ -227,9 +237,18 @@ pub(super) async fn receive_pack(
                     "git receive-pack body is too large",
                 ));
             }
-            stdin.write_all(&chunk).await.map_err(ApiError::internal)?;
+            if let Some(open) = &mut stdin
+                && let Err(error) = open.write_all(&chunk).await
+            {
+                if error.kind() != std::io::ErrorKind::BrokenPipe {
+                    return Err(ApiError::internal(error));
+                }
+                stdin = None;
+            }
         }
-        stdin.shutdown().await.map_err(ApiError::internal)?;
+        if let Some(mut open) = stdin {
+            open.shutdown().await.map_err(ApiError::internal)?;
+        }
         Ok::<usize, ApiError>(written)
     };
     let transfer = async {
