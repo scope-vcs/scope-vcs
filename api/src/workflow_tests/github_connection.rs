@@ -135,6 +135,11 @@ async fn a_maintainer_connects_through_github_setup() {
     );
 
     connect(&state, &member, grant).await;
+    let app = state.github_app().unwrap();
+    for _ in 0..2 {
+        let read = app.repository(INSTALLATION_ID, GITHUB_REPOSITORY_ID).await;
+        assert_eq!(read.unwrap().unwrap().id, GITHUB_REPOSITORY_ID);
+    }
     assert_eq!(fake.token_mints.load(Ordering::SeqCst), 1);
 }
 

@@ -1,6 +1,9 @@
-use super::super::fake_github::{GOOD_CODE, github_api, github_state, user_repository};
+use super::super::fake_github::{
+    ChangeOnGitHub, GOOD_CODE, github_api, github_repository, github_state, user_repository,
+};
 use super::super::native_vcs::requests::repo_uri;
 use super::*;
+use axum::{Json, response::IntoResponse};
 use serde_json::{Value, json};
 
 const IMPORTED: &str = "/v1/repos/owner/imported";
@@ -21,7 +24,7 @@ fn commit(fake: &FakeGitHub, github: &tempfile::TempDir, path: &str) -> String {
     git_head_oid(github.path())
 }
 
-async fn grant(state: &AppState) -> Value {
+async fn setup_state(state: &AppState) -> String {
     let authorize = "/v1/github/import/authorize";
     let started = state
         .post(authorize, &bearer_header(), json!({}))
@@ -29,7 +32,11 @@ async fn grant(state: &AppState) -> Value {
         .await;
     let url = url::Url::parse(started["authorize_url"].as_str().unwrap()).unwrap();
     let (_, setup_state) = url.query_pairs().find(|(name, _)| name == "state").unwrap();
-    let body = json!({ "state": setup_state, "code": GOOD_CODE });
+    setup_state.into_owned()
+}
+
+async fn grant(state: &AppState) -> Value {
+    let body = json!({ "state": setup_state(state).await, "code": GOOD_CODE });
     state
         .post("/v1/github/setup", &bearer_header(), body)
         .ok()
@@ -128,6 +135,144 @@ async fn importing_a_github_repository_creates_a_synced_private_one_or_nothing()
     let other = bearer_header_for("user_outsider", "outsider@example.test");
     let hidden = state.request("GET", IMPORTED, &other, None).await;
     assert_eq!(hidden.status(), StatusCode::NOT_FOUND);
+}
+
+fn install(fake: &FakeGitHub, installation: u64, id: u64, full_name: &str) {
+    let mut installed = fake.installation_repositories.lock().unwrap();
+    installed.push((installation, github_repository(id, full_name)));
+}
+
+fn remove_from_installation(fake: &FakeGitHub) {
+    let mut installed = fake.installation_repositories.lock().unwrap();
+    installed.retain(|(_, repository)| repository["id"] != GITHUB_REPOSITORY_ID);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_import_needs_github_to_grant_that_very_repository_before_and_during_it() {
+    let (state, fake) = github_state().await;
+    let import = import(&grant(&state).await, GITHUB_REPOSITORY_ID, true);
+    let turn = |state| {
+        move |fake: &FakeGitHub| {
+            let mut states = fake.installation_states.lock().unwrap();
+            states.insert(INSTALLATION_ID, state);
+        }
+    };
+    let changes: [(ChangeOnGitHub, StatusCode); 5] = [
+        (Box::new(remove_from_installation), StatusCode::FORBIDDEN),
+        (
+            Box::new(|fake| {
+                remove_from_installation(fake);
+                install(fake, INSTALLATION_ID, 77, GITHUB_FULL_NAME);
+            }),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            Box::new(|fake| {
+                remove_from_installation(fake);
+                install(fake, 8, GITHUB_REPOSITORY_ID, "new-owner/checks");
+            }),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            Box::new(turn(InstallationState::Uninstalled)),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            Box::new(turn(InstallationState::Suspended)),
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+    ];
+    for (change, refusal_once_changed) in changes {
+        *fake.after_limited_token.lock().unwrap() = Some(change);
+        send(&state, import.clone(), StatusCode::FORBIDDEN).await;
+        assert!(fake.after_limited_token.lock().unwrap().is_none());
+        assert_not_created(&state).await;
+        send(&state, import.clone(), refusal_once_changed).await;
+        assert_not_created(&state).await;
+        fake.installation_states.lock().unwrap().clear();
+        fake.installation_repositories.lock().unwrap().clear();
+        install(
+            &fake,
+            INSTALLATION_ID,
+            GITHUB_REPOSITORY_ID,
+            GITHUB_FULL_NAME,
+        );
+    }
+
+    let other = github_repository(77, GITHUB_FULL_NAME);
+    let token = json!({ "token": "limited", "expires_at": "2099-01-01T00:00:00Z" });
+    let listing = |repositories: Value| {
+        let mut answer = token.clone();
+        answer["repositories"] = repositories;
+        Json(answer).into_response()
+    };
+    let failing = |status: StatusCode| (status, Json(json!({ "message": "no" }))).into_response();
+    let right = || {
+        listing(json!([github_repository(
+            GITHUB_REPOSITORY_ID,
+            GITHUB_FULL_NAME
+        )]))
+    };
+    let answers = [
+        (listing(json!([other])), StatusCode::FORBIDDEN),
+        (listing(json!([])), StatusCode::FORBIDDEN),
+        (
+            failing(StatusCode::UNPROCESSABLE_ENTITY),
+            StatusCode::FORBIDDEN,
+        ),
+        (failing(StatusCode::NOT_FOUND), StatusCode::FORBIDDEN),
+        (
+            Json(token.clone()).into_response(),
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+        (
+            failing(StatusCode::FORBIDDEN),
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+        (
+            failing(StatusCode::BAD_GATEWAY),
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+    ];
+    for (answer, expected) in answers {
+        fake.limited_token_answers
+            .lock()
+            .unwrap()
+            .extend([right(), answer]);
+        send(&state, import.clone(), expected).await;
+        assert!(fake.limited_token_answers.lock().unwrap().is_empty());
+        assert_not_created(&state).await;
+    }
+
+    *fake.after_limited_token.lock().unwrap() = Some(Box::new(|fake| {
+        remove_from_installation(fake);
+        install(fake, INSTALLATION_ID, GITHUB_REPOSITORY_ID, "octo/renamed");
+    }));
+    send(&state, import, StatusCode::OK).await;
+    assert_eq!(fake.installation_list_reads.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn setup_lists_every_page_in_order_or_fails() {
+    let (state, fake) = github_state().await;
+    let names = (0..1_050).map(|index| format!("octo/project-{index}"));
+    let repositories = names
+        .clone()
+        .zip(1_000..)
+        .map(|(name, id)| (INSTALLATION_ID, user_repository(id, &name, true)));
+    *fake.user_repositories.lock().unwrap() = repositories.collect();
+    let listed = grant(&state).await["repositories"].clone();
+    let listed = listed.as_array().unwrap().iter();
+    let listed = listed.map(|repository| repository["full_name"].as_str().unwrap().to_string());
+    assert_eq!(
+        listed.collect::<Vec<_>>(),
+        names.take(1_000).collect::<Vec<_>>()
+    );
+
+    fake.failing_user_page.store(7, Ordering::SeqCst);
+    let body = json!({ "state": setup_state(&state).await, "code": GOOD_CODE });
+    let failed = state.post("/v1/github/setup", &bearer_header(), body).await;
+    assert_eq!(failed.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
