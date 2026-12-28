@@ -16,11 +16,11 @@ use scope_domain::{
     },
     requests::GitHubBranch,
 };
-use std::{cell::Cell, collections::HashMap};
+use std::{collections::HashMap, str::Chars};
 use yaml_rust2::{
     Yaml, YamlLoader,
     parser::{Event, Parser, Tag},
-    scanner::ScanError,
+    scanner::{ScanError, Scanner},
 };
 
 const MAX_WORKFLOW_BYTES: u64 = 512 * 1024;
@@ -28,11 +28,12 @@ const MAX_WORKFLOW_NODES: usize = 100_000;
 const MAX_WORKFLOW_EXPANDED_BYTES: usize = 4 * 1024 * 1024;
 const MAX_WORKFLOW_NESTING: usize = 64;
 const LARGEST_WORKFLOWS_READ: usize = 4;
-const MAX_READING_STEPS: usize = 10_000_000;
-const MARKS_AROUND_TEXT: usize = 64;
+const MAX_READING_STEPS: usize = 2_000_000;
 const OPEN_LISTS_PER_STEP: usize = 8;
 const MAX_YAML_ERROR_CHARS: usize = 200;
 const TOO_MANY_VALUES: &str = "The file expands to more values than Scope reads.";
+const BYTE_ORDER_MARK: char = '\u{feff}';
+const UNREADABLE_KEY: &str = "The file uses a mapping key GitHub cannot read.";
 const TOO_MUCH_WORK: &str = "The workflow files take too much work to read.";
 
 pub(crate) async fn read_github_check_catalog(
@@ -133,13 +134,17 @@ fn by_scope(error: &str) -> WorkflowUnread {
 }
 
 fn parse_workflow(bytes: &[u8], read: &mut ExpandedSize) -> Result<WorkflowValue, WorkflowUnread> {
-    let text = std::str::from_utf8(bytes).map_err(|_| by_github("The file is not UTF-8 text."))?;
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| by_github("The file is not UTF-8 text."))?
+        .replace(BYTE_ORDER_MARK, "");
+    let text = text.as_str();
     let too_many_values = || by_scope(TOO_MANY_VALUES);
     if !read.within_budget(LARGEST_WORKFLOWS_READ) {
         return Err(too_many_values());
     }
     let mut nodes = ExpandedNodes::default();
-    let counted = nodes.read_all(text, MAX_READING_STEPS - read.steps);
+    count_reading_steps(text, &mut read.steps)?;
+    let counted = nodes.read_all(text);
     *read = read.plus(nodes.expanded());
     counted?;
     if !read.within_budget(LARGEST_WORKFLOWS_READ) {
@@ -207,81 +212,83 @@ impl ExpandedSize {
     }
 }
 
-struct ReadingWork {
-    left: Cell<usize>,
-    marks: Cell<usize>,
-    open_lists: Cell<usize>,
-    steps: Cell<usize>,
+fn count_reading_steps(text: &str, steps: &mut usize) -> Result<(), WorkflowUnread> {
+    let one_byte_each = |character: char| if character.is_ascii() { character } else { '^' };
+    let mut scanner = Scanner::new(text.chars().map(one_byte_each));
+    let mut characters = text.chars();
+    let (mut tokens, mut keys_from) = (0, vec![0]);
+    scanner.fetch_next_token().map_err(yaml_error)?;
+    loop {
+        let start = scanner.mark().index();
+        scanner.fetch_next_token().map_err(yaml_error)?;
+        let length = scanner.mark().index() - start;
+        if length == 0 {
+            return Ok(());
+        }
+        tokens += 1;
+        let depth = keys_from.len();
+        let key_from = &mut keys_from[depth - 1];
+        match first_of_token(&mut characters, length) {
+            Some('[' | '{') => keys_from.push(tokens),
+            Some(']' | '}') if depth > 1 => keys_from.truncate(depth - 1),
+            Some(':') => {
+                *steps += tokens - *key_from;
+                *key_from = tokens;
+            }
+            _ => {}
+        }
+        *steps += depth / OPEN_LISTS_PER_STEP;
+        if *steps > MAX_READING_STEPS {
+            return Err(by_scope(TOO_MUCH_WORK));
+        }
+    }
 }
 
-impl ReadingWork {
-    fn new(left: usize) -> Self {
-        Self {
-            left: Cell::new(left),
-            marks: Cell::new(0),
-            open_lists: Cell::new(0),
-            steps: Cell::new(0),
+fn first_of_token(characters: &mut Chars, length: usize) -> Option<char> {
+    let mut token = characters.take(length);
+    let first = loop {
+        match token.next() {
+            Some('#') => {
+                token.find(|character| matches!(character, '\n' | '\r'));
+            }
+            Some(' ' | '\t' | '\n' | '\r') => {}
+            first => break first,
         }
-    }
-
-    fn characters<'a>(&'a self, text: &'a str) -> impl Iterator<Item = char> + 'a {
-        text.chars()
-            .take_while(|character| !character.is_ascii_punctuation() || self.count(*character))
-    }
-
-    fn count(&self, mark: char) -> bool {
-        self.marks.update(|marks| marks + 1);
-        if matches!(mark, '[' | '{') {
-            self.open_lists.update(|lists| lists + 1);
-        }
-        let marks = if mark == ':' { self.marks.get() } else { 0 };
-        let steps = marks + self.open_lists.get() / OPEN_LISTS_PER_STEP;
-        self.steps.update(|earlier| earlier + steps);
-        self.steps.get() <= self.left.get()
-    }
-
-    fn finish(&self, event: Option<&Event>) -> Option<()> {
-        let marks_in_text = match event {
-            Some(Event::Scalar(text, ..)) => text.bytes().filter(u8::is_ascii_punctuation).count(),
-            _ => 0,
-        };
-        self.open_lists.set(0);
-        let marks = self.marks.take().saturating_sub(marks_in_text);
-        let steps = self.steps.take();
-        let left = self.left.get().checked_sub(steps);
-        if marks > MARKS_AROUND_TEXT {
-            self.left.set(left.unwrap_or(0));
-        }
-        left.map(|_| ())
-    }
+    };
+    token.for_each(drop);
+    first
 }
 
 #[derive(Default)]
 struct ExpandedNodes {
     anchors: HashMap<usize, ExpandedSize>,
-    open: Vec<(usize, ExpandedSize)>,
+    open: Vec<OpenList>,
     total: ExpandedSize,
+}
+
+struct OpenList {
+    anchor: usize,
+    size: ExpandedSize,
+    key_is_next: Option<bool>,
 }
 
 impl ExpandedNodes {
     fn add(&mut self, size: ExpandedSize) -> Result<(), WorkflowUnread> {
-        self.check_nesting(size)?;
+        self.check_place(size)?;
         match self.open.last_mut() {
-            Some((_, open)) => *open = open.holding(size),
+            Some(open) => {
+                open.size = open.size.holding(size);
+                open.key_is_next = open.key_is_next.map(|key| !key);
+            }
             None => self.total = self.total.plus(size),
         }
         self.check_size()
     }
 
-    fn read_all(&mut self, text: &str, steps: usize) -> Result<(), WorkflowUnread> {
-        let work = ReadingWork::new(steps);
-        let mut parser = Parser::new(work.characters(text));
+    fn read_all(&mut self, text: &str) -> Result<(), WorkflowUnread> {
+        let mut parser = Parser::new_from_str(text);
         loop {
-            let event = parser.next_token();
-            let finished = work.finish(event.as_ref().ok().map(|(event, _)| event));
-            self.total.steps = steps - work.left.get();
-            finished.ok_or_else(|| by_scope(TOO_MUCH_WORK))?;
-            match event.map_err(yaml_error)? {
+            match parser.next_token().map_err(yaml_error)? {
                 (Event::StreamEnd, _) => return Ok(()),
                 (event, _) => self.read(event)?,
             }
@@ -291,7 +298,7 @@ impl ExpandedNodes {
     fn expanded(&self) -> ExpandedSize {
         self.open
             .iter()
-            .fold(self.total, |expanded, (_, open)| expanded.plus(*open))
+            .fold(self.total, |expanded, open| expanded.plus(open.size))
     }
 
     fn check_size(&self) -> Result<(), WorkflowUnread> {
@@ -301,11 +308,31 @@ impl ExpandedNodes {
         Ok(())
     }
 
-    fn check_nesting(&self, size: ExpandedSize) -> Result<(), WorkflowUnread> {
+    fn check_place(&self, size: ExpandedSize) -> Result<(), WorkflowUnread> {
         if self.open.len() + size.nesting > MAX_WORKFLOW_NESTING {
             return Err(by_scope("The file nests values deeper than Scope reads."));
         }
+        let is_key = self.open.last().and_then(|open| open.key_is_next);
+        if size.nesting > 0 && is_key == Some(true) {
+            return Err(by_github(UNREADABLE_KEY));
+        }
         Ok(())
+    }
+
+    fn open_list(
+        &mut self,
+        anchor: usize,
+        tag: Option<Tag>,
+        key_is_next: Option<bool>,
+    ) -> Result<(), WorkflowUnread> {
+        let size = ExpandedSize::list().tagged(tag);
+        self.check_place(size)?;
+        self.open.push(OpenList {
+            anchor,
+            size,
+            key_is_next,
+        });
+        self.check_size()
     }
 
     fn remember(&mut self, anchor: usize, size: ExpandedSize) {
@@ -329,14 +356,10 @@ impl ExpandedNodes {
                     ..size
                 })
             }
-            Event::SequenceStart(anchor, tag) | Event::MappingStart(anchor, tag) => {
-                let list = ExpandedSize::list().tagged(tag);
-                self.check_nesting(list)?;
-                self.open.push((anchor, list));
-                self.check_size()
-            }
+            Event::SequenceStart(anchor, tag) => self.open_list(anchor, tag, None),
+            Event::MappingStart(anchor, tag) => self.open_list(anchor, tag, Some(true)),
             Event::SequenceEnd | Event::MappingEnd => match self.open.pop() {
-                Some((anchor, size)) => {
+                Some(OpenList { anchor, size, .. }) => {
                     self.remember(anchor, size);
                     self.add(size)
                 }
@@ -385,7 +408,7 @@ fn mapping_key(key: Yaml) -> Result<String, WorkflowUnread> {
         Yaml::Boolean(key) => Ok(key.to_string()),
         Yaml::Null => Ok("null".to_string()),
         Yaml::Array(_) | Yaml::Hash(_) | Yaml::Alias(_) | Yaml::BadValue => {
-            Err(by_github("The file uses a mapping key GitHub cannot read."))
+            Err(by_github(UNREADABLE_KEY))
         }
     }
 }
@@ -471,32 +494,51 @@ mod tests {
     #[test]
     fn the_workflow_files_of_a_project_share_a_reading_limit() {
         let steps = |text: &str| {
-            let mut read = ExpandedSize::default();
-            parse_workflow(text.as_bytes(), &mut read).unwrap();
-            read.steps
+            let mut steps = 0;
+            count_reading_steps(text, &mut steps).unwrap();
+            steps
         };
-        let jobs = |count: usize| format!("- [{}]\n", "{a: b}, ".repeat(40)).repeat(count);
-        assert!(steps(&jobs(1)) >= 40 * 40);
-        assert!(steps(&jobs(2)) - 2 * steps(&jobs(1)) < 50);
+        let list = format!("a: [{}]\n", "x, ".repeat(40));
+        for entry in ["b: c", "? [b]\n: c", "? b\n# note\n: c"] {
+            assert!(steps(&format!("{list}{entry}")) >= 80, "{entry}");
+        }
+        let job = format!("{list}b: c\n");
+        assert!(steps(&job.repeat(20)) < 25 * steps(&job));
         assert!(steps(&nested(MAX_WORKFLOW_NESTING, "a, a")) > steps(&nested(1, "a, a")));
-        let script = format!("run: |\n  {}\n", r#"{"a": [1]}, "#.repeat(40));
-        assert_eq!(steps(&script), 0);
+        assert_eq!(steps(&"- [a]\n".repeat(100)), 0);
 
-        let job = jobs(1);
-        let read_with = |steps| ReadingWork::new(steps).characters(&job).count();
-        assert_eq!(read_with(MAX_READING_STEPS), job.len());
-        assert!(read_with(steps(&job) / 10) < job.len());
+        let text = r#"{"a": [1]}, "#.repeat(40);
+        let after = |before: &str| steps(&format!("{before}\n{job}"));
+        let plain = after("run: x");
+        assert_eq!(after(&format!("run: |\n  {text}")), plain);
+        assert_eq!(after(&format!("run: '{text}'")), plain);
+        assert_eq!(after(&format!("run: x\n# {text}")), plain);
+        assert_eq!(after("run: |\n  é é é é é"), plain);
+
         let mut read = ExpandedSize {
             steps: MAX_READING_STEPS - steps(&job),
             ..ExpandedSize::default()
         };
         assert!(parse_workflow(job.as_bytes(), &mut read).is_ok());
-        read.steps = MAX_READING_STEPS - steps(&job) / 2;
+        assert_eq!(read.steps, MAX_READING_STEPS);
         for _ in 0..2 {
             let refused = parse_workflow(job.as_bytes(), &mut read);
             assert_eq!(refused, Err(by_scope(TOO_MUCH_WORK)));
-            assert_eq!(read.steps, MAX_READING_STEPS);
         }
+    }
+
+    #[test]
+    fn byte_order_marks_are_not_part_of_a_workflow() {
+        assert_eq!(read("\u{feff}name: C\u{feff}I\n"), read("name: CI\n"));
+    }
+
+    #[test]
+    fn a_list_used_as_a_key_is_refused_before_the_file_is_loaded() {
+        let counted = |text: &str| ExpandedNodes::default().read_all(text);
+        for text in ["{[a]: b}", "{a: b, {c: d}: e}", "a: &a [b]\nc: {*a : d}\n"] {
+            assert_eq!(counted(text), Err(by_github(UNREADABLE_KEY)), "{text}");
+        }
+        assert_eq!(counted("a: &a b\n*a : [c]\nd: {e: [f], g: h}\n"), Ok(()));
     }
 
     #[test]
