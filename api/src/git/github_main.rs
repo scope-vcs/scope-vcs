@@ -143,7 +143,17 @@ impl GitHubMainRepo<'_> {
     }
 
     pub(crate) fn merge(&self, ours: &str, theirs: &str) -> Result<TreeMerge, ApiError> {
+        self.merge_with("merge.renames=true", ours, theirs)
+    }
+
+    pub(crate) fn merge_by_path(&self, ours: &str, theirs: &str) -> Result<TreeMerge, ApiError> {
+        self.merge_with("merge.renames=false", ours, theirs)
+    }
+
+    fn merge_with(&self, renames: &str, ours: &str, theirs: &str) -> Result<TreeMerge, ApiError> {
         let args = [
+            "-c",
+            renames,
             "merge-tree",
             "--write-tree",
             "--name-only",

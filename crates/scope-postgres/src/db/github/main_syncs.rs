@@ -116,6 +116,7 @@ impl RepositoryStore {
                   WHERE merge.repo_id = $1 AND merge.github_repository_id = $2
                     AND (merge.git_oid = $3 OR (request.closed_at_unix IS NULL
                                                 AND request.merged_at_unix IS NULL))
+                    AND ($3 IS NOT NULL OR request.pushed_at_unix IS NOT NULL)
                   ORDER BY COALESCE(request.closed_at_unix, request.merged_at_unix) IS NULL DESC,
                            request.created_at_unix DESC
                   LIMIT 1",

@@ -1,4 +1,7 @@
-use crate::github::{connection::GitHubConnection, import::GitHubImportState};
+use crate::{
+    github::{connection::GitHubConnection, import::GitHubImportState},
+    policy::ScopePath,
+};
 
 pub const GITHUB_MAIN_MISSING_MESSAGE: &str = "This GitHub repository has no main branch. \
     Push to main on GitHub, or rename its default branch to main, then try again.";
@@ -92,6 +95,24 @@ pub fn github_unmergeable_message(paths: &[String]) -> String {
         "{} Scope cannot open a request for this one. Make those files the same on both sides to \
          sync again.",
         github_conflict_message(paths)
+    )
+}
+
+pub fn github_refused_file_message(refusal: &str, keeper: Option<&str>) -> String {
+    let undo = "undo the change on GitHub, then push any change to Scope main.";
+    match keeper {
+        Some(keeper) => format!(
+            "{refusal} To keep that version, {keeper} makes the file exactly the same on Scope \
+             main, and can edit it again once syncing continues. To drop it, {undo}"
+        ),
+        None => format!("{refusal} To sync again, {undo}"),
+    }
+}
+
+pub fn github_unimportable_file_message(path: &ScopePath) -> String {
+    format!(
+        "{path} guides coding agents or is reserved, so Scope only imports it as an ordinary file \
+         with its usual spelling. Remove it from GitHub main or make it one, then try again."
     )
 }
 
