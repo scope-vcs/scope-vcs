@@ -3,6 +3,7 @@ use crate::{
     paths::{file_name, join_relative, normalize_lexically, parent_directory, resolve_lexically},
     snapshot::{Inventory, absolute_snapshot_path},
 };
+use scope_domain::dependency_analysis::{OVERSIZED_SETTINGS_GAP, is_analyzer_input};
 use serde_json::{Map, Value};
 use std::{
     cmp::Reverse,
@@ -371,6 +372,9 @@ impl ConfigLoader<'_> {
     fn load_uncached(&mut self, config_path: &str) -> Result<LoadedConfig, String> {
         let inventory = self.inventory;
         let root = &inventory.root;
+        if is_analyzer_input(config_path) && !inventory.materialized_files.contains(config_path) {
+            return Err(OVERSIZED_SETTINGS_GAP.into());
+        }
         let config_file = inventory.materialized_path(config_path)?;
         let config =
             read_config(&config_file).ok_or_else(|| format!("malformed JSONC at {config_path}"))?;

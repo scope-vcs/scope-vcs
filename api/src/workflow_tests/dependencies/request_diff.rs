@@ -286,6 +286,173 @@ async fn request_dependency_diff_says_it_is_incomplete_until_the_map_recovers() 
     assert_eq!(reused, recovered);
 }
 
+fn padded(text: &str) -> String {
+    format!("{text}{}", " \n".repeat(2 * 1024 * 1024))
+}
+
+async fn revised_diff(native: &Native, name: &str, files: &[(&str, &str)]) -> serde_json::Value {
+    let request_id = start_private_request(&native.state, name, None).await;
+    let files = files
+        .iter()
+        .map(|(path, text)| (*path, text.as_bytes()))
+        .collect::<Vec<_>>();
+    native
+        .revise_files(("private", &owner()), &request_id, &files)
+        .await;
+    native
+        .state
+        .get(diff_uri(&request_id), &bearer_header())
+        .ok()
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_oversized_source_or_settings_file_on_either_side_refuses_the_diff() {
+    let leak = std::str::from_utf8(LEAK).unwrap();
+    let alias = "import { secret } from '@int/c';\nexport const leaked = secret;\n";
+    let settings =
+        "{\"compilerOptions\":{\"baseUrl\":\".\",\"paths\":{\"@int/*\":[\"internal/*\"]}}}\n";
+    let extends = "{\"extends\":\"./base.json\"}\n";
+    let (large_leak, large_settings) = (padded(leak), padded(settings));
+    let (leak_path, alias_path) = ("/src/leak.ts", "/src/alias.ts");
+    for (main, requests) in [
+        (
+            vec![("src/leak.ts", leak), ("tsconfig.json", settings)],
+            vec![
+                vec![(leak_path, large_leak.as_str())],
+                vec![("/tsconfig.json", &large_settings), (alias_path, alias)],
+                vec![
+                    ("/tsconfig.json", extends),
+                    ("/base.json", &large_settings),
+                    (alias_path, alias),
+                ],
+            ],
+        ),
+        (
+            vec![("src/leak.ts", large_leak.as_str())],
+            vec![
+                vec![(leak_path, leak)],
+                vec![("/src/renamed.ts", &large_leak)],
+            ],
+        ),
+        (
+            vec![("tsconfig.json", large_settings.as_str())],
+            vec![
+                vec![(alias_path, alias)],
+                vec![("/tsconfig.json", settings)],
+            ],
+        ),
+        (
+            vec![("tsconfig.json", extends), ("base.json", &large_settings)],
+            vec![vec![(alias_path, alias)]],
+        ),
+    ] {
+        let state = configured_state(internal_private_config()).await;
+        seed(
+            &state,
+            "size limit",
+            &[&main[..], &[("internal/c.ts", C)]].concat(),
+        )
+        .await;
+        let native = Native::of(state);
+        for (index, files) in requests.iter().enumerate() {
+            let diff = revised_diff(&native, &format!("size-{index}"), files).await;
+            let paths = files.iter().map(|(path, _)| path).collect::<Vec<_>>();
+            assert_eq!(diff["status"], "Failed", "{paths:?}: {}", diff["error"]);
+            assert!(diff["diff"].is_null(), "{paths:?}");
+        }
+    }
+
+    let native = request_fixture().await;
+    let author = owner();
+    let parent_id = start_private_request(&native.state, "parent", None).await;
+    let parent_files = [
+        ("/tsconfig.json", extends.as_bytes()),
+        ("/base.json", large_settings.as_bytes()),
+    ];
+    let parent = native
+        .revise_files(("private", &author), &parent_id, &parent_files)
+        .await;
+    native.submit(&author, &parent_id).await;
+    let child_id = native.start_stacked(&parent_id, &parent, "child").await;
+    let [settings_file, base_file] = parent_files;
+    let child_files = [settings_file, base_file, (alias_path, alias.as_bytes())];
+    native
+        .revise_files(("private", &author), &child_id, &child_files)
+        .await;
+    let uri = diff_uri(&child_id);
+    let stacked = native.state.get(&uri, &author).ok().await;
+    assert_eq!(stacked["status"], "Failed", "{stacked}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_source_that_only_passes_the_size_limit_after_merging_refuses_the_diff() {
+    let native = request_fixture().await;
+    let state = &native.state;
+    let base = (0..370_000)
+        .map(|line| format!("// {line:06}\n"))
+        .collect::<String>();
+    seed(state, "large source", &[("src/a.ts", &base)]).await;
+    let author = owner();
+    let request_id = start_public_view_request(state, &author).await;
+    let revised = format!(
+        "import '../internal/c';\n{}{base}",
+        "// more\n".repeat(30_000)
+    );
+    native
+        .revise_files(
+            ("public", &author),
+            &request_id,
+            &[("/src/a.ts", revised.as_bytes())],
+        )
+        .await;
+    let uri = diff_uri(&request_id);
+    let before = state.get(&uri, &author).ok().await;
+    assert_eq!(
+        finding_pairs(&before["diff"]["new_crossings"]),
+        [("src/a.ts".into(), "internal/c.ts".into())]
+    );
+
+    let grown = format!("{base}{}", "// tail\n".repeat(40_000));
+    assert!(revised.len().max(grown.len()) < 4 * 1024 * 1024);
+    seed(state, "grow main", &[("src/a.ts", &grown)]).await;
+    let after = state.get(&uri, &author).ok().await;
+    assert_eq!(after["status"], "Failed", "{}", after["error"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_oversized_data_file_leaves_the_diff_of_the_code_intact() {
+    let state = configured_state(internal_private_config()).await;
+    let data = padded("[]");
+    seed(
+        &state,
+        "large data",
+        &[("src/data.json", &data), ("internal/c.ts", C)],
+    )
+    .await;
+    let native = Native::of(state);
+    let leak = std::str::from_utf8(LEAK).unwrap();
+    for (name, files) in [
+        ("untouched", vec![("/src/leak.ts", leak)]),
+        (
+            "replaced",
+            vec![("/src/leak.ts", leak), ("/src/data.json", "[1]")],
+        ),
+        (
+            "added",
+            vec![("/src/leak.ts", leak), ("/docs/index.html", &data)],
+        ),
+    ] {
+        let diff = revised_diff(&native, name, &files).await;
+        assert_eq!(diff["status"], "Ready", "{name}: {}", diff["error"]);
+        assert_eq!(
+            finding_pairs(&diff["diff"]["new_crossings"]),
+            [("src/leak.ts".into(), "internal/c.ts".into())],
+            "{name}"
+        );
+    }
+}
+
 async fn start_public_view_request(state: &AppState, author: &str) -> String {
     let started = state
         .post(

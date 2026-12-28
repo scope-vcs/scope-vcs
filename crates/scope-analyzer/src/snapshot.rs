@@ -95,13 +95,11 @@ impl Snapshot {
         let file = self
             .file(path)
             .ok_or_else(|| "file is not present in the snapshot".to_owned())?;
+        if file.size_bytes > MAX_SOURCE_BYTES {
+            return Err("file is over 4 MB, so it was not checked".into());
+        }
         if !file.materialized {
             return Err("file is not materialized in the snapshot".into());
-        }
-        if file.size_bytes > MAX_SOURCE_BYTES {
-            return Err(format!(
-                "file exceeds the {MAX_SOURCE_BYTES} byte analyzer input limit"
-            ));
         }
         let absolute = self.contained_path(path)?;
         let file = open_without_following(&absolute).map_err(read_error)?;
