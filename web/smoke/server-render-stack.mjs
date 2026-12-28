@@ -176,14 +176,20 @@ const send = (response, status, body) => {
   response.end(JSON.stringify(body))
 }
 
-export async function startStack(environment = {}) {
+export async function startStack(environment = {}, firstFailure = null) {
   const calls = crossing()
   const open = new Set()
   const unknown = new Set()
-  let failure = null
+  const beforeReady = []
+  let ready = false
+  let failure = firstFailure
   const api = await listen(async (request, response) => {
     const { pathname, searchParams } = new URL(request.url, 'http://api')
-    if (pathname === '/readyz') return send(response, 200, { status: 'ready' })
+    if (pathname === '/readyz') {
+      ready = true
+      return send(response, 200, { status: 'ready' })
+    }
+    if (!ready) beforeReady.push(`${request.headers.authorization ? 'signed in' : 'signed out'} ${request.method} ${pathname}`)
     open.add(pathname)
     response.once('close', () => open.delete(pathname))
     if (failure === 'silent' || (failure instanceof RegExp && failure.test(pathname))) return
@@ -224,6 +230,7 @@ export async function startStack(environment = {}) {
     await delay(100)
   }
   return {
+    beforeReady,
     calls,
     open,
     unknown,
