@@ -15,6 +15,15 @@ pub(crate) struct PushedTree {
     tree: String,
 }
 
+impl PushedTree {
+    pub(super) fn known(edits: Vec<Edit>, tree: String) -> Self {
+        Self {
+            edited: by_path(edits),
+            tree,
+        }
+    }
+}
+
 fn by_path(edits: Vec<Edit>) -> Edited {
     edits.into_iter().collect()
 }

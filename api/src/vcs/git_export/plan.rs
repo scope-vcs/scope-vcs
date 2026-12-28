@@ -177,7 +177,7 @@ fn chained<'a>(plan: &Plan, chain: &'a Chain, seqs: &ZoneSeqs) -> Option<&'a Anc
         .filter(|found| found.first_parent() == Some(previous.oid.as_str()))
 }
 
-fn normalized(repo: &NativeRepo, seqs: &ZoneSeqs) -> ZoneSeqs {
+pub(super) fn normalized(repo: &NativeRepo, seqs: &ZoneSeqs) -> ZoneSeqs {
     repo.zones
         .iter()
         .map(|zone| (zone.clone(), seqs.get(zone).copied().unwrap_or(0)))

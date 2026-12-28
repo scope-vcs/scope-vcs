@@ -25,8 +25,9 @@ use crate::{
     state::AppState,
     use_cases::request_base_publication::RequestBasePublicationHeaders,
     vcs::git_bridge::{
-        self, ExportedRepo, GitAnswer, GitRead, MAIN_GIT_REF, NativeGitPusher, NativeGitReader,
-        PushListing, PushedCommit, REQUEST_GIT_REF_PREFIX, RequestRefs,
+        self, DirectPush, ExportedRepo, GitAnswer, GitRead, MAIN_GIT_REF, NativeGitPusher,
+        NativeGitReader, PushListing, PushedCommit, PushedTree, REQUEST_GIT_REF_PREFIX,
+        RequestPush, RequestRefs,
     },
 };
 use axum::{body::Body, extract::Request, response::Response};
@@ -34,6 +35,7 @@ use scope_domain::{requests::RequestBase, views::ViewId};
 use scope_postgres::db::NativeGitCommit;
 
 const UPLOAD_RESULT: &str = "application/x-git-upload-pack-result";
+const RECEIVE_REQUEST: &str = "application/x-git-receive-pack-request";
 const RECEIVE_RESULT: &str = "application/x-git-receive-pack-result";
 const RECEIVE_ADVERTISEMENT: &str = "application/x-git-receive-pack-advertisement";
 
@@ -181,9 +183,33 @@ async fn receive_push(
     let selection = RequestBasePublicationHeaders::parse(request.headers())?;
     let input = ReceivePackBody::of(request)?;
     let timeout = state.runtime_budgets.git_command_timeout();
-    let commands = native_push::read_push_commands(input.body, timeout).await?;
+    let mut commands = native_push::read_push_commands(input.body, timeout).await?;
     if commands.updates.is_empty() {
         return Ok(git_response(RECEIVE_RESULT, Vec::new()));
+    }
+    let content_length = commands.content_length(input.content_length);
+    if input.content_type.as_deref() == Some(RECEIVE_REQUEST)
+        && let clock = state.runtime_budgets.git_transfer_limits().start()
+        && let Some((refname, sent)) = commands.small_push(content_length, clock).await?
+    {
+        fetch_timing::phase(Phase::Inspect);
+        let named = (refname.as_str(), selection.as_ref());
+        if let Some(push) = git_bridge::read_push(state, pusher, named, sent).await {
+            fetch_timing::path("direct");
+            fetch_timing::phase(Phase::Metadata);
+            let saved = match push {
+                DirectPush::Main(heads, change) => {
+                    git_bridge::push_main(state, pusher, &heads, (change, None)).await
+                }
+                DirectPush::Request(push, tree) => {
+                    let tree = std::future::ready(Ok(tree));
+                    save_request(state, pusher, (*push, tree), selection.as_ref()).await
+                }
+            };
+            let statuses = [(refname, saved.map_err(ApiError::into_public_message))];
+            let report = native_push::report_body(commands.client, "ok", &statuses);
+            return Ok(git_response(RECEIVE_RESULT, report));
+        }
     }
     let refs = RequestRefs::pushed(
         commands
@@ -193,7 +219,6 @@ async fn receive_push(
     )
     .including_selected(state, pusher, selection.as_ref())
     .await?;
-    let content_length = commands.content_length(input.content_length);
     let accepts_shallow = pusher.awaits_first_push() && commands.only_creates(MAIN_GIT_REF);
     let unpack = async |refs: &RequestRefs, body: Body| {
         let wanted = (refs, Some(commands.haves.as_slice()));
@@ -306,7 +331,7 @@ async fn settle(
         })
         .await?;
         fetch_timing::phase(Phase::Metadata);
-        return git_bridge::push_main(state, pusher, exported, change).await;
+        return git_bridge::push_main(state, pusher, &exported.zone_heads, change).await;
     }
     let branch = update
         .refname
@@ -395,13 +420,42 @@ async fn settle(
     let git_blobs = std::mem::take(&mut change.git_blobs);
     let ops = change.ops.clone();
     let building = git_bridge::pushed_tree(state, exported, &base, (ops, git_blobs));
-    let pushed = (revision_base, change, kept);
+    let push = RequestPush {
+        exported_revision_id: exported.revision_of(&request.id).map(str::to_string),
+        request,
+        base_oid: base.clone(),
+        base: revision_base,
+        stacked_on,
+        change,
+        kept_old_tree: kept,
+    };
     fetch_timing::phase(Phase::Metadata);
+    save_request(state, pusher, (push, building), selection).await
+}
+
+async fn save_request(
+    state: &AppState,
+    pusher: &NativeGitPusher,
+    (push, building): (
+        RequestPush,
+        impl Future<Output = Result<PushedTree, ApiError>>,
+    ),
+    selection: Option<&RequestBasePublicationHeaders>,
+) -> Result<(), ApiError> {
+    let RequestPush {
+        request,
+        exported_revision_id,
+        base_oid,
+        base,
+        stacked_on,
+        change,
+        kept_old_tree,
+    } = push;
     let saving = git_bridge::push_request(
         state,
         pusher,
-        (&request, exported.revision_of(&request.id)),
-        pushed,
+        (&request, exported_revision_id.as_deref()),
+        (base, change, kept_old_tree),
         selection,
     );
     let (tree, revision_id) = futures_util::future::join(building, saving).await;
@@ -410,7 +464,7 @@ async fn settle(
     let remembered = async {
         let pushed = PushedCommit {
             revision_id,
-            parent_oid: base,
+            parent_oid: base_oid,
             stacked_on,
             tree: tree?,
         };

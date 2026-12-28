@@ -28,14 +28,14 @@ const FOLDER_MODE: &str = "40000";
 
 #[derive(Clone)]
 pub(super) struct StoredFile {
-    mode: FileMode,
+    pub(super) mode: FileMode,
     pub(super) object_id: ObjectId,
     pub(super) size_bytes: u64,
     pub(super) oid: GitOid,
 }
 
 #[derive(Clone)]
-enum Node {
+pub(super) enum Node {
     File(StoredFile),
     Folder(Arc<Folder>),
 }
@@ -43,7 +43,7 @@ enum Node {
 #[derive(Clone, Default)]
 pub(super) struct Folder {
     pub(super) oid: GitOid,
-    entries: BTreeMap<Arc<str>, Node>,
+    pub(super) entries: BTreeMap<Arc<str>, Node>,
     bytes: usize,
 }
 
@@ -145,6 +145,14 @@ impl Folder {
         }
     }
 
+    pub(super) fn content_bytes(&self) -> u64 {
+        let sizes = self.entries.values().map(|node| match node {
+            Node::File(file) => file.size_bytes,
+            Node::Folder(folder) => folder.content_bytes(),
+        });
+        sizes.fold(0, u64::saturating_add)
+    }
+
     fn own_bytes(&self) -> usize {
         let names = self.entries.keys().map(|name| ENTRY_BYTES + name.len());
         size_of::<Self>() + names.sum::<usize>()
@@ -178,6 +186,40 @@ impl Folder {
 impl<'a> NewObjects<'a> {
     pub(super) fn add(&mut self, root: &'a Folder, before: Option<&Folder>) {
         root.collect(before, self);
+    }
+
+    pub(super) fn wanted_in(trees: &'a [MainTree], wanted: &BTreeSet<GitOid>) -> Self {
+        let mut found = Self::default();
+        if let Some(newest) = trees.last().filter(|_| !wanted.is_empty()) {
+            found.pick(&newest.root, wanted);
+            for pair in trees.windows(2).rev() {
+                let mut replaced = Self::default();
+                replaced.add(&pair[0].root, Some(&pair[1].root));
+                let mut new = |oid: &GitOid| wanted.contains(oid) && found.seen.insert(*oid);
+                replaced.folders.retain(|folder| new(&folder.oid));
+                replaced.files.retain(|file| new(&file.oid));
+                found.folders.extend(replaced.folders);
+                found.files.extend(replaced.files);
+            }
+        }
+        found
+    }
+
+    fn pick(&mut self, folder: &'a Folder, wanted: &BTreeSet<GitOid>) {
+        if wanted.contains(&folder.oid) && self.seen.insert(folder.oid) {
+            self.folders.push(folder);
+        }
+        for node in folder.entries.values() {
+            match node {
+                Node::File(file) if wanted.contains(&file.oid) => {
+                    if self.seen.insert(file.oid) {
+                        self.files.push(file);
+                    }
+                }
+                Node::File(_) => {}
+                Node::Folder(folder) => self.pick(folder, wanted),
+            }
+        }
     }
 
     pub(super) fn fit(&self, max_pack: usize, max_content: u64) -> bool {

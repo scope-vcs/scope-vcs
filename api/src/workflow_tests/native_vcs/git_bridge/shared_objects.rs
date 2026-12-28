@@ -65,20 +65,23 @@ impl ViewRepo {
     }
 
     pub(super) fn pack(&self, dir: &str, new: &str, relied_on: &[&str]) -> Vec<u8> {
+        let excluded = relied_on.iter().map(|oid| format!("^{oid}\n"));
+        let revisions = std::iter::once(format!("{new}\n")).chain(excluded);
+        let options = ["--revs", "--thin", "--shallow"];
+        self.pack_objects(dir, &options, &revisions.collect::<String>())
+    }
+
+    pub(super) fn pack_objects(&self, dir: &str, options: &[&str], wanted: &str) -> Vec<u8> {
         let mut pack = std::process::Command::new("git")
             .current_dir(self.dir(dir))
-            .args(["pack-objects", "--revs", "--thin", "--shallow"])
-            .args(["--stdout", "--quiet"])
+            .args(["pack-objects", "--stdout", "--quiet"])
+            .args(options)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        let excluded = relied_on.iter().map(|oid| format!("^{oid}\n"));
-        let revisions = std::iter::once(format!("{new}\n")).chain(excluded);
         let mut stdin = pack.stdin.take().unwrap();
-        stdin
-            .write_all(revisions.collect::<String>().as_bytes())
-            .unwrap();
+        stdin.write_all(wanted.as_bytes()).unwrap();
         drop(stdin);
         pack.wait_with_output().unwrap().stdout
     }

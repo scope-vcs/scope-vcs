@@ -324,6 +324,46 @@ async fn changes_on_both_sides_merge_without_rewriting_github() {
     assert_eq!(synced.history(&owner(), "private").await.len(), entries + 1);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_small_git_push_reaches_github_alike_with_and_without_a_repository() {
+    let mut reached = Vec::new();
+    for builds_a_repository in [false, true] {
+        let synced = Synced::imported().await;
+        let bridge = ViewRepo::serve(Native::of(synced.state.clone())).await;
+        bridge.clone_ok("private", Some(&owner()), "work").await;
+        synced.commit("Top line", &[("a.txt", &FILE.replace("one", "ONE"))]);
+        let github = synced.push();
+        assert_eq!(synced.notified_sync().await, Value::Null);
+        bridge.pull("work", &owner()).await;
+        let merged = FILE.replace("one", "ONE").replace("five", "FIVE");
+        let files = [("a.txt", merged.as_str()), ("secret/key.txt", "new\n")];
+        bridge.commit("work", &files, "Bottom line").await;
+        let server = if builds_a_repository {
+            let mut state = synced.state.clone();
+            state.main_trees = Arc::default();
+            ViewRepo::serve(Native::of(state)).await
+        } else {
+            bridge.without_repositories().await
+        };
+        let push = ["push", &server.url("private"), "HEAD:refs/heads/main"];
+        bridge.ok("work", Some(&owner()), &push).await;
+        synced.publish().await;
+        synced.assert_fast_forwarded_from(&github);
+        for (path, contents) in files {
+            let published = github_file(&synced.fake, "main", path);
+            assert_eq!(published.as_deref(), Some(contents), "{path}");
+        }
+        assert_eq!(synced.notified_sync().await, Value::Null);
+        reached.push((
+            synced.revision("main^{tree}"),
+            synced.parents("main"),
+            synced.history(&owner(), "private").await,
+            synced.history(&member(), "public").await,
+        ));
+    }
+    assert_eq!(reached[0], reached[1]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn conflicting_changes_wait_for_one_scope_request() {
     let synced = Synced::imported().await;
