@@ -20,6 +20,8 @@ pub(super) const MAX_LIST_PAGES: usize = 10;
 const APP_JWT_BACKDATE_SECS: u64 = 60;
 const APP_JWT_LIFETIME_SECS: u64 = 9 * 60;
 const INSTALLATION_TOKEN_MARGIN_SECS: u64 = 5 * 60;
+pub(super) const INSTALLATION_TOKEN_ROUTE: &str =
+    "/app/installations/{installation_id}/access_tokens";
 pub(super) const SECONDARY_RATE_LIMIT_WAIT_SECS: u64 = 60;
 
 pub(crate) const RATE_LIMIT_MESSAGE: &str = "GitHub's rate limit for the Scope GitHub App was \
@@ -46,17 +48,11 @@ struct RepositoryPermissions {
 }
 
 impl GitHubRepository {
-    fn user_can_push(&self) -> bool {
+    pub(super) fn user_can_push(&self) -> bool {
         self.permissions.is_some_and(|permissions| {
             permissions.push || permissions.maintain || permissions.admin
         })
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct PushableRepository {
-    pub(crate) installation_id: u64,
-    pub(crate) repository: GitHubRepository,
 }
 
 pub(super) struct InstallationToken {
@@ -106,20 +102,10 @@ pub(super) struct Sha {
 }
 
 #[derive(Deserialize)]
-struct InstallationsPage {
-    installations: Vec<Id>,
-}
-
-#[derive(Deserialize)]
 struct InstallationDetail {
     suspended_at: Option<String>,
     #[serde(default)]
     permissions: BTreeMap<String, String>,
-}
-
-#[derive(Deserialize)]
-struct RepositoriesPage {
-    repositories: Vec<GitHubRepository>,
 }
 
 #[derive(Deserialize)]
@@ -305,70 +291,6 @@ impl GitHubApp {
         }
     }
 
-    pub(crate) async fn user_pushable_repositories(
-        &self,
-        user_token: &str,
-    ) -> Result<Vec<PushableRepository>, ApiError> {
-        let installations = self
-            .pages::<InstallationsPage, _>(
-                user_token,
-                "/user/installations",
-                "/user/installations",
-                |page| page.installations,
-            )
-            .await?
-            .unwrap_or_default();
-        let mut pushable = Vec::new();
-        for installation in installations {
-            let repositories = self
-                .pages::<RepositoriesPage, _>(
-                    user_token,
-                    &format!("/user/installations/{}/repositories", installation.id),
-                    "/user/installations/{installation_id}/repositories",
-                    |page| page.repositories,
-                )
-                .await?
-                .unwrap_or_default();
-            pushable.extend(
-                repositories
-                    .into_iter()
-                    .filter(GitHubRepository::user_can_push)
-                    .map(|repository| PushableRepository {
-                        installation_id: installation.id,
-                        repository,
-                    }),
-            );
-        }
-        Ok(pushable)
-    }
-
-    pub(crate) async fn installation_repository(
-        &self,
-        installation_id: u64,
-        repository_id: u64,
-    ) -> Result<Option<GitHubRepository>, ApiError> {
-        Ok(self
-            .installation_repositories(installation_id)
-            .await?
-            .into_iter()
-            .find(|repository| repository.id == repository_id))
-    }
-
-    pub(crate) async fn installation_repositories(
-        &self,
-        installation_id: u64,
-    ) -> Result<Vec<GitHubRepository>, ApiError> {
-        Ok(self
-            .installation_pages::<RepositoriesPage, _>(
-                installation_id,
-                "/installation/repositories",
-                "/installation/repositories",
-                |page| page.repositories,
-            )
-            .await?
-            .unwrap_or_default())
-    }
-
     pub(crate) async fn installation(
         &self,
         installation_id: u64,
@@ -480,18 +402,8 @@ impl GitHubApp {
         {
             return Ok(Some(cached.token.clone()));
         }
-        let request = self
-            .request(
-                Method::POST,
-                &format!("/app/installations/{installation_id}/access_tokens"),
-            )
-            .bearer_auth(self.app_jwt(now)?);
-        let Some(minted) = send::<AccessToken>(
-            request,
-            "/app/installations/{installation_id}/access_tokens",
-        )
-        .await?
-        else {
+        let request = self.token_request(installation_id)?;
+        let Some(minted) = send::<AccessToken>(request, INSTALLATION_TOKEN_ROUTE).await? else {
             return Ok(None);
         };
         let expires_at_unix = parse_time(&minted.expires_at).ok_or_else(|| {
@@ -508,6 +420,13 @@ impl GitHubApp {
             },
         );
         Ok(Some(minted.token))
+    }
+
+    pub(super) fn token_request(&self, installation_id: u64) -> Result<RequestBuilder, ApiError> {
+        let path = format!("/app/installations/{installation_id}/access_tokens");
+        Ok(self
+            .request(Method::POST, &path)
+            .bearer_auth(self.app_jwt(unix_now()?)?))
     }
 
     #[expect(clippy::expect_used)]
@@ -578,7 +497,7 @@ impl GitHubApp {
         self.rate_limit_pauses.note(installation_id, listed)
     }
 
-    async fn pages<P: DeserializeOwned, T>(
+    pub(super) async fn pages<P: DeserializeOwned, T>(
         &self,
         token: &str,
         path: &str,
@@ -634,7 +553,13 @@ pub(super) async fn send<T: DeserializeOwned>(
     request: RequestBuilder,
     route: &'static str,
 ) -> Result<Option<T>, ApiError> {
-    let response = send_raw(request, route).await?;
+    read_answer(send_raw(request, route).await?, route).await
+}
+
+pub(super) async fn read_answer<T: DeserializeOwned>(
+    response: reqwest::Response,
+    route: &'static str,
+) -> Result<Option<T>, ApiError> {
     let status = response.status();
     if status == StatusCode::NOT_FOUND {
         return Ok(None);

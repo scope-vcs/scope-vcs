@@ -6,6 +6,7 @@ mod jobs;
 pub(crate) mod pull_requests;
 pub(crate) mod push;
 mod rate_limit_pauses;
+mod repositories;
 mod review_signals;
 mod reviews;
 pub(crate) mod setup_tokens;

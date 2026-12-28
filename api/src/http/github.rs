@@ -235,13 +235,11 @@ async fn still_reachable(
     installation_id: u64,
     github_repository_id: u64,
 ) -> Result<bool, ApiError> {
-    Ok(
-        app.installation(installation_id).await?.state == GitHubInstallationState::Active
-            && app
-                .installation_repository(installation_id, github_repository_id)
-                .await?
-                .is_some(),
-    )
+    let (installation, repository) = tokio::join!(
+        app.installation(installation_id),
+        app.installation_repository(installation_id, github_repository_id),
+    );
+    Ok(installation?.state == GitHubInstallationState::Active && repository?.is_some())
 }
 
 pub(crate) async fn connect_github_repository(

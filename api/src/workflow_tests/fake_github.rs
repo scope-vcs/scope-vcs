@@ -59,6 +59,8 @@ devYjVgcWWz1N5F0wHsGA68ppkppNUQeDKoG05CHMCChPdD8onOqyFdw/mPPgXGi
 fAFIvg2Ihs8lJFryn8Z/kFk=
 -----END PRIVATE KEY-----"#;
 
+pub(super) type ChangeOnGitHub = Box<dyn FnOnce(&FakeGitHub) + Send>;
+
 #[derive(Default)]
 pub(super) struct FakeGitHub {
     pub(super) user_installations: Mutex<Vec<u64>>,
@@ -66,6 +68,10 @@ pub(super) struct FakeGitHub {
     pub(super) installation_repositories: Mutex<Vec<(u64, Value)>>,
     pub(super) installation_states: Mutex<BTreeMap<u64, InstallationState>>,
     pub(super) token_mints: AtomicUsize,
+    pub(super) installation_list_reads: AtomicUsize,
+    pub(super) failing_user_page: AtomicUsize,
+    pub(super) limited_token_answers: Mutex<std::collections::VecDeque<Response>>,
+    pub(super) after_limited_token: Mutex<Option<ChangeOnGitHub>>,
     pub(super) check_runs: Mutex<HashMap<String, Vec<Value>>>,
     pub(super) check_run_reads: AtomicUsize,
     pub(super) check_runs_answer_together: Mutex<Option<Arc<tokio::sync::Barrier>>>,
@@ -122,12 +128,12 @@ pub(super) fn user_repository(id: u64, full_name: &str, push: bool) -> Value {
     repository
 }
 
-fn listed(repositories: &Mutex<Vec<(u64, Value)>>, installation_id: u64) -> Json<Value> {
+fn covered(repositories: &Mutex<Vec<(u64, Value)>>, installation_id: u64) -> Vec<Value> {
     let repositories = repositories.lock().unwrap();
     let repositories = repositories.iter().filter(|(id, _)| *id == installation_id);
-    let repositories = repositories.map(|(_, repository)| repository.clone());
-    let repositories = repositories.collect::<Vec<_>>();
-    Json(json!({ "total_count": repositories.len(), "repositories": repositories }))
+    repositories
+        .map(|(_, repository)| repository.clone())
+        .collect()
 }
 
 struct Hit {
@@ -194,6 +200,16 @@ impl Hit {
             .get(name)
             .and_then(|value| value.parse().ok())
             .unwrap_or(default)
+    }
+
+    fn listed(&self, repositories: Vec<Value>) -> Json<Value> {
+        let total_count = repositories.len();
+        let page = paged(
+            repositories,
+            self.number_or("page", 1),
+            self.number_or("per_page", 30),
+        );
+        Json(json!({ "total_count": total_count, "repositories": page }))
     }
 
     fn first_page<T>(&self, items: impl FnOnce() -> Vec<T>) -> Vec<T> {
@@ -357,9 +373,14 @@ async fn user_installations(h: Hit) -> Json<Value> {
     Json(json!({ "total_count": installations.len(), "installations": ids.collect::<Vec<_>>() }))
 }
 
-async fn user_repositories(h: Hit) -> Json<Value> {
+async fn user_repositories(h: Hit) -> Response {
     assert_eq!(h.bearer(), USER_TOKEN);
-    listed(&h.fake.user_repositories, h.id("id"))
+    let failing = h.fake.failing_user_page.load(Ordering::SeqCst);
+    if failing > 0 && h.number_or("page", 1) == failing {
+        return message(StatusCode::BAD_GATEWAY, "Server Error");
+    }
+    let repositories = covered(&h.fake.user_repositories, h.id("id"));
+    h.listed(repositories).into_response()
 }
 
 async fn installation(h: Hit) -> Response {
@@ -377,17 +398,54 @@ async fn installation(h: Hit) -> Response {
     reply(json!({ "id": id, "suspended_at": suspended_at, "permissions": permissions }))
 }
 
-async fn installation_token(h: Hit) -> Json<Value> {
+async fn installation_token(h: Hit, body: axum::body::Bytes) -> Response {
     assert_eq!(h.bearer().split('.').count(), 3);
-    h.fake.token_mints.fetch_add(1, Ordering::SeqCst);
-    Json(json!({
-        "token": format!("installation-token-{}", h.id("id")),
+    let id = h.id("id");
+    match h.fake.installation_states.lock().unwrap().get(&id) {
+        Some(InstallationState::Uninstalled) => return message(StatusCode::NOT_FOUND, "Not Found"),
+        Some(InstallationState::Suspended) => {
+            return message(
+                StatusCode::FORBIDDEN,
+                "This installation has been suspended",
+            );
+        }
+        None => {}
+    }
+    let mut minted = json!({
+        "token": format!("installation-token-{id}"),
         "expires_at": "2099-01-01T00:00:00Z",
-    }))
+    });
+    if body.is_empty() {
+        h.fake.token_mints.fetch_add(1, Ordering::SeqCst);
+        return reply(minted);
+    }
+    let asked = serde_json::from_slice::<Value>(&body).unwrap();
+    let asked = asked["repository_ids"].as_array().unwrap();
+    if let Some(answer) = h.fake.limited_token_answers.lock().unwrap().pop_front() {
+        return answer;
+    }
+    let mut repositories = covered(&h.fake.installation_repositories, id);
+    repositories.retain(|repository| asked.contains(&repository["id"]));
+    if repositories.len() != asked.len() {
+        return message(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "There is at least one repository that does not exist or is not accessible to the parent installation.",
+        );
+    }
+    minted["token"] = json!("limited-token");
+    minted["repositories"] = json!(repositories);
+    if let Some(change) = h.fake.after_limited_token.lock().unwrap().take() {
+        change(&h.fake);
+    }
+    reply(minted)
 }
 
 async fn installation_repositories(h: Hit) -> Json<Value> {
-    listed(&h.fake.installation_repositories, h.installation().unwrap())
+    h.fake
+        .installation_list_reads
+        .fetch_add(1, Ordering::SeqCst);
+    let id = h.installation().unwrap();
+    h.listed(covered(&h.fake.installation_repositories, id))
 }
 
 async fn check_runs(h: Hit) -> Response {
