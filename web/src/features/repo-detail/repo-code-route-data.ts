@@ -1,9 +1,11 @@
 import { displayRouteFilePath } from '../../lib/route-file'
 import type { RepoFile } from './repo-file-highlight'
 
+const USUAL_SPELLING_FIRST = [/^README\.html$/, /^README\.md$/, /^readme\.html$/i, /^readme\.md$/i]
+
 export function repositoryLandingPath(files: ReadonlyArray<{ path: string }>) {
-  for (const candidate of ['README.html', 'README.md']) {
-    const file = files.find((file) => displayRouteFilePath(file.path) === candidate)
+  for (const name of USUAL_SPELLING_FIRST) {
+    const file = files.find((file) => name.test(displayRouteFilePath(file.path)))
     if (file) return displayRouteFilePath(file.path)
   }
   return null
