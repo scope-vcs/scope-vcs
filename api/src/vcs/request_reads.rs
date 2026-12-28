@@ -1,7 +1,10 @@
 use super::{
     access::NativeRepo,
     rebuild,
-    revisions::{self, RevisionChange, RevisionSide, StoredBases, applied, ensure_base_retained},
+    revisions::{
+        self, RevisionChange, RevisionSide, StoredBases, TouchedPaths, applied,
+        ensure_base_retained,
+    },
     storage,
     web::rendered,
 };
@@ -32,7 +35,7 @@ use scope_domain::{
 use scope_postgres::db::{NativeRequestRevision, RepositoryReadPolicy};
 use scope_vcs::{ObjectId, ZoneEntry};
 use std::{
-    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
 
@@ -40,13 +43,13 @@ mod read_ahead;
 use read_ahead::ReadAhead;
 
 const MAX_LISTED_REQUEST_REVISIONS: u64 = 50;
-const MAX_ANCHOR_TEXT_BYTES: u64 = 16 * MAX_RENDERED_TEXT_BYTES as u64;
+
+mod anchors;
+pub(crate) use anchors::{AnchorText, anchor_texts};
 
 mod diffs;
 pub(crate) use diffs::diff_page;
 
-pub(crate) type AnchorTarget<'a> = (&'a RequestDiffRange, &'a ScopePath, Option<RequestDiffSide>);
-pub(crate) type AnchorText = Option<Option<Arc<str>>>;
 type Inspected = (Vec<RevisionChange>, bool);
 
 struct Reader<'a> {
@@ -100,8 +103,48 @@ impl<'a> Reader<'a> {
         native: &NativeRequestRevision,
         mode: RequestComparisonMode,
     ) -> Result<Inspected, ApiError> {
-        self.inspect_from(&StoredBases::default(), revision, native, mode)
+        let bases = StoredBases::default();
+        self.inspect_from(&bases, revision, native, (mode, None))
             .await
+    }
+
+    async fn inspect_paths(
+        &self,
+        revision: &RequestRevision,
+        native: &NativeRequestRevision,
+        range: &RequestDiffRange,
+        paths: &BTreeSet<ScopePath>,
+    ) -> Result<Inspected, ApiError> {
+        let depends_on_other_paths =
+            matches!(range, RequestDiffRange::Commit(_)) && !self.reads_full();
+        let only = (!depends_on_other_paths).then_some(paths);
+        let bases = StoredBases::default();
+        self.inspect_from(&bases, revision, native, (mode_of(range), only))
+            .await
+    }
+
+    fn reads_full(&self) -> bool {
+        let context = &self.policy.context;
+        context.access.reads_full_view(&context.views)
+    }
+
+    fn reads(&self, zone: &ZoneId, path: &ScopePath) -> bool {
+        let views = &self.policy.context.views;
+        let reader = &self.repo.view;
+        views.shows(reader, path, zone)
+            && views.shows(reader, path, &self.policy.repo_config.label_for_path(path))
+    }
+
+    fn readable_among(&self, touched: &TouchedPaths, only: &BTreeSet<ScopePath>) -> TouchedPaths {
+        touched
+            .iter()
+            .map(|(zone, paths)| {
+                let readable = only
+                    .iter()
+                    .filter(|path| paths.contains(*path) && self.reads(zone, path));
+                (zone.clone(), readable.cloned().collect())
+            })
+            .collect()
     }
 
     async fn inspect_from(
@@ -109,7 +152,7 @@ impl<'a> Reader<'a> {
         bases: &StoredBases,
         revision: &RequestRevision,
         native: &NativeRequestRevision,
-        mode: RequestComparisonMode,
+        (mode, only): (RequestComparisonMode, Option<&BTreeSet<ScopePath>>),
     ) -> Result<Inspected, ApiError> {
         let previous = match mode {
             RequestComparisonMode::Push => {
@@ -133,21 +176,18 @@ impl<'a> Reader<'a> {
         };
         let touched_zones = touched.len();
         touched.retain(|zone, _| self.repo.zones.contains(zone));
+        let wanted = only.map(|only| self.readable_among(&touched, only));
         let changes = revisions::changes_from(
             self.state,
             &self.repo.repo_id,
             bases,
             (old, RevisionSide::head_of(native)),
-            &touched,
+            (&touched, wanted.as_ref().unwrap_or(&touched)),
         )
         .await?;
-        let views = &self.policy.context.views;
-        let reader = &self.repo.view;
-        let config = &self.policy.repo_config;
-        let (shown, hidden): (Vec<_>, Vec<_>) = changes.into_iter().partition(|change| {
-            views.shows(reader, &change.path, &change.zone)
-                && views.shows(reader, &change.path, &config.label_for_path(&change.path))
-        });
+        let (shown, hidden): (Vec<_>, Vec<_>) = changes
+            .into_iter()
+            .partition(|change| self.reads(&change.zone, &change.path));
         Ok((shown, touched_zones != touched.len() || !hidden.is_empty()))
     }
 
@@ -157,15 +197,11 @@ impl<'a> Reader<'a> {
         range: &RequestDiffRange,
         (changes, hidden): &'c Inspected,
     ) -> Option<&'c [RevisionChange]> {
-        let reads_full = self
-            .policy
-            .context
-            .access
-            .reads_full_view(&self.policy.context.views);
         let RequestDiffRange::Commit(commit) = range else {
             return Some(changes);
         };
-        let shown = *commit == native.head_oid && (reads_full || (!changes.is_empty() && !*hidden));
+        let shown =
+            *commit == native.head_oid && (self.reads_full() || (!changes.is_empty() && !*hidden));
         shown.then_some(changes.as_slice())
     }
 
@@ -462,60 +498,6 @@ pub(crate) fn side_content(
     }
 }
 
-fn side_entry(change: &RevisionChange, side: RequestDiffSide) -> Option<&ZoneEntry> {
-    match side {
-        RequestDiffSide::Old => change.old.as_ref(),
-        RequestDiffSide::New => change.new.as_ref(),
-    }
-}
-
-pub(crate) async fn anchor_texts(
-    state: &AppState,
-    policy: &RepositoryReadPolicy,
-    (request, revision): (&Request, &RequestRevision),
-    targets: &[AnchorTarget<'_>],
-) -> Result<Vec<AnchorText>, ApiError> {
-    let reader = Reader::open(state, policy, request)?;
-    reader.unchanged(texts_at(&reader, revision, targets)).await
-}
-
-async fn texts_at(
-    reader: &Reader<'_>,
-    revision: &RequestRevision,
-    targets: &[AnchorTarget<'_>],
-) -> Result<Vec<AnchorText>, ApiError> {
-    let Some(native) = reader.revision(revision).await? else {
-        return Ok(vec![None; targets.len()]);
-    };
-    let mut inspected = BTreeMap::new();
-    for (range, ..) in targets {
-        if let Entry::Vacant(slot) = inspected.entry(matches!(range, RequestDiffRange::Push)) {
-            slot.insert(reader.inspect(revision, &native, mode_of(range)).await?);
-        }
-    }
-    let entries = targets
-        .iter()
-        .map(|(range, path, side)| {
-            let push = matches!(range, RequestDiffRange::Push);
-            let changes = reader.shown(&native, range, inspected.get(&push)?)?;
-            let change = changes.iter().find(|change| &change.path == *path)?;
-            Some(side.and_then(|side| side_entry(change, side)))
-        })
-        .collect::<Vec<_>>();
-    let texts = reader
-        .texts(
-            entries.iter().flatten().flatten().copied(),
-            MAX_ANCHOR_TEXT_BYTES,
-        )
-        .await?;
-    Ok(entries
-        .into_iter()
-        .map(|entry| {
-            entry.map(|entry| entry.and_then(|entry| texts.get(&entry.object_id).cloned()?))
-        })
-        .collect())
-}
-
 pub(crate) async fn changed_file(
     state: &AppState,
     policy: &RepositoryReadPolicy,
@@ -535,7 +517,8 @@ async fn file_change(
     range: RequestDiffRange,
     path: &ScopePath,
 ) -> Result<Option<ReviewFileDiffResponse>, ApiError> {
-    let changes = range_changes(reader, revision, &range).await?;
+    let only = BTreeSet::from([path.clone()]);
+    let changes = range_changes(reader, revision, &range, Some(&only)).await?;
     let change = changes.iter().flatten().find(|change| &change.path == path);
     let files = reader.diffs(change.as_slice()).await?;
     Ok(files.into_iter().next())
@@ -545,6 +528,7 @@ async fn range_changes(
     reader: &Reader<'_>,
     revision: &RequestRevision,
     range: &RequestDiffRange,
+    only: Option<&BTreeSet<ScopePath>>,
 ) -> Result<Option<Vec<RevisionChange>>, ApiError> {
     let Some(native) = reader.revision(revision).await? else {
         return match range {
@@ -557,7 +541,14 @@ async fn range_changes(
     {
         return Err(commit_not_found());
     }
-    let inspected = reader.inspect(revision, &native, mode_of(range)).await?;
+    let inspected = match only {
+        Some(paths) => {
+            reader
+                .inspect_paths(revision, &native, range, paths)
+                .await?
+        }
+        None => reader.inspect(revision, &native, mode_of(range)).await?,
+    };
     reader
         .shown(&native, range, &inspected)
         .ok_or_else(commit_not_found)?;

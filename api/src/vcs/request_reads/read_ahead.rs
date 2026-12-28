@@ -1,6 +1,6 @@
 use super::*;
 use scope_api_contract::CommitFileResponse;
-use std::collections::VecDeque;
+use std::collections::{VecDeque, btree_map::Entry};
 
 const REVISION_PAGE_BYTES: i64 = 8 * 1024 * 1024;
 const COUNTED_AHEAD_BYTES: u64 = 8 * 1024 * 1024;
@@ -157,5 +157,8 @@ async fn request_changes(
     native: &NativeRequestRevision,
 ) -> Result<Vec<RevisionChange>, ApiError> {
     let mode = RequestComparisonMode::Request;
-    Ok(reader.inspect_from(bases, revision, native, mode).await?.0)
+    Ok(reader
+        .inspect_from(bases, revision, native, (mode, None))
+        .await?
+        .0)
 }

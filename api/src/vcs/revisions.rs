@@ -46,11 +46,13 @@ impl<'a> RevisionSide<'a> {
         }
     }
 
-    fn op(&self, zone: &ZoneId, path: &ScopePath) -> Option<&'a DeltaOp> {
-        [self.ops, self.overlay]
-            .into_iter()
-            .flatten()
-            .find_map(|ops| ops.get(zone)?.iter().find(|op| op.path() == path))
+    fn ops_on(&self, zone: &ZoneId) -> BTreeMap<&'a ScopePath, &'a DeltaOp> {
+        let layers = [self.ops, self.overlay].into_iter().flatten();
+        let mut first = BTreeMap::new();
+        for op in layers.filter_map(|ops| ops.get(zone)).flatten() {
+            first.entry(op.path()).or_insert(op);
+        }
+        first
     }
 }
 
@@ -71,8 +73,10 @@ pub(super) fn applied(op: &DeltaOp) -> Option<ZoneEntry> {
     }
 }
 
-pub(super) fn touched(ops: &[&NativeZoneOps]) -> BTreeMap<ZoneId, BTreeSet<ScopePath>> {
-    let mut touched = BTreeMap::<ZoneId, BTreeSet<ScopePath>>::new();
+pub(super) type TouchedPaths = BTreeMap<ZoneId, BTreeSet<ScopePath>>;
+
+pub(super) fn touched(ops: &[&NativeZoneOps]) -> TouchedPaths {
+    let mut touched = TouchedPaths::new();
     for (zone, ops) in ops.iter().flat_map(|ops| ops.iter()) {
         touched
             .entry(zone.clone())
@@ -174,9 +178,9 @@ async fn resolve(
     repo_id: &str,
     bases: &StoredBases,
     side: &RevisionSide<'_>,
-    paths: &BTreeMap<ZoneId, BTreeSet<ScopePath>>,
+    (touched, wanted): (&TouchedPaths, &TouchedPaths),
 ) -> Result<BTreeMap<(ZoneId, ScopePath), Option<ZoneEntry>>, ApiError> {
-    let based = paths
+    let based = touched
         .keys()
         .filter(|zone| side.base.get(*zone).is_some_and(|seq| *seq > 0))
         .cloned()
@@ -187,23 +191,27 @@ async fn resolve(
         bases.zone_heads(state, repo_id, &based).await?
     };
     let mut resolved = BTreeMap::new();
-    for (zone, paths) in paths {
+    for (zone, touched) in touched {
+        let ops = side.ops_on(zone);
+        let seq = side.base.get(zone).copied().unwrap_or(0);
+        if seq > 0
+            && let Some(head) = heads.get(zone)
+            && touched.iter().any(|path| !ops.contains_key(path))
+        {
+            ensure_base_retained(zone, seq, head)?;
+        }
         let mut from_base = Vec::new();
-        for path in paths {
-            match side.op(zone, path) {
+        for path in wanted.get(zone).into_iter().flatten() {
+            match ops.get(path) {
                 Some(op) => {
                     resolved.insert((zone.clone(), path.clone()), applied(op));
                 }
                 None => from_base.push(path.clone()),
             }
         }
-        let seq = side.base.get(zone).copied().unwrap_or(0);
         let mut stored = if seq == 0 || from_base.is_empty() {
             BTreeMap::new()
         } else {
-            if let Some(head) = heads.get(zone) {
-                ensure_base_retained(zone, seq, head)?;
-            }
             bases
                 .path_versions_at(state, repo_id, (zone, seq), &from_base)
                 .await?
@@ -220,9 +228,10 @@ pub(super) async fn changes(
     state: &AppState,
     repo_id: &str,
     sides: (RevisionSide<'_>, RevisionSide<'_>),
-    paths: &BTreeMap<ZoneId, BTreeSet<ScopePath>>,
+    touched: &TouchedPaths,
 ) -> Result<Vec<RevisionChange>, ApiError> {
-    changes_from(state, repo_id, &StoredBases::default(), sides, paths).await
+    let bases = StoredBases::default();
+    changes_from(state, repo_id, &bases, sides, (touched, touched)).await
 }
 
 pub(super) async fn changes_from(
@@ -230,7 +239,7 @@ pub(super) async fn changes_from(
     repo_id: &str,
     bases: &StoredBases,
     (old, new): (RevisionSide<'_>, RevisionSide<'_>),
-    paths: &BTreeMap<ZoneId, BTreeSet<ScopePath>>,
+    paths: (&TouchedPaths, &TouchedPaths),
 ) -> Result<Vec<RevisionChange>, ApiError> {
     let mut before = resolve(state, repo_id, bases, &old, paths).await?;
     let after = resolve(state, repo_id, bases, &new, paths).await?;
