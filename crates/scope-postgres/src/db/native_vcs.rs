@@ -2,6 +2,7 @@ mod anchors;
 mod archive;
 mod commit;
 mod deltas;
+mod first_push;
 mod git_export;
 mod github;
 mod github_sync;

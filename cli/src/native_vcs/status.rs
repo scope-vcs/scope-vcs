@@ -11,7 +11,7 @@ use scope_domain::{
     policy::ScopePath,
     views::{ViewId, ZoneId},
 };
-use scope_vcs::{ChangeId, WriteTarget};
+use scope_vcs::ChangeId;
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
@@ -50,7 +50,8 @@ pub(crate) fn workspace_status(
     })?;
     if workspace.marker.request.is_none() {
         for change in scanned.changes.iter_mut().filter(|change| change.protected) {
-            change.protected = policy_rejection(workspace, WriteTarget::Main, change).is_some();
+            change.protected =
+                policy_rejection(workspace, workspace.main_target(), change).is_some();
         }
     }
     if !scanned.refreshed.is_empty() {

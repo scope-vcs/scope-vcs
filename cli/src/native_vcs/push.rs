@@ -316,7 +316,7 @@ fn prepare_push(
     if scanned.changes.is_empty() {
         return Err(CliError::usage("nothing to push; the workspace is clean").into());
     }
-    enforce_policy(workspace, WriteTarget::Main, &scanned.changes)?;
+    enforce_policy(workspace, workspace.main_target(), &scanned.changes)?;
     let staged = stage(workspace, &scanned.changes)?;
     let view = workspace.marker.view.clone();
     let prepared = remote.prepare(

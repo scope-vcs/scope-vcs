@@ -12,7 +12,7 @@ use scope_domain::{
     views::{ViewId, Views, ZoneId},
 };
 use scope_postgres::db::GitReadSource;
-use scope_vcs::policy_digest;
+use scope_vcs::{WriteTarget, policy_digest};
 
 #[derive(Clone)]
 pub(crate) struct NativeRepo {
@@ -69,6 +69,7 @@ pub(super) struct NativeRequestAuthor {
 pub(super) struct NativeWriter {
     pub(super) repo: NativeRepo,
     pub(super) author_id: String,
+    pub(super) main_target: WriteTarget,
 }
 
 fn repo_not_found(owner: &str, repo_name: &str) -> ApiError {
@@ -247,7 +248,16 @@ pub(super) async fn writer_for_user(
             views.display_name(view)
         )));
     }
+    let push_mode = context
+        .access
+        .main_push_mode(context.lifecycle_state, views);
+    let main_target = if push_mode == MainPushMode::FirstPush {
+        WriteTarget::FirstMain
+    } else {
+        WriteTarget::Main
+    };
     Ok(NativeWriter {
+        main_target,
         repo: NativeRepo::new(
             context.repo_id.clone(),
             repo.incarnation_id,

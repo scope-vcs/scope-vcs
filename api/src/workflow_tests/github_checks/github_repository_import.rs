@@ -200,6 +200,25 @@ async fn a_one_time_import_can_be_retried_and_leaves_no_link_to_github() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agent_files_come_in_with_an_import_and_again_after_deleting_it() {
+    let (state, fake) = github_state().await;
+    let github = tempfile::tempdir().unwrap();
+    commit(&fake, &github, "CLAUDE.md");
+    let granted = grant(&state).await;
+    for _ in 0..2 {
+        let created = import(&granted, GITHUB_REPOSITORY_ID, true);
+        send(&state, created, StatusCode::OK).await;
+        let connection = sync(&state).await;
+        assert_eq!(connection["main_sync"]["state"], "succeeded");
+        assert_eq!(read(&state, IMPORTED).await["lifecycle_state"], "Ready");
+        state
+            .request("DELETE", IMPORTED, &bearer_header(), None)
+            .ok()
+            .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn requests_never_reach_github_through_a_one_time_import() {
     let (native, fake) = connected_native(&[REQUIRED_CHECK]).await;
     let waiting = format!(

@@ -3,7 +3,7 @@ use super::{
     advance_main,
     anchors::insert_anchors,
     commit::{fence_repository, lock_repository, overlap_query, publish_commit},
-    native_state_key,
+    first_push, native_state_key,
     requests::frontiers,
     rows::{NativeRowExt, seq_column},
 };
@@ -176,6 +176,7 @@ impl NativeVcsStore {
         landing: GitHubMainLanding<'_>,
     ) -> Result<Option<LandedGitHubMain>, PostgresError> {
         let overlap = overlap_query(commit);
+        let first_push_path = first_push::only_path(commit);
         let tx = self.db.begin().await?;
         locks::lock_repository(&tx, claim.repo_id, RepositoryLock::MainRead).await?;
         lock_repository(&tx, claim.repo_id).await?;
@@ -190,6 +191,7 @@ impl NativeVcsStore {
         )
         .await?;
         require_main_at(&tx, claim.repo_id, expected).await?;
+        first_push::require(&tx, commit, first_push_path).await?;
         let committed = publish_commit(&tx, commit, overlap).await?;
         let landed = main_position(&tx, claim.repo_id).await?;
         claim.record(&tx, &landed, landing).await?;
