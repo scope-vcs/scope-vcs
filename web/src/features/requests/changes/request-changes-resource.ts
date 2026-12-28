@@ -63,10 +63,7 @@ export function warmRequestChanges({
 }) {
   if (signal?.aborted) return Promise.resolve()
   if (knownScope !== null) {
-    const identity = identityFor(knownScope)
-    return requestChangesResource.isCurrent(identity)
-      ? Promise.resolve()
-      : requestChangesResource.ensure(identity, '', (nextSignal) => load(nextSignal).then((loaded) => loaded.revisions))
+    return requestChangesResource.ensure(identityFor(knownScope), '', (nextSignal) => load(nextSignal).then((loaded) => loaded.revisions))
   }
   const started = load(signal)
   void started.catch(() => {})

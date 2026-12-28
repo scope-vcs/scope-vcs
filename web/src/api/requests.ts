@@ -112,6 +112,7 @@ export type LoadRequestRevisionDiffInput = RequestParams & {
   commit_oid?: string
   revision_id: string
   path: string
+  plain?: boolean
 }
 
 export async function loadRequestRevisionFileDiffForRequest(
@@ -131,7 +132,7 @@ export async function loadRequestRevisionFileDiffForRequest(
     })
   }
   const diff = await createApiClient().get(path, ReviewFileDiffResponseValidator, { auth: 'optional', signal })
-  return renderReviewFileDiff(diff, data.budget, signal)
+  return renderReviewFileDiff(diff, data.budget, signal, data.plain)
 }
 
 export async function loadRequestStateForRequest(data: RequestParams, signal?: AbortSignal) {

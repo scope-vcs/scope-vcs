@@ -366,6 +366,80 @@ body [data-sonner-toaster][data-sonner-theme] {
   word-break: break-word;
 }
 
+.plain-diff {
+  --number-width: calc((var(--line-digits) + 3) * 1ch + 2px);
+  --separator-start: var(--number-width);
+  padding-top: 6px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 20px;
+  tab-size: 2;
+}
+@media (pointer: coarse) {
+  .plain-diff { --separator-start: 32px; }
+}
+
+.plain-diff > [data-kind] {
+  position: relative;
+  min-height: 1lh;
+  padding-inline: calc(var(--number-width) + 1ch) 1ch;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--line-background);
+}
+.plain-diff > [data-kind]::before {
+  content: attr(data-line);
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  width: var(--number-width);
+  padding-right: 1ch;
+  border-right: 2px solid var(--background);
+  text-align: right;
+  user-select: none;
+  color: var(--changed, color-mix(in lab, var(--foreground) 65%, var(--background)));
+  background: var(--number-background);
+}
+.plain-diff > :is([data-kind=addition], [data-kind=deletion]) {
+  --line-background: light-dark(color-mix(in lab, var(--background) 88%, var(--changed)), color-mix(in lab, var(--background) 80%, var(--changed)));
+  --number-background: light-dark(color-mix(in lab, var(--background) 91%, var(--changed)), color-mix(in lab, var(--background) 85%, var(--changed)));
+}
+.plain-diff > [data-kind=addition] {
+  --changed: light-dark(#18a46c, #07c480);
+  --bar: var(--changed);
+}
+.plain-diff > [data-kind=deletion] {
+  --changed: light-dark(#d52c36, #ff2e3f);
+  --bar: linear-gradient(0deg, var(--line-background) 50%, var(--changed) 50%) 0 0 / 2px 2px;
+}
+.plain-diff > :is([data-kind=addition], [data-kind=deletion])::after {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  width: 4px;
+  background: var(--bar);
+}
+.plain-diff > [data-kind=gap] {
+  height: 32px;
+  padding: 0 0 0 var(--separator-start);
+  color: color-mix(in lab, var(--foreground) 65%, var(--background));
+  background: light-dark(color-mix(in lab, var(--background) 96%, #000), color-mix(in lab, var(--background) 85%, #fff));
+}
+.plain-diff > [data-kind=gap]::before { width: var(--separator-start); }
+.plain-diff > [data-kind=gap] > span {
+  display: block;
+  padding-inline: 1ch;
+  font-family: var(--font-sans);
+  line-height: 32px;
+}
+.plain-diff > [data-kind=note] {
+  --shade: light-dark(color-mix(in lab, var(--background) 98.5%, #000), color-mix(in lab, var(--background) 92.5%, #fff));
+  --line-background: var(--shade);
+  --number-background: light-dark(color-mix(in lab, var(--shade) 90%, var(--background)), color-mix(in lab, var(--shade) 45%, var(--background)));
+  padding-inline: var(--number-width) 0;
+}
+
 .request-discussion-thread {
   content-visibility: auto;
   contain-intrinsic-size: 0 240px;
@@ -385,7 +459,7 @@ html[data-appearance~="--theme-gap"] :is(.custom-home, .standard-home, .presenta
   margin-top: var(--theme-gap);
 }
 html[data-appearance~="--theme-leading"] .prerendered-code diffs-container { --diffs-line-height: var(--theme-leading); }
-html[data-appearance~="--theme-leading"] .prerendered-code .plain-code { line-height: var(--theme-leading); }
+html[data-appearance~="--theme-leading"] :is(.prerendered-code .plain-code, .plain-diff) { line-height: var(--theme-leading); }
 html[data-appearance~=reduced] *, html[data-appearance~=reduced] *::before, html[data-appearance~=reduced] *::after {
   animation-duration: .01ms !important;
   animation-iteration-count: 1 !important;

@@ -10,10 +10,9 @@ import { DiffStatSummary } from '@/components/diff-stat'
 import { historyCommitTitle } from '@/features/history/history-row-labels'
 import { diffStatOfFiles } from '@/lib/diff-stat'
 import { copyText } from '@/lib/clipboard'
-import {
-  historyDiffCacheKey,
-  historyDiffResource,
-} from '@/features/history/history-resource-cache'
+import { historyDiffResource } from '@/features/history/history-resource-cache'
+import type { RequestChangesSearch } from './request-changes-search'
+import { requestChangesSelectedDiff } from './request-changes-selected-diff'
 import { HistoryWorkbench } from '@/features/history/history-workbench'
 import {
   resourceToDiffState,
@@ -53,12 +52,6 @@ import type {
 import { actorHandle } from '../detail/request-actor'
 import { Entrance } from '@/components/entrance'
 
-export type RequestChangesSearch = {
-  comparison?: 'request' | 'push' | 'commit'
-  commit?: string
-  path?: string
-  revision?: string
-}
 
 const COMPARISONS = [
   { mode: 'request', label: 'Request diff' },
@@ -335,8 +328,11 @@ function useRequestChangesModel({
   search: RequestChangesSearch
 }) {
   const orderedRevisions = revisions.revisions
+  const shown = useMemo(
+    () => requestChangesPresentation(revisions, search, view, repoId),
+    [revisions, search, view, repoId],
+  )
   const {
-    aggregate,
     commits,
     error: inspectionError,
     mode,
@@ -347,41 +343,18 @@ function useRequestChangesModel({
     selectedFile,
     selectedFilePath,
     selectedRevision,
-  } = useMemo(
-    () => requestChangesPresentation(revisions, search, view, repoId),
-    [revisions, search, view, repoId],
+  } = shown
+  const selectedDiff = useMemo(
+    () => accessScope ? requestChangesSelectedDiff({ params, repoId, scope: accessScope, shown, view }) : null,
+    [accessScope, params, repoId, shown, view],
   )
-  const selectedRevisionId = selectedRevision?.id ?? null
-  const generation = selectedCommitOid ? `${selectedRevision?.position ?? 0}` : `${aggregate?.base_oid ?? ''}:${aggregate?.head_oid ?? ''}`
-  const revisionKey = `request:${params.request_id}:${selectedRevision?.id ?? 'none'}:${mode}`
-  const diffIdentity = accessScope && selectedCommit && selectedFile && selectedRevision
-    ? historyDiffCacheKey({
-        scope: accessScope,
-        view,
-        commit: selectedCommit.projected_id,
-        generation,
-        newOid: selectedFile.new_oid,
-        oldOid: selectedFile.old_oid,
-        path: selectedFile.path,
-        repoId,
-        revisionKey,
-      })
-    : null
+  const diffIdentity = selectedDiff?.identity ?? null
   const loadSelectedDiff = useCallback(
     async (budget: ReviewDiffRenderBudget, signal: AbortSignal) => {
-      if (!selectedRevisionId || !selectedFilePath || mode === 'commit' && !selectedCommitOid) {
-        throw new Error('Select a changed file.')
-      }
-      return loadDiff({
-        ...params,
-        budget,
-        comparison: mode,
-        commit_oid: selectedCommitOid ?? undefined,
-        path: selectedFilePath,
-        revision_id: selectedRevisionId,
-      }, signal)
+      if (!selectedDiff) throw new Error('Select a changed file.')
+      return loadDiff({ ...selectedDiff.input, budget }, signal)
     },
-    [loadDiff, params, selectedCommitOid, selectedFilePath, selectedRevisionId, mode],
+    [loadDiff, selectedDiff],
   )
   const diffResource = useReviewFileDiffResource({
     fallbackError: 'Request file diff is unavailable.',

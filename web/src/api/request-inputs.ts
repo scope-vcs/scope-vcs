@@ -140,6 +140,7 @@ export function parseLoadRequestRevisionDiffInput(input: unknown) {
     commit_oid: data.comparison === 'commit' ? id(data.commit_oid, 'commit_oid') : optionalId(data.commit_oid, 'commit_oid'),
     revision_id: id(data.revision_id, 'revision_id'),
     path: parseFilePath(data.path),
+    plain: optionalFlag(data.plain, 'plain'),
   }
 }
 

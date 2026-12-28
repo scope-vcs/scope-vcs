@@ -22,7 +22,7 @@ const PAGES = {
   Code: { path: '/acme/app/code?file=README.md', carries: 'repoFile' },
   Requests: { path: '/acme/app/requests', carries: 'requestQueue' },
   Discussion: { path: `/acme/app/requests/${REQUEST_ID}`, carries: 'requestDiscussion' },
-  Changes: { path: `/acme/app/requests/${REQUEST_ID}/changes`, carries: 'requestChanges' },
+  Changes: { path: `/acme/app/requests/${REQUEST_ID}/changes`, carries: 'requestDiscussionReference' },
   Runs: { path: '/acme/app/runs', carries: 'theme' },
   Settings: { path: '/acme/app/settings', carries: 'theme' },
 }
@@ -73,7 +73,7 @@ test('a list of repositories says who it was drawn for', async () => {
 
 test('repository text cannot leave the data or markup it is placed in', async () => {
   stack.calls.expect(1)
-  for (const { path, carries } of [PAGES.Code, PAGES.Discussion]) {
+  for (const { path, carries } of [PAGES.Code, PAGES.Discussion, { ...PAGES.Changes, carries: 'historyDiff' }]) {
     const { headers, html } = await visit(null, path)
     const nonce = headers.get('content-security-policy').match(/'nonce-([^']+)'/)[1]
     assert.ok(carried(html, carries))
@@ -81,6 +81,24 @@ test('repository text cannot leave the data or markup it is placed in', async ()
     assert.equal(html.includes(HOSTILE.slice(0, 20)), false)
     assert.equal(html.includes('<img src=x'), false)
     for (const [, attributes] of html.matchAll(/<script\b([^>]*)>/g)) assert.ok(attributes.includes(`nonce="${nonce}"`), `a script has no nonce: ${attributes}`)
+  }
+})
+
+test('a request opened on its changes arrives with its files and code', async () => {
+  stack.calls.expect(1)
+  const { html } = await visit(null, PAGES.Changes.path)
+  const shown = html.slice(0, html.indexOf('$_TSR'))
+  assert.ok(carried(html, 'historyDiff'))
+  assert.match(shown, /aria-label="fix\.ts diff"/)
+  assert.deepEqual(shown.match(/data-kind="\w+" data-line="\d+"/g), ['data-kind="deletion" data-line="1"', 'data-kind="addition" data-line="1"'])
+  assert.equal(shown.includes('Loading request changes'), false)
+  stack.fail(/\/(timeline|file-diff)$/)
+  try {
+    const { html: waiting, status } = await visit(null, PAGES.Changes.path)
+    assert.equal(status, 200)
+    assert.match(waiting, /Loading request changes/)
+  } finally {
+    stack.fail(null)
   }
 })
 

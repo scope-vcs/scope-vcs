@@ -82,12 +82,13 @@ export function createReviewFileDiffRenderer({
   const presentations = createBoundedCache<string, Exclude<CodeRenderWorkerResult, { kind: 'error' }>>({
     maxEntries: 64,
     maxWeight: 8 * 1024 * 1024,
-    weightOf: (result) => result.kind === 'html' ? result.html.length * 2 : 64,
+    weightOf: (result) => result.kind === 'html' ? result.html.length * 2 + JSON.stringify(result.plain ?? null).length * 2 : 64,
   })
   return async function renderReviewFileDiff(
     diff: ReviewFileDiffResponse,
     budgetName: ReviewDiffRenderBudget,
     signal?: AbortSignal,
+    includePlain = false,
   ): Promise<ReviewFileDiff> {
     signal?.throwIfAborted()
     const budget = REVIEW_FILE_DIFF_RENDER_BUDGETS[budgetName]
@@ -116,7 +117,7 @@ export function createReviewFileDiffRenderer({
       : null
     const cached = key === null ? undefined : presentations.get(key)
     if (cached) {
-      return { ...base, presentation: budgetedPresentation(cached, budgetName) }
+      return { ...base, presentation: budgetedPresentation(cached, budgetName, includePlain) }
     }
     if (state[budgetName] >= budget.maxConcurrentRenders) {
       throw new CodeRenderTransientError('busy')
@@ -154,7 +155,7 @@ export function createReviewFileDiffRenderer({
         throw new Error('This file diff could not be rendered.')
       }
       if (key !== null) presentations.set(key, presentation)
-      return { ...base, presentation: budgetedPresentation(presentation, budgetName) }
+      return { ...base, presentation: budgetedPresentation(presentation, budgetName, includePlain) }
     } finally {
       state[budgetName] -= 1
     }
@@ -166,7 +167,9 @@ const RENDERER_VERSION = 'pierre-1.6.1-v3'
 function budgetedPresentation(
   result: Exclude<CodeRenderWorkerResult, { kind: 'error' }>,
   budget: ReviewDiffRenderBudget,
+  includePlain: boolean,
 ): ReviewDiffPresentation {
+  if (result.kind === 'html') return includePlain ? result : { html: result.html, kind: 'html' }
   return result.kind === 'omitted' ? { ...result, budget } : result
 }
 
