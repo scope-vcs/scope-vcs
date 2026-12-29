@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 const builtServer = fileURLToPath(new URL('../.output/server/index.mjs', import.meta.url))
 const HOST = 'app.scope.test'
 export const REQUEST_ID = `req_${'a'.repeat(32)}`
+export const RUN_ID = 41
 export const HOSTILE = '</script><script>globalThis.broke=1</script><!--<img src=x onerror=globalThis.broke=1>\u2028'
 
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
@@ -33,7 +34,7 @@ const README = {
   heavy: `${'|'.repeat(121_000)}the last word`,
 }
 
-const OID = 'b'.repeat(40)
+export const OID = 'b'.repeat(40)
 const AT = 1_798_000_000
 const ACTORS = { owner: 'Owner', member: 'Member', limited: 'Member' }
 const VIEWS = [
@@ -69,6 +70,8 @@ function answer(viewer, path, query) {
   const mergeability = { status: 'NotMaintainer', current_main_oid: OID, request_head_oid: OID, reason: 'repo maintainer required', conflicts: null }
   const change = { branch_name: 'fix', base: { kind: 'main', review_base_oid: OID }, base_version: 1, stack_status: 'main', stack_depth: 1, main_ancestor_oid: OID, head_oid: OID, pushed_at_unix: AT }
   const summary = { stack_parent: null, id: REQUEST_ID, handle: 'fix', title: marked, author_user_id: 'usr', author_role: 'Owner', view: 'public', change, state: 'Open', submitted_at_unix: AT, updated_at_unix: AT, mergeability }
+  const settled = { status: 'completed', conclusion: 'success' }
+  const run = { id: RUN_ID, workflow_name: marked, branch: 'main', head_oid: OID, event: 'push', ...settled, html_url: 'https://example.com/run', run_started_at_unix: AT, updated_at_unix: AT + 30, request_id: null }
   const empty = { requests: [], next_cursor: null, next_attention_at_unix: null }
   switch (rest) {
     case '': {
@@ -79,7 +82,12 @@ function answer(viewer, path, query) {
     case 'home/effective': case 'home/repository': return name === 'plain'
       ? { version: 0, html: null }
       : { version: 1, html: `<h1>${marked}</h1><scope-description/><scope-files/><scope-updates/>` }
-    case 'github/workflow-runs': return { configured: true, github: { actions_url: 'https://example.com/actions', workflow_runs: [], next_cursor: null } }
+    case 'github/workflow-runs': return { configured: true, github: { actions_url: 'https://example.com/actions', workflow_runs: [run], next_cursor: null } }
+    case `github/workflow-runs/${RUN_ID}`: return {
+      run, jobs_not_read_yet: false, opening_job_id: 51,
+      jobs: [{ id: 51, name: 'test', ...settled, started_at_unix: AT, completed_at_unix: AT + 30, html_url: 'https://example.com/job', steps: [{ number: 1, name: 'Run tests', ...settled, started_at_unix: AT, completed_at_unix: AT + 30 }] }],
+      opening_job_log: { state: 'kept', text: `${new Date(AT * 1000).toISOString()} log for ${marked} ${HOSTILE}\n`, truncated: false, fetched: false },
+    }
     case 'github/workflow-names': return { workflows: [] }
     case 'files': return [{ path: '/README.md', oid: OID, tracked: true, label: 'public' }, { path: `/${marked}.ts`, oid: OID, tracked: true, label: 'public' }]
     case 'files/content': return { path: query.get('path'), oid: OID, label: 'public', size_bytes: 200, content: { kind: 'text', text: README[name] ?? `// ${marked} ${HOSTILE}\n` } }
@@ -87,6 +95,10 @@ function answer(viewer, path, query) {
     case 'history': return {
       feed: query.get('feed'), view, repo_id: `acme/${name}`, generation: 'one', head_oid: OID, next_cursor: null,
       entries: [{ occurred_at_unix: AT, id: OID, source_id: OID, parent_id: null, kind: 'push', author: 'acme', message: marked, file_change_count: 1, visibility_summary: { entered_count: 0, left_count: 0 }, views: null }],
+    }
+    case `history/${OID}`: return {
+      native_commits: null, view, repo_id: `acme/${name}`, occurred_at_unix: AT, id: OID, source_id: OID, older_source_id: null, newer_source_id: null, kind: 'push', author: 'acme', message: `${marked} ${HOSTILE}`, file_change_count: 1,
+      visibility_summary: { entered_count: 0, left_count: 0 }, files: [{ path: '/fix.ts', kind: 'Modified', old_mode: '100644', new_mode: '100644', old_oid: OID, new_oid: 'c'.repeat(40), label: 'public' }], visibility_changes: [], views: null,
     }
     case 'requests/backlog': return { requests: [], next_cursor: null, total: 0 }
     case 'requests/queue/bootstrap': return {

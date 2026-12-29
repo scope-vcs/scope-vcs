@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { cookiesFor, HOSTILE, mark, REQUEST_ID, startStack } from './server-render-stack.mjs'
+import { cookiesFor, HOSTILE, mark, OID, REQUEST_ID, RUN_ID, startStack } from './server-render-stack.mjs'
 
 let stack
 before(async () => {
@@ -23,7 +23,9 @@ const PAGES = {
   Requests: { path: '/acme/app/requests', carries: 'requestQueue' },
   Discussion: { path: `/acme/app/requests/${REQUEST_ID}`, carries: 'requestDiscussion' },
   Changes: { path: `/acme/app/requests/${REQUEST_ID}/changes`, carries: 'requestDiscussionReference' },
-  Runs: { path: '/acme/app/runs', carries: 'theme' },
+  Update: { path: `/acme/app/updates/${OID}`, carries: 'historyEntry' },
+  Runs: { path: '/acme/app/runs', carries: 'githubWorkflowRuns' },
+  Run: { path: `/acme/app/runs/${RUN_ID}`, carries: 'githubWorkflowRunDetail' },
   Settings: { path: '/acme/app/settings', carries: 'theme' },
 }
 const SIGN_IN_TOKEN = /eyJ[\w-]+\.eyJ[\w-]+\.[\w-]+/
@@ -92,7 +94,7 @@ test('a list of repositories says who it was drawn for', async () => {
 
 test('repository text cannot leave the data or markup it is placed in', async () => {
   stack.calls.expect(1)
-  for (const { path, carries } of [PAGES.Code, PAGES.Discussion, { ...PAGES.Changes, carries: 'historyDiff' }]) {
+  for (const { path, carries } of [PAGES.Code, PAGES.Discussion, PAGES.Update, PAGES.Run, { ...PAGES.Changes, carries: 'historyDiff' }]) {
     const { headers, html } = await visit(null, path)
     const nonce = headers.get('content-security-policy').match(/'nonce-([^']+)'/)[1]
     assert.ok(carried(html, carries))
@@ -121,6 +123,27 @@ test('a request opened on its changes arrives with its files and code', async ()
   }
 })
 
+test('an update, the runs and one run arrive drawn, and wait in the browser when their data is slow', async () => {
+  stack.calls.expect(1)
+  const drawn = (html) => html.slice(0, html.indexOf('$_TSR'))
+  const pages = [PAGES.Update, PAGES.Runs, PAGES.Run]
+  const [update, runs, run] = await Promise.all(pages.map(async ({ path }) => drawn((await visit(null, path)).html)))
+  assert.ok(marks(update).has(mark(null, 'public')))
+  assert.ok(marks(runs).has(mark(null)))
+  assert.match(run, new RegExp(`log for ${mark(null)}`))
+  stack.fail(/\/(history\/\w+|workflow-runs(\/\d+)?)$/)
+  try {
+    await Promise.all(pages.map(async ({ carries, path }) => {
+      const { html, status } = await visit(null, path)
+      assert.equal(status, 200)
+      assert.match(drawn(html), /aria-busy="true"/)
+      assert.equal(carried(html, carries), false)
+    }))
+  } finally {
+    stack.fail(null)
+  }
+})
+
 test('a hidden repository answers exactly like one that does not exist', async () => {
   const comparable = ({ html, status }, name) => [status, ...html
     .replaceAll(name, 'NAME')
@@ -128,7 +151,7 @@ test('a hidden repository answers exactly like one that does not exist', async (
     .replaceAll(/\bu:\d+/g, '')
     .split(/(?<=[>;])/)]
   for (const viewer of [null, 'outsider']) {
-    for (const page of ['', '/code', '/requests', `/requests/${REQUEST_ID}`, `/requests/${REQUEST_ID}/changes`, '/runs', '/settings']) {
+    for (const page of ['', '/code', '/requests', `/requests/${REQUEST_ID}`, `/requests/${REQUEST_ID}/changes`, `/updates/${OID}`, '/runs', `/runs/${RUN_ID}`, '/settings']) {
       await stack.load(viewer, `/acme/vault-none${page}`)
       const cookie = cookiesFor(viewer)
       const [kept, none] = await Promise.all(['vault-kept', 'vault-none'].map((name) => visit(viewer, `/acme/${name}${page}`, cookie)))

@@ -8,7 +8,6 @@ import {
   loadRepoGitHubWorkflowRun,
   loadRepoGitHubWorkflowRuns,
   loadRepoGitHubWorkflowNames,
-  loadRepoRunPage,
 } from '@/routes/-run-history-actions'
 import { loadRepoSettingsData, startRepoGitHubAuthorization } from '@/routes/-repo-settings-actions'
 import { useAuth } from '@clerk/tanstack-react-start'
@@ -17,7 +16,8 @@ import { useRepoLayout, useRepoScope } from '../repo-detail/repo-layout-context'
 import { repoResourceScope } from '../repo-detail/repo-resource-scope'
 import { RunsPageError } from './runs-page-error'
 import { RunsPagePending } from './runs-page-pending'
-import { runsPageResource, seedGitHubWorkflowRuns } from './runs-page-resource'
+import { loadingRunsPage } from './runs-page-data'
+import { runsPageResource } from './runs-page-resource'
 import type { GitHubAuthorizeResponse, GitHubConnectionResponse } from '@/api/types.generated'
 import { EmptyState } from '@/components/empty-state'
 import { Button } from '@/components/ui/button'
@@ -32,13 +32,7 @@ export function RepositoryRunsRoute({ params }: { params: RepoParams }) {
   const page = useCachedResource({
     fallbackError: 'Runs are unavailable.',
     identity: scope,
-    load: useCallback(async (signal: AbortSignal) => {
-      const loaded = await loadRepoRunPage({ data: { owner, repo: repoName }, signal })
-      if (!signal.aborted && scope && loaded.kind === 'github') {
-        seedGitHubWorkflowRuns(scope, loaded.github, loaded.names)
-      }
-      return loaded
-    }, [owner, repoName, scope]),
+    load: useMemo(() => loadingRunsPage({ owner, repo: repoName }, scope), [owner, repoName, scope]),
     resource: runsPageResource,
   })
   const loadRuns = useCallback(
