@@ -84,20 +84,29 @@ pub(super) async fn save_github_accounts<C: ConnectionTrait>(
     now_unix: u64,
 ) -> Result<(), PostgresError> {
     use entities::github_account::{Column, Entity, Model};
-    for account in accounts {
-        Entity::insert(Model::from_domain(account, now_unix)?.into_active_model())
-            .on_conflict(
-                OnConflict::column(Column::GithubUserId)
-                    .update_columns([
-                        Column::Login,
-                        Column::AccountType,
-                        Column::AvatarUrl,
-                        Column::UpdatedAtUnix,
-                    ])
-                    .to_owned(),
-            )
-            .exec(conn)
-            .await?;
+    let accounts = accounts
+        .iter()
+        .map(|account| (account.id, account))
+        .collect::<BTreeMap<_, _>>();
+    if accounts.is_empty() {
+        return Ok(());
     }
+    let rows = accounts
+        .into_values()
+        .map(|account| Ok(Model::from_domain(account, now_unix)?.into_active_model()))
+        .collect::<Result<Vec<_>, PostgresError>>()?;
+    Entity::insert_many(rows)
+        .on_conflict(
+            OnConflict::column(Column::GithubUserId)
+                .update_columns([
+                    Column::Login,
+                    Column::AccountType,
+                    Column::AvatarUrl,
+                    Column::UpdatedAtUnix,
+                ])
+                .to_owned(),
+        )
+        .exec_without_returning(conn)
+        .await?;
     Ok(())
 }

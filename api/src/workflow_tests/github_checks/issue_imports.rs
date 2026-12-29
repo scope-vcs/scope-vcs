@@ -7,6 +7,7 @@ use super::*;
 use crate::use_cases::github::issue_imports::import_due_github_issues;
 use axum::{Json, response::IntoResponse};
 use scope_api_contract::routes::repo_request_action;
+use scope_domain::requests::github_issue_comment_client_id;
 use serde_json::{Value, json};
 
 async fn connected() -> (AppState, Arc<FakeGitHub>) {
@@ -155,5 +156,34 @@ async fn a_rate_limited_answer_pauses_the_import_and_a_partial_one_loses_nothing
     assert_eq!(progress(&state).await, ("succeeded".to_string(), 3, 0));
     for issue in 1..=3 {
         assert_eq!(discussions(&state, issue).await.len(), 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_issue_that_cannot_be_saved_keeps_its_neighbours_and_a_retry_adds_nothing() {
+    let (state, fake) = connected().await;
+    for title in ["First", "Bad \0 title", "Third"] {
+        fake.issues.open(
+            title,
+            vec![github_user(6, "octocat"), github_user(7, title)],
+        );
+    }
+    start_import(&state).await;
+    for now_unix in [unix_now(), PULL_RATE_LIMIT_RESET] {
+        assert_eq!(import_pass(&state, now_unix).await, 1);
+        assert_eq!(progress(&state).await, ("queued".to_string(), 2, 0));
+        assert!(request_of(&state, 2).await.is_none());
+        let mut numbers = Vec::new();
+        for issue in [1, 3] {
+            let request = request_of(&state, issue).await.unwrap();
+            numbers.push(request.ask.unwrap().number);
+            let discussions = discussions(&state, issue).await;
+            let ids = [1, 0].map(|index| github_issue_comment_client_id(issue * 1_000 + index));
+            assert_eq!(discussions.len(), ids.len());
+            for (discussion, id) in discussions.iter().zip(ids) {
+                assert_eq!(discussion["client_discussion_id"], id);
+            }
+        }
+        assert_eq!(numbers[1], numbers[0] + 1);
     }
 }

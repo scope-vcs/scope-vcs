@@ -14,15 +14,16 @@ use crate::{
 use futures_util::{StreamExt, future::join_all, stream};
 use scope_domain::{
     github::{connection::GitHubConnection, issue_import::GitHubIssueImport},
-    requests::{GitHubIssue, GitHubIssueComment, GitHubIssueImportResult},
+    requests::{GitHubIssue, GitHubIssueComment},
 };
-use scope_postgres::db::ImportGitHubIssueCommand;
-use std::collections::BTreeMap;
+use scope_postgres::db::{GitHubIssueToImport, ImportGitHubIssuesCommand, SkippedGitHubIssue};
+use std::{collections::BTreeMap, slice};
 
 const LEASE_SECS: u64 = 10 * 60;
 const ISSUES_PER_ANNOUNCEMENT: usize = 25;
 const ISSUES_PER_READ: usize = 25;
 const COMMENTS_PER_READ: u64 = 250;
+const ISSUES_PER_SAVE: usize = 10;
 const READS_AT_ONCE: usize = 4;
 const REPOSITORY_UNREACHABLE: &str =
     "The Scope GitHub App can no longer reach this GitHub repository.";
@@ -126,10 +127,11 @@ async fn import_issues(
                 .into_iter()
                 .map(|group| with_comments(state, app, &connection, group));
             for group in join_all(groups).await {
-                for (issue, comments) in group? {
-                    import_issue(state, repo_id, claim_token, issue, comments).await?;
-                    read += 1;
-                    if read % ISSUES_PER_ANNOUNCEMENT == 0 {
+                for issues in group?.chunks(ISSUES_PER_SAVE) {
+                    import_together(state, repo_id, claim_token, issues).await?;
+                    let announced = read / ISSUES_PER_ANNOUNCEMENT;
+                    read += issues.len();
+                    if read / ISSUES_PER_ANNOUNCEMENT > announced {
                         announce_import_change(state, repo_id).await;
                     }
                 }
@@ -214,35 +216,61 @@ async fn with_comments(
         .collect())
 }
 
-async fn import_issue(
+async fn import_together(
     state: &AppState,
     repo_id: &str,
     claim_token: &str,
-    issue: GitHubIssue,
-    comments: Vec<GitHubIssueComment>,
+    issues: &[(GitHubIssue, Vec<GitHubIssueComment>)],
 ) -> Result<(), JobFailure> {
-    let requests = state.metadata.requests();
-    let issue_number = issue.number;
+    let error = match save_issues(state, repo_id, claim_token, issues).await {
+        Err(JobFailure::Retry(error)) if issues.len() > 1 => error,
+        saved => return saved,
+    };
+    tracing::warn!(repo_id, %error, "saving these GitHub issues one at a time");
+    let mut saved = Ok(());
+    for issue in issues {
+        match save_issues(state, repo_id, claim_token, slice::from_ref(issue)).await {
+            Err(failure @ JobFailure::Retry(_)) => saved = saved.and(Err(failure)),
+            alone => alone?,
+        }
+    }
+    saved
+}
+
+async fn save_issues(
+    state: &AppState,
+    repo_id: &str,
+    claim_token: &str,
+    issues: &[(GitHubIssue, Vec<GitHubIssueComment>)],
+) -> Result<(), JobFailure> {
     let now_unix = unix_now()?;
-    let Some(result) = requests
-        .import_github_issue(ImportGitHubIssueCommand {
+    let issues = issues
+        .iter()
+        .map(|(issue, comments)| {
+            Ok(GitHubIssueToImport {
+                issue: issue.clone(),
+                comments: comments.clone(),
+                request_id: generate_prefixed_id("req")?,
+                started_event_id: generate_prefixed_id("event_request_started")?,
+            })
+        })
+        .collect::<Result<_, ApiError>>()?;
+    let skipped = state
+        .metadata
+        .requests()
+        .import_github_issues(ImportGitHubIssuesCommand {
             repo_id: repo_id.to_string(),
             claim_token: claim_token.to_string(),
-            issue,
-            comments,
-            request_id: generate_prefixed_id("req")?,
-            started_event_id: generate_prefixed_id("event_request_started")?,
+            issues,
             now_unix,
             lease_until_unix: now_unix.saturating_add(LEASE_SECS),
         })
         .await?
-    else {
-        return Err(JobFailure::Stale);
-    };
-    if let GitHubIssueImportResult::Skipped { reason } = &result {
+        .ok_or(JobFailure::Stale)?;
+    for SkippedGitHubIssue { number, reason } in skipped {
         tracing::warn!(
             repo_id,
-            issue_number,
+            issue_number = number,
             reason,
             "skipping a GitHub issue Scope cannot import"
         );
