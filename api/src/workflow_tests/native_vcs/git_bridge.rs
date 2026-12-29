@@ -7,6 +7,7 @@ mod full_history;
 mod held_requests;
 mod large_files;
 mod long_gaps;
+mod moving_main;
 mod over_limit;
 mod request_tips;
 mod restore;

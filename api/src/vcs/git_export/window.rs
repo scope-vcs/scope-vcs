@@ -24,14 +24,21 @@ const NEEDS_PROTOCOL_2: &str = "this repository's recent history is too much to 
 pub(crate) enum History<'a> {
     Recent(&'a [String]),
     Since(&'a [String]),
-    Listed,
+    Listed(&'a BTreeSet<String>),
 }
 
 impl<'a> History<'a> {
     pub(super) fn haves(self) -> &'a [String] {
         match self {
             Self::Recent(haves) | Self::Since(haves) => haves,
-            Self::Listed => &[],
+            Self::Listed(_) => &[],
+        }
+    }
+
+    pub(super) fn wants(self) -> Option<&'a BTreeSet<String>> {
+        match self {
+            Self::Listed(wants) => Some(wants),
+            Self::Recent(_) | Self::Since(_) => None,
         }
     }
 }
@@ -56,7 +63,7 @@ impl Reach {
         match history {
             History::Recent(_) => Self::Recent,
             History::Since(haves) => held(haves).map_or(Self::Recent, Self::Since),
-            History::Listed => Self::Listed,
+            History::Listed(_) => Self::Listed,
         }
     }
 }
