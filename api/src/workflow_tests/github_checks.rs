@@ -24,6 +24,7 @@ mod check_lists;
 mod github_main_publication;
 mod github_main_sync;
 mod github_repository_import;
+mod issue_imports;
 mod merge_confirmation;
 mod public;
 mod results;

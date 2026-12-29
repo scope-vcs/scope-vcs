@@ -341,6 +341,9 @@ async fn comments(h: Hit) -> Response {
     if let Some(refused) = h.fake.pulls.refused() {
         return refused;
     }
+    if let Some(comments) = h.fake.issues.comments(number as usize) {
+        return reply(h.first_page(|| comments));
+    }
     reply(h.first_page(|| h.fake.pulls.comments_on(number)))
 }
 

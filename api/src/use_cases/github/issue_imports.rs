@@ -11,14 +11,19 @@ use crate::{
         run_imports::{ClaimedImport, announce_import_change, finish_claimed_import},
     },
 };
+use futures_util::{StreamExt, future::join_all, stream};
 use scope_domain::{
     github::{connection::GitHubConnection, issue_import::GitHubIssueImport},
-    requests::GitHubIssueImportResult,
+    requests::{GitHubIssue, GitHubIssueComment, GitHubIssueImportResult},
 };
 use scope_postgres::db::ImportGitHubIssueCommand;
+use std::collections::BTreeMap;
 
 const LEASE_SECS: u64 = 10 * 60;
 const ISSUES_PER_ANNOUNCEMENT: usize = 25;
+const ISSUES_PER_READ: usize = 25;
+const COMMENTS_PER_READ: u64 = 250;
+const READS_AT_ONCE: usize = 4;
 const REPOSITORY_UNREACHABLE: &str =
     "The Scope GitHub App can no longer reach this GitHub repository.";
 
@@ -115,11 +120,19 @@ async fn import_issues(
             .await
             .map_err(github_failure)?
             .ok_or_else(|| JobFailure::GiveUp(REPOSITORY_UNREACHABLE.to_string()))?;
-        for issue in listed.issues {
-            import_issue(state, app, &connection, claim_token, issue).await?;
-            read += 1;
-            if read % ISSUES_PER_ANNOUNCEMENT == 0 {
-                announce_import_change(state, repo_id).await;
+        let mut groups = stream::iter(read_together(listed.issues)).chunks(READS_AT_ONCE);
+        while let Some(groups) = groups.next().await {
+            let groups = groups
+                .into_iter()
+                .map(|group| with_comments(state, app, &connection, group));
+            for group in join_all(groups).await {
+                for (issue, comments) in group? {
+                    import_issue(state, repo_id, claim_token, issue, comments).await?;
+                    read += 1;
+                    if read % ISSUES_PER_ANNOUNCEMENT == 0 {
+                        announce_import_change(state, repo_id).await;
+                    }
+                }
             }
         }
         if !listed.more {
@@ -129,36 +142,87 @@ async fn import_issues(
     Ok(())
 }
 
-async fn import_issue(
+fn read_together(issues: Vec<ListedIssue>) -> Vec<Vec<ListedIssue>> {
+    let mut groups = Vec::<Vec<ListedIssue>>::new();
+    let mut comments = 0;
+    for issue in issues {
+        comments += issue.comment_count;
+        match groups.last_mut() {
+            Some(group) if group.len() < ISSUES_PER_READ && comments <= COMMENTS_PER_READ => {
+                group.push(issue);
+            }
+            _ => {
+                comments = issue.comment_count;
+                groups.push(vec![issue]);
+            }
+        }
+    }
+    groups
+}
+
+async fn with_comments(
     state: &AppState,
     app: &GitHubApp,
     connection: &GitHubConnection,
-    claim_token: &str,
-    ListedIssue {
-        issue,
-        has_comments,
-    }: ListedIssue,
-) -> Result<(), JobFailure> {
+    group: Vec<ListedIssue>,
+) -> Result<Vec<(GitHubIssue, Vec<GitHubIssueComment>)>, JobFailure> {
     let requests = state.metadata.requests();
     let repo_id = connection.repository_id.as_str();
-    let issue_number = issue.number;
-    let comments = if !has_comments
-        || requests
-            .request_by_github_issue_number(repo_id, issue_number)
-            .await?
-            .is_some()
-    {
-        Vec::new()
-    } else {
-        app.issue_comments(
-            connection.installation_id,
-            &connection.github_full_name,
-            issue_number,
-        )
-        .await
-        .map_err(github_failure)?
-        .ok_or_else(|| JobFailure::Retry(format!("GitHub could not find issue #{issue_number}.")))?
+    let (installation_id, full_name) = (connection.installation_id, &connection.github_full_name);
+    let mut unread = BTreeMap::new();
+    for listed in &group {
+        let number = listed.issue.number;
+        if listed.comment_count > 0
+            && requests
+                .request_by_github_issue_number(repo_id, number)
+                .await?
+                .is_none()
+        {
+            unread.insert(number, listed.comment_count);
+        }
+    }
+    let read = app
+        .comments_of_issues(installation_id, full_name, &unread)
+        .await;
+    let mut comments = match read {
+        Ok(comments) => comments,
+        Err(error) if error.retry_at_unix().is_some() => return Err(error.into()),
+        Err(error) => {
+            tracing::warn!(
+                repo_id,
+                error = %error.operator_diagnostic(),
+                "reading the comments of these GitHub issues one issue at a time"
+            );
+            BTreeMap::new()
+        }
     };
+    unread.retain(|number, _| !comments.contains_key(number));
+    for number in unread.into_keys() {
+        let read = app
+            .issue_comments(installation_id, full_name, number)
+            .await
+            .map_err(github_failure)?
+            .ok_or_else(|| JobFailure::Retry(format!("GitHub could not find issue #{number}.")))?;
+        comments.insert(number, read);
+    }
+    Ok(group
+        .into_iter()
+        .map(|ListedIssue { issue, .. }| {
+            let comments = comments.remove(&issue.number).unwrap_or_default();
+            (issue, comments)
+        })
+        .collect())
+}
+
+async fn import_issue(
+    state: &AppState,
+    repo_id: &str,
+    claim_token: &str,
+    issue: GitHubIssue,
+    comments: Vec<GitHubIssueComment>,
+) -> Result<(), JobFailure> {
+    let requests = state.metadata.requests();
+    let issue_number = issue.number;
     let now_unix = unix_now()?;
     let Some(result) = requests
         .import_github_issue(ImportGitHubIssueCommand {

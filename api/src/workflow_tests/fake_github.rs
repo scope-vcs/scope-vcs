@@ -1,6 +1,7 @@
 use super::*;
 
 mod check_sources;
+pub(super) mod issues;
 mod pulls;
 use crate::github::{GitHubApp, config::GitHubAppConfig};
 use axum::{
@@ -86,6 +87,7 @@ pub(super) struct FakeGitHub {
     collaborator_permissions: Mutex<HashMap<String, Option<(&'static str, u64)>>>,
     pub(super) permission_reads: AtomicUsize,
     pub(super) pulls: pulls::FakePulls,
+    pub(super) issues: issues::FakeIssues,
     pub(super) check_run_answers: tokio::sync::RwLock<()>,
     pub(super) check_runs_unavailable: AtomicBool,
     git_root: GitRoot,
@@ -349,6 +351,7 @@ impl FakeGitHub {
             )
             .merge(reviews::routes())
             .merge(pulls::routes())
+            .merge(issues::routes())
             .merge(check_sources::routes())
             .with_state(self);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
