@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import type { ChildProcess } from 'node:child_process'
+import { subscribe } from 'node:diagnostics_channel'
+import { EventEmitter, on, once } from 'node:events'
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import test, { after } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { createMarkdownDrawers } from './markdown-drawers'
 
 const directory = mkdtempSync(path.join(tmpdir(), 'scope-drawers-'))
@@ -15,6 +19,7 @@ writeFileSync(entry, `
   process.on('disconnect', () => process.exit())
   process.on('message', ({ source }) => {
     if (source === 'dies') process.exit(1)
+    if (source === 'who draws') source = String(process.pid)
     if (source === 'never ends') for (;;);
     if (source === 'reaches out') source = JSON.stringify([
       refused(() => writeFileSync('written', '')), refused(() => spawnSync('true')), refused(() => readFileSync('/proc/' + process.ppid + '/environ')),
@@ -27,8 +32,13 @@ writeFileSync(entry, `
 after(() => rmSync(directory, { recursive: true }))
 
 const warnings: string[] = []
-const drawers = (longestMs = 60_000) => createMarkdownDrawers({
-  entry: pathToFileURL(entry), idleMs: 50, longestLine: 2, longestMs, memoryMb: 64, most: 1, warn: ({ reason }) => warnings.push(reason),
+const drawers = (longestMs = 60_000, file = entry, idleMs = 50) => createMarkdownDrawers({
+  entry: pathToFileURL(file), idleMs, longestLine: 2, longestMs, memoryMb: 64, most: 1, warn: ({ reason }) => warnings.push(reason),
+})
+const starts = new EventEmitter()
+subscribe('tracing:child_process.spawn:end', (message) => {
+  const helper = (message as { process: ChildProcess }).process
+  starts.emit(helper.spawnargs.at(-1) ?? '', helper)
 })
 const drawn = (html: string) => ({ kind: 'drawn', attachments: [], parts: [{ html }] })
 
@@ -61,4 +71,33 @@ test('a helper cannot write files, start programs or see what the website knows'
   } finally {
     delete process.env.SCOPE_TEST_SECRET
   }
+})
+
+test('an unused helper stands by before the first text, after a quiet spell and after one died', { timeout: 20_000 }, async () => {
+  const file = path.join(directory, 'stands-by.mjs')
+  copyFileSync(entry, file)
+  const started = on(starts, file)
+  const nextHelper = async (): Promise<ChildProcess> => ((await started.next()).value as [ChildProcess])[0]
+  const draw = drawers(60_000, file)
+  const first = await nextHelper()
+  assert.deepEqual(await draw({ source: 'who draws' }), drawn(String(first.pid)))
+  const second = await nextHelper()
+  assert.equal(first.killed, true)
+  await once(second, 'message')
+  second.kill('SIGKILL')
+  const third = await nextHelper()
+  assert.deepEqual(await draw({ source: 'who draws' }), drawn(String(third.pid)))
+})
+
+test('a helper that cannot start is reported and not started again at once', { timeout: 20_000 }, async () => {
+  const file = path.join(directory, 'missing.mjs')
+  const started = once(starts, file) as Promise<[ChildProcess]>
+  let count = 0
+  starts.on(file, () => { count += 1 })
+  warnings.length = 0
+  drawers(60_000, file, 60_000)
+  await once((await started)[0], 'exit')
+  await delay(50)
+  assert.deepEqual(warnings, ['ended'])
+  assert.equal(count, 1)
 })
