@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { HOSTILE, mark, REQUEST_ID, startStack } from './server-render-stack.mjs'
+import { cookiesFor, HOSTILE, mark, REQUEST_ID, startStack } from './server-render-stack.mjs'
 
 let stack
 before(async () => {
@@ -31,8 +31,8 @@ const marks = (html) => new Set(html.match(/MARK-\w+-\w+-MARK/g))
 const drawnFor = (html) => [...html.matchAll(/scopeDrawnFor\("([^"]*)"\)/g)].map(([, person]) => person)
 const carried = (html, resource) => new RegExp(`\\b${resource}:\\$R\\[`).test(html)
 
-async function visit(viewer, path) {
-  const page = await stack.load(viewer, path)
+async function visit(viewer, path, cookie) {
+  const page = await stack.load(viewer, path, undefined, cookie)
   const who = `${viewer ?? 'signed out'} at ${path}`
   assert.doesNotMatch(page.html, SIGN_IN_TOKEN, who)
   const named = new Set([...page.html.matchAll(/\bviewerId:(null|"[^"]*")/g)].map(([, id]) => JSON.parse(id)))
@@ -130,7 +130,8 @@ test('a hidden repository answers exactly like one that does not exist', async (
   for (const viewer of [null, 'outsider']) {
     for (const page of ['', '/code', '/requests', `/requests/${REQUEST_ID}`, `/requests/${REQUEST_ID}/changes`, '/runs', '/settings']) {
       await stack.load(viewer, `/acme/vault-none${page}`)
-      const [kept, none] = await Promise.all(['vault-kept', 'vault-none'].map((name) => visit(viewer, `/acme/${name}${page}`)))
+      const cookie = cookiesFor(viewer)
+      const [kept, none] = await Promise.all(['vault-kept', 'vault-none'].map((name) => visit(viewer, `/acme/${name}${page}`, cookie)))
       assert.deepEqual(comparable(kept, 'vault-kept'), comparable(none, 'vault-none'), `${viewer} ${page}`)
       assert.equal(marks(kept.html).size, 0)
     }
