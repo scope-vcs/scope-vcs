@@ -241,6 +241,10 @@ async fn receive_push(
             ReceivedPack::Abandoned => Ok(GitReport::abandoned("Git could not read the upload")),
             ReceivedPack::OutOfMemory => Ok(GitReport::abandoned(OUT_OF_MEMORY)),
             ReceivedPack::TooLarge => Ok(refused(&commands.updates, TOO_LARGE_TO_UNPACK)),
+            ReceivedPack::StagingLimit => Ok(refused(
+                &commands.updates,
+                "this push exceeds the temporary pack size limit; push fewer commits at a time",
+            )),
             ReceivedPack::Answered(cgi) if !cgi.status.is_success() => Err(cgi.into_response()),
             ReceivedPack::Answered(cgi) => {
                 Ok(native_push::parse_report(&cgi.body).ok_or_else(|| {

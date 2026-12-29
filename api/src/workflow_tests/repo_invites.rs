@@ -69,6 +69,7 @@ async fn accept(
 async fn acceptance_grants_member_access_and_can_be_repeated_safely() {
     let mut state = test_state_with_repo();
     cache_test_jwks(&state);
+    let cli = cli_bearer(&router(state.clone())).await;
     let (analytics, recording) = scope_product_analytics::ProductAnalytics::recording();
     state.product_analytics = analytics;
     let (_, token) = create_invite(&state).await;
@@ -82,6 +83,7 @@ async fn acceptance_grants_member_access_and_can_be_repeated_safely() {
     assert_eq!(wrong_account["viewer"], "wrong_account");
     assert_eq!(wrong_account["viewer_email"], "stranger@example.com");
     accept(&state, &token, &stranger, StatusCode::FORBIDDEN).await;
+    accept(&state, &token, &cli, StatusCode::UNAUTHORIZED).await;
     assert_eq!(
         landing(&state, &token, Some(&invitee_header())).await["viewer"],
         "ready"

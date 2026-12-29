@@ -4,7 +4,7 @@ use crate::{
         command::{
             git_command_output_with_timeout, init_bare, prepare_git_subprocess, record_git_exit,
         },
-        native_push::ZERO_OID,
+        native_push::{MAX_COMMAND_BYTES, ZERO_OID},
         upload::pkt_line,
     },
     runtime_budgets::RuntimeBudgets,
@@ -16,7 +16,7 @@ use axum::{
     response::Response,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     path::Path as FsPath,
     process::{Command, Stdio},
     sync::OnceLock,
@@ -114,6 +114,7 @@ pub(super) fn receive_pack_listing(
 }
 
 const LARGEST_OBJECT_IN_MEMORY: &str = "513m";
+const MAX_RECEIVE_REPORT_BYTES: usize = 2 * MAX_COMMAND_BYTES;
 const MAX_UNPACK_MEMORY_KIB: u64 = 1280 * 1024;
 const FIRST_TRY_MEMORY_KIB: u64 = if cfg!(test) {
     16 * 1024
@@ -124,6 +125,7 @@ const FIRST_TRY_MEMORY_KIB: u64 = if cfg!(test) {
 pub(super) enum ReceivedPack {
     Answered(CgiResponse),
     TooLarge,
+    StagingLimit,
     OutOfMemory,
     Abandoned,
 }
@@ -172,10 +174,12 @@ pub(super) async fn receive_pack(
         false => FIRST_TRY_MEMORY_KIB,
     };
     let mut command = tokio::process::Command::from(git_with_memory(max_memory_kib));
+    command.args(["-c", "receive.unpackLimit=1"]);
+    scope_git_process::limit_file_size(command.as_std_mut(), 2 * max_bytes as u64);
     if accepts_shallow {
         command.args(["-c", "receive.shallowUpdate=true"]);
     }
-    if one_thread {
+    if one_thread || cfg!(test) {
         command.args(["-c", "pack.threads=1"]);
     }
     command
@@ -220,8 +224,11 @@ pub(super) async fn receive_pack(
             "opening git http-backend stderr failed",
         ));
     };
-    let mut stdout_task = tokio::spawn(read_git_pipe(stdout).in_current_span());
-    let mut stderr_task = tokio::spawn(read_git_pipe(stderr).in_current_span());
+    let mut stdout_task =
+        tokio::spawn(read_git_pipe(stdout, MAX_RECEIVE_REPORT_BYTES + 1).in_current_span());
+    let mut stderr_task = tokio::spawn(
+        read_git_pipe(stderr, scope_git_process::STDERR_DIAGNOSTIC_BYTES).in_current_span(),
+    );
     let process_deadline = clock.deadline();
     let writer = async move {
         let mut stream = body.into_data_stream();
@@ -285,6 +292,9 @@ pub(super) async fn receive_pack(
             "Git was killed while it unpacked a push",
         ));
     }
+    if stderr.contains("File too large") {
+        return Ok(ReceivedPack::StagingLimit);
+    }
     if stderr.contains("over limit") {
         tracing::warn!(
             request_bytes,
@@ -313,13 +323,29 @@ pub(super) async fn receive_pack(
         receive_ms = receive_started.elapsed().as_millis(),
         "streamed Git receive-pack body"
     );
+    if output.stdout.len() > MAX_RECEIVE_REPORT_BYTES {
+        return Err(ApiError::payload_too_large(
+            "git receive-pack report is too large",
+        ));
+    }
     CgiResponse::parse(output.stdout).map(ReceivedPack::Answered)
 }
 
-async fn read_git_pipe(mut pipe: impl tokio::io::AsyncRead + Unpin) -> std::io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    pipe.read_to_end(&mut bytes).await?;
-    Ok(bytes)
+async fn read_git_pipe(
+    mut pipe: impl tokio::io::AsyncRead + Unpin,
+    limit: usize,
+) -> std::io::Result<Vec<u8>> {
+    let mut bytes = VecDeque::new();
+    let mut buffer = [0; 8192];
+    loop {
+        let read = pipe.read(&mut buffer).await?;
+        if read == 0 {
+            return Ok(bytes.into());
+        }
+        let chunk = &buffer[read.saturating_sub(limit)..read];
+        bytes.drain(..(bytes.len() + chunk.len()).saturating_sub(limit));
+        bytes.extend(chunk);
+    }
 }
 
 async fn collect_git_http_backend_output(
@@ -353,10 +379,12 @@ async fn stop_git_http_backend(
     stderr_task: &mut JoinHandle<std::io::Result<Vec<u8>>>,
 ) {
     terminate_and_reap_git_child(child, process_group).await;
-    stdout_task.abort();
-    stderr_task.abort();
-    stdout_task.await.ok();
-    stderr_task.await.ok();
+    for task in [stdout_task, stderr_task] {
+        if !task.is_finished() {
+            task.abort();
+            task.await.ok();
+        }
+    }
 }
 
 async fn terminate_and_reap_git_child(
@@ -474,6 +502,15 @@ mod process_tests {
     use super::*;
     use std::fs;
     use tokio::io::{AsyncBufReadExt, BufReader};
+
+    #[tokio::test]
+    async fn git_output_is_drained_and_keeps_the_final_error() {
+        let output = format!("{}File too large", "w".repeat(8190));
+        let mut pipe = output.as_bytes();
+        let error = b"File too large";
+        assert_eq!(read_git_pipe(&mut pipe, error.len()).await.unwrap(), error);
+        assert!(pipe.is_empty());
+    }
 
     #[test]
     fn a_memory_limit_reaches_the_programs_git_starts() {

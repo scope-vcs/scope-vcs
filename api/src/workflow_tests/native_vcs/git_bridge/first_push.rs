@@ -12,16 +12,14 @@ async fn seed(bridge: &ViewRepo, dir: &str) -> String {
     let head = bridge
         .commit(dir, &[("README.md", &format!("{dir}\n"))], "Second")
         .await;
-    fs::write(bridge.dir(&format!("{dir}.start")), format!("{head}\n")).unwrap();
+    fs::write(bridge.dir(dir).join(".git/shallow"), format!("{head}\n")).unwrap();
     head
 }
 
 async fn push_without_history(bridge: &ViewRepo, dir: &str) -> std::process::Output {
-    let start = bridge.dir(&format!("{dir}.start"));
     let url = bridge.url("private");
     let push = ["push", "--force", &url, "HEAD:refs/heads/main"];
-    let args = [&["--shallow-file", start.to_str().unwrap()], &push[..]].concat();
-    bridge.git(dir, Some(&owner()), &args).await
+    bridge.git(dir, Some(&owner()), &push).await
 }
 
 async fn push_without_files(bridge: &ViewRepo, dir: &str, head: &str) -> String {
@@ -65,6 +63,7 @@ async fn a_push_may_leave_out_older_commits_only_while_the_repository_is_empty()
         _ => panic!("{}{}", text(&pushes.0), text(&pushes.1)),
     };
     let winner = ["one", "two"][won];
+    fs::remove_file(bridge.dir(winner).join(".git/shallow")).unwrap();
     let url = bridge.url("private");
     let main = ["ls-remote", &url, "refs/heads/main"];
     let listed = bridge.ok("", Some(&owner()), &main).await;

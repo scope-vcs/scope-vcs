@@ -197,7 +197,7 @@ fn parse_commands(buffer: &[u8]) -> Result<Option<ParsedCommands>, ApiError> {
     }
 }
 
-const MAX_COMMAND_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_COMMAND_BYTES: usize = 1024 * 1024;
 
 fn replay(prefix: impl Into<Bytes>, rest: BodyDataStream) -> Body {
     let prefix = prefix.into();

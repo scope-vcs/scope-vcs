@@ -1,7 +1,10 @@
 use crate::after_commit::{AfterCommit, Wakeup};
 use crate::config::public_app_origin;
 use crate::{
-    auth::{Viewer, generate_repository_invite_token, random_token, token_hash},
+    auth::{
+        Viewer, generate_repository_invite_token, random_token, scope::require_clerk_scope_user,
+        token_hash,
+    },
     error::ApiError,
     http::extract::find_read_access,
     http::{
@@ -19,6 +22,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, State},
+    http::HeaderMap,
 };
 use scope_domain::{
     account::UserAccount,
@@ -27,7 +31,7 @@ use scope_domain::{
     requests::{Request, RequestViewer, request_policy},
 };
 use scope_postgres::db::RepositoryCollaborationMutation;
-use scope_product_analytics::InviteKind;
+use scope_product_analytics::{EventSource, InviteKind};
 
 pub(crate) async fn list_repository_collaboration(
     State(state): State<AppState>,
@@ -258,12 +262,19 @@ pub(crate) async fn get_repository_invite(
 pub(crate) async fn accept_repository_invite(
     State(state): State<AppState>,
     Path(token): Path<String>,
-    ScopeCaller { user, source }: ScopeCaller,
+    headers: HeaderMap,
 ) -> Result<Json<AcceptRepositoryInviteResponse>, ApiError> {
+    let user = require_clerk_scope_user(&state, &headers).await?;
     let git_origin = state.git_public_url.to_string();
     let now = unix_now()?;
-    let (repo, outcome) =
-        accept_invite(&state, &token_hash(&token), user.clone(), now, source).await?;
+    let (repo, outcome) = accept_invite(
+        &state,
+        &token_hash(&token),
+        user.clone(),
+        now,
+        EventSource::Web,
+    )
+    .await?;
     let member = match outcome {
         AcceptRepositoryInviteOutcome::Accepted(member) => {
             state.after_commit([AfterCommit::repo_change(

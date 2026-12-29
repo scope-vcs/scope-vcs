@@ -21,6 +21,10 @@ use sea_orm::{
 };
 use sha2::{Digest, Sha256};
 
+pub const DEV_SEED_USER_ID: &str = "scope_usr_dev_seed";
+pub const DEV_CONTRIBUTOR_ID: &str = "scope_usr_dev_contributor";
+pub const DEV_MAINTAINER_ID: &str = "scope_usr_dev_maintainer";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClerkUserResolution {
     pub user: UserAccount,
@@ -34,7 +38,11 @@ impl AuthStore {
         identity: &ExternalIdentity,
     ) -> Result<Option<UserAccount>, PostgresError> {
         let verified_email = verified_identity_email(identity)?;
-        existing_identity_user(self.db.as_ref(), identity, &verified_email).await
+        Ok(
+            existing_identity_user(self.db.as_ref(), identity, &verified_email)
+                .await?
+                .filter(|user| user.email_verified && user.email == verified_email),
+        )
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "clerk_subject_user"))]
@@ -113,7 +121,7 @@ async fn existing_identity_user<C: sea_orm::ConnectionTrait>(
             "signed-in user was not persisted",
         ));
     }
-    let mut user = entities::user::Model::from_query_result(&row, "u_")?.into_domain();
+    let user = entities::user::Model::from_query_result(&row, "u_")?.into_domain();
     if let Some(email_owner_id) = row.col::<Option<String>>("email_owner_id")?
         && email_owner_id != user.id
     {
@@ -122,7 +130,6 @@ async fn existing_identity_user<C: sea_orm::ConnectionTrait>(
         ));
     }
 
-    update_user_snapshot(&mut user, identity);
     Ok(Some(user))
 }
 
@@ -139,7 +146,8 @@ async fn resolve_clerk_user_in_tx(
             "this Scope account was deleted",
         ));
     }
-    if let Some(user) = existing_identity_user(conn, identity, verified_email).await? {
+    if let Some(mut user) = existing_identity_user(conn, identity, verified_email).await? {
+        update_user_snapshot(&mut user, identity);
         update_user(conn, &user).await?;
         return Ok(ClerkUserResolution {
             user,
@@ -149,7 +157,14 @@ async fn resolve_clerk_user_in_tx(
 
     let user_id = scope_user_id_for_auth_identity(identity.provider.as_str(), &identity.subject);
     let existing_user = match load_user_by_email(conn, verified_email).await? {
-        Some(user) => Some(user),
+        Some(user) => {
+            if user.id != user_id && !unclaimed_seed_user(conn, &user).await? {
+                return Err(PostgresError::conflict(
+                    "verified email belongs to another Scope user",
+                ));
+            }
+            Some(user)
+        }
         None => Entity::find_by_id(user_id.clone())
             .one(conn)
             .await?
@@ -192,6 +207,21 @@ async fn resolve_clerk_user_in_tx(
         user,
         created: !is_existing,
     })
+}
+
+async fn unclaimed_seed_user(
+    conn: &sea_orm::DatabaseTransaction,
+    user: &UserAccount,
+) -> Result<bool, PostgresError> {
+    use entities::auth_identity::{Column, Entity};
+    Ok(matches!(
+        user.id.as_str(),
+        DEV_SEED_USER_ID | DEV_CONTRIBUTOR_ID | DEV_MAINTAINER_ID
+    ) && Entity::find()
+        .filter(Column::UserId.eq(&user.id))
+        .one(conn)
+        .await?
+        .is_none())
 }
 
 async fn update_user<C: sea_orm::ConnectionTrait>(
