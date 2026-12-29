@@ -1,5 +1,8 @@
 use super::*;
+use crate::vcs::seed::{SeedCommit, commit_main};
+use stale_reads::PausedReads;
 use std::time::Duration;
+use tokio::sync::Semaphore;
 
 async fn without_storage(state: &AppState) -> ViewRepo {
     let mut state = state.clone();
@@ -219,4 +222,49 @@ async fn a_release_prepares_only_what_fits_and_needs_no_turn_to_send_long_histor
     idle.clone_ok("private", Some(&owner), "prepared").await;
     let count = ["rev-list", "--count", "HEAD"];
     assert_eq!(idle.ok("prepared", None, &count).await, "5");
+}
+
+#[tokio::test]
+async fn a_release_prepares_the_next_repository_while_one_waits_for_storage() {
+    let bridge = ViewRepo::serve(native().await).await;
+    let (owner, state) = (owner(), bridge.state());
+    let large = "stored outside the database\n".repeat(20_000);
+    let files = [("/large", large.as_str())];
+    bridge
+        .native
+        .push_files("private", &owner, &[("/large", large.as_bytes())])
+        .await;
+    bridge.remote_main("private", &owner).await;
+    let name = serde_json::json!({ "name": "other" });
+    state.post("/v1/repos", &owner, name).ok().await;
+    let other = find_repo(state, TEST_REPO_OWNER, "other").await.unwrap();
+    let commit = SeedCommit {
+        id: "other-initial",
+        message: "Other",
+        occurred_at_unix: unix_now().cast_signed(),
+    };
+    commit_main(state, &other, commit, &files).await.unwrap();
+    let url = bridge
+        .url("private")
+        .replace(TEST_REPO_ID, &other.record.id);
+    bridge.ok("", Some(&owner), &["ls-remote", &url]).await;
+
+    let mut released = restarted(state);
+    let paused = Arc::new(PausedReads {
+        stored: released.object_backend.clone(),
+        reached: Semaphore::new(0),
+        released: Semaphore::new(0),
+    });
+    released.object_backend = paused.clone();
+    let both_reading = async {
+        paused.reached.acquire().await.unwrap().forget();
+        paused.released.add_permits(1);
+        paused.released.acquire().await.unwrap().forget();
+        paused.reached.acquire_many(2).await.unwrap().forget();
+        paused.released.add_permits(1);
+    };
+    let preparing = released.prepare_for_release("first", Duration::from_secs(30));
+    let together = async { tokio::join!(preparing, both_reading).0 };
+    let prepared = tokio::time::timeout(Duration::from_secs(10), together).await;
+    assert_eq!(prepared.unwrap(), 2);
 }
