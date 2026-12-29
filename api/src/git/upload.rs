@@ -26,7 +26,13 @@ use scope_domain::{
 };
 use scope_git_process::run_with_stdout;
 use scope_postgres::db::GitReadSource;
-use std::{io::Read, path::Path as FsPath, process::Command, sync::OnceLock, time::Duration};
+use std::{
+    io::Read,
+    path::Path as FsPath,
+    process::Command,
+    sync::OnceLock,
+    time::{Duration, Instant},
+};
 pub(crate) mod direct;
 mod protocol;
 mod skipped_refs;
@@ -126,6 +132,7 @@ pub(crate) fn reachable_upload_pack_response(
     tokio::task::spawn_blocking(move || {
         let _entered = request_span.enter();
         let _git_entered = git_span.enter();
+        let started = Instant::now();
         let output = run_with_stdout(
             &mut command,
             Some(request),
@@ -146,6 +153,8 @@ pub(crate) fn reachable_upload_pack_response(
         match output {
             Ok(output) => {
                 record_git_exit(&git_span, output.status);
+                let packing_us = started.elapsed().as_micros() as u64;
+                tracing::info!(packing_us, "Git packed a download");
                 output.value.finish(if output.status.success() {
                     Ok(())
                 } else {

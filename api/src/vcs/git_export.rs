@@ -72,6 +72,7 @@ pub(crate) type ZoneSeqs = BTreeMap<ZoneId, u64>;
 type Tree = BTreeMap<ScopePath, ZoneEntry>;
 type Edit = (ScopePath, Option<ZoneEntry>);
 pub(crate) type Blobs = BTreeMap<ObjectId, Vec<u8>>;
+type Names = BTreeMap<ObjectId, String>;
 type InvalidAnchor = (String, String);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -430,6 +431,14 @@ impl Plan {
             .map(|entry| (entry.object_id, entry.size_bytes))
             .collect()
     }
+
+    fn names(&self) -> Names {
+        self.commits
+            .iter()
+            .flat_map(|commit| commit.content.entries())
+            .map(|entry| (entry.object_id, entry.path.as_str().to_string()))
+            .collect()
+    }
 }
 
 fn too_large() -> ApiError {
@@ -552,6 +561,7 @@ async fn export(
         .clone()
         .filter(|_| main_bytes > MAX_EXPORT_BYTES);
     let main = packed(state, &repo, None, (sizes, long_main)).await?;
+    let held = main.clone();
     let parents = accepted
         .iter()
         .map(|accepted| accepted.tip.revision.request_id.as_str())
@@ -623,6 +633,7 @@ async fn export(
     })
     .await?;
     fetch_timing::phase(Phase::Metadata);
+    blob_packs::combine_later(state, &repo, held, || plan.names());
     let mut ref_heads = BTreeMap::new();
     if let Some(main) = plan.main_tip {
         ref_heads.insert(MAIN_GIT_REF.to_string(), oids[main].clone());
