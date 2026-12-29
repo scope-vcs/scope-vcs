@@ -3,7 +3,7 @@ use super::{
     python_builtins::{BuiltinPrecedence, builtin_precedence},
     python_exports::{PackageAttribute, PackageExports, WildcardExports},
     python_imports::{ImportRequest, import_requests},
-    python_lexer::{FORMATTED_NESTING_EXCEEDED, tokenize_checked},
+    python_lexer::{NESTING_EXCEEDED, tokenize_checked},
     python_roots::{PythonProject, python_projects},
     types::{AdapterInputFile, AdapterResult, EdgeKind, EdgePrecision, MAX_SOURCE_BYTES, NodeKind},
 };
@@ -150,7 +150,7 @@ pub(crate) fn analyze_python(
         let tokens = match tokenize_checked(content) {
             Ok(tokens) => tokens,
             Err(tokens) => {
-                result.gap(&file.path, FORMATTED_NESTING_EXCEEDED);
+                result.gap(&file.path, NESTING_EXCEEDED);
                 tokens
             }
         };
