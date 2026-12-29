@@ -1,5 +1,6 @@
 use super::*;
-use crate::git::upload::pkt_line;
+use crate::{git::upload::pkt_line, vcs::SlabReads};
+use stale_reads::PausedReads;
 
 async fn seed(bridge: &ViewRepo, dir: &str) -> String {
     bridge
@@ -96,4 +97,36 @@ async fn a_push_may_leave_out_older_commits_only_while_the_repository_is_empty()
     let log = ["log", "--format=%s", "FETCH_HEAD"];
     let log = bridge.ok(winner, None, &log).await;
     assert_eq!(log, "Third\nSecond\nFirst");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_first_push_prepares_the_next_command_without_waiting_for_it() {
+    let mut state = native_with(RepoLifecycleState::AwaitingFirstPush)
+        .await
+        .state;
+    let paused = Arc::new(PausedReads {
+        stored: state.object_backend.clone(),
+        reached: tokio::sync::Semaphore::new(0),
+        released: tokio::sync::Semaphore::new(0),
+    });
+    state.object_backend = paused.clone();
+    state.slab_reads = Arc::new(SlabReads::with_memory(false, 0));
+    let bridge = ViewRepo::serve(Native::of(state)).await;
+    let owner = owner();
+    seed(&bridge, "seed").await;
+    let large = "stored outside the database\n".repeat(20_000);
+    bridge.commit("seed", &[("large", &large)], "Large").await;
+    let to_main = "HEAD:refs/heads/main";
+    bridge.push_ok("seed", &owner, "private", to_main).await;
+
+    paused.reached.acquire().await.unwrap().forget();
+    bridge
+        .commit("seed", &[("next.txt", "next\n")], "Next")
+        .await;
+    let next = bridge.push_ok("seed", &owner, "private", to_main);
+    tokio::join!(next, async { paused.released.add_permits(1) });
+    bridge.clone_ok("private", Some(&owner), "fresh").await;
+    assert_eq!(paused.reached.available_permits(), 0);
+    assert_eq!(bridge.read("fresh", "large"), Some(large));
+    assert_eq!(bridge.read("fresh", "next.txt").as_deref(), Some("next\n"));
 }
