@@ -19,7 +19,7 @@ pub(in crate::vcs) async fn prepare_main(
     if total_bytes(wanted.values()) > MAX_PREPARED_BYTES {
         return Ok(());
     }
-    blob_packs::prepare(state, repo, wanted, times).await
+    blob_packs::prepare(state, repo, (wanted, plan.names()), times).await
 }
 
 pub(crate) fn prepare_first_copy(state: &AppState, pusher: &NativeGitPusher) {

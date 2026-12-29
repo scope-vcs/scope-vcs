@@ -97,6 +97,34 @@ async fn idle_packs_stay_only_encrypted_and_serve_the_view_and_rules_they_were_m
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn updates_end_up_in_one_pack_so_clones_stop_comparing_them_again() {
+    let bridge = ViewRepo::serve(native().await).await;
+    let owner = owner();
+    bridge.native.seed_main().await;
+    let versions = [5, 7, 9].map(|seed| slabs::large(300 * 1024, seed));
+    for (version, clone) in versions.iter().zip(["first", "second", "third"]) {
+        bridge
+            .native
+            .push_files("private", &owner, &[("/asset", version)])
+            .await;
+        bridge.clone_ok("private", Some(&owner), clone).await;
+        wait_until(|| readable_packs(bridge.state()) == 1).await;
+    }
+
+    let kept = without_storage(bridge.state()).await;
+    kept.clone_ok("private", Some(&owner), "kept").await;
+    kept.ok("kept", None, &["fsck", "--full", "--strict"]).await;
+    let head = ["rev-parse", "HEAD"];
+    let cloned = kept.ok("kept", None, &head).await;
+    assert_eq!(cloned, bridge.ok("third", None, &head).await);
+    for (back, version) in versions.iter().rev().enumerate() {
+        let size = format!("HEAD~{back}:asset");
+        let size = kept.ok("kept", None, &["cat-file", "-s", &size]).await;
+        assert_eq!(size, version.len().to_string());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn damaged_idle_packs_are_rebuilt_and_never_served() {
     let bridge = ViewRepo::serve(native().await).await;
     let owner = owner();
@@ -204,7 +232,8 @@ async fn a_release_prepares_only_what_fits_and_needs_no_turn_to_send_long_histor
         bridge.native.push_files("private", &owner, &files).await;
         bridge.remote_main("private", &owner).await;
     }
-    let released = restarted(bridge.state());
+    let mut released = restarted(bridge.state());
+    released.data_dir = Arc::new(released.data_dir.join("released"));
     let slots = &released.runtime_budgets;
     let turn = slots.admit_long_history(TEST_REPO_ID).await.ok();
     assert!(turn.is_some());
@@ -213,10 +242,9 @@ async fn a_release_prepares_only_what_fits_and_needs_no_turn_to_send_long_histor
         let sizes = files.iter().map(|path| path.metadata().unwrap().len());
         sizes.sum::<u64>()
     };
-    let before = written();
     let limit = Duration::from_secs(30);
     assert_eq!(released.prepare_for_release("large", limit).await, 1);
-    let prepared = written() - before;
+    let prepared = written();
     assert!((1..=4 * 1024 * 1024).contains(&prepared), "{prepared}");
     let idle = without_storage(&released).await;
     idle.clone_ok("private", Some(&owner), "prepared").await;

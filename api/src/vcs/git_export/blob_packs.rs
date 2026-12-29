@@ -1,11 +1,11 @@
 use super::{
-    BARE_REPO, Blobs, GIT_EXPORT_DIR, MAX_EXPORT_BYTES, MAX_LINKED_BYTES, fast_import,
+    BARE_REPO, Blobs, GIT_EXPORT_DIR, MAX_EXPORT_BYTES, MAX_LINKED_BYTES, Names, fast_import,
     private_temp_dir, window::batches,
 };
 use crate::{
     error::ApiError,
     git::{
-        command::{git_command_output_with_timeout, init_bare},
+        command::init_bare,
         fetch_timing::{self, Phase},
         run_blocking,
     },
@@ -19,12 +19,15 @@ use scope_vcs::ObjectId;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::Path,
-    process::Command,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 use tokio::{fs::File, io::AsyncReadExt as _, sync::Semaphore};
 use tracing::Instrument as _;
+
+mod combining;
+pub(super) use combining::combine_later;
+use combining::combined;
 
 const MAX_PACKS: usize = 16;
 const MAX_CONCURRENT_FILLS: usize = 8;
@@ -68,6 +71,7 @@ pub(super) struct Packs {
     oids: BTreeMap<ObjectId, String>,
     count: usize,
     bytes: u64,
+    being_combined: AtomicBool,
 }
 
 impl Packs {
@@ -112,52 +116,13 @@ impl Packs {
         let mut oids = self.oids.clone();
         oids.extend(fast_import::import_blobs(&repo, blobs, timeout)?);
         let packs = Self::of(dir, oids)?;
-        let split = self.count == 0 && packs.count > 1;
-        if !split && packs.count <= MAX_PACKS && packs.bytes <= MAX_LINKED_BYTES {
+        if packs.count <= MAX_PACKS && packs.bytes <= MAX_LINKED_BYTES {
             return Ok(packs);
         }
-        Ok(packs
-            .combined(root, wanted, timeout)
-            .unwrap_or_else(|error| {
-                tracing::warn!(
-                    error = error.operator_diagnostic(),
-                    packs = packs.count,
-                    "keeping separate Git blob packs that could not be combined"
-                );
-                packs
-            }))
-    }
-
-    fn combined(
-        &self,
-        root: &Path,
-        wanted: &BTreeMap<ObjectId, u64>,
-        timeout: Duration,
-    ) -> Result<Self, ApiError> {
-        let Some(source) = &self.dir else {
-            return Ok(Self::default());
-        };
-        let dir = private_temp_dir(root)?;
-        let repo = dir.path().join(BARE_REPO);
-        init_bare(&repo, timeout)?;
-        let mut oids = self.oids.clone();
+        let mut oids = packs.oids.clone();
         oids.retain(|id, _| wanted.contains_key(id));
-        let input = oids.values().map(|oid| format!("{oid}\n"));
-        git_command_output_with_timeout(
-            Command::new("git")
-                .arg("--git-dir")
-                .arg(source.path().join(BARE_REPO))
-                .args([
-                    "pack-objects",
-                    "--quiet",
-                    "--threads=4",
-                    "--window-memory=64m",
-                ])
-                .arg(pack_dir(&repo).join("pack")),
-            Some(input.collect::<String>().into_bytes()),
-            timeout,
-        )?;
-        Self::of(dir, oids)
+        let combined = packs.combined(root, (oids, &Names::new()), timeout);
+        Ok(combined.unwrap_or(packs))
     }
 
     fn of(dir: tempfile::TempDir, oids: BTreeMap<ObjectId, String>) -> Result<Self, ApiError> {
@@ -174,6 +139,7 @@ impl Packs {
             oids,
             count,
             bytes,
+            being_combined: AtomicBool::new(false),
         })
     }
 }
@@ -292,9 +258,17 @@ struct Entries {
     sweeping: bool,
 }
 
+impl Entries {
+    fn holding(&mut self, scope: &Scope, packs: &Arc<Packs>) -> Option<&mut Entry> {
+        let entry = self.scopes.get_mut(scope)?;
+        Arc::ptr_eq(&entry.packs, packs).then_some(entry)
+    }
+}
+
 pub(crate) struct BlobPacks {
     max_bytes: u64,
     fills: Semaphore,
+    combining: Semaphore,
     entries: Mutex<Entries>,
 }
 
@@ -303,6 +277,7 @@ impl BlobPacks {
         Self {
             max_bytes,
             fills: Semaphore::new(MAX_CONCURRENT_FILLS),
+            combining: Semaphore::new(1),
             entries: Mutex::default(),
         }
     }
@@ -429,8 +404,7 @@ impl BlobPacks {
         packs: &Arc<Packs>,
         (sealed, idle): (Option<SealedPacks>, Duration),
     ) {
-        if let Some(entry) = self.entries().scopes.get_mut(scope)
-            && Arc::ptr_eq(&entry.packs, packs)
+        if let Some(entry) = self.entries().holding(scope, packs)
             && entry.used.elapsed() >= idle
         {
             entry.packs = Arc::default();
@@ -539,14 +513,19 @@ pub(super) async fn packed(
 pub(super) async fn prepare(
     state: &AppState,
     repo: &NativeRepo,
-    wanted: BTreeMap<ObjectId, u64>,
+    (wanted, names): (BTreeMap<ObjectId, u64>, Names),
     (used, deadline): (Instant, Instant),
 ) -> Result<(), ApiError> {
     if wanted.is_empty() || state.blob_packs.max_bytes == 0 {
         return Ok(());
     }
     let wanted = (wanted, true);
-    let packs = filled(state, repo, Arc::default(), wanted, Some(deadline)).await?;
+    let mut packs = filled(state, repo, Arc::default(), wanted, Some(deadline)).await?;
+    if packs.count > 1 {
+        let timeout = deadline.saturating_duration_since(Instant::now()) / 2;
+        let combined = combined(state, &packs, names, timeout).await;
+        packs = combined.map_or(packs, Arc::new);
+    }
     let Some(sealed) = SealedPacks::seal(&packs).await? else {
         return Ok(());
     };
@@ -594,6 +573,8 @@ async fn filled(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git::command::git_command_output_with_timeout;
+    use std::process::Command;
 
     fn scope(view: &str, digest: &str) -> Scope {
         Scope {
@@ -657,6 +638,24 @@ mod tests {
     }
 
     #[test]
+    fn a_late_combine_replaces_only_the_packs_it_was_made_from() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = BlobPacks::new(u64::MAX);
+        let (private, public) = (scope("private", "rules"), scope("public", "rules"));
+        let [old, newer, other] = [1, 2, 4].map(|bytes| sized(root.path(), bytes));
+        for (scope, packs) in [(&private, &old), (&public, &other), (&private, &newer)] {
+            cache.open(scope, || {});
+            cache.publish(scope, packs);
+        }
+        let combined = |bytes| Arc::into_inner(sized(root.path(), bytes)).unwrap();
+        let held = || [&private, &public].map(|scope| cache.entries().scopes[scope].bytes());
+        cache.replace(&private, &old, combined(8));
+        assert_eq!(held(), [2, 4]);
+        cache.replace(&private, &newer, combined(16));
+        assert_eq!(held(), [16, 4]);
+    }
+
+    #[test]
     fn many_small_updates_repack_into_only_the_wanted_contents() {
         let root = tempfile::tempdir().unwrap();
         let timeout = Duration::from_secs(30);
@@ -676,6 +675,12 @@ mod tests {
                 .unwrap();
         }
         assert_eq!((packs.count, packs.oids.len()), (1, 3));
+        let shared = pack_dir(&packs.dir.as_ref().unwrap().path().join(BARE_REPO));
+        let untouched = || std::fs::metadata(&shared).unwrap().modified().unwrap();
+        let before = untouched();
+        let copied = (packs.oids.clone(), &Names::new());
+        packs.combined(root.path(), copied, timeout).unwrap();
+        assert_eq!(untouched(), before);
         let export = tempfile::tempdir().unwrap();
         init_bare(export.path(), timeout).unwrap();
         packs.link_into(export.path()).unwrap();
