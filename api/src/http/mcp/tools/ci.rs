@@ -19,10 +19,11 @@ use axum::{
     extract::{Path, Query, State},
 };
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Instant};
 
 const PAGE: usize = 16;
-const HISTORY_JOBS: usize = 128;
+const FIRST_BATCH_JOBS: usize = 128;
+const LARGEST_BATCH_JOBS: usize = 1024;
 const CONTEXT_BYTES: usize = 160;
 
 fn id(value: &Value) -> Result<u64, ToolError> {
@@ -158,7 +159,7 @@ async fn search_history(
     query: &str,
     cursor: Option<&str>,
 ) -> Result<Value, ToolError> {
-    let before = match cursor {
+    let mut searched_to = match cursor {
         None => (i64::MAX, i64::MAX),
         Some(s) => s
             .split_once(':')
@@ -169,49 +170,67 @@ async fn search_history(
     let connection = run_history_connection(state, user_id, owner, repo)
         .await?
         .ok_or_else(|| ApiError::not_found("No GitHub run history"))?;
-    let rows = state
-        .metadata
-        .repositories()
-        .github_log_search_page(
-            &connection.repository_id,
-            connection.github_repository_id,
-            query,
-            before,
-            (HISTORY_JOBS + 1) as i64,
-            (CONTEXT_BYTES + 1) as i32,
-        )
-        .await
-        .map_err(ApiError::from)?;
+    let started = Instant::now();
     let mut hits = Vec::new();
     let mut unavailable = 0;
     let mut searched = 0;
     let mut truncated = 0;
-    let mut next = None;
-    for (index, row) in rows.iter().enumerate() {
-        if index > 0 && (row.over_budget || index == HISTORY_JOBS || hits.len() == PAGE) {
-            let previous = &rows[index - 1];
-            next = Some(format!("{}:{}", previous.run_id, previous.job_id));
-            break;
-        }
-        let Some(shortened) = row.truncated else {
-            unavailable += 1;
-            continue;
+    let mut batch = FIRST_BATCH_JOBS;
+    let more_to_search = loop {
+        let turn = match state.runtime_budgets.admit_log_search(user_id).await {
+            Ok(turn) => turn,
+            Err(_) if searched + unavailable > 0 => break true,
+            Err(busy) => return Err(busy.into()),
         };
-        searched += 1;
-        truncated += usize::from(shortened);
-        if let Some(text) = &row.text
-            && let Some(mut line) = matches(text, query, 0).next()
-        {
-            line.line += row.lines_before as usize;
-            hits.push(json!({
-                "run_id": row.run_id, "job_id": row.job_id, "name": row.name,
-                "head_oid": row.head_oid, "truncated": shortened, "match": line,
-            }));
+        let rows = state
+            .metadata
+            .repositories()
+            .github_log_search_page(
+                &connection.repository_id,
+                connection.github_repository_id,
+                query,
+                searched_to,
+                (batch + 1) as i64,
+                (CONTEXT_BYTES + 1) as i32,
+            )
+            .await
+            .map_err(ApiError::from)?;
+        drop(turn);
+        let mut older_jobs = false;
+        for (index, row) in rows.iter().enumerate() {
+            if index > 0 && (row.over_budget || index == batch || hits.len() == PAGE) {
+                older_jobs = true;
+                break;
+            }
+            searched_to = (row.run_id, row.job_id);
+            let Some(shortened) = row.truncated else {
+                unavailable += 1;
+                continue;
+            };
+            searched += 1;
+            truncated += usize::from(shortened);
+            if let Some(text) = &row.text
+                && let Some(mut line) = matches(text, query, 0).next()
+            {
+                line.line += row.lines_before as usize;
+                hits.push(json!({
+                    "run_id": row.run_id, "job_id": row.job_id, "name": row.name,
+                    "head_oid": row.head_oid, "truncated": shortened, "match": line,
+                }));
+            }
         }
-    }
+        if !older_jobs
+            || hits.len() == PAGE
+            || started.elapsed() >= state.runtime_budgets.log_search_time()
+        {
+            break older_jobs;
+        }
+        batch = LARGEST_BATCH_JOBS.min(batch * 2);
+    };
+    let next = more_to_search.then(|| format!("{}:{}", searched_to.0, searched_to.1));
     Ok(json!({
         "logs_searched": searched, "logs_unavailable": unavailable, "truncated_logs": truncated,
-        "matches": hits, "next_cursor": next,
+        "matches": hits, "more_to_search": more_to_search, "next_cursor": next,
     }))
 }
 
