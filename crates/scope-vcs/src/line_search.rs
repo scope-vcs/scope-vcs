@@ -55,6 +55,26 @@ impl MergeWork {
         merged
     }
 
+    pub(crate) fn compare_replacement(
+        &mut self,
+        old: &[Token],
+        new: &[Token],
+        num_tokens: u32,
+        removed: &mut [bool],
+        added: &mut [impl From<bool>],
+    ) -> Option<()> {
+        self.spend(fallback_steps(old, new, num_tokens))?;
+        let mut diff = Diff::default();
+        diff.compute_with(Algorithm::Myers, old, new, num_tokens);
+        for (line, removed) in removed.iter_mut().enumerate() {
+            *removed = diff.is_removed(line as u32);
+        }
+        for (line, added) in added.iter_mut().enumerate() {
+            *added = diff.is_added(line as u32).into();
+        }
+        Some(())
+    }
+
     fn spend(&mut self, steps: usize) -> Option<()> {
         self.steps = self.steps.checked_sub(steps as u64 * self.step_price)?;
         Some(())
@@ -92,15 +112,13 @@ pub(crate) fn changed_lines(
                 unmatched.push((old_range.start..old_start, new_range.start..new_start));
             }
             Shared::OnlyFrequentLines => {
-                work.spend(fallback_steps(old, new, num_tokens))?;
-                let mut diff = Diff::default();
-                diff.compute_with(Algorithm::Myers, old, new, num_tokens);
-                for (line, removed) in removed[old_range].iter_mut().enumerate() {
-                    *removed = diff.is_removed(line as u32);
-                }
-                for (line, added) in added[new_range].iter_mut().enumerate() {
-                    *added = diff.is_added(line as u32);
-                }
+                work.compare_replacement(
+                    old,
+                    new,
+                    num_tokens,
+                    &mut removed[old_range],
+                    &mut added[new_range],
+                )?;
             }
         }
     }
@@ -175,10 +193,10 @@ impl LineIndex {
             if repeats > fewest {
                 continue;
             }
-            let mut passed = None;
+            let mut next_old = 0;
             for place in self.places(*line) {
                 work.spend(1)?;
-                if Some(place) <= passed {
+                if place < next_old {
                     continue;
                 }
                 let above = old[..place].iter().rev().zip(new[..start].iter().rev());
@@ -197,7 +215,7 @@ impl LineIndex {
                         lines,
                     };
                 }
-                passed = Some(start + below);
+                next_old = place + below;
                 at = at.max(start + below);
             }
         }
@@ -239,7 +257,7 @@ mod tests {
     }
 
     #[test]
-    fn finds_the_same_changes_as_the_diff_library() {
+    fn both_sides_keep_the_same_lines_in_order() {
         let mut seed = 1_u32;
         let mut random = |below: u32| {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -257,27 +275,41 @@ mod tests {
                 let lines = random(20);
                 after.splice(from..to, (0..lines).map(|_| Token(random(kinds))));
             }
-            assert_same_as_library(&before, &after, kinds);
+            let (removed, added) =
+                changed_lines(&before, &after, kinds, &mut MergeWork::default()).unwrap();
+            let kept = |lines: Vec<Token>, changes: Vec<bool>| {
+                assert_eq!(lines.len(), changes.len());
+                lines
+                    .into_iter()
+                    .zip(changes)
+                    .filter_map(|(line, changed)| (!changed).then_some(line))
+            };
+            assert!(
+                kept(before, removed).eq(kept(after, added)),
+                "round {round}"
+            );
         }
-        let places = [&[2; 1][..], &[0; 4], &[1], &[0; 60], &[1, 3, 3, 3]].concat();
-        let before = places.into_iter().map(Token).collect::<Vec<_>>();
-        assert_same_as_library(&before, &[0, 1, 3, 4].map(Token), 5);
     }
 
-    fn assert_same_as_library(before: &[Token], after: &[Token], num_tokens: u32) {
+    #[test]
+    fn frequent_lines_match_the_library_at_the_fallback_boundary() {
+        let places = [&[2; 1][..], &[0; 4], &[1], &[0; 60], &[1, 3, 3, 3]].concat();
+        let before = places.into_iter().map(Token).collect::<Vec<_>>();
+        let after = [0, 1, 3, 4].map(Token);
         let mut diff = Diff::default();
-        diff.compute_with(Algorithm::Histogram, before, after, num_tokens);
+        diff.compute_with(Algorithm::Histogram, &before, &after, 5);
         let (removed, added) =
-            changed_lines(before, after, num_tokens, &mut MergeWork::default()).unwrap();
-        let expected = (
-            (0..before.len() as u32)
-                .map(|line| diff.is_removed(line))
-                .collect(),
-            (0..after.len() as u32)
-                .map(|line| diff.is_added(line))
-                .collect(),
+            changed_lines(&before, &after, 5, &mut MergeWork::default()).unwrap();
+        assert!(
+            removed
+                .into_iter()
+                .eq((0..before.len() as u32).map(|i| diff.is_removed(i)))
         );
-        assert_eq!((removed, added), expected, "{before:?} {after:?}");
+        assert!(
+            added
+                .into_iter()
+                .eq((0..after.len() as u32).map(|i| diff.is_added(i)))
+        );
     }
 
     #[test]

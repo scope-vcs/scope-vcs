@@ -105,18 +105,32 @@ fn additions_that_could_sit_in_two_places_are_placed_alike_on_both_sides() {
     assert_eq!(refused.conflicts[0].kind, MergeConflictKind::Content);
 }
 
-#[test]
-fn an_entry_stays_under_its_own_heading_when_main_adds_one_above() {
-    let base: &[u8] = b"## 1\n\nUnreleased\n\n\n\n## 0\n\n- z\n";
-    let main: &[u8] = b"## 2\n\nUnreleased\n\n\n## 1\n\nUnreleased\n\n\n## 0\n\n- z\n";
-    let request: &[u8] = b"## 1\n\nUnreleased\n\n- new\n\n\n\n## 0\n\n- z\n";
-    let merged: &[u8] = b"## 2\n\nUnreleased\n\n\n## 1\n\nUnreleased\n\n- new\n\n\n## 0\n\n- z\n";
+fn assert_merged_text(base: &[u8], main: &[u8], request: &[u8], merged: &[u8]) {
     let mut fixture = Fixture::new(&[("/doc.txt", base)], &[("/doc.txt", main)], &["/doc.txt"]);
     fixture.blobs.insert(blob_id(request), request.to_vec());
     let outcome = fixture
         .merge(&[upsert("/doc.txt", request)], &Cell::new(0))
         .unwrap();
     assert_eq!(outcome.ops, [upsert("/doc.txt", merged)]);
+}
+
+#[test]
+fn inserting_a_pause_at_each_end_keeps_the_remaining_step_in_place() {
+    assert_merged_text(
+        b"step\npause\nstep\npause\n",
+        b"pause\nstep\npause\nstep\npause\npause\n",
+        b"step\npause\npause\n",
+        b"pause\nstep\npause\npause\npause\n",
+    );
+}
+
+#[test]
+fn an_entry_stays_under_its_own_heading_when_main_adds_one_above() {
+    let base: &[u8] = b"## 1\n\nUnreleased\n\n\n\n## 0\n\n- z\n";
+    let main: &[u8] = b"## 2\n\nUnreleased\n\n\n## 1\n\nUnreleased\n\n\n## 0\n\n- z\n";
+    let request: &[u8] = b"## 1\n\nUnreleased\n\n- new\n\n\n\n## 0\n\n- z\n";
+    let merged: &[u8] = b"## 2\n\nUnreleased\n\n\n## 1\n\nUnreleased\n\n- new\n\n\n## 0\n\n- z\n";
+    assert_merged_text(base, main, request, merged);
 }
 
 #[test]

@@ -1,5 +1,5 @@
 import { fromMarkdown } from 'mdast-util-from-markdown'
-import { markdownNodes } from '../../../components/markdown-limits'
+import { markdownNodes } from '../../../components/markdown-limits.ts'
 
 const ATTACHMENT_PATH = /^\/request-attachments\/([^/?#]+)$/
 
