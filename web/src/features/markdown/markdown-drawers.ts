@@ -20,9 +20,10 @@ export function createMarkdownDrawers({ entry, idleMs, longestLine, longestMs, m
   most: number
   warn: (failure: { reason: string; unreported: number }) => void
 }) {
-  const idle = new Map<Drawer, ReturnType<typeof setTimeout>>()
+  const idle = new Map<Drawer, ReturnType<typeof setTimeout> | undefined>()
   const line: Waiting[] = []
   let busy = 0
+  let replacing: ReturnType<typeof setTimeout> | undefined
   let quietUntil = 0
   let unreported = 0
 
@@ -39,9 +40,29 @@ export function createMarkdownDrawers({ entry, idleMs, longestLine, longestMs, m
     child.unref()
     child.channel?.unref()
     const drawer = { process: child, ready: answerOf<unknown>(child, STARTUP_DEADLINE_MS, 'did not start').then(() => {}) }
-    child.on('error', () => take(drawer))
-    child.on('exit', () => take(drawer))
+    child.on('error', () => replaceLater(drawer))
+    child.on('exit', () => replaceLater(drawer))
     return drawer
+  }
+
+  async function standBy() {
+    if (busy > 0 || idle.size > 0) return
+    try {
+      const drawer = start()
+      idle.set(drawer, undefined)
+      await drawer.ready.catch((error) => {
+        drawer.process.kill('SIGKILL')
+        throw error
+      })
+    } catch (error) {
+      report(error)
+    }
+  }
+
+  function replaceLater(drawer: Drawer) {
+    take(drawer)
+    clearTimeout(replacing)
+    replacing = setTimeout(() => void standBy(), idleMs).unref()
   }
 
   function take(drawer: Drawer | undefined) {
@@ -52,15 +73,18 @@ export function createMarkdownDrawers({ entry, idleMs, longestLine, longestMs, m
   }
 
   function keep(drawer: Drawer) {
-    idle.set(drawer, setTimeout(() => take(drawer)?.process.kill('SIGKILL'), idleMs).unref())
+    idle.set(drawer, setTimeout(() => {
+      take(drawer)?.process.kill('SIGKILL')
+      void standBy()
+    }, idleMs).unref())
   }
 
-  function report(reason: string) {
+  function report(error: unknown) {
     if (Date.now() < quietUntil) {
       unreported += 1
       return
     }
-    warn({ reason, unreported })
+    warn({ reason: error instanceof Error ? error.message : 'unknown', unreported })
     quietUntil = Date.now() + BETWEEN_WARNINGS_MS
     unreported = 0
   }
@@ -75,7 +99,7 @@ export function createMarkdownDrawers({ entry, idleMs, longestLine, longestMs, m
       return drawing
     } catch (error) {
       drawer.process.kill('SIGKILL')
-      report(error instanceof Error ? error.message : 'unknown')
+      report(error)
       throw error
     }
   }
@@ -95,6 +119,8 @@ export function createMarkdownDrawers({ entry, idleMs, longestLine, longestMs, m
       void drawShortestNext()
     }
   }
+
+  void standBy()
 
   return function draw(document: MarkdownDocument) {
     return new Promise<MarkdownDrawing>((resolve, reject) => {
