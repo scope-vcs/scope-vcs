@@ -2,7 +2,7 @@ use crate::after_commit::{AfterCommit, Wakeup};
 use crate::{
     auth::random_token,
     background_work::StopSignal,
-    error::ApiError,
+    error::{ApiError, ErrorKind},
     github::{GitHubApp, GitHubPublishFailure, pull_requests::PullRequestCallError},
     persistence::unix_now,
     repo_events::RepoChangeReason,
@@ -33,6 +33,7 @@ const INTERRUPTED_MESSAGE: &str = "Scope restarted during this push. It will be 
 
 pub(in crate::use_cases) enum JobFailure {
     Retry(String),
+    Conflict(String),
     RateLimited { error: String, reset_at_unix: u64 },
     AwaitingGitHub { error: String, recheck_at_unix: u64 },
     GiveUp(String),
@@ -47,6 +48,9 @@ impl From<ApiError> for JobFailure {
                 error: error.into_public_message(),
                 reset_at_unix,
             },
+            None if error.kind == ErrorKind::Conflict => {
+                Self::Conflict(error.into_public_message())
+            }
             None => Self::Retry(error.into_public_message()),
         }
     }
@@ -64,10 +68,12 @@ pub(in crate::use_cases) fn job_outcome<T>(
 ) -> Option<GitHubJobOutcome<T>> {
     match result {
         Ok(value) => Some(GitHubJobOutcome::Succeeded(value)),
-        Err(JobFailure::Retry(error)) => Some(GitHubJobOutcome::Failed {
-            error,
-            retry_at_unix,
-        }),
+        Err(JobFailure::Retry(error) | JobFailure::Conflict(error)) => {
+            Some(GitHubJobOutcome::Failed {
+                error,
+                retry_at_unix,
+            })
+        }
         Err(JobFailure::RateLimited {
             error,
             reset_at_unix,
@@ -175,7 +181,9 @@ async fn run_claimed_push(
     };
     let now_unix = unix_now().map_or(now_unix, |finished| finished.max(now_unix));
     let sent = match sent {
-        Err(JobFailure::Retry(_) | JobFailure::GiveUp(_)) if cancellation.is_cancelled() => {
+        Err(JobFailure::Retry(_) | JobFailure::Conflict(_) | JobFailure::GiveUp(_))
+            if cancellation.is_cancelled() =>
+        {
             Err(JobFailure::AwaitingGitHub {
                 error: INTERRUPTED_MESSAGE.to_string(),
                 recheck_at_unix: now_unix,
@@ -186,7 +194,9 @@ async fn run_claimed_push(
     let (error, failure) = match sent {
         Ok(()) => (None, None),
         Err(JobFailure::Deferred | JobFailure::Stale) => return,
-        Err(JobFailure::Retry(error)) => (Some(error), Some(GitHubPushFailure::Retryable)),
+        Err(JobFailure::Retry(error) | JobFailure::Conflict(error)) => {
+            (Some(error), Some(GitHubPushFailure::Retryable))
+        }
         Err(
             JobFailure::RateLimited {
                 error,

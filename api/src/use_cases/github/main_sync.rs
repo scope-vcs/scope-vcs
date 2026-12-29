@@ -8,7 +8,7 @@ use crate::{
     error::{ApiError, ErrorKind},
     persistence::{generate_prefixed_id, unix_now},
     state::AppState,
-    use_cases::request_lifecycle as lifecycle,
+    use_cases::{request_lifecycle as lifecycle, request_merge::authorization_moved},
     vcs::github_sync::{GitHubConflict, GitHubMainSyncer, MainSyncOutcome, MainSyncStop},
 };
 use scope_domain::{
@@ -28,10 +28,13 @@ use scope_domain::{
 };
 use scope_postgres::db::GitHubJobOutcome;
 use scope_product_analytics::EventSource;
+use std::time::{Duration, Instant};
 
 pub(crate) const WORKERS: usize = 2;
 const BATCH_SIZE: usize = 2;
 const LEASE_SECS: u64 = 25 * 60;
+const SYNC_ATTEMPTS: usize = 5;
+const RESTART_WINDOW: Duration = Duration::from_secs(30);
 const IDLE_RECHECK_SECS: u64 = 15 * 60;
 const PAUSED_RECHECK_SECS: u64 = 60 * 60;
 
@@ -117,7 +120,10 @@ async fn finish(
         .finish_github_main_sync(repo_id, claim_token, &outcome, now_unix)
         .await
     {
-        Ok(true) => announce_import_change(state, repo_id).await,
+        Ok(true) => {
+            state.after_commit([AfterCommit::Wake(Wakeup::GitHubMainSyncs)]);
+            announce_import_change(state, repo_id).await;
+        }
         Ok(false) => {}
         Err(error) => tracing::warn!(
             repo_id,
@@ -153,7 +159,34 @@ async fn sync_main(
     sync: &GitHubMainSync,
     claim_token: &str,
 ) -> Result<(), JobFailure> {
-    let app = state.github_app()?;
+    let started = Instant::now();
+    let mut attempt = 1;
+    loop {
+        let (connection, record) = authorize_sync(state, sync).await?;
+        let failure = match sync_authorized(state, sync, claim_token, (&connection, &record)).await
+        {
+            Err(failure @ JobFailure::Conflict(_)) => failure,
+            settled => return settled,
+        };
+        if attempt == SYNC_ATTEMPTS
+            || started.elapsed() >= RESTART_WINDOW
+            || !authorization_moved(state, &record).await?
+        {
+            return Err(failure);
+        }
+        tracing::info!(
+            repo_id = record.id,
+            attempt,
+            "the repository moved during a GitHub main sync; starting over"
+        );
+        attempt += 1;
+    }
+}
+
+async fn authorize_sync(
+    state: &AppState,
+    sync: &GitHubMainSync,
+) -> Result<(GitHubConnection, RepoRecord), JobFailure> {
     let repo_id = sync.repository_id.as_str();
     let connected = super::connected_github(state, repo_id, sync.github_repository_id);
     let Some(connection) = connected.await? else {
@@ -173,8 +206,18 @@ async fn sync_main(
     let Some(record) = repositories.repository_record(repo_id).await? else {
         return Err(JobFailure::Stale);
     };
+    Ok((connection, record))
+}
+
+async fn sync_authorized(
+    state: &AppState,
+    sync: &GitHubMainSync,
+    claim_token: &str,
+    (connection, record): (&GitHubConnection, &RepoRecord),
+) -> Result<(), JobFailure> {
+    let app = state.github_app()?;
     let claim = (claim_token, sync.enabled_by.as_str());
-    let syncer = GitHubMainSyncer::new(state, &record, &connection, claim)
+    let syncer = GitHubMainSyncer::new(state, record, connection, claim)
         .await
         .map_err(|error| {
             if [ErrorKind::Forbidden, ErrorKind::NotFound].contains(&error.kind) {
@@ -195,8 +238,8 @@ async fn sync_main(
         MainSyncOutcome::Conflicted(conflict) => {
             let requested = ConflictRequest {
                 state,
-                record: &record,
-                connection: &connection,
+                record,
+                connection,
                 claim_token,
                 user_id: &sync.enabled_by,
             };
