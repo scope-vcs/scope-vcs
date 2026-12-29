@@ -1,6 +1,6 @@
 use super::super::{
     RepositoryStore, RequestStore, acquire_aggregate_lock,
-    entities::decode_enum,
+    entities::{self, decode_enum},
     generated_ids::{GeneratedIdKind, generate_id},
     github::connections::repository_github_connection,
     github::import_queue::GitHubImportQueue,
@@ -8,13 +8,9 @@ use super::super::{
     repository_access::repository_access,
     request_asks::next_ask_number,
     request_discussion_actors::save_github_accounts,
-    request_discussion_rows::insert_discussion,
-    request_rows::{
-        insert_request_event_row, insert_request_row, request_by_github_issue_number, request_by_id,
-    },
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
-use crate::db::{sql::IntColExt, sql::PgConnExt};
+use crate::db::sql::{IntColExt, PgConnExt, RowExt};
 use crate::error::PostgresError;
 use scope_domain::{
     github::issue_import::{
@@ -27,7 +23,8 @@ use scope_domain::{
     },
     views::ViewId,
 };
-use sea_orm::{ConnectionTrait, FromQueryResult, TransactionTrait};
+use sea_orm::{ConnectionTrait, EntityTrait, FromQueryResult, IntoActiveModel, TransactionTrait};
+use std::collections::BTreeMap;
 
 const ISSUE_IMPORTS: GitHubImportQueue = GitHubImportQueue {
     table: "scope_github_issue_imports",
@@ -54,15 +51,26 @@ struct ImportRow {
 }
 
 #[derive(Clone, Debug)]
-pub struct ImportGitHubIssueCommand {
-    pub repo_id: String,
-    pub claim_token: String,
+pub struct GitHubIssueToImport {
     pub issue: GitHubIssue,
     pub comments: Vec<GitHubIssueComment>,
     pub request_id: String,
     pub started_event_id: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct ImportGitHubIssuesCommand {
+    pub repo_id: String,
+    pub claim_token: String,
+    pub issues: Vec<GitHubIssueToImport>,
     pub now_unix: u64,
     pub lease_until_unix: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SkippedGitHubIssue {
+    pub number: u64,
+    pub reason: String,
 }
 
 impl RepositoryStore {
@@ -206,17 +214,16 @@ impl RepositoryStore {
 }
 
 impl RequestStore {
-    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "import_github_issue"))]
-    pub async fn import_github_issue(
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "import_github_issues"))]
+    pub async fn import_github_issues(
         &self,
-        command: ImportGitHubIssueCommand,
-    ) -> Result<Option<GitHubIssueImportResult>, PostgresError> {
+        command: ImportGitHubIssuesCommand,
+    ) -> Result<Option<Vec<SkippedGitHubIssue>>, PostgresError> {
         let repo_id = command.repo_id.as_str();
         let tx = self.db.begin().await?;
         lock_repository(&tx, repo_id, RepositoryLock::Work).await?;
         acquire_aggregate_lock(&tx, "github-connection", repo_id).await?;
         acquire_aggregate_lock(&tx, "request-start", repo_id).await?;
-        acquire_aggregate_lock(&tx, "request", &command.request_id).await?;
         let Some(import) = ISSUE_IMPORTS
             .lock_claimed::<ImportRow>(&tx, repo_id, &command.claim_token)
             .await?
@@ -227,44 +234,109 @@ impl RequestStore {
         let repo = repository_access(&tx, repo_id, None)
             .await?
             .ok_or_else(|| PostgresError::not_found("repo not found"))?;
-        let request_ask_number = request_by_github_issue_number(&tx, repo_id, command.issue.number)
-            .await?
-            .map(|request| request.ask.map(|ask| ask.number));
-        let facts = OpenRequestFromAskFacts {
-            request_id_exists: request_by_id(&tx, &command.request_id).await?.is_some(),
-            github_issue_has_request: request_ask_number.is_some(),
-        };
-        let discussion_ids = (0..command.comments.len())
-            .map(|_| generate_id(GeneratedIdKind::RequestDiscussion))
-            .collect::<Result<_, _>>()?;
-        let result = import_github_issue(
-            facts,
-            command.issue,
-            command.comments,
-            ImportGitHubIssueInput {
-                request_id: command.request_id,
-                repo_id: command.repo_id.clone(),
-                view: import.view.clone(),
-                ask_number: next_ask_number(&tx, repo_id).await?,
-                started_event_id: command.started_event_id,
-                discussion_ids,
-                now_unix: command.now_unix,
-            },
-            &repo.views,
-        )?;
-        if let GitHubIssueImportResult::Imported(imported) = &result {
-            save_github_accounts(&tx, &imported.accounts, command.now_unix).await?;
-            insert_request_row(&tx, &imported.request, &repo.views).await?;
-            insert_request_event_row(&tx, &imported.started).await?;
-            for discussion in &imported.discussions {
-                insert_discussion(&tx, discussion).await?;
+        let wanted = command.issues.iter().map(|wanted| wanted.issue.number);
+        let mut imported = imported_issues(&tx, repo_id, &wanted.collect::<Vec<_>>()).await?;
+        let mut ask_number = next_ask_number(&tx, repo_id).await?;
+        let mut accounts = Vec::new();
+        let mut requests = Vec::new();
+        let mut events = Vec::new();
+        let mut discussions = Vec::new();
+        let mut skipped = Vec::new();
+        for wanted in command.issues {
+            let number = wanted.issue.number;
+            let request_ask_number = imported.get(&number).copied();
+            let discussion_ids = (0..wanted.comments.len())
+                .map(|_| generate_id(GeneratedIdKind::RequestDiscussion))
+                .collect::<Result<_, _>>()?;
+            let result = import_github_issue(
+                OpenRequestFromAskFacts {
+                    request_id_exists: false,
+                    github_issue_has_request: request_ask_number.is_some(),
+                },
+                wanted.issue,
+                wanted.comments,
+                ImportGitHubIssueInput {
+                    request_id: wanted.request_id,
+                    repo_id: repo_id.to_string(),
+                    view: import.view.clone(),
+                    ask_number,
+                    started_event_id: wanted.started_event_id,
+                    discussion_ids,
+                    now_unix: command.now_unix,
+                },
+                &repo.views,
+            )?;
+            import.record(result.step(), request_ask_number.flatten());
+            match result {
+                GitHubIssueImportResult::Imported(issue) => {
+                    imported.insert(number, Some(ask_number));
+                    ask_number += 1;
+                    requests.push(
+                        entities::request::Model::from_domain(&issue.request, &repo.views)?
+                            .into_active_model(),
+                    );
+                    events.push(
+                        entities::request_event::Model::from_domain(&issue.started)?
+                            .into_active_model(),
+                    );
+                    for discussion in &issue.discussions {
+                        discussions.push(
+                            entities::request_discussion::Model::from_domain(discussion)?
+                                .into_active_model(),
+                        );
+                    }
+                    accounts.extend(issue.accounts);
+                }
+                GitHubIssueImportResult::AlreadyImported => {}
+                GitHubIssueImportResult::Skipped { reason } => {
+                    skipped.push(SkippedGitHubIssue { number, reason });
+                }
             }
         }
-        import.record(result.step(), request_ask_number.flatten());
+        save_github_accounts(&tx, &accounts, command.now_unix).await?;
+        if !requests.is_empty() {
+            entities::request::Entity::insert_many(requests)
+                .exec_without_returning(&tx)
+                .await?;
+            entities::request_event::Entity::insert_many(events)
+                .exec_without_returning(&tx)
+                .await?;
+        }
+        if !discussions.is_empty() {
+            entities::request_discussion::Entity::insert_many(discussions)
+                .exec_without_returning(&tx)
+                .await?;
+        }
         save_progress(&tx, repo_id, &import.progress, command.lease_until_unix).await?;
         tx.commit().await?;
-        Ok(Some(result))
+        Ok(Some(skipped))
     }
+}
+
+async fn imported_issues<C: ConnectionTrait>(
+    conn: &C,
+    repo_id: &str,
+    issue_numbers: &[u64],
+) -> Result<BTreeMap<u64, Option<u64>>, PostgresError> {
+    let issue_numbers = issue_numbers
+        .iter()
+        .map(|number| number.to_i64("GitHub issue number"))
+        .collect::<Result<Vec<_>, _>>()?;
+    conn.pg_all(
+        "SELECT github_issue_number, ask_number FROM scope_requests
+          WHERE repo_id = $1 AND github_issue_number = ANY($2::bigint[])",
+        [repo_id.into(), issue_numbers.into()],
+    )
+    .await?
+    .iter()
+    .map(|row| {
+        Ok((
+            row.col::<i64>("github_issue_number")?
+                .to_u64("GitHub issue number")?,
+            row.col::<Option<i64>>("ask_number")?.to_u64("ask number")?,
+        ))
+    })
+    .collect()
 }
 
 pub(in crate::db) async fn delete_github_issue_import<C: ConnectionTrait>(

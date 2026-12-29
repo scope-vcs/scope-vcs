@@ -116,7 +116,9 @@ pub use github::check_runs::{
     SettledGitHubCheck,
 };
 pub use github::connections::GitHubConnectionRead;
-pub use github::issue_imports::ImportGitHubIssueCommand;
+pub use github::issue_imports::{
+    GitHubIssueToImport, ImportGitHubIssuesCommand, SkippedGitHubIssue,
+};
 pub use github::pull_requests::GitHubPullRequestFinish;
 pub use github::pushes::GitHubPushStanding;
 pub use github::read_queue::GitHubJobOutcome;
