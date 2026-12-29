@@ -1,4 +1,5 @@
 pub(crate) mod account;
+pub(crate) mod agents;
 pub(crate) mod cli_auth;
 pub(crate) mod cli_downloads;
 pub(crate) mod conditional;

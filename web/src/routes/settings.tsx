@@ -16,6 +16,7 @@ import { ProfileSection } from '@/features/account/profile-section'
 import { CliAccessSection, SettingsLayout } from '@/features/account/settings-sections'
 import { SettingsPagePending } from '@/features/account/settings-page-pending'
 import { CliSessionList } from '@/features/account/cli-session-list'
+import { ConnectedAgentsSection } from '@/features/account/connected-agents-section'
 import {
   loadCliSessionsHandoff,
   retainRevokedCliSession,
@@ -162,6 +163,7 @@ function AccountSettings({ userId }: { userId: string }) {
               />
             )}
           </CliAccessSection>
+          <ConnectedAgentsSection viewerId={userId} />
           <DeleteAccountSection deleteAccount={() => deleteAccount()} />
         </SettingsLayout>
       </PageContent>

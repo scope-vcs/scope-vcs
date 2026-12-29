@@ -73,7 +73,10 @@ pub(crate) enum ClerkUserKey {
         email: Option<String>,
         email_verified: bool,
     },
-    Subject(String),
+    Agent {
+        subject: String,
+        client_id: String,
+    },
 }
 
 impl ClerkUserKey {

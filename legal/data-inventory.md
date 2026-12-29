@@ -19,6 +19,7 @@ activate collection.
 | --- | --- | --- | --- |
 | Handle, verified email, Clerk subject | `scope_users`, `scope_auth_identities`; Clerk | Until account deletion | Account deletion use case; Clerk user deletion effect |
 | CLI session token hashes and labels | `scope_cli_sessions` and CLI login tables | Until account deletion or session expiry | Cascades with the user |
+| Names, program IDs, last use and revocation of connected agents | `scope_agent_connections` | Until account deletion | Cascades with the user |
 | Repository contents, including commit author names and emails | Postgres and repository object storage on Railway | Until repository deletion | Repository deletion and the object cleanup queue |
 | Requests, revisions, discussions, replies, ratings | Postgres | Until repository deletion; authored work in other people's repositories remains with a null author after account deletion | Repository deletion; account deletion |
 | Media attachments | Railway media bucket `scope-request-media` (US East) | Until repository deletion | Media cleanup |

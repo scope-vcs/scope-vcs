@@ -29,6 +29,22 @@ contract_types! {
         pub expires_at_unix: u64,
     }
 
+    pub struct ConnectedAgentsResponse {
+        pub agents: Vec<ConnectedAgentResponse>,
+    }
+
+    pub struct ConnectedAgentResponse {
+        pub client_id: String,
+        pub name: Option<String>,
+        pub last_used_at_unix: u64,
+        pub revoked: bool,
+    }
+
+    pub struct SetAgentAccessRequest {
+        pub client_id: String,
+        pub allowed: bool,
+    }
+
     pub struct DeleteRepoResponse {
         pub id: String,
         pub deleted: bool,

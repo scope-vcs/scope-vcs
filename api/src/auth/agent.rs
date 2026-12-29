@@ -12,10 +12,13 @@ use crate::{
 use axum::http::{HeaderMap, StatusCode};
 use scope_domain::account::{
     UserAccount,
-    agent_access::{AgentGrant, AgentScope},
+    agent_access::{AgentGrant, AgentScope, agent_display_name},
 };
 use std::time::Duration;
 use tokio::time::Instant;
+
+const REVOKED_AGENT_MESSAGE: &str =
+    "you revoked this agent; allow it again under Connected agents in your Scope account settings";
 
 pub(crate) struct AgentCaller {
     pub(crate) user: UserAccount,
@@ -42,12 +45,13 @@ pub(crate) async fn require_agent_caller(
             "agent token was issued for another resource",
         ));
     }
-    let auth = state.metadata.auth();
+    let key = ClerkUserKey::Agent {
+        subject: token.subject.clone(),
+        client_id: token.client_id.clone(),
+    };
     let user = state
         .auth_cache
-        .clerk_user(ClerkUserKey::Subject(token.subject.clone()), || {
-            auth.clerk_subject_user(&token.subject)
-        })
+        .clerk_user(key, || connected_agent_user(state, &token))
         .await?
         .ok_or_else(|| {
             ApiError::unauthorized("sign in to Scope in a browser before connecting an agent")
@@ -56,6 +60,61 @@ pub(crate) async fn require_agent_caller(
         user,
         grant: AgentGrant::from_keys(token.scopes.iter().map(String::as_str)),
     })
+}
+
+async fn connected_agent_user(
+    state: &AppState,
+    token: &ClerkOAuthAccessToken,
+) -> Result<Option<UserAccount>, ApiError> {
+    let now_unix = unix_now()?;
+    let Some(agent) = state
+        .metadata
+        .auth()
+        .agent_user(&token.subject, &token.client_id, now_unix)
+        .await?
+    else {
+        return Ok(None);
+    };
+    if agent.revoked {
+        return Err(ApiError::forbidden(REVOKED_AGENT_MESSAGE));
+    }
+    if agent.use_unrecorded {
+        let (state, user_id, client_id) = (
+            state.clone(),
+            agent.user.id.clone(),
+            token.client_id.clone(),
+        );
+        tokio::spawn(async move {
+            if let Err(error) = record_agent_use(&state, &user_id, &client_id, now_unix).await {
+                let error = error.operator_diagnostic();
+                tracing::warn!(error, "could not record a connected agent");
+            }
+        });
+    }
+    Ok(Some(agent.user))
+}
+
+async fn record_agent_use(
+    state: &AppState,
+    user_id: &str,
+    client_id: &str,
+    now_unix: u64,
+) -> Result<(), ApiError> {
+    let auth = state.metadata.auth();
+    if !auth.record_agent_use(user_id, client_id, now_unix).await? {
+        return Ok(());
+    }
+    let name = state
+        .clerk_backend
+        .oauth_application_name(client_id)
+        .await
+        .map_err(|diagnostic| {
+            ApiError::infrastructure_unavailable(format!("name a connected agent: {diagnostic}"))
+        })?;
+    if let Some(name) = name.as_deref().and_then(agent_display_name) {
+        auth.name_agent(user_id, client_id, &name).await?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn verified_agent_token(
