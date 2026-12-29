@@ -6,7 +6,7 @@ use super::{
     python_loaders::{Tracker, state},
     python_sequences::unparenthesized,
 };
-use std::ops::Range;
+use std::{collections::HashSet, ops::Range};
 
 pub(crate) const ALIAS_DEPTH: usize = 8;
 
@@ -120,12 +120,19 @@ fn exact(tokens: &[Token<'_>]) -> bool {
 impl<'t, 'a> Tracker<'t, 'a> {
     pub(crate) fn sources(&self, value: &[Token<'a>]) -> Vec<Source<'a>> {
         let locals = ExpressionLocals::new(value);
-        self.range_sources(value, &locals, 0..value.len(), false, 0)
+        self.range_sources(
+            value,
+            &locals,
+            0..value.len(),
+            false,
+            0,
+            &mut HashSet::new(),
+        )
     }
 
     pub(crate) fn supplied_sources(&self, value: &[Token<'a>]) -> Vec<Source<'a>> {
         let locals = ExpressionLocals::new(value);
-        self.range_sources(value, &locals, 0..value.len(), true, 0)
+        self.range_sources(value, &locals, 0..value.len(), true, 0, &mut HashSet::new())
     }
 
     pub(crate) fn range_sources(
@@ -135,6 +142,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
         range: Range<usize>,
         opaque: bool,
         depth: usize,
+        followed: &mut HashSet<(Range<usize>, bool, usize)>,
     ) -> Vec<Source<'a>> {
         let opaque = opaque || !exact(&tokens[range.clone()]);
         let mut found = Vec::new();
@@ -154,8 +162,11 @@ impl<'t, 'a> Tracker<'t, 'a> {
             }
             if locals.shadows(index, name) {
                 for source in locals.sources(index, name) {
-                    let inner = self.range_sources(tokens, locals, source, opaque, depth + 1);
-                    found = join(found, inner);
+                    if followed.insert((source.clone(), opaque, depth)) {
+                        let inner =
+                            self.range_sources(tokens, locals, source, opaque, depth + 1, followed);
+                        found = join(found, inner);
+                    }
                 }
                 continue;
             }
@@ -228,8 +239,10 @@ impl<'t, 'a> Tracker<'t, 'a> {
         {
             return self.uncertain(callee);
         }
+        let mut followed = HashSet::new();
         let sources = ranges.into_iter().fold(Vec::new(), |found, range| {
-            join(found, self.range_sources(tokens, locals, range, false, 1))
+            let inner = self.range_sources(tokens, locals, range, false, 1, &mut followed);
+            join(found, inner)
         });
         for source in sources {
             self.defer(source, callee, Some(Value::Unrelated), call);
