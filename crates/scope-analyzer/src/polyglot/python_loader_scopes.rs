@@ -90,16 +90,19 @@ impl<'a> Tracker<'_, 'a> {
             if !joined.is_empty() {
                 frame.sources.insert(name, joined);
             }
-            for source in sources {
-                let link = Link {
-                    scope,
-                    name,
-                    source,
-                };
-                if !self.links.contains(&link) {
-                    self.links.push(link);
-                }
-            }
+            let linked = self
+                .links
+                .iter()
+                .filter(|link| link.scope == scope && link.name == name)
+                .map(|link| link.source)
+                .collect::<Vec<_>>();
+            let known = linked.len();
+            let new = join(linked, sources).into_iter().skip(known);
+            self.links.extend(new.map(|source| Link {
+                scope,
+                name,
+                source,
+            }));
             self.frames[scope].escaped.push((name, value));
             return self.observe_name(scope, name, merged);
         }

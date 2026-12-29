@@ -1,5 +1,8 @@
 use super::{python_lexer::NESTING_EXCEEDED, tests::*, *};
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    time::{Duration, Instant},
+};
 
 pub(crate) const ENTRY: &str = "__main__.py";
 pub(crate) const PLUGIN: &str = "plugin.py";
@@ -316,5 +319,43 @@ fn python_loaders_behind_reused_expression_names_are_followed_once_per_route() {
 
         assert_eq!(result.gaps, expected.into_iter().collect(), "{entry}");
         assert!(loaded_files(&result).is_empty(), "{entry}");
+    }
+}
+
+#[test]
+fn python_loaders_are_found_after_a_variable_builds_on_itself_many_times() {
+    let build = |declared: &str, steps: usize, step: fn(usize) -> String| {
+        let steps = (0..steps)
+            .map(|index| format!("    tint = blend(tint, {})\n", step(index)))
+            .collect::<String>();
+        format!(
+            "def mix(base):\n{declared}    tint = blend(base, load)\n{steps}    tint('plugin')\nfrom importlib import import_module as load\n"
+        )
+    };
+    let shades = |index: usize| {
+        (0..40)
+            .map(|shade| format!("shade{index}_{shade}, "))
+            .collect::<String>()
+    };
+    for entry in [
+        build("", 5_000, |index| {
+            format!("0.{index}, {index}e5, 0x{index}")
+        }),
+        build("", 120, shades),
+        build("    global tint\n", 120, shades),
+    ] {
+        let started = Instant::now();
+        let result = analyze(&entry);
+        let elapsed = started.elapsed();
+
+        assert_eq!(
+            result.gaps,
+            BTreeSet::from([gap(
+                ENTRY,
+                "dynamic import through a loader binding that may have been rebound: tint",
+            )])
+        );
+        assert!(loaded_files(&result).is_empty());
+        assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
     }
 }
