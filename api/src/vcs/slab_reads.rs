@@ -423,18 +423,20 @@ pub(super) async fn open_slab(
 }
 
 #[cfg(test)]
+mod silent_bucket_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
     use scope_domain::views::ZoneId;
     use scope_storage::FileBackend;
     use scope_vcs::{SlabWriter, blob_id};
 
-    const REPO: Incarnation<'static> = Incarnation {
+    pub(super) const REPO: Incarnation<'static> = Incarnation {
         repo_id: "repo",
         incarnation_id: "inc",
     };
 
-    async fn stored_slab(state: &AppState) -> (SlabRef, Vec<ObjectId>, Bytes) {
+    pub(super) async fn stored_slab(state: &AppState) -> (SlabRef, Vec<ObjectId>, Bytes) {
         let zone = ZoneId::parse("public").unwrap();
         let kek = crate::vcs::storage::zone_kek(state, REPO, &zone).unwrap();
         let mut writer = SlabWriter::new(&kek).unwrap();

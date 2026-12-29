@@ -1,4 +1,4 @@
-use crate::{S3Settings, objects::ObjectStoreError};
+use crate::{S3Settings, objects::ObjectStoreError, s3::READ_SILENCE_LIMIT};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 
 impl S3Settings {
@@ -16,6 +16,7 @@ impl S3Settings {
             access_key_id,
             secret_access_key,
             force_path_style: false,
+            read_silence_limit: READ_SILENCE_LIMIT,
         }
     }
 

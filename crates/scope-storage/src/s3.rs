@@ -5,7 +5,10 @@ use crate::{
 use async_trait::async_trait;
 use aws_sdk_s3::{
     Client,
-    config::{BehaviorVersion, Credentials, Region, SharedCredentialsProvider, retry::RetryConfig},
+    config::{
+        BehaviorVersion, Credentials, Region, SharedCredentialsProvider, retry::RetryConfig,
+        timeout::TimeoutConfig,
+    },
     error::SdkError,
     operation::get_object::{GetObjectError, GetObjectOutput},
     primitives::ByteStream,
@@ -16,6 +19,7 @@ use std::{error::Error, future::Future, ops::Range, sync::Arc, time::Duration};
 use tokio::io::AsyncReadExt as _;
 
 const REMOTE_READ_ATTEMPTS: usize = 3;
+pub(crate) const READ_SILENCE_LIMIT: Duration = Duration::from_secs(5);
 
 type GetObjectSdkError = SdkError<GetObjectError>;
 
@@ -27,12 +31,14 @@ pub struct S3Settings {
     pub access_key_id: String,
     pub secret_access_key: String,
     pub force_path_style: bool,
+    pub read_silence_limit: Duration,
 }
 
 #[derive(Clone)]
 pub struct S3Backend {
     client: Client,
     bucket: Arc<str>,
+    read_silence_limit: Duration,
 }
 
 impl S3Backend {
@@ -47,7 +53,12 @@ impl S3Backend {
                     .customize()
                     .config_override(
                         aws_sdk_s3::config::Builder::new()
-                            .retry_config(RetryConfig::standard().with_max_attempts(1)),
+                            .retry_config(RetryConfig::standard().with_max_attempts(1))
+                            .timeout_config(
+                                TimeoutConfig::builder()
+                                    .read_timeout(self.read_silence_limit)
+                                    .build(),
+                            ),
                     )
                     .send()
             },
@@ -108,6 +119,7 @@ impl S3Backend {
         Ok(Self {
             client: Client::from_conf(config),
             bucket: Arc::from(settings.bucket),
+            read_silence_limit: settings.read_silence_limit,
         })
     }
 }
