@@ -181,7 +181,10 @@ async fn receive_push(
     request: Request,
 ) -> Result<Response, ApiError> {
     fetch_timing::phase(Phase::Admission);
-    let _push = state.runtime_budgets.admit_push(pusher.repo_id()).await?;
+    let _push = state
+        .runtime_budgets
+        .admit_push(pusher.repo_id(), pusher.user_id())
+        .await?;
     let _receive = state.runtime_budgets.admit_receive_pack().await?;
     fetch_timing::phase(Phase::Request);
     let selection = RequestBasePublicationHeaders::parse(request.headers())?;

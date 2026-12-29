@@ -53,6 +53,24 @@ async fn push_to_quiet_repository(native: &Native) -> StatusCode {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_person_at_their_push_limit_waits_until_one_of_their_pushes_ends() {
+    let mut native = native().await;
+    native.state.runtime_budgets = Arc::new(RuntimeBudgets::with_one_push_per_person());
+    let native = Native::of(native.state);
+    let created = serde_json::json!({ "name": OTHER_REPO });
+    native.app.post(routes::REPOS, &owner(), created).ok().await;
+
+    let (started, first) = unfinished_push(&native.app);
+    started.notified().await;
+    let mut second = Box::pin(push_to_quiet_repository(&native));
+    let half_a_second = std::time::Duration::from_millis(500);
+    let answered = tokio::time::timeout(half_a_second, &mut second).await;
+    assert!(answered.is_err(), "{answered:?}");
+    first.abort();
+    assert_eq!(second.await, StatusCode::OK);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pushes_waiting_for_one_repository_leave_the_others_free() {
     let mut native = native().await;
     native.state.runtime_budgets = Arc::new(RuntimeBudgets::with_two_writers());
