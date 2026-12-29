@@ -12,7 +12,8 @@ pub(crate) fn settled_hunks(
     sides: [&[Token]; 2],
     num_tokens: u32,
     work: &mut MergeWork,
-) -> Option<[Vec<Hunk>; 2]> {
+    recheck: bool,
+) -> Option<([Vec<Hunk>; 2], bool)> {
     let compare = if sides
         .iter()
         .any(|side| whole_files_are_slow_to_compare(base, side, num_tokens))
@@ -21,13 +22,22 @@ pub(crate) fn settled_hunks(
     } else {
         compare_whole_files
     };
+    let mut shifted = false;
     let mut settled = |side| {
         let (mut removed, mut added) = compare(base, side, num_tokens, work)?;
-        settle(base, &mut removed, &added);
-        settle(side, &mut added, &removed);
+        let mut check = recheck.then_some(&mut *work);
+        shifted |= settle(
+            base,
+            side,
+            &mut removed,
+            &mut added,
+            num_tokens,
+            check.as_deref_mut(),
+        )?;
+        shifted |= settle(side, base, &mut added, &mut removed, num_tokens, check)?;
         Some(hunks(&removed, &added))
     };
-    Some([settled(sides[0])?, settled(sides[1])?])
+    Some(([settled(sides[0])?, settled(sides[1])?], shifted))
 }
 
 fn whole_files_are_slow_to_compare(base: &[Token], side: &[Token], num_tokens: u32) -> bool {
@@ -69,10 +79,19 @@ fn compare_whole_files(
     Some((removed, added))
 }
 
-fn settle(lines: &[Token], changed: &mut [bool], opposite: &[impl Copy + Into<bool>]) {
+fn settle(
+    lines: &[Token],
+    other: &[Token],
+    changed: &mut [bool],
+    opposite: &mut [impl Copy + Into<bool> + From<bool>],
+    num_tokens: u32,
+    mut recheck: Option<&mut MergeWork>,
+) -> Option<bool> {
+    let mut shifted = false;
     let mut run = run_from(changed, 0);
     let mut beside = run_from(opposite, 0);
     loop {
+        let original = run.clone();
         let mut meets_opposite = false;
         let mut settled_len = 0;
         while run.len() != settled_len {
@@ -92,8 +111,20 @@ fn settle(lines: &[Token], changed: &mut [bool], opposite: &[impl Copy + Into<bo
         while meets_opposite && beside.is_empty() {
             (run, beside) = one_line_up(run, changed, beside, opposite);
         }
+        if run != original && !beside.is_empty() {
+            shifted = true;
+            if let Some(work) = &mut recheck {
+                work.compare_replacement(
+                    &lines[run.clone()],
+                    &other[beside.clone()],
+                    num_tokens,
+                    &mut changed[run.clone()],
+                    &mut opposite[beside.clone()],
+                )?;
+            }
+        }
         if run.end == lines.len() {
-            return;
+            return Some(shifted);
         }
         run = run_from(changed, run.end + 1);
         beside = run_from(opposite, beside.end + 1);
@@ -156,6 +187,12 @@ mod tests {
     #[derive(Clone, Copy)]
     struct Unchanged;
 
+    impl From<bool> for Unchanged {
+        fn from(_: bool) -> Self {
+            unreachable!()
+        }
+    }
+
     impl From<Unchanged> for bool {
         fn from(_: Unchanged) -> Self {
             LINES_READ.set(LINES_READ.get() + 1);
@@ -169,9 +206,9 @@ mod tests {
         let side = (0..100_000).map(line).collect::<Vec<_>>();
         let mut added = (0..side.len()).map(|at| at % 50 == 25).collect::<Vec<_>>();
         let additions = added.iter().filter(|line| **line).count();
-        let base = vec![Unchanged; side.len() - additions];
+        let mut base = vec![Unchanged; side.len() - additions];
 
-        settle(&side, &mut added, &base);
+        settle(&side, &[], &mut added, &mut base, 1_000, None).unwrap();
 
         let read = LINES_READ.get();
         assert!(read <= 2 * side.len(), "{read} for {}", side.len());

@@ -20,6 +20,7 @@ function scope(args, input) {
   return result.stdout
 }
 
+await using browser = await chromium.launch()
 const version = scope(['--version'])
 const protocol = version.match(/protocol (\d+)/)?.[1]
 assert(protocol, 'Install the released Scope CLI')
@@ -45,26 +46,21 @@ assert(ids.length, 'The saved request description contains no attachments')
 const listResponse = await read(buildApiPath(ApiRouteTemplates.repoRequestAttachments, params))
 const listed = await listResponse.json()
 assert(listed.media_cache_key, 'Missing viewer media cache key')
-const browser = await chromium.launch()
-try {
-  const page = await browser.newPage({ serviceWorkers: 'block' })
-  for (const id of ids) {
-    assert(/^[\w-]+$/.test(id), 'Invalid attachment reference')
-    const attachment = listed.attachments.find(item => item.id === id && item.request_id === requestId)
-    assert(attachment, `${id} is missing or inaccessible`)
-    assert.equal(attachment.state, 'Ready', `${id} is ${attachment.state}`)
-    const kinds = attachment.kind === 'Video' ? ['VideoPoster', 'VideoPlayback'] : ['ImagePreview']
-    for (const kind of kinds) {
-      const derivative = attachment.derivatives.find(item => item.kind === kind)
-      assert(derivative, `${id} has no ${kind}`)
-      const path = buildApiPath(ApiRouteTemplates.repoRequestAttachmentDerivative, {
-        ...params, attachment_id: id, derivative_id: derivative.id,
-      })
-      const source = `${path}?k=${encodeURIComponent(listed.media_cache_key)}`
-      await verifyMedia(page, path, derivative, range => read(source, range))
-      console.log(`${id} ${kind} OK`)
-    }
+const page = await browser.newPage({ serviceWorkers: 'block' })
+for (const id of ids) {
+  assert(/^[\w-]+$/.test(id), 'Invalid attachment reference')
+  const attachment = listed.attachments.find(item => item.id === id && item.request_id === requestId)
+  assert(attachment, `${id} is missing or inaccessible`)
+  assert.equal(attachment.state, 'Ready', `${id} is ${attachment.state}`)
+  const kinds = attachment.kind === 'Video' ? ['VideoPoster', 'VideoPlayback'] : ['ImagePreview']
+  for (const kind of kinds) {
+    const derivative = attachment.derivatives.find(item => item.kind === kind)
+    assert(derivative, `${id} has no ${kind}`)
+    const path = buildApiPath(ApiRouteTemplates.repoRequestAttachmentDerivative, {
+      ...params, attachment_id: id, derivative_id: derivative.id,
+    })
+    const source = `${path}?k=${encodeURIComponent(listed.media_cache_key)}`
+    await verifyMedia(page, path, derivative, range => read(source, range))
+    console.log(`${id} ${kind} OK`)
   }
-} finally {
-  await browser.close()
 }

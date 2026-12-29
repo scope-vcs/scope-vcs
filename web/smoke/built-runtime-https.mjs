@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn, execFileSync } from 'node:child_process'
+import { once } from 'node:events'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createServer as createHttpServer, request as httpRequest } from 'node:http'
 import { createServer as createHttpsServer } from 'node:https'
@@ -14,10 +15,15 @@ import { waitForClientHydration } from './browser-smoke.mjs'
 const webRoot = new URL('..', import.meta.url)
 const builtServer = new URL('../.output/server/index.mjs', import.meta.url)
 
+async function listen(server) {
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  return server.address().port
+}
+
 async function freePort() {
   const server = createHttpServer()
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const port = server.address().port
+  const port = await listen(server)
   await new Promise((resolve) => server.close(resolve))
   return port
 }
@@ -176,9 +182,8 @@ async function checkPresentationRunner(page, api, origin) {
   await changes.waitFor()
   assert.equal(await visual.contentFrame().locator('p').textContent(), 'undefined', 'author code cannot open peer connections, even from a nested frame')
   let reached = 0
-  const outside = createHttpServer((_, response) => { reached += 1; response.end() })
-  await new Promise(resolve => outside.listen(0, '127.0.0.1', resolve))
-  const outsideUrl = `http://127.0.0.1:${outside.address().port}/`
+  await using outside = createHttpServer((_, response) => { reached += 1; response.end() })
+  const outsideUrl = `http://127.0.0.1:${await listen(outside)}/`
   await api.get(outsideUrl)
   assert.equal(reached, 1)
   await page.getByLabel('Local preview').setInputFiles([
@@ -186,7 +191,6 @@ async function checkPresentationRunner(page, api, origin) {
     file('leaves.html', `<p>Leaving</p><script>setTimeout(() => location = '${outsideUrl}', 200)</script>`),
   ])
   await page.getByRole('alert').filter({ hasText: /tried to leave the page/ }).waitFor()
-  await close(outside)
   assert.equal(reached, 1, 'a visual cannot take the reader to another host')
 }
 
@@ -205,8 +209,7 @@ async function checkIdleRequestFiles(browser, upstreamPort) {
     outgoing.writeHead(404, { 'cache-control': 'no-store' })
     outgoing.end()
   })
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const origin = `http://localhost:${server.address().port}`
+  const origin = `http://localhost:${await listen(server)}`
   const of = (kind, visitor = 'reader') => seen.filter((entry) => entry.kind === kind && entry.visitor === visitor).map(({ url }) => url)
   const quiet = async () => {
     for (let count = -1; count !== seen.length || seen.some(({ done, kind }) => !done && kind !== 'other');) {
@@ -287,8 +290,10 @@ test('compiled web server accepts same-origin HTTPS and rejects hostile origins 
       '-keyout', key, '-out', certificate, '-subj', '/CN=localhost',
       '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1',
     ], { stdio: 'ignore' })
+    proxy = createHttpsServer({ key: readFileSync(key), cert: readFileSync(certificate) })
+    const port = await listen(proxy)
     const upstreamPort = await freePort()
-    const port = await freePort()
+    proxy.on('request', (incoming, outgoing) => forward(upstreamPort, 'https', incoming, outgoing))
     const baseUrl = `https://127.0.0.1:${port}`
     const runner = `https://localhost:${port}`
     child = spawn(process.execPath, [fileURLToPath(builtServer)], {
@@ -311,11 +316,8 @@ test('compiled web server accepts same-origin HTTPS and rejects hostile origins 
     for (const stream of [child.stdout, child.stderr]) {
       stream.on('data', (chunk) => { output = (output + chunk).slice(-8_000) })
     }
+    await once(child, 'spawn')
     await ready(upstreamPort, child)
-
-    proxy = createHttpsServer({ key: readFileSync(key), cert: readFileSync(certificate) }, (incoming, outgoing) =>
-      forward(upstreamPort, 'https', incoming, outgoing))
-    await new Promise((resolve) => proxy.listen(port, '127.0.0.1', resolve))
     api = await playwrightRequest.newContext({ ignoreHTTPSErrors: true, timeout: 5_000 })
     browser = await chromium.launch({ headless: true })
     const page = await browser.newPage({ ignoreHTTPSErrors: true })

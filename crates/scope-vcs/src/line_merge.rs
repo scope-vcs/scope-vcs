@@ -107,10 +107,19 @@ pub(crate) fn merge_lines(
     let ours_tokens = intern_lines(&mut interner, ours);
     let theirs_tokens = intern_lines(&mut interner, theirs);
     let sides = [&ours_tokens[..], &theirs_tokens];
-    let hunks = work.for_file(lines, |work| {
-        settled_hunks(&base_tokens, sides, interner.num_tokens(), work)
+    let merged = work.for_file(lines, |work| {
+        let mut merge = |recheck| {
+            let (hunks, shifted) =
+                settled_hunks(&base_tokens, sides, interner.num_tokens(), work, recheck)?;
+            Some((merge_hunks(&base_tokens, sides, hunks)?, shifted))
+        };
+        let (result, shifted) = merge(false)?;
+        if shifted && merge(true)?.0 != result {
+            return None;
+        }
+        Some(result)
     });
-    let Some(merged) = hunks.and_then(|hunks| merge_hunks(&base_tokens, sides, hunks)) else {
+    let Some(merged) = merged else {
         return LineMerge::Conflict;
     };
     let mut bytes = Vec::with_capacity(ours.len().max(theirs.len()));
@@ -171,6 +180,19 @@ fn merge_hunks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shifted_replacement_cannot_silently_reverse_two_insertions() {
+        let base = b"start\n.\n.\n.\n.\n.\n.\n";
+        let main = b"start\n.\n.\nsave\n.\n.\n.\n.\n";
+        let request = b".\n.\n.\nquit\n.\n.\n.\n.\n.\n";
+        for (left, right) in [(main.as_slice(), request.as_slice()), (request, main)] {
+            assert_eq!(
+                merge_lines(base, left, right, &mut MergeWork::default()),
+                LineMerge::Conflict
+            );
+        }
+    }
 
     #[test]
     fn lines_kept_by_both_sides_are_compared_again() {
