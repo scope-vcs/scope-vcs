@@ -1,3 +1,5 @@
+mod request_diffs;
+
 use super::*;
 use crate::{
     auth::agent::verified_agent_token,
