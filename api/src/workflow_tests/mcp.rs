@@ -1,12 +1,11 @@
+mod agent_tokens;
 mod request_diffs;
 
 use super::*;
 use crate::{
-    auth::agent::verified_agent_token,
     clerk_backend::{ClerkOAuthAccessToken, ClerkOAuthTokenCheck},
     config::public_mcp_resource,
 };
-use axum::response::IntoResponse;
 use scope_api_contract::routes;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -180,61 +179,6 @@ async fn only_active_agent_tokens_issued_for_this_endpoint_reach_the_tools() {
     assert_eq!(
         listed["result"]["structuredContent"]["repositories"][0]["name"],
         "repo"
-    );
-}
-
-#[tokio::test]
-async fn a_verified_agent_token_is_checked_with_clerk_again_after_five_minutes() {
-    const OUTAGE_AGENT: &str = "Bearer oat_outage";
-    let (state, app) = signed_in_app().await;
-    let resource = public_mcp_resource().unwrap();
-    let list = async |agent: &str| {
-        rpc(&app, Some(agent), legacy_call("repo_list", json!({})))
-            .await
-            .status()
-    };
-    for agent in [OWNER_AGENT, OUTAGE_AGENT] {
-        grant(&state, agent, TEST_CLERK_USER_ID, &["read"], &resource);
-        assert_eq!(list(agent).await, StatusCode::OK);
-    }
-    script_clerk_answer(&state, OWNER_AGENT, ClerkOAuthTokenCheck::Inactive);
-    script_clerk_answer(
-        &state,
-        OUTAGE_AGENT,
-        ClerkOAuthTokenCheck::Unavailable("Clerk answered 503".into()),
-    );
-
-    pass_time(Duration::from_secs(290)).await;
-    for agent in [OWNER_AGENT, OUTAGE_AGENT] {
-        assert_eq!(list(agent).await, StatusCode::OK, "{agent}");
-    }
-
-    pass_time(Duration::from_secs(10)).await;
-    assert_eq!(list(OWNER_AGENT).await, StatusCode::UNAUTHORIZED);
-    assert_eq!(list(OUTAGE_AGENT).await, StatusCode::SERVICE_UNAVAILABLE);
-}
-
-#[tokio::test]
-async fn a_remembered_agent_token_is_refused_once_it_expires() {
-    let state = AppState::test_state();
-    let now = unix_now();
-    grant_until(
-        &state,
-        OWNER_AGENT,
-        TEST_CLERK_USER_ID,
-        &["read"],
-        "resource",
-        Some(now + 60),
-    );
-    let token = OWNER_AGENT.trim_start_matches("Bearer ");
-    verified_agent_token(&state, token, now).await.unwrap();
-    script_clerk_answer(&state, OWNER_AGENT, ClerkOAuthTokenCheck::Inactive);
-
-    verified_agent_token(&state, token, now + 59).await.unwrap();
-    let expired = verified_agent_token(&state, token, now + 60).await;
-    assert_eq!(
-        expired.unwrap_err().into_response().status(),
-        StatusCode::UNAUTHORIZED
     );
 }
 

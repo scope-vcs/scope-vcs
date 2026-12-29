@@ -128,7 +128,8 @@ pub(crate) async fn serve(
         Ok(resource) => resource,
         Err(error) => return error.into_response(),
     };
-    let caller = match require_agent_caller(&state, &headers, &resource).await {
+    let fresh = request.method == "tools/call" && !tools::call_only_reads(&request.params);
+    let caller = match require_agent_caller(&state, &headers, &resource, fresh).await {
         Ok(caller) => caller,
         Err(error) if error.status() == StatusCode::UNAUTHORIZED => {
             return challenged(error, &sign_in_challenge(&resource));

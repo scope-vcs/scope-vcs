@@ -4,13 +4,17 @@ use scope_postgres::db::{AuthInvalidation, AuthInvalidationFeed};
 use std::{
     collections::HashMap,
     hash::Hash,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
-use tokio::time::Instant;
+use tokio::{
+    sync::{OwnedSemaphorePermit, Semaphore},
+    time::Instant,
+};
 
 pub(crate) const AUTH_CACHE_TTL: Duration = Duration::from_secs(15);
-const AGENT_TOKEN_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+const AGENT_TOKEN_CACHE_TTL: Duration = Duration::from_secs(150);
+pub(crate) const AGENT_TOKEN_RECHECKS: usize = 8;
 const AUTH_CACHE_CAPACITY: usize = 4_096;
 const AUTH_CACHE_REVALIDATIONS: usize = 2;
 
@@ -18,7 +22,8 @@ const AUTH_CACHE_REVALIDATIONS: usize = 2;
 pub(crate) struct AuthCache {
     pub(crate) cli_sessions: Arc<TtlMap<String, CachedCliSession>>,
     pub(crate) clerk_users: Arc<TtlMap<ClerkUserKey, Option<UserAccount>>>,
-    pub(crate) agent_tokens: Arc<TtlMap<String, ClerkOAuthAccessToken>>,
+    pub(crate) agent_tokens: Arc<TtlMap<String, CachedAgentToken>>,
+    pub(crate) agent_token_rechecks: Arc<Semaphore>,
 }
 
 impl Default for AuthCache {
@@ -27,6 +32,7 @@ impl Default for AuthCache {
             cli_sessions: Arc::default(),
             clerk_users: Arc::default(),
             agent_tokens: Arc::new(TtlMap::with_max_ttl(AGENT_TOKEN_CACHE_TTL)),
+            agent_token_rechecks: Arc::new(Semaphore::new(AGENT_TOKEN_RECHECKS)),
         }
     }
 }
@@ -36,6 +42,28 @@ pub(crate) struct CachedCliSession {
     pub(crate) session_id: String,
     pub(crate) user: UserAccount,
     pub(crate) valid_until_unix: u64,
+}
+
+#[derive(Clone)]
+pub(crate) struct CachedAgentToken {
+    pub(crate) token: ClerkOAuthAccessToken,
+    fresh_until: Instant,
+    recheck_at: Arc<Mutex<Instant>>,
+}
+
+impl CachedAgentToken {
+    pub(crate) fn checked_at(token: ClerkOAuthAccessToken, checked_at: Instant) -> Self {
+        let fresh_until = checked_at + AUTH_CACHE_TTL;
+        Self {
+            token,
+            fresh_until,
+            recheck_at: Arc::new(Mutex::new(fresh_until)),
+        }
+    }
+
+    pub(crate) fn is_fresh(&self) -> bool {
+        Instant::now() < self.fresh_until
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -87,6 +115,23 @@ impl AuthCache {
                 },
             )
             .await
+    }
+
+    pub(crate) fn begin_agent_token_recheck(
+        &self,
+        cached: &CachedAgentToken,
+    ) -> Option<OwnedSemaphorePermit> {
+        let mut recheck_at = cached
+            .recheck_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        if now < *recheck_at {
+            return None;
+        }
+        let slot = self.agent_token_rechecks.clone().try_acquire_owned().ok()?;
+        *recheck_at = now + AUTH_CACHE_TTL;
+        Some(slot)
     }
 
     pub(crate) fn follow(&self, feed: AuthInvalidationFeed) {
@@ -175,14 +220,13 @@ impl<K: Clone + Eq + Hash, V: Clone> TtlMap<K, V> {
         Fut: Future<Output = Result<(V, Duration), E>>,
     {
         let mut invalidations = {
-            let mut state = self.state();
+            let state = self.state();
             if let Some((value, expires_at)) = state.entries.get(&key)
                 && Instant::now() < *expires_at
                 && usable(value)
             {
                 return Ok(value.clone());
             }
-            state.entries.remove(&key);
             state.invalidations
         };
         let mut revalidations = 0;
@@ -194,6 +238,7 @@ impl<K: Clone + Eq + Hash, V: Clone> TtlMap<K, V> {
                 revalidations += 1;
                 continue;
             }
+            state.entries.remove(&key);
             let ttl = ttl.min(self.max_ttl);
             if state.invalidations == invalidations && state.caching && !ttl.is_zero() {
                 let now = Instant::now();
@@ -225,6 +270,13 @@ impl<K: Clone + Eq + Hash, V: Clone> TtlMap<K, V> {
         let mut state = self.state();
         state.invalidations += 1;
         state.entries.remove(key);
+    }
+
+    pub(crate) fn remove_known(&self, key: &K) {
+        let mut state = self.state();
+        if state.entries.remove(key).is_some() {
+            state.invalidations += 1;
+        }
     }
 
     fn reset(&self, caching: bool) {
