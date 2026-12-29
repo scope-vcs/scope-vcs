@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 mod agent_files;
+mod overlaps;
 
 struct Synced {
     native: Native,

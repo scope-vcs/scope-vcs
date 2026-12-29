@@ -137,7 +137,9 @@ async fn advance(
         match adopt(&app, carrier).await {
             Ok(false) => return Ok(()),
             Ok(true) => {}
-            Err(JobFailure::Retry(error) | JobFailure::GiveUp(error)) => {
+            Err(
+                JobFailure::Retry(error) | JobFailure::Conflict(error) | JobFailure::GiveUp(error),
+            ) => {
                 return Err(JobFailure::AwaitingGitHub {
                     error,
                     recheck_at_unix: github_recheck_at(

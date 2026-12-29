@@ -108,7 +108,10 @@ async fn authorize_and_merge(
     }
 }
 
-async fn authorization_moved(state: &AppState, record: &RepoRecord) -> Result<bool, ApiError> {
+pub(super) async fn authorization_moved(
+    state: &AppState,
+    record: &RepoRecord,
+) -> Result<bool, ApiError> {
     let current = state
         .metadata
         .native_vcs()
