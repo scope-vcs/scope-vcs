@@ -1,6 +1,8 @@
 use crate::{
-    error::ApiError, state::AppState, use_cases::request_revision_list::RequestDiffRange,
-    vcs::request_reads,
+    error::ApiError,
+    state::AppState,
+    use_cases::request_revision_list::RequestDiffRange,
+    vcs::request_reads::{self, AnchorReader},
 };
 use scope_domain::{
     policy::ScopePath,
@@ -65,29 +67,90 @@ pub(crate) async fn project_anchors<'a>(
     if anchored.is_empty() {
         return AnchorProjections::new();
     }
-    let visible_commits = visible_commits(
-        state,
-        repo,
-        request,
-        anchored.iter().map(|(_, anchor)| *anchor),
-    )
-    .await;
     let latest = if anchored.iter().any(|(_, anchor)| anchor.lines.is_some()) {
         latest_revision_through(state, request, through_position).await
     } else {
         None
     };
     let full_view = repo.reads_full_view();
+    let latest_id = latest.as_ref().map(|latest| latest.id.as_str());
+    let read = anchored
+        .iter()
+        .filter(|(_, anchor)| match full_view {
+            true => anchor.path.is_some() && carried_lines(anchor, latest_id).is_some(),
+            false => anchor.path.is_some() || anchor.commit_oid.is_some(),
+        })
+        .copied()
+        .collect::<Vec<_>>();
+    let policy = match read.is_empty() {
+        true => None,
+        false => repository_reader(state, repo, request).await,
+    };
+    let rounds = match &policy {
+        Some(policy) => {
+            let anchors = read.iter().map(|(_, anchor)| *anchor).collect::<Vec<_>>();
+            let newest = (request, latest.as_ref());
+            let opened = AnchorReader::open(state, policy, newest, &anchors).await;
+            opened
+                .inspect_err(|error| {
+                    tracing::warn!(
+                        request_id = %request.id,
+                        error = ?error,
+                        "redacting discussion anchors because the reader has no view"
+                    );
+                })
+                .ok()
+        }
+        None => None,
+    };
+    let mut projections = project_through(repo, request, anchored, latest, rounds.as_ref()).await;
+    #[cfg(test)]
+    if let Ok(Some(change)) = crate::vcs::AFTER_ANCHOR_READS.try_with(std::cell::Cell::take) {
+        change.await;
+    }
+    if let Some(rounds) = &rounds
+        && let Err(error) = rounds.ensure_unchanged().await
+    {
+        tracing::warn!(
+            request_id = %request.id,
+            error = ?error,
+            "redacting discussion anchors because the repository changed while they were read"
+        );
+        for (discussion_id, _) in read {
+            projections.insert(discussion_id.to_string(), AnchorProjection::HIDDEN);
+        }
+    }
+    projections
+}
+
+fn carried_lines(
+    anchor: &RequestDiscussionAnchor,
+    latest_revision_id: Option<&str>,
+) -> Option<RequestDiscussionLines> {
+    anchor
+        .lines
+        .filter(|_| latest_revision_id.is_some_and(|latest| latest != anchor.revision_id))
+}
+
+async fn project_through(
+    repo: &RepositoryAccessContext,
+    request: &Request,
+    anchored: Vec<(&str, &RequestDiscussionAnchor)>,
+    latest: Option<RequestRevision>,
+    rounds: Option<&AnchorReader<'_>>,
+) -> AnchorProjections {
+    let anchors = anchored.iter().map(|(_, anchor)| *anchor);
+    let visible_commits = visible_commits(repo, request, rounds, anchors).await;
     let (mut projections, inspections) = plan_inspections(
         anchored,
         &visible_commits,
         latest.as_ref().map(|latest| latest.id.as_str()),
-        full_view,
+        repo.reads_full_view(),
     );
     if inspections.is_empty() {
         return projections;
     }
-    let Some(reader) = repository_reader(state, repo, request).await else {
+    let Some(rounds) = rounds else {
         for anchors in inspections.into_values() {
             for anchor in anchors {
                 projections.insert(anchor.discussion_id, AnchorProjection::HIDDEN);
@@ -101,7 +164,7 @@ pub(crate) async fn project_anchors<'a>(
             .iter()
             .map(|anchor| anchor.discussion_id.clone())
             .collect::<Vec<_>>();
-        match inspect_revision_anchors(state, &reader, request, &revision_id, anchors).await {
+        match inspect_revision_anchors(rounds, &revision_id, anchors).await {
             Ok(inspected) => {
                 for (anchor, original) in inspected {
                     let Some(original) = original else {
@@ -139,7 +202,7 @@ pub(crate) async fn project_anchors<'a>(
         }
     }
     if let (Some(latest), false) = (latest, carried.is_empty()) {
-        match carry_to_latest(state, &reader, request, &latest, carried).await {
+        match carry_to_latest(rounds, &latest, carried).await {
             Ok(positions) => {
                 for (discussion_id, position) in positions {
                     if let Some(projection) = projections.get_mut(&discussion_id) {
@@ -175,9 +238,7 @@ fn plan_inspections(
         let commit_visible = anchor.commit_oid.as_ref().is_none_or(|commit_oid| {
             visible_commits.contains(&(anchor.revision_id.clone(), commit_oid.clone()))
         });
-        let carried = anchor
-            .lines
-            .filter(|_| latest_revision_id.is_some_and(|latest| latest != anchor.revision_id));
+        let carried = carried_lines(anchor, latest_revision_id);
         match anchor
             .path
             .as_ref()
@@ -255,16 +316,12 @@ async fn repository_reader(
 type InspectedAnchor = (PathAnchor, request_reads::AnchorText);
 
 async fn inspect_revision_anchors(
-    state: &AppState,
-    reader: &RepositoryReadPolicy,
-    request: &Request,
+    rounds: &AnchorReader<'_>,
     revision_id: &str,
     anchors: Vec<PathAnchor>,
 ) -> Result<Vec<InspectedAnchor>, ApiError> {
-    let revision = state
-        .metadata
-        .requests()
-        .request_revision(&request.id, revision_id)
+    let revision = rounds
+        .revision(revision_id)
         .await?
         .ok_or_else(|| ApiError::not_found("request revision not found"))?;
     let targets = anchors
@@ -277,15 +334,12 @@ async fn inspect_revision_anchors(
             )
         })
         .collect::<Vec<_>>();
-    let texts = request_reads::anchor_texts(state, reader, (request, &revision), &targets);
-    let texts = texts.await?;
+    let texts = rounds.texts(&revision, &targets).await?;
     Ok(anchors.into_iter().zip(texts).collect())
 }
 
 async fn carry_to_latest(
-    state: &AppState,
-    reader: &RepositoryReadPolicy,
-    request: &Request,
+    rounds: &AnchorReader<'_>,
     latest: &RequestRevision,
     anchors: Vec<CarriedAnchor>,
 ) -> Result<Vec<(String, RequestLinePosition)>, ApiError> {
@@ -294,8 +348,7 @@ async fn carry_to_latest(
         .iter()
         .map(|anchor| (&range, &anchor.path, Some(anchor.lines.side)))
         .collect::<Vec<_>>();
-    let texts = request_reads::anchor_texts(state, reader, (request, latest), &targets);
-    let texts = texts.await?;
+    let texts = rounds.texts(latest, &targets).await?;
     Ok(anchors
         .into_iter()
         .zip(texts)
@@ -320,9 +373,9 @@ fn carried_position(
 }
 
 async fn visible_commits<'a>(
-    state: &AppState,
     repo: &RepositoryAccessContext,
     request: &Request,
+    rounds: Option<&AnchorReader<'_>>,
     anchors: impl IntoIterator<Item = &'a RequestDiscussionAnchor>,
 ) -> BTreeSet<(String, String)> {
     let commits_by_revision = anchored_commits_by_revision(anchors);
@@ -332,27 +385,12 @@ async fn visible_commits<'a>(
     if repo.reads_full_view() {
         return flatten(commits_by_revision);
     }
-    let policy = match state
-        .metadata
-        .repositories()
-        .repository_policy_config(repo)
-        .await
-    {
-        Ok(policy) => policy,
-        Err(error) => {
-            tracing::warn!(
-                request_id = %request.id,
-                error = ?error,
-                "redacting discussion anchors because the repository policy is unavailable"
-            );
-            return BTreeSet::new();
-        }
+    let Some(rounds) = rounds else {
+        return BTreeSet::new();
     };
     let mut visible = BTreeSet::new();
     for (revision_id, commit_oids) in commits_by_revision {
-        let result =
-            visible_commits_in_revision(state, policy.clone(), request, &revision_id, commit_oids)
-                .await;
+        let result = visible_commits_in_revision(rounds, &revision_id, commit_oids).await;
         match result {
             Ok(commit_oids) => visible.extend(
                 commit_oids
@@ -397,24 +435,16 @@ fn flatten(commits_by_revision: BTreeMap<String, BTreeSet<String>>) -> BTreeSet<
 }
 
 async fn visible_commits_in_revision(
-    state: &AppState,
-    reader: RepositoryReadPolicy,
-    request: &Request,
+    rounds: &AnchorReader<'_>,
     revision_id: &str,
     commit_oids: BTreeSet<String>,
 ) -> Result<BTreeSet<String>, ApiError> {
-    let Some(revision) = state
-        .metadata
-        .requests()
-        .request_revision(&request.id, revision_id)
-        .await?
-    else {
+    let Some(revision) = rounds.revision(revision_id).await? else {
         return Ok(BTreeSet::new());
     };
     let mut visible = BTreeSet::new();
     for commit_oid in commit_oids {
-        let target = (request, &revision);
-        if request_reads::commit_visible(state, &reader, target, &commit_oid).await? {
+        if rounds.commit_visible(&revision, &commit_oid).await? {
             visible.insert(commit_oid);
         }
     }

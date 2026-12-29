@@ -26,6 +26,22 @@ pub(super) async fn revision_by_id<C: ConnectionTrait>(
         .transpose()
 }
 
+pub(super) async fn revisions_by_ids<C: ConnectionTrait>(
+    conn: &C,
+    request_id: &str,
+    ids: impl IntoIterator<Item = String>,
+) -> Result<Vec<RequestRevision>, PostgresError> {
+    use entities::request_revision::{Column, Entity, Model};
+    Entity::find()
+        .filter(Column::RequestId.eq(request_id))
+        .filter(Column::Id.is_in(ids))
+        .all(conn)
+        .await?
+        .into_iter()
+        .map(Model::try_into_domain)
+        .collect()
+}
+
 pub(super) async fn latest_revision_for_request<C: ConnectionTrait>(
     conn: &C,
     request_id: &str,

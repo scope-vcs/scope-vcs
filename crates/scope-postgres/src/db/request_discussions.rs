@@ -9,7 +9,7 @@ use super::{
     },
     request_revision_rows::{
         RequestRevisionWindow, revision_by_id, revision_positions_for_request,
-        revision_window_for_request,
+        revision_window_for_request, revisions_by_ids,
     },
 };
 use std::collections::BTreeMap;
@@ -278,6 +278,15 @@ impl RequestStore {
         Ok(revision_by_id(self.db.as_ref(), revision_id)
             .await?
             .filter(|revision| revision.request_id == request_id))
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "request_revisions"))]
+    pub async fn request_revisions(
+        &self,
+        request_id: &str,
+        revision_ids: impl IntoIterator<Item = String>,
+    ) -> Result<Vec<RequestRevision>, PostgresError> {
+        revisions_by_ids(self.db.as_ref(), request_id, revision_ids).await
     }
 }
 

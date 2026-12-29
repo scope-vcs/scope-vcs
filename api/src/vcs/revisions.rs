@@ -110,15 +110,16 @@ impl StoredBases {
     pub(super) async fn read(
         state: &AppState,
         repo_id: &str,
+        mut zones: BTreeSet<ZoneId>,
         wanted: BTreeSet<NativePathAt>,
     ) -> Result<Self, ApiError> {
-        if wanted.is_empty() {
+        zones.extend(wanted.iter().map(|(zone, ..)| zone.clone()));
+        if zones.is_empty() {
             return Ok(Self::default());
         }
         let store = state.metadata.native_vcs();
         let wanted = wanted.into_iter().collect::<Vec<_>>();
-        let zones = wanted.iter().map(|(zone, ..)| zone.clone());
-        let zones = Vec::from_iter(BTreeSet::from_iter(zones));
+        let zones = Vec::from_iter(zones);
         let mut found = store.paths_at(repo_id, &wanted).await?;
         let heads = store.zone_heads(repo_id, &zones).await?;
         let paths = wanted

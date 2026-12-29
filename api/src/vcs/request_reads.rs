@@ -45,7 +45,8 @@ use read_ahead::ReadAhead;
 const MAX_LISTED_REQUEST_REVISIONS: u64 = 50;
 
 mod anchors;
-pub(crate) use anchors::{AnchorText, anchor_texts};
+use anchors::RoundsAhead;
+pub(crate) use anchors::{AnchorReader, AnchorText};
 
 mod diffs;
 pub(crate) use diffs::diff_page;
@@ -57,6 +58,7 @@ struct Reader<'a> {
     repo: NativeRepo,
     policy: &'a RepositoryReadPolicy,
     request: &'a Request,
+    ahead: RoundsAhead,
 }
 
 impl<'a> Reader<'a> {
@@ -75,6 +77,7 @@ impl<'a> Reader<'a> {
             ),
             policy,
             request,
+            ahead: RoundsAhead::default(),
         })
     }
 
@@ -89,6 +92,9 @@ impl<'a> Reader<'a> {
         &self,
         revision: &RequestRevision,
     ) -> Result<Option<NativeRequestRevision>, ApiError> {
+        if let Some(native) = self.ahead.natives.get(&revision.id) {
+            return Ok(Some(native.clone()));
+        }
         Ok(self
             .state
             .metadata
@@ -103,8 +109,7 @@ impl<'a> Reader<'a> {
         native: &NativeRequestRevision,
         mode: RequestComparisonMode,
     ) -> Result<Inspected, ApiError> {
-        let bases = StoredBases::default();
-        self.inspect_from(&bases, revision, native, (mode, None))
+        self.inspect_from(self.ahead.bases(revision), revision, native, (mode, None))
             .await
     }
 
@@ -118,8 +123,8 @@ impl<'a> Reader<'a> {
         let depends_on_other_paths =
             matches!(range, RequestDiffRange::Commit(_)) && !self.reads_full();
         let only = (!depends_on_other_paths).then_some(paths);
-        let bases = StoredBases::default();
-        self.inspect_from(&bases, revision, native, (mode_of(range), only))
+        let mode = mode_of(range);
+        self.inspect_from(self.ahead.bases(revision), revision, native, (mode, only))
             .await
     }
 
@@ -222,7 +227,7 @@ impl<'a> Reader<'a> {
             self.state,
             &self.repo,
             ids.clone(),
-            &BTreeMap::new(),
+            &self.ahead.blobs,
             max_bytes,
         )
         .await?;
