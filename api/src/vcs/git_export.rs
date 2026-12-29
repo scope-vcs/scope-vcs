@@ -5,8 +5,6 @@ use crate::{
     runtime_budgets::LongHistory,
     state::AppState,
 };
-use accepted::{Accepted, CONCURRENT_REQUEST_LOADS, accept_requests, request_packs};
-use blob_packs::packed;
 use fast_import::{import_blobs, materialize};
 use scope_domain::{policy::ScopePath, views::ZoneId};
 use scope_postgres::db::{GitHubMergeParents, NativeExportSnapshot, NativeRequestRevision};
@@ -529,96 +527,27 @@ async fn export(
     repo: &NativeRepo,
     (requests, anchors): (&[RequestTip], &Anchors),
 ) -> Result<ExportedRepo, ApiError> {
-    let repo = repo.clone();
     fetch_timing::path("packed");
-    let (snapshot, mut plan) = plan_main_of(state, &repo, anchors).await?;
+    let (snapshot, mut plan) = plan_main_of(state, repo, anchors).await?;
     let zone_heads = snapshot
         .zones
         .iter()
         .map(|(zone, export)| (zone.clone(), export.head.head_seq))
         .collect::<ZoneSeqs>();
-    let mut trees = plan::BaseTrees::default();
-    let context = (&plan, &snapshot, anchors, &mut trees);
-    let (mut accepted, mut crowded) = accept_requests(state, &repo, context, requests).await?;
-    let over_limit = plan.shortened || total_bytes(plan.sizes().values()) > MAX_EXPORT_BYTES;
-    if crowded && over_limit && window::making_room(&mut plan, anchors) {
-        let context = (&plan, &snapshot, anchors, &mut trees);
-        (accepted, crowded) = accept_requests(state, &repo, context, requests).await?;
-    }
-    let since = over_limit && matches!(anchors.reach, window::Reach::Since(_));
-    let asked = requests.iter().any(|tip| tip.room == Room::Asked);
-    if crowded && (since || asked) {
-        return Err(ApiError::payload_too_large(window::TOO_MUCH_AT_ONCE));
-    }
-    let sizes = plan.sizes();
-    let main_bytes = total_bytes(sizes.values());
-    let together = main_bytes.saturating_add(accepted.iter().map(Accepted::bytes).sum());
-    let long_history = if main_bytes > MAX_EXPORT_BYTES || (asked && together > MAX_EXPORT_BYTES) {
-        let slot = state.runtime_budgets.admit_long_history(&repo.repo_id);
-        Some(Arc::new(slot.await?))
-    } else {
-        None
-    };
-    let long_main = long_history
-        .clone()
-        .filter(|_| main_bytes > MAX_EXPORT_BYTES);
-    let main = packed(state, &repo, None, (sizes, long_main)).await?;
-    let held = main.clone();
-    let parents = accepted
-        .iter()
-        .map(|accepted| accepted.tip.revision.request_id.as_str())
-        .collect::<BTreeSet<_>>();
-    let at_once = match together {
-        0..=MAX_EXPORT_BYTES => CONCURRENT_REQUEST_LOADS,
-        _ => 1,
-    };
-    let loaded = request_packs(state, &repo, (&accepted, at_once)).await;
-    fetch_timing::phase(Phase::Metadata);
-    let mut available = main.oids().keys().copied().collect::<BTreeSet<_>>();
-    let mut packs = vec![main];
-    let mut extra = Blobs::new();
-    let mut planned_tips = BTreeMap::<&str, &RequestTip>::new();
-    for (Accepted { tip, request, .. }, loaded) in accepted.into_iter().zip(loaded) {
-        let git_ref = tip.git_ref.as_str();
-        match loaded {
-            Ok(loaded) => {
-                available.extend(loaded.oids().keys());
-                packs.push(loaded);
-                let orphaned = tip
-                    .parent
-                    .as_deref()
-                    .is_some_and(|id| parents.contains(id) && !planned_tips.contains_key(id));
-                if orphaned || request.sizes().keys().any(|id| !available.contains(id)) {
-                    tracing::warn!(
-                        git_ref,
-                        "skipping a Git request ref that needs another skipped request"
-                    );
-                    continue;
-                }
-                available.extend(request.blobs.keys());
-                extra.extend(request.blobs.clone());
-                planned_tips.insert(&tip.revision.request_id, tip);
-                request.append_to(&mut plan);
-            }
-            Err(error) => {
-                let reason = error.operator_diagnostic();
-                tracing::warn!(git_ref, %reason, "skipping a Git request ref that cannot be exported");
-            }
-        }
-    }
+    let loaded = accepted::load(state, repo, &mut plan, &snapshot, anchors, requests).await?;
     credit_authors(state, &mut plan).await?;
     let dir = repo_dir(state)?;
     let root = dir.path().to_path_buf();
     let timeout = state.runtime_budgets.git_command_timeout();
     let latest = anchors.roots.last().map(|main| main.commit.oid.clone());
     fetch_timing::phase(Phase::Materialize);
-    let known = state.main_trees.of(&repo);
-    let building = state.main_trees.building(&repo);
+    let known = state.main_trees.of(repo);
+    let building = state.main_trees.building(repo);
     let (plan, (oids, invalid), main_trees) = crate::git::run_blocking(move || {
         let repo = root.join(BARE_REPO);
         crate::git::command::init_bare(&repo, timeout)?;
-        let mut blobs = import_blobs(&repo, extra, timeout)?;
-        for packs in packs {
+        let mut blobs = import_blobs(&repo, loaded.extra, timeout)?;
+        for packs in loaded.packs {
             packs.link_into(&repo)?;
             blobs.extend(packs.oids().iter().map(|(id, oid)| (*id, oid.clone())));
         }
@@ -635,7 +564,7 @@ async fn export(
     })
     .await?;
     fetch_timing::phase(Phase::Metadata);
-    blob_packs::combine_later(state, &repo, held, || plan.names());
+    blob_packs::combine_later(state, repo, loaded.main, || plan.names());
     let mut ref_heads = BTreeMap::new();
     if let Some(main) = plan.main_tip {
         ref_heads.insert(MAIN_GIT_REF.to_string(), oids[main].clone());
@@ -644,7 +573,8 @@ async fn export(
         ref_heads.insert(git_ref.clone(), oids[*index].clone());
     }
     let mut lone_starts = starts::built(&snapshot, (&plan, &oids));
-    let request_tips = planned_tips
+    let request_tips = loaded
+        .planned_tips
         .into_iter()
         .filter_map(|(id, tip)| {
             let exported = ExportedTip {
@@ -669,7 +599,7 @@ async fn export(
     Ok(ExportedRepo {
         repo: dir.path().join(BARE_REPO),
         _dir: dir,
-        _long_history: long_history,
+        _long_history: loaded.long_history,
         zone_heads,
         head_repo_seq: plan.states.last().map_or(0, |(_, repo_seq, _)| *repo_seq),
         ref_heads,
@@ -682,7 +612,7 @@ async fn export(
         rerooted: false,
         lacks_older_commits: plan.lacks_older_commits(),
         shortened: plan.shortened,
-        crowded,
+        crowded: loaded.crowded,
     })
 }
 

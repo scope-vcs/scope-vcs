@@ -342,7 +342,8 @@ impl NativeVcsStore {
                       ), 0)
                       ORDER BY repo_seq DESC LIMIT $7)
                      UNION ALL
-                     (SELECT *, false AS chained FROM {filter} AND zone_seqs = ANY($4::text[]))"
+                     (SELECT *, false AS chained FROM {filter} AND zone_seqs = ANY($4::text[]))
+                     ORDER BY repo_seq DESC"
                 ),
                 values,
             )

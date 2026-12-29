@@ -23,13 +23,12 @@ const MAX_REPLAY: NativeReplayLimits = NativeReplayLimits {
     message_bytes: 16 * 1024 * 1024,
 };
 
-pub(super) type BaseTrees = BTreeMap<String, Option<Tree>>;
-pub(super) type Context<'a> = (
-    &'a Plan,
-    &'a NativeExportSnapshot,
-    &'a Anchors,
-    &'a mut BaseTrees,
-);
+pub(super) struct RequestContext<'a> {
+    pub(super) plan: &'a mut Plan,
+    pub(super) snapshot: &'a NativeExportSnapshot,
+    pub(super) anchors: &'a Anchors,
+    pub(super) trees: BTreeMap<String, Option<Tree>>,
+}
 
 enum Parent {
     Commit(Option<usize>),
@@ -59,7 +58,8 @@ impl PlannedRequest {
             .collect()
     }
 
-    pub(super) fn append_to(self, plan: &mut Plan) {
+    pub(super) fn append_to(self, plan: &mut Plan, extra: &mut Blobs) {
+        extra.extend(self.blobs);
         let parent = match self.base {
             Parent::Commit(parent) => parent,
             Parent::Snapshot(base) => Some(plan.push(base)),
@@ -447,7 +447,7 @@ pub(super) async fn tree_at(
 pub(super) async fn plan_request(
     state: &AppState,
     repo: &NativeRepo,
-    (plan, snapshot, anchors, trees): Context<'_>,
+    context: &mut RequestContext<'_>,
     tip: &RequestTip,
     stacked_on: Option<&RequestTip>,
 ) -> Result<Option<PlannedRequest>, ApiError> {
@@ -477,13 +477,15 @@ pub(super) async fn plan_request(
     }
 
     let base = normalized(repo, tip.base());
+    let plan = &context.plan;
     let parent = plan.base_of(&base);
     let tree = if stacked_on.is_some()
         || parent.is_none_or(|p| plan.is_existing(p) && !plan.rebuilds(p))
     {
         let key = native_state_key(&base);
+        let trees = &mut context.trees;
         if !trees.contains_key(&key) {
-            let tree = tree_at(state, repo, snapshot, (git_ref, &base)).await?;
+            let tree = tree_at(state, repo, context.snapshot, (git_ref, &base)).await?;
             trees.insert(key.clone(), tree);
         }
         let Some(tree) = trees.get(&key).cloned().flatten() else {
@@ -497,7 +499,7 @@ pub(super) async fn plan_request(
         (Parent::Request(parent.git_ref.clone()), tree)
     } else if let Some(parent) = parent {
         (Parent::Commit(parent), tree)
-    } else if let Some(anchor) = anchors.exact.get(&native_state_key(&base)) {
+    } else if let Some(anchor) = context.anchors.exact.get(&native_state_key(&base)) {
         (
             Parent::Snapshot(existing_commit(git_ref, anchor, tree.clone())),
             tree,

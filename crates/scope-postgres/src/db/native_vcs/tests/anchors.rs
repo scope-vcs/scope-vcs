@@ -37,24 +37,25 @@ async fn recording_commits_holds_off_deletion_without_blocking_a_merge() {
 }
 
 #[tokio::test]
-async fn versions_sharing_a_commit_keep_the_newest_position_and_every_request_base() {
+async fn history_is_newest_first_even_when_a_request_base_shares_a_commit() {
     let store = store_with_repo().await;
     let vcs = &store.native_vcs();
     let shared = NativeGitAnchor {
         git_oid: recorded(1).git_oid,
         ..recorded(2)
     };
-    let versions = [recorded(1), shared.clone()];
+    let versions = [recorded(1), shared.clone(), recorded(3)];
     vcs.record_git_anchors(TARGET, &versions, false)
         .await
         .unwrap();
     let bases = [recorded(1).zone_seqs];
     let query = NativeAnchorQuery {
         bases: &bases,
+        window: 2,
         ..NativeAnchorQuery::default()
     };
     let found = vcs.git_anchors(TARGET, query).await.unwrap();
-    assert_eq!(found.chain, [shared]);
+    assert_eq!(found.chain, [recorded(3), shared]);
     assert_eq!(found.exact, [recorded(1)]);
 }
 
