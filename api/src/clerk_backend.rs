@@ -92,7 +92,7 @@ impl ClerkBackend {
                 ClerkOAuthTokenCheck::Unavailable(format!("{CLERK_SECRET_KEY_ENV} is not set"))
             }
             #[cfg(test)]
-            Self::Scripted(clerk) => clerk.verify_oauth_access_token(token),
+            Self::Scripted(clerk) => clerk.verify_oauth_access_token(token).await,
         }
     }
 }
@@ -205,6 +205,8 @@ pub(crate) struct ScriptedClerkBackend {
     pub(crate) attempts: std::sync::Mutex<Vec<String>>,
     pub(crate) oauth_tokens:
         std::sync::Mutex<std::collections::HashMap<String, ClerkOAuthTokenCheck>>,
+    pub(crate) oauth_checks: std::sync::Mutex<Vec<String>>,
+    pub(crate) oauth_replies: tokio::sync::Mutex<()>,
 }
 
 #[cfg(test)]
@@ -221,13 +223,17 @@ impl ScriptedClerkBackend {
             .unwrap_or(ClerkUserDeletion::Deleted)
     }
 
-    fn verify_oauth_access_token(&self, token: &str) -> ClerkOAuthTokenCheck {
-        self.oauth_tokens
+    async fn verify_oauth_access_token(&self, token: &str) -> ClerkOAuthTokenCheck {
+        self.oauth_checks.lock().unwrap().push(token.to_string());
+        let answer = self
+            .oauth_tokens
             .lock()
             .unwrap()
             .get(token)
             .cloned()
-            .unwrap_or(ClerkOAuthTokenCheck::Inactive)
+            .unwrap_or(ClerkOAuthTokenCheck::Inactive);
+        let _reply = self.oauth_replies.lock().await;
+        answer
     }
 }
 

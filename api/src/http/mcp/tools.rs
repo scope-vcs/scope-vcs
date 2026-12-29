@@ -134,6 +134,10 @@ operations! {
 }
 
 impl Operation {
+    fn only_reads(self) -> bool {
+        matches!(self.scope(), AgentScope::Read | AgentScope::ReadTheme)
+    }
+
     pub(super) fn named(name: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
@@ -513,6 +517,13 @@ fn layout_result<T: Serialize>(response: Result<Json<T>, ApiError>) -> Result<Va
     Ok(value)
 }
 
+pub(super) fn call_only_reads(params: &Value) -> bool {
+    params["name"]
+        .as_str()
+        .and_then(Operation::named)
+        .is_some_and(Operation::only_reads)
+}
+
 pub(super) fn definitions() -> Vec<Value> {
     Operation::ALL
         .into_iter()
@@ -521,7 +532,7 @@ pub(super) fn definitions() -> Vec<Value> {
                 "name": operation.name(),
                 "description": operation.description(),
                 "inputSchema": operation.input_schema(),
-                "annotations": { "readOnlyHint": matches!(operation.scope(), AgentScope::Read | AgentScope::ReadTheme) },
+                "annotations": { "readOnlyHint": operation.only_reads() },
             })
         })
         .collect()
