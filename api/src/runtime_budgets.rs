@@ -28,6 +28,7 @@ pub(crate) struct RuntimeBudgetConfig {
     native_vcs_read_concurrency: usize,
     download_concurrency: usize,
     git_command_timeout: Duration,
+    lfs_search_timeout: Duration,
     git_transfer_limits: GitTransferLimits,
     git_admission_wait: Duration,
 }
@@ -61,6 +62,7 @@ impl RuntimeBudgetConfig {
             native_vcs_read_concurrency: positive("SCOPE_NATIVE_VCS_READ_CONCURRENCY", 16)?,
             download_concurrency: positive("SCOPE_DOWNLOAD_CONCURRENCY", 128)?,
             git_command_timeout: secs("SCOPE_GIT_COMMAND_TIMEOUT_SECS", 30)?,
+            lfs_search_timeout: secs("SCOPE_GIT_LFS_SEARCH_TIMEOUT_SECS", 5)?,
             git_transfer_limits: GitTransferLimits {
                 idle: secs("SCOPE_GIT_TRANSFER_IDLE_TIMEOUT_SECS", 120)?,
                 pack_processing: secs(
@@ -195,6 +197,14 @@ impl RuntimeBudgets {
     }
 
     #[cfg(test)]
+    pub(crate) fn with_lfs_search_timeout(lfs_search_timeout: Duration) -> Self {
+        Self::from_config(RuntimeBudgetConfig {
+            lfs_search_timeout,
+            ..RuntimeBudgetConfig::default()
+        })
+    }
+
+    #[cfg(test)]
     pub(crate) fn free_download_slots(&self) -> usize {
         self.downloads.free_slots()
     }
@@ -233,6 +243,10 @@ impl RuntimeBudgets {
 
     pub(crate) fn git_command_timeout(&self) -> Duration {
         self.config.git_command_timeout
+    }
+
+    pub(crate) fn lfs_search_timeout(&self) -> Duration {
+        self.config.lfs_search_timeout
     }
 
     pub(crate) fn git_transfer_limits(&self) -> GitTransferLimits {

@@ -106,6 +106,7 @@ enum Step {
 struct Comparison {
     repo: PathBuf,
     timeout: std::time::Duration,
+    lfs_search_timeout: std::time::Duration,
     anchor: Option<Known>,
     states: Vec<Known>,
     head: Option<String>,
@@ -126,10 +127,10 @@ impl Comparison {
         let git = self.git();
         let github_tree = git.tree(&self.github)?;
         let scope_uses_lfs = match &self.head {
-            Some(head) => git.uses_lfs(head)?,
+            Some(head) => git.uses_lfs(head, self.lfs_search_timeout)?,
             None => false,
         };
-        if !scope_uses_lfs && git.uses_lfs(&self.github)? {
+        if !scope_uses_lfs && git.uses_lfs(&self.github, self.lfs_search_timeout)? {
             return Err(MainSyncStop::Paused(GITHUB_MAIN_LFS_MESSAGE.to_string()));
         }
         let Some(head) = &self.head else {
@@ -414,6 +415,7 @@ impl<'a> GitHubMainSyncer<'a> {
         let comparison = Comparison {
             repo: exported.as_ref().to_path_buf(),
             timeout: self.state.runtime_budgets.git_command_timeout(),
+            lfs_search_timeout: self.state.runtime_budgets.lfs_search_timeout(),
             anchor,
             states: exported
                 .main_states

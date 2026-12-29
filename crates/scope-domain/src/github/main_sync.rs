@@ -21,6 +21,8 @@ pub const GITHUB_MAIN_SYNCING_MESSAGE: &str =
     "GitHub main changed. Scope publishes main again once syncing catches up.";
 pub const GITHUB_MAIN_LFS_MESSAGE: &str = "This GitHub repository uses Git LFS, which Scope \
     cannot import yet.";
+pub const GITHUB_LFS_UNCHECKED_MESSAGE: &str = "Scope could not check whether GitHub main uses \
+    Git LFS. If this keeps happening, GitHub main has more files and folders than Scope can sync.";
 pub const GITHUB_FETCH_TOO_LARGE_MESSAGE: &str =
     "GitHub main has more than 1 GiB of new data, which is too much for Scope to bring in.";
 pub const GITHUB_MERGE_TOO_LARGE_MESSAGE: &str = "GitHub main and Scope main both changed, and \
