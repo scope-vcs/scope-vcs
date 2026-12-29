@@ -240,8 +240,7 @@ export async function startStack(environment = {}, firstFailure = null) {
     open,
     unknown,
     fail: (kind) => { failure = kind },
-    async load(viewer, path, signal) {
-      const cookie = cookiesFor(viewer)
+    async load(viewer, path, signal, cookie = cookiesFor(viewer)) {
       const response = await fetch(`http://127.0.0.1:${port}${path}`, { headers: { ...headers, cookie }, redirect: 'manual', signal })
       return { status: response.status, headers: response.headers, html: await response.text(), signedInAt: cookie.match(/__client_uat=(\d+)/)?.[1] ?? '' }
     },
