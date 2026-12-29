@@ -103,6 +103,7 @@ pub(super) fn query<'a>(
         NativeAnchorScope::View(_) => NativeAnchorQuery {
             bases,
             haves,
+            wants: None,
             window: RECENT_COMMITS,
             cap: MAX_CHAIN,
         },
@@ -117,13 +118,13 @@ pub(crate) enum PushListing {
     Exported(Box<ExportedRepo>),
 }
 
-struct CurrentRefs {
-    chain: Vec<MainAnchor>,
+pub(super) struct CurrentRefs {
+    pub(super) chain: Vec<MainAnchor>,
     heads: ZoneSeqs,
     tips: Vec<(String, Anchor)>,
 }
 
-enum Listed {
+pub(super) enum Listed {
     Current(CurrentRefs),
     Exported(ExportedRepo),
 }
@@ -172,7 +173,10 @@ impl CurrentRefs {
     }
 }
 
-async fn advertised(state: &AppState, current: CurrentRefs) -> Result<ExportedRepo, ApiError> {
+pub(super) async fn advertised(
+    state: &AppState,
+    current: CurrentRefs,
+) -> Result<ExportedRepo, ApiError> {
     let CurrentRefs { chain, heads, tips } = current;
     let ref_heads = chain
         .first()
@@ -340,17 +344,6 @@ fn listing(tips: &[RequestTip], known: &BTreeMap<String, Anchor>) -> Vec<(String
     listed
 }
 
-pub(in crate::vcs) async fn list_refs(
-    state: &AppState,
-    repo: &NativeRepo,
-    tips: Vec<RequestTip>,
-) -> Result<ExportedRepo, ApiError> {
-    match listed(state, repo, tips).await? {
-        Listed::Current(current) => advertised(state, current).await,
-        Listed::Exported(exported) => Ok(exported),
-    }
-}
-
 pub(in crate::vcs) async fn list_push_refs(
     state: &AppState,
     repo: &NativeRepo,
@@ -362,7 +355,7 @@ pub(in crate::vcs) async fn list_push_refs(
     })
 }
 
-async fn listed(
+pub(super) async fn listed(
     state: &AppState,
     repo: &NativeRepo,
     tips: Vec<RequestTip>,
@@ -636,7 +629,10 @@ pub(crate) async fn export_anchored(
         .iter()
         .map(|tip| tip.base().clone())
         .collect::<Vec<_>>();
-    let query = query(target.scope, &bases, history.haves());
+    let query = NativeAnchorQuery {
+        wants: history.wants(),
+        ..query(target.scope, &bases, history.haves())
+    };
     let found = state
         .metadata
         .native_vcs()

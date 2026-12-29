@@ -472,7 +472,7 @@ async fn exported_read(
         git_export::export_full_history(state, repo, &tips, haves).await?
     } else {
         let history = match (reach, fetched.is_empty()) {
-            (HistoryReach::RecentFirst, _) => History::Listed,
+            (HistoryReach::RecentFirst, _) => History::Listed(&wants),
             (_, true) => History::Recent(haves),
             (_, false) => History::Since(haves),
         };

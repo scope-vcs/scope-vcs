@@ -5,7 +5,7 @@ use crate::db::{sql::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::{db::NativeVcsStore, error::PostgresError};
 use scope_domain::views::{ViewId, ZoneId};
 use sea_orm::{ConnectionTrait, QueryResult, TransactionTrait, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const RETIRED_VIEW_SUFFIX: &str = "/retired";
 pub(super) const CURRENT_REPOSITORY: &str = "SELECT id FROM scope_repositories
@@ -60,6 +60,7 @@ impl NativeAnchorTarget<'_> {
 pub struct NativeAnchorQuery<'a> {
     pub bases: &'a [NativeZoneSeqs],
     pub haves: &'a [String],
+    pub wants: Option<&'a BTreeSet<String>>,
     pub window: usize,
     pub cap: usize,
 }
@@ -69,6 +70,7 @@ impl Default for NativeAnchorQuery<'_> {
         Self {
             bases: &[],
             haves: &[],
+            wants: None,
             window: 1,
             cap: 1,
         }
@@ -303,7 +305,7 @@ impl NativeVcsStore {
             .haves
             .iter()
             .cloned()
-            .collect::<std::collections::BTreeSet<_>>()
+            .collect::<BTreeSet<_>>()
             .into_iter()
             .take(haves_cap)
             .collect::<Vec<_>>();
@@ -317,6 +319,13 @@ impl NativeVcsStore {
             limit(query.window).into(),
             haves.into(),
             limit(query.cap.max(query.window)).into(),
+            query
+                .wants
+                .into_iter()
+                .flatten()
+                .cloned()
+                .collect::<Vec<_>>()
+                .into(),
         ]);
         let rows = self
             .db
@@ -324,7 +333,10 @@ impl NativeVcsStore {
                 &format!(
                     "(SELECT *, true AS chained FROM {filter} AND repo_seq >= COALESCE(LEAST(
                         (SELECT MIN(recent.repo_seq) FROM (
-                           SELECT repo_seq FROM {filter} ORDER BY repo_seq DESC LIMIT $5
+                           SELECT repo_seq FROM {filter} AND repo_seq <= COALESCE(
+                             (SELECT MAX(repo_seq) FROM {filter} AND git_oid = ANY($8::text[])),
+                             9223372036854775807
+                           ) ORDER BY repo_seq DESC LIMIT $5
                          ) AS recent),
                         (SELECT MIN(repo_seq) FROM {filter} AND git_oid = ANY($6::text[]))
                       ), 0)

@@ -26,6 +26,7 @@ mod fast_import;
 mod folders;
 mod full_history;
 mod held;
+mod listing;
 mod plan;
 mod pruned;
 mod pushed;
@@ -40,7 +41,7 @@ mod window;
 pub(crate) use anchored::{PushListing, RECENT_COMMITS};
 pub(crate) use anchored::{export_anchored, record_anchors};
 pub(super) use anchored::{
-    export_recorded, list_push_refs, list_refs, main_suffices, narrowed, negotiate_main,
+    export_recorded, list_push_refs, main_suffices, narrowed, negotiate_main,
     only_knows_retired_main, refuse_retired_main,
 };
 pub(crate) use blob_packs::BlobPacks;
@@ -49,6 +50,7 @@ pub(super) use direct::{main_pack, recent_request, request_pack};
 pub(crate) use folders::MainTrees;
 pub(super) use full_history::export_full_history;
 pub(super) use held::{Held, holds_request};
+pub(super) use listing::list_refs;
 pub(super) use pruned::{export_for_push, list_for_push};
 pub(super) use pushed::remember_pushed;
 pub(crate) use pushed::{PushedTree, pushed_tree};
