@@ -19,6 +19,8 @@ const CHECK_LIST_CONCURRENCY: usize = 2;
 const PUSH_TURN_WAIT: Duration = Duration::from_secs(10);
 const SLOWEST_COMPLETING_TRANSFER_BYTES_PER_SEC: usize = 150 * 1024;
 const SLOWEST_COMPLETING_PACK_PROCESSING_BYTES_PER_SEC: usize = 2 * 1024 * 1024;
+const LOG_SEARCH_CONCURRENCY: usize = 4;
+const LOG_SEARCH_TIME: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug)]
 pub(crate) struct RuntimeBudgetConfig {
@@ -33,6 +35,7 @@ pub(crate) struct RuntimeBudgetConfig {
     lfs_search_timeout: Duration,
     git_transfer_limits: GitTransferLimits,
     git_admission_wait: Duration,
+    log_search_time: Duration,
 }
 
 impl RuntimeBudgetConfig {
@@ -81,6 +84,7 @@ impl RuntimeBudgetConfig {
             git_admission_wait: Duration::from_millis(
                 any("SCOPE_GIT_ADMISSION_WAIT_MS", 2_000)? as u64
             ),
+            log_search_time: LOG_SEARCH_TIME,
         })
     }
 }
@@ -107,6 +111,8 @@ pub(crate) struct RuntimeBudgets {
     long_history: Arc<Semaphore>,
     github_main_sync: Arc<Semaphore>,
     long_history_turns: KeyedLocks,
+    log_searches: Arc<Semaphore>,
+    log_searches_per_person: KeyedSlots<String>,
     config: RuntimeBudgetConfig,
 }
 
@@ -135,6 +141,8 @@ impl RuntimeBudgets {
             long_history: slots(LONG_HISTORY_CONCURRENCY),
             github_main_sync: slots(1),
             long_history_turns: KeyedLocks::default(),
+            log_searches: slots(LOG_SEARCH_CONCURRENCY),
+            log_searches_per_person: KeyedSlots::new(1),
             config,
         }
     }
@@ -145,6 +153,23 @@ impl RuntimeBudgets {
 
     pub(crate) async fn admit_upload_pack(&self) -> Result<RuntimePermit, ApiError> {
         self.admit(&self.upload_pack, "Git upload-pack").await
+    }
+
+    pub(crate) async fn admit_log_search(
+        &self,
+        user_id: &str,
+    ) -> Result<LogSearchPermit, ApiError> {
+        let person = self.log_searches_per_person.of(user_id.to_string());
+        let turn = self.admit(&person, "Build log search").await?;
+        let search = self.admit(&self.log_searches, "Build log search").await?;
+        Ok(LogSearchPermit {
+            _search: search,
+            _turn: turn,
+        })
+    }
+
+    pub(crate) fn log_search_time(&self) -> Duration {
+        self.config.log_search_time
     }
 
     pub(crate) async fn admit_check_list(
@@ -204,6 +229,7 @@ impl RuntimeBudgets {
     pub(crate) fn without_waiting() -> Self {
         Self::from_config(RuntimeBudgetConfig {
             git_admission_wait: Duration::ZERO,
+            log_search_time: Duration::ZERO,
             ..RuntimeBudgetConfig::default()
         })
     }
@@ -341,6 +367,11 @@ pub(crate) struct LongHistory {
 
 pub(crate) struct RuntimePermit {
     _permit: OwnedSemaphorePermit,
+}
+
+pub(crate) struct LogSearchPermit {
+    _search: RuntimePermit,
+    _turn: RuntimePermit,
 }
 
 pub(crate) struct CheckListPermit {

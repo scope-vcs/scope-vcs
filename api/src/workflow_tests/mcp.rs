@@ -11,6 +11,8 @@ use scope_api_contract::routes;
 use serde_json::{Value, json};
 use std::time::Duration;
 
+mod log_search;
+
 const OWNER_AGENT: &str = "Bearer oat_owner";
 const OUTSIDER_AGENT: &str = "Bearer oat_outsider";
 const OUTSIDER_ID: &str = "user_outsider";
