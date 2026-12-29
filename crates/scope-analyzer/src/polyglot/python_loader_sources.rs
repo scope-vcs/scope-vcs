@@ -9,8 +9,9 @@ use super::{
 use std::{collections::HashSet, ops::Range};
 
 pub(crate) const ALIAS_DEPTH: usize = 8;
+const SCANNED_SOURCES: usize = 32;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Source<'a> {
     scope: usize,
     reference: Callee<'a>,
@@ -74,8 +75,17 @@ pub(crate) fn join<'a>(
     mut sources: Vec<Source<'a>>,
     more: impl IntoIterator<Item = Source<'a>>,
 ) -> Vec<Source<'a>> {
-    for source in more {
-        if !sources.contains(&source) {
+    let mut known = HashSet::new();
+    for (index, source) in more.into_iter().enumerate() {
+        let new = if index < SCANNED_SOURCES {
+            !sources.contains(&source)
+        } else {
+            if known.is_empty() {
+                known.extend(sources.iter().copied());
+            }
+            known.insert(source)
+        };
+        if new {
             sources.push(source);
         }
     }
@@ -154,7 +164,8 @@ impl<'t, 'a> Tracker<'t, 'a> {
             let Token::Name(name) = tokens[index] else {
                 continue;
             };
-            if index > 0 && tokens[index - 1] == Token::Dot
+            if name.starts_with(|first: char| first.is_ascii_digit())
+                || index > 0 && tokens[index - 1] == Token::Dot
                 || locals.declares(index)
                 || locals.deferred(index) && !enclosed
             {
