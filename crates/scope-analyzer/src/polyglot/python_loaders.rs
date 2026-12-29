@@ -16,7 +16,7 @@ use super::{
         assigned_value, dotted_path, elements, parameters, starred, unparenthesized, with_items,
     },
 };
-use std::ops::Range;
+use std::{collections::HashSet, ops::Range};
 
 enum Target<'a> {
     Name(&'a str),
@@ -434,7 +434,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
 
     pub(crate) fn references_loader(&self, value: &[Token<'a>]) -> bool {
         let locals = ExpressionLocals::new(value);
-        self.loads_within(value, &locals, 0..value.len(), 0)
+        self.loads_within(value, &locals, 0..value.len(), 0, &mut HashSet::new())
     }
 
     fn loads_within(
@@ -443,6 +443,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
         locals: &ExpressionLocals<'a>,
         range: Range<usize>,
         follow: usize,
+        followed: &mut HashSet<(Range<usize>, usize)>,
     ) -> bool {
         range.into_iter().any(|index| {
             let Token::Name(name) = tokens[index] else {
@@ -453,9 +454,10 @@ impl<'t, 'a> Tracker<'t, 'a> {
             }
             if locals.shadows(index, name) {
                 return follow > 0
-                    && locals
-                        .sources(index, name)
-                        .any(|source| self.loads_within(tokens, locals, source, follow - 1));
+                    && locals.sources(index, name).any(|source| {
+                        followed.insert((source.clone(), follow))
+                            && self.loads_within(tokens, locals, source, follow - 1, followed)
+                    });
             }
             match (
                 self.resolve_from(name, locals.lookup(index)),
@@ -568,12 +570,21 @@ impl<'t, 'a> Tracker<'t, 'a> {
         locals: &ExpressionLocals<'a>,
         range: Range<usize>,
     ) -> (Value<'a>, Vec<Source<'a>>) {
-        let value = if self.loads_within(tokens, locals, range.clone(), ALIAS_DEPTH) {
+        let value = if self.loads_within(
+            tokens,
+            locals,
+            range.clone(),
+            ALIAS_DEPTH,
+            &mut HashSet::new(),
+        ) {
             Value::Uncertain
         } else {
             Value::Unrelated
         };
-        (value, self.range_sources(tokens, locals, range, true, 0))
+        (
+            value,
+            self.range_sources(tokens, locals, range, true, 0, &mut HashSet::new()),
+        )
     }
 
     fn calls(&mut self, tokens: &'t [Token<'a>]) {

@@ -277,3 +277,44 @@ fn python_builtin_imports_with_huge_relative_levels_report_bounded_gaps() {
         );
     }
 }
+
+#[test]
+fn python_loaders_behind_reused_expression_names_are_followed_once_per_route() {
+    let many = |name: &str| format!("({})", format!("{name}, ").repeat(40));
+    let import = "from importlib import import_module as load\n";
+    let long_then_short_call = format!(
+        "def run():\n    return {}{}{}\n{import}",
+        "(lambda a=load: (lambda b=a: (lambda c=b: (lambda d=c: (lambda e=d: ",
+        "(lambda f=e: (lambda g=f: (lambda h=g: (lambda i=h: ",
+        "[step('plugin') for far in i for step in b])))))))))",
+    );
+    let long_then_short_assignment = format!(
+        "{import}[[[[[[[[[(step := (i, b)) {}\nstep('plugin')\n",
+        "for i in h] for h in g] for g in f] for f in e] for e in d] for d in c] for c in b] for b in a] for a in load]",
+    );
+    let repeated_call = format!(
+        "def run():\n    return (lambda near=load: [step('plugin') for far in {} for step in {}])\n{import}",
+        many("near"),
+        many("far"),
+    );
+    let repeated_assignment = format!(
+        "{import}[(step := {}) for near in cells for far in {}]\nstep('plugin')\n",
+        many("far"),
+        many("near"),
+    );
+    let rebound = gap(
+        ENTRY,
+        "dynamic import through a loader binding that may have been rebound: step",
+    );
+    for (entry, expected) in [
+        (long_then_short_call, vec![rebound.clone()]),
+        (long_then_short_assignment, vec![rebound.clone()]),
+        (repeated_call, vec![rebound]),
+        (repeated_assignment, vec![]),
+    ] {
+        let result = analyze(&entry);
+
+        assert_eq!(result.gaps, expected.into_iter().collect(), "{entry}");
+        assert!(loaded_files(&result).is_empty(), "{entry}");
+    }
+}
