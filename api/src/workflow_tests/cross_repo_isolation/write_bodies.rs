@@ -27,6 +27,7 @@ pub(super) fn write_bodies(params: &BTreeMap<&'static str, String>) -> WriteBodi
                 },
             },
         },
+        "PUT /v1/account/agents": { "client_id": "unheld", "allowed": true },
         "PUT /v1/account/theme": { "expected_version": 0, "theme": null },
         "POST /v1/repos": { "name": "isolation-created" },
         "POST /v1/cli/browser-login": { "callback_url": "http://127.0.0.1:9/scope-cli-callback" },

@@ -1,4 +1,5 @@
 mod agent_tokens;
+mod connected_agents;
 mod request_diffs;
 
 use super::*;
@@ -58,6 +59,7 @@ fn grant_until(
         state,
         bearer,
         ClerkOAuthTokenCheck::Active(ClerkOAuthAccessToken {
+            client_id: "client_agent".to_string(),
             subject: subject.to_string(),
             scopes: scopes.iter().map(|scope| scope.to_string()).collect(),
             audiences: vec![audience.to_string()],

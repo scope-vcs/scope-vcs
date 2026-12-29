@@ -108,6 +108,7 @@ pub fn router(state: AppState) -> Router {
             .delete(cli_auth::revoke_current_cli_session);
         CLI_SESSION_ROTATION => post(cli_auth::rotate_current_cli_session);
         ACCOUNT => delete(account::delete_account);
+        ACCOUNT_AGENTS => get(agents::list_agents).put(agents::set_agent_access);
         ACCOUNT_THEME => get(themes::get_account_theme).put(themes::put_account_theme);
         ACCOUNT_SESSION => get(account::get_account_session);
         REPOS => post(repos::create_repo);

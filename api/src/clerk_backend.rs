@@ -8,11 +8,13 @@ use std::{sync::Arc, time::Duration};
 pub(crate) const CLERK_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 const CLERK_USERS_URL: &str = "https://api.clerk.com/v1/users";
+const CLERK_OAUTH_APPLICATIONS_URL: &str = "https://api.clerk.com/v1/oauth_applications";
 const CLERK_OAUTH_TOKEN_VERIFY_URL: &str =
     "https://api.clerk.com/v1/oauth_applications/access_tokens/verify";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ClerkOAuthAccessToken {
+    pub(crate) client_id: String,
     pub(crate) subject: String,
     pub(crate) scopes: Vec<String>,
     pub(crate) audiences: Vec<String>,
@@ -28,6 +30,7 @@ pub(crate) enum ClerkOAuthTokenCheck {
 
 #[derive(Deserialize)]
 struct VerifiedOAuthAccessToken {
+    client_id: String,
     subject: String,
     #[serde(default)]
     scopes: Vec<String>,
@@ -37,6 +40,17 @@ struct VerifiedOAuthAccessToken {
     expired: bool,
     #[serde(default, alias = "exp")]
     expiration: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct OAuthApplications {
+    data: Vec<OAuthApplication>,
+}
+
+#[derive(Deserialize)]
+struct OAuthApplication {
+    client_id: String,
+    name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,6 +107,23 @@ impl ClerkBackend {
             }
             #[cfg(test)]
             Self::Scripted(clerk) => clerk.verify_oauth_access_token(token).await,
+        }
+    }
+
+    pub(crate) async fn oauth_application_name(
+        &self,
+        client_id: &str,
+    ) -> Result<Option<String>, String> {
+        match self {
+            Self::Api(api) => api.oauth_application_name(client_id).await,
+            Self::Unconfigured => Err(format!("{CLERK_SECRET_KEY_ENV} is not set")),
+            #[cfg(test)]
+            Self::Scripted(clerk) => Ok(clerk
+                .oauth_application_names
+                .lock()
+                .unwrap()
+                .get(client_id)
+                .cloned()),
         }
     }
 }
@@ -153,6 +184,46 @@ impl ClerkBackendApi {
     }
 }
 
+impl ClerkBackendApi {
+    async fn oauth_application_name(&self, client_id: &str) -> Result<Option<String>, String> {
+        let identified_by_url = client_id.starts_with("https://").to_string();
+        #[expect(clippy::expect_used)]
+        let url = reqwest::Url::parse_with_params(
+            CLERK_OAUTH_APPLICATIONS_URL,
+            [
+                ("name_query", client_id),
+                ("limit", "100"),
+                ("client_id_metadata_document", &identified_by_url),
+            ],
+        )
+        .expect("the constant Clerk OAuth applications URL is a valid absolute URL");
+        let response = scope_service_runtime::outbound_http::send_traced(
+            self.client.get(url).bearer_auth(&self.secret_key),
+            "/v1/oauth_applications",
+        )
+        .await
+        .map_err(|error| format!("Clerk was unreachable: {}", error.without_url()))?;
+        let status = response.status().as_u16();
+        if status != 200 {
+            return Err(format!("Clerk answered {status}"));
+        }
+        let applications = response
+            .json::<OAuthApplications>()
+            .await
+            .map_err(|error| {
+                format!(
+                    "Clerk answered unreadable applications: {}",
+                    error.without_url()
+                )
+            })?;
+        Ok(applications
+            .data
+            .into_iter()
+            .find(|application| application.client_id == client_id)
+            .map(|application| application.name))
+    }
+}
+
 fn verified_token_check(body: serde_json::Value) -> ClerkOAuthTokenCheck {
     if body.get("active") == Some(&serde_json::Value::Bool(false)) {
         return ClerkOAuthTokenCheck::Inactive;
@@ -171,6 +242,7 @@ impl VerifiedOAuthAccessToken {
             return ClerkOAuthTokenCheck::Inactive;
         }
         ClerkOAuthTokenCheck::Active(ClerkOAuthAccessToken {
+            client_id: self.client_id,
             subject: self.subject,
             scopes: self.scopes,
             audiences: match self.aud {
@@ -206,6 +278,7 @@ pub(crate) struct ScriptedClerkBackend {
     pub(crate) oauth_tokens:
         std::sync::Mutex<std::collections::HashMap<String, ClerkOAuthTokenCheck>>,
     pub(crate) oauth_checks: std::sync::Mutex<Vec<String>>,
+    pub(crate) oauth_application_names: std::sync::Mutex<std::collections::HashMap<String, String>>,
     pub(crate) oauth_replies: tokio::sync::Mutex<()>,
 }
 

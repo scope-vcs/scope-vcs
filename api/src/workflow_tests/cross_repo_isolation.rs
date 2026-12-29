@@ -30,6 +30,7 @@ const CALLER_SCOPED_SUCCESSES: &[(&str, &str)] = &[
     ("GET", routes::MCP_PROTECTED_RESOURCE_METADATA),
     ("GET", routes::CLI_DOWNLOAD),
     ("GET", routes::ACCOUNT_SESSION),
+    ("GET", routes::ACCOUNT_AGENTS),
     ("GET", routes::ACCOUNT_THEME),
     ("PUT", routes::ACCOUNT_THEME),
     ("GET", routes::CLI_SESSIONS),

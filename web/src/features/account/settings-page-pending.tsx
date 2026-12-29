@@ -5,6 +5,7 @@ import {
   CliAccessSection,
   AccountDataSection,
   SettingsLayout,
+  SettingsSection,
 } from './settings-sections'
 
 export function SettingsPagePending() {
@@ -16,6 +17,9 @@ export function SettingsPagePending() {
           <CliAccessSection>
             <TextSkeleton length="medium" />
           </CliAccessSection>
+          <SettingsSection id="connected-agents" title="Connected agents">
+            <TextSkeleton length="medium" />
+          </SettingsSection>
           <AccountDataSection />
         </SettingsLayout>
       </div>

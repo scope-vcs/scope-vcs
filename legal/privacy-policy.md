@@ -29,6 +29,10 @@ invited email address.
 session token, a session label, and when the session was created, last used,
 expires and was revoked.
 
+**Connected agents.** When an agent you approved uses Scope, Scope stores the
+agent's name and program identifier, when it was last used, and when you
+revoked it.
+
 **Workflow runs.** Logs and results from workflows that run on your
 repositories.
 

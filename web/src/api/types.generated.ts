@@ -206,6 +206,12 @@ export type CliSessionsResponse = { sessions: Array<CliSessionResponse>, };
 
 export type CliSessionResponse = { id: string, label: string, created_at_unix: number, last_used_at_unix: number | null, expires_at_unix: number, };
 
+export type ConnectedAgentsResponse = { agents: Array<ConnectedAgentResponse>, };
+
+export type ConnectedAgentResponse = { client_id: string, name: string | null, last_used_at_unix: number, revoked: boolean, };
+
+export type SetAgentAccessRequest = { client_id: string, allowed: boolean, };
+
 export type RepoSummaryResponse = { description: string | null, website_url: string | null, id: string, owner_handle: string, name: string, git_remote_url: string, lifecycle_state: RepoLifecycleState, vcs_backend: VcsBackend, change_version: number, content_version: number, access: RepositoryAccessResponse, zones: Array<ZoneId>, views: Array<ViewDefinition>, open_request_count: number, max_push_bytes?: number | null, };
 
 export type OwnerProfileResponse = { handle: string, repositories: Array<RepoSummaryResponse>, };
@@ -652,6 +658,7 @@ export type RepoChangeKind = { "Synced": { through_unix_ms: number, } } | "Lagge
 
 export const ApiRouteTemplates = {
   account: "/v1/account",
+  accountAgents: "/v1/account/agents",
   accountTheme: "/v1/account/theme",
   accountSession: "/v1/session",
   cliDeviceLoginComplete: "/v1/cli/device-login/{user_code}/complete",

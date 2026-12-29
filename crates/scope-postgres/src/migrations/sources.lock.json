@@ -17,5 +17,6 @@
   "m0159_additive_request_git_tips.rs": "4034d7345579e03e26db38df1f5612913c43b9783a0ea33e04c23afc5b553729",
   "m0160_additive_search_and_delete_indexes.rs": "5c0700b2d8da6140838e033c602b1d3fad25eb1497c98e0f64f486f469200a67",
   "m0161_additive_github_import_once.rs": "3ea078d2b33a357492a4cb3d78252cc715a49fda8939972fb1da81c9bd70c5c9",
-  "m0162_additive_request_approaches.rs": "92f5b847e8ff26503737e9cee222391c34d2f0dd73e1b639941a31b9190ef316"
+  "m0162_additive_request_approaches.rs": "92f5b847e8ff26503737e9cee222391c34d2f0dd73e1b639941a31b9190ef316",
+  "m0163_additive_agent_connections.rs": "19a3a4068b6dedbb90c682e9e8720f28c4f50adf60141b6653e7669cd17831a7"
 }

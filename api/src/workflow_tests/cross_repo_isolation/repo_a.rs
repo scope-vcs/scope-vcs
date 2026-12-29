@@ -131,6 +131,7 @@ fn grant_agents(state: &AppState) {
             token.to_string(),
             crate::clerk_backend::ClerkOAuthTokenCheck::Active(
                 crate::clerk_backend::ClerkOAuthAccessToken {
+                    client_id: "client_agent".to_string(),
                     subject: subject.to_string(),
                     scopes: vec!["read".to_string()],
                     audiences: vec![resource.clone()],

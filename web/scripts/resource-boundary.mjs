@@ -12,6 +12,7 @@ const CACHE_FACTORY_OWNERS = new Set([
   'src/features/repo-detail/repo-resource.ts',
   'src/features/account/account-session-resource.ts',
   'src/features/account/cli-sessions-resource.ts',
+  'src/features/account/connected-agents-resource.ts',
 ])
 
 function walk(node, visit) {

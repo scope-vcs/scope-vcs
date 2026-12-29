@@ -11,6 +11,7 @@ macro_rules! db_span {
 }
 
 mod account_deletion;
+mod agent_connections;
 mod auth;
 mod auth_invalidations;
 #[cfg(any(test, feature = "seeding"))]
@@ -87,6 +88,7 @@ pub use visibility::{VisibilityChange, VisibilityDecision, VisibilityProposal, V
 
 pub use crate::migrations::{MigrationLimits, MigrationPlan, PendingMigration};
 pub use account_deletion::{AccountDeletionChange, AccountDeletionError, DeletedAccount};
+pub use agent_connections::{AgentConnection, AgentUser};
 pub use auth_invalidations::{AuthInvalidation, AuthInvalidationFeed};
 #[cfg(any(test, feature = "seeding"))]
 pub use catalog_fixture::CatalogFixture;

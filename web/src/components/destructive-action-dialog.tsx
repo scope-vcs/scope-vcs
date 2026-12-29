@@ -9,6 +9,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { LoaderCircle, Trash2 } from 'lucide-react'
+import { useRef } from 'react'
 
 export function DestructiveActionDialog({
   confirmLabel,
@@ -29,9 +30,15 @@ export function DestructiveActionDialog({
   subject: string
   title: string
 }) {
+  const openedFrom = useRef<Element | null>(null)
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent>
+      <AlertDialogContent
+        onCloseAutoFocus={() => {
+          if (openedFrom.current instanceof HTMLElement) openedFrom.current.focus()
+        }}
+        onOpenAutoFocus={() => { openedFrom.current = document.activeElement }}
+      >
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
           <div className="break-all font-mono text-xs leading-5 text-muted-foreground">

@@ -33,6 +33,38 @@ impl AgentScope {
     }
 }
 
+const AGENT_NAME_MAX_CHARS: usize = 80;
+
+pub fn agent_display_name(untrusted: &str) -> Option<String> {
+    let visible = untrusted
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .filter(|character| {
+            !matches!(
+                character,
+                '\u{200b}'..='\u{200f}'
+                    | '\u{2028}'..='\u{202e}'
+                    | '\u{2060}'..='\u{206f}'
+                    | '\u{feff}'
+            )
+        })
+        .collect::<String>();
+    let name = visible
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(AGENT_NAME_MAX_CHARS)
+        .collect::<String>();
+    (!name.is_empty()).then_some(name)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentGrant(BTreeSet<AgentScope>);
 
