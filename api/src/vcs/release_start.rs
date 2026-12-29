@@ -1,12 +1,14 @@
 use super::{access::NativeRepo, git_export, rebuild};
 use crate::{error::ApiError, persistence::unix_now, state::AppState};
 use axum::body::Bytes;
+use futures_util::{StreamExt as _, stream};
 use scope_domain::views::ViewId;
 use std::time::{Duration, Instant};
 use tokio::{io::AsyncReadExt as _, task::JoinHandle};
 
 const TIME_LIMIT: Duration = Duration::from_secs(10);
 const MAX_REPOSITORIES: u64 = 3;
+const PREPARED_AT_ONCE: usize = 2;
 const RECENT: Duration = Duration::from_secs(24 * 60 * 60);
 const LAST_PREPARED: &str = "vcs/last-prepared-deployment";
 const DEPLOYMENT_ID: &str = "RAILWAY_DEPLOYMENT_ID";
@@ -73,17 +75,22 @@ async fn prepare_once(
         .native_vcs()
         .recent_git_views(since, MAX_REPOSITORIES)
         .await?;
-    let mut prepared = 0;
-    for (owner, name, view, changed_at) in recent {
-        let changed = (&view, changed_at);
-        match prepare(state, (&owner, &name), changed, deadline).await {
-            Ok(()) => prepared += 1,
-            Err(error) => tracing::warn!(
-                error = error.operator_diagnostic(),
-                "skipped preparing a recent Git repository"
-            ),
-        }
-    }
+    let prepared = stream::iter(recent)
+        .map(|(owner, name, view, changed_at)| async move {
+            prepare(state, (&owner, &name), (&view, changed_at), deadline)
+                .await
+                .inspect_err(|error| {
+                    tracing::warn!(
+                        error = error.operator_diagnostic(),
+                        "skipped preparing a recent Git repository"
+                    );
+                })
+                .is_ok()
+        })
+        .buffer_unordered(PREPARED_AT_ONCE)
+        .filter(|prepared| std::future::ready(*prepared))
+        .count()
+        .await;
     Ok(prepared)
 }
 
