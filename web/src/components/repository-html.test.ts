@@ -56,6 +56,9 @@ test('removes authored meta elements that could navigate the preview', () => {
       <html>
         <head>
           <META HTTP-EQUIV="refresh" content="0 > 0;url=https://example.com">
+          <me<meta>ta http-equiv="refresh" content="0;url=about:blank">
+          <meta<meta> http-equiv="refresh" content="0;url=about:blank">
+          <!-- <meta name="robots" content="noindex"> <p>old draft</p> -->
           <meta/name="theme-color" content="red">
           <metadata>kept</metadata>
           <style>body { color: green; }</style>
@@ -69,6 +72,7 @@ test('removes authored meta elements that could navigate the preview', () => {
   assert.doesNotMatch(document, /<meta http-equiv="refresh"/i)
   assert.doesNotMatch(document, /0 > 0;url=https:\/\/example.com/)
   assert.doesNotMatch(document, /name="theme-color"/)
+  assert.match(document, /<!--  <p>old draft<\/p> -->/)
   assert.match(document, /<metadata>kept<\/metadata>/)
   assert.match(document, /<style>body \{ color: green; \}<\/style>/)
   assert.match(document, /<meta charset="utf-8">/)

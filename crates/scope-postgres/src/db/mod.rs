@@ -90,7 +90,9 @@ pub use account_deletion::{AccountDeletionChange, AccountDeletionError, DeletedA
 pub use auth_invalidations::{AuthInvalidation, AuthInvalidationFeed};
 #[cfg(any(test, feature = "seeding"))]
 pub use catalog_fixture::CatalogFixture;
-pub use clerk_users::scope_user_id_for_auth_identity;
+pub use clerk_users::{
+    DEV_CONTRIBUTOR_ID, DEV_MAINTAINER_ID, DEV_SEED_USER_ID, scope_user_id_for_auth_identity,
+};
 pub use cli_auth::{
     BrowserLoginCompletion, CliSessionRotation, CliSessionSummary, CreateCliExchangeGrantCommand,
     DeviceLoginPoll, NewCliSession, StartBrowserLoginCommand, StartDeviceLoginCommand,

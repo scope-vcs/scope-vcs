@@ -40,7 +40,7 @@ function stripAuthoredMetaElements(source: string) {
     const start = match.index
     if (start < offset) continue
 
-    output += source.slice(offset, start)
+    output += source.slice(offset, start).replace(/<([a-z]*)$/i, '&lt;$1')
     const end = htmlTagEnd(source, start + match[0].length)
     if (end === undefined) return output
     offset = end + 1

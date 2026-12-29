@@ -7,6 +7,71 @@ use std::sync::{
 };
 use tokio::{net::TcpListener, task::JoinHandle, time::Duration};
 
+#[tokio::test]
+async fn a_reassigned_email_never_transfers_repository_ownership() {
+    let state = test_state_with_repo();
+    cache_test_jwks(&state);
+    let app = router(state);
+    let cli = cli_bearer(&app).await;
+    let session = "/v1/session";
+    let owner = test_owner_id();
+    let newcomer = bearer_header_for("user_newcomer", TEST_OWNER_EMAIL);
+    assert_eq!(
+        app.get(session, &cli).ok().await["identity"]["email"],
+        TEST_OWNER_EMAIL
+    );
+    app.get(session, &newcomer)
+        .expect_status(StatusCode::CONFLICT)
+        .await;
+
+    let changed = bearer_header_for(TEST_CLERK_USER_ID, "updated@example.com");
+    assert_eq!(
+        app.get(session, &changed).ok().await["identity"]["user_id"],
+        owner
+    );
+    assert_eq!(
+        app.get(session, &cli).ok().await["identity"]["email"],
+        "updated@example.com"
+    );
+    let separate = app.get(session, &newcomer).ok().await;
+    assert_eq!(
+        separate["identity"]["user_id"],
+        scope_postgres::db::scope_user_id_for_auth_identity("clerk", "user_newcomer")
+    );
+    app.get(session, &bearer_header())
+        .expect_status(StatusCode::CONFLICT)
+        .await;
+    let members = "/v1/repos/owner/repo/members";
+    app.get(members, &newcomer)
+        .expect_status(StatusCode::NOT_FOUND)
+        .await;
+    app.get(members, &changed).ok().await;
+}
+
+#[tokio::test]
+async fn only_one_sign_in_can_claim_each_development_account() {
+    use scope_postgres::db::{DEV_CONTRIBUTOR_ID, DEV_MAINTAINER_ID, DEV_SEED_USER_ID};
+    for id in [DEV_SEED_USER_ID, DEV_CONTRIBUTOR_ID, DEV_MAINTAINER_ID] {
+        let state = AppState::test_state();
+        cache_test_jwks(&state);
+        let seed = test_user(id, TEST_REPO_OWNER, TEST_OWNER_EMAIL);
+        state
+            .metadata
+            .admin()
+            .seed_catalog_for_tests(scope_postgres::db::CatalogFixture {
+                users: BTreeMap::from([(seed.id.clone(), seed)]),
+                ..Default::default()
+            })
+            .unwrap();
+        let claim =
+            |subject| state.get("/v1/session", &bearer_header_for(subject, TEST_OWNER_EMAIL));
+        let (first, second) = tokio::join!(claim("user_one").status(), claim("user_two").status());
+        let mut statuses = [first, second];
+        statuses.sort();
+        assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT], "{id}");
+    }
+}
+
 #[derive(Clone)]
 struct MockJwksState {
     response: Arc<Mutex<MockJwksResponse>>,

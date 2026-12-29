@@ -35,12 +35,12 @@ use scope_domain::{
     },
     views::{ViewId, Views, ZoneId},
 };
-use scope_postgres::db::CatalogFixture;
+use scope_postgres::db::{
+    CatalogFixture, DEV_CONTRIBUTOR_ID as CONTRIBUTOR_ID, DEV_MAINTAINER_ID as MAINTAINER_ID,
+};
 use std::collections::BTreeMap;
 
 const SEEDED_AT_UNIX: i64 = 1_700_000_000;
-const CONTRIBUTOR_ID: &str = "scope_usr_dev_contributor";
-const MAINTAINER_ID: &str = "scope_usr_dev_maintainer";
 
 fn seed_commit<'a>(id: &'a str, message: &'a str, offset: i64) -> SeedCommit<'a> {
     SeedCommit {
