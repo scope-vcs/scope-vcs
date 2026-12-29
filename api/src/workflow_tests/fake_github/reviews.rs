@@ -101,6 +101,9 @@ async fn graphql(h: Hit, Json(body): Json<Value>) -> Response {
     }
     let query = body["query"].as_str().unwrap();
     let variables = &body["variables"];
+    if query.contains("issue(number: ") {
+        return h.fake.issues.graphql(query);
+    }
     if query.contains("resolveReviewThread") {
         let id = variables["id"].as_str().unwrap();
         h.fake

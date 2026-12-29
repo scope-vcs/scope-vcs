@@ -1,6 +1,9 @@
 use super::GitHubApp;
-use super::client::{Id, parse_enum, parse_time, send, unavailable};
-use crate::error::ApiError;
+use super::client::{
+    Id, RATE_LIMIT_MESSAGE, parse_enum, parse_time, rate_limit_retry_at, read_answer, send_raw,
+    unavailable,
+};
+use crate::{error::ApiError, persistence::unix_now};
 use reqwest::{Method, StatusCode};
 use scope_domain::{
     github::account::{GitHubAccount, GitHubAccountType},
@@ -14,14 +17,15 @@ use serde::de::DeserializeOwned;
 
 const GHOST_ACCOUNT_ID: u64 = 10137;
 const GHOST_LOGIN: &str = "ghost";
+const GRAPHQL_ROUTE: &str = "/graphql";
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub(crate) struct GitHubUser {
-    id: u64,
-    login: String,
+    pub(super) id: u64,
+    pub(super) login: String,
     #[serde(rename = "type")]
-    account_type: String,
-    avatar_url: Option<String>,
+    pub(super) account_type: String,
+    pub(super) avatar_url: Option<String>,
 }
 
 impl GitHubUser {
@@ -369,10 +373,10 @@ impl GitHubApp {
         }))
     }
 
-    async fn review_thread_token(&self, installation_id: u64) -> Result<Option<String>, ApiError> {
-        self.review_thread_pauses.check(installation_id)?;
+    async fn graphql_token(&self, installation_id: u64) -> Result<Option<String>, ApiError> {
+        self.graphql_pauses.check(installation_id)?;
         let token = self.installation_token(installation_id).await;
-        self.review_thread_pauses.note(installation_id, token)
+        self.graphql_pauses.note(installation_id, token)
     }
 
     pub(crate) async fn pull_request_review_threads(
@@ -385,7 +389,7 @@ impl GitHubApp {
         let Some((owner, name)) = full_name.split_once('/') else {
             return Ok((None, Vec::new()));
         };
-        let Some(token) = self.review_thread_token(installation_id).await? else {
+        let Some(token) = self.graphql_token(installation_id).await? else {
             return Ok((None, Vec::new()));
         };
         let mut threads = Vec::new();
@@ -397,7 +401,7 @@ impl GitHubApp {
             let query = PULL_REQUEST_THREADS_QUERY;
             let data = self.graphql::<PullRequestThreadsData>(&token, query, variables, reading);
             let Some(pull) = self
-                .review_thread_pauses
+                .graphql_pauses
                 .note(installation_id, data.await)?
                 .and_then(|data| data.repository)
                 .filter(|repository| repository.database_id == repository_id)
@@ -448,7 +452,7 @@ impl GitHubApp {
         }
         let failed = || unavailable(format!("GitHub did not confirm resolution of {node_id}"));
         let token = self
-            .review_thread_token(installation_id)
+            .graphql_token(installation_id)
             .await?
             .ok_or_else(failed)?;
         let result = self
@@ -459,7 +463,7 @@ impl GitHubApp {
                 || format!("resolve review thread {node_id}"),
             )
             .await;
-        self.review_thread_pauses
+        self.graphql_pauses
             .note(installation_id, result)?
             .and_then(|data| data.resolve_review_thread?.thread)
             .filter(|thread| thread.id == node_id && thread.is_resolved)
@@ -515,6 +519,20 @@ impl GitHubApp {
         )
     }
 
+    pub(super) async fn installation_graphql<T: DeserializeOwned>(
+        &self,
+        installation_id: u64,
+        query: &str,
+        variables: serde_json::Value,
+        reading: impl FnOnce() -> String,
+    ) -> Result<Option<T>, ApiError> {
+        let Some(token) = self.graphql_token(installation_id).await? else {
+            return Ok(None);
+        };
+        let answer = self.graphql(&token, query, variables, reading).await;
+        self.graphql_pauses.note(installation_id, answer)
+    }
+
     async fn graphql<T: DeserializeOwned>(
         &self,
         token: &str,
@@ -526,11 +544,22 @@ impl GitHubApp {
             .request(Method::POST, "/graphql")
             .bearer_auth(token)
             .json(&serde_json::json!({ "query": query, "variables": variables }));
-        let Some(answer) = send::<GraphQlAnswer<T>>(request, "/graphql").await? else {
+        let response = send_raw(request, GRAPHQL_ROUTE).await?;
+        let headers = response.headers().clone();
+        let Some(answer) = read_answer::<GraphQlAnswer<T>>(response, GRAPHQL_ROUTE).await? else {
             return Ok(None);
         };
         if let Some(error) = answer.errors.first() {
             let message = &error.message;
+            let limited = StatusCode::TOO_MANY_REQUESTS;
+            if let Some(retry_at_unix) =
+                rate_limit_retry_at(limited, &headers, Some(message), unix_now()?)
+            {
+                return Err(ApiError::upstream_rate_limited(
+                    RATE_LIMIT_MESSAGE,
+                    retry_at_unix,
+                ));
+            }
             return Err(unavailable(format!(
                 "GitHub could not {}: {message}",
                 reading()
