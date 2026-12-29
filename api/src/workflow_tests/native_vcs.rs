@@ -13,6 +13,7 @@ mod archive;
 mod backends;
 mod busy_repository;
 mod checkout;
+mod comment_places;
 mod dependencies;
 mod git_bridge;
 mod landed_changes;

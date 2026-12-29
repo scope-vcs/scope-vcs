@@ -2,7 +2,7 @@ use super::*;
 use scope_api_contract::CommitFileResponse;
 use std::collections::{VecDeque, btree_map::Entry};
 
-const REVISION_PAGE_BYTES: i64 = 8 * 1024 * 1024;
+pub(super) const REVISION_PAGE_BYTES: i64 = 8 * 1024 * 1024;
 const COUNTED_AHEAD_BYTES: u64 = 8 * 1024 * 1024;
 
 pub(super) struct ReadAhead<'a> {
@@ -89,7 +89,7 @@ impl<'a> ReadAhead<'a> {
                 }
             }
         }
-        self.bases = StoredBases::read(state, &repo.repo_id, wanted).await?;
+        self.bases = StoredBases::read(state, &repo.repo_id, BTreeSet::new(), wanted).await?;
         self.page = self
             .unread
             .drain(..page.covered)

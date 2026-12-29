@@ -85,6 +85,7 @@ tokio::task_local! {
     pub(crate) static SYNC_PAGE_SIZE: usize;
     pub(crate) static AFTER_CHECKOUT_SNAPSHOT: std::cell::Cell<Option<futures_util::future::BoxFuture<'static, ()>>>;
     pub(crate) static AFTER_VIEW_FILES_LOOKUP: std::cell::Cell<Option<futures_util::future::BoxFuture<'static, ()>>>;
+    pub(crate) static AFTER_ANCHOR_READS: std::cell::Cell<Option<futures_util::future::BoxFuture<'static, ()>>>;
 }
 
 pub(crate) use git_export::{BlobPacks, GIT_EXPORT_DIR, MainTrees, TipIndex};
