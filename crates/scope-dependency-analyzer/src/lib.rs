@@ -1,4 +1,5 @@
 mod config;
+pub mod file_memory;
 mod findings;
 mod jsonc;
 #[expect(unsafe_code)]
@@ -10,6 +11,7 @@ mod scan;
 mod snapshot;
 mod snapshot_file_system;
 
+use file_memory::FileMemory;
 use findings::{Findings, repository_gap};
 use resolve::GroupContext;
 pub use roots::{RootDiscovery, discover_js_ts_roots, is_root_source};
@@ -17,6 +19,7 @@ use scope_domain::dependency_analysis::{
     AnalyzerOutput, DEPENDENCY_ANALYZER_VERSION, DependencyGap, OVERSIZED_SETTINGS_GAP,
 };
 use serde::Serialize;
+use snapshot::is_source_file;
 pub use snapshot::{
     IGNORED_DIRECTORY_NAMES, SNAPSHOT_MANIFEST_FILE, SnapshotManifest, SnapshotManifestEntry,
     is_in_ignored_directory, is_snapshot_manifest_path, write_snapshot_manifest,
@@ -100,29 +103,41 @@ fn run_analysis_command(
 }
 
 pub fn analyze_snapshot(snapshot: &Path) -> AnalyzerOutput {
-    analyze_snapshot_inner(snapshot, None)
+    analyze_snapshot_inner(snapshot, None, &FileMemory::default())
 }
 
 pub fn analyze_snapshot_with_manifest(snapshot: &Path, manifest: &Path) -> AnalyzerOutput {
-    analyze_snapshot_inner(snapshot, Some(manifest))
+    analyze_snapshot_inner(snapshot, Some(manifest), &FileMemory::default())
 }
 
-fn analyze_snapshot_inner(snapshot: &Path, manifest: Option<&Path>) -> AnalyzerOutput {
+pub fn analyze_snapshot_remembering(
+    snapshot: &Path,
+    manifest: Option<&Path>,
+    memory: &FileMemory,
+) -> AnalyzerOutput {
+    analyze_snapshot_inner(snapshot, manifest, memory)
+}
+
+fn analyze_snapshot_inner(
+    snapshot: &Path,
+    manifest: Option<&Path>,
+    memory: &FileMemory,
+) -> AnalyzerOutput {
     let output = match snapshot::inventory(snapshot, manifest) {
-        Ok(inventory) => analyze_inventory(&inventory),
+        Ok(inventory) => analyze_inventory(&inventory.leaving_out(memory.left_out()), memory),
         Err(error) => incomplete(error.0),
     };
     within_output_budget(output)
 }
 
-fn analyze_inventory(inventory: &snapshot::Inventory) -> AnalyzerOutput {
+fn analyze_inventory(inventory: &snapshot::Inventory, memory: &FileMemory) -> AnalyzerOutput {
     let mut findings = Findings::default();
     let discovery = roots::inventory_roots(inventory, None);
     discovery
         .gaps
         .into_iter()
         .for_each(|gap| findings.add_gap(gap));
-    let scan = scan::scan_sources(inventory, &mut findings);
+    let scan = scan::scan_sources(inventory, memory, &mut findings);
     let groups = match config::group_sources_by_config(&scan.resolvable_files, &inventory.configs) {
         Ok(groups) => groups,
         Err(reason) => {

@@ -1,10 +1,13 @@
 use super::native_vcs::{Native, manifest_paths, owner};
 use super::*;
 use crate::dependency_analysis::analyze_claim_for_tests;
+use scope_dependency_analyzer::file_memory::{
+    FileMemory, LEARNED_FINDINGS_FILE, SOURCE_CONTENTS_FILE, SourceContent,
+};
 use scope_domain::{
     dependency_analysis::{
         AnalyzerOutput, DEPENDENCY_ANALYZER_VERSION, DependencyEdge, DependencyEdgeKind,
-        DependencyGap, POLYGLOT_FAILURE_GAP, StoredDependencyAnalysis,
+        DependencyGap, ExtractorVersions, POLYGLOT_FAILURE_GAP, StoredDependencyAnalysis,
     },
     dependency_graph::DependencyGraph,
     repo_config::RepoConfigFileRule,
@@ -221,6 +224,72 @@ async fn view_closure_matrix_reports_crossings_between_views() {
     assert_eq!(internal["crossing"], false);
     assert_eq!(internal["severity"], serde_json::Value::Null);
     assert_eq!(internal["sample_edges"], serde_json::json!([]));
+}
+
+const STAND_IN_ANALYZER: &str = r#"#!/bin/sh
+for lent; do :; done
+here=${0%/*}
+if [ -e "$lent/known" ]; then echo "changed files"; else echo "every file"; fi >> "$here/runs"
+/bin/cp "$here/learned" "$lent/learned"
+/bin/cat "$here/answer"
+"#;
+
+fn learned_about_every_file(claim: &DependencyAnalysisClaim) -> Vec<u8> {
+    let sources = claim.files.iter().map(|file| SourceContent {
+        path: file.path.as_str().trim_start_matches('/').to_owned(),
+        content: *file.native.as_ref().unwrap().1.as_bytes(),
+        left_out: false,
+    });
+    let sources = sources.collect::<Vec<_>>();
+    let lent = tempfile::tempdir().unwrap();
+    let write = |name, bytes| std::fs::write(lent.path().join(name), bytes).unwrap();
+    write(SOURCE_CONTENTS_FILE, serde_json::to_vec(&sources).unwrap());
+    let memory = FileMemory::open(lent.path()).unwrap();
+    for source in &sources {
+        let read = memory.findings(&source.path, &[], || Ok::<_, ()>(()));
+        read.unwrap();
+    }
+    memory.save().unwrap();
+    std::fs::read(lent.path().join(LEARNED_FINDINGS_FILE)).unwrap()
+}
+
+#[tokio::test]
+async fn a_failed_check_of_the_changed_files_reads_every_file_before_falling_back() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let state = dependency_fixture().await;
+    let claim = claim_analysis(&state, unix_now()).await.unwrap();
+    let mut answer = DependencyGraph::from_analysis(
+        &StoredDependencyAnalysis::from_output(&claim.head_oid, map_output()).unwrap(),
+    );
+    answer.extractor_versions = ExtractorVersions::polyglot_default();
+    let scratch = state.data_dir.join("dependency-checks");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let write = |name, bytes: &[u8]| std::fs::write(scratch.join(name), bytes).unwrap();
+    let runs = || std::fs::read_to_string(scratch.join("runs")).unwrap();
+    write("learned", &learned_about_every_file(&claim));
+    write("answer", &answer.to_bytes().unwrap());
+    write("scope-analyzer", STAND_IN_ANALYZER.as_bytes());
+    let executable = std::fs::Permissions::from_mode(0o700);
+    std::fs::set_permissions(scratch.join("scope-analyzer"), executable).unwrap();
+    analyze_claim_for_tests(&state, claim).await.unwrap();
+    assert!(runs().starts_with("every file\n"));
+
+    write("answer", b"not a map");
+    for (push, known) in [("first", true), ("second", false)] {
+        write("runs", b"");
+        seed(&state, push, &[("README.md", push)]).await;
+        analyze_main(&state).await;
+
+        let ready = state.get(CLOSURE, &bearer_header()).ok().await;
+        let matrix = &ready["matrix"];
+        assert_eq!(matrix["total_confirmed_edges"], 2, "{push}: {matrix}");
+        let gaps = matrix["gaps"].as_array().unwrap();
+        assert_eq!(gaps.len(), 1, "{push}: {gaps:?}");
+        assert_eq!(gaps[0]["reason"], POLYGLOT_FAILURE_GAP);
+        let from_changed = runs().matches("changed files\n").count();
+        assert_eq!(from_changed, usize::from(known), "{push}");
+    }
 }
 
 mod non_interference;

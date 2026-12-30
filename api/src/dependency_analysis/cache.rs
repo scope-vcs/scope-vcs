@@ -1,9 +1,14 @@
 use crate::lru::Lru;
-use scope_domain::dependency_graph::{DependencyGraph, DependencyGraphDiff};
+use scope_dependency_analyzer::file_memory::MAX_FILE_MEMORY_BYTES;
+use scope_domain::{
+    dependency_graph::{DependencyGraph, DependencyGraphDiff},
+    repository::RepositoryIncarnation,
+};
 use scope_postgres::db::DependencyGraphCacheKey;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, PoisonError},
+    time::Duration,
 };
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
@@ -11,6 +16,8 @@ const MAX_ENTRIES: usize = 64;
 const EXTRACTOR_MAP_ENTRY_BYTES: usize = 1024;
 const GRAPH_BYTES: usize = 64 * 1024 * 1024;
 const DIFF_BYTES: usize = 16 * 1024 * 1024;
+const FILE_FINDINGS_BYTES: usize = 64 * 1024 * 1024;
+const UNUSED_FILE_FINDINGS_LIFETIME: Duration = Duration::from_secs(60 * 60);
 type DiffKey = [u8; 32];
 
 pub(super) enum DiffLookup {
@@ -23,6 +30,7 @@ pub(crate) struct DependencyCache {
     graphs: Lru<DependencyGraphCacheKey, DependencyGraph>,
     diffs: Lru<DiffKey, DependencyGraphDiff>,
     diff_locks: Mutex<HashMap<DiffKey, Arc<AsyncMutex<()>>>>,
+    file_findings: Lru<RepositoryIncarnation, Vec<u8>>,
 }
 
 impl Default for DependencyCache {
@@ -31,11 +39,32 @@ impl Default for DependencyCache {
             graphs: Lru::new(GRAPH_BYTES, MAX_ENTRIES),
             diffs: Lru::new(DIFF_BYTES, MAX_ENTRIES),
             diff_locks: Default::default(),
+            file_findings: Lru::new(FILE_FINDINGS_BYTES, MAX_ENTRIES),
         }
     }
 }
 
 impl DependencyCache {
+    pub(super) fn file_findings(&self, project: &RepositoryIncarnation) -> Option<Arc<Vec<u8>>> {
+        self.file_findings.get(project)
+    }
+
+    pub(super) fn keep_file_findings(&self, project: &RepositoryIncarnation, learned: Vec<u8>) {
+        if learned.len() <= MAX_FILE_MEMORY_BYTES {
+            let bytes = learned.capacity();
+            self.file_findings
+                .insert(project.clone(), Arc::new(learned), bytes);
+        }
+    }
+
+    pub(super) fn forget_file_findings(&self, project: &RepositoryIncarnation) {
+        self.file_findings.remove(project);
+    }
+
+    pub(super) fn forget_unused_file_findings(&self) {
+        self.file_findings.expire(UNUSED_FILE_FINDINGS_LIFETIME);
+    }
+
     pub(super) fn graph(&self, key: &DependencyGraphCacheKey) -> Option<Arc<DependencyGraph>> {
         self.graphs.get(key)
     }
@@ -163,6 +192,23 @@ fn diff_bytes(diff: &DependencyGraphDiff) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_known_about_files_stays_with_their_project_and_within_its_limit() {
+        let cache = DependencyCache::default();
+        let project = |id, incarnation| RepositoryIncarnation::new(id, incarnation).unwrap();
+        let first = project("lab/one", "first");
+        cache.keep_file_findings(&first, vec![1; 8]);
+        cache.keep_file_findings(&first, vec![2; MAX_FILE_MEMORY_BYTES + 1]);
+
+        assert_eq!(cache.file_findings(&first).as_deref(), Some(&vec![1; 8]));
+        for other in [
+            project("lab/two", "first"),
+            project("lab/one", "created again"),
+        ] {
+            assert!(cache.file_findings(&other).is_none());
+        }
+    }
 
     #[tokio::test]
     async fn a_cancelled_diff_releases_its_waiter_without_blocking_other_keys() {

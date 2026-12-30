@@ -1,16 +1,14 @@
 use crate::model::{EdgePrecision, GraphBuilder, GraphNode};
-use scope_dependency_analyzer::{analyze_snapshot, analyze_snapshot_with_manifest};
+use scope_dependency_analyzer::{analyze_snapshot_remembering, file_memory::FileMemory};
 use std::path::Path;
 
 pub(crate) fn analyze(
     snapshot_root: &Path,
     manifest: Option<&Path>,
+    memory: &FileMemory,
     graph: &mut GraphBuilder,
 ) -> Vec<String> {
-    let output = match manifest {
-        Some(manifest) => analyze_snapshot_with_manifest(snapshot_root, manifest),
-        None => analyze_snapshot(snapshot_root),
-    };
+    let output = analyze_snapshot_remembering(snapshot_root, manifest, memory);
     for file in &output.analyzed_files {
         graph.analyzed(file);
         graph.node(GraphNode::file(file));

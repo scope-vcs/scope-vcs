@@ -3,6 +3,8 @@ use crate::{
     paths,
 };
 use proc_macro2::{Spacing, TokenStream, TokenTree};
+use scope_dependency_analyzer::file_memory::FileMemory;
+use serde::{Deserialize, Serialize};
 use syn::{
     Arm, Attribute, Block, Expr, ExprLit, ExprMacro, ImplItemConst, ImplItemFn, ImplItemMacro,
     ImplItemType, ItemConst, ItemEnum, ItemExternCrate, ItemFn, ItemForeignMod, ItemImpl,
@@ -15,25 +17,25 @@ const SOURCE_INCLUDE_MACRO: &str = "include";
 const INCLUDE_MACROS: &[&str] = &[SOURCE_INCLUDE_MACRO, "include_str", "include_bytes"];
 const MANIFEST_DIR_VARIABLE: &str = "CARGO_MANIFEST_DIR";
 
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub(crate) enum ModuleTarget {
     Explicit(String),
     Named { directory: String, name: String },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub(crate) struct ModuleDeclaration {
     pub(crate) target: ModuleTarget,
     pub(crate) test_only: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub(crate) enum IncludeKind {
     RustSource,
     Data,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub(crate) struct IncludedFile {
     pub(crate) path: String,
     pub(crate) kind: IncludeKind,
@@ -41,7 +43,7 @@ pub(crate) struct IncludedFile {
     pub(crate) test_only: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub(crate) struct CrateReference {
     pub(crate) name: String,
     pub(crate) kind: EdgeKind,
@@ -49,7 +51,7 @@ pub(crate) struct CrateReference {
     pub(crate) test_only: bool,
 }
 
-#[derive(Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub(crate) struct SourceFindings {
     pub(crate) modules: Vec<ModuleDeclaration>,
     pub(crate) includes: Vec<IncludedFile>,
@@ -72,9 +74,28 @@ pub(crate) struct SourceContext<'a> {
 }
 
 pub(crate) fn analyze_source(
-    source: &str,
     context: &SourceContext<'_>,
+    memory: &FileMemory,
+    read: impl FnOnce() -> Result<String, String>,
 ) -> Result<SourceFindings, String> {
+    let SourceContext {
+        file,
+        syntax,
+        module_directory,
+        package_directory,
+        test_only,
+    } = context;
+    let included = *syntax == SourceSyntax::Inclusion;
+    let seen_as = [
+        b"rust",
+        module_directory.as_bytes(),
+        package_directory.as_bytes(),
+        &[u8::from(included), u8::from(*test_only)],
+    ];
+    memory.findings(file, &seen_as, || parse_and_collect(&read()?, context))
+}
+
+fn parse_and_collect(source: &str, context: &SourceContext<'_>) -> Result<SourceFindings, String> {
     let parsed = parse_source(source, context.syntax)?;
     let test_only = context.test_only
         || matches!(&parsed, ParsedSource::Items(file) if file.attrs.iter().any(requires_cfg_test));

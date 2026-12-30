@@ -1,6 +1,7 @@
 mod analyzer;
 mod cache;
 mod projections;
+mod reading;
 mod request_diff;
 mod snapshot;
 
@@ -12,6 +13,7 @@ pub(crate) use request_diff::{
 use crate::{
     after_commit::AfterCommit, background_work::StopSignal, error::ApiError, state::AppState,
 };
+use reading::Reading;
 use scope_domain::{
     dependency_analysis::DEPENDENCY_ANALYZER_VERSION, dependency_graph::DependencyGraph,
 };
@@ -21,7 +23,7 @@ use scope_postgres::{
     error::{PostgresError, PostgresErrorKind},
 };
 use scope_service_runtime::unix_now;
-use snapshot::Snapshot;
+use snapshot::{NativeSource, Snapshot};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use tracing::Instrument as _;
@@ -135,6 +137,7 @@ async fn process_next(
         .claim_terminal_view_projections(DEPENDENCY_ANALYZER_VERSION, now, &busy)
         .await?
     else {
+        state.dependency_cache.forget_unused_file_findings();
         return Ok(PollOutcome::Idle);
     };
     active[worker] = Some(claim.incarnation.repository_id().to_owned());
@@ -300,13 +303,17 @@ async fn analyze(
     claim: &DependencyAnalysisClaim,
     cancellation: ProcessCancellation,
 ) -> anyhow::Result<(DependencyGraph, Snapshot)> {
-    let snapshot = snapshot::materialize(state, claim, cancellation.clone()).await?;
-    let commit_oid = claim.head_oid.clone();
-    tokio::task::spawn_blocking(move || {
-        let graph = analyzer::analyze_snapshot(&snapshot, &commit_oid, &cancellation)?;
-        Ok((graph, snapshot))
-    })
-    .await?
+    Reading {
+        state,
+        incarnation: &claim.incarnation,
+        contents: (NativeSource::Published, None),
+        files: &claim.files,
+        commit_oid: &claim.head_oid,
+        held_while_analyzing: (),
+        cancellation: &cancellation,
+    }
+    .graph()
+    .await
 }
 
 #[cfg(test)]

@@ -1,4 +1,5 @@
 use super::snapshot::{DeterministicSnapshotError, Snapshot};
+use scope_dependency_analyzer::{MANIFEST_FLAG, MAX_OUTPUT_BYTES, file_memory::FILE_MEMORY_FLAG};
 use scope_domain::{
     dependency_analysis::{
         AnalyzerOutput, DependencyGap, ExtractorVersions, OVERSIZED_SETTINGS_GAP,
@@ -6,23 +7,33 @@ use scope_domain::{
     },
     dependency_graph::DependencyGraph,
 };
-use scope_git_process::ProcessCancellation;
+use scope_git_process::{ProcessCancellation, ProcessLimits, run_cancellable};
 #[cfg(not(test))]
-use {
-    scope_dependency_analyzer::MANIFEST_FLAG,
-    std::{
-        ffi::OsString,
-        path::{Path, PathBuf},
-        process::Command,
-    },
+use std::ffi::OsString;
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
 };
 
 #[cfg(not(test))]
 const SCOPE_ANALYZER_BIN_ENV: &str = "SCOPE_ANALYZER_BIN";
-#[cfg(not(test))]
 const SCOPE_ANALYZER_BINARY: &str = "scope-analyzer";
-#[cfg(not(test))]
 const POLYGLOT_LANGUAGES: &str = "js-ts,rust,python,go,path-refs";
+const ANALYZER_TIMEOUT: Duration = Duration::from_secs(120);
+const CHANGED_FILES_TIMEOUT: Duration = Duration::from_secs(20);
+
+#[derive(Debug)]
+pub(super) struct KnownFilesMisled;
+
+impl fmt::Display for KnownFilesMisled {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("the analysis has to read every file again")
+    }
+}
+
+impl std::error::Error for KnownFilesMisled {}
 
 pub(super) fn analyze_snapshot(
     snapshot: &Snapshot,
@@ -31,11 +42,12 @@ pub(super) fn analyze_snapshot(
 ) -> anyhow::Result<DependencyGraph> {
     let graph = match run_polyglot_graph(snapshot, commit_oid, cancellation) {
         Ok(Some(graph)) => graph,
+        Err(error) if cancellation.is_cancelled() => return Err(error),
+        Ok(None) | Err(_) if snapshot.leaves_files_out => return Err(KnownFilesMisled.into()),
         Ok(None) => {
             let output = run_analyzer(snapshot, cancellation)?;
             js_ts_graph(commit_oid, &output, None)?
         }
-        Err(error) if cancellation.is_cancelled() => return Err(error),
         Err(error) => {
             tracing::warn!(%error, "polyglot dependency analysis failed");
             let output = run_analyzer(snapshot, cancellation)?;
@@ -84,6 +96,18 @@ fn js_ts_graph(
 }
 
 #[cfg(not(test))]
+fn analyzer_for(_snapshot: &Snapshot) -> Option<PathBuf> {
+    locate_scope_analyzer_binary()
+}
+
+#[cfg(test)]
+fn analyzer_for(snapshot: &Snapshot) -> Option<PathBuf> {
+    let scratch = snapshot.source.ancestors().nth(2)?;
+    let stand_in = scratch.join(SCOPE_ANALYZER_BINARY);
+    stand_in.is_file().then_some(stand_in)
+}
+
+#[cfg(not(test))]
 fn locate_scope_analyzer_binary() -> Option<PathBuf> {
     scope_analyzer_binary(
         std::env::var_os(SCOPE_ANALYZER_BIN_ENV),
@@ -106,36 +130,39 @@ fn scope_analyzer_binary(
     sibling.is_file().then_some(sibling)
 }
 
-#[cfg(not(test))]
-fn polyglot_command(binary: &Path, source: &Path, manifest: &Path, commit_oid: &str) -> Command {
+fn polyglot_command(binary: &Path, snapshot: &Snapshot, commit_oid: &str) -> Command {
     let mut command = Command::new(binary);
     command
         .env_clear()
-        .arg(source)
+        .arg(&snapshot.source)
         .arg(MANIFEST_FLAG)
-        .arg(manifest)
+        .arg(&snapshot.manifest)
         .args(["--commit", commit_oid, "--format", "graph"])
         .args(["--languages", POLYGLOT_LANGUAGES]);
+    if let Some(file_memory) = &snapshot.file_memory {
+        command.arg(FILE_MEMORY_FLAG).arg(file_memory);
+    }
     command
 }
 
-#[cfg(not(test))]
 fn run_polyglot_graph(
     snapshot: &Snapshot,
     commit_oid: &str,
     cancellation: &ProcessCancellation,
 ) -> anyhow::Result<Option<DependencyGraph>> {
-    use scope_dependency_analyzer::MAX_OUTPUT_BYTES;
-    use scope_git_process::{ProcessLimits, run_cancellable};
-
-    let Some(binary) = locate_scope_analyzer_binary() else {
+    let Some(binary) = analyzer_for(snapshot) else {
         return Ok(None);
     };
-    let mut command = polyglot_command(&binary, &snapshot.source, &snapshot.manifest, commit_oid);
+    let timeout = if snapshot.leaves_files_out {
+        CHANGED_FILES_TIMEOUT
+    } else {
+        ANALYZER_TIMEOUT
+    };
+    let mut command = polyglot_command(&binary, snapshot, commit_oid);
     let output = run_cancellable(
         &mut command,
         None,
-        ProcessLimits::new(ANALYZER_TIMEOUT).with_max_stdout_bytes(MAX_OUTPUT_BYTES),
+        ProcessLimits::new(timeout).with_max_stdout_bytes(MAX_OUTPUT_BYTES),
         "analyzing polyglot repository dependencies",
         cancellation,
     )?;
@@ -148,19 +175,6 @@ fn run_polyglot_graph(
     decode_polyglot_graph(&output.stdout, commit_oid).map(Some)
 }
 
-#[cfg(test)]
-fn run_polyglot_graph(
-    _snapshot: &Snapshot,
-    _commit_oid: &str,
-    cancellation: &ProcessCancellation,
-) -> anyhow::Result<Option<DependencyGraph>> {
-    if cancellation.is_cancelled() {
-        anyhow::bail!("dependency analysis was canceled");
-    }
-    Ok(None)
-}
-
-#[cfg(not(test))]
 fn decode_polyglot_graph(stdout: &[u8], commit_oid: &str) -> anyhow::Result<DependencyGraph> {
     let graph = DependencyGraph::from_bytes(stdout)?;
     if graph.commit_oid != commit_oid {
@@ -173,15 +187,11 @@ fn decode_polyglot_graph(stdout: &[u8], commit_oid: &str) -> anyhow::Result<Depe
 }
 
 #[cfg(not(test))]
-const ANALYZER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
-
-#[cfg(not(test))]
 fn run_analyzer(
     snapshot: &Snapshot,
     cancellation: &ProcessCancellation,
 ) -> anyhow::Result<AnalyzerOutput> {
-    use scope_dependency_analyzer::{ANALYZE_COMMAND, MAX_OUTPUT_BYTES};
-    use scope_git_process::{ProcessLimits, run_cancellable};
+    use scope_dependency_analyzer::ANALYZE_COMMAND;
 
     let mut command = Command::new(std::env::current_exe()?);
     command
