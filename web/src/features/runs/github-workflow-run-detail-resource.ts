@@ -8,8 +8,10 @@ import { perPage } from '../../lib/page-state'
 import { whenPageVisible } from '../../lib/page-visibility'
 import { useEffect } from 'react'
 import { createRepoResource, repoResourceKey, type RepoChange } from '../repo-detail/repo-resource'
+import { githubJobFailedStep, githubJobKey } from './github-workflow-run-detail-model'
 
 const RECHECK_INTERVAL_MS = 15_000
+const fetchedAt = new WeakMap<GitHubWorkflowRunDetailResponse, number>()
 
 export const githubWorkflowRunDetailResource = createRepoResource<GitHubWorkflowRunDetailResponse>({
   name: 'githubWorkflowRunDetail',
@@ -20,6 +22,7 @@ export const githubWorkflowRunDetailResource = createRepoResource<GitHubWorkflow
   maxEntries: 16,
   maxWeight: 16 * 1024 * 1024,
   weightOf: (value) => JSON.stringify(value).length * 2,
+  onHandedOver: (value) => fetchedAt.set(value, Date.now()),
 })
 
 export function githubWorkflowRunDetailIdentity(scope: string, runId: string) {
@@ -30,8 +33,6 @@ export type GitHubWorkflowRunDetailLoad = (
   heldLogJobId: string | null,
   signal: AbortSignal,
 ) => Promise<GitHubWorkflowRunDetailResponse>
-
-const fetchedAt = new WeakMap<GitHubWorkflowRunDetailResponse, number>()
 
 export function loadingRunDetail(identity: string | null, load: GitHubWorkflowRunDetailLoad) {
   return async (signal: AbortSignal) => {
@@ -106,6 +107,15 @@ export const githubWorkflowJobLogResource = createRepoResource<GitHubWorkflowJob
 
 export function githubWorkflowJobLogIdentity(scope: string, runId: string, jobKey: string) {
   return repoResourceKey(scope, runId, jobKey)
+}
+
+export async function preloadGitHubWorkflowRun(scope: string, runId: string, load: GitHubWorkflowRunDetailLoad) {
+  const identity = githubWorkflowRunDetailIdentity(scope, runId)
+  const detail = await githubWorkflowRunDetailResource.ensure(identity, '', loadingRunDetail(identity, load))
+  const openingJob = detail?.jobs.find((job) => job.id === detail.opening_job_id)
+  const opensAtFailure = openingJob && githubJobFailedStep(openingJob) !== null
+  if (!openingJob || opensAtFailure || !detail?.opening_job_log) return
+  githubWorkflowJobLogResource.seed(githubWorkflowJobLogIdentity(scope, runId, githubJobKey(openingJob)), detail.opening_job_log)
 }
 
 export function useGitHubWorkflowRunRecheck(

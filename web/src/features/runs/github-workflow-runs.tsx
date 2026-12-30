@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button'
 import { Select } from '@/components/ui/select'
 import { RunsSkeleton } from './runs-page-pending'
 import { useCachedResource } from '@/lib/use-cached-resource'
+import { useHydrated } from '@/lib/use-hydrated'
 import { cn } from '@/lib/utils'
 import { Link, useLocation, useNavigate, useSearch } from '@tanstack/react-router'
 import { ArrowRight, ExternalLink, FlaskConical, LoaderCircle, TerminalSquare } from 'lucide-react'
@@ -65,6 +66,7 @@ export function GitHubWorkflowRunsPage({
   const { repo } = useRepoLayout()
   const scope = useRepoScope(repo)
   const navigate = useNavigate()
+  const hydrated = useHydrated()
   const hash = useLocation({ select: (location) => location.hash })
   const workflow = useSearch({ from: '/$owner/$repo/runs' }).workflow ?? null
   const [loadingMore, setLoadingMore] = useState(false)
@@ -211,7 +213,7 @@ export function GitHubWorkflowRunsPage({
             {rows.map((row, index) => <GitHubWorkflowRunItem
               key={row.key}
               params={params}
-              returning={hash === `run-${row.key}`}
+              returning={hydrated && hash === `run-${row.key}`}
               row={row}
               workflow={workflow}
               onOpen={() => prepareRun(index)}

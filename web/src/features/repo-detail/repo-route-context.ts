@@ -1,7 +1,8 @@
 import { repoViews } from '@/api/repo-views'
 import type { RepoLiveState, RepoParams } from '@/api/types'
 import type { ViewId } from '@/api/types.generated'
-import { ROUTE_DATA_BUDGET_MS, routeDataDeadline } from '@/lib/route-data'
+import { onServer } from '@/lib/page-state'
+import { ROUTE_DATA_BUDGET_MS, routeDataDeadline, settlesBy } from '@/lib/route-data'
 import { whenViewerActive } from '@/lib/viewer-state'
 import { loadRepoSummaryState } from '@/routes/-repo-summary-actions'
 import { repoChangeGeneration } from './repo-resource'
@@ -35,4 +36,15 @@ export async function loadRepoRouteContext(params: RepoParams, requestedView: Vi
     view: resolveViewingAs(repoViews(live.repo), live.repo.access.view, requestedView),
     viewerId,
   }
+}
+
+export function fillServerRender(
+  { owner, repo }: RepoParams,
+  requestedView: ViewId | undefined,
+  load: (context: RepoRouteContext) => Promise<unknown>,
+) {
+  if (!onServer) return
+  return loadRepoRouteContext({ owner, repo }, requestedView)
+    .then((context) => context && settlesBy(context.deadline, load(context)))
+    .catch(() => null)
 }

@@ -1,13 +1,13 @@
-import type { RepoParams, ReviewDiffRenderBudget } from '@/api/types'
+import type { ReviewDiffRenderBudget } from '@/api/types'
 import { WorkbenchPane } from '@/components/page-header'
 import { useRepoLayout, useRepoScope } from '@/features/repo-detail/repo-layout-context'
 import { isCodeUpdate } from '@/features/repo-search/repository-search-model'
 import { useReviewFileDiffResource } from '@/features/review/review-file-diff-resource'
 import { displayRouteFilePath } from '@/lib/route-file'
 import { useCachedResource } from '@/lib/use-cached-resource'
-import { loadHistoryEntry, loadHistoryEntryFileDiff } from '@/routes/-repo-history-actions'
+import { loadHistoryEntryFileDiff } from '@/routes/-repo-history-actions'
 import { useNavigate } from '@tanstack/react-router'
-import { useCallback } from 'react'
+import { useCallback, useMemo } from 'react'
 import { HistoryEntryDetailPanel } from './history-entry-detail'
 import {
   historyDiffResource,
@@ -21,11 +21,12 @@ import { resourceToDiffState, type CommitFileDiffState } from './history-state'
 import type { HistoryVisibilityChange } from './changed-paths-model'
 import { UpdateNavigation } from './update-navigation'
 import { RepoViewingAsPicker, useViewingAs } from '../repo-detail/use-viewing-as'
+import { loadingUpdate, type UpdateParams } from './update-data'
 import type { UpdateSearch } from './update-search'
 import type { HistoryEntryDetailResponse } from '@/api/types.generated'
 
 type UpdatePageProps = {
-  params: RepoParams & { entryId: string }
+  params: UpdateParams
   search: UpdateSearch
 }
 
@@ -82,11 +83,8 @@ function useUpdatePageModel({ params, search }: UpdatePageProps) {
   const { owner, repo: repoName, entryId } = params
   const version = String(repo.content_version)
   const entryIdentity = scope ? historyEntryCacheKey({ scope, view, entry: entryId }) : null
-  const loadEntry = useCallback(
-    (signal: AbortSignal) => loadHistoryEntry({
-      data: { view, entry: entryId, owner, repo: repoName },
-      signal,
-    }).then((result) => result.entry),
+  const loadEntry = useMemo(
+    () => loadingUpdate({ owner, repo: repoName, entryId }, view),
     [view, entryId, owner, repoName],
   )
   const entryResource = useCachedResource({
