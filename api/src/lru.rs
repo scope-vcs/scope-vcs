@@ -61,6 +61,16 @@ impl<K: Eq, V> Lru<K, V> {
         }
     }
 
+    pub(crate) fn keys(&self) -> Vec<K>
+    where
+        K: Clone,
+    {
+        self.entries()
+            .iter()
+            .map(|entry| entry.key.clone())
+            .collect()
+    }
+
     pub(crate) fn remove(&self, key: &K) {
         self.entries().retain(|entry| &entry.key != key);
     }

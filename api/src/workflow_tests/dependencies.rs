@@ -1,6 +1,7 @@
 use super::native_vcs::{Native, manifest_paths, owner};
 use super::*;
-use crate::dependency_analysis::analyze_claim_for_tests;
+use crate::background_work::StopSignal;
+use crate::dependency_analysis::{Queue, analyze_claim_for_tests, analyze_until_idle};
 use scope_dependency_analyzer::file_memory::{
     FileMemory, LEARNED_FINDINGS_FILE, SOURCE_CONTENTS_FILE, SourceContent,
 };
@@ -290,6 +291,29 @@ async fn a_failed_check_of_the_changed_files_reads_every_file_before_falling_bac
         let from_changed = runs().matches("changed files\n").count();
         assert_eq!(from_changed, usize::from(known), "{push}");
     }
+}
+
+#[tokio::test]
+async fn what_the_reader_learned_about_a_project_is_forgotten_once_it_is_deleted() {
+    let state = dependency_fixture().await;
+    let project = analyze_main(&state).await.incarnation;
+    let cache = &state.dependency_cache;
+    cache.keep_file_findings(&project, b"imports of private files".to_vec());
+    let housekeeping = async || {
+        let (_running, stop) = StopSignal::channel();
+        let queue = Queue::default();
+        analyze_until_idle(&state, &queue, 0, &stop).await.unwrap();
+    };
+
+    housekeeping().await;
+    assert!(cache.file_findings(&project).is_some());
+
+    state
+        .delete("/v1/repos/owner/repo", &bearer_header())
+        .expect_status(StatusCode::OK)
+        .await;
+    housekeeping().await;
+    assert!(cache.file_findings(&project).is_none());
 }
 
 mod non_interference;

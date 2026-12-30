@@ -1,4 +1,4 @@
-use crate::lru::Lru;
+use crate::{lru::Lru, state::AppState};
 use scope_dependency_analyzer::file_memory::MAX_FILE_MEMORY_BYTES;
 use scope_domain::{
     dependency_graph::{DependencyGraph, DependencyGraphDiff},
@@ -17,7 +17,7 @@ const EXTRACTOR_MAP_ENTRY_BYTES: usize = 1024;
 const GRAPH_BYTES: usize = 64 * 1024 * 1024;
 const DIFF_BYTES: usize = 16 * 1024 * 1024;
 const FILE_FINDINGS_BYTES: usize = 64 * 1024 * 1024;
-const UNUSED_FILE_FINDINGS_LIFETIME: Duration = Duration::from_secs(60 * 60);
+const UNUSED_FILE_FINDINGS_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 type DiffKey = [u8; 32];
 
 pub(super) enum DiffLookup {
@@ -45,11 +45,11 @@ impl Default for DependencyCache {
 }
 
 impl DependencyCache {
-    pub(super) fn file_findings(&self, project: &RepositoryIncarnation) -> Option<Arc<Vec<u8>>> {
+    pub(crate) fn file_findings(&self, project: &RepositoryIncarnation) -> Option<Arc<Vec<u8>>> {
         self.file_findings.get(project)
     }
 
-    pub(super) fn keep_file_findings(&self, project: &RepositoryIncarnation, learned: Vec<u8>) {
+    pub(crate) fn keep_file_findings(&self, project: &RepositoryIncarnation, learned: Vec<u8>) {
         if learned.len() <= MAX_FILE_MEMORY_BYTES {
             let bytes = learned.capacity();
             self.file_findings
@@ -63,6 +63,16 @@ impl DependencyCache {
 
     pub(super) fn forget_unused_file_findings(&self) {
         self.file_findings.expire(UNUSED_FILE_FINDINGS_LIFETIME);
+    }
+
+    pub(super) async fn forget_deleted(&self, state: &AppState) {
+        for project in self.file_findings.keys() {
+            if let Ok(found) = state.repository_incarnation(project.repository_id()).await
+                && found.as_ref() != Some(&project)
+            {
+                self.forget_file_findings(&project);
+            }
+        }
     }
 
     pub(super) fn graph(&self, key: &DependencyGraphCacheKey) -> Option<Arc<DependencyGraph>> {
