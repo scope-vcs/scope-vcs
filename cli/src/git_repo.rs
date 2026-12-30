@@ -58,7 +58,69 @@ pub(crate) fn discover_git_repo(command_name: &str) -> anyhow::Result<GitRepo> {
     })
 }
 
+fn joined_answers<const N: usize>(cwd: &Path, questions: &[&str]) -> Option<[String; N]> {
+    let output = Command::new("git")
+        .current_dir(cwd)
+        .env("LC_ALL", "C")
+        .arg("rev-parse")
+        .args(questions)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    let answers = String::from_utf8(output.stdout).ok()?;
+    let answers = answers.lines().map(str::to_string).collect::<Vec<_>>();
+    answers
+        .try_into()
+        .ok()
+        .filter(|answers: &[String; N]| answers.iter().all(|answer| !answer.is_empty()))
+}
+
+pub(crate) struct OpenBranch {
+    pub repo: GitRepo,
+    pub branch: String,
+    pub head: String,
+}
+
+pub(crate) fn open_branch() -> Option<OpenBranch> {
+    let [root, head, reference] = joined_answers(
+        &env::current_dir().ok()?,
+        &["--show-toplevel", "HEAD", "--symbolic-full-name", "HEAD"],
+    )?;
+    Some(OpenBranch {
+        repo: GitRepo {
+            root: PathBuf::from(root),
+        },
+        branch: reference.strip_prefix("refs/heads/")?.to_string(),
+        head,
+    })
+}
+
+pub(crate) fn branch_and_head(repo: &GitRepo) -> anyhow::Result<(String, String)> {
+    let joined = joined_answers(&repo.root, &["HEAD", "--symbolic-full-name", "HEAD"]);
+    if let Some([head, reference]) = joined
+        && let Some(branch) = reference.strip_prefix("refs/heads/")
+    {
+        return Ok((branch.to_string(), head));
+    }
+    Ok((current_branch(repo)?, head_oid(repo)?))
+}
+
+pub(crate) fn open_commit(command_name: &str) -> anyhow::Result<(GitRepo, String)> {
+    let cwd = env::current_dir().context("inspect current directory")?;
+    if let Some([root, head]) = joined_answers(&cwd, &["--show-toplevel", "HEAD"]) {
+        let root = PathBuf::from(root);
+        return Ok((GitRepo { root }, head));
+    }
+    let repo = ensure_git_repo_ready_separately(command_name)?;
+    let head = head_oid(&repo)?;
+    Ok((repo, head))
+}
+
 pub(crate) fn ensure_git_repo_ready(command_name: &str) -> anyhow::Result<GitRepo> {
+    open_commit(command_name).map(|(repo, _)| repo)
+}
+
+fn ensure_git_repo_ready_separately(command_name: &str) -> anyhow::Result<GitRepo> {
     let repo = discover_git_repo(command_name)?;
     if !git_repo_has_head(&repo) {
         return Err(crate::error::CliError::usage(format!(

@@ -18,7 +18,7 @@ pub(super) fn push(
     no_review: bool,
 ) -> anyhow::Result<()> {
     progress.set_stage("Verifying login…")?;
-    let client = http_client()?;
+    let client = http_client(api_url)?;
     let session = session_from_cache_or_browser_with_progress(&client, api_url, &progress)?;
     progress.set_stage("Loading repository access…")?;
     let api = session.api();

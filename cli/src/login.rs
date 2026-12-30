@@ -69,7 +69,7 @@ pub fn login(
     exchange_file: Option<&Path>,
 ) -> anyhow::Result<()> {
     let api_url = api_url()?;
-    let client = http_client()?;
+    let client = http_client(&api_url)?;
     let exchange_token = match exchange {
         Some(token) => Some(token),
         None => exchange_file.map(read_private_exchange_token).transpose()?,
@@ -110,7 +110,7 @@ fn read_private_exchange_token(path: &Path) -> anyhow::Result<String> {
 
 pub fn logout() -> anyhow::Result<()> {
     let api_url = api_url()?;
-    let client = http_client()?;
+    let client = http_client(&api_url)?;
     let credentials = StoredCliSession::open(&client, &api_url);
     if !credentials.holds_token()? {
         return crate::execution::emit(
@@ -137,7 +137,7 @@ pub fn logout() -> anyhow::Result<()> {
 
 pub fn whoami() -> anyhow::Result<()> {
     let api_url = api_url()?;
-    let client = http_client()?;
+    let client = http_client(&api_url)?;
     let Some(session) = cached_cli_session(&client, &api_url)? else {
         return Err(CliError::authentication("not signed in; run scope login").into());
     };

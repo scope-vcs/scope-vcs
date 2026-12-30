@@ -18,7 +18,7 @@ pub(super) fn run(remote: Option<&str>, before: Option<&str>) -> Result<()> {
         .transpose()?;
     let api_url = api_url()?;
     let target = crate::context::resolve_repository(checkout.as_ref(), &api_url, remote)?;
-    let client = http_client()?;
+    let client = http_client(&api_url)?;
     let session = session_from_cache_or_browser(&client, &api_url)?;
     let api = session.api();
     let views = repository_views(&api::get_repo(api, &target.owner, &target.repo)?)?;

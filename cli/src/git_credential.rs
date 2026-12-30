@@ -25,8 +25,10 @@ fn write_git_credential_response(
     reader: impl BufRead,
     writer: impl Write,
 ) -> anyhow::Result<()> {
-    let configured_api_url = api_url()?;
-    let open_session = || anyhow::Ok(StoredCliSession::open(&http_client()?, &configured_api_url));
+    let open_session = || {
+        let api_url = api_url()?;
+        anyhow::Ok(StoredCliSession::open(&http_client(&api_url)?, &api_url))
+    };
     write_git_credential_response_with(
         operation,
         reader,
