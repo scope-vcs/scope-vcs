@@ -1,5 +1,6 @@
 import type { RepoViews } from '../../api/repo-views'
 import type { RepositoryDependencyGapResponse, ViewId, ZoneId } from '../../api/types.generated'
+import { LongList } from '../../components/long-list'
 import { NavigationSearch } from '../../components/navigation-search'
 import { Badge } from '../../components/ui/badge'
 import { Button } from '../../components/ui/button'
@@ -580,21 +581,23 @@ export function CoverageGapsDialogBody({
           No gaps match “{query.trim()}”.
         </p>
       ) : (
-        <ul aria-label="Dependency coverage gaps" className="divide-y divide-border border-t border-border">
-          {visible.map((gap) => (
-            <li
-              className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 py-2 text-xs"
-              key={`${gap.path}\0${gap.reason}`}
-            >
+        <LongList
+          className="border-t border-border [--row-height:2.8rem]"
+          label="Dependency coverage gaps"
+          rowClassName="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 py-2 text-xs"
+          rowKey={(gap) => `${gap.path}\0${gap.reason}`}
+          rows={visible}
+          renderRow={(gap) => (
+            <>
               {gap.path === '.' ? (
                 <span className="font-medium text-foreground">Repository</span>
               ) : (
                 <DependencyFilePathButton className="text-foreground" onSelectFilePath={onSelectFilePath} path={gap.path} />
               )}
               <span className="text-muted-foreground [overflow-wrap:anywhere]">{gap.reason}</span>
-            </li>
-          ))}
-        </ul>
+            </>
+          )}
+        />
       )}
     </>
   )
