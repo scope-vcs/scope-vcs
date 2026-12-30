@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
+import * as storage from '../../../lib/session-storage'
 import {
   activateRequestAttachmentDraftScope,
   addRequestAttachmentDraftFiles,
@@ -12,6 +13,7 @@ import {
   requestAttachmentMarkdownReference,
   registerRequestAttachmentDraftUploadCanceller,
   resetRequestAttachmentDraftManager,
+  seedRequestAttachmentDraft,
   setRequestAttachmentDraftText,
   subscribeRequestAttachmentDraft,
 } from './request-attachment-drafts'
@@ -19,20 +21,27 @@ import '../../../lib/page-state-test-fixtures'
 
 test.beforeEach(resetRequestAttachmentDraftManager)
 
+function useSessionStorage(t: TestContext) {
+  t.mock.method(storage, 'browserSessionStorage', () => sessionStorage)
+  t.after(() => sessionStorage.clear())
+}
+
 test('drafts survive reopen and remain isolated by viewer, access, request, and target', () => {
   const base = {
     accessScope: 'maintainer-private',
     repoId: 'repo',
     requestId: 'request',
-    target: 'discussion' as const,
+    target: 'reply:original' as const,
     viewerId: 'ravi',
   }
   const key = requestAttachmentDraftKey(base)
+  seedRequestAttachmentDraft(key, '')
   setRequestAttachmentDraftText(key, 'kept across route mounts')
 
   for (let i = 0; i < 20; i++) {
-    const other = requestAttachmentDraftKey({ ...base, requestId: `other-${i}` })
+    const other = requestAttachmentDraftKey({ ...base, target: `reply:${i}` })
     const leave = subscribeRequestAttachmentDraft(other, () => {})
+    seedRequestAttachmentDraft(other, '')
     leave()
   }
 
@@ -43,8 +52,25 @@ test('drafts survive reopen and remain isolated by viewer, access, request, and 
   assert.equal(readRequestAttachmentDraft(requestAttachmentDraftKey({ ...base, target: 'reply:one' })).text, '')
 })
 
-test('an uploaded file keeps its stable markdown reference until the draft is cleared', () => {
+test('reloading keeps an intentional deletion but not an untouched description', (t) => {
+  useSessionStorage(t)
+  seedRequestAttachmentDraft('description', 'Original')
+  resetRequestAttachmentDraftManager()
+  seedRequestAttachmentDraft('description', 'Published edit')
+  setRequestAttachmentDraftText('description', '')
+  resetRequestAttachmentDraftManager()
+  seedRequestAttachmentDraft('description', 'Published edit')
+
+  const draft = readRequestAttachmentDraft('description')
+  assert.equal(draft.baseText, 'Published edit')
+  assert.equal(draft.text, '')
+})
+
+test('an uploaded file survives eviction and reload until the draft is cleared', (t) => {
+  useSessionStorage(t)
   const key = 'draft'
+  const leave = subscribeRequestAttachmentDraft(key, () => {})
+  seedRequestAttachmentDraft(key, '')
   const [attachment] = addRequestAttachmentDraftFiles(
     key,
     [new File(['image'], 'screen.png', { type: 'image/png' })],
@@ -55,15 +81,21 @@ test('an uploaded file keeps its stable markdown reference until the draft is cl
     progress: 1,
     status: 'uploaded',
   })
+  leave()
+  for (let i = 0; i < 20; i++) setRequestAttachmentDraftText(`reply:${i}`, 'another draft')
 
+  assert.equal(readRequestAttachmentDraft(key).attachments[0]?.file, null)
+  resetRequestAttachmentDraftManager()
   assert.equal(readRequestAttachmentDraft(key).attachments[0]?.attachmentId, 'attachment / one')
   assert.equal(requestAttachmentMarkdownReference('attachment / one'), '/request-attachments/attachment%20%2F%20one')
 
   clearRequestAttachmentDraft(key)
+  resetRequestAttachmentDraftManager()
   assert.deepEqual(readRequestAttachmentDraft(key), { attachments: [], baseText: null, initialized: false, pending: false, submission: null, text: '' })
 })
 
-test('an access change clears only that repository draft and cancels its upload', () => {
+test('an access change clears only that repository draft and cancels its upload', (t) => {
+  useSessionStorage(t)
   const oldScope = {
     accessScope: 'old-private', repoId: 'repo-one', requestId: 'request', target: 'discussion' as const, viewerId: 'viewer',
   }
@@ -83,6 +115,8 @@ test('an access change clears only that repository draft and cancels its upload'
     })
 
     assert.deepEqual(canceled, [oldKey])
+    assert.equal(readRequestAttachmentDraft(oldKey).text, '')
+    resetRequestAttachmentDraftManager()
     assert.equal(readRequestAttachmentDraft(oldKey).text, '')
     assert.equal(readRequestAttachmentDraft(otherKey).text, 'other repository draft')
   } finally {
