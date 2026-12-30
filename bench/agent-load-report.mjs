@@ -11,7 +11,7 @@ export function latencySummary(samples) {
   return {
     operations: samples.length,
     ok: succeeded.length,
-    errorRate: round((samples.length - succeeded.length) / Math.max(1, samples.length)),
+    errorRate: (samples.length - succeeded.length) / Math.max(1, samples.length),
     p50: percentile(latencies, 0.5),
     p95: percentile(latencies, 0.95),
     p99: percentile(latencies, 0.99),

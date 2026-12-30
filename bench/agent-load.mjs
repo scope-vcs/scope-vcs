@@ -286,25 +286,28 @@ async function runPushStages(context, repository, agents, report) {
   }
 }
 
+export async function submitForMerge(agents, concurrency, preparation, submit) {
+  const started = performance.now();
+  try {
+    const ready = await mapConcurrent(agents, concurrency, async ({ index, requestId }) => {
+      const { request } = await submit(requestId);
+      return { index, requestId, headOid: request.change.head_oid };
+    });
+    preparation.submitted = ready.length;
+    return ready;
+  } catch (error) {
+    preparation.submitError = message(error).slice(0, 300);
+    throw error;
+  } finally {
+    preparation.submitMs = Math.round(performance.now() - started);
+  }
+}
+
 async function runMergeStages(context, repository, agents, report) {
   const { config } = context;
-  const submitStarted = performance.now();
-  const ready = [];
-  await mapConcurrent(agents, config.prepConcurrency, async (agent) => {
-    try {
-      const submitted = await api(config, `${repository.apiPath}/requests/${agent.requestId}/submit`, { method: 'POST', body: {} });
-      agent.headOid = submitted.request.change.head_oid;
-      ready.push(agent);
-    } catch (error) {
-      console.log(`submit failed for ${agent.name}: ${message(error).slice(0, 200)}`);
-    }
-  });
-  report.preparation = {
-    ...report.preparation,
-    submitted: ready.length, submitMs: Math.round(performance.now() - submitStarted),
-  };
+  const ready = await submitForMerge(agents, config.prepConcurrency, report.preparation, (requestId) =>
+    api(config, `${repository.apiPath}/requests/${requestId}/submit`, { method: 'POST', body: {} }));
   console.log(`submitted ${ready.length} requests in ${report.preparation.submitMs} ms`);
-  ready.sort((left, right) => left.index - right.index);
   let cursor = 0;
   for (const concurrency of config.stages) {
     if (context.interrupted) break;
