@@ -244,9 +244,9 @@ pub(super) async fn drop_unreferenced_objects(
                RETURNING object.object_id
              ),
              unpinned AS (
-               DELETE FROM scope_vcs_request_objects requested USING dropped
+               DELETE FROM scope_vcs_request_objects requested
                WHERE requested.repo_id = $1 AND requested.zone_id = $2
-                 AND requested.object_id = dropped.object_id
+                 AND requested.object_id = ANY(ARRAY(SELECT object_id FROM dropped))
              )
              SELECT count(*) AS dropped FROM dropped",
             vec![
