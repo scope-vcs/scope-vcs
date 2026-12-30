@@ -23,7 +23,8 @@ const MAX_SEALED_SLABS: usize = 4096;
 const LARGEST_CACHED_SLAB_BYTES: usize = 32 * 1024 * 1024;
 pub(super) const MAX_BUCKET_READS: usize = 8;
 const MAX_UNPACKING: usize = 8;
-const UNUSED_SLAB_LIFETIME: Duration = Duration::from_secs(60 * 60);
+const UNUSED_SLAB_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
+const UNUSED_SLAB_SWEEP_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const DOWNLOAD_JOIN_WINDOW: Duration = Duration::from_secs(5);
 
 type Blobs = BTreeMap<ObjectId, Vec<u8>>;
@@ -128,7 +129,7 @@ impl SlabReads {
 
 async fn sweep(reads: Weak<SlabReads>) {
     loop {
-        tokio::time::sleep(UNUSED_SLAB_LIFETIME / 12).await;
+        tokio::time::sleep(UNUSED_SLAB_SWEEP_INTERVAL).await;
         if !reads
             .upgrade()
             .is_some_and(|reads| reads.expire(UNUSED_SLAB_LIFETIME))
