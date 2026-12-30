@@ -515,9 +515,9 @@ pub(super) async fn prepare(
     repo: &NativeRepo,
     (wanted, names): (BTreeMap<ObjectId, u64>, Names),
     (used, deadline): (Instant, Instant),
-) -> Result<(), ApiError> {
+) -> Result<BTreeMap<ObjectId, String>, ApiError> {
     if wanted.is_empty() || state.blob_packs.max_bytes == 0 {
-        return Ok(());
+        return Ok(BTreeMap::new());
     }
     let wanted = (wanted, true);
     let mut packs = filled(state, repo, Arc::default(), wanted, Some(deadline)).await?;
@@ -526,13 +526,14 @@ pub(super) async fn prepare(
         let combined = combined(state, &packs, names, timeout).await;
         packs = combined.map_or(packs, Arc::new);
     }
+    let oids = packs.oids.clone();
     let Some(sealed) = SealedPacks::seal(&packs).await? else {
-        return Ok(());
+        return Ok(oids);
     };
     let scope = Scope::main(repo);
     opened(state, &scope);
     state.blob_packs.keep_sealed(&scope, sealed, used);
-    Ok(())
+    Ok(oids)
 }
 
 async fn filled(

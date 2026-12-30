@@ -162,6 +162,7 @@ fn restarted(state: &AppState) -> AppState {
     let mut state = state.clone();
     state.blob_packs = Arc::new(crate::vcs::BlobPacks::new(u64::MAX));
     state.slab_reads = Arc::new(crate::vcs::SlabReads::new(false));
+    state.main_trees = Arc::default();
     state
 }
 
@@ -191,6 +192,16 @@ async fn a_release_prepares_recent_repositories_once_and_leaves_only_encrypted_f
     idle.clone_ok("private", Some(&owner), "prepared").await;
     idle.ok("prepared", None, &["fsck", "--full", "--strict"])
         .await;
+
+    let released = restarted(old);
+    assert_eq!(released.prepare_for_release("pushed", limit).await, 1);
+    let direct = ViewRepo::serve(Native::of(released)).await;
+    let direct = direct.without_repositories().await;
+    let first = [("first", "after the release\n")];
+    idle.commit("prepared", &first, "First").await;
+    let to_main = "HEAD:refs/heads/main";
+    let push = ["push", "--quiet", &direct.url("private"), to_main];
+    idle.ok("prepared", Some(&owner), &push).await;
 
     let released = restarted(old);
     assert_eq!(released.prepare_for_release("second", limit).await, 1);

@@ -76,7 +76,7 @@ async fn request_push(
         None => &request.change()?.base,
     };
     let RequestBase::Main { review_base_oid } = base else {
-        return Ok(None);
+        return Ok(git_export::through_git("stacked request"));
     };
     let viewer = (&pusher.access, Some(pusher.user_id.as_str()));
     let refs = RequestRefs::Named(BTreeSet::from([branch.to_string()]));

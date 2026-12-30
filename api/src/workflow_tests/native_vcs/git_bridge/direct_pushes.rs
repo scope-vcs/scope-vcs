@@ -188,6 +188,33 @@ impl ViewRepo {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn small_changes_to_large_files_build_no_repository() {
+    let bridge = ViewRepo::serve(native().await).await;
+    let owner = owner();
+    let native = &bridge.native;
+    let [edited, moved] = [5, 6].map(|seed| slabs::large(3 * 512 * 1024, seed));
+    let files = [("/edited", &edited[..]), ("/moved", &moved[..])];
+    native.push_files("private", &owner, &files).await;
+    bridge.clone_ok("private", Some(&owner), "writer").await;
+    let direct = bridge.without_repositories().await;
+    let whole = ("writer", owner.as_str(), "private");
+
+    let writer = bridge.dir("writer");
+    fs::write(writer.join("edited"), &edited[..100 * 1024]).unwrap();
+    bridge.staged("writer", "Shorten").await;
+    bridge.lands_on(&direct, whole, TO_MAIN).await;
+
+    native.start_request_id(&owner, "draft", "private").await;
+    fs::rename(writer.join("moved"), writer.join("renamed")).unwrap();
+    bridge.staged("writer", "Rename").await;
+    bridge.lands_on(&direct, whole, TO_DRAFT).await;
+    bridge.commit("writer", &[("small", "1\n")], "Small").await;
+    bridge.lands_on(&direct, whole, TO_DRAFT).await;
+    let listed = bridge.listed(Some(&owner), "private").await;
+    assert_eq!(listed, bridge.rebuilt(Some(&owner), "private").await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn uploads_git_refuses_are_refused_alike_and_never_read_directly() {
     let bridge = ViewRepo::serve(native().await).await;
     let (owner, member) = (owner(), member());
