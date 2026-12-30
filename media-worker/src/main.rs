@@ -230,6 +230,11 @@ async fn codec_self_test(fixture_dir: &Path) -> anyhow::Result<()> {
             MediaKind::Photo,
             codec::CodecFailureKind::DeclaredKindMismatch,
         ),
+        (
+            "fixture-several.heic",
+            MediaKind::Photo,
+            codec::CodecFailureKind::UnsupportedMedia,
+        ),
     ];
     for (name, declared_kind, expected) in rejections {
         let work = output_root.join(format!("rejected-{name}"));
@@ -248,7 +253,7 @@ async fn codec_self_test(fixture_dir: &Path) -> anyhow::Result<()> {
         serde_json::json!({
             "capabilities": capabilities,
             "fixtures": cases.len(),
-            "invalid_fixtures": 4,
+            "invalid_fixtures": 5,
             "output": output_root,
         })
     );
