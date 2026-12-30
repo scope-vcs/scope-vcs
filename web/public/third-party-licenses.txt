@@ -387,6 +387,16 @@ Repository: {"type": "git", "url": "git+https://github.com/jridgewell/sourcemaps
 LICENSE: text 928e59141142e3b9b68a2403e490c6a73ac90833066c5d6f876e2de108e06865
 
 ==============================================================================
+@jridgewell/sourcemap-codec 1.6.0
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/@jridgewell/sourcemap-codec/-/sourcemap-codec-1.6.0.tgz
+
+Published author metadata: "Justin Ridgewell <justin@ridgewell.name>"
+Repository: {"type": "git", "url": "git+https://github.com/jridgewell/sourcemaps.git", "directory": "packages/sourcemap-codec"}
+LICENSE: text 928e59141142e3b9b68a2403e490c6a73ac90833066c5d6f876e2de108e06865
+
+==============================================================================
 @jridgewell/trace-mapping 0.3.31
 Declared license: MIT
 Selected license: MIT
@@ -1498,109 +1508,109 @@ Repository: {"url": "https://github.com/StableLib/stablelib"}
 LICENSE: text fe1812441c6de74fd7af755c4d2fda909f9024716e2db9033a3c5127d6c1d48d
 
 ==============================================================================
-@tailwindcss/node 4.3.3
+@tailwindcss/node 4.3.5
 Declared license: MIT
 Selected license: MIT
-Source: https://registry.npmjs.org/@tailwindcss/node/-/node-4.3.3.tgz
+Source: https://registry.npmjs.org/@tailwindcss/node/-/node-4.3.5.tgz
 
 Repository: {"type": "git", "url": "https://github.com/tailwindlabs/tailwindcss.git", "directory": "packages/@tailwindcss-node"}
 LICENSE: text fdd854c84f367147ac4376837dee5002b0d2db39e8effed810ebc48f9bb70318
 
 ==============================================================================
-@tailwindcss/oxide 4.3.3
+@tailwindcss/oxide 4.3.5
 Declared license: MIT
 Selected license: MIT
-Source: https://registry.npmjs.org/@tailwindcss/oxide/-/oxide-4.3.3.tgz
+Source: https://registry.npmjs.org/@tailwindcss/oxide/-/oxide-4.3.5.tgz
 
 Repository: {"type": "git", "url": "git+https://github.com/tailwindlabs/tailwindcss.git", "directory": "crates/node"}
 LICENSE: text fdd854c84f367147ac4376837dee5002b0d2db39e8effed810ebc48f9bb70318
 
 ==============================================================================
-@tailwindcss/oxide-android-arm64 4.3.3
+@tailwindcss/oxide-android-arm64 4.3.5
 Declared license: MIT
 Selected license: MIT
-Source: https://registry.npmjs.org/@tailwindcss/oxide-android-arm64/-/oxide-android-arm64-4.3.3.tgz
+Source: https://registry.npmjs.org/@tailwindcss/oxide-android-arm64/-/oxide-android-arm64-4.3.5.tgz
 
 Repository: {"type": "git", "url": "git+https://github.com/tailwindlabs/tailwindcss.git", "directory": "crates/node/npm/android-arm64"}
 LICENSE: text fdd854c84f367147ac4376837dee5002b0d2db39e8effed810ebc48f9bb70318
 
 ==============================================================================
-@tailwindcss/oxide-darwin-arm64 4.3.3
+@tailwindcss/oxide-darwin-arm64 4.3.5
 Declared license: MIT
 Selected license: MIT
-Source: https://registry.npmjs.org/@tailwindcss/oxide-darwin-arm64/-/oxide-darwin-arm64-4.3.3.tgz
+Source: https://registry.npmjs.org/@tailwindcss/oxide-darwin-arm64/-/oxide-darwin-arm64-4.3.5.tgz
 
 Repository: {"type": "git", "url": "git+https://github.com/tailwindlabs/tailwindcss.git", "directory": "crates/node/npm/darwin-arm64"}
 LICENSE: text fdd854c84f367147ac4376837dee5002b0d2db39e8effed810ebc48f9bb70318
 
 ==============================================================================
-@tailwindcss/oxide-darwin-x64 4.3.3
+@tailwindcss/oxide-darwin-x64 4.3.5
 Declared license: MIT
 Selected license: MIT
-Source: https://registry.npmjs.org/@tailwindcss/oxide-darwin-x64/-/oxide-darwin-x64-4.3.3.tgz
+Source: https://registry.npmjs.org/@tailwindcss/oxide-darwin-x64/-/oxide-darwin-x64-4.3.5.tgz
 
 Repository: {"type": "git", "url": "git+https://github.com/tailwindlabs/tailwindcss.git", "directory": "crates/node/npm/darwin-x64"}
 LICENSE: text fdd854c84f367147ac4376837dee5002b0d2db39e8effed810ebc48f9bb70318
 
 ==============================================================================
-@tailwindcss/oxide-freebsd-x64 4.3.3
+@tailwindcss/oxide-freebsd-x64 4.3.5
 Declared license: MIT
 Selected license: MIT
-Source: https://registry.npmjs.org/@tailwindcss/oxide-freebsd-x64/-/oxide-freebsd-x64-4.3.3.tgz
+Source: https://registry.npmjs.org/@tailwindcss/oxide-freebsd-x64/-/oxide-freebsd-x64-4.3.5.tgz
 
 Repository: {"type": "git", "url": "git+https://github.com/tailwindlabs/tailwindcss.git", "directory": "crates/node/npm/freebsd-x64"}
 LICENSE: text fdd854c84f367147ac4376837dee5002b0d2db39e8effed810ebc48f9bb70318
 
 ==============================================================================
-@tailwindcss/oxide-linux-arm-gnueabihf 4.3.3
+@tailwindcss/oxide-linux-arm-gnueabihf 4.3.5
 Declared license: MIT
 Selected license: MIT
-Source: https://registry.npmjs.org/@tailwindcss/oxide-linux-arm-gnueabihf/-/oxide-linux-arm-gnueabihf-4.3.3.tgz
+Source: https://registry.npmjs.org/@tailwindcss/oxide-linux-arm-gnueabihf/-/oxide-linux-arm-gnueabihf-4.3.5.tgz
 
 Repository: {"type": "git", "url": "git+https://github.com/tailwindlabs/tailwindcss.git", "directory": "crates/node/npm/linux-arm-gnueabihf"}
 LICENSE: text fdd854c84f367147ac4376837dee5002b0d2db39e8effed810ebc48f9bb70318
 
 ==============================================================================
-@tailwindcss/oxide-linux-arm64-gnu 4.3.3
+@tailwindcss/oxide-linux-arm64-gnu 4.3.5
 Declared license: MIT
 Selected license: MIT
-Source: https://registry.npmjs.org/@tailwindcss/oxide-linux-arm64-gnu/-/oxide-linux-arm64-gnu-4.3.3.tgz
+Source: https://registry.npmjs.org/@tailwindcss/oxide-linux-arm64-gnu/-/oxide-linux-arm64-gnu-4.3.5.tgz
 
 Repository: {"type": "git", "url": "git+https://github.com/tailwindlabs/tailwindcss.git", "directory": "crates/node/npm/linux-arm64-gnu"}
 LICENSE: text fdd854c84f367147ac4376837dee5002b0d2db39e8effed810ebc48f9bb70318
 
 ==============================================================================
-@tailwindcss/oxide-linux-arm64-musl 4.3.3
+@tailwindcss/oxide-linux-arm64-musl 4.3.5
 Declared license: MIT
 Selected license: MIT
-Source: https://registry.npmjs.org/@tailwindcss/oxide-linux-arm64-musl/-/oxide-linux-arm64-musl-4.3.3.tgz
+Source: https://registry.npmjs.org/@tailwindcss/oxide-linux-arm64-musl/-/oxide-linux-arm64-musl-4.3.5.tgz
 
 Repository: {"type": "git", "url": "git+https://github.com/tailwindlabs/tailwindcss.git", "directory": "crates/node/npm/linux-arm64-musl"}
 LICENSE: text fdd854c84f367147ac4376837dee5002b0d2db39e8effed810ebc48f9bb70318
 
 ==============================================================================
-@tailwindcss/oxide-linux-x64-gnu 4.3.3
+@tailwindcss/oxide-linux-x64-gnu 4.3.5
 Declared license: MIT
 Selected license: MIT
-Source: https://registry.npmjs.org/@tailwindcss/oxide-linux-x64-gnu/-/oxide-linux-x64-gnu-4.3.3.tgz
+Source: https://registry.npmjs.org/@tailwindcss/oxide-linux-x64-gnu/-/oxide-linux-x64-gnu-4.3.5.tgz
 
 Repository: {"type": "git", "url": "git+https://github.com/tailwindlabs/tailwindcss.git", "directory": "crates/node/npm/linux-x64-gnu"}
 LICENSE: text fdd854c84f367147ac4376837dee5002b0d2db39e8effed810ebc48f9bb70318
 
 ==============================================================================
-@tailwindcss/oxide-linux-x64-musl 4.3.3
+@tailwindcss/oxide-linux-x64-musl 4.3.5
 Declared license: MIT
 Selected license: MIT
-Source: https://registry.npmjs.org/@tailwindcss/oxide-linux-x64-musl/-/oxide-linux-x64-musl-4.3.3.tgz
+Source: https://registry.npmjs.org/@tailwindcss/oxide-linux-x64-musl/-/oxide-linux-x64-musl-4.3.5.tgz
 
 Repository: {"type": "git", "url": "git+https://github.com/tailwindlabs/tailwindcss.git", "directory": "crates/node/npm/linux-x64-musl"}
 LICENSE: text fdd854c84f367147ac4376837dee5002b0d2db39e8effed810ebc48f9bb70318
 
 ==============================================================================
-@tailwindcss/oxide-wasm32-wasi 4.3.3
+@tailwindcss/oxide-wasm32-wasi 4.3.5
 Declared license: MIT
 Selected license: MIT
-Source: https://registry.npmjs.org/@tailwindcss/oxide-wasm32-wasi/-/oxide-wasm32-wasi-4.3.3.tgz
+Source: https://registry.npmjs.org/@tailwindcss/oxide-wasm32-wasi/-/oxide-wasm32-wasi-4.3.5.tgz
 
 Repository: {"type": "git", "url": "git+https://github.com/tailwindlabs/tailwindcss.git", "directory": "crates/node"}
 Published native package declares MIT. Retain the exact-version parent project license text alongside any bundled dependency notices.
@@ -1612,28 +1622,28 @@ node_modules/tslib/LICENSE.txt: text 0e8d2550baea17eb3072c4f919b36fbf9852bb49dba
 LICENSE: text fdd854c84f367147ac4376837dee5002b0d2db39e8effed810ebc48f9bb70318
 
 ==============================================================================
-@tailwindcss/oxide-win32-arm64-msvc 4.3.3
+@tailwindcss/oxide-win32-arm64-msvc 4.3.5
 Declared license: MIT
 Selected license: MIT
-Source: https://registry.npmjs.org/@tailwindcss/oxide-win32-arm64-msvc/-/oxide-win32-arm64-msvc-4.3.3.tgz
+Source: https://registry.npmjs.org/@tailwindcss/oxide-win32-arm64-msvc/-/oxide-win32-arm64-msvc-4.3.5.tgz
 
 Repository: {"type": "git", "url": "git+https://github.com/tailwindlabs/tailwindcss.git", "directory": "crates/node/npm/win32-arm64-msvc"}
 LICENSE: text fdd854c84f367147ac4376837dee5002b0d2db39e8effed810ebc48f9bb70318
 
 ==============================================================================
-@tailwindcss/oxide-win32-x64-msvc 4.3.3
+@tailwindcss/oxide-win32-x64-msvc 4.3.5
 Declared license: MIT
 Selected license: MIT
-Source: https://registry.npmjs.org/@tailwindcss/oxide-win32-x64-msvc/-/oxide-win32-x64-msvc-4.3.3.tgz
+Source: https://registry.npmjs.org/@tailwindcss/oxide-win32-x64-msvc/-/oxide-win32-x64-msvc-4.3.5.tgz
 
 Repository: {"type": "git", "url": "git+https://github.com/tailwindlabs/tailwindcss.git", "directory": "crates/node/npm/win32-x64-msvc"}
 LICENSE: text fdd854c84f367147ac4376837dee5002b0d2db39e8effed810ebc48f9bb70318
 
 ==============================================================================
-@tailwindcss/vite 4.3.3
+@tailwindcss/vite 4.3.5
 Declared license: MIT
 Selected license: MIT
-Source: https://registry.npmjs.org/@tailwindcss/vite/-/vite-4.3.3.tgz
+Source: https://registry.npmjs.org/@tailwindcss/vite/-/vite-4.3.5.tgz
 
 Repository: {"type": "git", "url": "https://github.com/tailwindlabs/tailwindcss.git", "directory": "packages/@tailwindcss-vite"}
 LICENSE: text fdd854c84f367147ac4376837dee5002b0d2db39e8effed810ebc48f9bb70318
@@ -3469,28 +3479,10 @@ Repository: {"type": "git", "url": "git+https://github.com/json5/json5.git"}
 LICENSE.md: text 5b43c9cb06b2f11a0a141c88a9f2852452240d208bfcd5d00d67c2e8e2e4f480
 
 ==============================================================================
-lightningcss 1.32.0
-Declared license: MPL-2.0
-Selected license: MPL-2.0
-Source: https://registry.npmjs.org/lightningcss/-/lightningcss-1.32.0.tgz
-
-Repository: {"type": "git", "url": "https://github.com/parcel-bundler/lightningcss.git"}
-LICENSE: text 5c8fb0796b67b431098fdf9e9a5f6467350bce1fe83d7de82ec90c7526ead20d
-
-==============================================================================
 lightningcss 1.33.0
 Declared license: MPL-2.0
 Selected license: MPL-2.0
 Source: https://registry.npmjs.org/lightningcss/-/lightningcss-1.33.0.tgz
-
-Repository: {"type": "git", "url": "https://github.com/parcel-bundler/lightningcss.git"}
-LICENSE: text 5c8fb0796b67b431098fdf9e9a5f6467350bce1fe83d7de82ec90c7526ead20d
-
-==============================================================================
-lightningcss-android-arm64 1.32.0
-Declared license: MPL-2.0
-Selected license: MPL-2.0
-Source: https://registry.npmjs.org/lightningcss-android-arm64/-/lightningcss-android-arm64-1.32.0.tgz
 
 Repository: {"type": "git", "url": "https://github.com/parcel-bundler/lightningcss.git"}
 LICENSE: text 5c8fb0796b67b431098fdf9e9a5f6467350bce1fe83d7de82ec90c7526ead20d
@@ -3505,28 +3497,10 @@ Repository: {"type": "git", "url": "https://github.com/parcel-bundler/lightningc
 LICENSE: text 5c8fb0796b67b431098fdf9e9a5f6467350bce1fe83d7de82ec90c7526ead20d
 
 ==============================================================================
-lightningcss-darwin-arm64 1.32.0
-Declared license: MPL-2.0
-Selected license: MPL-2.0
-Source: https://registry.npmjs.org/lightningcss-darwin-arm64/-/lightningcss-darwin-arm64-1.32.0.tgz
-
-Repository: {"type": "git", "url": "https://github.com/parcel-bundler/lightningcss.git"}
-LICENSE: text 5c8fb0796b67b431098fdf9e9a5f6467350bce1fe83d7de82ec90c7526ead20d
-
-==============================================================================
 lightningcss-darwin-arm64 1.33.0
 Declared license: MPL-2.0
 Selected license: MPL-2.0
 Source: https://registry.npmjs.org/lightningcss-darwin-arm64/-/lightningcss-darwin-arm64-1.33.0.tgz
-
-Repository: {"type": "git", "url": "https://github.com/parcel-bundler/lightningcss.git"}
-LICENSE: text 5c8fb0796b67b431098fdf9e9a5f6467350bce1fe83d7de82ec90c7526ead20d
-
-==============================================================================
-lightningcss-darwin-x64 1.32.0
-Declared license: MPL-2.0
-Selected license: MPL-2.0
-Source: https://registry.npmjs.org/lightningcss-darwin-x64/-/lightningcss-darwin-x64-1.32.0.tgz
 
 Repository: {"type": "git", "url": "https://github.com/parcel-bundler/lightningcss.git"}
 LICENSE: text 5c8fb0796b67b431098fdf9e9a5f6467350bce1fe83d7de82ec90c7526ead20d
@@ -3541,28 +3515,10 @@ Repository: {"type": "git", "url": "https://github.com/parcel-bundler/lightningc
 LICENSE: text 5c8fb0796b67b431098fdf9e9a5f6467350bce1fe83d7de82ec90c7526ead20d
 
 ==============================================================================
-lightningcss-freebsd-x64 1.32.0
-Declared license: MPL-2.0
-Selected license: MPL-2.0
-Source: https://registry.npmjs.org/lightningcss-freebsd-x64/-/lightningcss-freebsd-x64-1.32.0.tgz
-
-Repository: {"type": "git", "url": "https://github.com/parcel-bundler/lightningcss.git"}
-LICENSE: text 5c8fb0796b67b431098fdf9e9a5f6467350bce1fe83d7de82ec90c7526ead20d
-
-==============================================================================
 lightningcss-freebsd-x64 1.33.0
 Declared license: MPL-2.0
 Selected license: MPL-2.0
 Source: https://registry.npmjs.org/lightningcss-freebsd-x64/-/lightningcss-freebsd-x64-1.33.0.tgz
-
-Repository: {"type": "git", "url": "https://github.com/parcel-bundler/lightningcss.git"}
-LICENSE: text 5c8fb0796b67b431098fdf9e9a5f6467350bce1fe83d7de82ec90c7526ead20d
-
-==============================================================================
-lightningcss-linux-arm-gnueabihf 1.32.0
-Declared license: MPL-2.0
-Selected license: MPL-2.0
-Source: https://registry.npmjs.org/lightningcss-linux-arm-gnueabihf/-/lightningcss-linux-arm-gnueabihf-1.32.0.tgz
 
 Repository: {"type": "git", "url": "https://github.com/parcel-bundler/lightningcss.git"}
 LICENSE: text 5c8fb0796b67b431098fdf9e9a5f6467350bce1fe83d7de82ec90c7526ead20d
@@ -3577,28 +3533,10 @@ Repository: {"type": "git", "url": "https://github.com/parcel-bundler/lightningc
 LICENSE: text 5c8fb0796b67b431098fdf9e9a5f6467350bce1fe83d7de82ec90c7526ead20d
 
 ==============================================================================
-lightningcss-linux-arm64-gnu 1.32.0
-Declared license: MPL-2.0
-Selected license: MPL-2.0
-Source: https://registry.npmjs.org/lightningcss-linux-arm64-gnu/-/lightningcss-linux-arm64-gnu-1.32.0.tgz
-
-Repository: {"type": "git", "url": "https://github.com/parcel-bundler/lightningcss.git"}
-LICENSE: text 5c8fb0796b67b431098fdf9e9a5f6467350bce1fe83d7de82ec90c7526ead20d
-
-==============================================================================
 lightningcss-linux-arm64-gnu 1.33.0
 Declared license: MPL-2.0
 Selected license: MPL-2.0
 Source: https://registry.npmjs.org/lightningcss-linux-arm64-gnu/-/lightningcss-linux-arm64-gnu-1.33.0.tgz
-
-Repository: {"type": "git", "url": "https://github.com/parcel-bundler/lightningcss.git"}
-LICENSE: text 5c8fb0796b67b431098fdf9e9a5f6467350bce1fe83d7de82ec90c7526ead20d
-
-==============================================================================
-lightningcss-linux-arm64-musl 1.32.0
-Declared license: MPL-2.0
-Selected license: MPL-2.0
-Source: https://registry.npmjs.org/lightningcss-linux-arm64-musl/-/lightningcss-linux-arm64-musl-1.32.0.tgz
 
 Repository: {"type": "git", "url": "https://github.com/parcel-bundler/lightningcss.git"}
 LICENSE: text 5c8fb0796b67b431098fdf9e9a5f6467350bce1fe83d7de82ec90c7526ead20d
@@ -3613,28 +3551,10 @@ Repository: {"type": "git", "url": "https://github.com/parcel-bundler/lightningc
 LICENSE: text 5c8fb0796b67b431098fdf9e9a5f6467350bce1fe83d7de82ec90c7526ead20d
 
 ==============================================================================
-lightningcss-linux-x64-gnu 1.32.0
-Declared license: MPL-2.0
-Selected license: MPL-2.0
-Source: https://registry.npmjs.org/lightningcss-linux-x64-gnu/-/lightningcss-linux-x64-gnu-1.32.0.tgz
-
-Repository: {"type": "git", "url": "https://github.com/parcel-bundler/lightningcss.git"}
-LICENSE: text 5c8fb0796b67b431098fdf9e9a5f6467350bce1fe83d7de82ec90c7526ead20d
-
-==============================================================================
 lightningcss-linux-x64-gnu 1.33.0
 Declared license: MPL-2.0
 Selected license: MPL-2.0
 Source: https://registry.npmjs.org/lightningcss-linux-x64-gnu/-/lightningcss-linux-x64-gnu-1.33.0.tgz
-
-Repository: {"type": "git", "url": "https://github.com/parcel-bundler/lightningcss.git"}
-LICENSE: text 5c8fb0796b67b431098fdf9e9a5f6467350bce1fe83d7de82ec90c7526ead20d
-
-==============================================================================
-lightningcss-linux-x64-musl 1.32.0
-Declared license: MPL-2.0
-Selected license: MPL-2.0
-Source: https://registry.npmjs.org/lightningcss-linux-x64-musl/-/lightningcss-linux-x64-musl-1.32.0.tgz
 
 Repository: {"type": "git", "url": "https://github.com/parcel-bundler/lightningcss.git"}
 LICENSE: text 5c8fb0796b67b431098fdf9e9a5f6467350bce1fe83d7de82ec90c7526ead20d
@@ -3649,28 +3569,10 @@ Repository: {"type": "git", "url": "https://github.com/parcel-bundler/lightningc
 LICENSE: text 5c8fb0796b67b431098fdf9e9a5f6467350bce1fe83d7de82ec90c7526ead20d
 
 ==============================================================================
-lightningcss-win32-arm64-msvc 1.32.0
-Declared license: MPL-2.0
-Selected license: MPL-2.0
-Source: https://registry.npmjs.org/lightningcss-win32-arm64-msvc/-/lightningcss-win32-arm64-msvc-1.32.0.tgz
-
-Repository: {"type": "git", "url": "https://github.com/parcel-bundler/lightningcss.git"}
-LICENSE: text 5c8fb0796b67b431098fdf9e9a5f6467350bce1fe83d7de82ec90c7526ead20d
-
-==============================================================================
 lightningcss-win32-arm64-msvc 1.33.0
 Declared license: MPL-2.0
 Selected license: MPL-2.0
 Source: https://registry.npmjs.org/lightningcss-win32-arm64-msvc/-/lightningcss-win32-arm64-msvc-1.33.0.tgz
-
-Repository: {"type": "git", "url": "https://github.com/parcel-bundler/lightningcss.git"}
-LICENSE: text 5c8fb0796b67b431098fdf9e9a5f6467350bce1fe83d7de82ec90c7526ead20d
-
-==============================================================================
-lightningcss-win32-x64-msvc 1.32.0
-Declared license: MPL-2.0
-Selected license: MPL-2.0
-Source: https://registry.npmjs.org/lightningcss-win32-x64-msvc/-/lightningcss-win32-x64-msvc-1.32.0.tgz
 
 Repository: {"type": "git", "url": "https://github.com/parcel-bundler/lightningcss.git"}
 LICENSE: text 5c8fb0796b67b431098fdf9e9a5f6467350bce1fe83d7de82ec90c7526ead20d
@@ -3734,6 +3636,16 @@ Source: https://registry.npmjs.org/magic-string/-/magic-string-0.30.21.tgz
 
 Published author metadata: "Rich Harris"
 Repository: {"type": "git", "url": "git+https://github.com/Rich-Harris/magic-string.git"}
+LICENSE: text cda0745d0629e42687ac3ce75343ed806d0aeacd1619993a41f118112dabfd5f
+
+==============================================================================
+magic-string 1.5.3
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/magic-string/-/magic-string-1.5.3.tgz
+
+Published author metadata: "Rich Harris"
+Repository: {"type": "git", "url": "git+https://github.com/made-in-common/magic-string.git"}
 LICENSE: text cda0745d0629e42687ac3ce75343ed806d0aeacd1619993a41f118112dabfd5f
 
 ==============================================================================
@@ -4770,10 +4682,10 @@ Repository: {"type": "git", "url": "https://github.com/dcastil/tailwind-merge.gi
 LICENSE.md: text b25c1d68b3530dcc000a7bfa7780656ecab42a5d217a9c04301e022d88560344
 
 ==============================================================================
-tailwindcss 4.3.3
+tailwindcss 4.3.5
 Declared license: MIT
 Selected license: MIT
-Source: https://registry.npmjs.org/tailwindcss/-/tailwindcss-4.3.3.tgz
+Source: https://registry.npmjs.org/tailwindcss/-/tailwindcss-4.3.5.tgz
 
 Repository: {"type": "git", "url": "https://github.com/tailwindlabs/tailwindcss.git", "directory": "packages/tailwindcss"}
 LICENSE: text fdd854c84f367147ac4376837dee5002b0d2db39e8effed810ebc48f9bb70318

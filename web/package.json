@@ -71,7 +71,7 @@
   "devDependencies": {
     "@babel/parser": "7.29.7",
     "@clerk/testing": "2.2.45",
-    "@tailwindcss/vite": "^4.3.3",
+    "@tailwindcss/vite": "^4.3.5",
     "@types/d3-scale": "^4.0.9",
     "@types/node": "^26.6.5",
     "@types/react": "^19.3.0",
@@ -84,7 +84,7 @@
     "oxlint-tsgolint": "7.0.2005",
     "playwright": "1.64.0",
     "pngjs": "^7.0.0",
-    "tailwindcss": "^4.3.3",
+    "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
     "vite": "^8.3.8"
   }
