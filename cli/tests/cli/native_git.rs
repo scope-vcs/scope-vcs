@@ -14,6 +14,7 @@ mod pull_listing;
 mod pull_settings;
 #[cfg(unix)]
 mod recovery;
+mod sign_in_first;
 use fake::{NATIVE_HEAD, Native, summary};
 
 fn commit(dir: &Path, file: &str, contents: &str) -> String {
@@ -117,7 +118,8 @@ fn a_shortened_clone_works_on_a_request_older_than_its_history() {
     );
     run_git(&work, ["switch", "--quiet", "main"]);
     assert_eq!(native.scope(&work, ["pull"])["result"]["head"], main);
-    run_git(&work, ["fetch", "--quiet", "--unshallow", "scope"]);
+    let unshallow = native.signed_in_git(&work, &["fetch", "--quiet", "--unshallow", "scope"]);
+    assert_success(&unshallow, "fetch the whole history");
     run_git(&work, ["fsck", "--strict", "--no-dangling"]);
     assert_eq!(git_stdout(&work, ["rev-list", "--count", "main"]), "4");
 }

@@ -12,7 +12,12 @@ struct GitCredentialRequest {
     host: Option<String>,
     path: Option<String>,
     password: Option<String>,
+    before_first_request: bool,
+    git_remembers_answers: bool,
+    already_asked_early: bool,
 }
+
+const ASK_AGAIN_AFTER_REFUSAL: &str = "capability[]=authtype\ncapability[]=state\nauthtype=Basic\ncredential=c2NvcGU6\nstate[]=scope:asked-early\ncontinue=1\n\n";
 
 pub fn run_git_credential(operation: &str) -> anyhow::Result<()> {
     let stdin = io::stdin();
@@ -54,7 +59,16 @@ fn write_git_credential_response_with(
         ("erase", Some(rejected)) => return reject_token(rejected),
         _ => return Ok(()),
     }
-    let Some(session_token) = read_token()? else {
+    let session_token = read_token();
+    let asked_early = request.before_first_request
+        && request.git_remembers_answers
+        && !request.already_asked_early;
+    if asked_early && !matches!(session_token, Ok(Some(_))) {
+        return writer
+            .write_all(ASK_AGAIN_AFTER_REFUSAL.as_bytes())
+            .context("ask Git to contact Scope first");
+    }
+    let Some(session_token) = session_token? else {
         return Ok(());
     };
 
@@ -80,6 +94,9 @@ fn parse_git_credential_request(reader: impl BufRead) -> anyhow::Result<GitCrede
             "host" => request.host = Some(value.to_string()),
             "path" => request.path = Some(value.to_string()),
             "password" => request.password = Some(value.to_string()),
+            "capability[]" => request.git_remembers_answers |= value == "state",
+            "wwwauth[]" => request.before_first_request = value == "Basic",
+            "state[]" => request.already_asked_early |= value == "scope:asked-early",
             _ => {}
         }
     }
@@ -122,6 +139,7 @@ mod tests {
             host: Some("scope.example:8443".to_string()),
             path: Some(path.to_string()),
             password: None,
+            ..Default::default()
         }
     }
 
@@ -167,6 +185,40 @@ mod tests {
         .unwrap();
 
         assert!(output.is_empty());
+    }
+
+    #[test]
+    fn only_the_first_early_question_is_told_to_ask_again() {
+        for (hint, asks_again) in [
+            ("capability[]=state\nwwwauth[]=Basic\n", true),
+            (
+                "capability[]=state\nwwwauth[]=Basic\nstate[]=scope:asked-early\n",
+                false,
+            ),
+            (
+                "capability[]=state\nwwwauth[]=Basic realm=\"Scope Git\"\n",
+                false,
+            ),
+            ("wwwauth[]=Basic\n", false),
+        ] {
+            let mut output = Vec::new();
+            write_git_credential_response_with(
+                "get",
+                Cursor::new(format!(
+                    "protocol=https\nhost=scope.example\npath=git/private/adam/repo\n{hint}\n"
+                )),
+                &mut output,
+                || Ok(None),
+                |_| panic!("get must not reject a token"),
+            )
+            .unwrap();
+            let expected = if asks_again {
+                ASK_AGAIN_AFTER_REFUSAL
+            } else {
+                ""
+            };
+            assert_eq!(String::from_utf8(output).unwrap(), expected, "{hint}");
+        }
     }
 
     #[test]
