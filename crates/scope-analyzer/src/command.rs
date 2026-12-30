@@ -1,6 +1,9 @@
 use crate::model::Language;
 use rayon::ThreadPoolBuilder;
-use scope_dependency_analyzer::memory;
+use scope_dependency_analyzer::{
+    file_memory::{FILE_MEMORY_FLAG, FileMemory},
+    memory,
+};
 use std::{
     ffi::OsString,
     io::{self, Write},
@@ -11,7 +14,7 @@ use std::{
 const MAX_ANALYZER_MEMORY_BYTES: u64 = 512 * 1024 * 1024;
 const ANALYZER_THREADS: usize = 2;
 const USAGE: &str = "usage: scope-analyzer <snapshot_root> [--manifest <manifest_path>] \
-     [--languages js-ts,rust,python,go,path-refs] [--format polyglot | --format graph --commit <oid>]";
+     [--file-memory <directory>] [--languages js-ts,rust,python,go,path-refs] [--format polyglot | --format graph --commit <oid>]";
 
 enum OutputFormat {
     Polyglot,
@@ -21,6 +24,7 @@ enum OutputFormat {
 struct Invocation {
     snapshot: PathBuf,
     manifest: Option<PathBuf>,
+    file_memory: Option<PathBuf>,
     languages: Vec<Language>,
     format: OutputFormat,
 }
@@ -44,11 +48,27 @@ pub fn run(arguments: impl Iterator<Item = OsString>) -> ExitCode {
         eprintln!("cannot limit analyzer threads: {error}");
         return ExitCode::FAILURE;
     }
-    let output = crate::analyze(
+    let file_memory = match invocation.file_memory.as_deref().map(FileMemory::open) {
+        None => FileMemory::default(),
+        Some(Ok(file_memory)) => file_memory,
+        Some(Err(error)) => {
+            eprintln!("cannot read which files are known: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let output = crate::analyze_remembering(
         &invocation.snapshot,
         invocation.manifest.as_deref(),
         &invocation.languages,
+        &file_memory,
     );
+    if file_memory.needs_a_left_out_file() {
+        eprintln!("a file that was left out is needed");
+        return ExitCode::FAILURE;
+    }
+    if let Err(error) = file_memory.save() {
+        eprintln!("cannot save what was learned about the files: {error}");
+    }
     let mut stdout = io::stdout().lock();
     let written = match &invocation.format {
         OutputFormat::Polyglot => serde_json::to_writer(&mut stdout, &output),
@@ -70,6 +90,7 @@ pub fn run(arguments: impl Iterator<Item = OsString>) -> ExitCode {
 fn parse_arguments(arguments: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
     let mut snapshot = None;
     let mut manifest = None;
+    let mut file_memory = None;
     let mut languages = None;
     let mut format = None;
     let mut commit = None;
@@ -79,6 +100,11 @@ fn parse_arguments(arguments: impl Iterator<Item = OsString>) -> Result<Invocati
             let value = arguments.next().ok_or("--manifest requires a path")?;
             if manifest.replace(PathBuf::from(value)).is_some() {
                 return Err("--manifest was given more than once".into());
+            }
+        } else if argument == FILE_MEMORY_FLAG {
+            let value = arguments.next().ok_or("--file-memory requires a path")?;
+            if file_memory.replace(PathBuf::from(value)).is_some() {
+                return Err("--file-memory was given more than once".into());
             }
         } else if argument == "--languages" {
             let value = arguments.next().ok_or("--languages requires a list")?;
@@ -124,6 +150,7 @@ fn parse_arguments(arguments: impl Iterator<Item = OsString>) -> Result<Invocati
     Ok(Invocation {
         snapshot: snapshot.ok_or("a snapshot root is required")?,
         manifest,
+        file_memory,
         languages: languages.unwrap_or_else(|| Language::ALL.to_vec()),
         format,
     })

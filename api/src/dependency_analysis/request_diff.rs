@@ -1,7 +1,8 @@
 use super::{
-    analyzer::{active_extractor_versions, analyze_snapshot},
+    analyzer::active_extractor_versions,
     cache::DiffLookup,
-    snapshot::{self, DeterministicSnapshotError, Snapshot, SnapshotInputs},
+    reading::Reading,
+    snapshot::{self, DeterministicSnapshotError, NativeSource, Snapshot, SnapshotInputs},
 };
 use crate::{
     background_work::StopSignal, error::ApiError, persistence::unix_now, state::AppState,
@@ -469,28 +470,31 @@ impl Comparison<'_> {
         cached: Option<Arc<DependencyGraph>>,
     ) -> anyhow::Result<AnalyzedSnapshot> {
         let files = native_snapshot_files(tree.into_values());
-        let inputs = if cached.is_some() {
-            SnapshotInputs::RootSources
-        } else {
-            SnapshotInputs::All
-        };
-        let snapshot = snapshot::materialize_native(
-            self.target.state,
-            self.target.incarnation,
-            (self.merged, written),
-            (&files, inputs),
-            self.cancellation.clone(),
-        )
-        .await?;
+        let contents = (NativeSource::Request(self.merged), written);
         if let Some(graph) = cached {
+            let snapshot = snapshot::materialize(
+                self.target.state,
+                self.target.incarnation,
+                contents,
+                (&files, SnapshotInputs::RootSources),
+                None,
+                self.cancellation.clone(),
+            )
+            .await?;
             return Ok(AnalyzedSnapshot { snapshot, graph });
         }
-        let (commit_oid, cancellation) = (commit_oid.to_owned(), self.cancellation.clone());
-        self.blocking(move || {
-            let graph = Arc::new(analyze_snapshot(&snapshot, &commit_oid, &cancellation)?);
-            Ok(AnalyzedSnapshot { snapshot, graph })
-        })
-        .await
+        let reading = Reading {
+            state: self.target.state,
+            incarnation: self.target.incarnation,
+            contents,
+            files: &files,
+            commit_oid,
+            held_while_analyzing: self.guard.clone(),
+            cancellation: &self.cancellation,
+        };
+        let (graph, snapshot) = reading.graph().await?;
+        let graph = Arc::new(graph);
+        Ok(AnalyzedSnapshot { snapshot, graph })
     }
 
     async fn blocking<T: Send + 'static>(

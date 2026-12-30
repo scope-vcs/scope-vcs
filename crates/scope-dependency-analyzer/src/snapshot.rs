@@ -1,4 +1,5 @@
 use crate::{
+    file_memory::LeftOut,
     limits,
     paths::{extension, file_name, is_outside, is_resolution_config, resolve_lexically},
 };
@@ -59,10 +60,27 @@ pub(crate) struct SourceFile {
     pub(crate) bytes: u64,
 }
 
+pub(crate) fn is_source_file(path: &str) -> bool {
+    SUPPORTED_SOURCE_EXTENSIONS.contains(&extension(file_name(path)).as_str())
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct MaterializedFiles {
+    paths: Arc<HashSet<String>>,
+    left_out: Arc<LeftOut>,
+}
+
+impl MaterializedFiles {
+    pub(crate) fn contains(&self, path: &str) -> bool {
+        self.left_out.note_if_needed(path);
+        self.paths.contains(path)
+    }
+}
+
 pub(crate) struct Inventory {
     pub(crate) root: PathBuf,
     pub(crate) all_files: Arc<HashSet<String>>,
-    pub(crate) materialized_files: Arc<HashSet<String>>,
+    pub(crate) materialized_files: MaterializedFiles,
     pub(crate) directories: Arc<HashSet<String>>,
     pub(crate) configs: Vec<String>,
     pub(crate) sources: Vec<SourceFile>,
@@ -70,6 +88,11 @@ pub(crate) struct Inventory {
 }
 
 impl Inventory {
+    pub(crate) fn leaving_out(mut self, left_out: &Arc<LeftOut>) -> Self {
+        self.materialized_files.left_out = left_out.clone();
+        self
+    }
+
     pub(crate) fn absolute(&self, path: &str) -> Result<PathBuf, SnapshotError> {
         absolute_snapshot_path(&self.root, path)
     }
@@ -85,6 +108,7 @@ impl Inventory {
 
     pub(crate) fn internal_package_names(&self) -> HashSet<String> {
         self.materialized_files
+            .paths
             .par_iter()
             .filter(|path| *path == "package.json" || path.ends_with("/package.json"))
             .filter_map(|path| {
@@ -165,11 +189,10 @@ pub(crate) fn inventory(
         if is_resolution_config(&path) {
             configs.push(path.clone());
         }
-        let extension = extension(file_name(&path));
-        if SUPPORTED_SOURCE_EXTENSIONS.contains(&extension.as_str()) {
+        if is_source_file(&path) {
             let bytes = if materialized { size_bytes } else { 0 };
             sources.push(SourceFile { path, bytes });
-        } else if UNSUPPORTED_SOURCE_EXTENSIONS.contains(&extension.as_str()) {
+        } else if UNSUPPORTED_SOURCE_EXTENSIONS.contains(&extension(file_name(&path)).as_str()) {
             unsupported_files.push(path);
             if unsupported_files.len() > limits::MAX_UNSUPPORTED_SOURCES {
                 return Err(SnapshotError(format!(
@@ -186,7 +209,10 @@ pub(crate) fn inventory(
     Ok(Inventory {
         root,
         all_files: Arc::new(all_files),
-        materialized_files: Arc::new(materialized_files),
+        materialized_files: MaterializedFiles {
+            paths: Arc::new(materialized_files),
+            left_out: Arc::default(),
+        },
         directories: Arc::new(directories),
         configs,
         sources,

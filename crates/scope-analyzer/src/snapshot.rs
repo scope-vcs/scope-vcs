@@ -1,13 +1,14 @@
 use crate::{model::AnalysisGap, paths};
 use scope_dependency_analyzer::{
-    IGNORED_DIRECTORY_NAMES, SnapshotManifest, SnapshotManifestEntry, is_in_ignored_directory,
-    is_snapshot_manifest_path,
+    IGNORED_DIRECTORY_NAMES, SnapshotManifest, SnapshotManifestEntry, file_memory::LeftOut,
+    is_in_ignored_directory, is_snapshot_manifest_path,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::{BufReader, Read},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 pub(crate) const MAX_FILES: usize = 100_000;
@@ -29,6 +30,7 @@ pub(crate) struct Snapshot {
     files: BTreeMap<String, SnapshotFile>,
     directories: BTreeSet<String>,
     gaps: Vec<AnalysisGap>,
+    left_out: Arc<LeftOut>,
 }
 
 impl Snapshot {
@@ -43,12 +45,17 @@ impl Snapshot {
             files: BTreeMap::new(),
             directories: BTreeSet::from([String::new()]),
             gaps: Vec::new(),
+            left_out: Arc::default(),
         };
         match manifest {
             Some(manifest) => snapshot.load_manifest(&read_manifest(manifest)?)?,
             None => snapshot.walk()?,
         }
         Ok(snapshot)
+    }
+
+    pub(crate) fn leave_out(&mut self, left_out: &Arc<LeftOut>) {
+        self.left_out = left_out.clone();
     }
 
     pub(crate) fn take_gaps(&mut self) -> Vec<AnalysisGap> {
@@ -92,6 +99,7 @@ impl Snapshot {
     }
 
     pub(crate) fn read(&self, path: &str) -> Result<String, String> {
+        self.left_out.note_if_needed(path);
         let file = self
             .file(path)
             .ok_or_else(|| "file is not present in the snapshot".to_owned())?;

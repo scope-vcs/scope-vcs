@@ -1,6 +1,6 @@
 use crate::{
     paths::{normalize_lexically, repository_path},
-    snapshot::Inventory,
+    snapshot::{Inventory, MaterializedFiles},
 };
 use oxc_resolver::{FileMetadata, FileSystem, FileSystemOs, ResolveError};
 use std::{
@@ -21,7 +21,7 @@ const DIRECTORY: FileMetadata = FileMetadata::new(false, true, false);
 pub(crate) struct SnapshotFileSystem {
     root: Arc<PathBuf>,
     files: Arc<HashSet<String>>,
-    materialized_files: Arc<HashSet<String>>,
+    materialized_files: MaterializedFiles,
     directories: Arc<HashSet<String>>,
     suffixes: Arc<[String]>,
 }

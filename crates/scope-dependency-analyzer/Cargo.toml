@@ -16,8 +16,9 @@ oxc_resolver = { version = "=11.24.3", default-features = false }
 oxc_span = "=0.155.0"
 rayon = "1.12.0"
 scope_domain = { package = "scope-domain", path = "../scope-domain" }
-serde = "1.0.228"
+serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.147", features = ["raw_value"] }
+sha2 = "0.11.0"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

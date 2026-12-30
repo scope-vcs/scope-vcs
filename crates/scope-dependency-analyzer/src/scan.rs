@@ -1,4 +1,5 @@
 use crate::{
+    file_memory::FileMemory,
     findings::Findings,
     limits,
     snapshot::{Inventory, SourceFile},
@@ -14,6 +15,7 @@ use oxc_parser::{ParseOptions, Parser};
 use oxc_span::SourceType;
 use rayon::prelude::*;
 use scope_domain::dependency_analysis::{DependencyEdgeKind, DependencyGap};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeSet, HashMap},
     fs,
@@ -21,7 +23,7 @@ use std::{
 
 const MAX_SYNTAX_ERROR_CHARS: usize = 400;
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub(crate) struct Reference {
     pub(crate) specifier: String,
     pub(crate) kind: DependencyEdgeKind,
@@ -35,22 +37,24 @@ pub(crate) struct Scan {
     references_exceeded: bool,
 }
 
-enum SourceScan {
-    Unreadable(String),
-    Parsed {
-        references: BTreeSet<Reference>,
-        syntax_error: Option<String>,
-        gap_reasons: BTreeSet<&'static str>,
-    },
+#[derive(Serialize, Deserialize)]
+struct ParsedSource {
+    references: BTreeSet<Reference>,
+    syntax_error: Option<String>,
+    gap_reasons: BTreeSet<String>,
 }
 
-pub(crate) fn scan_sources(inventory: &Inventory, findings: &mut Findings) -> Scan {
+pub(crate) fn scan_sources(
+    inventory: &Inventory,
+    memory: &FileMemory,
+    findings: &mut Findings,
+) -> Scan {
     let mut scan = Scan::default();
     let mut references_left = limits::MAX_REFERENCES;
     for chunk in source_chunks(&inventory.sources) {
         let scanned = chunk
             .par_iter()
-            .map(|source| (&source.path, scan_source(inventory, &source.path)))
+            .map(|source| (&source.path, scan_source(inventory, memory, &source.path)))
             .collect::<Vec<_>>();
         for (path, outcome) in scanned {
             scan.record(path, outcome, findings, &mut references_left);
@@ -87,26 +91,26 @@ impl Scan {
     fn record(
         &mut self,
         path: &str,
-        outcome: SourceScan,
+        outcome: Result<ParsedSource, String>,
         findings: &mut Findings,
         references_left: &mut usize,
     ) {
         match outcome {
-            SourceScan::Unreadable(error) => {
+            Err(error) => {
                 findings.add_gap(gap(path, format!("source file is unreadable: {error}")));
             }
-            SourceScan::Parsed {
+            Ok(ParsedSource {
                 references,
                 syntax_error,
                 gap_reasons,
-            } => {
+            }) => {
                 self.analyzed_files.push(path.to_owned());
                 match syntax_error {
                     Some(error) => findings.add_gap(gap(path, format!("syntax error: {error}"))),
                     None => self.resolvable_files.push(path.to_owned()),
                 }
                 for reason in gap_reasons {
-                    findings.add_gap(gap(path, reason.into()));
+                    findings.add_gap(gap(path, reason));
                 }
                 if self.references_exceeded || references.len() > *references_left {
                     self.references_exceeded = true;
@@ -127,20 +131,27 @@ fn gap(path: &str, reason: String) -> DependencyGap {
     }
 }
 
-fn scan_source(inventory: &Inventory, path: &str) -> SourceScan {
-    let bytes = match inventory
-        .materialized_path(path)
-        .map_err(String::from)
-        .and_then(|absolute| fs::read(absolute).map_err(|error| error.to_string()))
-    {
-        Ok(bytes) => bytes,
-        Err(error) => return SourceScan::Unreadable(error),
-    };
-    let text = String::from_utf8_lossy(&bytes);
+fn scan_source(
+    inventory: &Inventory,
+    memory: &FileMemory,
+    path: &str,
+) -> Result<ParsedSource, String> {
+    let jsx = path.ends_with('x');
+    memory.findings(path, &[b"js-ts"], || {
+        let bytes = inventory
+            .materialized_path(path)
+            .map_err(String::from)
+            .and_then(|absolute| fs::read(absolute).map_err(|error| error.to_string()))?;
+        Ok(parse_source(&bytes, jsx))
+    })
+}
+
+fn parse_source(bytes: &[u8], jsx: bool) -> ParsedSource {
+    let text = String::from_utf8_lossy(bytes);
     let allocator = Allocator::default();
     let source_type = SourceType::unambiguous()
         .with_typescript(true)
-        .with_jsx(path.ends_with('x'));
+        .with_jsx(jsx);
     let parsed = Parser::new(&allocator, &text, source_type)
         .with_options(ParseOptions {
             preserve_parens: false,
@@ -156,10 +167,14 @@ fn scan_source(inventory: &Inventory, path: &str) -> SourceScan {
     });
     let mut collector = ReferenceCollector::default();
     collector.visit_program(&parsed.program);
-    SourceScan::Parsed {
+    ParsedSource {
         references: collector.references,
         syntax_error,
-        gap_reasons: collector.gap_reasons,
+        gap_reasons: collector
+            .gap_reasons
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
     }
 }
 

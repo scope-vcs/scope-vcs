@@ -15,6 +15,7 @@ use module_tree::{
 };
 use packages::CrateRoot;
 use rayon::prelude::*;
+use scope_dependency_analyzer::file_memory::FileMemory;
 use std::collections::BTreeSet;
 
 const MAX_TOTAL_SOURCE_BYTES: u64 = 256 * 1024 * 1024;
@@ -28,7 +29,7 @@ struct PendingSource {
     test_only: bool,
 }
 
-pub(crate) fn analyze(snapshot: &Snapshot, graph: &mut GraphBuilder) {
+pub(crate) fn analyze(snapshot: &Snapshot, memory: &FileMemory, graph: &mut GraphBuilder) {
     let roots = packages::analyze_packages(snapshot, graph);
     let mut frontier: Vec<PendingSource> = roots
         .iter()
@@ -70,18 +71,14 @@ pub(crate) fn analyze(snapshot: &Snapshot, graph: &mut GraphBuilder) {
             .into_par_iter()
             .map(|pending| {
                 let root = &roots[pending.scope];
-                let findings = snapshot.read(&pending.file).and_then(|source| {
-                    analyze_source(
-                        &source,
-                        &SourceContext {
-                            file: &pending.file,
-                            syntax: pending.syntax,
-                            module_directory: &pending.module_directory,
-                            package_directory: &root.package_dir,
-                            test_only: pending.test_only,
-                        },
-                    )
-                });
+                let context = SourceContext {
+                    file: &pending.file,
+                    syntax: pending.syntax,
+                    module_directory: &pending.module_directory,
+                    package_directory: &root.package_dir,
+                    test_only: pending.test_only,
+                };
+                let findings = analyze_source(&context, memory, || snapshot.read(&pending.file));
                 (pending, findings)
             })
             .collect();

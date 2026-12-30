@@ -1,6 +1,7 @@
 use super::{
     RETRYABLE_FAILURE, TERMINAL_FAILURE, analyzer,
-    snapshot::{self, DeterministicSnapshotError, Snapshot},
+    reading::Reading,
+    snapshot::{DeterministicSnapshotError, NativeSource, Snapshot},
 };
 use crate::state::AppState;
 use scope_domain::{
@@ -232,13 +233,16 @@ async fn analyzed_graph(
     visible: &[DependencySnapshotFile],
     cancellation: ProcessCancellation,
 ) -> anyhow::Result<ViewAnalysis> {
-    let snapshot =
-        snapshot::materialize_view(state, claim, visible, written, cancellation.clone()).await?;
-    let commit_oid = claim.head_oid.clone();
-    let graph = tokio::task::spawn_blocking(move || {
-        analyzer::analyze_snapshot(&snapshot, &commit_oid, &cancellation)
-    })
-    .await??;
+    let reading = Reading {
+        state,
+        incarnation: &claim.incarnation,
+        contents: (NativeSource::Published, written),
+        files: visible,
+        commit_oid: &claim.head_oid,
+        held_while_analyzing: (),
+        cancellation: &cancellation,
+    };
+    let (graph, _) = reading.graph().await?;
     Ok(ViewAnalysis::new(graph))
 }
 
