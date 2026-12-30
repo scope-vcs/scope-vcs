@@ -127,6 +127,11 @@ async fn native_vcs_drops_exactly_the_files_no_path_version_or_request_needs() {
                WHEN 'closed' THEN '{IN_CLOSED_REQUEST}' WHEN 'merged' THEN '{IN_MERGED_REQUEST}'
                ELSE '{IN_OPEN_REQUEST}' END, 64)
            FROM scope_vcs_request_revisions;
+           INSERT INTO scope_vcs_request_objects (revision_id, repo_id, zone_id, object_id)
+           SELECT revision_id, place.repo_id, zone_id, repeat('{UNUSED}', 64)
+           FROM scope_vcs_request_revisions revision,
+                (VALUES ('owner/repo', 'private'), ('owner/other', 'public')) place(repo_id, zone_id)
+           WHERE request_id = 'closed';
            INSERT INTO scope_vcs_objects
                (repo_id, zone_id, object_id, storage_kind, inline_bytes, size_bytes)
            SELECT repo_id, zone_id, repeat(content, 64), 'inline', '', 0
@@ -158,7 +163,8 @@ async fn native_vcs_drops_exactly_the_files_no_path_version_or_request_needs() {
     .map(|content| content.repeat(64))
     .to_vec();
     let everything = "1abcdef";
-    for (keep_requested, dropped, left, pins) in [(true, 1, "1abdef", "def"), (false, 3, "1ab", "")]
+    for (keep_requested, dropped, left, pins) in
+        [(true, 1, "1abdef", "ccdef"), (false, 3, "1ab", "cc")]
     {
         let public = zone("public");
         let count =
