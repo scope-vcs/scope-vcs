@@ -6,10 +6,10 @@ use crate::display::short_oid;
 use crate::{
     api::{EarlyReads, RepoSummaryResponse, api_url, get_repo, http_client, routes},
     git_repo::{
-        EarlyListing, GitRepo, GitSnapshot, ServerRefs, branch_config_value,
+        EarlyListing, GitRepo, GitSnapshot, OpenBranch, ServerRefs, branch_config_value,
         clear_scope_push_address, current_branch, discover_git_repo,
         fetch_scope_refspecs_with_bearer, fetch_scope_remote_refs_with_bearer, git_repo_has_head,
-        head_oid, install_scope_fetch_auth, run_git_in_repo,
+        head_oid, install_scope_fetch_auth, open_branch, run_git_in_repo, scope_remote_is_set_up,
     },
     git_transport::ScopeRemote,
     login::session_from_cache_or_browser,
@@ -27,23 +27,23 @@ use serde_json::json;
 use std::{collections::BTreeMap, process::Command};
 
 pub fn run(explicit_remote: Option<&str>) -> anyhow::Result<()> {
-    let repo = discover_git_repo("scope pull")?;
-    if !git_repo_has_head(&repo) {
-        return Err(CliError::usage(
-            "this checkout has no commits yet. To bring in Scope main, run git pull --update-shallow <remote> main",
-        )
-        .into());
-    }
-    let branch = current_branch(&repo)?;
-    let previous_head = head_oid(&repo)?;
-    let api_url = api_url()?;
-    let snapshot = GitSnapshot::read(&repo)?;
+    let api_url = api_url();
+    let OpenBranch {
+        repo,
+        branch,
+        head: previous_head,
+    } = match open_branch() {
+        Some(opened) => opened,
+        None => open_branch_separately()?,
+    };
+    let api_url = api_url?;
+    let snapshot = GitSnapshot::read_on(&repo, Some(branch.clone()))?;
     let configured =
         crate::context::select_scope_remote(&snapshot, &api_url, explicit_remote, None)?;
     let listing = settled_cli_token(&api_url)
         .and_then(|token| EarlyListing::ask(&repo, &configured.url(), &token));
     let remote = configured.remote.clone();
-    let client = http_client()?;
+    let client = http_client(&api_url)?;
     let (owner, name) = (configured.owner.clone(), configured.repo.clone());
     let early = EarlyReads::ask(&client, &api_url, move |api| {
         vec![
@@ -65,9 +65,11 @@ pub fn run(explicit_remote: Option<&str>) -> anyhow::Result<()> {
             &target,
             &api_url,
         )?;
-        run_git_in_repo(&repo, &["remote", "set-url", &remote, &target.url()])?;
-        install_scope_fetch_auth(&repo.root, &target.url(), &api_url)?;
-        clear_scope_push_address(&repo.root, &remote)?;
+        if !scope_remote_is_set_up(&repo.root, &remote, &target.url(), &api_url).unwrap_or(false) {
+            run_git_in_repo(&repo, &["remote", "set-url", &remote, &target.url()])?;
+            install_scope_fetch_auth(&repo.root, &target.url(), &api_url)?;
+            clear_scope_push_address(&repo.root, &remote)?;
+        }
         let before = remote_refs(&repo, &remote)?;
         let listed = listing.and_then(|listing| listing.at(&target.url()));
         let view = target.view.as_str();
@@ -93,7 +95,7 @@ pub fn run(explicit_remote: Option<&str>) -> anyhow::Result<()> {
         }
         let upstream = tracked_branch(&repo, &remote, &branch)?;
         let tracked_name = upstream.as_deref().filter(|name| after.contains_key(*name));
-        let mut moved = false;
+        let mut head = None;
         if let Some(tracked_name) = tracked_name {
             let tracked = format!("refs/remotes/{remote}/{tracked_name}");
             eprintln!(
@@ -104,7 +106,7 @@ pub fn run(explicit_remote: Option<&str>) -> anyhow::Result<()> {
                 format!("Fetched Scope refs, but could not fast-forward {branch}: {error:#}"),
                 json!({"operation": "pull", "repository": format!("{}/{}", target.owner, target.repo), "fetched": true, "branch": branch, "previous_head": previous_head, "remote_refs": after, "visibility_setup": visibility_sync.as_str(), "recovery": "Inspect git status and the local branch divergence. Resolve local changes or divergence, then repeat scope pull; no force reset is needed."})
             ))?;
-            moved = head_oid(&repo)? != previous_head;
+            head = Some(head_oid(&repo)?);
             lines.push(format!(
                 "{branch} is up to date with {remote}/{tracked_name}."
             ));
@@ -114,9 +116,11 @@ pub fn run(explicit_remote: Option<&str>) -> anyhow::Result<()> {
             lines.push(format!("Fetched main and your requests; local branch {branch} does not track a branch on {remote}, so it was not moved."));
         }
 
+        let moved = head.as_ref().is_some_and(|head| *head != previous_head);
+        let head = head.map_or_else(|| head_oid(&repo), Ok)?;
         emit(
             "pull",
-            &json!({"repository": format!("{}/{}", target.owner, target.repo), "remote": remote, "branch": branch, "previous_head": previous_head, "head": head_oid(&repo)?, "branch_moved": moved, "refs_before": before, "refs_after": after, "visibility_setup": visibility_sync.as_str()}),
+            &json!({"repository": format!("{}/{}", target.owner, target.repo), "remote": remote, "branch": branch, "previous_head": previous_head, "head": head, "branch_moved": moved, "refs_before": before, "refs_after": after, "visibility_setup": visibility_sync.as_str()}),
             lines,
         )
     })();
@@ -130,6 +134,19 @@ pub fn run(explicit_remote: Option<&str>) -> anyhow::Result<()> {
             visibility_setup_error(error, visibility_sync, &target, &remote, &branch)
         }
     })
+}
+
+fn open_branch_separately() -> anyhow::Result<OpenBranch> {
+    let repo = discover_git_repo("scope pull")?;
+    if !git_repo_has_head(&repo) {
+        return Err(CliError::usage(
+            "this checkout has no commits yet. To bring in Scope main, run git pull --update-shallow <remote> main",
+        )
+        .into());
+    }
+    let branch = current_branch(&repo)?;
+    let head = head_oid(&repo)?;
+    Ok(OpenBranch { repo, branch, head })
 }
 
 fn visibility_setup_error(

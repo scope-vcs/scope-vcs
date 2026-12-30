@@ -142,7 +142,7 @@ impl TargetArgs {
                 (Some(remote), "personal", "--personal")
             }
         };
-        let session = session_from_cache_or_browser(&api::http_client()?, &api_url)?;
+        let session = session_from_cache_or_browser(&api::http_client(&api_url)?, &api_url)?;
         Ok(ThemeClient {
             session,
             remote,

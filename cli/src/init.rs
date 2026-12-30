@@ -41,7 +41,7 @@ pub fn run(name: Option<String>) -> anyhow::Result<()> {
         warn_if_dirty_working_tree(&git_repo)?;
     }
 
-    let client = http_client()?;
+    let client = http_client(&api_url)?;
     let session = session_from_cache_or_browser(&client, &api_url)?;
     eprintln!("Signed in as {}", display_user(&session.user));
     let created = create_repo(session.api(), repo_name)?;

@@ -167,8 +167,8 @@ pub fn api_url() -> anyhow::Result<String> {
     )
 }
 
-pub fn http_client() -> anyhow::Result<Client> {
-    crate::context::validate_api_url(&api_url()?)?;
+pub fn http_client(api_url: &str) -> anyhow::Result<Client> {
+    crate::context::validate_api_url(api_url)?;
     http_client_builder()
         .timeout(Duration::from_secs(20))
         .build()

@@ -4,6 +4,56 @@ use std::time::{Duration, Instant};
 const CONFIG_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 const CONFIG_LOCK_POLL: Duration = Duration::from_millis(20);
 
+pub(crate) fn scope_remote_is_set_up(
+    repo_root: &Path,
+    remote: &str,
+    remote_url: &str,
+    api_url: &str,
+) -> anyhow::Result<bool> {
+    let output = git_output_in_repo(repo_root, &["config", "--local", "--null", "--list"])?;
+    if !output.status.success() {
+        return Ok(false);
+    }
+    let listing = String::from_utf8_lossy(&output.stdout);
+    let settings = listing
+        .split_terminator('\0')
+        .map(|setting| match setting.split_once('\n') {
+            Some((key, value)) => (key, Some(value)),
+            None => (setting, None),
+        })
+        .collect::<Vec<_>>();
+    let holds = |key: &str, expected: &[&str]| {
+        let key = normalized_config_key(key);
+        settings
+            .iter()
+            .filter(|(name, _)| *name == key)
+            .map(|(_, value)| *value)
+            .eq(expected.iter().copied().map(Some))
+    };
+    let helper = credential_config_key(remote_url, "helper")?;
+    let use_http_path = credential_config_key(remote_url, "useHttpPath")?;
+    let credential_keys = [&helper, &use_http_path].map(|key| normalized_config_key(key));
+    let sits_together = settings.windows(3).any(|neighbours| {
+        neighbours
+            .iter()
+            .all(|(name, _)| credential_keys.iter().any(|key| key == name))
+    });
+    let has_includes = settings
+        .iter()
+        .any(|(name, _)| name.starts_with("include.") || name.starts_with("includeif."));
+    Ok(sits_together
+        && !has_includes
+        && holds(&helper, &["", SCOPE_GIT_CREDENTIAL_HELPER])
+        && holds(&use_http_path, &["true"])
+        && holds(SCOPE_API_URL_CONFIG_KEY, &[api_url])
+        && holds(
+            SCOPE_GIT_ORIGIN_CONFIG_KEY,
+            &[&transport_origin(remote_url)?],
+        )
+        && holds(&format!("remote.{remote}.url"), &[remote_url])
+        && holds(&format!("remote.{remote}.pushurl"), &[]))
+}
+
 pub(crate) fn install_scope_fetch_auth(
     repo_root: &Path,
     remote_url: &str,

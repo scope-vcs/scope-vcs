@@ -192,8 +192,7 @@ pub(super) fn push_request_branch(
         ))
         .into());
     }
-    let branch = current_branch(git_repo)?;
-    let request_head_oid = head_oid(git_repo)?;
+    let (branch, request_head_oid) = branch_and_head(git_repo)?;
     if base.is_some() || base_revision.is_some() {
         return Err(crate::error::CliError::usage(
             "--base and --base-revision do not apply to native Scope VCS requests; run scope request restack to rebuild on the parent",

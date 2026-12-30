@@ -33,7 +33,7 @@ pub fn clone_repo(
         return clone_native_repo(&target, view, destination);
     }
     let api_url = api_url()?;
-    let client = http_client()?;
+    let client = http_client(&api_url)?;
     let Some(session) = cached_cli_session(&client, &api_url)? else {
         return Err(CliError::authentication("not signed in; run scope login").into());
     };

@@ -24,6 +24,15 @@ struct RemoteUrls {
 impl GitSnapshot {
     pub(crate) fn read(repo: &GitRepo) -> anyhow::Result<Self> {
         let branch = git_output_in_repo(repo, &["branch", "--show-current"])?;
+        let branch = branch
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&branch.stdout).trim().to_string())
+            .filter(|branch| !branch.is_empty());
+        Self::read_on(repo, branch)
+    }
+
+    pub(crate) fn read_on(repo: &GitRepo, branch: Option<String>) -> anyhow::Result<Self> {
         let config = git_output_in_repo(
             repo,
             &[
@@ -60,11 +69,7 @@ impl GitSnapshot {
             }
         }
         Ok(Self {
-            branch: branch
-                .status
-                .success()
-                .then(|| String::from_utf8_lossy(&branch.stdout).trim().to_string())
-                .filter(|branch| !branch.is_empty()),
+            branch,
             config: config_entries(&String::from_utf8_lossy(&config.stdout)),
             remotes,
         })
@@ -158,7 +163,7 @@ impl GitSnapshot {
     }
 }
 
-fn normalized_config_key(key: &str) -> String {
+pub(super) fn normalized_config_key(key: &str) -> String {
     let (head, name) = key.rsplit_once('.').unwrap_or(("", key));
     match head.split_once('.') {
         Some((section, subsection)) => format!(

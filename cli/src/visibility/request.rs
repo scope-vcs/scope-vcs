@@ -18,7 +18,7 @@ fn with_client(
     action: impl FnOnce(&VisibilityClient<'_>, &str) -> Result<()>,
 ) -> Result<()> {
     let url = api::api_url()?;
-    let client = api::http_client()?;
+    let client = api::http_client(&url)?;
     let checkout = discover_optional()?
         .map(|repo| GitSnapshot::read(&repo))
         .transpose()?;
@@ -155,7 +155,7 @@ pub(super) fn draft(remote: Option<&str>, reason: String, action: Draft) -> Resu
         remote,
         Some(local.config.views()),
     )?;
-    let client = api::http_client()?;
+    let client = api::http_client(&api_url)?;
     let session = session_from_cache_or_browser(&client, &api_url)?;
     let api = session.api();
     let server = api::get_repo_config(api, &target.owner, &target.repo)?;

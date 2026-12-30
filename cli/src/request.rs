@@ -9,8 +9,8 @@ use crate::{
         start_request as api_start_request, submit_request as api_submit_request,
     },
     git_repo::{
-        GitRepo, current_branch, ensure_clean_working_tree, ensure_git_repo_ready, head_oid,
-        run_git_in_repo, try_run_git_in_repo, warn_if_dirty_working_tree,
+        GitRepo, branch_and_head, current_branch, ensure_clean_working_tree, ensure_git_repo_ready,
+        head_oid, run_git_in_repo, try_run_git_in_repo, warn_if_dirty_working_tree,
     },
 };
 use anyhow::{Context, bail};

@@ -119,7 +119,7 @@ pub fn run(command: Command) -> anyhow::Result<()> {
     } else {
         "personal"
     };
-    let client = api::http_client()?;
+    let client = api::http_client(&api_url)?;
     let session = session_from_cache_or_browser(&client, &api_url)?;
     let response = match &body {
         Some(body) => api::publish_home(session.api(), &remote.owner, &remote.repo, target, body)?,

@@ -2,8 +2,8 @@ use crate::error::CliError;
 use crate::{
     api::{RepoLifecycleState, RepositoryAccessResponse, api_url, get_repo_config, http_client},
     git_repo::{
-        GitRepo, GitSnapshot, changed_paths_since_scope_base_at_commit, ensure_git_repo_ready,
-        fetch_scope_remote_with_bearer, head_oid, scope_remote_head_oid,
+        GitRepo, GitSnapshot, changed_paths_since_scope_base_at_commit,
+        fetch_scope_remote_with_bearer, open_commit, scope_remote_head_oid,
         warn_if_dirty_working_tree,
     },
     git_transport::ScopeRemote,
@@ -32,8 +32,7 @@ pub(crate) const DEFAULT_SCOPE_BRANCH: &str = "main";
 
 pub fn run(explicit_remote: Option<&str>, no_review: bool) -> anyhow::Result<()> {
     let progress = PreparationProgress::start("Checking repository…")?;
-    let git_repo = ensure_git_repo_ready("scope push")?;
-    let reviewed_head_oid = head_oid(&git_repo)?;
+    let (git_repo, reviewed_head_oid) = open_commit("scope push")?;
     {
         let _pause = progress.pause();
         warn_if_dirty_working_tree(&git_repo)?;
@@ -84,7 +83,7 @@ pub(super) fn push_to_main(
     }
 
     progress.set_stage("Verifying login…")?;
-    let client = http_client()?;
+    let client = http_client(api_url)?;
     let session = session_from_cache_or_browser_with_progress(&client, api_url, &progress)?;
     progress.set_stage("Loading repository configuration…")?;
     let api = session.api();
