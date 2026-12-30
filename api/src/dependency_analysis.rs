@@ -84,6 +84,7 @@ impl Queue {
                 BACKFILL_BATCH_SIZE,
             )
             .await?;
+        state.dependency_cache.forget_deleted(state).await;
         *next = (enqueued < BACKFILL_BATCH_SIZE as u64).then_some(started + BACKFILL_INTERVAL);
         Ok(())
     }
