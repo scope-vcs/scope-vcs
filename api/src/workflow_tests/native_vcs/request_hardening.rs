@@ -75,6 +75,12 @@ async fn native_request_drafts_never_reach_published_objects_slabs_or_possession
         "{}",
         String::from_utf8_lossy(&body)
     );
+
+    native
+        .push_files("private", &owner(), &[("/docs/released.bin", &big)])
+        .await;
+    let released = native.public_slab(&request_slab).await;
+    assert_eq!(released, vec![frame(&big)]);
 }
 
 #[tokio::test]

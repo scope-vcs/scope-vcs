@@ -61,6 +61,16 @@ pub(super) const PUBLISHED: &str = "EXISTS (
       AND version.object_id = object.object_id
 )";
 
+const PUBLISHED_ONCE_PER_OBJECT: &str = "CROSS JOIN LATERAL (
+    SELECT 1 FROM scope_vcs_path_versions version
+    WHERE version.object_id IS NOT NULL
+      AND (version.repo_id, version.zone_id, version.object_id)
+          BETWEEN (object.repo_id, object.zone_id, object.object_id)
+              AND (object.repo_id, object.zone_id, object.object_id)
+    ORDER BY version.repo_id, version.zone_id, version.object_id
+    LIMIT 1
+) published";
+
 fn hex_ids(ids: &[ObjectId]) -> Vec<String> {
     ids.iter().map(ObjectId::to_hex).collect()
 }
@@ -328,14 +338,15 @@ impl NativeVcsStore {
         self.db
             .pg_all(&format!(
                     "SELECT object.object_id FROM scope_vcs_objects object
+                     {PUBLISHED_ONCE_PER_OBJECT}
                      WHERE object.repo_id = $1 AND object.zone_id = $2 AND object.slab_id = $3
-                       AND {PUBLISHED}
                      UNION ALL
                      SELECT object.object_id FROM scope_vcs_retired_slabs retired
                      JOIN scope_vcs_objects object ON object.repo_id = retired.repo_id
                        AND object.zone_id = retired.zone_id AND object.object_id = ANY(retired.object_ids)
+                     {PUBLISHED_ONCE_PER_OBJECT}
                      WHERE retired.repo_id = $1 AND retired.zone_id = $2 AND retired.slab_id = $3
-                       AND retired.incarnation_id = $4 AND {PUBLISHED}
+                       AND retired.incarnation_id = $4
                      ORDER BY object_id"
                 ), vec![repo_id.into(), zone.as_str().into(), slab_id.into(), incarnation_id.into()])
             .await?
@@ -397,13 +408,15 @@ impl NativeVcsStore {
                     "AND slab_id = ANY($4::text[])",
                     format!(
                         "UNION ALL SELECT {SLAB_COLUMNS} FROM scope_vcs_retired_slabs retired
+                     CROSS JOIN LATERAL (
+                       SELECT 1 FROM scope_vcs_objects object
+                       {PUBLISHED_ONCE_PER_OBJECT}
+                       WHERE object.repo_id = retired.repo_id AND object.zone_id = retired.zone_id
+                         AND object.object_id = ANY(retired.object_ids)
+                       LIMIT 1
+                     ) stored
                      WHERE repo_id = $1 AND incarnation_id = $2 AND zone_id = ANY($3::text[])
-                       AND slab_id = ANY($4::text[]) AND max_seq > 0
-                       AND EXISTS (
-                         SELECT 1 FROM scope_vcs_objects object
-                         WHERE object.repo_id = retired.repo_id AND object.zone_id = retired.zone_id
-                           AND object.object_id = ANY(retired.object_ids) AND {PUBLISHED}
-                       )"
+                       AND slab_id = ANY($4::text[]) AND max_seq > 0"
                     ),
                 )
             }
@@ -412,15 +425,19 @@ impl NativeVcsStore {
         self.db
             .pg_all(
                 &format!(
-                    "SELECT {SLAB_COLUMNS} FROM scope_vcs_slabs
+                    "SELECT {SLAB_COLUMNS} FROM scope_vcs_slabs slab
+                     CROSS JOIN LATERAL (
+                       SELECT 1 FROM scope_vcs_objects object
+                       {PUBLISHED_ONCE_PER_OBJECT}
+                       WHERE object.slab_id IS NOT NULL
+                         AND (object.repo_id, object.zone_id, object.slab_id)
+                             BETWEEN (slab.repo_id, slab.zone_id, slab.slab_id)
+                                 AND (slab.repo_id, slab.zone_id, slab.slab_id)
+                       ORDER BY object.repo_id, object.zone_id, object.slab_id
+                       LIMIT 1
+                     ) stored
                      WHERE repo_id = $1 AND incarnation_id = $2
                        AND zone_id = ANY($3::text[]) {filter} AND max_seq > 0
-                       AND EXISTS (
-                         SELECT 1 FROM scope_vcs_objects object
-                         WHERE object.repo_id = scope_vcs_slabs.repo_id
-                           AND object.zone_id = scope_vcs_slabs.zone_id
-                           AND object.slab_id = scope_vcs_slabs.slab_id AND {PUBLISHED}
-                       )
                      {retired}
                      ORDER BY zone_id, min_seq, slab_id"
                 ),
