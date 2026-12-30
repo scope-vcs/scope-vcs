@@ -7,7 +7,7 @@
   "inherited_reasons": {
     "web:oxlint@1.87.0": "Published native package declares MIT. Retain the exact-version parent project license text alongside any bundled dependency notices.",
     "web:rolldown@1.2.19": "Published native package declares MIT. Retain the exact-version parent project license text alongside any bundled dependency notices.",
-    "web:tailwindcss@4.3.3": "Published native package declares MIT. Retain the exact-version parent project license text alongside any bundled dependency notices."
+    "web:tailwindcss@4.3.5": "Published native package declares MIT. Retain the exact-version parent project license text alongside any bundled dependency notices."
   },
   "packages": {
     "web:@napi-rs/wasm-runtime@1.2.6": {
@@ -125,8 +125,8 @@
     "web:@rolldown/binding-win32-x64-msvc@1.2.19": {
       "from_package": "web:rolldown@1.2.19"
     },
-    "web:@tailwindcss/oxide-wasm32-wasi@4.3.3": {
-      "from_package": "web:tailwindcss@4.3.3"
+    "web:@tailwindcss/oxide-wasm32-wasi@4.3.5": {
+      "from_package": "web:tailwindcss@4.3.5"
     },
     "web:glob-to-regexp@0.4.1": {
       "reason_key": "archive-readme-license",
