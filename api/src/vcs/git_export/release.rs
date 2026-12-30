@@ -1,6 +1,7 @@
-use super::{History, anchored, blob_packs, plan_main_of, total_bytes};
+use super::{History, anchored, blob_packs, folders, plan_main_of, total_bytes};
 use crate::{
     error::ApiError,
+    git::run_blocking,
     state::AppState,
     vcs::{access::NativeRepo, git_bridge::NativeGitPusher},
 };
@@ -19,7 +20,10 @@ pub(in crate::vcs) async fn prepare_main(
     if total_bytes(wanted.values()) > MAX_PREPARED_BYTES {
         return Ok(());
     }
-    blob_packs::prepare(state, repo, (wanted, plan.names()), times).await
+    let oids = blob_packs::prepare(state, repo, (wanted, plan.names()), times).await?;
+    let trees = run_blocking(move || Ok(folders::published_trees(&plan, &oids))).await?;
+    state.main_trees.keep(repo, trees.unwrap_or_default());
+    Ok(())
 }
 
 pub(crate) fn prepare_first_copy(state: &AppState, pusher: &NativeGitPusher) {

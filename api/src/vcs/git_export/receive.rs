@@ -1,7 +1,7 @@
 use super::{
     Anchor, MAX_EXPORT_BYTES, MainAnchor, PushedTree, RequestTip, ZoneSeqs,
     anchored::{Known, chain_of, known_tips},
-    direct::{Advanced, Contents, MAX_CONTENT_BYTES, advanced, contents, copied, request_root},
+    direct::{Advanced, Contents, advanced, contents, copied, request_root},
     fast_import::GitOid,
     folders::{self, Folder, MAX_COPIED_BYTES, MainTree, NewObjects, Node},
     plan::{edit, is_pruned, normalized},
@@ -26,6 +26,7 @@ use std::{
 
 const MAX_COMMITS: usize = 64;
 const MAX_DEPTH: usize = 128;
+const MAX_STORED_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_WALK_BYTES: usize = 8 * 1024 * 1024;
 const EDIT_BYTES: usize = 160;
 
@@ -260,7 +261,7 @@ async fn found_in_main(
     let found = run_blocking(move || {
         let found = NewObjects::wanted_in(&trees, &wanted);
         let sizes = found.files.iter().map(|file| &file.size_bytes);
-        if total_bytes(sizes) > MAX_CONTENT_BYTES {
+        if total_bytes(sizes) > MAX_STORED_BYTES {
             return Ok(None);
         }
         let folders = found.folders.iter();
@@ -272,7 +273,7 @@ async fn found_in_main(
         return Ok(None);
     };
     let ids = named.iter().map(|(_, id)| *id).collect();
-    let blobs = contents(state, repo, (ids, true)).await?;
+    let blobs = contents(state, repo, (ids, true), MAX_STORED_BYTES).await?;
     let mut files = BTreeMap::new();
     for (oid, id) in named {
         let intact = |bytes: &&Vec<u8>| Kind::Blob.oid(bytes) == Some(oid);
@@ -326,7 +327,7 @@ async fn current_revision(
     let base = known.base_oids.get(&native_state_key(tip.base()));
     let base = base.and_then(|oid| trees.iter().find(|tree| tree.commit_oid == *oid));
     let built = match base {
-        Some(base) => request_root(state, repo, (tip, base)).await?,
+        Some(base) => request_root(state, repo, (tip, base), MAX_STORED_BYTES).await?,
         None => None,
     };
     let built = built
@@ -365,6 +366,11 @@ fn small_enough_to_export(trees: &[MainTree], base: &str) -> bool {
     newest.saturating_add(replaced) <= MAX_EXPORT_BYTES
 }
 
+pub(in crate::vcs) fn through_git<T>(reason: &'static str) -> Option<T> {
+    tracing::info!(reason, "receiving a push through Git");
+    None
+}
+
 pub(in crate::vcs) async fn receive_direct(
     state: &AppState,
     repo: &NativeRepo,
@@ -379,7 +385,7 @@ pub(in crate::vcs) async fn receive_direct(
     } = sent;
     let unpacked = run_blocking(move || Ok(Unpacked::read(&pack))).await?;
     let Some(unpacked) = unpacked.filter(|_| tips.len() <= 1) else {
-        return Ok(None);
+        return Ok(through_git("unusual upload"));
     };
     let store = state.metadata.native_vcs();
     let (known, heads) = try_join!(known_tips(state, repo, &tips, &[]), async {
@@ -394,7 +400,7 @@ pub(in crate::vcs) async fn receive_direct(
         .iter()
         .any(|tip| !lone(tip) || is_pruned(repo, &floors, tip.base()))
     {
-        return Ok(None);
+        return Ok(through_git("stacked or very old request"));
     }
     let heads = heads
         .into_iter()
@@ -407,13 +413,13 @@ pub(in crate::vcs) async fn receive_direct(
     } else {
         match advanced(state, repo, &known.found).await {
             Some(Advanced { chain, heads }) => (chain, heads),
-            None => return Ok(None),
+            None => return Ok(through_git("main moved too far")),
         }
     };
     let trees = state.main_trees.of(repo);
     let newest = trees.last().map(|tree| &tree.commit_oid);
     if newest.is_none() || newest != chain.first().map(|main| &main.commit.oid) {
-        return Ok(None);
+        return Ok(through_git("no folder lists"));
     }
     let listed = trees
         .iter()
@@ -424,13 +430,13 @@ pub(in crate::vcs) async fn receive_direct(
     let current = match tips.first() {
         Some(tip) => match current_revision(state, repo, (tip, &known), &trees).await? {
             Some(current) if Some(&current.commit.oid) == old.as_ref() => Some(current),
-            _ => return Ok(None),
+            _ => return Ok(through_git("request moved")),
         },
         None => None,
     };
     let builds_on = unpacked.builds_on();
     let Some(main) = found_in_main(state, repo, (&trees, builds_on)).await? else {
-        return Ok(None);
+        return Ok(through_git("large files changed"));
     };
     let (mains, revision) = (trees.clone(), current.as_ref());
     let kept_tree = revision.map(|current| current.commit.tree().and_then(parse_oid));
@@ -456,19 +462,19 @@ pub(in crate::vcs) async fn receive_direct(
         Ok(read.map(|read| (objects, read, chain)))
     });
     let Some((objects, read, chain)) = read.await? else {
-        return Ok(None);
+        return Ok(through_git("history or base not known"));
     };
     let base_oid = chain[read.base].commit.oid.clone();
     let base_seqs =
         last_state_of(&chain, read.base, &heads).filter(|seqs| !is_pruned(repo, &floors, seqs));
     let Some(base_seqs) = base_seqs else {
-        return Ok(None);
+        return Ok(through_git("base state not known"));
     };
     let Some(main) = found_in_main(state, repo, (&trees, read.stored.clone())).await? else {
-        return Ok(None);
+        return Ok(through_git("large files kept"));
     };
     if main.files.len() != read.stored.len() {
-        return Ok(None);
+        return Ok(through_git("files missing"));
     }
     let kept_old_tree = match kept_tree {
         None => true,
@@ -476,7 +482,10 @@ pub(in crate::vcs) async fn receive_direct(
     };
     let onto_newest = read.base == 0;
     let built = copied(state, move || Ok(rebuilt(read, &objects, &main.files))).await?;
-    Ok(built.map(|(change, tree)| ReceivedPush {
+    let Some((change, tree)) = built else {
+        return Ok(through_git("folders differ"));
+    };
+    Ok(Some(ReceivedPush {
         base_seqs: normalized(repo, &base_seqs),
         heads,
         base_oid,

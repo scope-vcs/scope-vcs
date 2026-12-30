@@ -34,7 +34,7 @@ use std::{
 const MAX_CHANGES: usize = 64;
 const CATCH_UP_ATTEMPTS: usize = 3;
 const LONGEST_TURN_WAIT: Duration = Duration::from_millis(500);
-pub(super) const MAX_CONTENT_BYTES: u64 = 1024 * 1024;
+const MAX_CONTENT_BYTES: u64 = 1024 * 1024;
 const MAX_PACK_BYTES: usize = 64 * 1024;
 const COMMIT: u8 = 1;
 const TREE: u8 = 2;
@@ -65,12 +65,13 @@ pub(super) async fn contents(
     state: &AppState,
     repo: &NativeRepo,
     (ids, published_only): (BTreeSet<ObjectId>, bool),
+    max_bytes: u64,
 ) -> Result<Contents, ApiError> {
     if ids.is_empty() {
         return Ok(Contents::new());
     }
     let ids = ids.into_iter().collect::<Vec<_>>();
-    load_objects(state, repo, &ids, MAX_CONTENT_BYTES, published_only).await
+    load_objects(state, repo, &ids, max_bytes, published_only).await
 }
 
 enum CatchUp {
@@ -162,7 +163,10 @@ async fn advance(
         return Ok(CatchUp::Export);
     }
     let ids = (sizes.into_keys().collect(), true);
-    let ((), blobs) = try_join!(credit_authors(state, &mut plan), contents(state, repo, ids))?;
+    let ((), blobs) = try_join!(
+        credit_authors(state, &mut plan),
+        contents(state, repo, ids, MAX_CONTENT_BYTES)
+    )?;
     let building = state.main_trees.building(repo);
     let Ok(_turn) = tokio::time::timeout(LONGEST_TURN_WAIT, building.lock()).await else {
         return Ok(CatchUp::Export);
@@ -303,7 +307,8 @@ pub(super) async fn remember_requests(
         let base = parents.base_oids.get(&native_state_key(tip.base()));
         let base = base.and_then(|oid| trees.iter().find(|tree| tree.commit_oid == *oid));
         let Some(base) = base else { continue };
-        if let Some((root, _)) = or_export(request_root(state, parents.repo, (tip, base)).await) {
+        let root = request_root(state, parents.repo, (tip, base), MAX_CONTENT_BYTES);
+        if let Some((root, _)) = or_export(root.await) {
             let tree = hex::encode(root.oid);
             built.push((tip, parents.commit(tip, &base.commit_oid, &tree)));
         }
@@ -317,17 +322,18 @@ pub(super) async fn request_root(
     state: &AppState,
     repo: &NativeRepo,
     (tip, base): (&RequestTip, &MainTree),
+    max_bytes: u64,
 ) -> Result<Option<(Folder, Contents)>, ApiError> {
     let edits = visible_edits(repo, &tip.revision.tree_ops());
     let paths = edits.iter().map(|(path, _)| path).collect::<BTreeSet<_>>();
     let entries = edits.iter().filter_map(|(_, entry)| entry.as_ref());
     let sizes = entries.clone().map(|entry| entry.size_bytes);
-    let too_large = sizes.fold(0, u64::saturating_add) > MAX_CONTENT_BYTES;
+    let too_large = sizes.fold(0, u64::saturating_add) > max_bytes;
     if too_large || paths.len() != edits.len() {
         return Ok(None);
     }
     let ids = entries.map(|entry| entry.object_id).collect();
-    let blobs = contents(state, repo, (ids, false)).await?;
+    let blobs = contents(state, repo, (ids, false), max_bytes).await?;
     let base = base.root.clone();
     copied(state, move || {
         let mut room = MAX_COPIED_BYTES;
@@ -359,7 +365,7 @@ async fn request_commit(
     let (Some(tip), Some(base)) = (tip, base) else {
         return Ok(None);
     };
-    let built = request_root(state, repo, (tip, base)).await?;
+    let built = request_root(state, repo, (tip, base), MAX_CONTENT_BYTES).await?;
     let same = |root: &Folder| recent.commit.tree() == Some(&hex::encode(root.oid));
     let built = built.filter(|(root, _)| same(root));
     Ok(built.map(|(root, blobs)| RequestCommit {
@@ -415,7 +421,7 @@ async fn pack_since(
     let (current, chain, blobs) = try_join!(
         is_current(state, repo),
         published,
-        contents(state, repo, (missing, true))
+        contents(state, repo, (missing, true), MAX_CONTENT_BYTES)
     )?;
     let at = |oid: &str| chain.iter().position(|main| main.commit.oid == oid);
     let newest = sending.main.last().and_then(|main| at(&main.commit_oid));
