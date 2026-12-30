@@ -56,6 +56,48 @@ async fn native_vcs_reads_stored_paths_once_per_file_when_statistics_miss_the_re
         (1..limit).contains(&looked_up),
         "looking up dated paths read {looked_up} pages"
     );
+    store
+        .db
+        .execute_unprepared(
+            "INSERT INTO scope_vcs_slabs (repo_id, incarnation_id, zone_id, slab_id, object_key,
+                 min_seq, max_seq, compressed_bytes, created_at_unix)
+             SELECT DISTINCT repo_id, 'repoi_native', zone_id, left(object_id, 2), left(object_id, 2),
+                 1, 1, 1, 1
+             FROM scope_vcs_objects WHERE repo_id = 'owner/repo';
+             UPDATE scope_vcs_objects
+             SET storage_kind = 'slab', inline_bytes = NULL, slab_id = left(object_id, 2)
+             WHERE repo_id = 'owner/repo';
+             INSERT INTO scope_vcs_slabs (repo_id, incarnation_id, zone_id, slab_id, object_key,
+                 min_seq, max_seq, compressed_bytes, created_at_unix)
+             VALUES ('owner/repo', 'repoi_native', 'public', 'hidden', 'hidden', 1, 1, 1, 1);
+             INSERT INTO scope_vcs_objects
+                 (repo_id, zone_id, object_id, storage_kind, slab_id, size_bytes)
+             VALUES ('owner/repo', 'public', repeat('a', 64), 'slab', 'hidden', 1);
+             INSERT INTO scope_vcs_path_versions
+                 (repo_id, zone_id, path, zone_seq, mode, object_id, size_bytes, deleted, is_latest)
+             VALUES ('owner/repo', 'private', '/moved', 1, 0, repeat('a', 64), 1, FALSE, TRUE)",
+        )
+        .await
+        .unwrap();
+    let before = stored_path_pages_read(store.db.as_ref()).await;
+    let slabs = vcs
+        .published_slabs(REPO, INCARNATION, std::slice::from_ref(&public), None)
+        .await
+        .unwrap();
+    assert!(slabs.iter().all(|slab| slab.slab_id != "hidden"));
+    let hidden = vcs.slab_object_ids(REPO, &public, "hidden", INCARNATION);
+    assert!(hidden.await.unwrap().is_empty());
+    let mut listed = 0;
+    for slab in slabs {
+        let ids = vcs.slab_object_ids(REPO, &public, &slab.slab_id, INCARNATION);
+        listed += ids.await.unwrap().len();
+    }
+    assert_eq!(listed, FILES);
+    let checked = stored_path_pages_read(store.db.as_ref()).await - before;
+    assert!(
+        (1..FILES as i64 * 6).contains(&checked),
+        "listing slabs and their files read {checked} pages"
+    );
     let tx = store.db.begin().await.unwrap();
     let wanted = paths.iter().map(|raw| path(raw)).collect::<Vec<_>>();
     let before = stored_path_pages_read(&tx).await;
