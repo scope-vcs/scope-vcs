@@ -147,6 +147,7 @@ const WHAT_IF_SAMPLES_PER_CELL: usize = 20;
 #[derive(Deserialize)]
 pub(crate) struct ReachabilityQuery {
     profile: Option<String>,
+    path: Option<String>,
 }
 
 pub(crate) async fn get_repository_dependency_reachability(
@@ -157,6 +158,11 @@ pub(crate) async fn get_repository_dependency_reachability(
 ) -> Result<Json<RepositoryDependencyReachabilityResponse>, ApiError> {
     let graph_state = maintainer_graph_state(&state, &owner, &repo_name, &user.id).await?;
     let profile = reachability_profile(query.profile.as_deref())?;
+    let path = query
+        .path
+        .as_deref()
+        .map(dependency_file_path)
+        .transpose()?;
     let reachability = cached_dependency_graph(&state, graph_state.graph_key.as_ref())
         .await?
         .map(|graph| {
@@ -173,7 +179,11 @@ pub(crate) async fn get_repository_dependency_reachability(
                     .cloned()
                     .chain(discover_roots_from_paths(&paths, &graph_state.repo_config)),
             );
-            graph.compute_reachability(&roots, profile)
+            let reachability = graph.compute_reachability(&roots, profile);
+            match path {
+                Some(path) => reachability.for_file(path),
+                None => reachability,
+            }
         });
     Ok(Json(RepositoryDependencyReachabilityResponse {
         status: graph_state.status.into(),

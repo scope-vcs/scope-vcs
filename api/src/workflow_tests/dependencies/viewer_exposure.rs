@@ -124,3 +124,93 @@ async fn readers_see_only_their_views_dependency_map_and_hidden_paths_look_absen
         ["partners/sdk.ts", "private/secret.ts", "public/app.ts"]
     );
 }
+
+const REACHABILITY: &str = "/v1/repos/owner/repo/dependencies/reachability";
+
+fn reachability_of(path: &str, profile: &str) -> String {
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("path", path)
+        .append_pair("profile", profile)
+        .finish();
+    format!("{REACHABILITY}?{query}")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reachability_of_one_file_matches_its_entry_in_the_full_list() {
+    const ODD: &str = "src/ü #1 & 50%25 [id]+?x=2.ts";
+    const ABSENT: &str = "src/absent.ts";
+    let state = configured_state(projection_config()).await;
+    let files = [
+        (
+            "package.json",
+            r#"{ "name": "fixture", "main": "src/main.ts" }"#,
+        ),
+        ("src/main.ts", "import { used } from './used';\nused();\n"),
+        ("src/used.ts", "export const used = () => 1;\n"),
+        (
+            "src/used.test.ts",
+            "import { fixture } from './fixture';\nfixture;\n",
+        ),
+        ("src/fixture.ts", "export const fixture = 1;\n"),
+        ("src/orphan.ts", "export const orphan = 1;\n"),
+        (ODD, "export const odd = 1;\n"),
+    ];
+    seed(&state, "add reachability fixture", &files).await;
+    analyze_main(&state).await;
+    let owner = bearer_header();
+
+    let mut statuses = std::collections::BTreeSet::new();
+    for profile in ["All", "Production"] {
+        let list = state.get(format!("{REACHABILITY}?profile={profile}"), &owner);
+        let list = list.ok().await;
+        let entries = list["reachability"]["entries"].as_array().unwrap();
+        assert!(
+            entries.iter().any(|entry| entry["path"] == ODD),
+            "{entries:?}"
+        );
+        for path in files.map(|(path, _)| path).into_iter().chain([ABSENT]) {
+            let expected = entries.iter().filter(|entry| entry["path"] == path);
+            let expected = expected.collect::<Vec<_>>();
+            let one = state.get(reachability_of(path, profile), &owner).ok().await;
+            assert_eq!(one["status"], list["status"]);
+            assert_eq!(
+                one["reachability"]["commit_oid"],
+                list["reachability"]["commit_oid"]
+            );
+            assert_eq!(
+                one["reachability"]["entries"],
+                serde_json::json!(expected),
+                "{path} {profile}"
+            );
+            statuses.extend(expected.iter().map(|entry| entry["status"].to_string()));
+        }
+    }
+    assert!(statuses.len() > 1, "{statuses:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn naming_a_file_tells_readers_without_the_full_view_nothing_new_about_it() {
+    let state = analyzed_repository(projection_config()).await;
+    let partner = add_partner(&state).await;
+    let outsider = bearer_header_for("reachability_outsider", "outsider@example.com");
+
+    for reader in [None, Some(partner.as_str()), Some(outsider.as_str())] {
+        let refused = state.get(REACHABILITY, reader).bytes().await;
+        assert!(refused.0.is_client_error(), "{reader:?}: {}", refused.0);
+        for path in [
+            "private/secret.ts",
+            "private/absent.ts",
+            "public/helper.ts",
+            "../private/secret.ts",
+        ] {
+            assert_eq!(
+                state
+                    .get(reachability_of(path, "All"), reader)
+                    .bytes()
+                    .await,
+                refused,
+                "{reader:?} {path}"
+            );
+        }
+    }
+}

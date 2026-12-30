@@ -124,6 +124,13 @@ impl RepositoryReachability {
             .ok()
             .map(|index| &self.entries[index])
     }
+
+    pub fn for_file(mut self, path: &str) -> Self {
+        self.entries.retain(|entry| entry.path == path);
+        let root = self.entries.first().and_then(|entry| entry.root.as_ref());
+        self.roots.retain(|candidate| Some(candidate) == root);
+        self
+    }
 }
 
 pub fn is_generated_or_vendored_path(path: &str) -> bool {
