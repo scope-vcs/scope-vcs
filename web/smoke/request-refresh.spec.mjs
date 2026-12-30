@@ -5,6 +5,8 @@ import { countDraws } from './count-draws.mjs'
 import { controlRepositoryEvents } from './repo-refresh-smoke.mjs'
 import { serverFunctionName } from './server-functions-smoke.mjs'
 
+const LONG_DISCUSSION = 40
+
 test('a request keeps its comments when the reader’s access changes while it is open', async () => {
   let emit
   let changed = false
@@ -119,6 +121,33 @@ test('Back returns to the comment being read in a discussion of long comments', 
   }) })
 })
 
+test('a screen reader reaches every comment of a long discussion, on screen or not', async () => {
+  await withPage(`${requestRepoPath}/requests/req_demo_ready/changes`, async (page) => {
+    const comments = page.getByRole('region', { name: 'Request discussion' }).getByRole('article')
+    const session = await page.context().newCDPSession(page)
+    const unread = async () => {
+      await comments.nth(LONG_DISCUSSION - 1).waitFor()
+      const missing = new Set(Array.from({ length: LONG_DISCUSSION }, (_, index) => `Comment number ${index}`))
+      for (let frame = 0; missing.size > 0 && frame < 600; frame++) {
+        await page.evaluate(() => new Promise((resolve) => { requestAnimationFrame(resolve) }))
+        const { nodes } = await session.send('Accessibility.getFullAXTree')
+        for (const { name } of nodes) missing.delete(name?.value)
+      }
+      return [...missing]
+    }
+    await page.getByRole('link', { name: 'Discussion', exact: true }).first().click()
+    assert.deepEqual(await unread(), [])
+    await page.locator('a[href$="/req_demo_ready/changes"]').first().evaluate((link) => link.click())
+    await comments.first().waitFor({ state: 'detached' })
+    await page.goBack()
+    assert.deepEqual(await unread(), [])
+  }, { prepare: (page) => page.route('**/_serverFn/**', async (route) => {
+    if (!serverFunctionName(route.request()).startsWith('loadRequestDiscussionPage_')) return route.continue()
+    const response = await route.fetch()
+    return route.fulfill({ response, body: repeatComment(await response.text()) })
+  }) })
+})
+
 test('Back returns to the place a reader scrolled to before the scripts loaded', async () => {
   const place = 150
   await withPage(`${requestRepoPath}/requests/req_demo_ready`, async (page) => {
@@ -145,6 +174,19 @@ async function scrollBeforeScripts(page, place) {
     return container?.scrollTop === place
   }, place)
   await page.evaluate(() => new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(resolve)) }))
+}
+
+function repeatComment(body) {
+  return JSON.stringify(JSON.parse(body, (_key, value) => {
+    const comment = Array.isArray(value) ? value.find((item) => item?.p?.k?.includes('opened_position')) : undefined
+    if (!comment) return value
+    return Array.from({ length: LONG_DISCUSSION }, (_, index) => {
+      const copy = JSON.parse(JSON.stringify(comment).replaceAll('"i":', `"i":${index + 1}000`))
+      const unique = { id: `discussion_${index}`, client_discussion_id: `comment_${index}`, body_markdown: `Comment number ${index}` }
+      for (const [key, text] of Object.entries(unique)) copy.p.v[copy.p.k.indexOf(key)] = { t: 1, s: text }
+      return copy
+    })
+  }))
 }
 
 function lengthenComments(body) {

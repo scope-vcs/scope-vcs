@@ -1,11 +1,9 @@
 import { CodeLines, codeLineStyle } from '../../components/code-lines'
+import { layOutSkippedWhenIdle } from '../../lib/skipped-layout'
 import { useHydrated } from '../../lib/use-hydrated'
 import DOMPurify from 'dompurify'
 import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { sourceBlocks } from './source-blocks'
-
-const NEVER_IDLE_PAGE_WAIT_MS = 100
-const NO_IDLE_CALLBACK_WAIT_MS = 32
 
 export function mountPrerenderedCode(container: HTMLElement, html: string) {
   const fragment = DOMPurify.sanitize(html, {
@@ -65,25 +63,11 @@ function PlainCode({ source }: { source: string }) {
 
 function layOutSkippedBlocksWhenIdle(code: HTMLElement) {
   const blocks = [...code.children] as HTMLElement[]
-  const lastBlockForSafariSelectAll = blocks.slice(-1)
-  const waiting = [...blocks.slice(0, -1).reverse(), ...lastBlockForSafariSelectAll]
-  let stopped = false
-  const showNext = () => {
-    const block = stopped ? undefined : waiting.pop()
-    if (!block) return
-    block.style.contentVisibility = 'visible'
-    whenIdle(showNext)
-  }
-  whenIdle(showNext)
+  const stop = layOutSkippedWhenIdle(blocks)
   return () => {
-    stopped = true
+    stop()
     for (const block of blocks) block.style.contentVisibility = ''
   }
-}
-
-function whenIdle(task: () => void) {
-  if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(task, { timeout: NEVER_IDLE_PAGE_WAIT_MS })
-  else window.setTimeout(task, NO_IDLE_CALLBACK_WAIT_MS)
 }
 
 function PrerenderedCode({ html, source }: { html: string; source: string }) {
