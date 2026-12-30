@@ -66,8 +66,24 @@ fn assert_auth_plan(plan: GitCommandPlan, args: &[&str], inherited_count: usize,
         plan.env[0],
         (
             "GIT_CONFIG_COUNT".into(),
-            (inherited_count + headers.len()).to_string()
+            (inherited_count + headers.len() + 2).to_string()
         )
+    );
+    let [redirects, sign_in] = [0, 1].map(|entry| inherited_count + headers.len() + entry);
+    assert_eq!(
+        plan.env[headers.len() * 2 + 1..],
+        [
+            (
+                format!("GIT_CONFIG_KEY_{redirects}"),
+                format!("http.{REMOTE}.followredirects")
+            ),
+            (format!("GIT_CONFIG_VALUE_{redirects}"), "false".to_string()),
+            (
+                format!("GIT_CONFIG_KEY_{sign_in}"),
+                format!("http.{REMOTE}.proactiveauth")
+            ),
+            (format!("GIT_CONFIG_VALUE_{sign_in}"), "none".to_string()),
+        ]
     );
     for (offset, header) in headers.iter().enumerate() {
         let index = inherited_count + offset;

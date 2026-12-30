@@ -3,7 +3,7 @@ use crate::{
     api::{RepoInitResponse, api_url, create_repo, display_user, http_client},
     git_repo::{
         discover_git_repo, git_repo_has_head, git_text_in_repo, install_scope_fetch_auth,
-        warn_if_dirty_working_tree,
+        sign_in_first_keys, warn_if_dirty_working_tree,
     },
     login::session_from_cache_or_browser,
     repo_config::{
@@ -201,6 +201,7 @@ fn remote_config_keys(git_root: &Path, init: &RepoInitResponse) -> anyhow::Resul
         "scope.apiUrl".to_string(),
         "scope.gitOrigin".to_string(),
     ]);
+    keys.extend(sign_in_first_keys(&init.git_remote_url));
     Ok(keys)
 }
 

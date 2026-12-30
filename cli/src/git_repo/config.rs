@@ -1,4 +1,6 @@
 use super::*;
+use crate::git_transport::ScopeRemote;
+use scope_domain::views::Views;
 use std::time::{Duration, Instant};
 
 const CONFIG_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -10,18 +12,10 @@ pub(crate) fn scope_remote_is_set_up(
     remote_url: &str,
     api_url: &str,
 ) -> anyhow::Result<bool> {
-    let output = git_output_in_repo(repo_root, &["config", "--local", "--null", "--list"])?;
-    if !output.status.success() {
+    let Some(listing) = local_settings(repo_root)? else {
         return Ok(false);
-    }
-    let listing = String::from_utf8_lossy(&output.stdout);
-    let settings = listing
-        .split_terminator('\0')
-        .map(|setting| match setting.split_once('\n') {
-            Some((key, value)) => (key, Some(value)),
-            None => (setting, None),
-        })
-        .collect::<Vec<_>>();
+    };
+    let settings = listed(&listing);
     let holds = |key: &str, expected: &[&str]| {
         let key = normalized_config_key(key);
         settings
@@ -42,6 +36,7 @@ pub(crate) fn scope_remote_is_set_up(
         .iter()
         .any(|(name, _)| name.starts_with("include.") || name.starts_with("includeif."));
     Ok(sits_together
+        && sign_in_first_changes(&settings, remote_url).is_empty()
         && !has_includes
         && holds(&helper, &["", SCOPE_GIT_CREDENTIAL_HELPER])
         && holds(&use_http_path, &["true"])
@@ -82,7 +77,30 @@ pub(crate) fn install_scope_fetch_auth(
         repo_root,
         &["--replace-all", SCOPE_GIT_ORIGIN_CONFIG_KEY, &git_origin],
     )?;
+    if let Some(listing) = local_settings(repo_root)? {
+        for change in sign_in_first_changes(&listed(&listing), remote_url) {
+            run_git_config(repo_root, &change.each_ref().map(String::as_str))?;
+        }
+    }
     Ok(())
+}
+
+fn local_settings(repo_root: &Path) -> anyhow::Result<Option<String>> {
+    let output = git_output_in_repo(repo_root, &["config", "--local", "--null", "--list"])?;
+    Ok(output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned()))
+}
+
+fn listed(listing: &str) -> Vec<(&str, Option<&str>)> {
+    listing
+        .split_terminator('\0')
+        .map(|setting| match setting.split_once('\n') {
+            Some((key, value)) => (key, Some(value)),
+            None => (setting, None),
+        })
+        .collect()
 }
 
 pub(crate) fn scope_api_url_from_git_config(repo_root: &Path) -> anyhow::Result<Option<String>> {
@@ -143,6 +161,51 @@ fn git_config(
         bail!("{action} failed");
     }
     Ok(())
+}
+
+pub(crate) fn sign_in_first_keys(remote_url: &str) -> [String; 2] {
+    ["followRedirects", "proactiveAuth"]
+        .map(|name| normalized_config_key(&format!("http.{remote_url}.{name}")))
+}
+
+fn sign_in_first_changes(settings: &[(&str, Option<&str>)], remote_url: &str) -> Vec<[String; 3]> {
+    let always_needs_sign_in = ScopeRemote::from_url(remote_url)
+        .is_ok_and(|remote| remote.view == *Views::builtin().full());
+    if !always_needs_sign_in {
+        return Vec::new();
+    }
+    let [redirects, sign_in] = sign_in_first_keys(remote_url);
+    let last = |key: &str| settings.iter().rfind(|(name, _)| *name == key);
+    let signs_in = last(&sign_in).map(|(_, value)| *value);
+    if signs_in.is_some_and(|value| value != Some("basic")) {
+        return Vec::new();
+    }
+    let chosen_redirects = settings
+        .iter()
+        .filter_map(|(name, value)| {
+            let scope = name
+                .strip_prefix("http.")?
+                .strip_suffix("followredirects")?;
+            remote_url
+                .starts_with(scope.trim_end_matches(['.', '/']))
+                .then_some((scope.len(), *value))
+        })
+        .max_by_key(|(length, _)| *length);
+    if chosen_redirects.is_some_and(|(_, value)| value != Some("false")) {
+        return signs_in
+            .map(|_| ["--unset-all", &sign_in, "^basic$"].map(String::from))
+            .into_iter()
+            .collect();
+    }
+    let missing = [
+        (last(&redirects).is_none(), redirects.as_str(), "false"),
+        (signs_in.is_none(), sign_in.as_str(), "basic"),
+    ];
+    missing
+        .into_iter()
+        .filter(|(is_missing, ..)| *is_missing)
+        .map(|(_, key, value)| ["--add", key, value].map(String::from))
+        .collect()
 }
 
 fn credential_config_key(remote_url: &str, name: &str) -> anyhow::Result<String> {

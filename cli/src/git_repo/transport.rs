@@ -436,17 +436,20 @@ fn git_auth_plan(
     inherited_config_count: Option<usize>,
 ) -> GitCommandPlan {
     let first_index = inherited_config_count.unwrap_or(0);
+    let [redirects, sign_in] = sign_in_first_keys(destination);
+    let settings = headers
+        .iter()
+        .map(|header| (format!("http.{destination}.extraHeader"), header.as_str()))
+        .chain([(redirects, "false"), (sign_in, "none")])
+        .collect::<Vec<_>>();
     let mut env = vec![(
         "GIT_CONFIG_COUNT".to_string(),
-        (first_index + headers.len()).to_string(),
+        (first_index + settings.len()).to_string(),
     )];
-    for (offset, header) in headers.iter().enumerate() {
+    for (offset, (key, value)) in settings.into_iter().enumerate() {
         let index = first_index + offset;
-        env.push((
-            format!("GIT_CONFIG_KEY_{index}"),
-            format!("http.{destination}.extraHeader"),
-        ));
-        env.push((format!("GIT_CONFIG_VALUE_{index}"), header.clone()));
+        env.push((format!("GIT_CONFIG_KEY_{index}"), key));
+        env.push((format!("GIT_CONFIG_VALUE_{index}"), value.to_string()));
     }
     GitCommandPlan { args, env }
 }

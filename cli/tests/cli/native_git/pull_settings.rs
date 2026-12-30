@@ -33,11 +33,15 @@ fn a_pull_repairs_every_setting_it_depends_on() {
     let api_url = git_stdout(&work, ["config", "scope.apiUrl"]);
     let helper = format!("credential.{url}.helper");
     let use_http_path = format!("credential.{url}.useHttpPath");
-    let breakages: [&[&str]; 8] = [
+    let sign_in_first = format!("http.{url}.proactiveAuth");
+    let no_redirects = format!("http.{url}.followRedirects");
+    let breakages: [&[&str]; 10] = [
         &["--unset-all", &helper],
         &["--replace-all", &helper, "store"],
         &["--add", &helper, "store"],
         &["--unset", &use_http_path],
+        &["--unset", &sign_in_first],
+        &["--unset", &no_redirects],
         &[&use_http_path, "false"],
         &["--add", "scope.apiUrl", &api_url],
         &["--unset", "scope.gitOrigin"],

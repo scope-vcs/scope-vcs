@@ -3,7 +3,7 @@ use axum::{
     Json, Router,
     body::Bytes,
     extract::{OriginalUri, Path as UriPath, State},
-    http::{HeaderMap, Method, StatusCode},
+    http::{HeaderMap, Method, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{any, get, post},
 };
@@ -13,7 +13,7 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command, Output, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -71,6 +71,8 @@ pub(super) struct Fake {
     pub(super) before_state: Arc<Mutex<Option<Interruption>>>,
     pub(super) finished_import_checks: Arc<Semaphore>,
     pub(super) listings: Arc<AtomicUsize>,
+    pub(super) moved_to: Arc<Mutex<Option<String>>>,
+    pub(super) sign_ins_seen: Arc<AtomicUsize>,
     exports: Arc<Mutex<Exports>>,
 }
 
@@ -504,13 +506,23 @@ async fn git_route(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let header = |name: &str| {
+    let header_text = |name: &str| {
         headers
             .get(name)
             .and_then(|value| value.to_str().ok())
             .unwrap_or_default()
             .to_string()
     };
+    if headers.contains_key(header::AUTHORIZATION) {
+        fake.sign_ins_seen.fetch_add(1, Ordering::SeqCst);
+    }
+    if let Some(origin) = &*fake.moved_to.lock().unwrap() {
+        return (
+            StatusCode::FOUND,
+            [(header::LOCATION, format!("{origin}{uri}"))],
+        )
+            .into_response();
+    }
     let path_info = format!("/{}", uri.path().splitn(3, '/').nth(2).unwrap());
     let receives = uri.path().ends_with("/git-receive-pack");
     if uri.path().ends_with("/git-upload-pack") {
@@ -524,10 +536,10 @@ async fn git_route(
     if connection == Connection::Down || receives && connection == Connection::LosesPush {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
-    let selection = header("scope-request-base");
-    let parent_head = header("scope-request-parent-head");
+    let selection = header_text("scope-request-base");
+    let parent_head = header_text("scope-request-parent-head");
     if receives && !selection.is_empty() {
-        let version = header("scope-request-base-version");
+        let version = header_text("scope-request-base-version");
         fake.record(format!("base {selection} at {version}"));
         if std::mem::take(&mut *fake.reject_reparent.lock().unwrap()) {
             return (StatusCode::CONFLICT, "selected base moved").into_response();
@@ -563,10 +575,10 @@ async fn git_route(
         ("PATH_INFO", path_info),
         ("REQUEST_METHOD", method.to_string()),
         ("QUERY_STRING", uri.query().unwrap_or_default().into()),
-        ("CONTENT_TYPE", header("content-type")),
+        ("CONTENT_TYPE", header_text("content-type")),
         ("CONTENT_LENGTH", body.len().to_string()),
-        ("HTTP_CONTENT_ENCODING", header("content-encoding")),
-        ("GIT_PROTOCOL", header("git-protocol")),
+        ("HTTP_CONTENT_ENCODING", header_text("content-encoding")),
+        ("GIT_PROTOCOL", header_text("git-protocol")),
     ];
     let state = fake.clone();
     let output = tokio::task::spawn_blocking(move || {
@@ -610,6 +622,8 @@ impl Native {
             before_state: Arc::default(),
             finished_import_checks: Arc::new(Semaphore::new(0)),
             listings: Arc::default(),
+            moved_to: Arc::default(),
+            sign_ins_seen: Arc::default(),
             exports: Arc::default(),
         };
         for view in VIEWS {
@@ -752,6 +766,22 @@ impl Native {
 
     pub(super) fn command(&self, dir: &Path) -> Command {
         self.server.command(dir)
+    }
+
+    pub(super) fn signed_in_git(&self, dir: &Path, args: &[&str]) -> Output {
+        let scope = self.command(dir);
+        let tools = Path::new(scope.get_program()).parent().unwrap().to_owned();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::env::join_paths([tools].into_iter().chain(std::env::split_paths(&path)));
+        let settings = scope.get_envs();
+        Command::new("git")
+            .current_dir(dir)
+            .envs(settings.filter_map(|(key, value)| Some((key, value?))))
+            .env("PATH", path.unwrap())
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args(args)
+            .output()
+            .unwrap()
     }
 
     pub(super) fn scope<const N: usize>(&self, dir: &Path, args: [&str; N]) -> Value {
