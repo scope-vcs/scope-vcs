@@ -226,5 +226,8 @@ pub use stores::{
     RequestStore,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub use test_support::{HeldRemoval, TestDatabaseTarget};
+pub use test_support::{
+    HeldRemoval, TestDatabaseTarget, public_request_catalog, public_start_input,
+    start_public_request,
+};
 pub use themes::{RepoThemeTarget, ThemeRead};

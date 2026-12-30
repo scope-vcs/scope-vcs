@@ -3,14 +3,12 @@ mod state_reads;
 
 use super::super::MetadataStore;
 use super::*;
-use crate::db::sql::PgConnExt;
-use crate::db::test_support::{ready_repository, test_user};
+use crate::db::{public_request_catalog, public_start_input, sql::PgConnExt, start_public_request};
 use scope_domain::{
     requests::{
-        CloseRequestMutation, RecordRequestRevisionInput, RequestActorRole,
-        RequestRevisionGitFacts, RequestState,
+        CloseRequestMutation, RecordRequestRevisionInput, RequestRevisionGitFacts, RequestState,
     },
-    views::{ViewId, ZoneId},
+    views::ZoneId,
 };
 
 #[tokio::test]
@@ -313,37 +311,9 @@ pub(crate) fn postgres_store() -> MetadataStore {
     let store = MetadataStore::connect_fresh_for_tests(&target).unwrap();
     store
         .admin()
-        .seed_catalog_for_tests(catalog_with_repo())
+        .seed_catalog_for_tests(public_request_catalog())
         .unwrap();
     store
-}
-
-fn catalog_with_repo() -> crate::db::CatalogFixture {
-    let owner = test_user("user_owner", "owner");
-    let repo = ready_repository(&owner, "repo", "repoi_test");
-    let mut catalog = crate::db::CatalogFixture::default();
-    for user in [
-        owner,
-        test_user("user_public", "public"),
-        test_user("user_guest", "guest"),
-    ] {
-        catalog.users.insert(user.id.clone(), user);
-    }
-    catalog.repositories.insert(repo.record.id.clone(), repo);
-    catalog
-}
-
-pub(crate) async fn start_public_request(store: &MetadataStore) {
-    store
-        .requests()
-        .start_request(public_start_input())
-        .await
-        .unwrap();
-    store
-        .requests()
-        .set_request_head_for_tests("req_1", "head", 3)
-        .await
-        .unwrap();
 }
 
 async fn create_test_reply(
@@ -368,24 +338,4 @@ async fn create_test_reply(
         false,
     )
     .await;
-}
-
-pub(crate) fn public_start_input() -> StartRequestInput {
-    StartRequestInput {
-        id: "req_1".to_string(),
-        repo_id: "owner/repo".to_string(),
-        name: "fix-parser".to_string(),
-        author_user_id: "user_public".to_string(),
-        title: Some("Fix parser crash".to_string()),
-        description_markdown: None,
-        author_role: RequestActorRole::Public,
-        author_view: ViewId::parse("public").unwrap(),
-        view: ViewId::parse("public").unwrap(),
-        base: scope_domain::requests::RequestBase::Main {
-            review_base_oid: "base".to_string(),
-        },
-        main_ancestor_oid: "base".to_string(),
-        event_id: "event_started".to_string(),
-        now_unix: 2,
-    }
 }

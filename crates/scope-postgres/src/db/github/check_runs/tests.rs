@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::requests::tests::{postgres_store, start_public_request};
+use crate::db::{requests::tests::postgres_store, start_public_request};
 use scope_domain::requests::{GitHubCheckConclusion, GitHubCheckStatus};
 
 const REPO: &str = "owner/repo";

@@ -1,6 +1,6 @@
 use super::*;
 use crate::db::MetadataStore;
-use crate::db::requests::tests::{postgres_store, start_public_request};
+use crate::db::{requests::tests::postgres_store, start_public_request};
 use scope_domain::repository::access::RepositoryAccessContext;
 use sea_orm::{ConnectOptions, Database, DatabaseConnection};
 

@@ -64,23 +64,13 @@ pub struct RequestListPageQuery<'a> {
 #[derive(Clone, Debug, FromQueryResult)]
 pub(in crate::db) struct RequestListModel {
     pub(in crate::db) id: String,
-    name: Option<String>,
+    #[sea_orm(nested)]
+    change: entities::request::ChangeColumns,
     ask_number: Option<i64>,
     title: String,
     author_user_id: Option<String>,
     author_role: String,
     audience: String,
-    head_oid: Option<String>,
-    base_kind: Option<String>,
-    review_base_oid: Option<String>,
-    parent_request_id: Option<String>,
-    parent_revision_id: Option<String>,
-    parent_head_oid: Option<String>,
-    base_version: Option<i64>,
-    main_ancestor_oid: Option<String>,
-    stack_status: Option<String>,
-    stack_depth: Option<i32>,
-    pushed_at_unix: Option<i64>,
     submitted_at_unix: Option<i64>,
     closed_at_unix: Option<i64>,
     merged_at_unix: Option<i64>,
@@ -114,22 +104,7 @@ impl RequestListModel {
             ),
             reader.views,
         );
-        let change = entities::request::ChangeColumns {
-            name: self.name,
-            base_kind: self.base_kind,
-            review_base_oid: self.review_base_oid,
-            parent_request_id: self.parent_request_id,
-            parent_revision_id: self.parent_revision_id,
-            parent_head_oid: self.parent_head_oid,
-            base_version: self.base_version,
-            stack_status: self.stack_status,
-            stack_depth: self.stack_depth,
-            main_ancestor_oid: self.main_ancestor_oid,
-            head_oid: self.head_oid,
-            pushed_at_unix: self.pushed_at_unix,
-        }
-        .try_into_domain()?
-        .map(|change| {
+        let change = self.change.try_into_domain()?.map(|change| {
             if viewer_reads_change {
                 change
             } else {

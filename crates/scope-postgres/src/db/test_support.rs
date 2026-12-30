@@ -34,6 +34,12 @@ use {crate::error::PostgresError, scope_domain::account::UserAccount};
 pub(crate) mod request_fixtures;
 
 #[cfg(any(test, feature = "test-support"))]
+#[expect(clippy::unwrap_used)]
+mod public_request;
+#[cfg(any(test, feature = "test-support"))]
+pub use public_request::{public_request_catalog, public_start_input, start_public_request};
+
+#[cfg(any(test, feature = "test-support"))]
 #[expect(clippy::expect_used)]
 mod database_templates;
 
@@ -407,24 +413,20 @@ impl RequestStore {
         save_request_row(self.db.as_ref(), &Request::restore(request)?).await
     }
 
+    #[expect(clippy::expect_used)]
     pub async fn set_request_head_for_tests(
         &self,
         request_id: &str,
         head_oid: &str,
         pushed_at_unix: u64,
     ) -> Result<(), PostgresError> {
-        let mut request = request_by_id(self.db.as_ref(), request_id)
-            .await?
-            .ok_or_else(|| PostgresError::not_found("test request not found"))?
-            .stored();
-        let change = request
-            .change
-            .as_mut()
-            .ok_or_else(|| PostgresError::not_found("test request has no change"))?;
-        change.head_oid = head_oid.to_string();
-        change.pushed_at_unix = Some(pushed_at_unix);
-        request.updated_at_unix = pushed_at_unix;
-        save_request_row(self.db.as_ref(), &Request::restore(request)?).await
+        self.mutate_request_for_tests(request_id, |request| {
+            let change = request.change.as_mut().expect("test request has no change");
+            change.head_oid = head_oid.to_string();
+            change.pushed_at_unix = Some(pushed_at_unix);
+            request.updated_at_unix = pushed_at_unix;
+        })
+        .await
     }
 
     pub async fn request_for_tests(
@@ -473,7 +475,8 @@ pub(crate) fn test_user(id: &str, handle: &str) -> UserAccount {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[expect(clippy::unwrap_used)]
 pub(crate) fn ready_repository(
     owner: &UserAccount,
     name: &str,

@@ -1,8 +1,9 @@
 use super::*;
 use crate::db::{
     connection::{PING_AFTER_IDLE, connect_writer_database},
-    requests::tests::{postgres_store, start_public_request},
+    requests::tests::postgres_store,
     sql::PgConnExt,
+    start_public_request,
 };
 use std::sync::Arc;
 

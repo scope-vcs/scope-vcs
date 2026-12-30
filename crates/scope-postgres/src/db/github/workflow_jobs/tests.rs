@@ -1,7 +1,7 @@
 use crate::db::github::workflow_runs::{
     GitHubWorkflowRunReference, github_workflow_runs_for_check_suites,
 };
-use crate::db::requests::tests::{postgres_store, start_public_request};
+use crate::db::{requests::tests::postgres_store, start_public_request};
 use scope_domain::requests::{GitHubCheckConclusion, GitHubCheckStatus};
 use scope_domain::{
     github::workflow_jobs::{GitHubJobsRead, GitHubWorkflowJob},
