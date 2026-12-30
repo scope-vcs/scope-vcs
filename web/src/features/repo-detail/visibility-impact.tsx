@@ -1,4 +1,5 @@
 import type { RepoConfigFileRule, VisibilityRequestResponse } from '@/api/types.generated'
+import { LongList } from '@/components/long-list'
 import { deepEqual } from '@/lib/structural-sharing'
 import { useRepoViews } from './repo-layout-context'
 
@@ -45,9 +46,13 @@ export function VisibilityImpact({ request }: { request: VisibilityRequestRespon
         )}
         {changes.length > 0 && (
           <>
-            <ul className="mt-2 max-h-[45vh] divide-y divide-border overflow-y-auto text-[13px]">
-              {changes.map(change => (
-                <li key={JSON.stringify([change.path, change.before_zone])} className="grid gap-x-4 gap-y-1 py-2 sm:grid-cols-2">
+            <LongList
+              className="mt-2 max-h-[45vh] overflow-y-auto text-[13px] [--row-height:4.7rem] sm:[--row-height:3.3rem]"
+              rowClassName="grid gap-x-4 gap-y-1 py-2 sm:grid-cols-2"
+              rowKey={change => JSON.stringify([change.path, change.before_zone])}
+              rows={changes}
+              renderRow={change => (
+                <>
                   <div>
                     <Path path={change.path} />
                     <p className="text-xs text-muted-foreground">
@@ -63,9 +68,9 @@ export function VisibilityImpact({ request }: { request: VisibilityRequestRespon
                       </>
                     )}
                   </div>
-                </li>
-              ))}
-            </ul>
+                </>
+              )}
+            />
             <p className="mt-2 text-xs text-muted-foreground">
               Approval removes earlier versions of affected files from the original zone’s history.
               Only the current files move. People may keep copies they already have.
