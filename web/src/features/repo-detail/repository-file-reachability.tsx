@@ -44,12 +44,12 @@ export function useRepositoryFileReachability({
   viewerId: string | null
 }): RepositoryFileReachability {
   const [profile, setProfile] = useState<RepositoryReachabilityProfile>('All')
-  const identity = enabled ? dependencyResourceKey(repo, viewerId, 'reachability', profile) : null
+  const identity = enabled && path ? dependencyResourceKey(repo, viewerId, 'reachability', profile, path) : null
   const { owner, repo: repoName } = params
-  const load = useCallback((signal: AbortSignal) => loadRepositoryDependencyReachability({
-    data: { owner, profile, repo: repoName },
-    signal,
-  }), [owner, profile, repoName])
+  const load = useCallback((signal: AbortSignal) => {
+    if (!path) throw new Error('No file selected.')
+    return loadRepositoryDependencyReachability({ data: { owner, path, profile, repo: repoName }, signal })
+  }, [owner, path, profile, repoName])
   const resource = useCachedResource({
     fallbackError: 'Reachability unavailable.',
     identity,

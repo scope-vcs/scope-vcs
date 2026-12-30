@@ -93,7 +93,7 @@ export function parseRepoViewDependencyFileInput(input: unknown) {
 
 export function parseRepoDependencyReachabilityInput(input: unknown) {
   const data = object(input)
-  return { ...parseRepoParams(data), profile: parseReachabilityProfile(data.profile) }
+  return { ...parseRepoParams(data), path: parseFilePath(data.path), profile: parseReachabilityProfile(data.profile) }
 }
 
 export function parseRepoDependencyWhatIfInput(input: unknown) {

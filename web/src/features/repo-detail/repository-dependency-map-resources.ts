@@ -42,7 +42,7 @@ export const repositoryViewDependencyFileResource =
   createRepositoryDependencyResource<ViewFileDependencyResult>({ name: 'repositoryViewDependencyFile', maxEntries: 64, retainsAcrossChanges: false })
 
 export const repositoryDependencyReachabilityResource =
-  createRepositoryDependencyResource<RepositoryDependencyReachabilityResponse>({ name: 'repositoryDependencyReachability', maxEntries: 4 })
+  createRepositoryDependencyResource<RepositoryDependencyReachabilityResponse>({ name: 'repositoryDependencyReachability', maxEntries: 64 })
 
 export const repositoryRequestDependenciesResource =
   createRepositoryDependencyResource<RepositoryRequestDependencyDiffResponse>({ name: 'repositoryRequestDependencies', invalidatedBy: ['content'], maxEntries: 32 })

@@ -3,6 +3,7 @@ import type {
   RepoSummaryResponse,
 } from '../../api/types.generated'
 import { createRepoResource, type RepoTopic } from './repo-resource'
+import { isRetryableRepoError } from './repo-resource-fetch'
 import { perPage } from '../../lib/page-state'
 import { onViewerChange } from '../../lib/viewer-state'
 import { repoResourceScope } from './repo-resource-scope'
@@ -61,7 +62,7 @@ export function createRepositoryDependencyResource<
     identity: string,
     value: T | null,
   ) {
-    const retryFailedLoad = value === null && cache.getSnapshot(identity).error !== null
+    const retryFailedLoad = value === null && isRetryableRepoError(cache.getSnapshot(identity).error)
     const delayMs = retryFailedLoad || (value !== null && shouldPoll(value))
       ? DEPENDENCY_POLL_DELAY_MS
       : value?.status === 'Failed' ? FAILED_DEPENDENCY_POLL_DELAY_MS : null

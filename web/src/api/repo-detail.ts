@@ -156,11 +156,11 @@ export async function loadRepoDependencyProjectionsForRequest(
 }
 
 export async function loadRepoDependencyReachabilityForRequest(
-  data: RepoParams & { profile: RepositoryReachabilityProfile },
+  data: RepoParams & { path: string; profile: RepositoryReachabilityProfile },
   signal?: AbortSignal,
 ) {
   return createApiClient().get(
-    apiPath(ApiRouteTemplates.repoDependencyReachability, data, { profile: data.profile }),
+    apiPath(ApiRouteTemplates.repoDependencyReachability, data, { path: data.path, profile: data.profile }),
     RepositoryDependencyReachabilityResponseValidator,
     { auth: 'required', maxResponseBytes: 8 * 1024 * 1024, signal },
   )
