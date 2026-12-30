@@ -282,6 +282,24 @@ pub(super) fn dimensions_from_heif_info(output: &str) -> Result<(u32, u32), Code
         })
 }
 
+pub(super) fn require_single_heic_photo(
+    heif_info: &str,
+    captured_output_bytes: usize,
+) -> Result<(), CodecFailure> {
+    let photos = heif_info
+        .lines()
+        .filter(|line| line.starts_with("image:"))
+        .count();
+    let may_hide_photos = heif_info.len() >= captured_output_bytes;
+    if photos > 1 || may_hide_photos {
+        return Err(CodecFailure::new(
+            CodecFailureKind::UnsupportedMedia,
+            "HEIC files must hold exactly one photo",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn reject_webp_metadata(path: &Path) -> Result<(), CodecFailure> {
     let mut file = fs::File::open(path).map_err(|error| {
         CodecFailure::new(
@@ -415,6 +433,17 @@ mod tests {
             let path = dir.path().join(format!("fixture-{index}.bin"));
             fs::write(&path, bytes).unwrap();
             assert_eq!(sniff_format(&path).unwrap(), *expected);
+        }
+    }
+    #[test]
+    fn refuses_heic_files_that_hold_or_may_hide_several_photos() {
+        let one = "image: 4032x3024 (id=49), primary\n  colorspace: YCbCr, 4:2:0\n";
+        let several = format!("{one}image: 4032x3024 (id=50)\n");
+
+        assert!(require_single_heic_photo(one, 1024).is_ok());
+        for (heif_info, captured_output_bytes) in [(several.as_str(), 1024), (one, one.len())] {
+            let failure = require_single_heic_photo(heif_info, captured_output_bytes).unwrap_err();
+            assert_eq!(failure.kind, CodecFailureKind::UnsupportedMedia);
         }
     }
 }

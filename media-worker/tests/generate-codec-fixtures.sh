@@ -15,6 +15,8 @@ ffmpeg -hide_banner -loglevel error -y \
   -f lavfi -i "testsrc2=size=320x180:rate=6:duration=1" \
   -c:v gif -loop 0 "$output_dir/fixture.gif"
 heif-enc -q 80 -o "$output_dir/fixture.heic" "$output_dir/fixture.png" >/dev/null
+heif-enc -q 80 -o "$output_dir/fixture-several.heic" \
+  "$output_dir/fixture.png" "$output_dir/fixture.jpg" >/dev/null
 
 {
   printf '\377\330'

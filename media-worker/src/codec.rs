@@ -13,8 +13,8 @@ use std::{
 mod inspection;
 mod video;
 use inspection::{
-    Probe, dimensions_from_heif_info, media_type, reject_webp_metadata, single_video_stream,
-    sniff_format, validate_pixels,
+    Probe, dimensions_from_heif_info, media_type, reject_webp_metadata, require_single_heic_photo,
+    single_video_stream, sniff_format, validate_pixels,
 };
 pub(crate) use video::PlaybackConversion;
 
@@ -254,6 +254,7 @@ impl CodecPipeline {
                 .map_err(|error| {
                     CodecFailure::new(CodecFailureKind::CorruptMedia, error.to_string())
                 })?;
+            require_single_heic_photo(&info, self.limits.max_process_output_bytes)?;
             let (heic_width, heic_height) = dimensions_from_heif_info(&info)?;
             validate_pixels(
                 heic_width,
@@ -265,6 +266,8 @@ impl CodecPipeline {
                 &self.programs.heif_convert,
                 &[
                     OsString::from("--quiet"),
+                    OsString::from("--png-compression-level"),
+                    OsString::from("0"),
                     path_arg(source),
                     path_arg(&decoded_heic),
                 ],
