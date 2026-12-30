@@ -1,10 +1,13 @@
 use super::*;
-use crate::use_cases::request_test_fixtures::{public_start_input, seeded, start_public_request};
+use crate::use_cases::request_test_fixtures::seeded;
 use scope_domain::{
     requests::{RequestActorRole, RequestDiscussionReadState, RequestDiscussionStatus},
     views::ViewId,
 };
-use scope_postgres::{db::MetadataStore, error::PostgresErrorKind};
+use scope_postgres::{
+    db::{MetadataStore, public_start_input, start_public_request},
+    error::PostgresErrorKind,
+};
 
 fn root(id: &str, now_unix: u64) -> CreateRequestDiscussionInput {
     CreateRequestDiscussionInput {

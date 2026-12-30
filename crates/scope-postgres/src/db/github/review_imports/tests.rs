@@ -2,8 +2,8 @@ use super::*;
 use crate::db::sql::PgConnExt;
 use crate::db::sql::RowExt;
 use crate::db::{
-    MetadataStore, RequestDiscussionsPageQuery, entities,
-    requests::tests::{mark_submitted, postgres_store, public_start_input},
+    MetadataStore, RequestDiscussionsPageQuery, entities, public_start_input,
+    requests::tests::{mark_submitted, postgres_store},
 };
 use scope_domain::{
     github::account::GitHubAccountType,

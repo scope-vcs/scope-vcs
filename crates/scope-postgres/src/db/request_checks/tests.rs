@@ -1,6 +1,6 @@
 use super::*;
 use crate::db::MetadataStore;
-use crate::db::requests::tests::{postgres_store, start_public_request};
+use crate::db::{requests::tests::postgres_store, start_public_request};
 
 const REQUESTS: usize = 1_500;
 const ONLY_SUPERSEDED: usize = 1;

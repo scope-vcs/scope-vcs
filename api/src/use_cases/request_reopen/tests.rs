@@ -1,10 +1,8 @@
 use super::{HeadGitFacts, persist_reopen};
-use crate::use_cases::request_test_fixtures::{
-    close_submitted_request, public_start_input, seeded,
-};
+use crate::use_cases::request_test_fixtures::{close_submitted_request, seeded};
 use scope_domain::requests::{ReopenRequestInput, Request, RequestActorRole, RequestState};
 use scope_domain::views::ViewId;
-use scope_postgres::error::PostgresErrorKind;
+use scope_postgres::{db::public_start_input, error::PostgresErrorKind};
 
 fn reopen(request: &Request, actor: &str, event_id: &str) -> (ReopenRequestInput, HeadGitFacts) {
     (

@@ -3,6 +3,7 @@ use crate::db::sql::IntColExt;
 use scope_domain::requests::{
     RequestAsk, RequestAskOrigin, RequestChange, RequestLifecycle, StoredRequest,
 };
+use sea_orm::FromQueryResult;
 
 define_entity!("scope_requests" {
     #[sea_orm(primary_key, auto_increment = false)]
@@ -49,7 +50,7 @@ define_entity!("scope_requests" {
     pub updated_at_unix: i64,
 });
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, FromQueryResult)]
 pub(crate) struct ChangeColumns {
     pub name: Option<String>,
     pub base_kind: Option<String>,
