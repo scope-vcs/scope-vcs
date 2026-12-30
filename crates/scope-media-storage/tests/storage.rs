@@ -8,9 +8,7 @@ use bytes::Bytes;
 use scope_media_storage::{
     MAX_CHUNK_BYTES, MediaStorage, MediaStorageErrorKind, WriteAttempt, seal_parts,
 };
-use scope_storage::{
-    BackendError, MemoryBackend, MultipartUpload, ObjectBackend, RemoteReader, UploadedPart,
-};
+use scope_storage::{BackendError, MemoryBackend, ObjectBackend, RemoteReader};
 use sha2::{Digest, Sha256};
 use std::{
     sync::{
@@ -158,35 +156,6 @@ impl ObjectBackend for TrackingBackend {
         tokio::time::sleep(Duration::from_millis(30)).await;
         self.active.fetch_sub(1, Ordering::SeqCst);
         self.inner.put(key, bytes).await
-    }
-
-    async fn begin(&self, key: &str) -> Result<MultipartUpload, BackendError> {
-        self.inner.begin(key).await
-    }
-
-    async fn upload_part(
-        &self,
-        upload: &MultipartUpload,
-        part_number: i32,
-        bytes: Bytes,
-    ) -> Result<UploadedPart, BackendError> {
-        self.inner.upload_part(upload, part_number, bytes).await
-    }
-
-    async fn complete(
-        &self,
-        upload: MultipartUpload,
-        parts: Vec<UploadedPart>,
-    ) -> Result<(), BackendError> {
-        self.inner.complete(upload, parts).await
-    }
-
-    async fn abort(&self, upload: MultipartUpload) -> Result<(), BackendError> {
-        self.inner.abort(upload).await
-    }
-
-    async fn abort_incomplete(&self, key: &str) -> Result<(), BackendError> {
-        self.inner.abort_incomplete(key).await
     }
 
     async fn read(&self, key: &str) -> Result<RemoteReader, BackendError> {

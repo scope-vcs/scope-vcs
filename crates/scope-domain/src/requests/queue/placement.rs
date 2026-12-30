@@ -1,6 +1,6 @@
-use super::{RequestAttention, RequestAttentionState, RequestQueueFacts, RequestQueueSection};
+use super::{RequestAttentionState, RequestQueueFacts, RequestQueueSection};
 use crate::repository::access::RepositoryAccess;
-use crate::requests::{Request, RequestListPredicate, RequestState, request_list_predicate};
+use crate::requests::{RequestListPredicate, RequestState, request_list_predicate};
 use crate::views::Views;
 
 impl RequestQueueSection {
@@ -176,21 +176,6 @@ impl RequestQueueRule {
 pub struct RequestQueueMembership<'a> {
     pub listed: RequestListPredicate<'a>,
     pub listed_once_attended: RequestListPredicate<'a>,
-}
-
-impl RequestQueueMembership<'_> {
-    pub fn includes(
-        &self,
-        request: &Request,
-        viewer_is_invitee: bool,
-        attention: Option<&RequestAttention>,
-    ) -> bool {
-        self.listed.matches(request, viewer_is_invitee)
-            || (attention.is_some()
-                && self
-                    .listed_once_attended
-                    .matches(request, viewer_is_invitee))
-    }
 }
 
 pub fn request_queue_membership<'a>(

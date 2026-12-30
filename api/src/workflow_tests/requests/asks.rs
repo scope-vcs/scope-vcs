@@ -1,6 +1,5 @@
 use super::super::native_vcs::{Native, owner};
 use super::*;
-use scope_domain::requests::RecordWorkingRequestUploadInput;
 use serde_json::json;
 
 async fn asked_draft() -> Native {
@@ -210,13 +209,7 @@ async fn an_asked_request_shows_its_ask_to_everyone_and_its_draft_change_to_its_
     }
 
     requests
-        .record_working_request_upload(RecordWorkingRequestUploadInput {
-            request_id: "req_asked".to_string(),
-            actor_user_id: test_owner_id(),
-            expected_old_head_oid: None,
-            new_head_oid: "b".repeat(40),
-            now_unix: unix_now(),
-        })
+        .set_request_head_for_tests("req_asked", &"b".repeat(40), unix_now())
         .await
         .unwrap();
     let visitor = app.get(state_path, None).ok().await;

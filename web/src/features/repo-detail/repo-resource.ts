@@ -39,7 +39,6 @@ const REPOSITORY_CHANGE_TOPICS = new Map<string, readonly RepoTopic[]>([
   ['invite-revoked', MEMBERSHIP_TOPICS],
   ['contributor-deleted', DEPARTURE_TOPICS],
   ['push-received', PUSH_TOPICS],
-  ['first-push-applied', PUSH_TOPICS],
   ['request-merged', [...PUSH_TOPICS, 'requestTimeline']],
   ['request-checks-updated', ['summary', 'requestList', 'checks']],
   ['request-started', REQUEST_REVISION_TOPICS],
@@ -59,7 +58,7 @@ const REPOSITORY_CHANGE_TOPICS = new Map<string, readonly RepoTopic[]>([
   ['request-attention-changed', REQUEST_TOPICS],
 ])
 
-const CONTENT_ADVANCES: ReadonlySet<string> = new Set(['push-received', 'first-push-applied', 'request-merged', 'config-applied'])
+const CONTENT_ADVANCES: ReadonlySet<string> = new Set(['push-received', 'request-merged', 'config-applied'])
 
 export type RepoChange = {
   topic: RepoTopic

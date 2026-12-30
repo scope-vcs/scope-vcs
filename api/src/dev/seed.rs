@@ -25,10 +25,9 @@ use crate::{
 use request_revisions::{BOUNDED_RETRY_REVISIONS, Revised, RevisionSpec};
 use scope_domain::{
     account::UserAccount,
-    policy::{LabelRule, ScopePath},
     repo_config::RepoConfigFileRule,
     repository::collaboration::{RepositoryMember, RepositoryMemberPermissions},
-    repository::{RepoLifecycleState, Repository, VcsBackend},
+    repository::{RepoLifecycleState, Repository},
     requests::{
         EditRequestIdentityInput, Request, RequestActor, StartRequestFacts, StartRequestInput,
         edit_request_identity, request_actor_role, start_request,
@@ -338,19 +337,11 @@ fn repo(owner: &UserAccount, name: &str) -> Result<Repository, ApiError> {
     );
     let mut repo = Repository::new(owner, name, open_zone()?, incarnation)
         .map_err(|error| ApiError::internal_message(error.to_string()))?;
-    let rule = LabelRule {
-        path: ScopePath::parse("/internal").map_err(ApiError::internal)?,
-        zone: full_zone(),
-    };
-    repo.policy
-        .add_rule(rule, repo.repo_config.views())
-        .map_err(ApiError::internal)?;
     repo.repo_config.files.rules.push(RepoConfigFileRule {
         path: "/internal/**".to_string(),
         zone: full_zone(),
     });
     repo.record.lifecycle_state = RepoLifecycleState::Ready;
-    repo.record.vcs_backend = VcsBackend::Native;
     Ok(repo)
 }
 

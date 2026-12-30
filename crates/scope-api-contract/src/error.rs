@@ -103,11 +103,6 @@ impl ErrorResponse {
         self
     }
 
-    pub fn with_paths(mut self, paths: Vec<String>) -> Self {
-        self.fields.paths = paths;
-        self
-    }
-
     pub fn retryable(mut self) -> Self {
         self.retryable = true;
         self

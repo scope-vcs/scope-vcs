@@ -89,7 +89,6 @@ repo_change_reasons! {
     InviteRevoked => "invite-revoked" access,
     MemberRemoved => "member-removed" access,
     ContributorDeleted => "contributor-deleted" access,
-    FirstPushApplied => "first-push-applied" access,
     PushReceived => "push-received" access,
     RequestSubmitted => "request-submitted" visibility,
     RequestRated => "request-rated",

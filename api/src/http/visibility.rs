@@ -12,9 +12,8 @@ use scope_api_contract::{
     VisibilityRequestListResponse, VisibilityRequestResponse, VisibilityRequestSummary,
     VisibilityReviewPolicy,
 };
-use scope_domain::{
-    repo_config::{RepoConfig, RepoConfigFileRule, RepoConfigFiles, repo_config_fingerprint},
-    repository::VcsBackend,
+use scope_domain::repo_config::{
+    RepoConfig, RepoConfigFileRule, RepoConfigFiles, repo_config_fingerprint,
 };
 use scope_postgres::db::{
     RepositoryReadPolicy, VisibilityDecision, VisibilityProposal, VisibilityRequest,
@@ -36,11 +35,6 @@ async fn policy(
     policy.context.ensure_member()?;
     if !policy.context.reads_full_view() {
         return Err(ApiError::forbidden("full view required"));
-    }
-    if policy.context.record.vcs_backend != VcsBackend::Native {
-        return Err(ApiError::conflict(
-            "Visibility requests require a native repository.",
-        ));
     }
     Ok(policy)
 }

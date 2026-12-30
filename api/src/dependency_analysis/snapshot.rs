@@ -160,7 +160,7 @@ fn check_cancellation(cancellation: &ProcessCancellation) -> anyhow::Result<()> 
 fn files_without_symlinks(files: &[DependencySnapshotFile]) -> Vec<DependencySnapshotFile> {
     files
         .iter()
-        .filter(|file| file.blob.git_file_mode != SYMLINK_GIT_FILE_MODE)
+        .filter(|file| file.git_file_mode != SYMLINK_GIT_FILE_MODE)
         .cloned()
         .collect()
 }
@@ -168,8 +168,8 @@ fn files_without_symlinks(files: &[DependencySnapshotFile]) -> Vec<DependencySna
 fn validate_files(files: &[DependencySnapshotFile]) -> anyhow::Result<()> {
     validate_entries(files.iter().map(|file| SnapshotEntryFacts {
         path: file.path.as_str().trim_start_matches('/'),
-        git_file_mode: &file.blob.git_file_mode,
-        size_bytes: file.blob.size_bytes,
+        git_file_mode: &file.git_file_mode,
+        size_bytes: file.size_bytes,
     }))
 }
 
@@ -233,11 +233,9 @@ fn write_files(
     for file in files {
         check_cancellation(cancellation)?;
         let relative_path = file.path.as_str().trim_start_matches('/');
-        let mut materialized = inputs.include(relative_path, file.blob.size_bytes);
-        if materialized
-            && can_be_left_out(relative_path)
-            && let Some((_, id)) = &file.native
-        {
+        let mut materialized = inputs.include(relative_path, file.size_bytes);
+        if materialized && can_be_left_out(relative_path) {
+            let (_, id) = &file.object;
             let left_out = remembered.contains(&file_id(relative_path, id.as_bytes()));
             materialized = !left_out;
             sources.push(SourceContent {
@@ -248,7 +246,7 @@ fn write_files(
         }
         manifest.files.push(SnapshotManifestEntry {
             path: relative_path.to_owned(),
-            size_bytes: file.blob.size_bytes,
+            size_bytes: file.size_bytes,
             materialized,
         });
         if !materialized {
@@ -259,10 +257,7 @@ fn write_files(
             .parent()
             .ok_or_else(|| anyhow::anyhow!("snapshot file has no parent"))?;
         fs::create_dir_all(parent)?;
-        let native = file.native.as_ref().ok_or_else(|| {
-            deterministic_failure("dependency snapshot file has no native Scope VCS object")
-        })?;
-        natives.add(native, file.blob.size_bytes, path)?;
+        natives.add(&file.object, file.size_bytes, path)?;
     }
     write_snapshot_manifest(&snapshot.manifest, &manifest)?;
     if inputs == SnapshotInputs::All {

@@ -3,8 +3,6 @@ use crate::db::sql::PgConnExt;
 use crate::db::sql::RowExt;
 use crate::{db::native_vcs::live_entries, error::PostgresError};
 use scope_domain::{
-    content::SourceBlob,
-    content_ref::ContentRef,
     dependency_analysis::{
         DEPENDENCY_ANALYZER_VERSION, ViewManifestFile, view_manifest_entries, view_manifest_hash,
     },
@@ -30,15 +28,11 @@ impl DependencySnapshotFile {
     pub fn native(zone: ZoneId, entry: ZoneEntry) -> Self {
         let (git_oid, git_file_mode) = native_identity(&entry);
         Self {
-            blob: SourceBlob {
-                content_ref: ContentRef::blob_sha256(String::new()),
-                sha256: String::new(),
-                git_oid,
-                git_file_mode,
-                size_bytes: entry.size_bytes,
-            },
             path: entry.path,
-            native: Some((zone, entry.object_id)),
+            git_oid,
+            git_file_mode,
+            size_bytes: entry.size_bytes,
+            object: (zone, entry.object_id),
         }
     }
 }

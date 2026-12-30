@@ -1,6 +1,6 @@
 mod error;
 
-pub use error::{ObjectStoreError, ObjectStoreErrorKind, ensure_object_size, object_too_large};
+pub use error::{ObjectStoreError, ObjectStoreErrorKind, object_too_large};
 
 use crate::{
     EncryptionKey, EnvelopeError, ObjectBackend, RemoteReader,

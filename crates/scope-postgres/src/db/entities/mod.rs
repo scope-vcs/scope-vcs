@@ -2,7 +2,6 @@ use crate::{
     db::{decode_json, encode_json},
     error::PostgresError,
 };
-use scope_domain::policy::Policy;
 use scope_domain::{
     account::UserAccount,
     repository::collaboration::{

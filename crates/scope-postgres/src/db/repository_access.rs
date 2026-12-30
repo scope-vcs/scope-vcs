@@ -30,7 +30,6 @@ struct AccessRow {
     description: Option<String>,
     website_url: Option<String>,
     publication_state: String,
-    vcs_backend: String,
     change_version: i64,
     content_version: i64,
 }
@@ -38,7 +37,6 @@ struct AccessRow {
 #[derive(Clone, Debug)]
 pub struct RepositoryReadPolicy {
     pub context: RepositoryAccessContext,
-    pub policy: scope_domain::policy::Policy,
     pub repo_config: scope_domain::repo_config::RepoConfig,
 }
 
@@ -75,11 +73,10 @@ impl RepositoryStore {
         else {
             return Ok(None);
         };
-        let (policy, repo_config) = load_policy_config(&tx, &context.record.id).await?;
+        let repo_config = load_repo_config(&tx, &context.record.id).await?;
         tx.commit().await?;
         Ok(Some(RepositoryReadPolicy {
             context,
-            policy,
             repo_config,
         }))
     }
@@ -151,11 +148,10 @@ impl RepositoryStore {
             .await?
             .ok_or_else(|| PostgresError::not_found("repo not found"))?;
         ensure_current_context(context, &current)?;
-        let (policy, repo_config) = load_policy_config(&tx, &context.record.id).await?;
+        let repo_config = load_repo_config(&tx, &context.record.id).await?;
         tx.commit().await?;
         Ok(RepositoryReadPolicy {
             context: context.clone(),
-            policy,
             repo_config,
         })
     }
@@ -412,7 +408,7 @@ fn access_context(
     })
 }
 
-fn access_columns() -> [entities::repository::Column; 11] {
+fn access_columns() -> [entities::repository::Column; 10] {
     use entities::repository::Column;
     [
         Column::Id,
@@ -423,7 +419,6 @@ fn access_columns() -> [entities::repository::Column; 11] {
         Column::Description,
         Column::WebsiteUrl,
         Column::PublicationState,
-        Column::VcsBackend,
         Column::ChangeVersion,
         Column::ContentVersion,
     ]
@@ -446,30 +441,19 @@ fn access_sql() -> &'static str {
     })
 }
 
-async fn load_policy_config<C: ConnectionTrait>(
+async fn load_repo_config<C: ConnectionTrait>(
     conn: &C,
     repo_id: &str,
-) -> Result<
-    (
-        scope_domain::policy::Policy,
-        scope_domain::repo_config::RepoConfig,
-    ),
-    PostgresError,
-> {
+) -> Result<scope_domain::repo_config::RepoConfig, PostgresError> {
     use entities::repository::{Column, Entity};
-    let (policy, config) = Entity::find_by_id(repo_id)
+    let config = Entity::find_by_id(repo_id)
         .select_only()
-        .columns([Column::Policy, Column::RepoConfig])
-        .into_tuple::<(serde_json::Value, serde_json::Value)>()
+        .column(Column::RepoConfig)
+        .into_tuple::<serde_json::Value>()
         .one(conn)
         .await?
         .ok_or_else(|| PostgresError::not_found("repo not found"))?;
-    let policy = serde_json::from_value::<scope_domain::policy::Policy>(policy)
-        .map_err(PostgresError::internal)?;
-    Ok((
-        policy,
-        serde_json::from_value(config).map_err(PostgresError::internal)?,
-    ))
+    super::decode_json(config)
 }
 
 pub(crate) async fn repository_views<C: ConnectionTrait>(
@@ -516,7 +500,6 @@ impl AccessRow {
             description: self.description,
             website_url: self.website_url,
             lifecycle_state: entities::decode_enum(self.publication_state)?,
-            vcs_backend: entities::decode_enum(self.vcs_backend)?,
             change_version: self.change_version.to_u64("repository change version")?,
             content_version: self.content_version.to_u64("repository content version")?,
         })

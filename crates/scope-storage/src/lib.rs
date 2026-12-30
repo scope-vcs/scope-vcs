@@ -7,13 +7,13 @@ mod memory;
 mod objects;
 mod s3;
 
-pub use backend::{MultipartUpload, ObjectBackend, ObjectRange, RemoteReader, UploadedPart};
+pub use backend::{ObjectBackend, ObjectRange, RemoteReader};
 pub use envelope::{ENCODING_VERSION, EncryptionKey};
 pub use error::{BackendError, BackendErrorKind, EnvelopeError};
 pub use file::FileBackend;
 pub use memory::MemoryBackend;
 pub use objects::{
     EncryptedObjectStore, OBJECT_FRAME_BYTES, ObjectFrames, ObjectStore, ObjectStoreError,
-    ObjectStoreErrorKind, ensure_object_size, object_too_large,
+    ObjectStoreErrorKind, object_too_large,
 };
 pub use s3::{S3Backend, S3Settings};

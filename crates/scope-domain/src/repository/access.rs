@@ -227,8 +227,4 @@ impl Repository {
             self.repo_config.views(),
         )
     }
-
-    pub fn can_read_view(&self, access: &RepositoryAccess, view: &ViewId) -> bool {
-        access.can_read_view(self.repo_config.views(), view)
-    }
 }

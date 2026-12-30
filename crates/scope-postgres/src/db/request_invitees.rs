@@ -14,10 +14,10 @@ use {
         account::UserAccount,
         repository::access::RepositoryAccessContext,
         requests::{
-            AddRequestInviteeInput, GitFetchCandidates, LeaveRequestInput,
-            REQUEST_BRANCH_MUTABLE_STATES, RemoveRequestInviteeInput, Request, RequestInvitee,
-            RequestPolicyDecision, RequestState, RequestViewer, add_request_invitee as add_invitee,
-            leave_request, remove_request_invitee as remove_invitee, request_policy,
+            AddRequestInviteeInput, LeaveRequestInput, REQUEST_BRANCH_MUTABLE_STATES,
+            RemoveRequestInviteeInput, Request, RequestInvitee, RequestPolicyDecision,
+            RequestState, RequestViewer, add_request_invitee as add_invitee, leave_request,
+            remove_request_invitee as remove_invitee, request_policy,
         },
     },
 };
@@ -407,52 +407,16 @@ impl RequestStore {
         &self,
         repository_id: &str,
         viewer_user_id: Option<&str>,
-        candidates: &GitFetchCandidates,
-        advertised_request_ids: &[String],
     ) -> Result<Vec<(Request, bool)>, PostgresError> {
         use entities::request::Column;
         let invitee = viewer_user_id.map_or_else(|| Expr::val(false), is_invitee);
-        let own = match viewer_user_id {
-            Some(user) => Condition::any()
-                .add(Column::AuthorUserId.eq(user))
-                .add(invitee.clone()),
-            None => Condition::all().add(Expr::val(false)),
-        };
-        let selected = match candidates {
-            GitFetchCandidates::Every => Condition::all(),
-            GitFetchCandidates::Listing {
-                own_name_prefixes,
-                names,
-            } => Condition::any()
-                .add(Column::Name.is_in(names.iter().cloned()))
-                .add(match own_name_prefixes {
-                    None => own,
-                    Some(prefixes) => Condition::all().add(own).add(name_has_any_prefix(prefixes)),
-                }),
-            GitFetchCandidates::Heads(heads) => {
-                Condition::any().add(Column::HeadOid.is_in(heads.iter().cloned()))
-            }
-        };
         let query = entities::request::Entity::find()
             .filter(Column::RepoId.eq(repository_id))
             .filter(Column::MergedAtUnix.is_null())
             .filter(Column::ClosedAtUnix.is_null())
-            .filter(
-                Condition::any()
-                    .add(selected)
-                    .add(Column::Id.is_in(advertised_request_ids.iter().cloned())),
-            )
             .order_by_asc(Column::Name);
         requests_with_invitee_status(self.db.as_ref(), query, invitee).await
     }
-}
-
-fn name_has_any_prefix(prefixes: &BTreeSet<String>) -> SimpleExpr {
-    Expr::cust_with_values(
-        "EXISTS (SELECT 1 FROM unnest($1::text[]) prefix
-         WHERE starts_with(scope_requests.name, prefix))",
-        [prefixes.iter().cloned().collect::<Vec<_>>()],
-    )
 }
 
 fn request_state_condition(state: RequestState) -> Condition {

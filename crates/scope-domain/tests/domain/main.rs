@@ -2,4 +2,3 @@
 
 mod github_check_catalog;
 mod policy;
-mod support;

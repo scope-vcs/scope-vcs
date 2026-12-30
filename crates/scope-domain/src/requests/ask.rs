@@ -55,16 +55,6 @@ impl RequestAsk {
         request_ask_handle(self.number)
     }
 
-    pub fn github_issue_number(&self) -> Option<u64> {
-        match &self.origin {
-            RequestAskOrigin::GitHubIssue {
-                github_issue_number,
-                ..
-            } => Some(*github_issue_number),
-            RequestAskOrigin::Native { .. } => None,
-        }
-    }
-
     pub fn is_asked_by(&self, user_id: &str) -> bool {
         matches!(
             &self.origin,

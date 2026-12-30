@@ -102,40 +102,6 @@ pub const AUTHOR_OUTCOME_RULES: [(AuthorOutcome, &[AuthorRequestCondition]); 5] 
     ),
 ];
 
-#[derive(Clone, Copy, Debug)]
-pub struct AuthorRequestFacts {
-    pub submitted: bool,
-    pub merged: bool,
-    pub merged_by_author: bool,
-    pub closed: bool,
-    pub closed_by_author: bool,
-}
-
-impl AuthorRequestCondition {
-    pub fn matches(self, facts: &AuthorRequestFacts) -> bool {
-        let value = match self.fact {
-            AuthorRequestFact::Submitted => facts.submitted,
-            AuthorRequestFact::Merged => facts.merged,
-            AuthorRequestFact::MergedByAuthor => facts.merged_by_author,
-            AuthorRequestFact::Closed => facts.closed,
-            AuthorRequestFact::ClosedByAuthor => facts.closed_by_author,
-        };
-        value == self.holds
-    }
-}
-
-pub fn author_request_outcomes(
-    facts: &AuthorRequestFacts,
-) -> impl Iterator<Item = AuthorOutcome> + '_ {
-    let counted = AUTHOR_RECORD_COUNTS
-        .iter()
-        .all(|condition| condition.matches(facts));
-    AUTHOR_OUTCOME_RULES
-        .iter()
-        .filter(move |(_, when)| counted && when.iter().all(|condition| condition.matches(facts)))
-        .map(|(outcome, _)| *outcome)
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AuthorRating {
     pub score_sum: u64,

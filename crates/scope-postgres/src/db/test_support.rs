@@ -407,6 +407,26 @@ impl RequestStore {
         save_request_row(self.db.as_ref(), &Request::restore(request)?).await
     }
 
+    pub async fn set_request_head_for_tests(
+        &self,
+        request_id: &str,
+        head_oid: &str,
+        pushed_at_unix: u64,
+    ) -> Result<(), PostgresError> {
+        let mut request = request_by_id(self.db.as_ref(), request_id)
+            .await?
+            .ok_or_else(|| PostgresError::not_found("test request not found"))?
+            .stored();
+        let change = request
+            .change
+            .as_mut()
+            .ok_or_else(|| PostgresError::not_found("test request has no change"))?;
+        change.head_oid = head_oid.to_string();
+        change.pushed_at_unix = Some(pushed_at_unix);
+        request.updated_at_unix = pushed_at_unix;
+        save_request_row(self.db.as_ref(), &Request::restore(request)?).await
+    }
+
     pub async fn request_for_tests(
         &self,
         request_id: &str,

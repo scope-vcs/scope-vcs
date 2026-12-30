@@ -17,21 +17,6 @@ pub struct RequestRevision {
     pub created_at_unix: u64,
 }
 
-impl RequestRevision {
-    pub fn comparison_oids(&self) -> Vec<String> {
-        [
-            &self.new_head_oid,
-            &self.old_head_oid,
-            self.base.review_base_oid(),
-            &self.main_ancestor_oid,
-        ]
-        .into_iter()
-        .filter(|oid| *oid != crate::repository::git::EMPTY_GIT_OID)
-        .map(str::to_string)
-        .collect()
-    }
-}
-
 pub fn select_request_review_revision<'a>(
     revisions: &'a [RequestRevision],
     pinned_revision_id: Option<&str>,

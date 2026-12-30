@@ -18,7 +18,7 @@ use crate::{
 use axum::http::{HeaderMap, header::AUTHORIZATION};
 use scope_domain::{
     repository::{RepoLifecycleState, access::RepositoryAccess},
-    requests::{GitFetchCandidates, Request, RequestState, RequestViewer, request_readable_in_git},
+    requests::{Request, RequestState, RequestViewer, request_readable_in_git},
     views::ViewId,
 };
 use scope_postgres::db::{GitReadSource, NativeGitCommit, NativeRequestRevision};
@@ -267,7 +267,7 @@ async fn readable_requests(
     Ok(state
         .metadata
         .requests()
-        .git_fetch_requests(&repo.repo_id, user_id, &GitFetchCandidates::Every, &[])
+        .git_fetch_requests(&repo.repo_id, user_id)
         .await?
         .into_iter()
         .filter(|(request, invitee)| {

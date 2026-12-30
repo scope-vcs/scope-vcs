@@ -1,25 +1,16 @@
 mod git_fetch;
-pub use git_fetch::{GitFetchAsk, GitFetchCandidates, request_readable_in_git};
+pub use git_fetch::request_readable_in_git;
 mod navigation;
 use crate::error::DomainError;
 pub use navigation::*;
 
 mod stack;
 pub use stack::*;
-mod restack;
-pub use restack::{RestackAncestry, RestackLayerBase};
 mod base;
 pub use base::RequestBase;
-pub mod comparison;
-pub use comparison::{
-    RequestCommitMembershipFacts, RequestCommitRange, RequestComparison, RequestComparisonIdentity,
-    RequestComparisonMode,
-};
 
 #[cfg(test)]
 pub(crate) mod fixtures;
-mod view_paths;
-pub use view_paths::{PathHistory, RequestViewPathError, RequestViewPaths};
 
 mod bot_reviews;
 pub use bot_reviews::{
@@ -40,7 +31,7 @@ pub use access::{
     REQUEST_BRANCH_MUTABLE_STATES, RequestActor, RequestChangeSubject, RequestListPredicate,
     RequestPermissions, RequestPolicyDecision, RequestViewer, request_actor_role,
     request_change_predicate, request_change_visible, request_list_mergeability,
-    request_list_predicate, request_policy, request_visible_to_every_maintainer,
+    request_list_predicate, request_policy,
 };
 mod auto_merge;
 mod merge_decision;
@@ -149,12 +140,10 @@ pub use links::{
 };
 mod lifecycle;
 pub use lifecycle::{
-    CloseRequestInput, CloseRequestMutation, RecordRequestRevisionInput,
-    RecordWorkingRequestUploadInput, RequestCloseAs, RequestRevisionGitFacts,
-    RequestRevisionMutation, StartRequestFacts, StartRequestInput, WorkingRequestUploadMutation,
-    close_request, record_request_revision, record_working_request_upload,
-    request_main_ancestor_after_revision, start_request, validate_chosen_request_name,
-    validate_request_name, validate_start_request_view,
+    CloseRequestInput, CloseRequestMutation, RecordRequestRevisionInput, RequestCloseAs,
+    RequestRevisionGitFacts, RequestRevisionMutation, StartRequestFacts, StartRequestInput,
+    close_request, record_request_revision, request_main_ancestor_after_revision, start_request,
+    validate_chosen_request_name, validate_request_name, validate_start_request_view,
 };
 mod reopen;
 pub use reopen::{
@@ -206,18 +195,12 @@ mod author_record;
 pub use author_record::{
     AUTHOR_OUTCOME_RULES, AUTHOR_RECORD_COUNTS, AuthorHistory, AuthorOutcome, AuthorRating,
     AuthorRecord, AuthorRecordSubject, AuthorRecordTotals, AuthorRequestCondition,
-    AuthorRequestFact, AuthorRequestFacts, AuthoredRequest, author_record_subject,
-    author_record_viewer_can_read, author_request_outcomes,
+    AuthorRequestFact, AuthoredRequest, author_record_subject, author_record_viewer_can_read,
 };
 mod submission;
 pub use submission::{
     MergeRequestInput, RequestLifecycleMutation, SubmitRequestInput, merge_request, submit_request,
 };
-
-pub const REQUEST_REF_PREFIX: &str = "refs/heads/";
-pub fn canonical_request_ref(request_name: &str) -> String {
-    format!("{REQUEST_REF_PREFIX}{request_name}")
-}
 
 pub(super) fn next_request_activity_position(request: &Request) -> Result<u64, DomainError> {
     request

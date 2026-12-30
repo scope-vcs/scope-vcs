@@ -238,7 +238,7 @@ if [ -e "$lent/known" ]; then echo "changed files"; else echo "every file"; fi >
 fn learned_about_every_file(claim: &DependencyAnalysisClaim) -> Vec<u8> {
     let sources = claim.files.iter().map(|file| SourceContent {
         path: file.path.as_str().trim_start_matches('/').to_owned(),
-        content: *file.native.as_ref().unwrap().1.as_bytes(),
+        content: *file.object.1.as_bytes(),
         left_out: false,
     });
     let sources = sources.collect::<Vec<_>>();

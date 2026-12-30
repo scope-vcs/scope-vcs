@@ -2,6 +2,7 @@ use super::*;
 use crate::github::connection::{
     GitHubConnection, GitHubConnectionStatus, GitHubDisconnectReason, GitHubRepositoryVisibility,
 };
+use crate::views::Views;
 
 fn context(request_id: impl Into<String>, head_oid: impl Into<String>) -> RequestCheckContext {
     RequestCheckContext::new(request_id, "revision_1", head_oid, 1, "f".repeat(40)).unwrap()

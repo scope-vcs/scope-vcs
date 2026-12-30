@@ -53,10 +53,6 @@ pub struct GitHubMainSync {
 }
 
 impl GitHubMainSync {
-    pub fn is_of(&self, connection: &GitHubConnection) -> bool {
-        self.github_repository_id == connection.github_repository_id
-    }
-
     pub fn refusal(&self, connection: &GitHubConnection) -> Option<&'static str> {
         if self.ends_after_import {
             return None;

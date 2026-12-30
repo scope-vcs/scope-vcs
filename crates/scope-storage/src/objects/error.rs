@@ -2,7 +2,6 @@ use std::fmt;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ObjectStoreErrorKind {
-    CapacityExhausted,
     Integrity,
     Internal,
     NotFound,
@@ -17,10 +16,6 @@ pub struct ObjectStoreError {
 }
 
 impl ObjectStoreError {
-    pub fn capacity_exhausted(message: impl Into<String>) -> Self {
-        Self::new(ObjectStoreErrorKind::CapacityExhausted, message)
-    }
-
     pub fn integrity(message: impl Into<String>) -> Self {
         Self::new(ObjectStoreErrorKind::Integrity, message)
     }
@@ -68,18 +63,6 @@ impl From<crate::BackendError> for ObjectStoreError {
             crate::BackendErrorKind::Unavailable => Self::service_unavailable(error.to_string()),
         }
     }
-}
-
-pub fn ensure_object_size(
-    operation: &str,
-    key: &str,
-    bytes: usize,
-    max_bytes: usize,
-) -> Result<(), ObjectStoreError> {
-    if bytes > max_bytes {
-        return Err(object_too_large(operation, key, bytes, max_bytes));
-    }
-    Ok(())
 }
 
 pub fn object_too_large(

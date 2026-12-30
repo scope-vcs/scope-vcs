@@ -15,15 +15,6 @@ pub struct GitHubPullRequestMerge {
     pub head_oid: String,
 }
 
-impl GitHubPullRequestMerge {
-    pub fn landed_onto(&self, merge_commit_parents: &[String]) -> Option<String> {
-        match merge_commit_parents {
-            [onto, merged_head] if *merged_head == self.head_oid => Some(onto.clone()),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GitHubPullRequestState {
     Open,

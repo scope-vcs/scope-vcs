@@ -72,7 +72,6 @@ opentelemetry_sdk = "0.33"
 reqwest = { version = "0.13.5", default-features = false }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.147"
-schemars = "1.2.1"
 sha1 = "0.11.0"
 sha1-checked = "0.11.0-rc.0"
 sha2 = "0.11.0"
@@ -85,7 +84,6 @@ tower-http = "0.6.8"
 tracing = "0.1.44"
 tracing-opentelemetry = "0.34"
 tracing-subscriber = { version = "0.3.22", features = ["env-filter", "fmt"] }
-ts-rs = "12.0.1"
 url = "2.5.8"
 
 scope_api_contract = { package = "scope-api-contract", path = "crates/scope-api-contract" }

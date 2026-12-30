@@ -5,10 +5,7 @@ use scope_domain::{
         RepoLifecycleState, Repository,
         collaboration::{RepositoryMember, RepositoryMemberPermissions},
     },
-    requests::{
-        CloseRequestMutation, RecordWorkingRequestUploadInput, Request, RequestActorRole,
-        StartRequestInput,
-    },
+    requests::{CloseRequestMutation, Request, RequestActorRole, StartRequestInput},
     views::{ViewId, ZoneId},
 };
 use scope_postgres::db::{CatalogFixture, MetadataStore, RequestStore};
@@ -83,16 +80,6 @@ pub(crate) fn public_start_input() -> StartRequestInput {
     }
 }
 
-pub(crate) fn public_upload_input() -> RecordWorkingRequestUploadInput {
-    RecordWorkingRequestUploadInput {
-        request_id: "req_1".to_string(),
-        actor_user_id: "user_public".to_string(),
-        expected_old_head_oid: None,
-        new_head_oid: "head".to_string(),
-        now_unix: 3,
-    }
-}
-
 pub(crate) async fn start_public_request(store: &MetadataStore) {
     store
         .requests()
@@ -101,7 +88,7 @@ pub(crate) async fn start_public_request(store: &MetadataStore) {
         .unwrap();
     store
         .requests()
-        .record_working_request_upload(public_upload_input())
+        .set_request_head_for_tests("req_1", "head", 3)
         .await
         .unwrap();
 }

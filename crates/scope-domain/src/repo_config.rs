@@ -46,34 +46,6 @@ pub struct RepoConfig {
 }
 
 impl RepoConfig {
-    pub fn object_generation_for_view(&self, view: &ViewId) -> String {
-        let mut digest = Sha256::new();
-        digest.update([u8::from(self.views.is_full(view))]);
-        for zone in self.views.view_zones(view) {
-            digest.update(zone.as_str());
-            digest.update([0]);
-        }
-        digest.update([1]);
-        let mut readable = self.views.readable_views(Some(view));
-        readable.retain(|readable| *readable != view);
-        readable.sort();
-        for readable in readable {
-            digest.update(readable.as_str());
-            digest.update([0]);
-        }
-        digest.update([2]);
-        if !self.views.is_full(view) {
-            for rewrite in &self.history.rewrites {
-                let HistoryRewriteAction::RedactHistory { to } = &rewrite.action;
-                digest.update(rewrite.path.as_str());
-                digest.update([0]);
-                digest.update(to.as_str());
-                digest.update([0]);
-            }
-        }
-        hex::encode(&digest.finalize()[..16])
-    }
-
     pub fn with_default_zone(default: ZoneId) -> Self {
         Self {
             kind: REPO_CONFIG_KIND.to_string(),
@@ -143,14 +115,6 @@ impl RepoConfig {
 
     pub fn views(&self) -> &Views {
         &self.views
-    }
-
-    pub fn files(&self) -> &RepoConfigFiles {
-        &self.files
-    }
-
-    pub fn has_file_rules(&self) -> bool {
-        !self.files.rules.is_empty()
     }
 
     pub fn label_for_path(&self, path: &ScopePath) -> ZoneId {
@@ -252,20 +216,6 @@ impl RepoConfig {
                 .max_by_key(|matching| matching.specificity)
         };
         (selected_zone, selected_rule.map(|matching| matching.rule))
-    }
-
-    pub fn history_rewrites_added_since(
-        &self,
-        previous: Option<&RepoConfig>,
-    ) -> Vec<HistoryRewriteRequest> {
-        self.history
-            .rewrites
-            .iter()
-            .filter(|rewrite| {
-                previous.is_none_or(|previous| !previous.history.rewrites.contains(rewrite))
-            })
-            .cloned()
-            .collect()
     }
 }
 

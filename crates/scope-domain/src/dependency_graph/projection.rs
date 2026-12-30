@@ -308,13 +308,6 @@ pub struct ViewProjectionSummary {
     pub error: Option<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct BlobExtractionEntry {
-    pub blob_oid: String,
-    pub extractor_version: String,
-    pub payload: serde_json::Value,
-}
-
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum ResolvedTarget<'a> {
     File(&'a str),

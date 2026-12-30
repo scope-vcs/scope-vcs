@@ -1,6 +1,6 @@
 use super::{HeadGitFacts, persist_reopen};
 use crate::use_cases::request_test_fixtures::{
-    close_submitted_request, public_start_input, public_upload_input, seeded,
+    close_submitted_request, public_start_input, seeded,
 };
 use scope_domain::requests::{ReopenRequestInput, Request, RequestActorRole, RequestState};
 use scope_domain::views::ViewId;
@@ -37,7 +37,7 @@ async fn reopen_rechecks_visibility_after_the_closing_author_loses_membership() 
         .await
         .unwrap();
     store
-        .record_working_request_upload(public_upload_input())
+        .set_request_head_for_tests("req_1", "head", 3)
         .await
         .unwrap();
     let closed = close_submitted_request(&store, "user_public").await;

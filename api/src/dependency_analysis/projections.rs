@@ -115,8 +115,8 @@ pub(crate) async fn run_view_projections(
             &view.id,
             visible.iter().map(|file| ViewManifestFile {
                 path: &file.path,
-                git_oid: &file.blob.git_oid,
-                git_file_mode: &file.blob.git_file_mode,
+                git_oid: &file.git_oid,
+                git_file_mode: &file.git_file_mode,
             }),
         );
         let manifest_hash = view_manifest_hash(&view.id, &entries);
@@ -328,12 +328,12 @@ async fn record_blob_extractions(
     let mut extractions = BTreeMap::<&str, BlobExtraction>::new();
     for file in visible
         .iter()
-        .filter(|file| !file.blob.git_oid.is_empty() && is_analyzer_input(relative_path(file)))
+        .filter(|file| is_analyzer_input(relative_path(file)))
     {
         let extraction = extractions
-            .entry(file.blob.git_oid.as_str())
+            .entry(file.git_oid.as_str())
             .or_insert(BlobExtraction {
-                size_bytes: file.blob.size_bytes,
+                size_bytes: file.size_bytes,
                 analyzed: false,
             });
         extraction.analyzed |= analysis.analyzed_files.contains(relative_path(file));

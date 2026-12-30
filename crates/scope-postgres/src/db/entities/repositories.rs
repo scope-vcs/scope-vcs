@@ -14,7 +14,6 @@ pub(crate) mod repository {
         pub description: Option<String>,
         pub website_url: Option<String>,
         pub publication_state: String,
-        pub vcs_backend: String,
         pub change_version: i64,
         pub content_version: i64,
         pub repo_config: Json,
@@ -32,7 +31,6 @@ pub(crate) mod repository {
                 description: repo.record.description.clone(),
                 website_url: repo.record.website_url.clone(),
                 publication_state: encode_enum(repo.record.lifecycle_state)?,
-                vcs_backend: encode_enum(repo.record.vcs_backend)?,
                 change_version: repo
                     .record
                     .change_version
@@ -42,7 +40,10 @@ pub(crate) mod repository {
                     .content_version
                     .to_i64("repository content version")?,
                 repo_config: encode_json(&repo.repo_config)?,
-                policy: encode_json(&repo.policy)?,
+                policy: serde_json::json!({
+                    "default": repo.repo_config.files.default,
+                    "rules": [],
+                }),
             })
         }
 
@@ -51,11 +52,9 @@ pub(crate) mod repository {
             collaboration: RepositoryCollaboration,
         ) -> Result<Repository, PostgresError> {
             let repo_config = decode_json(self.repo_config.clone())?;
-            let policy = decode_json::<Policy>(self.policy.clone())?;
             Ok(Repository {
                 record: self.into_record()?,
                 repo_config,
-                policy,
                 collaboration,
             })
         }
@@ -63,7 +62,6 @@ pub(crate) mod repository {
         fn into_record(self) -> Result<RepoRecord, PostgresError> {
             Ok(RepoRecord {
                 lifecycle_state: decode_enum::<RepoLifecycleState>(self.publication_state)?,
-                vcs_backend: decode_enum(self.vcs_backend)?,
                 change_version: self.change_version.to_u64("repository change version")?,
                 content_version: self.content_version.to_u64("repository content version")?,
                 id: self.id,
