@@ -1,14 +1,14 @@
+import { layOutSkippedWhenIdle } from '@/lib/skipped-layout'
+
 export const DRAWN_THREADS_MAX = 25
 
-export function reserveThreadHeights(list: HTMLElement, knownHeights: ReadonlyMap<string, number>) {
-  const waiting = skippedThreads(list).filter((thread) => !thread.style.containIntrinsicSize)
-  const unknown = waiting.filter((thread) => !knownHeights.has(thread.id))
-  for (const thread of unknown) thread.style.contentVisibility = 'visible'
-  const measured = new Map(unknown.map((thread) => [thread.id, contentHeight(thread)]))
+export function skipKnownThreadsUntilIdle(list: HTMLElement, knownHeights: ReadonlyMap<string, number>) {
+  const waiting = skippedThreads(list).filter((thread) => thread.style.contentVisibility !== 'visible')
   for (const thread of waiting) {
-    thread.style.containIntrinsicSize = `auto 0px auto ${knownHeights.get(thread.id) ?? measured.get(thread.id)}px`
-    thread.style.contentVisibility = ''
+    if (knownHeights.has(thread.id)) thread.style.containIntrinsicSize = `0px ${knownHeights.get(thread.id)}px`
+    else thread.style.contentVisibility = 'visible'
   }
+  return layOutSkippedWhenIdle(waiting.filter((thread) => knownHeights.has(thread.id)))
 }
 
 export function threadHeights(list: HTMLElement): ReadonlyMap<string, number> {

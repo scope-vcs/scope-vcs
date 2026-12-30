@@ -18,7 +18,7 @@ import { RestoreDiscussionScrollContext } from './request-discussion-scroll-cont
 import type { RequestDiscussionActions } from './request-discussion-store'
 import { useRequestDiscussionState, useRequestDiscussionStore } from './request-discussion-store'
 import { RequestDiscussionThread } from './request-discussion-thread'
-import { DRAWN_THREADS_MAX, reserveThreadHeights, threadHeights } from './request-discussion-thread-heights'
+import { DRAWN_THREADS_MAX, skipKnownThreadsUntilIdle, threadHeights } from './request-discussion-thread-heights'
 
 type RequestDiscussionWorkbenchProps = {
   actions: RequestDiscussionActions
@@ -86,7 +86,7 @@ function RetainedRequestDiscussion({
   const takeServerRendered = useTakeServerRendered()
   const threadsRef = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
-    if (threadsRef.current) reserveThreadHeights(threadsRef.current, readRequestThreadHeights(store.cacheKey))
+    return threadsRef.current ? skipKnownThreadsUntilIdle(threadsRef.current, readRequestThreadHeights(store.cacheKey)) : undefined
   }, [store.cacheKey, store.discussions])
 
   useLayoutEffect(() => {
@@ -150,7 +150,7 @@ function RetainedRequestDiscussion({
       ) : null}
 
       {store.discussions.length > 0 ? (
-        <div data-draw-all={store.discussions.length <= DRAWN_THREADS_MAX || undefined} ref={threadsRef}>
+        <div data-skip-threads={store.discussions.length > DRAWN_THREADS_MAX || undefined} ref={threadsRef}>
           {store.discussions.map((discussion) => (
             <RequestDiscussionThread
               actor={actor}
