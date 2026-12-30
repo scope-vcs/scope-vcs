@@ -1,15 +1,3 @@
-use crate::content_ref::ContentRef;
-use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SourceBlob {
-    pub content_ref: ContentRef,
-    pub sha256: String,
-    pub git_oid: String,
-    pub git_file_mode: String,
-    pub size_bytes: u64,
-}
-
 pub const DEFAULT_GIT_FILE_MODE: &str = "100644";
 const EXECUTABLE_GIT_FILE_MODE: &str = "100755";
 pub const SYMLINK_GIT_FILE_MODE: &str = "120000";

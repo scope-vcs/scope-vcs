@@ -3,7 +3,7 @@ use crate::db::sql::PgConnExt;
 use crate::db::sql::RowExt;
 use crate::db::{
     MetadataStore, RequestDiscussionsPageQuery, entities,
-    requests::tests::{mark_submitted, postgres_store, public_start_input, public_upload_input},
+    requests::tests::{mark_submitted, postgres_store, public_start_input},
 };
 use scope_domain::{
     github::account::GitHubAccountType,
@@ -59,11 +59,9 @@ async fn open_full_view_request(store: &MetadataStore) -> Request {
     start.author_role = RequestActorRole::Owner;
     start.view = Views::builtin().full().clone();
     store.requests().start_request(start).await.unwrap();
-    let mut upload = public_upload_input();
-    upload.actor_user_id = "user_owner".into();
     store
         .requests()
-        .record_working_request_upload(upload)
+        .set_request_head_for_tests("req_1", "head", 3)
         .await
         .unwrap();
     let request = store.requests().request_by_id("req_1").await.unwrap();

@@ -1,8 +1,6 @@
 use super::*;
 use axum::body::Bytes;
-use scope_storage::{
-    BackendError, MemoryBackend, MultipartUpload, ObjectBackend, RemoteReader, UploadedPart,
-};
+use scope_storage::{BackendError, MemoryBackend, ObjectBackend, RemoteReader};
 
 struct DeleteFailsBackend(Arc<MemoryBackend>);
 
@@ -10,35 +8,6 @@ struct DeleteFailsBackend(Arc<MemoryBackend>);
 impl ObjectBackend for DeleteFailsBackend {
     async fn put(&self, key: &str, bytes: Bytes) -> Result<(), BackendError> {
         self.0.put(key, bytes).await
-    }
-
-    async fn begin(&self, key: &str) -> Result<MultipartUpload, BackendError> {
-        self.0.begin(key).await
-    }
-
-    async fn upload_part(
-        &self,
-        upload: &MultipartUpload,
-        part_number: i32,
-        bytes: Bytes,
-    ) -> Result<UploadedPart, BackendError> {
-        self.0.upload_part(upload, part_number, bytes).await
-    }
-
-    async fn complete(
-        &self,
-        upload: MultipartUpload,
-        parts: Vec<UploadedPart>,
-    ) -> Result<(), BackendError> {
-        self.0.complete(upload, parts).await
-    }
-
-    async fn abort(&self, upload: MultipartUpload) -> Result<(), BackendError> {
-        self.0.abort(upload).await
-    }
-
-    async fn abort_incomplete(&self, key: &str) -> Result<(), BackendError> {
-        self.0.abort_incomplete(key).await
     }
 
     async fn read(&self, key: &str) -> Result<RemoteReader, BackendError> {

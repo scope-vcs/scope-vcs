@@ -1,10 +1,6 @@
-use crate::{
-    BackendError, MultipartUpload, ObjectBackend, ObjectRange, RemoteReader, UploadedPart,
-    backend::range_len,
-};
+use crate::{BackendError, ObjectBackend, ObjectRange, RemoteReader, backend::range_len};
 use async_trait::async_trait;
 use bytes::Bytes;
-use sha2::{Digest, Sha256};
 use std::{
     ops::Range,
     path::{Path, PathBuf},
@@ -23,7 +19,7 @@ impl FileBackend {
     pub fn new(root: impl Into<PathBuf>) -> Result<Self, BackendError> {
         let root = root.into();
         if root.as_os_str().is_empty() {
-            return Err(BackendError::new("filesystem multipart root is required"));
+            return Err(BackendError::new("filesystem object root is required"));
         }
         Ok(Self { root })
     }
@@ -32,26 +28,9 @@ impl FileBackend {
         self.root.join("multipart")
     }
 
-    fn upload_path(&self, upload_id: &str) -> Result<PathBuf, BackendError> {
-        validate_upload_id(upload_id)?;
-        Ok(self.uploads_root().join(upload_id))
-    }
-
     fn object_path(&self, key: &str) -> Result<PathBuf, BackendError> {
         validate_key(key)?;
         Ok(self.root.join("objects").join(key))
-    }
-
-    async fn verify_upload(&self, upload: &MultipartUpload) -> Result<PathBuf, BackendError> {
-        validate_key(&upload.key)?;
-        let directory = self.upload_path(&upload.upload_id)?;
-        let recorded_key = fs::read_to_string(directory.join("key")).await?;
-        if recorded_key != upload.key {
-            return Err(BackendError::new(
-                "filesystem multipart upload key does not match",
-            ));
-        }
-        Ok(directory)
     }
 }
 
@@ -71,148 +50,13 @@ impl ObjectBackend for FileBackend {
         let result = async {
             let mut file = create_new(&temp_path).await?;
             file.write_all(&bytes).await?;
-            commit_temp(file, &temp_path, &final_path, parent, None).await
+            commit_temp(file, &temp_path, &final_path, parent).await
         }
         .await;
-        remove_temp_on_error(&temp_path, result).await
-    }
-
-    async fn begin(&self, key: &str) -> Result<MultipartUpload, BackendError> {
-        validate_key(key)?;
-        fs::create_dir_all(self.uploads_root()).await?;
-        let upload_id = random_upload_id()?;
-        let directory = self.upload_path(&upload_id)?;
-        fs::create_dir(&directory).await?;
-        let mut metadata = create_new(&directory.join("key")).await?;
-        metadata
-            .write_all(key.as_bytes())
-            .await
-            .map_err(BackendError::from)?;
-        metadata.sync_all().await.map_err(BackendError::from)?;
-        sync_directory(directory.clone())
-            .await
-            .map_err(BackendError::from)?;
-        Ok(MultipartUpload {
-            key: key.to_string(),
-            upload_id,
-        })
-    }
-
-    async fn upload_part(
-        &self,
-        upload: &MultipartUpload,
-        part_number: i32,
-        bytes: Bytes,
-    ) -> Result<UploadedPart, BackendError> {
-        if part_number <= 0 {
-            return Err(BackendError::new("multipart part number must be positive"));
+        if result.is_err() {
+            fs::remove_file(&temp_path).await.ok();
         }
-        let directory = self.verify_upload(upload).await?;
-        let part_name = format!("{part_number:08}.part");
-        let temp_path = directory.join(format!("{part_name}.tmp"));
-        let final_path = directory.join(part_name);
-        let mut file = create_new(&temp_path).await?;
-        let result = async {
-            file.write_all(&bytes).await?;
-            commit_temp(
-                file,
-                &temp_path,
-                &final_path,
-                directory,
-                Some("filesystem multipart part already exists"),
-            )
-            .await
-        }
-        .await;
-        remove_temp_on_error(&temp_path, result).await?;
-        Ok(UploadedPart {
-            part_number,
-            etag: hex::encode(Sha256::digest(&bytes)),
-        })
-    }
-
-    async fn complete(
-        &self,
-        upload: MultipartUpload,
-        parts: Vec<UploadedPart>,
-    ) -> Result<(), BackendError> {
-        if parts.is_empty() {
-            return Err(BackendError::new(
-                "filesystem multipart upload has no parts",
-            ));
-        }
-        let upload_directory = self.verify_upload(&upload).await?;
-        let final_path = self.object_path(&upload.key)?;
-        let parent = final_path
-            .parent()
-            .ok_or_else(|| BackendError::new("filesystem object path has no parent"))?;
-        fs::create_dir_all(parent).await?;
-        if fs::try_exists(&final_path).await? {
-            return Err(BackendError::new(
-                "filesystem multipart object already exists",
-            ));
-        }
-        let temp_path = upload_directory.join("object.tmp");
-        let mut output = create_new(&temp_path).await?;
-        let result = async {
-            for (index, part) in parts.iter().enumerate() {
-                let expected = i32::try_from(index + 1)
-                    .map_err(|_| BackendError::new("multipart part count exceeds i32"))?;
-                if part.part_number != expected {
-                    return Err(BackendError::new(
-                        "filesystem multipart parts are not contiguous",
-                    ));
-                }
-                let path = upload_directory.join(format!("{:08}.part", part.part_number));
-                let mut input = File::open(path).await?;
-                tokio::io::copy(&mut input, &mut output).await?;
-            }
-            commit_temp(output, &temp_path, &final_path, parent.to_path_buf(), None).await?;
-            if let Err(error) = fs::remove_dir_all(&upload_directory).await {
-                tracing::warn!(
-                    path = %upload_directory.display(),
-                    %error,
-                    "multipart upload staging cleanup failed"
-                );
-            }
-            Ok(())
-        }
-        .await;
-        remove_temp_on_error(&temp_path, result).await
-    }
-
-    async fn abort(&self, upload: MultipartUpload) -> Result<(), BackendError> {
-        let directory = self.verify_upload(&upload).await?;
-        fs::remove_dir_all(directory)
-            .await
-            .map_err(BackendError::from)
-    }
-
-    async fn abort_incomplete(&self, key: &str) -> Result<(), BackendError> {
-        validate_key(key)?;
-        let uploads_root = self.uploads_root();
-        let mut entries = match fs::read_dir(&uploads_root).await {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(BackendError::from(error)),
-        };
-        while let Some(entry) = entries.next_entry().await? {
-            let Some(upload_id) = entry.file_name().to_str().map(ToOwned::to_owned) else {
-                continue;
-            };
-            if validate_upload_id(&upload_id).is_err() {
-                continue;
-            }
-            let directory = self.upload_path(&upload_id)?;
-            let recorded_key = match fs::read_to_string(directory.join("key")).await {
-                Ok(recorded_key) => recorded_key,
-                Err(_) => continue,
-            };
-            if recorded_key == key {
-                fs::remove_dir_all(directory).await?;
-            }
-        }
-        Ok(())
+        result
     }
 
     async fn read(&self, key: &str) -> Result<RemoteReader, BackendError> {
@@ -270,30 +114,10 @@ fn validate_key(key: &str) -> Result<(), BackendError> {
     Ok(())
 }
 
-fn validate_upload_id(upload_id: &str) -> Result<(), BackendError> {
-    if !is_hex_id_32(upload_id) {
-        return Err(BackendError::new(
-            "filesystem multipart upload id is invalid",
-        ));
-    }
-    Ok(())
-}
-
 fn random_upload_id() -> Result<String, BackendError> {
-    random_hex_id()
-        .map_err(|error| BackendError::new(format!("creating multipart upload id: {error}")))
-}
-
-fn is_hex_id_32(id: &str) -> bool {
-    id.len() == 32
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-}
-
-fn random_hex_id() -> Result<String, getrandom::Error> {
     let mut bytes = [0_u8; 16];
-    getrandom::fill(&mut bytes)?;
+    getrandom::fill(&mut bytes)
+        .map_err(|error| BackendError::new(format!("creating object upload id: {error}")))?;
     Ok(hex::encode(bytes))
 }
 
@@ -310,27 +134,11 @@ async fn commit_temp(
     temp_path: &Path,
     final_path: &Path,
     directory: PathBuf,
-    existing_error: Option<&'static str>,
 ) -> Result<(), BackendError> {
     file.sync_all().await?;
     drop(file);
-    if let Some(message) = existing_error
-        && fs::try_exists(final_path).await?
-    {
-        return Err(BackendError::new(message));
-    }
     fs::rename(temp_path, final_path).await?;
     sync_directory(directory).await.map_err(BackendError::from)
-}
-
-async fn remove_temp_on_error<T>(
-    temp_path: &Path,
-    result: Result<T, BackendError>,
-) -> Result<T, BackendError> {
-    if result.is_err() {
-        fs::remove_file(temp_path).await.ok();
-    }
-    result
 }
 
 async fn sync_directory(directory: PathBuf) -> std::io::Result<()> {

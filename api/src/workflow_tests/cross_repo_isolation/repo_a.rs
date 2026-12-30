@@ -151,7 +151,6 @@ pub(super) async fn repo_a() -> RepoA {
     let mut repo_a_seed = test_repo(&owner_id);
     repo_a_seed.record.description = Some(REPO_DESCRIPTION.to_string());
     repo_a_seed.repo_config = isolation_config();
-    repo_a_seed.policy = Policy::new(zone("private"));
     state
         .metadata
         .admin()

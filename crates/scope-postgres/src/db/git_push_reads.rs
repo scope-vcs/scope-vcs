@@ -9,7 +9,7 @@ use {
     scope_domain::{
         repo_config::RepoConfig,
         repository::access::{RepositoryAccess, repository_access_for_user_id},
-        repository::{RepoLifecycleState, RepositoryIncarnation, VcsBackend, repo_id},
+        repository::{RepoLifecycleState, RepositoryIncarnation, repo_id},
     },
 };
 
@@ -19,7 +19,6 @@ pub struct GitPushState {
     pub incarnation: RepositoryIncarnation,
     pub owner_user_id: String,
     pub lifecycle_state: RepoLifecycleState,
-    pub vcs_backend: VcsBackend,
     pub access: RepositoryAccess,
     pub repo_config: RepoConfig,
     pub change_version: u64,
@@ -58,7 +57,6 @@ fn git_push_state_from_row(
     let repo_row = PushRepositoryRow::from_query_result(row, "r_")?;
     let permissions = joined_member_permissions(row)?;
     let lifecycle_state = entities::decode_enum(repo_row.publication_state)?;
-    let vcs_backend = entities::decode_enum(repo_row.vcs_backend)?;
     let repo_config: RepoConfig =
         serde_json::from_value(repo_row.repo_config).map_err(PostgresError::internal)?;
     let access = repository_access_for_user_id(
@@ -74,7 +72,6 @@ fn git_push_state_from_row(
         repo_id: id.to_string(),
         owner_user_id: repo_row.owner_user_id,
         lifecycle_state,
-        vcs_backend,
         access,
         repo_config,
         change_version: repo_row
@@ -91,7 +88,6 @@ struct PushRepositoryRow {
     incarnation_id: String,
     owner_user_id: String,
     publication_state: String,
-    vcs_backend: String,
     change_version: i64,
     content_version: i64,
     repo_config: serde_json::Value,
@@ -103,7 +99,6 @@ fn git_push_state_columns() -> String {
         Column::IncarnationId,
         Column::OwnerUserId,
         Column::PublicationState,
-        Column::VcsBackend,
         Column::ChangeVersion,
         Column::ContentVersion,
         Column::RepoConfig,

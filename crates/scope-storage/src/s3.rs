@@ -1,5 +1,5 @@
 use crate::{
-    backend::{MultipartUpload, ObjectBackend, ObjectRange, RemoteReader, UploadedPart, range_len},
+    backend::{ObjectBackend, ObjectRange, RemoteReader, range_len},
     error::BackendError,
 };
 use async_trait::async_trait;
@@ -12,7 +12,6 @@ use aws_sdk_s3::{
     error::SdkError,
     operation::get_object::{GetObjectError, GetObjectOutput},
     primitives::ByteStream,
-    types::{CompletedMultipartUpload, CompletedPart},
 };
 use bytes::Bytes;
 use std::{error::Error, future::Future, ops::Range, sync::Arc, time::Duration};
@@ -73,22 +72,6 @@ impl S3Backend {
                 s3_request_error("get object", key, error)
             }
         })
-    }
-
-    async fn abort_upload(
-        &self,
-        key: &str,
-        upload_id: impl Into<String>,
-    ) -> Result<(), BackendError> {
-        self.client
-            .abort_multipart_upload()
-            .bucket(self.bucket.as_ref())
-            .key(key)
-            .upload_id(upload_id)
-            .send()
-            .await
-            .map_err(|error| s3_request_error("abort multipart upload", key, error))?;
-        Ok(())
     }
 
     pub fn new(settings: S3Settings) -> Result<Self, BackendError> {
@@ -185,10 +168,6 @@ fn remote_read_delay(failed_attempt: usize) -> Duration {
 
 #[async_trait]
 impl ObjectBackend for S3Backend {
-    fn minimum_part_bytes(&self) -> usize {
-        5 * 1024 * 1024
-    }
-
     async fn put(&self, key: &str, bytes: Bytes) -> Result<(), BackendError> {
         self.client
             .put_object()
@@ -199,123 +178,6 @@ impl ObjectBackend for S3Backend {
             .await
             .map_err(|error| s3_request_error("put object", key, error))?;
         Ok(())
-    }
-
-    async fn begin(&self, key: &str) -> Result<MultipartUpload, BackendError> {
-        let response = self
-            .client
-            .create_multipart_upload()
-            .bucket(self.bucket.as_ref())
-            .key(key)
-            .send()
-            .await
-            .map_err(|error| s3_request_error("create multipart upload", key, error))?;
-        let upload_id = response
-            .upload_id()
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| BackendError::new("S3 did not return a multipart upload id"))?;
-        Ok(MultipartUpload {
-            key: key.to_string(),
-            upload_id: upload_id.to_string(),
-        })
-    }
-
-    async fn upload_part(
-        &self,
-        upload: &MultipartUpload,
-        part_number: i32,
-        bytes: Bytes,
-    ) -> Result<UploadedPart, BackendError> {
-        let response = self
-            .client
-            .upload_part()
-            .bucket(self.bucket.as_ref())
-            .key(&upload.key)
-            .upload_id(&upload.upload_id)
-            .part_number(part_number)
-            .body(ByteStream::from(bytes))
-            .send()
-            .await
-            .map_err(|error| s3_request_error("upload part", &upload.key, error))?;
-        let etag = response
-            .e_tag()
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| BackendError::new("S3 did not return an ETag for a multipart part"))?;
-        Ok(UploadedPart {
-            part_number,
-            etag: etag.to_string(),
-        })
-    }
-
-    async fn complete(
-        &self,
-        upload: MultipartUpload,
-        parts: Vec<UploadedPart>,
-    ) -> Result<(), BackendError> {
-        let parts = parts
-            .into_iter()
-            .map(|part| {
-                CompletedPart::builder()
-                    .part_number(part.part_number)
-                    .e_tag(part.etag)
-                    .build()
-            })
-            .collect::<Vec<_>>();
-        let completed = CompletedMultipartUpload::builder()
-            .set_parts(Some(parts))
-            .build();
-        self.client
-            .complete_multipart_upload()
-            .bucket(self.bucket.as_ref())
-            .key(&upload.key)
-            .upload_id(upload.upload_id)
-            .multipart_upload(completed)
-            .send()
-            .await
-            .map_err(|error| s3_request_error("complete multipart upload", &upload.key, error))?;
-        Ok(())
-    }
-
-    async fn abort(&self, upload: MultipartUpload) -> Result<(), BackendError> {
-        self.abort_upload(&upload.key, upload.upload_id).await
-    }
-
-    async fn abort_incomplete(&self, key: &str) -> Result<(), BackendError> {
-        let mut key_marker = None;
-        let mut upload_id_marker = None;
-        loop {
-            let response = self
-                .client
-                .list_multipart_uploads()
-                .bucket(self.bucket.as_ref())
-                .prefix(key)
-                .set_key_marker(key_marker.clone())
-                .set_upload_id_marker(upload_id_marker.clone())
-                .send()
-                .await
-                .map_err(|error| s3_request_error("list multipart uploads", key, error))?;
-            for upload in response.uploads() {
-                let Some(upload_key) = upload.key() else {
-                    continue;
-                };
-                let Some(upload_id) = upload.upload_id() else {
-                    continue;
-                };
-                if upload_key == key {
-                    self.abort_upload(upload_key, upload_id).await?;
-                }
-            }
-            if response.is_truncated() != Some(true) {
-                return Ok(());
-            }
-            key_marker = response.next_key_marker().map(ToOwned::to_owned);
-            upload_id_marker = response.next_upload_id_marker().map(ToOwned::to_owned);
-            if key_marker.is_none() {
-                return Err(BackendError::new(
-                    "S3 multipart listing was truncated without a next key marker",
-                ));
-            }
-        }
     }
 
     async fn read(&self, key: &str) -> Result<RemoteReader, BackendError> {

@@ -4,7 +4,6 @@ use crate::db::{sql::IntColExt, sql::PgConnExt, sql::RowExt};
 use crate::{error::PostgresError, job_trace::QueuedTrace};
 use files::{HEAD_LATERAL, live_snapshot_files};
 use scope_domain::{
-    content::SourceBlob,
     dependency_graph::{DependencyGraph, bounded_dependency_error},
     policy::ScopePath,
     repo_config::RepoConfig,
@@ -41,8 +40,10 @@ pub use reuse::ViewProjectionIdentity;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DependencySnapshotFile {
     pub path: ScopePath,
-    pub blob: SourceBlob,
-    pub native: Option<(ZoneId, ObjectId)>,
+    pub git_oid: String,
+    pub git_file_mode: String,
+    pub size_bytes: u64,
+    pub object: (ZoneId, ObjectId),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

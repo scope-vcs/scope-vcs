@@ -175,10 +175,6 @@ pub fn request_actor_role(access: RepositoryAccess) -> RequestActorRole {
     }
 }
 
-pub fn request_visible_to_every_maintainer(view: &ViewId, submitted: bool, views: &Views) -> bool {
-    views.get(view).is_some() && (submitted || views.anyone() != Some(view))
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct RequestChangeSubject<'a> {
     pub view: &'a ViewId,

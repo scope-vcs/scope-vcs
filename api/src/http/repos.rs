@@ -20,10 +20,10 @@ use axum::{
 };
 use scope_api_contract::{
     CreateRepoRequest, CreateRepoResponse, OwnerProfileResponse, RepoConfigResponse,
-    RepoSummaryResponse, UpdateRepoMetadataRequest,
+    RepoSummaryResponse, UpdateRepoMetadataRequest, VcsBackend,
 };
 use scope_domain::policy::ScopePath;
-use scope_domain::repository::{VcsBackend, access::RepositoryActor};
+use scope_domain::repository::access::RepositoryActor;
 use scope_domain::views::ViewId;
 use scope_postgres::db::RepoSummaryRead;
 use scope_product_analytics::ProductEvent;
@@ -55,10 +55,7 @@ pub(crate) async fn create_repo(
     State(state): State<AppState>,
     WithBody(ScopeUser(user), Json(input)): UserJson<CreateRepoRequest>,
 ) -> Result<Json<CreateRepoResponse>, ApiError> {
-    if input
-        .vcs_backend
-        .is_some_and(|backend| VcsBackend::from(backend) != VcsBackend::Native)
-    {
+    if input.vcs_backend == Some(VcsBackend::Git) {
         return Err(ApiError::bad_request(
             "new repositories use native Scope VCS; the legacy Git backend is retired",
         ));
@@ -162,7 +159,7 @@ pub(crate) async fn get_repo_config(
         lifecycle_state: repo.lifecycle_state.into(),
         access: repository_access_response(repo.access),
         head_oid: None,
-        vcs_backend: repo.vcs_backend.into(),
+        vcs_backend: VcsBackend::Native,
         config: repo.repo_config.into(),
         max_push_bytes: Some(MAX_UPLOAD_BYTES),
     }))
@@ -327,7 +324,7 @@ fn repo_summary_response(state: &AppState, summary: RepoSummaryRead) -> RepoSumm
         description: summary.description,
         website_url: summary.website_url,
         lifecycle_state: summary.lifecycle_state.into(),
-        vcs_backend: summary.vcs_backend.into(),
+        vcs_backend: VcsBackend::Native,
         change_version: summary.change_version,
         content_version: summary.content_version,
         access: repository_access_response(summary.access),

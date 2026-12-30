@@ -47,9 +47,7 @@ pub(super) fn storage_failure(error: &MediaStorageError) -> RequestAttachmentFai
             false,
             PROCESSING_FAILED,
         ),
-        MediaStorageErrorKind::CapacityExhausted
-        | MediaStorageErrorKind::Internal
-        | MediaStorageErrorKind::ServiceUnavailable => (
+        MediaStorageErrorKind::Internal | MediaStorageErrorKind::ServiceUnavailable => (
             RequestAttachmentFailureCode::StorageUnavailable,
             true,
             "Media storage is temporarily unavailable. Retry processing.",

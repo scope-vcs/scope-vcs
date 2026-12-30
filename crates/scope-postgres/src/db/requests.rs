@@ -1,9 +1,6 @@
 use super::{
     RequestStore, acquire_aggregate_lock,
-    request_access::{
-        authorize_start_request, ensure_user_exists, lock_request_repository, repo_by_id,
-        request_actor,
-    },
+    request_access::{authorize_start_request, ensure_user_exists, repo_by_id, request_actor},
     request_auto_merge::{
         automatic_event_id, lock_active_intent_for_request, persist_auto_merge_stop,
     },
@@ -19,11 +16,9 @@ use sea_orm::TransactionTrait;
 use {
     crate::error::PostgresError,
     scope_domain::requests::{
-        RecordRequestRevisionInput, RecordWorkingRequestUploadInput, Request,
-        RequestAutoMergeStopReason, RequestEvent, RequestRevisionMutation, RequestTimelineMutation,
-        StartRequestFacts, StartRequestInput, WorkingRequestUploadMutation,
-        record_request_revision, record_working_request_upload, start_request,
-        stop_request_auto_merge,
+        RecordRequestRevisionInput, Request, RequestAutoMergeStopReason, RequestEvent,
+        RequestRevisionMutation, RequestTimelineMutation, StartRequestFacts, StartRequestInput,
+        record_request_revision, start_request, stop_request_auto_merge,
     },
 };
 
@@ -185,22 +180,6 @@ impl RequestStore {
             &links.resolves,
         )
         .await?;
-        tx.commit().await?;
-        Ok(mutation)
-    }
-
-    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "record_working_request_upload"))]
-    pub async fn record_working_request_upload(
-        &self,
-        input: RecordWorkingRequestUploadInput,
-    ) -> Result<WorkingRequestUploadMutation, PostgresError> {
-        let tx = self.db.begin().await?;
-        let (repo, request) =
-            lock_request_repository(&tx, &input.request_id, &input.actor_user_id).await?;
-        ensure_user_exists(&tx, &input.actor_user_id).await?;
-        let actor = request_actor(&tx, &repo, &request, &input.actor_user_id).await?;
-        let mutation = record_working_request_upload(request, actor, input)?;
-        save_request_row(&tx, &mutation.request).await?;
         tx.commit().await?;
         Ok(mutation)
     }

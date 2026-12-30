@@ -54,10 +54,6 @@ impl NamedRequest {
         })
     }
 
-    pub fn id(&self) -> &str {
-        &self.id
-    }
-
     pub(super) fn named_by(&self, request: &Request, itself: &str) -> Result<&str, DomainError> {
         if self.repo_id != request.repo_id {
             return Err(DomainError::not_found(NAMED_REQUEST_NOT_FOUND));

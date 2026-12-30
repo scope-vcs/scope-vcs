@@ -16,7 +16,7 @@ pub(crate) use scope_api_contract::{
 };
 use scope_api_contract::{
     GitOid, RepoInitResponse, RepoSummaryResponse, RepositoryAccessResponse,
-    RequestActorSummaryResponse, UserResponse,
+    RequestActorSummaryResponse, UserResponse, VcsBackend,
 };
 
 use crate::{error::ApiError, languages::language_breakdown};
@@ -130,7 +130,7 @@ pub(crate) fn repo_summary_for_access(
             &record.name,
         ),
         lifecycle_state: record.lifecycle_state.into(),
-        vcs_backend: record.vcs_backend.into(),
+        vcs_backend: VcsBackend::Native,
         change_version: access.visible_version(record.change_version),
         content_version: access.visible_version(record.content_version),
         access: repository_access_response(access),

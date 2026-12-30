@@ -32,7 +32,6 @@ async fn seed_stores_every_repository_and_request_in_native_scope_vcs() {
     let fixtures = dependency_repositories::REPOSITORIES.iter();
     for name in names.chain(fixtures.map(|fixture| fixture.name)) {
         let repo = repositories.repository("dev", name).await.unwrap().unwrap();
-        assert_eq!(repo.record.vcs_backend, VcsBackend::Native, "{name}");
         assert_eq!(repo.record.lifecycle_state, RepoLifecycleState::Ready);
     }
 

@@ -31,8 +31,7 @@ async fn native_main_writes_enqueue_dependency_analysis_of_each_new_main() {
     let files = [("/src/a.ts", A), ("/src/b.ts", B), ("/secret/c.ts", C)];
     native.push_files("private", &owner(), &files).await;
     let main_oid = native_main_oid(&native.state).await;
-    let claim = analyze_main(&native.state).await;
-    assert!(claim.files.iter().all(|file| file.native.is_some()));
+    analyze_main(&native.state).await;
 
     let full = native.dependency_file(None, "src/b.ts", &owner()).await;
     assert_eq!(full["status"], "Ready", "{full}");

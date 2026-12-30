@@ -309,7 +309,6 @@ pub(crate) fn git_is_ancestor(
 mod tests {
     use super::*;
     use axum::http::StatusCode;
-    use scope_domain::repository::git::EMPTY_GIT_OID;
     use std::{
         fs,
         path::PathBuf,
@@ -373,7 +372,7 @@ mod tests {
         assert!(!git_is_ancestor(&repo, &second, &first, "checking ancestry").unwrap());
 
         let error =
-            git_is_ancestor(&repo, EMPTY_GIT_OID, &second, "checking ancestry").unwrap_err();
+            git_is_ancestor(&repo, &"0".repeat(40), &second, "checking ancestry").unwrap_err();
         assert_eq!(error.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert!(
             error

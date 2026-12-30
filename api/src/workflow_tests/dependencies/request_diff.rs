@@ -4,7 +4,7 @@ use crate::{
     background_work::StopSignal, dependency_analysis::diff_new_revisions, vcs::SlabReads,
     workflow_tests::requests::start_private_request,
 };
-use scope_storage::{BackendError, MultipartUpload, ObjectBackend, RemoteReader, UploadedPart};
+use scope_storage::{BackendError, ObjectBackend, RemoteReader};
 use std::{
     sync::{
         Mutex,
@@ -55,35 +55,6 @@ struct CountedReads {
 impl ObjectBackend for CountedReads {
     async fn put(&self, key: &str, bytes: axum::body::Bytes) -> Result<(), BackendError> {
         self.objects.put(key, bytes).await
-    }
-
-    async fn begin(&self, key: &str) -> Result<MultipartUpload, BackendError> {
-        self.objects.begin(key).await
-    }
-
-    async fn upload_part(
-        &self,
-        upload: &MultipartUpload,
-        part_number: i32,
-        bytes: axum::body::Bytes,
-    ) -> Result<UploadedPart, BackendError> {
-        self.objects.upload_part(upload, part_number, bytes).await
-    }
-
-    async fn complete(
-        &self,
-        upload: MultipartUpload,
-        parts: Vec<UploadedPart>,
-    ) -> Result<(), BackendError> {
-        self.objects.complete(upload, parts).await
-    }
-
-    async fn abort(&self, upload: MultipartUpload) -> Result<(), BackendError> {
-        self.objects.abort(upload).await
-    }
-
-    async fn abort_incomplete(&self, key: &str) -> Result<(), BackendError> {
-        self.objects.abort_incomplete(key).await
     }
 
     async fn read(&self, key: &str) -> Result<RemoteReader, BackendError> {

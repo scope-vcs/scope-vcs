@@ -40,11 +40,6 @@ pub(in crate::db) async fn save_repository_rows<C: ConnectionTrait>(
             "repository mutation cannot change repository incarnation",
         ));
     }
-    if before.record.vcs_backend != after.record.vcs_backend {
-        return Err(PostgresError::internal_message(
-            "repository mutation cannot change the repository VCS backend",
-        ));
-    }
     let before_row = Model::from_domain(before)?;
     let row = Model::from_domain(after)?;
     let mut active = row.clone().into_active_model();
@@ -78,7 +73,6 @@ pub(in crate::db) async fn save_repository_rows<C: ConnectionTrait>(
         row.content_version
     );
     set_if_changed!(repo_config, before_row.repo_config, row.repo_config);
-    set_if_changed!(policy, before_row.policy, row.policy);
     if row_changed {
         let updated = Entity::update_many()
             .set(active)

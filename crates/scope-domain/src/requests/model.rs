@@ -201,10 +201,6 @@ impl Request {
         &self.lifecycle
     }
 
-    pub fn object_author_id(&self) -> &str {
-        self.author_user_id.as_deref().unwrap_or(&self.id)
-    }
-
     pub fn change(&self) -> Result<&RequestChange, DomainError> {
         self.change.as_ref().ok_or_else(no_change_yet)
     }

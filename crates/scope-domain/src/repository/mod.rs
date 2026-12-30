@@ -1,10 +1,9 @@
 pub mod access;
 pub mod collaboration;
-pub mod git;
 
 use crate::{
     account::UserAccount,
-    policy::{Policy, ScopePath, ScopePathError},
+    policy::{ScopePath, ScopePathError},
     repo_config::RepoConfig,
     repository::collaboration::{RepositoryCollaboration, RepositoryMember},
     views::{Views, ZoneId},
@@ -15,14 +14,6 @@ use serde::{Deserialize, Serialize};
 pub enum RepoLifecycleState {
     AwaitingFirstPush,
     Ready,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum VcsBackend {
-    Git,
-    #[default]
-    Native,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -73,8 +64,6 @@ pub struct RepoRecord {
     pub description: Option<String>,
     pub website_url: Option<String>,
     pub lifecycle_state: RepoLifecycleState,
-    #[serde(default)]
-    pub vcs_backend: VcsBackend,
     pub change_version: u64,
     pub content_version: u64,
 }
@@ -83,7 +72,6 @@ pub struct RepoRecord {
 pub struct Repository {
     pub record: RepoRecord,
     pub repo_config: RepoConfig,
-    pub policy: Policy,
     pub collaboration: RepositoryCollaboration,
 }
 
@@ -110,12 +98,10 @@ impl Repository {
                 description: None,
                 website_url: None,
                 lifecycle_state: RepoLifecycleState::AwaitingFirstPush,
-                vcs_backend: VcsBackend::Native,
                 change_version: 1,
                 content_version: 1,
             },
-            repo_config: RepoConfig::with_default_zone(default_zone.clone()),
-            policy: Policy::new(default_zone),
+            repo_config: RepoConfig::with_default_zone(default_zone),
             collaboration: RepositoryCollaboration::default(),
         })
     }

@@ -87,15 +87,6 @@ async fn rewritten_revision_moves_the_stored_request_base() {
         .unwrap();
     assert!(revision.rewrote_history);
     assert_eq!(revision.main_ancestor_oid, "newer-main");
-    assert_eq!(
-        scope_domain::requests::RequestComparison::push(
-            &revision,
-            ViewId::parse("private").unwrap()
-        )
-        .membership()
-        .excluded_ancestor_oids(),
-        vec!["newer-main"]
-    );
 }
 
 #[tokio::test]
@@ -350,7 +341,7 @@ pub(crate) async fn start_public_request(store: &MetadataStore) {
         .unwrap();
     store
         .requests()
-        .record_working_request_upload(public_upload_input())
+        .set_request_head_for_tests("req_1", "head", 3)
         .await
         .unwrap();
 }
@@ -396,15 +387,5 @@ pub(crate) fn public_start_input() -> StartRequestInput {
         main_ancestor_oid: "base".to_string(),
         event_id: "event_started".to_string(),
         now_unix: 2,
-    }
-}
-
-pub(crate) fn public_upload_input() -> RecordWorkingRequestUploadInput {
-    RecordWorkingRequestUploadInput {
-        request_id: "req_1".to_string(),
-        actor_user_id: "user_public".to_string(),
-        expected_old_head_oid: None,
-        new_head_oid: "head".to_string(),
-        now_unix: 3,
     }
 }

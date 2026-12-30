@@ -1,7 +1,5 @@
 use super::*;
-use crate::use_cases::request_test_fixtures::{
-    public_start_input, public_upload_input, seeded, start_public_request,
-};
+use crate::use_cases::request_test_fixtures::{public_start_input, seeded, start_public_request};
 use scope_domain::{
     requests::{RequestActorRole, RequestDiscussionReadState, RequestDiscussionStatus},
     views::ViewId,
@@ -99,11 +97,9 @@ async fn discussion_commands_derive_actor_permissions_from_persisted_private_req
     start.author_role = RequestActorRole::Owner;
     start.view = ViewId::parse("private").unwrap();
     store.requests().start_request(start).await.unwrap();
-    let mut upload = public_upload_input();
-    upload.actor_user_id = "user_owner".into();
     store
         .requests()
-        .record_working_request_upload(upload)
+        .set_request_head_for_tests("req_1", "head", 3)
         .await
         .unwrap();
 

@@ -2,7 +2,6 @@ use scope_storage::{ObjectStoreError, ObjectStoreErrorKind};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MediaStorageErrorKind {
-    CapacityExhausted,
     Integrity,
     Internal,
     InvalidInput,
@@ -41,7 +40,6 @@ impl MediaStorageError {
 impl From<ObjectStoreError> for MediaStorageError {
     fn from(error: ObjectStoreError) -> Self {
         let kind = match error.kind {
-            ObjectStoreErrorKind::CapacityExhausted => MediaStorageErrorKind::CapacityExhausted,
             ObjectStoreErrorKind::Integrity | ObjectStoreErrorKind::PayloadTooLarge => {
                 MediaStorageErrorKind::Integrity
             }

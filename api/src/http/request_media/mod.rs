@@ -557,7 +557,6 @@ fn media_metadata_error(error: PostgresError) -> ServiceError {
 
 fn media_storage_error(error: MediaStorageError) -> ServiceError {
     match error.kind {
-        MediaStorageErrorKind::CapacityExhausted => ServiceError::too_many_requests(error.message),
         MediaStorageErrorKind::InvalidInput => ServiceError::bad_request(error.message),
         MediaStorageErrorKind::NotFound => media_not_found(),
         MediaStorageErrorKind::ServiceUnavailable => ServiceError::unavailable(error.message),

@@ -46,20 +46,6 @@ pub struct StartRequestInput {
 }
 
 #[derive(Clone, Debug)]
-pub struct RecordWorkingRequestUploadInput {
-    pub request_id: String,
-    pub actor_user_id: String,
-    pub expected_old_head_oid: Option<String>,
-    pub new_head_oid: String,
-    pub now_unix: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WorkingRequestUploadMutation {
-    pub request: Request,
-}
-
-#[derive(Clone, Debug)]
 pub struct RecordRequestRevisionInput {
     pub new_base: Option<super::RequestBase>,
     pub new_base_stack_depth: Option<u32>,
@@ -242,37 +228,6 @@ pub(super) fn started_request(
         created_at_unix: request.created_at_unix,
     };
     Ok(RequestTimelineMutation { request, event })
-}
-
-pub fn record_working_request_upload(
-    mut request: Request,
-    actor: RequestActor<'_>,
-    input: RecordWorkingRequestUploadInput,
-) -> Result<WorkingRequestUploadMutation, DomainError> {
-    validate_required("request id", &input.request_id)?;
-    validate_required("actor user id", &input.actor_user_id)?;
-    validate_required("head oid", &input.new_head_oid)?;
-    ensure_request_matches(&request, &input.request_id)?;
-    if !actor.policy(&request, &input.actor_user_id).branch_mutable {
-        return Err(DomainError::forbidden(
-            "request branch edit access required",
-        ));
-    }
-    if request.is_terminal() {
-        return Err(DomainError::conflict("request is closed"));
-    }
-    let change = request.change_mut()?;
-    validate_expected_head(change, input.expected_old_head_oid.as_deref())?;
-    if matches!(change.base, super::RequestBase::Request { .. }) {
-        return Err(DomainError::conflict(
-            "parent-based uploads require stack publication evidence",
-        ));
-    }
-    change.pushed_at_unix = Some(input.now_unix);
-    change.head_oid = input.new_head_oid;
-    request.updated_at_unix = input.now_unix;
-    request.validate_facts()?;
-    Ok(WorkingRequestUploadMutation { request })
 }
 
 pub fn record_request_revision(

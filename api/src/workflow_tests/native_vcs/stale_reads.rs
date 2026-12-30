@@ -17,7 +17,7 @@ use scope_postgres::db::{
     CreateRepositoryCommand, NativeAnchorScope, NativeAnchorTarget, NativeGitAnchor,
     NativeRequestGitTip, NativeRequestTipScope, native_state_key, scope_user_id_for_auth_identity,
 };
-use scope_storage::{BackendError, MultipartUpload, ObjectBackend, RemoteReader, UploadedPart};
+use scope_storage::{BackendError, ObjectBackend, RemoteReader};
 
 const NEW_SECRET: &str = "/secret/new-secret.txt";
 const NEW_MESSAGE: &str = "rotate the launch codes";
@@ -77,35 +77,6 @@ pub(super) struct PausedReads {
 impl ObjectBackend for PausedReads {
     async fn put(&self, key: &str, bytes: Bytes) -> Result<(), BackendError> {
         self.stored.put(key, bytes).await
-    }
-
-    async fn begin(&self, key: &str) -> Result<MultipartUpload, BackendError> {
-        self.stored.begin(key).await
-    }
-
-    async fn upload_part(
-        &self,
-        upload: &MultipartUpload,
-        part_number: i32,
-        bytes: Bytes,
-    ) -> Result<UploadedPart, BackendError> {
-        self.stored.upload_part(upload, part_number, bytes).await
-    }
-
-    async fn complete(
-        &self,
-        upload: MultipartUpload,
-        parts: Vec<UploadedPart>,
-    ) -> Result<(), BackendError> {
-        self.stored.complete(upload, parts).await
-    }
-
-    async fn abort(&self, upload: MultipartUpload) -> Result<(), BackendError> {
-        self.stored.abort(upload).await
-    }
-
-    async fn abort_incomplete(&self, key: &str) -> Result<(), BackendError> {
-        self.stored.abort_incomplete(key).await
     }
 
     async fn read(&self, key: &str) -> Result<RemoteReader, BackendError> {

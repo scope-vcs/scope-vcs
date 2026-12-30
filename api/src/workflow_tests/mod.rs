@@ -17,12 +17,12 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode, jwk::JwkSet};
-use scope_domain::policy::{Policy, ScopePath};
+use scope_domain::policy::ScopePath;
 use scope_domain::{
     account::UserAccount,
     repo_config::RepoConfig,
     repository::collaboration::{RepositoryInvite, RepositoryMember, RepositoryMemberPermissions},
-    repository::{RepoLifecycleState, RepoRecord, Repository, VcsBackend},
+    repository::{RepoLifecycleState, RepoRecord, Repository},
 };
 use std::{
     collections::BTreeMap,
@@ -154,7 +154,6 @@ async fn set_test_default_zone(state: &AppState, zone: &str) {
 async fn set_test_config(state: &AppState, config: RepoConfig) {
     config.validate().unwrap();
     mutate_test_repo(state, move |repo| {
-        repo.policy = Policy::new(config.files.default.clone());
         repo.repo_config = config;
         repo.bump_content_version();
     })
@@ -282,12 +281,10 @@ fn test_repo(owner_id: &str) -> Repository {
             description: None,
             website_url: None,
             lifecycle_state: RepoLifecycleState::Ready,
-            vcs_backend: VcsBackend::Native,
             change_version: 1,
             content_version: 1,
         },
         repo_config: RepoConfig::with_default_zone(ZoneId::parse("public").unwrap()),
-        policy: Policy::new(ZoneId::parse("public").unwrap()),
         collaboration: Default::default(),
     }
 }

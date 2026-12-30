@@ -1,7 +1,5 @@
 use super::*;
-use scope_domain::requests::{
-    RecordWorkingRequestUploadInput, RequestActorRole, StartRequestInput,
-};
+use scope_domain::requests::{RequestActorRole, StartRequestInput};
 use scope_domain::views::ViewId;
 
 pub(crate) async fn create_owner_request(state: &AppState, request_id: &str, head_oid: &str) {
@@ -153,13 +151,7 @@ async fn create_request(
     state
         .metadata
         .requests()
-        .record_working_request_upload(RecordWorkingRequestUploadInput {
-            request_id: request_id.to_string(),
-            actor_user_id: author_user_id,
-            expected_old_head_oid: None,
-            new_head_oid: head_oid.to_string(),
-            now_unix: created_at_unix + 1,
-        })
+        .set_request_head_for_tests(request_id, head_oid, created_at_unix + 1)
         .await
         .unwrap();
 }
