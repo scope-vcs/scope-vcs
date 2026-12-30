@@ -30,7 +30,7 @@ use scope_postgres::db::GitHubJobOutcome;
 use scope_product_analytics::EventSource;
 use std::time::{Duration, Instant};
 
-pub(crate) const WORKERS: usize = 2;
+pub(crate) const WORKERS: usize = 4;
 const BATCH_SIZE: usize = 2;
 const LEASE_SECS: u64 = 25 * 60;
 const SYNC_ATTEMPTS: usize = 5;
