@@ -3439,10 +3439,10 @@ Repository: "lydell/js-tokens"
 LICENSE: text 7e02e9c37c8849280e70bf5fd67d65e93d902c700104a997b11fb7175fdbf37e
 
 ==============================================================================
-js-yaml 4.3.2
+js-yaml 4.3.3
 Declared license: MIT
 Selected license: MIT
-Source: https://registry.npmjs.org/js-yaml/-/js-yaml-4.3.2.tgz
+Source: https://registry.npmjs.org/js-yaml/-/js-yaml-4.3.3.tgz
 
 Published author metadata: "Vladimir Zapparov <dervus.grim@gmail.com>"
 Repository: "nodeca/js-yaml"
