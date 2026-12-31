@@ -50,17 +50,22 @@ pub(super) fn start_request_branch(
         );
         (view, None, oid, rebase_onto)
     };
-    let branch = if args.current_branch {
+    let (branch, base_oid) = if args.current_branch {
         if let Some(parent_id) = &native_parent {
             native_git::replay_onto_parent(git_repo, parent_id, &base_oid)?;
         }
-        let branch = local::adoptable_current_branch(git_repo, &base_oid, &rebase_onto)?;
+        let (branch, base_oid) = local::adoptable_current_branch(
+            git_repo,
+            &base_oid,
+            &rebase_onto,
+            native_parent.is_none(),
+        )?;
         let max_bytes = context.repo.max_push_bytes;
         let pushed = (Some(base_oid.as_str()), "HEAD");
         refuse_unstorable_push(git_repo, max_bytes, pushed, SPLIT_REQUEST)?;
-        branch
+        (branch, base_oid)
     } else {
-        name.clone()
+        (name.clone(), base_oid)
     };
     let keeps_request_on_failure = for_request.is_some();
     let response = match for_request {

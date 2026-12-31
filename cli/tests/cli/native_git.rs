@@ -358,6 +358,46 @@ fn attaching_a_request_keeps_a_custom_comparison_base() {
 }
 
 #[test]
+fn a_branch_behind_main_starts_a_request_only_when_it_merges_and_holds_nothing_but_its_own_work() {
+    let native = Native::start();
+    let work = native.checkout("work");
+    let fork = git_stdout(&work, ["rev-parse", "HEAD"]);
+    for branch in ["clean", "clashing", "mirrored"] {
+        run_git(&work, ["branch", branch]);
+    }
+    let seed = native.dir("seed");
+    commit(&seed, "upstream.txt", "upstream\n");
+    native.publish("seed", "HEAD:refs/heads/main");
+
+    run_git(&work, ["switch", "--quiet", "mirrored"]);
+    let mirror = commit(&work, "elsewhere.txt", "landed on another remote\n");
+    run_git(&work, ["update-ref", "refs/remotes/origin/main", &mirror]);
+    commit(&work, "mine.txt", "mine\n");
+    run_git(&work, ["switch", "--quiet", "clashing"]);
+    commit(&work, "upstream.txt", "mine\n");
+    for branch in ["mirrored", "clashing"] {
+        run_git(&work, ["switch", "--quiet", branch]);
+        native.fake.seen.lock().unwrap().clear();
+        let start = ["request", "start", branch, "--current-branch"];
+        let refused = native.scope_error(&work, start);
+        let message = refused["message"].as_str().unwrap();
+        assert!(message.contains("git rebase scope/main"), "{refused}");
+        let seen = native.fake.seen.lock().unwrap();
+        assert!(!seen.iter().any(|entry| entry.starts_with("POST")));
+    }
+
+    run_git(&work, ["switch", "--quiet", "clean"]);
+    let head = commit(&work, "mine.txt", "mine\n");
+    let started = native.scope(&work, ["request", "start", "clean", "--current-branch"]);
+    assert_eq!(started["result"]["base_oid"], fork);
+    assert_eq!(git_stdout(&work, ["rev-parse", "HEAD"]), head);
+    let exported = native.remote_ref("refs/requests/clean").unwrap();
+    assert_eq!(tree(&work, &head), tree(&native.bare(), &exported));
+    commit(&work, "mine.txt", "mine again\n");
+    native.scope(&work, ["request", "push"]);
+}
+
+#[test]
 fn native_git_requests_push_to_request_refs_with_revision_guards() {
     let native = Native::start();
     let work = native.checkout("work");
