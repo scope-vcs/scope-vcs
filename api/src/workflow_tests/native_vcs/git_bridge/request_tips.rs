@@ -886,3 +886,23 @@ async fn stacked_requests_from_before_a_visibility_change_stay_fetchable_from_ev
     }
     assert_eq!(other.listed(Some(&owner), "private").await, listed);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_started_from_an_older_main_shows_and_merges_only_its_own_work() {
+    let bridge = ViewRepo::serve(native().await).await;
+    let (owner, native) = (owner(), &bridge.native);
+    native.seed_main().await;
+    bridge.clone_ok("private", Some(&owner), "work").await;
+    bridge.commit("work", &[("mine", "one\n")], "Mine").await;
+    let theirs = [("/theirs", b"theirs\n".as_slice())];
+    native.push_files("private", &owner, &theirs).await;
+    let id = native.start_request_id(&owner, "trailing", "private").await;
+
+    let refspec = "HEAD:refs/requests/trailing";
+    bridge.push_ok("work", &owner, "private", refspec).await;
+    let shown = requests::changed_paths(&native.changes(&owner, &id, "").await);
+    assert_eq!(shown, ["mine"]);
+    assert_eq!(native.submit_and_merge(&id).await.0, StatusCode::OK);
+    assert_eq!(native.main_file("/mine").await.unwrap(), b"one\n");
+    assert_eq!(native.main_file("/theirs").await.unwrap(), b"theirs\n");
+}

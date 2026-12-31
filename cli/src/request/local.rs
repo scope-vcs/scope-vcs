@@ -8,8 +8,8 @@ use crate::{
     error::CliError,
     git_repo::{
         GitRepo, GitSnapshot, StaleRefLease, branch_config_value, current_branch,
-        fetch_scope_remote_with_bearer, is_ancestor, scope_remote_head_oid,
-        set_branch_config_value,
+        fetch_scope_remote_with_bearer, git_line, git_output_in_repo, is_ancestor,
+        scope_remote_head_oid, set_branch_config_value,
     },
     git_transport::ScopeRemote,
     push::DEFAULT_SCOPE_BRANCH,
@@ -25,6 +25,7 @@ const REQUEST_NAME_KEY: &str = "scopeRequestName";
 const REQUEST_OWNER_KEY: &str = "scopeRequestOwner";
 const REQUEST_REPO_KEY: &str = "scopeRequestRepo";
 const REQUEST_VIEW_KEY: &str = "scopeRequestView";
+const MAX_COMMITS_BEHIND_MAIN: usize = 100;
 
 pub(crate) struct RequestContext {
     pub(super) checkout: Option<GitSnapshot>,
@@ -354,7 +355,8 @@ pub(super) fn adoptable_current_branch(
     git_repo: &GitRepo,
     base_oid: &str,
     rebase_onto: &str,
-) -> anyhow::Result<String> {
+    may_trail_base: bool,
+) -> anyhow::Result<(String, String)> {
     let branch = current_branch(git_repo)?;
     if branch == DEFAULT_SCOPE_BRANCH {
         return Err(crate::error::CliError::usage(
@@ -368,14 +370,35 @@ pub(super) fn adoptable_current_branch(
         ))
         .into());
     }
-    if !is_ancestor(git_repo, base_oid, "HEAD")? {
-        return Err(crate::error::CliError::usage(format!(
-            "branch '{branch}' does not contain the selected base at {}; run `git rebase {rebase_onto}`, then retry",
-            short_oid(base_oid)
-        ))
-        .into());
+    if is_ancestor(git_repo, base_oid, "HEAD")? {
+        return Ok((branch, base_oid.to_string()));
     }
-    Ok(branch)
+    if may_trail_base && let Some(fork) = mergeable_fork(git_repo, base_oid)? {
+        return Ok((branch, fork));
+    }
+    Err(crate::error::CliError::usage(format!(
+        "branch '{branch}' does not contain the selected base at {}; run `git rebase {rebase_onto}`, then retry",
+        short_oid(base_oid)
+    ))
+    .into())
+}
+
+fn mergeable_fork(git_repo: &GitRepo, main: &str) -> anyhow::Result<Option<String>> {
+    let Ok(fork) = git_line(git_repo, &["merge-base", main, "HEAD"]) else {
+        return Ok(None);
+    };
+    let count = |args: &[&str]| -> anyhow::Result<usize> {
+        let args = [&["rev-list", "--count"], args].concat();
+        Ok(git_line(git_repo, &args)?.parse()?)
+    };
+    let own = ["HEAD", "--not", main];
+    let other_mains = ["--glob=refs/remotes/*/main", "--glob=refs/remotes/*/HEAD"];
+    let carries_another_main = count(&own)? != count(&[&own[..], &other_mains].concat())?;
+    if carries_another_main || count(&[main, "--not", &fork])? > MAX_COMMITS_BEHIND_MAIN {
+        return Ok(None);
+    }
+    let merged = git_output_in_repo(git_repo, &["merge-tree", "--write-tree", main, "HEAD"])?;
+    Ok(merged.status.success().then_some(fork))
 }
 
 pub(super) fn request_remote_ref(remote: &str, request_name: &str) -> String {
