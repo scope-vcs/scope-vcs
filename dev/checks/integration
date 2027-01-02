@@ -24,8 +24,8 @@ case "${1:-}" in
     SCOPE_BENCH_RUN_LABEL=git-merge-smoke SCOPE_AGENT_MODE=merge SCOPE_AGENT_COUNT=4 SCOPE_AGENT_STAGES=2 \
       SCOPE_AGENT_MERGES_PER_STAGE=4 SCOPE_AGENT_COMMITS=1 SCOPE_AGENT_MAX_ERROR_RATE=0 node bench/agent-load.mjs
     ;;
-  journey | presentation)
-    if [[ "$1" == presentation ]]; then
+  journey | presentation | agent-access)
+    if [[ "$1" == presentation || ( "$1" == agent-access && -z "${SCOPE_API_URL:-}${SCOPE_WEB_BASE_URL:-}" ) ]]; then
       ROOT="$PWD"
       STATE_DIR="$ROOT/.tmp/local-dev"
       source dev/local-stack.sh
@@ -35,24 +35,31 @@ case "${1:-}" in
         exit 1
       fi
       export SCOPE_API_URL="$LOCAL_API_ORIGIN" SCOPE_WEB_BASE_URL="$LOCAL_WEB_ORIGIN"
+    elif [[ "$1" == agent-access && ( "${SCOPE_API_URL:-}" != https://* || "${SCOPE_WEB_BASE_URL:-}" != https://* ) ]]; then
+      echo "Supply both Railway preview URLs or leave both unset for the isolated stack." >&2
+      exit 1
     fi
-    if [[ "${GITHUB_ACTIONS:-}" == true && -n "${SCOPE_DEV_PREBUILT_DIR:-}" ]]; then
-      SCOPE_CLI="$SCOPE_DEV_PREBUILT_DIR/scope"
-      test -x "$SCOPE_CLI"
-    else
-      cargo build --manifest-path cli/Cargo.toml --locked --bin scope
-      SCOPE_CLI="$(dev/cargo-target-dir cli/Cargo.toml)/debug/scope"
+    if [[ "$1" != agent-access ]]; then
+      if [[ "${GITHUB_ACTIONS:-}" == true && -n "${SCOPE_DEV_PREBUILT_DIR:-}" ]]; then
+        SCOPE_CLI="$SCOPE_DEV_PREBUILT_DIR/scope"
+        test -x "$SCOPE_CLI"
+      else
+        cargo build --manifest-path cli/Cargo.toml --locked --bin scope
+        SCOPE_CLI="$(dev/cargo-target-dir cli/Cargo.toml)/debug/scope"
+      fi
+      export SCOPE_CLI
     fi
     source dev/dotenv.sh
     web_env="$(dotenv_path "$PWD" web/.env.local)"
     export CLERK_SECRET_KEY="${CLERK_SECRET_KEY:-$(read_dotenv_value "$web_env" CLERK_SECRET_KEY)}"
     export VITE_CLERK_PUBLISHABLE_KEY="${VITE_CLERK_PUBLISHABLE_KEY:-$(read_dotenv_value "$web_env" VITE_CLERK_PUBLISHABLE_KEY)}"
     cd web
-    export SCOPE_CLI
-    if [[ "$1" == presentation ]]; then
+    if [[ "$1" == agent-access ]]; then
+      exec node --test journeys/agent-access.mjs
+    elif [[ "$1" == presentation ]]; then
       SCOPE_JOURNEY_PRESENTATION_DIR="$bundle" node --test --test-name-pattern='^private presentation' journeys/contribution.spec.mjs
     else
       pnpm test:journey
     fi ;;
-  *) echo "usage: integration web|cli|git-load|journey|presentation DIR (against an already running stack)" >&2; exit 2 ;;
+  *) echo "usage: integration web|cli|git-load|journey|agent-access|presentation DIR (against an already running stack)" >&2; exit 2 ;;
 esac

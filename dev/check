@@ -8,7 +8,7 @@ source "$ROOT/dev/check-prereqs.sh"
 
 usage() {
   cat <<'EOF'
-usage: ./dev/check [all|preflight|guardrails|rust|contract|cli|web|ops|smoke|request-media|presentation]
+usage: ./dev/check [all|preflight|guardrails|rust|contract|cli|web|ops|smoke|agent-access|request-media|presentation]
 
   all         run every non-browser check group this checkout includes (default)
   preflight   check Python, PyYAML, PostgreSQL version and tools, cargo-deny and cargo-shear
@@ -19,6 +19,11 @@ usage: ./dev/check [all|preflight|guardrails|rust|contract|cli|web|ops|smoke|req
   web         test, check, and build the web application
   ops         test deployment orchestration, CI structure, and benchmark scripts; needs deploy/
   smoke       run the browser smoke suite against an already running local stack
+  agent-access  test revocation with the existing Clerk development user
+                river.contributor+clerk_test@example.com and keys from web/.env.local
+                For a local API, supply the same development CLERK_SECRET_KEY
+                in the environment when starting ./dev/scope-dev up --isolated --signed-in.
+                For Railway, set SCOPE_API_URL and SCOPE_WEB_BASE_URL to the preview.
   request-media OWNER/REPO REQUEST_ID   verify saved Scope previews and playback with your CLI sign-in (needs web dependencies and Playwright Chromium)
   presentation DIR   review HTML visuals with test accounts after ./dev/scope-dev up --isolated --signed-in
 EOF
@@ -67,7 +72,7 @@ smoke() {
   env ${smoke_repo:+SCOPE_SMOKE_REPO="$smoke_repo"} ./dev/checks/integration web
 }
 
-if [[ "$COMMAND" == presentation ]]; then
+if [[ "$COMMAND" == presentation || "$COMMAND" == agent-access ]]; then
   exec "$ROOT/dev/checks/integration" "$@"
 fi
 cd "$ROOT"

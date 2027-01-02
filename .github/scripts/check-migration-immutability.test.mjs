@@ -80,14 +80,13 @@ test('only explicitly retired lock entries may disappear from the base lock', ()
   assert.match(checkMigrationSources(sources, locked, { ...locked, [baseline]: migrationDigest('other') }).join('\n'), /m0146_current_schema_baseline.sql: an existing migration lock cannot change or disappear/);
 });
 
-test('the CLI compares against the lock where HEAD left main, even when both migration and checksum change', () => {
+test('the CLI rejects relocked migrations on both Scope and GitHub histories', () => {
   const root = mkdtempSync(join(tmpdir(), 'scope-migration-lock-'));
   const directory = join(root, 'crates/scope-postgres/src/migrations');
   const script = fileURLToPath(new URL('./check-migration-immutability.mjs', import.meta.url));
   try {
     mkdirSync(directory, { recursive: true });
-    for (const [path, contents] of Object.entries(sources)) writeFileSync(join(directory, path), contents);
-    writeFileSync(join(directory, 'sources.lock.json'), JSON.stringify(locked));
+    const writeLock = (entries) => writeFileSync(join(directory, 'sources.lock.json'), JSON.stringify(entries));
     const git = (args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     const commit = (message) => {
       git(['add', '.']);
@@ -95,19 +94,36 @@ test('the CLI compares against the lock where HEAD left main, even when both mig
     };
     const run = () => spawnSync(process.execPath, [script], { cwd: root, encoding: 'utf8' });
     git(['init']);
-    commit('Freeze migration sources');
+    writeFileSync(join(directory, baseline), original);
+    writeLock({ [baseline]: locked[baseline] });
+    commit('Shared baseline');
+    const shared = git(['rev-parse', 'HEAD']).trim();
     const missingMain = run();
     assert.equal(missingMain.status, 1);
-    assert.match(missingMain.stderr, /no merge base with origin\/main/);
-    git(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
-    git(['checkout', '-b', 'scope/requests/req_example']);
-    assert.equal(run().status, 0);
-    writeFileSync(join(directory, name), 'changed');
-    writeFileSync(join(directory, 'sources.lock.json'), JSON.stringify({ ...locked, [name]: migrationDigest('changed') }));
-    commit('Edit a locked migration');
-    const relocked = run();
-    assert.equal(relocked.status, 1);
-    assert.match(relocked.stderr, /existing migration lock cannot change/);
+    assert.match(missingMain.stderr, /Cannot compare migration locks/);
+    for (const remote of ['origin', 'scope']) {
+      git(['checkout', '--detach', shared]);
+      for (const [path, contents] of Object.entries(sources)) writeFileSync(join(directory, path), contents);
+      writeLock(locked);
+      commit(`Freeze migration sources on ${remote}`);
+      git(['update-ref', `refs/remotes/${remote}/main`, 'HEAD']);
+      assert.equal(run().status, 0);
+      writeFileSync(join(directory, name), 'changed');
+      writeLock({ ...locked, [name]: migrationDigest('changed') });
+      commit('Edit a locked migration');
+      const relocked = run();
+      assert.equal(relocked.status, 1, remote);
+      assert.match(relocked.stderr, /existing migration lock cannot change/);
+    }
+    const origin = git(['rev-parse', 'refs/remotes/origin/main']).trim();
+    git(['update-ref', '-d', 'refs/remotes/origin/main']);
+    assert.match(run().stderr, /existing migration lock cannot change/);
+    git(['update-ref', 'refs/remotes/origin/main', origin]);
+    git(['update-ref', 'refs/remotes/scope/main', 'HEAD']);
+    git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@scope.test', 'merge', '--no-edit', '-s', 'ours', origin]);
+    assert.match(run().stderr, /existing migration lock cannot change/);
+    git(['update-ref', 'refs/remotes/scope/main', 'HEAD']);
+    assert.match(run().stderr, /existing migration lock cannot change/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

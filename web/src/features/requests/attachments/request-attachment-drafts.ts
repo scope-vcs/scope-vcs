@@ -81,11 +81,15 @@ export function subscribeRequestAttachmentDraft(
   entry.listeners.add(listener)
   return () => {
     entry.listeners.delete(listener)
-    if (entry.listeners.size === 0 && !entry.draft.initialized && !entry.draft.attachments.length &&
-        !entry.draft.pending && entries().get(key) === entry) {
-      entries().delete(key)
-    }
+    if (entry.listeners.size > 0 || entries().get(key) !== entry) return
+    if (!needsRecovery(entry.draft)) entries().delete(key)
+    else evictIdleDrafts()
   }
+}
+
+function needsRecovery(draft: RequestAttachmentDraft) {
+  return draft.text !== (draft.baseText ?? '') || draft.attachments.length > 0 ||
+    draft.pending || draft.submission !== null
 }
 
 export function setRequestAttachmentDraftText(key: string, text: string) {
@@ -119,7 +123,7 @@ function draftAttachmentName(file: File) {
 }
 
 export function resumesDraftAttachment(attachment: DraftAttachment, file: File) {
-  return attachment.file === null &&
+  return attachment.file === null && attachment.attachmentId === null &&
     attachment.name === draftAttachmentName(file) &&
     attachment.size === file.size
 }
@@ -274,11 +278,15 @@ function knownDraftKeys() {
   return keys
 }
 
-function discardDraftKey(key: string) {
+function releaseDraft(key: string) {
   cancelUploadsForDraft(key)
   const entry = entries().get(key)
   for (const attachment of entry?.draft.attachments ?? []) revokePreviewUrl(attachment.previewUrl)
   entries().delete(key)
+}
+
+function discardDraftKey(key: string) {
+  releaseDraft(key)
   try {
     browserSessionStorage()?.removeItem(`${STORAGE_PREFIX}${key}`)
   } catch {}
@@ -300,7 +308,7 @@ function entryFor(key: string) {
     touchedAt: Date.now(),
   }
   entries().set(key, created)
-  evictIdleDrafts()
+  evictIdleDrafts(created)
   return created
 }
 
@@ -317,7 +325,7 @@ function update(
   persist(key, next)
 }
 
-function evictIdleDrafts() {
+function evictIdleDrafts(keep?: Entry) {
   const retainedBytes = () => [...entries().values()].reduce(
     (total, entry) => total + entry.draft.attachments.reduce(
       (draftTotal, attachment) => draftTotal + (attachment.file?.size ?? 0),
@@ -328,6 +336,7 @@ function evictIdleDrafts() {
   if (entries().size <= MAX_DRAFTS && retainedBytes() <= MAX_RETAINED_FILE_BYTES) return
   const candidates = [...entries()]
     .filter(([, entry]) =>
+      entry !== keep &&
       entry.listeners.size === 0 &&
       !entry.draft.pending &&
       !entry.draft.attachments.some(({ status }) => status === 'uploading'),
@@ -335,7 +344,7 @@ function evictIdleDrafts() {
     .sort((left, right) => left[1].touchedAt - right[1].touchedAt)
   for (const [key] of candidates) {
     if (entries().size <= MAX_DRAFTS && retainedBytes() <= MAX_RETAINED_FILE_BYTES) break
-    discardDraftKey(key)
+    releaseDraft(key)
   }
 }
 
@@ -381,7 +390,7 @@ function persist(key: string, draft: RequestAttachmentDraft) {
   const storage = browserSessionStorage()
   if (!storage) return
   try {
-    if (!draft.initialized && !draft.text && draft.attachments.length === 0) {
+    if (!needsRecovery(draft)) {
       storage.removeItem(`${STORAGE_PREFIX}${key}`)
       return
     }

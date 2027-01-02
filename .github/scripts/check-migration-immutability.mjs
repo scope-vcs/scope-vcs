@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 
 const directory = 'crates/scope-postgres/src/migrations';
 const lockPath = `${directory}/sources.lock.json`;
-const mainRef = 'origin/main';
+const mainRefs = ['refs/remotes/scope/main', 'refs/remotes/origin/main'];
 export const migrationDigest = (contents) => createHash('sha256').update(contents).digest('hex');
 const isDefinition = (name) => /^m\d+_[a-z0-9_]+\.(rs|sql|txt)$/.test(name);
 export const retiredLockEntries = new Set([
@@ -99,27 +99,36 @@ export function checkMigrationSources(sources, locked, previous = {}) {
   return errors;
 }
 
-function mainBase() {
-  try {
-    return execFileSync('git', ['merge-base', mainRef, 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  } catch (cause) {
-    throw new Error(`Cannot compare migration locks: HEAD has no merge base with ${mainRef}. Fetch main and try again.`, { cause });
-  }
+function git(...args) {
+  return execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
 
-function previousLock() {
-  const base = mainBase();
-  const entry = execFileSync('git', ['ls-tree', base, '--', lockPath], { encoding: 'utf8' });
-  const isInitialLockAdoption = !entry.trim();
-  if (isInitialLockAdoption) return {};
-  return JSON.parse(execFileSync('git', ['show', `${base}:${lockPath}`], { encoding: 'utf8' }));
+function mainBases() {
+  const refs = git('for-each-ref', '--format=%(refname)', ...mainRefs).split('\n').filter((ref) => mainRefs.includes(ref));
+  if (!refs.length) throw new Error('Cannot compare migration locks: fetch scope/main or origin/main first.');
+  const bases = refs.flatMap((ref) => {
+    try {
+      return git('merge-base', '--all', 'HEAD', ref).split('\n');
+    } catch (error) {
+      if (error.status === 1) return [];
+      throw error;
+    }
+  });
+  if (!bases.length) throw new Error('Cannot compare migration locks: HEAD has no merge base with main. Fetch main and try again.');
+  return [...new Set(bases)];
+}
+
+function previousLock(base) {
+  if (!git('ls-tree', base, '--', lockPath)) return {};
+  return JSON.parse(git('show', `${base}:${lockPath}`));
 }
 
 function main() {
   const sources = Object.fromEntries(readdirSync(directory).filter(isDefinition)
     .map((name) => [name, readFileSync(`${directory}/${name}`)]));
-  const errors = checkMigrationSources(sources, JSON.parse(readFileSync(lockPath, 'utf8')), previousLock());
-  if (errors.length) throw new Error(`Migration sources are immutable:\n${errors.join('\n')}`);
+  const locked = JSON.parse(readFileSync(lockPath, 'utf8'));
+  const errors = mainBases().flatMap((base) => checkMigrationSources(sources, locked, previousLock(base)));
+  if (errors.length) throw new Error(`Migration sources are immutable:\n${[...new Set(errors)].join('\n')}`);
   process.stdout.write(`Verified ${Object.keys(sources).length} immutable migration definitions.\n`);
 }
 
