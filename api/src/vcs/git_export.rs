@@ -445,7 +445,7 @@ impl Plan {
 
 fn too_large() -> ApiError {
     ApiError::payload_too_large(format!(
-        "this view holds more than {MAX_EXPORT_BYTES} bytes, too much to serve over Git; use scope clone --native"
+        "this view holds more than {MAX_LINKED_BYTES} bytes, too much to serve over Git; use scope clone --native"
     ))
 }
 

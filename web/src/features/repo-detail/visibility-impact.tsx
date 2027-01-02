@@ -1,5 +1,5 @@
 import type { RepoConfigFileRule, VisibilityRequestResponse } from '@/api/types.generated'
-import { LongList } from '@/components/long-list'
+import { PagedFileList } from '@/components/long-list'
 import { deepEqual } from '@/lib/structural-sharing'
 import { useRepoViews } from './repo-layout-context'
 
@@ -17,7 +17,7 @@ function Rule({ rule }: { rule?: RepoConfigFileRule }) {
   )
 }
 
-export function VisibilityImpact({ request }: { request: VisibilityRequestResponse }) {
+export function VisibilityImpact({ request }: { request: Pick<VisibilityRequestResponse, 'before' | 'after' | 'changes'> }) {
   const views = useRepoViews()
   const { before, after, changes } = request
   const files = changes.filter(change => !change.history_only)
@@ -46,7 +46,7 @@ export function VisibilityImpact({ request }: { request: VisibilityRequestRespon
         )}
         {changes.length > 0 && (
           <>
-            <LongList
+            <PagedFileList
               className="mt-2 max-h-[45vh] overflow-y-auto text-[13px] [--row-height:4.7rem] sm:[--row-height:3.3rem]"
               rowClassName="grid gap-x-4 gap-y-1 py-2 sm:grid-cols-2"
               rowKey={change => JSON.stringify([change.path, change.before_zone])}

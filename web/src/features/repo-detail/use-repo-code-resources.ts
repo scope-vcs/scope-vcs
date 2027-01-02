@@ -182,7 +182,7 @@ export function preloadShownRepoFileList({ params, repo, scope, view, linksToCod
   }
 }
 
-async function preloadRepoFileList({ params, repo, scope, version, view }: {
+export async function preloadRepoFileList({ params, repo, scope, version, view }: {
   params: RepoCodeParams
   repo: RepoSummaryResponse
   scope: string

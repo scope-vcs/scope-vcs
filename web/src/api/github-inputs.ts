@@ -49,7 +49,9 @@ export function parseImportGitHubRepositoryInput(input: unknown): ImportGitHubRe
     name: requiredText(data?.name, 'Enter a repository name.'),
     file_default_zone: data?.file_default_zone === 'public' ? 'public' : 'private',
     acknowledge_public: data?.acknowledge_public === true,
-    keep_in_sync: data?.keep_in_sync !== false,
+    keep_in_sync: data?.keep_in_sync === true,
+    team_view: data?.team_view === true,
+    preserve_agent_tools: data?.preserve_agent_tools === true,
   }
 }
 
@@ -109,7 +111,8 @@ export function parseSetRepoGitHubMainSyncInput(input: unknown): SetRepoGitHubMa
   const params = parseRepoParams(input)
   const enabled = (input as Partial<SetRepoGitHubMainSyncInput>).enabled
   if (typeof enabled !== 'boolean') throw new Error('Choose whether to sync main from GitHub.')
-  return { ...params, enabled }
+  const tools = (input as Partial<SetRepoGitHubMainSyncInput>).preserve_agent_tools
+  return { ...params, enabled, ...(tools === true && { preserve_agent_tools: true }) }
 }
 
 export function parseRepoGitHubWorkflowRunsInput(input: unknown): RepoGitHubWorkflowRunsInput {

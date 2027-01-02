@@ -339,7 +339,7 @@ function InstallPrompt({
     <section className="space-y-3 border-t border-border pt-5">
       <p className="leading-5 text-muted-foreground">
         {empty
-          ? 'Your GitHub account cannot push any repository the Scope GitHub App is installed on.'
+          ? 'Install Scope on the repository you want to use. Choose “Only select repositories” on GitHub. You need permission to push to it.'
           : "Don't see your repository? The app must be installed on it, and you need push access."}
       </p>
       <div className="flex flex-wrap gap-2">

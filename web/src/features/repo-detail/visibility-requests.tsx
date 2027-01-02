@@ -12,20 +12,12 @@ import { deepEqual } from '@/lib/structural-sharing'
 import { resourceErrorMessage, useCachedResource } from '@/lib/use-cached-resource'
 import { decideVisibility, loadVisibility, proposeVisibility } from '@/routes/-visibility-actions'
 import { useRepoLayout, useRepoScope, useRepoViews } from './repo-layout-context'
-import { createRepoResource, invalidateRepoResources, repoResourceKey, resyncTopics } from './repo-resource'
-import { discardOnRefreshError } from './repo-resource-fetch'
+import { visibilityIdentity, visibilityResource } from './visibility-resource'
+import { invalidateRepoResources, resyncTopics } from './repo-resource'
 import { SettingsSection } from './repo-settings-sections'
 import { VisibilityImpact } from './visibility-impact'
 
 const route = '/$owner/$repo/settings'
-const resource = createRepoResource<Awaited<ReturnType<typeof loadVisibility>>>({
-  name: 'visibilityRequests',
-  invalidatedBy: ['repository'],
-  dropsValueOn: discardOnRefreshError,
-  maxWeight: 4 * 1024 * 1024,
-  weightOf: value => JSON.stringify(value).length * 2,
-})
-
 export function VisibilityRequests({ params }: { params: RepoParams }) {
   const { visibility_id: selected, before } = useSearch({ from: route })
   return <VisibilityPage key={JSON.stringify([params.owner, params.repo, selected, before])} params={params} selected={selected} before={before} />
@@ -40,8 +32,8 @@ function VisibilityPage({ params, selected, before }: { params: RepoParams; sele
   const load = useCallback((signal: AbortSignal) =>
     loadVisibility({ data: { owner, repo: name, viewerId: userId, id: selected, before }, signal }), [owner, name, userId, selected, before])
   const { value, error, refreshing, retry } = useCachedResource({
-    identity: userId && scope ? repoResourceKey(scope, selected ?? ('list:' + (before ?? ''))) : null,
-    resource, load, version: String(repo.change_version),
+    identity: userId && scope ? visibilityIdentity(scope, selected, before) : null,
+    resource: visibilityResource, load, version: String(repo.change_version),
     fallbackError: 'Could not load visibility requests.',
   })
   const [editing, setEditing] = useState(false)

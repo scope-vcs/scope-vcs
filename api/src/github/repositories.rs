@@ -30,7 +30,54 @@ struct LimitedAccess {
     repositories: Vec<GitHubRepository>,
 }
 
+#[derive(Deserialize)]
+struct RootTree {
+    truncated: bool,
+    tree: Vec<TreeEntry>,
+}
+
+#[derive(Deserialize)]
+struct TreeEntry {
+    path: String,
+    #[serde(rename = "type")]
+    kind: String,
+}
+
 impl GitHubApp {
+    pub(crate) async fn import_paths(
+        &self,
+        installation_id: u64,
+        repository_id: u64,
+    ) -> Option<Vec<String>> {
+        let lookup = async {
+            self.installation_get::<RootTree>(
+                installation_id,
+                &format!("/repositories/{repository_id}/git/trees/main"),
+                "/repositories/{repository_id}/git/trees/main",
+            )
+            .await
+        };
+        let root = tokio::time::timeout(std::time::Duration::from_secs(3), lookup)
+            .await
+            .ok()?
+            .ok()??;
+        if root.truncated || root.tree.len() > 10_000 {
+            return None;
+        }
+        let mut paths = Vec::new();
+        for entry in root.tree {
+            if entry.path.is_empty() || entry.path.contains('/') || entry.path.contains('*') {
+                continue;
+            }
+            match entry.kind.as_str() {
+                "tree" => paths.push(format!("/{}/**", entry.path)),
+                "blob" => paths.push(format!("/{}", entry.path)),
+                _ => continue,
+            }
+        }
+        Some(paths)
+    }
+
     pub(crate) async fn user_pushable_repositories(
         &self,
         user_token: &str,

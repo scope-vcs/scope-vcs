@@ -1,115 +1,66 @@
-import { captureMarketingCtaClick } from '@/analytics/diagnostics'
-import type { CliPlatform } from '@/api/types'
-import { sourceUrl } from '@/components/site-footer'
 import { Button } from '@/components/ui/button'
-import { ArrowUpRight, LockKeyhole, Terminal } from 'lucide-react'
+import { folders, SamplePreview, sampleSelection } from '@/features/onboarding/sample-project'
+import { Link } from '@tanstack/react-router'
+import { ArrowRight, LockKeyhole } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { ContributorPage } from './composed-pages-demo'
-import { defaultExample, examples, folders, type Example, type FolderPath } from './example-repository'
 import type { OpeningScene } from './opening-scene'
 import type { startSound } from './opening-sound'
 import './opening.css'
 
-type Access = Record<Example['id'], readonly FolderPath[]>
+function SignUp() {
+  return <Link className="inline-flex min-h-11 items-center gap-2 text-sm font-medium hover:underline" params={{ _splat: '' }} search={{ redirect_url: '/' }} to="/sign-up/$">Use my own project <ArrowRight className="size-4" /></Link>
+}
 
-const initialAccess = Object.fromEntries(examples.map(example => [example.id, example.folders])) as Access
-
-export function Opening({ platform, sound }: { platform: CliPlatform; sound: boolean }) {
-  const [example, setExample] = useState(defaultExample)
-  const [access, setAccess] = useState(initialAccess)
-  const [merged, setMerged] = useState<readonly Example['id'][]>([])
-  const shared = access[example.id]
-  const isMerged = merged.includes(example.id)
-  const { flare, root } = useOpening(shared, example.changed, isMerged, sound)
-
-  function toggle(path: FolderPath) {
-    setAccess(current => {
-      const before = current[example.id]
-      return { ...current, [example.id]: before.includes(path) ? before.filter(item => item !== path) : [...before, path] }
-    })
+export function Opening({ sound }: { sound: boolean }) {
+  const [paths, setPaths] = useState(sampleSelection)
+  const [merged, setMerged] = useState(false)
+  const shared = new Set(folders.filter(path => paths.get('/' + path + '/**') === 'public'))
+  const changed = ['sdk', 'docs', 'cli', 'server', 'billing'].find(path => shared.has(path)) ?? 'sdk'
+  const { flare, root } = useOpening(shared, changed, merged, sound)
+  function toggle(path: string) {
+    const next = new Map(paths)
+    const rule = '/' + path + '/**'
+    if (next.get(rule) === 'public') {
+      if (path === 'server') next.set(rule, 'team')
+      else next.delete(rule)
+    } else next.set(rule, 'public')
+    setPaths(next)
+    setMerged(false)
   }
-
-  function merge() {
-    if (!isMerged) flare()
-    setMerged(current => isMerged ? current.filter(id => id !== example.id) : [...current, example.id])
-  }
-
   return (
     <div className="opening dark" ref={root}>
       <div aria-hidden className="opening-track"><div className="opening-stage" /></div>
-
       <section className="opening-title">
         <div aria-hidden className="opening-gate" data-gate="title" />
-        <h1><span>Share part of a repository.</span> <span>Keep the rest private.</span></h1>
+        <h1><span>Open source part of your project.</span> <span>Keep the rest private.</span></h1>
         <div className="opening-row">
-          <p>Scope hosts your Git repository and gives each contributor only the files they need. They propose changes. You decide what to merge.</p>
+          <p>Share your developer tools and docs without sharing your billing code. Scope hosts it all in one Git repository. Anyone can suggest a fix to the files you share. You decide what to merge.</p>
           <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
-            <a className="inline-flex min-h-11 items-center gap-1 text-[15px] font-medium hover:underline" href={sourceUrl}>
-              See a live repository <ArrowUpRight aria-hidden className="size-4" />
-            </a>
-            <Button asChild className="h-11 px-5 text-[15px]">
-              <a href="#install" onClick={() => captureMarketingCtaClick({ action: 'scroll_install', platform })}>
-                <Terminal aria-hidden /> Set up Scope
-              </a>
-            </Button>
+            <Button asChild className="h-11 px-5 text-[15px]"><a href="#example">Try an example project <ArrowRight /></a></Button>
+            <SignUp />
           </div>
         </div>
       </section>
-
-      <section aria-labelledby="opening-views" className="opening-view">
+      <section aria-labelledby="opening-views" className="opening-view" id="example" tabIndex={-1}>
         <div className="opening-access">
-          <h2 id="opening-views">
-            <span>Choose what each contributor sees.</span> <span>Test a change before you merge.</span>
-          </h2>
-          <fieldset>
-            <legend className="sr-only">Example views</legend>
-            {examples.map(option => (
-              <label key={option.id}>
-                <input
-                  checked={option.id === example.id}
-                  id={`view-${option.id}`}
-                  name="opening-view"
-                  onChange={() => setExample(option)}
-                  type="radio"
-                />
-                {option.person}
-              </label>
-            ))}
-          </fieldset>
-          <div aria-label={`Folders shared with the ${example.person}`} className="opening-gate" data-gate="view" role="group">
-            {folders.map(({ path }) => (
-              <button
-                aria-label={`Share ${path}`}
-                aria-pressed={shared.includes(path)}
-                className="opening-door"
-                key={path}
-                onClick={() => toggle(path)}
-                type="button"
-              >
-                <span>{path}{!shared.includes(path) && <LockKeyhole aria-hidden />}</span>
+          <h2 id="opening-views">What goes in the Public zone?</h2>
+          <p className="mt-3 max-w-[44ch] text-pretty text-muted-foreground">A zone groups files. Tap a folder to move it in or out of Public.</p>
+          <div aria-label="Public folders" className="opening-gate" data-gate="view" role="group">
+            {folders.map(path => (
+              <button aria-label={'Share ' + path} aria-pressed={shared.has(path)} className="opening-door" key={path} onClick={() => toggle(path)} type="button">
+                <span>{path}/{!shared.has(path) && <LockKeyhole aria-hidden />}</span>
               </button>
             ))}
           </div>
-          <p aria-live="polite" className="opening-count">{shareSummary(shared.length)}</p>
+          <p aria-live="polite" className="opening-count">{shared.size} of {folders.length} folders in Public</p>
         </div>
-        <ContributorPage
-          example={example}
-          merged={isMerged}
-          onMerge={merge}
-          onShare={() => toggle(example.changed)}
-          shared={shared}
-        />
+        <SamplePreview paths={paths} finish={<SignUp />} merged={merged} onMerge={() => {
+          if (!merged) flare()
+          setMerged(!merged)
+        }} />
       </section>
     </div>
   )
-}
-
-function shareSummary(shared: number) {
-  const hidden = folders.length - shared
-  const summary = `${shared} of ${folders.length} folders shared.`
-  if (!hidden) return summary
-  const rest = shared ? `The other ${hidden === 1 ? 'one never reaches' : `${hidden} never reach`}` : 'They never reach'
-  return `${summary} ${rest} their clone, not even by name.`
 }
 
 function afterPaint() {
@@ -118,14 +69,14 @@ function afterPaint() {
   })
 }
 
-function useOpening(shared: readonly FolderPath[], changed: FolderPath, merged: boolean, playing: boolean) {
+function useOpening(shared: Set<string>, changed: string, merged: boolean, playing: boolean) {
   const root = useRef<HTMLDivElement>(null)
   const scene = useRef<OpeningScene | null>(null)
   const sound = useRef<ReturnType<typeof startSound> | null>(null)
   const shot = useRef(0)
-  const open = folders.map(({ path }) => shared.includes(path))
-  const door = folders.findIndex(({ path }) => path === changed)
-  const inside = merged && shared.includes(changed)
+  const open = folders.map(path => shared.has(path))
+  const door = folders.indexOf(changed)
+  const inside = merged && shared.has(changed)
   const latest = useRef({ door, inside, open, playing })
 
   useEffect(() => {

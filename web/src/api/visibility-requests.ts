@@ -8,6 +8,7 @@ import {
   CreateVisibilityRequestValidator,
   DecideVisibilityRequestValidator,
   RepoConfigResponseValidator,
+  VisibilityPreviewValidator,
   VisibilityRequestListResponseValidator,
   VisibilityRequestResponseValidator,
 } from './validators.generated'
@@ -42,13 +43,29 @@ export async function loadVisibilityForRequest(params: RepoParams & { id?: strin
   return { config, ...list }
 }
 
+export async function previewVisibilityForRequest(input: RepoParams & { body: CreateVisibilityRequest }) {
+  try {
+    const preview = await createApiClient().post(
+      apiPath(ApiRouteTemplates.repoVisibilityPreview, input), VisibilityPreviewValidator, { auth: 'required', body: input.body },
+    )
+    return { preview }
+  } catch (error) {
+    if (error instanceof HttpError && [400, 403, 409, 422].includes(error.status)) return { error: error.message }
+    throw error
+  }
+}
+
+export function publishInput(input: unknown) {
+  return { ...proposalInput(input), expected: id(object(input).expected, 'Preview') }
+}
+
 export async function saveVisibilityForRequest(input: RepoParams & (
-  { body: CreateVisibilityRequest } | { request_id: string; body: DecideVisibilityRequest }
+  { body: CreateVisibilityRequest; expected?: string } | { request_id: string; body: DecideVisibilityRequest }
 )) {
   const route = 'request_id' in input ? ApiRouteTemplates.repoVisibilityDecision : ApiRouteTemplates.repoVisibilityRequests
   try {
     const request = await createApiClient().post(
-      apiPath(route, input), VisibilityRequestResponseValidator, { auth: 'required', body: input.body },
+      apiPath(route, input, { expected_preview: 'expected' in input ? input.expected : undefined }), VisibilityRequestResponseValidator, { auth: 'required', body: input.body },
     )
     return { request }
   } catch (error) {

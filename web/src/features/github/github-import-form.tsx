@@ -1,10 +1,11 @@
 import type { ImportGitHubRepositoryInput } from '@/api/types'
 import type { GitHubSetupResponse } from '@/api/types.generated'
+import { GitHubMark } from '@/components/github-mark'
 import { PageErrorAlert } from '@/components/page-error-alert'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
-import { Download, LoaderCircle } from 'lucide-react'
+import { ArrowLeftRight, ArrowRight, ChevronDown, Download, GitBranch, Globe, LoaderCircle, LockKeyhole, TriangleAlert, UsersRound } from 'lucide-react'
 import { useId, useState } from 'react'
 import { GitHubPublicSharingConsent } from './github-public-sharing-consent'
 import {
@@ -34,9 +35,10 @@ export function GitHubImportForm({
   const [filter, setFilter] = useState('')
   const [choice, setChoice] = useState<GitHubImportChoice>({
     approvedPublicId: null,
-    keepInSync: true,
+    keepInSync: false,
+    teamView: true,
+    trustedToolsRepo: null,
     name: only ? repositoryName(only.full_name) : '',
-    visibility: 'private',
   })
   const source = setup.repositories.find((repository) => repository.id === selected)
   const input = githubImportInput(setup, source, choice)
@@ -81,14 +83,14 @@ export function GitHubImportForm({
                   name="github-repository"
                   onChange={() => {
                     setSelected(repository.id)
-                    change({ approvedPublicId: null, name: repositoryName(repository.full_name) })
+                    change({ approvedPublicId: null, keepInSync: false, teamView: true, trustedToolsRepo: null, name: repositoryName(repository.full_name) })
                   }}
                   type="radio"
                 />
-                <span className="min-w-0 flex-1 font-mono text-[13px]">{repository.full_name}</span>
-                <span className="text-right text-[13px] text-muted-foreground">
+                <span className="min-w-0 flex-1 font-mono text-[13px] wrap-anywhere">{repository.full_name}</span>
+                <span className="flex items-center gap-1.5 text-right text-[13px] text-muted-foreground">
                   {available
-                    ? repository.private ? 'Private' : 'Public'
+                    ? repository.private ? <><LockKeyhole aria-hidden className="size-3.5" />Private</> : <><Globe aria-hidden className="size-3.5" />Public</>
                     : `Rename ${repository.default_branch} to main first`}
                 </span>
               </label>
@@ -100,45 +102,66 @@ export function GitHubImportForm({
 
       {source && (
         <>
-          <div>
-            <label className="mb-2 block font-medium" htmlFor={`${id}-name`}>Name on Scope</label>
-            <Input
-              autoCapitalize="none"
-              autoComplete="off"
-              disabled={pending}
-              id={`${id}-name`}
-              maxLength={80}
-              onChange={(event) => change({ name: event.target.value })}
-              pattern="[A-Za-z0-9._\-]+"
-              required
-              spellCheck={false}
-              title="Letters, numbers, dots, dashes and underscores"
-              value={choice.name}
-            />
-          </div>
-          <fieldset disabled={pending}>
-            <legend className="mb-1 font-medium">Who can read the files on Scope</legend>
-            <VisibilityOption
-              checked={choice.visibility === 'private'}
-              label="Only people you add"
-              onChoose={() => change({ visibility: 'private' })}
-            />
-            <VisibilityOption
-              checked={choice.visibility === 'public'}
-              label="Anyone"
-              onChoose={() => change({ visibility: 'public' })}
-            />
-          </fieldset>
-          <label className="flex min-h-11 cursor-pointer items-center justify-between gap-4" htmlFor={`${id}-sync`}>
-            <span className="font-medium">Keep main in sync, both ways</span>
-            <Switch
-              checked={choice.keepInSync}
-              disabled={pending}
-              id={`${id}-sync`}
-              onCheckedChange={(keepInSync) => change({ keepInSync })}
-              type="button"
-            />
+          <dl className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 rounded-lg border p-4">
+            <div className="space-y-2">
+              <dt className="flex items-center gap-2 font-medium"><GitHubMark className="size-5" />GitHub</dt>
+              <dd className="font-mono text-[13px] wrap-anywhere">{source.full_name}</dd>
+              <dd className="flex items-center gap-1.5 text-[13px] text-muted-foreground"><GitBranch aria-hidden className="size-3.5 shrink-0" />All of main</dd>
+              <dd className="text-[13px] text-muted-foreground">{choice.keepInSync ? 'Gets Scope changes' : 'Stays unchanged'}</dd>
+            </div>
+            <div aria-hidden className="text-muted-foreground">{choice.keepInSync ? <ArrowLeftRight className="size-5" /> : <ArrowRight className="size-5" />}</div>
+            <div className="space-y-2 self-start">
+              <dt className="flex items-center gap-2 font-medium"><LockKeyhole aria-hidden className="size-5 text-success-strong" />Scope</dt>
+              <dd className="font-mono text-[13px] wrap-anywhere">{setup.owner_handle}/{choice.name}</dd>
+              <dd className="text-[13px] font-medium text-success-strong">Starts private</dd>
+            </div>
+          </dl>
+          <label className="flex min-h-11 cursor-pointer items-center gap-3">
+            <UsersRound className="size-5 shrink-0" aria-hidden />
+            <span className="flex-1 font-medium">Add a Team view <span className="text-sm font-normal text-muted-foreground">· Invite only</span></span>
+            <Switch aria-label="Add a Team view" checked={choice.teamView} disabled={pending} onCheckedChange={teamView => change({ teamView })} type="button" />
           </label>
+          <details className="group space-y-4" open={error || choice.name.length > 80 ? true : undefined}>
+            <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between font-medium [&::-webkit-details-marker]:hidden">Name, sync and agent tools<ChevronDown aria-hidden className="size-4 text-muted-foreground transition-transform group-open:rotate-180" /></summary>
+            <div>
+              <label className="mb-2 block font-medium" htmlFor={`${id}-name`}>Name on Scope</label>
+              <Input
+                autoCapitalize="none"
+                autoComplete="off"
+                disabled={pending}
+                id={`${id}-name`}
+                maxLength={80}
+                onChange={(event) => change({ name: event.target.value })}
+                pattern="[A-Za-z0-9._\-]+"
+                required
+                spellCheck={false}
+                title="Letters, numbers, dots, dashes and underscores"
+                value={choice.name}
+              />
+            </div>
+            <label className="flex min-h-11 cursor-pointer items-center justify-between gap-4" htmlFor={`${id}-sync`}>
+              <span className="font-medium">Keep main in sync, both ways</span>
+              <Switch
+                checked={choice.keepInSync}
+                disabled={pending}
+                id={`${id}-sync`}
+                onCheckedChange={(keepInSync) => change({ keepInSync, trustedToolsRepo: null })}
+                type="button"
+              />
+            </label>
+            {!choice.keepInSync && (
+              <label className="flex min-h-11 cursor-pointer items-start gap-3">
+                <input type="checkbox" className="mt-0.5 size-4 shrink-0 accent-success" disabled={pending}
+                  checked={choice.trustedToolsRepo === source.id}
+                  onChange={event => change({ trustedToolsRepo: event.target.checked ? source.id : null })} />
+                <span className="space-y-1">
+                  <span className="block font-medium">Trust this repo’s agent scripts and links</span>
+                  <span className="block text-sm text-muted-foreground">Keep scripts executable and verify links stay inside this repo. First import only.</span>
+                </span>
+              </label>
+            )}
+          </details>
+          {choice.keepInSync && <p className="flex gap-3 font-medium text-warning-strong"><TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />Sync sends changes to GitHub, including files that are private on Scope.</p>}
           {needsPublicSharingConsent(source, choice) && (
             <div className="space-y-3 leading-5">
               <GitHubPublicSharingConsent
@@ -152,28 +175,11 @@ export function GitHubImportForm({
           {error && <PageErrorAlert className="mt-0" title="Repository not imported">{error}</PageErrorAlert>}
           <Button disabled={pending || !input} type="submit">
             {pending ? <LoaderCircle className="animate-spin" /> : <Download />}
-            Import repository
+            {pending ? 'Importing…' : 'Import privately'}
           </Button>
         </>
       )}
     </form>
-  )
-}
-
-function VisibilityOption({
-  checked,
-  label,
-  onChoose,
-}: {
-  checked: boolean
-  label: string
-  onChoose: () => void
-}) {
-  return (
-    <label className="flex min-h-10 cursor-pointer items-center gap-3">
-      <input checked={checked} className="size-4 shrink-0 accent-success" name="scope-visibility" onChange={onChoose} type="radio" />
-      {label}
-    </label>
   )
 }
 

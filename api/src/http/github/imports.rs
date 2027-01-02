@@ -48,6 +48,13 @@ pub(crate) async fn import_github_repository(
         .file_default_zone
         .map(Into::into)
         .unwrap_or_else(|| Views::builtin().full_only_zone().clone());
+    if input.preserve_agent_tools
+        && (input.keep_in_sync || default_zone != *Views::builtin().full_only_zone())
+    {
+        return Err(ApiError::bad_request(
+            "Agent tools require a one-time private import.",
+        ));
+    }
     let repo = state
         .metadata
         .repositories()
@@ -56,6 +63,8 @@ pub(crate) async fn import_github_repository(
                 owner_user_id: user.id.clone(),
                 name: input.name,
                 default_zone,
+                team_view: input.team_view,
+                preserve_agent_tools: input.preserve_agent_tools,
                 installation_id,
                 github_repository_id,
                 github_full_name: github.full_name,
@@ -87,4 +96,51 @@ pub(crate) async fn import_github_repository(
     )
     .map(Json)
     .ok_or_else(|| ApiError::internal_message("imported repository is missing owner role"))
+}
+
+pub(super) async fn preview_paths(
+    state: &AppState,
+    context: &super::RepositoryAccessContext,
+    viewer: Option<&str>,
+    parts: &super::GitHubConnectionParts,
+) -> Option<Vec<String>> {
+    let owner = context.record.owner_user_id.as_str();
+    match (&parts.read, &parts.main_sync, &state.github) {
+        (Some(read), Some(sync), Some(app))
+            if viewer == Some(owner)
+                && context.record.lifecycle_state
+                    == scope_domain::repository::RepoLifecycleState::AwaitingFirstPush
+                && read.connection.connected_by.as_deref() == Some(owner)
+                && read.connection.is_connected_to(sync.github_repository_id)
+                && sync.enabled_by == owner
+                && sync.state.is_working(sync.last_error.as_deref()) =>
+        {
+            app.import_paths(read.connection.installation_id, sync.github_repository_id)
+                .await
+        }
+        _ => None,
+    }
+}
+
+pub(crate) async fn set_github_main_sync(
+    State(state): State<AppState>,
+    WithBody(m, Json(input)): super::MaintainerJson<super::SetGitHubMainSyncRequest>,
+) -> super::ConnectionResult {
+    let incarnation = state
+        .metadata
+        .repositories()
+        .set_github_main_sync(
+            m.repo_id(),
+            &m.user_id,
+            (input.enabled, input.preserve_agent_tools),
+            unix_now()?,
+        )
+        .await?;
+    if input.enabled {
+        state.after_commit([
+            AfterCommit::Wake(Wakeup::GitHubMainSyncs),
+            AfterCommit::Wake(Wakeup::GitHubPushes),
+        ]);
+    }
+    m.changed(&state, &incarnation).await
 }

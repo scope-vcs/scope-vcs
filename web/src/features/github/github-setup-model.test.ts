@@ -29,7 +29,14 @@ test('public sharing consent only authorizes the reviewed GitHub destination', (
   const privateChoice = githubConnectionInput(setup, { ...other, private: true }, reviewed.id, 0)
   assert.equal(privateChoice?.acknowledge_public, false)
 
-  const choice = { approvedPublicId: reviewed.id, keepInSync: true, name: 'app', visibility: 'private' as const }
+  const choice = { approvedPublicId: reviewed.id, keepInSync: true, teamView: true, trustedToolsRepo: null, name: 'app' }
+  assert.equal(githubImportInput(setup, reviewed, choice)?.team_view, true)
+  const once = { ...choice, keepInSync: false, trustedToolsRepo: reviewed.id }
+  assert.equal(githubImportInput(setup, reviewed, { ...once, trustedToolsRepo: null })?.preserve_agent_tools, false)
+  assert.equal(githubImportInput(setup, reviewed, once)?.preserve_agent_tools, true)
+  assert.equal(githubImportInput(setup, other, once)?.preserve_agent_tools, false)
+  assert.equal(githubImportInput(setup, reviewed, { ...once, keepInSync: true })?.preserve_agent_tools, false)
+  assert.equal(githubImportInput(setup, other, { ...choice, teamView: false, keepInSync: false })?.team_view, false)
   assert.equal(githubImportInput(setup, other, choice), null)
   assert.equal(githubImportInput(setup, reviewed, choice)?.acknowledge_public, true)
   assert.equal(githubImportInput(setup, other, { ...choice, keepInSync: false })?.acknowledge_public, false)

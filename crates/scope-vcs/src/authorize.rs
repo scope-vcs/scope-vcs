@@ -89,6 +89,7 @@ pub enum WriteTarget {
     Request,
     Main,
     FirstMain,
+    FirstPrivateImport,
     OwnerMain,
 }
 
@@ -106,6 +107,15 @@ impl WriteTarget {
                 reason: PathRejectionReason::TooLong,
             });
         }
+        if self == Self::FirstPrivateImport
+            && (repo_config.files.default != *repo_config.views().full_only_zone()
+                || !repo_config.files.rules.is_empty())
+        {
+            return Err(PathRejection {
+                path: path.clone(),
+                reason: PathRejectionReason::OutsideView,
+            });
+        }
         if repo_config.views().is_full(view) && self.admits_agent_file(path, mode) {
             return Ok(repo_config.label_for_path(path));
         }
@@ -117,13 +127,20 @@ impl WriteTarget {
             && matches!(mode, None | Some(FileMode::Regular));
         let agent_file = match mode {
             Some(FileMode::Regular) => is_exact_agent_context_path(path),
-            Some(_) => false,
+            Some(FileMode::Executable | FileMode::Symlink) => {
+                self == Self::FirstPrivateImport
+                    && is_exact_agent_context_path(path)
+                    && path
+                        .folders()
+                        .last()
+                        .is_some_and(|parent| is_exact_agent_context_path(&parent))
+            }
             None => self == Self::OwnerMain && is_agent_context_path(path),
         };
         match self {
             Self::Request => false,
             Self::Main => root_edit,
-            Self::FirstMain | Self::OwnerMain => {
+            Self::FirstMain | Self::FirstPrivateImport | Self::OwnerMain => {
                 root_edit
                     || (agent_file
                         && is_canonical_file_path(path)

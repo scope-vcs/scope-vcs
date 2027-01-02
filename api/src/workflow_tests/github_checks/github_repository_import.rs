@@ -117,7 +117,8 @@ async fn importing_a_github_repository_creates_a_synced_private_one_or_nothing()
         .ok()
         .await;
     connect_test_repository(&state, GITHUB_REPOSITORY_ID, "octo/checks", 0).await;
-    let taken = import(&granted, GITHUB_REPOSITORY_ID, true);
+    let mut taken = import(&granted, GITHUB_REPOSITORY_ID, true);
+    taken["team_view"] = json!(true);
     send(&state, taken.clone(), StatusCode::CONFLICT).await;
     assert_not_created(&state).await;
 
@@ -131,7 +132,13 @@ async fn importing_a_github_repository_creates_a_synced_private_one_or_nothing()
     let connection = sync(&state).await;
     assert_eq!(connection["main_sync"]["state"], "succeeded");
     assert_eq!(connection["main_publication"]["enabled"], true);
-    assert_eq!(read(&state, IMPORTED).await["lifecycle_state"], "Ready");
+    let ready = read(&state, IMPORTED).await;
+    assert_eq!(ready["lifecycle_state"], "Ready");
+    assert_eq!(ready["zones"], json!(["public", "private", "team"]));
+    assert_eq!(ready["views"][2]["zones"], json!(["public", "team"]));
+    assert_eq!(ready["views"][2]["readers"], "assigned");
+    let files = read(&state, &format!("{IMPORTED}/files?view=team")).await;
+    assert_eq!(files, json!([]));
     let other = bearer_header_for("user_outsider", "outsider@example.test");
     let hidden = state.request("GET", IMPORTED, &other, None).await;
     assert_eq!(hidden.status(), StatusCode::NOT_FOUND);
@@ -446,10 +453,143 @@ async fn an_import_lands_while_another_repository_is_still_downloading() {
     let slow = "/v1/repos/owner/slow";
     let waiting = read(&state, slow).await;
     assert_eq!(waiting["lifecycle_state"], "AwaitingFirstPush");
+    let status = read(&state, &format!("{slow}/github")).await;
+    let progress = &status["connection"]["main_sync"];
+    assert_eq!(progress["state"], "running");
+    assert_eq!(progress["import_paths"], json!(["/docs/**", "/first.txt"]));
 
     fs::rename(&kept, &head).unwrap();
     std::io::Write::write_all(&mut pipe, &fs::read(&head).unwrap()).unwrap();
     drop(pipe);
     assert_eq!(downloading.await.unwrap().unwrap(), 1);
     assert_eq!(read(&state, slow).await["lifecycle_state"], "Ready");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_snapshot_larger_than_one_push_lands_in_full() {
+    let (state, fake) = github_state().await;
+    let github = tempfile::tempdir().unwrap();
+    for (file, byte) in [("a.bin", 1), ("b.bin", 2)] {
+        fs::write(github.path().join(file), vec![byte; 25 * 1024 * 1024]).unwrap();
+    }
+    let reserved = github.path().join(".scope");
+    fs::create_dir(&reserved).unwrap();
+    fs::rename(github.path().join("a.bin"), reserved.join("a.bin")).unwrap();
+    commit(&fake, &github, "first.txt");
+    let mut body = import(&grant(&state).await, GITHUB_REPOSITORY_ID, false);
+    body["team_view"] = json!(true);
+    send(&state, body, StatusCode::OK).await;
+    let failed = sync(&state).await;
+    assert_eq!(failed["main_sync"]["state"], "failed");
+    assert!(failed["main_sync"]["import_paths"].is_null());
+    assert_eq!(
+        read(&state, IMPORTED).await["lifecycle_state"],
+        "AwaitingFirstPush"
+    );
+    let pending = state
+        .metadata
+        .native_vcs()
+        .expired_pending_slabs(None, i64::MAX, 10)
+        .await
+        .unwrap();
+    assert!(pending.is_empty());
+    fs::rename(reserved.join("a.bin"), github.path().join("a.bin")).unwrap();
+    commit(&fake, &github, "first.txt");
+    let retry = format!("{IMPORTED}/github/main-sync");
+    state
+        .request(
+            "PUT",
+            retry,
+            &bearer_header(),
+            Some(r#"{ "enabled": true }"#),
+        )
+        .ok()
+        .await;
+    assert_eq!(sync(&state).await, Value::Null);
+    let repo = read(&state, IMPORTED).await;
+    assert_eq!(repo["lifecycle_state"], "Ready");
+    let files = read(&state, &format!("{IMPORTED}/files?view=private")).await;
+    let paths = super::super::native_vcs::requests::paths(&files);
+    assert_eq!(paths, ["/a.bin", "/b.bin", "/first.txt"]);
+    assert_eq!(
+        read(&state, &format!("{IMPORTED}/files?view=team")).await,
+        json!([])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_private_one_time_import_can_preserve_agent_tools() {
+    use scope_vcs::FileMode;
+    use std::os::unix::{fs::PermissionsExt, fs::symlink};
+    let (state, fake) = github_state().await;
+    let github = tempfile::tempdir().unwrap();
+    let dir = github.path();
+    fs::create_dir_all(dir.join(".agents/skills")).unwrap();
+    fs::create_dir_all(dir.join(".claude")).unwrap();
+    let script = dir.join(".agents/skills/build.sh");
+    fs::write(&script, "exit 0\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    symlink("../.agents/skills", dir.join(".claude/skills")).unwrap();
+    commit(&fake, &github, "first.txt");
+    let mut body = import(&grant(&state).await, GITHUB_REPOSITORY_ID, false);
+    body["preserve_agent_tools"] = json!(true);
+    body["keep_in_sync"] = json!(true);
+    send(&state, body.clone(), StatusCode::BAD_REQUEST).await;
+    body["keep_in_sync"] = json!(false);
+    body["file_default_zone"] = json!("public");
+    send(&state, body.clone(), StatusCode::BAD_REQUEST).await;
+    assert_not_created(&state).await;
+    body["file_default_zone"] = json!("private");
+    body["preserve_agent_tools"] = json!(false);
+    send(&state, body.clone(), StatusCode::OK).await;
+    let failed = sync(&state).await;
+    assert_eq!(failed["main_sync"]["agent_tools_blocked"], true, "{failed}");
+    let retry = format!("{IMPORTED}/github/main-sync");
+    let consent = Some(r#"{ "enabled": true, "preserve_agent_tools": true }"#);
+    let other = bearer_header_for("user_outsider", "outsider@example.test");
+    let denied = state.request("PUT", &retry, &other, consent).await;
+    assert!(!denied.status().is_success());
+    state
+        .request("PUT", &retry, &bearer_header(), consent)
+        .ok()
+        .await;
+    assert_eq!(sync(&state).await, Value::Null);
+    let repo = find_repo(&state, "owner", "imported").await.unwrap();
+    let zone = scope_domain::views::ZoneId::parse("private").unwrap();
+    let entries = state
+        .metadata
+        .native_vcs()
+        .zone_entries_at(&repo.record.id, &zone, 1)
+        .await
+        .unwrap();
+    let mode = |path: &str| {
+        entries
+            .iter()
+            .find(|entry| entry.path.as_str() == path)
+            .unwrap()
+            .mode
+    };
+    assert_eq!(mode("/.agents/skills/build.sh"), FileMode::Executable);
+    assert_eq!(mode("/.claude/skills"), FileMode::Symlink);
+
+    state
+        .request("DELETE", IMPORTED, &bearer_header(), None)
+        .ok()
+        .await;
+    body["preserve_agent_tools"] = json!(true);
+    symlink("../../escape", dir.join(".claude/unsafe")).unwrap();
+    commit(&fake, &github, "next.txt");
+    send(&state, body, StatusCode::OK).await;
+    let failed = sync(&state).await;
+    assert!(
+        failed["main_sync"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("/.claude/unsafe"),
+        "{failed}"
+    );
+    assert_eq!(
+        read(&state, IMPORTED).await["lifecycle_state"],
+        "AwaitingFirstPush"
+    );
 }

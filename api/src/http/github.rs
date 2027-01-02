@@ -95,7 +95,9 @@ impl GitHubMaintainer {
             incarnation,
             RepoChangeReason::GitHubConnectionChanged,
         )]);
-        connection_response(state, &self.context).await.map(Json)
+        connection_response(state, &self.context, None)
+            .await
+            .map(Json)
     }
 }
 
@@ -127,7 +129,7 @@ pub(crate) async fn get_github_connection(
     State(state): State<AppState>,
     maintainer: GitHubMaintainer,
 ) -> ConnectionResult {
-    connection_response(&state, &maintainer.context)
+    connection_response(&state, &maintainer.context, Some(&maintainer.user_id))
         .await
         .map(Json)
 }
@@ -416,23 +418,7 @@ pub(crate) async fn set_github_main_publication(
     m.changed(&state, &incarnation).await
 }
 
-pub(crate) async fn set_github_main_sync(
-    State(state): State<AppState>,
-    WithBody(m, Json(input)): MaintainerJson<SetGitHubMainSyncRequest>,
-) -> ConnectionResult {
-    let incarnation = state
-        .metadata
-        .repositories()
-        .set_github_main_sync(m.repo_id(), &m.user_id, input.enabled, unix_now()?)
-        .await?;
-    if input.enabled {
-        state.after_commit([
-            AfterCommit::Wake(Wakeup::GitHubMainSyncs),
-            AfterCommit::Wake(Wakeup::GitHubPushes),
-        ]);
-    }
-    m.changed(&state, &incarnation).await
-}
+pub(crate) use imports::set_github_main_sync;
 
 pub(crate) async fn start_github_run_import(
     State(state): State<AppState>,
@@ -651,6 +637,7 @@ async fn maintainer_access(
 async fn connection_response(
     state: &AppState,
     context: &RepositoryAccessContext,
+    viewer: Option<&str>,
 ) -> Result<GitHubConnectionResponse, ApiError> {
     let repositories = state.metadata.repositories();
     let id = &context.record.id;
@@ -683,5 +670,14 @@ async fn connection_response(
         issue_import_default_view,
         read,
     };
-    Ok(github_connection_response(state.github.is_some(), parts))
+    let preview = imports::preview_paths(state, context, viewer, &parts).await;
+    let mut response = github_connection_response(state.github.is_some(), parts);
+    if let Some(sync) = response
+        .connection
+        .as_mut()
+        .and_then(|c| c.main_sync.as_mut())
+    {
+        sync.import_paths = preview;
+    }
+    Ok(response)
 }

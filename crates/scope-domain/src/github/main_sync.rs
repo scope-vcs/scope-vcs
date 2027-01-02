@@ -32,6 +32,7 @@ pub const GITHUB_MERGE_TOO_LARGE_MESSAGE: &str = "GitHub main and Scope main bot
 pub const GITHUB_MAIN_COMMIT_UNREADABLE_MESSAGE: &str = "The latest commit on GitHub main is not \
     UTF-8 text, so Scope cannot record it. Push another commit to GitHub main to sync again.";
 
+pub const GITHUB_AGENT_TOOLS_CONSENT: &str = "This repository has scripts or links in coding-agent folders. Only import them if you trust the source.";
 pub const GITHUB_MAIN_IMPORT_CHANGE: &str = "Import main from GitHub";
 pub const GITHUB_MAIN_MERGE_CHANGE: &str = "Merge GitHub main";
 pub const GITHUB_MAIN_CONFLICT_TITLE: &str = "Bring GitHub main into Scope";
@@ -50,6 +51,7 @@ pub struct GitHubMainSync {
     pub last_error: Option<String>,
     pub finished_at_unix: Option<u64>,
     pub ends_after_import: bool,
+    pub preserve_agent_tools: bool,
 }
 
 impl GitHubMainSync {

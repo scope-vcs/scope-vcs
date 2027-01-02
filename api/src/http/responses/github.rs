@@ -171,6 +171,12 @@ pub(crate) fn github_connection_response(
         .main_sync
         .filter(|sync| linked(sync.github_repository_id))
         .map(|sync| GitHubMainSyncResponse {
+            agent_tools_blocked: (sync.ends_after_import
+                && !sync.preserve_agent_tools
+                && sync.last_error.as_deref()
+                    == Some(scope_domain::github::main_sync::GITHUB_AGENT_TOOLS_CONSENT))
+            .then_some(true),
+            import_paths: None,
             state: sync.state.into(),
             error: sync.last_error,
             conflict_request_id: parts.main_conflict_request,

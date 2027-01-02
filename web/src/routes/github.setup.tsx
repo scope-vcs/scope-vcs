@@ -48,7 +48,7 @@ function GitHubSetupRoute() {
       completeSetup={(data) => completeGitHubSetup({ data })}
       connect={(data) => connectRepoGitHub({ data })}
       importRepository={(data) => importGitHubRepository({ data })}
-      onImported={({ owner_handle: owner, name: repo }) => navigate({ params: { owner, repo }, to: '/$owner/$repo' })}
+      onImported={({ owner_handle: owner, name: repo }) => navigate({ params: { owner, repo }, search: { setup: 'share' }, to: '/$owner/$repo' })}
       onConnected={async (setup) => {
         invalidateRepoSettings(`${setup.owner_handle}/${setup.repo_name}`)
         await navigate({

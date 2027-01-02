@@ -42,7 +42,7 @@ export function AuthLayout({
             {creating ? 'Create your account' : 'Sign in to Scope'}
           </h1>
           <p className="mt-3 max-w-[35ch] text-[15px] leading-6 text-pretty text-muted-foreground">
-            {creating && 'Your first repository starts private. You choose what to share. '}
+            {creating && 'Next, bring a private project to Scope or practice with an example. '}
             {(!creating || returnPath !== '/') && `Continue to ${authDestination(returnPath)}.`}
           </p>
         </header>

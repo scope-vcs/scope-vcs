@@ -121,7 +121,7 @@ export async function setRepoGitHubMainPublicationForRequest(data: SetRepoGitHub
 }
 
 export async function setRepoGitHubMainSyncForRequest(data: SetRepoGitHubMainSyncInput) {
-  return changeRepoGitHub('put', ApiRouteTemplates.repoGitHubMainSync, data, { enabled: data.enabled })
+  return changeRepoGitHub('put', ApiRouteTemplates.repoGitHubMainSync, data, { enabled: data.enabled, preserve_agent_tools: data.preserve_agent_tools })
 }
 
 export async function confirmRepoGitHubPublicForRequest(data: RepoParams) {

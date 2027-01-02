@@ -170,7 +170,7 @@ pub(super) fn fitted(
         return Ok(plan);
     }
     let bytes = bytes_from_each(&plan.commits);
-    if bytes.last().is_none_or(|files| *files > MAX_EXPORT_BYTES) {
+    if bytes.last().is_none_or(|files| *files > MAX_LINKED_BYTES) {
         return Err(too_large());
     }
     let latest = latest_start(&plan, &anchors.reach);

@@ -26,7 +26,7 @@ use sea_orm::{ConnectionTrait, DatabaseTransaction, FromQueryResult, Transaction
 const MAIN_SYNCS: GitHubImportQueue = GitHubImportQueue {
     table: "scope_github_main_syncs",
     columns: "repo_id, github_repository_id, enabled_by_user_id, state, attempts, last_error, \
-        finished_at_unix, ends_after_import",
+        finished_at_unix, ends_after_import, preserve_agent_tools",
     label: "GitHub main sync",
 };
 
@@ -49,6 +49,7 @@ struct SyncRow {
     last_error: Option<String>,
     finished_at_unix: Option<i64>,
     ends_after_import: bool,
+    preserve_agent_tools: bool,
 }
 
 impl RepositoryStore {
@@ -57,7 +58,7 @@ impl RepositoryStore {
         &self,
         repo_id: &str,
         user_id: &str,
-        enabled: bool,
+        (enabled, tools): (bool, Option<bool>),
         now_unix: u64,
     ) -> Result<RepositoryIncarnation, PostgresError> {
         let (tx, context) = self
@@ -70,6 +71,20 @@ impl RepositoryStore {
             .await?;
         let current = locked_repository_github_connection(&tx, repo_id).await?;
         let importing_once = imports_once(&tx, repo_id).await?;
+        if tools == Some(true)
+            && !(enabled
+                && importing_once
+                && context.record.owner_user_id == user_id
+                && context.record.lifecycle_state == RepoLifecycleState::AwaitingFirstPush
+                && current
+                    .as_ref()
+                    .and_then(|connection| connection.connected_by.as_deref())
+                    == Some(user_id))
+        {
+            return Err(PostgresError::permission_denied(
+                "Only the owner can opt in on a one-time import.",
+            ));
+        }
         let connection = match current {
             Some(connection) if importing_once && enabled => connection,
             current => set_github_main_publication(
@@ -81,7 +96,7 @@ impl RepositoryStore {
         };
         if enabled {
             let started_by = (&connection, user_id);
-            start(&tx, &context, started_by, importing_once, now_unix).await?;
+            start(&tx, &context, started_by, importing_once, tools, now_unix).await?;
         } else {
             super::end_one_time_import(&tx, repo_id).await?;
             delete_github_main_sync(&tx, repo_id).await?;
@@ -270,6 +285,7 @@ pub(super) async fn start(
     context: &RepositoryAccessContext,
     (connection, user_id): (&GitHubConnection, &str),
     ends_after_import: bool,
+    preserve_agent_tools: Option<bool>,
     now_unix: u64,
 ) -> Result<(), PostgresError> {
     let repo_id = context.record.id.as_str();
@@ -290,8 +306,8 @@ pub(super) async fn start(
     tx.pg_exec(
         "INSERT INTO scope_github_main_syncs (repo_id, github_repository_id,
             enabled_by_user_id, state, attempts, last_error, run_again,
-            next_attempt_at_unix, queued_at_unix, ends_after_import)
-         VALUES ($1, $2, $3, 'queued', 0, NULL, FALSE, $4, $4, $5)
+            next_attempt_at_unix, queued_at_unix, ends_after_import, preserve_agent_tools)
+         VALUES ($1, $2, $3, 'queued', 0, NULL, FALSE, $4, $4, $5, COALESCE($6, FALSE))
          ON CONFLICT (repo_id) DO UPDATE SET
             github_repository_id = EXCLUDED.github_repository_id,
             enabled_by_user_id = EXCLUDED.enabled_by_user_id, state = EXCLUDED.state,
@@ -300,7 +316,11 @@ pub(super) async fn start(
             next_attempt_at_unix = EXCLUDED.next_attempt_at_unix,
             lease_until_unix = NULL, claim_token = NULL,
             queued_at_unix = EXCLUDED.queued_at_unix, finished_at_unix = NULL,
-            ends_after_import = EXCLUDED.ends_after_import",
+            ends_after_import = EXCLUDED.ends_after_import,
+            preserve_agent_tools = COALESCE($6, scope_github_main_syncs.preserve_agent_tools)
+                AND scope_github_main_syncs.ends_after_import AND EXCLUDED.ends_after_import
+                AND scope_github_main_syncs.enabled_by_user_id = EXCLUDED.enabled_by_user_id
+                AND scope_github_main_syncs.github_repository_id = EXCLUDED.github_repository_id",
         [
             repo_id.into(),
             connection
@@ -310,6 +330,7 @@ pub(super) async fn start(
             user_id.into(),
             now_unix.to_i64("GitHub main sync time")?.into(),
             ends_after_import.into(),
+            preserve_agent_tools.into(),
         ],
     )
     .await?;
@@ -383,6 +404,7 @@ impl SyncRow {
                 .finished_at_unix
                 .to_u64("GitHub main sync finish time")?,
             ends_after_import: self.ends_after_import,
+            preserve_agent_tools: self.preserve_agent_tools,
         })
     }
 }
