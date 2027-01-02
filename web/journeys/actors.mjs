@@ -9,7 +9,6 @@ import { baseUrl } from '../smoke/browser-smoke.mjs'
 const run = promisify(execFile)
 
 const apiUrl = required('SCOPE_API_URL').replace(/\/$/, '')
-const scopeCli = required('SCOPE_CLI')
 const clerkApi = 'https://api.clerk.com/v1'
 const webDefaultTokenTemplate = 'scope_api'
 const COLD_DEV_SERVER_TIMEOUT_MS = 120_000
@@ -87,7 +86,8 @@ async function waitForSignedIn(page, { handle, email }) {
   await page.waitForFunction(() => window.Clerk?.user)
   const token = await clerkSessionToken(page)
   const session = await apiFetch(token, '/v1/session')
-  assert.equal(session.user?.handle, handle, `${email} did not resolve to ${handle}`)
+  assert.equal(session.user?.email, email)
+  if (handle) assert.equal(session.user?.handle, handle, `${email} did not resolve to ${handle}`)
 }
 
 async function clerkSessionToken(page) {
@@ -181,6 +181,7 @@ export async function seedOwner() {
 }
 
 export async function cliActor(workspace, { handle, token: session }, repository) {
+  const scopeCli = required('SCOPE_CLI')
   const token = session ?? await devSessionToken(handle)
   const config = join(workspace, handle, 'config')
   const sessions = join(config, 'scope/sessions')

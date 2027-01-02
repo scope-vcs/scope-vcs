@@ -286,29 +286,27 @@ async function runPushStages(context, repository, agents, report) {
   }
 }
 
-async function runMergeStages(context, repository, agents, report) {
+export async function runMergeStages(context, repository, agents, report) {
   const { config } = context;
   const submitStarted = performance.now();
-  const ready = [];
-  await mapConcurrent(agents, config.prepConcurrency, async (agent) => {
-    try {
+  report.preparation.submitted = 0;
+  try {
+    await mapConcurrent(agents, config.prepConcurrency, async (agent) => {
       const submitted = await api(config, `${repository.apiPath}/requests/${agent.requestId}/submit`, { method: 'POST', body: {} });
       agent.headOid = submitted.request.change.head_oid;
-      ready.push(agent);
-    } catch (error) {
-      console.log(`submit failed for ${agent.name}: ${message(error).slice(0, 200)}`);
-    }
-  });
-  report.preparation = {
-    ...report.preparation,
-    submitted: ready.length, submitMs: Math.round(performance.now() - submitStarted),
-  };
-  console.log(`submitted ${ready.length} requests in ${report.preparation.submitMs} ms`);
-  ready.sort((left, right) => left.index - right.index);
+      report.preparation.submitted += 1;
+    });
+  } catch (error) {
+    report.preparation.submitError = message(error).slice(0, 300);
+    throw error;
+  } finally {
+    report.preparation.submitMs = Math.round(performance.now() - submitStarted);
+  }
+  console.log(`submitted ${agents.length} requests in ${report.preparation.submitMs} ms`);
   let cursor = 0;
   for (const concurrency of config.stages) {
     if (context.interrupted) break;
-    const batch = ready.slice(cursor, cursor + mergeBatchSize(config.mergesPerStage, concurrency));
+    const batch = agents.slice(cursor, cursor + mergeBatchSize(config.mergesPerStage, concurrency));
     cursor += batch.length;
     const samples = [];
     const startedAt = new Date().toISOString();
