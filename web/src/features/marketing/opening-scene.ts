@@ -13,7 +13,7 @@ export type OpeningScene = {
   dispose(): void
 }
 
-export type Gates = { section: HTMLElement; title: HTMLElement; view: HTMLElement }
+export type Stop = { section: HTMLElement; gate: HTMLElement }
 
 const DOORS = 5
 const SPACING = 7
@@ -265,12 +265,12 @@ function refreshInterval() {
   })
 }
 
-type Listeners = { onAligned: (amount: number) => void; onReady: () => void }
+type Listeners = { onAligned: (stop: number, amount: number) => void; onReady: () => void }
 
-export function mountOpening(stage: HTMLElement, gates: Gates, listeners: Listeners): OpeningScene {
+export function mountOpening(stage: HTMLElement, stops: readonly Stop[], listeners: Listeners): OpeningScene {
   const renderer = new WebGLRenderer({ antialias: true, powerPreference: 'high-performance' })
   try {
-    return buildOpening(stage, gates, renderer, listeners)
+    return buildOpening(stage, stops, renderer, listeners)
   } catch (error) {
     renderer.dispose()
     renderer.forceContextLoss()
@@ -279,7 +279,7 @@ export function mountOpening(stage: HTMLElement, gates: Gates, listeners: Listen
   }
 }
 
-function buildOpening(stage: HTMLElement, gates: Gates, renderer: WebGLRenderer, { onAligned, onReady }: Listeners): OpeningScene {
+function buildOpening(stage: HTMLElement, stops: readonly Stop[], renderer: WebGLRenderer, { onAligned, onReady }: Listeners): OpeningScene {
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches
   renderer.outputColorSpace = SRGBColorSpace
   renderer.setClearColor(NIGHT)
@@ -396,16 +396,16 @@ function buildOpening(stage: HTMLElement, gates: Gates, renderer: WebGLRenderer,
   })
   const moving = [...leaves.flat(), dust]
 
-  const title = { scale: 1, x: 0, y: 0 }
-  const view = { scale: 1, x: 0, y: 0 }
+  const places = stops.map(() => ({ scale: 1, x: 0, y: 0, top: 0 }))
+  const placeAt = (index: number) => places[MathUtils.clamp(index, 0, places.length - 1)] ?? { scale: 1, x: 0, y: 0, top: 0 }
   let target = openness.map(() => false)
   let focus = doorX(1)
   let inside = false
   let goal = 0
   const shot: Axis = { at: 0, speed: 0 }
-  let travel = 0
-  let pinned = 0
   let aligned = -1
+  let nearest = 0
+  let zoom = 1
   let width = 0
   let height = 0
   let ratio = Math.min(devicePixelRatio || 1, 1.5)
@@ -428,16 +428,16 @@ function buildOpening(stage: HTMLElement, gates: Gates, renderer: WebGLRenderer,
   function measure() {
     const track = stage.parentElement ?? stage
     const from = track.getBoundingClientRect()
-    travel = gates.section.offsetTop
-    pinned = track.clientHeight - height
-    for (const [gate, place] of [[gates.title, title], [gates.view, view]] as const) {
+    stops.forEach(({ section, gate }, index) => {
       const rect = gate.getBoundingClientRect()
+      const place = placeAt(index)
       place.scale = rect.width / ROW
       place.x = rect.left + rect.width / 2 - from.left
       place.y = rect.bottom - from.top
-    }
-    const tall = gates.title.clientHeight / (HEIGHT + LINTEL)
-    title.scale = width / height < 0.8 ? width / (SPACING * 3 + 1) : Math.min(title.scale, tall)
+      place.top = section.getBoundingClientRect().top - from.top
+      if (index) return
+      place.scale = width / height < 0.8 ? width / (SPACING * 3 + 1) : Math.min(place.scale, rect.height / (HEIGHT + LINTEL))
+    })
   }
 
   function applyDoors(seconds: number) {
@@ -458,10 +458,10 @@ function buildOpening(stage: HTMLElement, gates: Gates, renderer: WebGLRenderer,
   }
 
   function placeFigure(seconds: number) {
-    const mix = still ? Math.round(shot.at) : MathUtils.smoothstep(shot.at, 0.1, 0.8)
-    const larger = MathUtils.clamp(FIGURE_PIXELS / (FIGURE_HEIGHT * view.scale), 1, 1.5)
+    const mix = still ? Math.min(Math.round(shot.at), 1) : MathUtils.smoothstep(shot.at, 0.1, 0.8)
+    const larger = MathUtils.clamp(FIGURE_PIXELS / (FIGURE_HEIGHT * zoom), 1, 1.5)
     const scale = MathUtils.lerp(1, larger, mix)
-    const depth = height / (LENS * view.scale)
+    const depth = height / (LENS * placeAt(Math.round(shot.at)).scale)
     const centred = (depth - (inside ? THRESHOLD : LANE)) / (depth + DEPTH / 2)
     if (still) walk.place(focus * mix * centred, inside, scale)
     const walking = !still && walk.step(focus * mix * centred, inside, scale, elapsed, seconds)
@@ -471,19 +471,24 @@ function buildOpening(stage: HTMLElement, gates: Gates, renderer: WebGLRenderer,
   }
 
   function placeCamera(seconds: number) {
-    const mix = still ? Math.round(shot.at) : MathUtils.smootherstep(shot.at, 0, 1)
+    const index = MathUtils.clamp(Math.floor(shot.at), 0, places.length - 2)
+    const from = placeAt(index)
+    const to = placeAt(index + 1)
+    const part = MathUtils.clamp(shot.at - index, 0, 1)
+    const mix = still ? Math.round(part) : MathUtils.smootherstep(part, 0, 1)
     const intro = still ? 0 : Math.pow(1 - Math.min(elapsed / 3, 1), 3) * 0.16
-    const scale = Math.exp(MathUtils.lerp(Math.log(title.scale), Math.log(view.scale), mix)) * (1 - intro)
+    const scale = Math.exp(MathUtils.lerp(Math.log(from.scale), Math.log(to.scale), mix)) * (1 - intro)
+    zoom = scale
     lookX = MathUtils.damp(lookX, still ? 0 : pointerX, 2, seconds)
     lookY = MathUtils.damp(lookY, still ? 0 : pointerY, 2, seconds)
     const x = lookX * 2.6 + (still ? 0 : Math.sin(elapsed * 0.17) * 0.5)
     const y = EYE - lookY * 0.35
-    dawn.value.copy(morning).multiplyScalar(MathUtils.lerp(1, 0.36, mix))
+    dawn.value.copy(morning).multiplyScalar(MathUtils.lerp(1, 0.36, index ? 1 : mix))
     camera.position.set(x, y, height / (LENS * scale))
     camera.updateMatrixWorld()
     camera.updateProjectionMatrix()
-    const across = MathUtils.lerp(title.x, view.x, mix) / width * 2 - 1
-    const down = 1 - (MathUtils.lerp(title.y, view.y, mix) - Math.min(shot.at * travel, pinned)) / height * 2
+    const across = MathUtils.lerp(from.x, to.x, mix) / width * 2 - 1
+    const down = 1 - (MathUtils.lerp(from.y, to.y, mix) - MathUtils.lerp(from.top, to.top, part)) / height * 2
     camera.projectionMatrix.elements[8] = -(across + x * scale * 2 / width)
     camera.projectionMatrix.elements[9] = -(down + y * scale * 2 / height)
     camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert()
@@ -492,10 +497,12 @@ function buildOpening(stage: HTMLElement, gates: Gates, renderer: WebGLRenderer,
   function followScroll(seconds: number) {
     if (still || !elapsed || (Math.abs(goal - shot.at) < 0.0004 && Math.abs(shot.speed) < 0.004)) Object.assign(shot, { at: goal, speed: 0 })
     else glide(shot, goal, GLIDE_SECONDS, GLIDE_LIMIT, seconds)
-    const next = MathUtils.clamp(shot.at * 6 - 5, 0, 1) * MathUtils.clamp(1.1 - Math.abs(goal - shot.at) * 12, 0, 1)
-    if (next === aligned) return
+    const near = Math.round(shot.at)
+    const next = MathUtils.clamp(1 - Math.abs(shot.at - near) * 6, 0, 1) * MathUtils.clamp(1.1 - Math.abs(goal - shot.at) * 12, 0, 1)
+    if (next === aligned && near === nearest) return
     aligned = next
-    onAligned(next)
+    nearest = near
+    onAligned(near, next)
   }
 
   function render(now: number) {
@@ -513,9 +520,9 @@ function buildOpening(stage: HTMLElement, gates: Gates, renderer: WebGLRenderer,
     flare.value = still ? 0 : MathUtils.damp(flare.value, 0, 1.4, seconds)
     tint.value.copy(paper).lerp(green, Math.min(flare.value, 1) * 0.8)
     applyDoors(seconds)
+    placeCamera(seconds)
     walking = placeFigure(seconds)
     if (walking || shot.at !== goal) active = now
-    placeCamera(seconds)
     if (!still) dust.position.set(Math.sin(elapsed * 0.05) * 1.5, Math.sin(elapsed * 0.08) * 0.5, 0)
     for (const object of moving) object.updateMatrix()
     slowFrames = !settled && raw > refresh * 1.6 && raw < 0.5 ? slowFrames + 1 : Math.max(0, slowFrames - 1)
@@ -551,8 +558,11 @@ function buildOpening(stage: HTMLElement, gates: Gates, renderer: WebGLRenderer,
   })
   resize.observe(stage)
   if (stage.parentElement) resize.observe(stage.parentElement)
-  resize.observe(gates.title)
-  resize.observe(gates.view)
+  for (const { section, gate } of stops) {
+    resize.observe(section)
+    resize.observe(gate)
+    if (gate.parentElement) resize.observe(gate.parentElement)
+  }
   const intersection = new IntersectionObserver(entries => {
     visible = entries.at(-1)?.isIntersecting ?? false
     last = 0

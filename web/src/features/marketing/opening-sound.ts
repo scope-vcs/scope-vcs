@@ -197,7 +197,7 @@ export function createScore(context: BaseAudioContext, output: AudioNode, initia
     },
     setOpen(value) {
       const now = context.currentTime
-      value.forEach((shared, door) => {
+      if (context.state === 'running') value.forEach((shared, door) => {
         if (shared === open[door]) return
         if (shared) {
           bell(door, now + door * 0.05, 0.055)
