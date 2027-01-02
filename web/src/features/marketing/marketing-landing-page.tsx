@@ -5,6 +5,7 @@ import { FirstRepositoryWalkthrough } from '@/features/home/first-repository-wal
 import { Link } from '@tanstack/react-router'
 import { Volume2, VolumeX } from 'lucide-react'
 import { useState } from 'react'
+import { GetStarted } from './get-started'
 import { Opening } from './opening'
 import './marketing-landing-page.css'
 
@@ -36,6 +37,7 @@ export function MarketingLandingPage(props: CliInstallState) {
         headerClassName="dark relative z-10 text-foreground"
       >
         <Opening sound={sound} />
+        <GetStarted />
         <details id="install" className="border-t py-6"><summary className="cursor-pointer font-medium">Prefer the terminal? Set up Scope with Git</summary><FirstRepositoryWalkthrough {...props} /></details>
       </PublicPage>
     </div>

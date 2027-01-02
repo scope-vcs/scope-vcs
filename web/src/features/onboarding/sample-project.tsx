@@ -64,17 +64,24 @@ export function SamplePreview({ paths, finish, merged, onMerge }: {
   const assigned = files.map(({ path }) => ({ path, label: zoneOf(paths, path, 'private') }))
   const change = examples.find(([path]) => zoneOf(paths, path, 'private') === 'public')
   return (
-    <div className="min-w-0 @container space-y-4 rounded-lg bg-background text-sm">
-      <p className="text-muted-foreground">A view shows one or more zones. Try Team.</p>
-      <ViewPreview files={assigned} views={views} zones={zones} paths={paths} />
+    <div className="min-w-0 space-y-6 rounded-xl border bg-background p-4 text-sm sm:p-6">
+      <div className="space-y-3">
+        <h3 className="text-base font-semibold">Who sees what?</h3>
+        <ViewPreview files={assigned} views={views} zones={zones} paths={paths} />
+      </div>
       {change ? (
-        <div className="space-y-2 border-y py-4">
-          <p className="text-xs text-muted-foreground">Public view · Alex’s fix · <code>{change[0]}</code></p>
-          <p className="font-medium">{change[1]}</p>
-          <pre className="overflow-x-auto rounded-md text-xs leading-6"><del className="block bg-danger-soft px-2 text-danger-strong no-underline">− {change[2]}</del><ins className="block bg-success-soft px-2 text-success-strong no-underline">+ {change[3]}</ins></pre>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button variant="secondary" onClick={onMerge} type="button"><GitMerge />{merged ? 'Undo' : 'Merge sample fix'}</Button>
-            <span role="status" className="text-success-strong">{merged && 'Merged into the same project.'}</span>
+        <div className="space-y-3">
+          <h3 className="text-base font-semibold">Alex suggests a fix</h3>
+          <div className="overflow-hidden rounded-lg border bg-card">
+            <div className="px-4 py-3">
+              <p className="font-medium">{change[1]}</p>
+              <code className="text-xs text-muted-foreground">{change[0]}</code>
+            </div>
+            <pre className="overflow-x-auto border-y text-xs leading-7"><del className="block bg-danger-soft px-4 text-danger-strong no-underline">− {change[2]}</del><ins className="block bg-success-soft px-4 text-success-strong no-underline">+ {change[3]}</ins></pre>
+            <div className="flex flex-wrap items-center gap-3 px-4 py-3">
+              <Button variant="secondary" onClick={onMerge} type="button"><GitMerge />{merged ? 'Undo' : 'Merge sample fix'}</Button>
+              <span role="status" className="text-success-strong">{merged && 'Merged into the same project.'}</span>
+            </div>
           </div>
         </div>
       ) : <p>Move a code file to Public to try reviewing a fix.</p>}
