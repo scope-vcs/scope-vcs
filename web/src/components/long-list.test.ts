@@ -3,7 +3,7 @@ import test from 'node:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { layOutSkippedWhenIdle } from '../lib/skipped-layout'
-import { LongList } from './long-list'
+import { LongList, PagedFileList } from './long-list'
 
 test('a long list keeps every row in order, and rows skipped at first are all laid out for screen readers', (t) => {
   const rows = Array.from({ length: 250 }, (_, index) => `file ${index}`)
@@ -30,4 +30,20 @@ test('a long list keeps every row in order, and rows skipped at first are all la
   layOutSkippedWhenIdle(left)()
   runIdle()
   assert.deepEqual(left.map(({ style }) => style.contentVisibility), ['', '', ''])
+})
+
+test('file previews only mount the first page and keep short lists free of controls', () => {
+  const render = (size: number) => renderToStaticMarkup(createElement(PagedFileList<{ path: string }>, {
+    className: '',
+    renderRow: row => row.path,
+    rowClassName: '',
+    rowKey: row => row.path,
+    rows: Array.from({ length: size }, (_, i) => ({ path: '/file-' + i })),
+  }))
+  assert.doesNotMatch(render(100), /type="search"/)
+  const html = render(101)
+  assert.match(html, /type="search"/)
+  assert.match(html, /1–100 of 101/)
+  assert.equal(html.match(/role="listitem"/g)?.length, 100)
+  assert.doesNotMatch(html, /file-100/)
 })

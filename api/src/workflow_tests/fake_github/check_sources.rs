@@ -11,6 +11,19 @@ use std::sync::Arc;
 pub(super) fn routes() -> Router<Arc<FakeGitHub>> {
     Router::new()
         .route("/repositories/{id}", get(repository))
+        .route(
+            "/repositories/{id}/git/trees/main",
+            get(|h: Hit| async move {
+                if repository(h).await.status() != StatusCode::OK {
+                    return StatusCode::NOT_FOUND.into_response();
+                }
+                Json(json!({"truncated": false, "tree": [
+                    {"path": "docs", "type": "tree"},
+                    {"path": "first.txt", "type": "blob"}
+                ]}))
+                .into_response()
+            }),
+        )
         .route("/repos/{owner}/{name}/branches/{branch}", get(branch))
         .route("/repos/{owner}/{name}/actions/workflows", get(workflows))
 }

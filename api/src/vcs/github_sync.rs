@@ -18,8 +18,8 @@ use scope_domain::{
         connection::GitHubConnection,
         main_sync::{
             GITHUB_MAIN_COMMIT_UNREADABLE_MESSAGE, GITHUB_MAIN_DELETED_MESSAGE,
-            GITHUB_MAIN_EMPTY_MESSAGE, GITHUB_MAIN_IMPORT_CHANGE, GITHUB_MAIN_LFS_MESSAGE,
-            GITHUB_MAIN_MERGE_CHANGE, GITHUB_MAIN_MISSING_MESSAGE, GITHUB_MAIN_REWRITTEN_MESSAGE,
+            GITHUB_MAIN_IMPORT_CHANGE, GITHUB_MAIN_LFS_MESSAGE, GITHUB_MAIN_MERGE_CHANGE,
+            GITHUB_MAIN_MISSING_MESSAGE, GITHUB_MAIN_REWRITTEN_MESSAGE,
             GITHUB_MAIN_UNRELATED_MESSAGE, github_change_author, github_unmergeable_message,
         },
     },
@@ -36,6 +36,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod import;
 mod protected_files;
 
 const MAX_CHANGES_PER_TURN: usize = 100;
@@ -256,6 +257,7 @@ pub(crate) struct GitHubMainSyncer<'a> {
     connection: &'a GitHubConnection,
     claim_token: &'a str,
     writer: NativeWriter,
+    can_import_tools: bool,
 }
 
 impl<'a> GitHubMainSyncer<'a> {
@@ -263,7 +265,7 @@ impl<'a> GitHubMainSyncer<'a> {
         state: &'a AppState,
         record: &'a RepoRecord,
         connection: &'a GitHubConnection,
-        (claim_token, user_id): (&'a str, &str),
+        (claim_token, sync): (&'a str, &scope_domain::github::main_sync::GitHubMainSync),
     ) -> Result<Self, ApiError> {
         let views = state
             .metadata
@@ -272,7 +274,7 @@ impl<'a> GitHubMainSyncer<'a> {
             .await?;
         let mut writer = access::writer_for_user(
             state,
-            user_id.to_string(),
+            sync.enabled_by.clone(),
             &record.owner_handle,
             &record.name,
             views.full(),
@@ -281,12 +283,23 @@ impl<'a> GitHubMainSyncer<'a> {
         if writer.main_target == WriteTarget::OwnerMain {
             writer.main_target = WriteTarget::Main;
         }
+        let can_import_tools = writer.main_target == WriteTarget::FirstMain
+            && sync.ends_after_import
+            && sync.enabled_by == record.owner_user_id
+            && connection.connected_by.as_ref() == Some(&sync.enabled_by)
+            && connection.is_connected_to(sync.github_repository_id)
+            && writer.repo.repo_config.files.default == *views.full_only_zone()
+            && writer.repo.repo_config.files.rules.is_empty();
+        if can_import_tools && sync.preserve_agent_tools {
+            writer.main_target = WriteTarget::FirstPrivateImport;
+        }
         Ok(Self {
             state,
             record,
             connection,
             claim_token,
             writer,
+            can_import_tools,
         })
     }
 
@@ -460,19 +473,23 @@ impl<'a> GitHubMainSyncer<'a> {
             }
             Step::Import => {
                 let commit = self.readable_commit(repo, github).await?;
-                let message = GITHUB_MAIN_IMPORT_CHANGE.to_string();
-                let change = self.read(repo, None, github, message).await?;
-                if change.ops.is_empty() {
-                    return Err(MainSyncStop::Paused(GITHUB_MAIN_EMPTY_MESSAGE.to_string()));
-                }
+                let files = self.import_files(repo, github).await?;
                 let landing = GitHubMainLanding::Anchor {
                     git_oid: github,
                     commit_object: &commit.object,
                     full_view: Some(self.writer.repo.view.as_str()),
                     history_rewritten: false,
                 };
-                let author = self.writer.author_id.clone();
-                self.commit(author, change, &head, landing).await?;
+                let destination = (self.claim(), &head.zone_seqs, landing);
+                write::commit_github_main(
+                    self.state,
+                    &self.writer,
+                    GITHUB_MAIN_IMPORT_CHANGE.to_string(),
+                    files,
+                    destination,
+                )
+                .await?
+                .ok_or(MainSyncStop::ClaimLost)?;
             }
             Step::Merge {
                 head: head_oid,
@@ -584,7 +601,15 @@ impl<'a> GitHubMainSyncer<'a> {
             author_id,
             main_target: self.writer.main_target,
         };
-        let files = (change.ops, Uploads::verify(change.uploads)?);
+        let mut files = write::GitHubFiles::default();
+        files
+            .stage(
+                self.state,
+                &writer,
+                change.ops,
+                Uploads::verify(change.uploads)?,
+            )
+            .await?;
         let destination = (self.claim(), &expected.zone_seqs, landing);
         write::commit_github_main(self.state, &writer, change.message, files, destination)
             .await?

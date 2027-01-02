@@ -1,4 +1,4 @@
-import { decisionInput, loadVisibilityForRequest, proposalInput, saveVisibilityForRequest, visibilityInput } from '@/api/visibility-requests'
+import { decisionInput, loadVisibilityForRequest, previewVisibilityForRequest, proposalInput, publishInput, saveVisibilityForRequest, visibilityInput } from '@/api/visibility-requests'
 import { auth } from '@clerk/tanstack-react-start/server'
 import { createServerFn } from '@tanstack/react-start'
 import { getRequest } from '@tanstack/react-start/server'
@@ -26,4 +26,22 @@ export const decideVisibility = createServerFn({ method: 'POST' })
   .handler(async ({ data }) => {
     await checkViewer(data.viewerId)
     return saveVisibilityForRequest(data)
+  })
+
+export const previewVisibility = createServerFn({ method: 'POST' })
+  .validator(proposalInput)
+  .handler(async ({ data }) => {
+    await checkViewer(data.viewerId)
+    return previewVisibilityForRequest(data)
+  })
+
+export const publishVisibility = createServerFn({ method: 'POST' })
+  .validator(publishInput)
+  .handler(async ({ data }) => {
+    await checkViewer(data.viewerId)
+    const opened = await saveVisibilityForRequest(data)
+    if (!opened.request) return opened
+    const request_id = opened.request.id
+    const result = await saveVisibilityForRequest({ owner: data.owner, repo: data.repo, request_id, body: { approve: true } })
+    return { ...result, request_id }
   })

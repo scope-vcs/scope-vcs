@@ -32,6 +32,7 @@ const LATEST_MIGRATIONS: &[&str] = &[
     "m0161_additive_github_import_once",
     "m0162_additive_request_approaches",
     "m0163_additive_agent_connections",
+    "m0164_additive_import_agent_tools",
 ];
 const BRIDGED_LEDGER: &str = include_str!("../migrations/m0146_bridged_ledger.txt");
 

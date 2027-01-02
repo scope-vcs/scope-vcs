@@ -9,7 +9,6 @@ import { Opening } from './opening'
 import './marketing-landing-page.css'
 
 export function MarketingLandingPage(props: CliInstallState) {
-  const [platform, setPlatform] = useState(props.initialCliPlatform)
   const [sound, setSound] = useState(false)
   return (
     <div className="landing">
@@ -36,8 +35,8 @@ export function MarketingLandingPage(props: CliInstallState) {
         footerLabel="Project"
         headerClassName="dark relative z-10 text-foreground"
       >
-        <Opening platform={platform} sound={sound} />
-        <FirstRepositoryWalkthrough {...props} initialCliPlatform={platform} onPlatformChange={setPlatform} />
+        <Opening sound={sound} />
+        <details id="install" className="border-t py-6"><summary className="cursor-pointer font-medium">Prefer the terminal? Set up Scope with Git</summary><FirstRepositoryWalkthrough {...props} /></details>
       </PublicPage>
     </div>
   )

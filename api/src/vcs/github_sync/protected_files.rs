@@ -63,13 +63,22 @@ impl GitHubMainSyncer<'_> {
             .iter()
             .find_map(|op| refused(target, op).map(|rejection| (op, rejection)))?;
         let path = op.path();
-        let importing = target == WriteTarget::FirstMain;
+        let importing = matches!(
+            target,
+            WriteTarget::FirstMain | WriteTarget::FirstPrivateImport
+        );
         if rejection.reason != PathRejectionReason::ProtectedPath {
             let refusal = format!("Scope cannot bring in this GitHub change: {rejection}.");
             return Some(match importing {
                 true => refusal,
                 false => github_refused_file_message(&refusal, None),
             });
+        }
+        if self.can_import_tools
+            && target == WriteTarget::FirstMain
+            && refused(WriteTarget::FirstPrivateImport, op).is_none()
+        {
+            return Some(scope_domain::github::main_sync::GITHUB_AGENT_TOOLS_CONSENT.to_string());
         }
         if importing {
             return Some(github_unimportable_file_message(path));

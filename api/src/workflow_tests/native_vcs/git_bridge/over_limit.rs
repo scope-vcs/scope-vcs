@@ -164,15 +164,23 @@ async fn clones_keep_their_history_and_work_while_a_large_file_outgrows_the_limi
         let files = [(*name, &bytes[..])];
         bridge.native.push_files("private", &owner, &files).await;
     }
+    bridge.clone_ok("private", Some(&owner), "batched").await;
+    let overflow = slabs::large(4 * 1024 * 1024, 36);
+    let files = [("/overflow", &overflow[..])];
+    bridge.native.push_files("private", &owner, &files).await;
     let refused = bridge.clone("private", Some(&owner), "too-big").await;
     assert!(
         text(&refused).contains("too much to serve"),
         "{}",
         text(&refused)
     );
-    let deletes = names.map(|name| DeltaOp::Delete {
-        path: ScopePath::parse(name).unwrap(),
-    });
+    let deletes = names
+        .into_iter()
+        .chain(["/overflow"])
+        .map(|name| DeltaOp::Delete {
+            path: ScopePath::parse(name).unwrap(),
+        })
+        .collect::<Vec<_>>();
     let native = &bridge.native;
     native.push("private", &owner, &deletes, Vec::new()).await;
     bridge.ok("unread", Some(&owner), &MERGE).await;

@@ -247,6 +247,10 @@ contract_types! {
     }
 
     pub struct GitHubMainSyncResponse {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub agent_tools_blocked: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub import_paths: Option<Vec<String>>,
         pub state: GitHubImportStateResponse,
         pub error: Option<String>,
         pub conflict_request_id: Option<String>,
@@ -254,6 +258,8 @@ contract_types! {
     }
 
     pub struct SetGitHubMainSyncRequest {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub preserve_agent_tools: Option<bool>,
         pub enabled: bool,
     }
 
@@ -304,6 +310,10 @@ contract_types! {
         #[serde(default)]
         pub acknowledge_public: bool,
         pub keep_in_sync: bool,
+        #[serde(default)]
+        pub team_view: bool,
+        #[serde(default)]
+        pub preserve_agent_tools: bool,
     }
 
     #[derive(Default)]

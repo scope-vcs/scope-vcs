@@ -1,19 +1,16 @@
 use crate::{
-    error::{ApiError, ErrorKind},
+    error::ApiError,
     git::{
         command::{git_process_output, git_stdout_text, truncated_git_stderr},
         upload::{pkt_line, pkt_line_length},
     },
-    vcs::{
-        MAX_UPLOAD_BYTES,
-        git_bridge::{GitPushChange, MAX_MESSAGE_BYTES, MAX_OPS},
-    },
+    vcs::git_bridge::{GitPushChange, MAX_MESSAGE_BYTES, MAX_OPS},
 };
 use axum::body::{Body, BodyDataStream, Bytes};
 use futures_util::{StreamExt, stream};
 use scope_domain::{git_commit::pushed_message, policy::ScopePath};
 use scope_git_process::ProcessLimits;
-use scope_vcs::{DeltaOp, FileMode, UploadedObject, blob_id};
+use scope_vcs::{DeltaOp, FileMode};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -23,14 +20,15 @@ use std::{
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _};
 
 mod comparison;
+mod objects;
 mod small;
+pub(super) use objects::read_objects;
 
 pub(super) use comparison::{compared, too_many_files};
 pub(super) use small::ClientReport;
 use small::rewrite_capabilities;
 
-const MAX_PUSH_BLOB_BYTES: usize = MAX_UPLOAD_BYTES as usize;
-const MAX_DIFF_BYTES: usize = 64 * 1024 * 1024;
+pub(super) const MAX_DIFF_BYTES: usize = 64 * 1024 * 1024;
 pub(super) const MAX_DIFF_MEMORY_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_OID_BYTES: usize = 1024;
 const MAX_PUSH_HAVES: usize = 1024;
@@ -447,7 +445,7 @@ pub(super) fn keeps_tree(
     Ok(listed.lines().any(|line| line == old_tree.trim()))
 }
 
-fn file_mode(raw: &str, path: &ScopePath) -> Result<FileMode, ApiError> {
+pub(super) fn file_mode(raw: &str, path: &ScopePath) -> Result<FileMode, ApiError> {
     match raw {
         "100644" => Ok(FileMode::Regular),
         "100755" => Ok(FileMode::Executable),
@@ -459,61 +457,6 @@ fn file_mode(raw: &str, path: &ScopePath) -> Result<FileMode, ApiError> {
             "{path} has Git mode {other}, which native Scope VCS cannot store"
         ))),
     }
-}
-
-fn read_blobs(
-    repo: &Path,
-    oids: &[String],
-    timeout: Duration,
-) -> Result<BTreeMap<String, Vec<u8>>, ApiError> {
-    if oids.is_empty() {
-        return Ok(BTreeMap::new());
-    }
-    if oids.len() > MAX_OPS {
-        return Err(too_many_files());
-    }
-    let input = oids
-        .iter()
-        .map(|oid| format!("{oid}\n"))
-        .collect::<String>();
-    let max_stdout = MAX_PUSH_BLOB_BYTES.saturating_add(oids.len() * 128);
-    let output = succeeded(
-        bounded(
-            repo,
-            &["cat-file", "--batch"],
-            (Some(input.into_bytes()), max_stdout),
-            timeout,
-        )
-        .map_err(|error| {
-            if error.kind != ErrorKind::PayloadTooLarge {
-                return error;
-            }
-            ApiError::payload_too_large(format!(
-                "one change can add at most {} MiB of file contents",
-                MAX_PUSH_BLOB_BYTES / (1024 * 1024)
-            ))
-        })?,
-    )?;
-    let malformed = || ApiError::internal_message("git cat-file returned malformed output");
-    let mut blobs = BTreeMap::new();
-    let mut rest = output.as_slice();
-    for oid in oids {
-        let newline = rest
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .ok_or_else(malformed)?;
-        let header = std::str::from_utf8(&rest[..newline]).map_err(|_| malformed())?;
-        let size = match header.split(' ').collect::<Vec<_>>().as_slice() {
-            [_, "blob", size] => size.parse::<usize>().map_err(|_| malformed())?,
-            _ => return Err(malformed()),
-        };
-        let content = rest
-            .get(newline + 1..newline + 1 + size)
-            .ok_or_else(malformed)?;
-        blobs.insert(oid.clone(), content.to_vec());
-        rest = rest.get(newline + 2 + size..).unwrap_or_default();
-    }
-    Ok(blobs)
 }
 
 pub(super) fn read_change(
@@ -580,41 +523,7 @@ pub(super) fn read_files(
     if deletes.len() + upserts.len() > MAX_OPS {
         return Err(too_many_files());
     }
-    let mut oids = upserts
-        .iter()
-        .map(|(_, _, oid)| oid.clone())
-        .collect::<Vec<_>>();
-    oids.sort_unstable();
-    oids.dedup();
-    let blobs = read_blobs(repo, &oids, timeout)?;
-    let mut uploads = BTreeMap::new();
-    let mut git_blobs = BTreeMap::new();
-    let mut stored = BTreeMap::new();
-    for (oid, bytes) in blobs {
-        let object_id = blob_id(&bytes);
-        stored.insert(oid.clone(), (object_id, bytes.len() as u64));
-        git_blobs.insert(object_id, oid);
-        uploads.insert(object_id, bytes);
-    }
-    let mut ops = deletes;
-    for (path, mode, oid) in upserts {
-        let (object_id, size_bytes) = *stored.get(&oid).ok_or_else(malformed)?;
-        ops.push(DeltaOp::Upsert {
-            path,
-            mode,
-            object_id,
-            size_bytes,
-        });
-    }
-    Ok(GitPushChange {
-        ops,
-        uploads: uploads
-            .into_iter()
-            .map(|(object_id, bytes)| UploadedObject { object_id, bytes })
-            .collect(),
-        git_blobs,
-        message,
-    })
+    read_objects(repo, deletes, upserts, message, timeout)
 }
 
 #[cfg(test)]

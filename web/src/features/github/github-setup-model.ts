@@ -69,8 +69,9 @@ export function githubReturnPath(stored: string | null, connected: RepoParams) {
 export type GitHubImportChoice = {
   approvedPublicId: number | null
   keepInSync: boolean
+  teamView: boolean
+  trustedToolsRepo: number | null
   name: string
-  visibility: 'private' | 'public'
 }
 
 export function canImportGitHubRepository(repository: GitHubRepositoryResponse) {
@@ -94,9 +95,11 @@ export function githubImportInput(
     grant: setup.grant,
     github_repository_id: source.id,
     name,
-    file_default_zone: choice.visibility,
+    file_default_zone: 'private',
     acknowledge_public: needsConsent,
     keep_in_sync: choice.keepInSync,
+    team_view: choice.teamView,
+    preserve_agent_tools: !choice.keepInSync && choice.trustedToolsRepo === source.id,
   }
 }
 

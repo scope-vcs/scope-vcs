@@ -216,7 +216,7 @@ async fn sync_authorized(
     (connection, record): (&GitHubConnection, &RepoRecord),
 ) -> Result<(), JobFailure> {
     let app = state.github_app()?;
-    let claim = (claim_token, sync.enabled_by.as_str());
+    let claim = (claim_token, sync);
     let syncer = GitHubMainSyncer::new(state, record, connection, claim)
         .await
         .map_err(|error| {

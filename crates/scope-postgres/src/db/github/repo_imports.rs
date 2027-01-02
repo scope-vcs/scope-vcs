@@ -18,6 +18,8 @@ pub struct ImportGitHubRepositoryCommand {
     pub owner_user_id: String,
     pub name: String,
     pub default_zone: ZoneId,
+    pub team_view: bool,
+    pub preserve_agent_tools: bool,
     pub installation_id: u64,
     pub github_repository_id: u64,
     pub github_full_name: String,
@@ -41,7 +43,7 @@ impl RepositoryStore {
             name: command.name,
             default_zone: command.default_zone,
         };
-        let repo = create_repository(&tx, create).await?;
+        let repo = create_repository(&tx, create, command.team_view).await?;
         let connect = ConnectGitHubRepository {
             repository_id: repo.record.id.clone(),
             installation_id: command.installation_id,
@@ -65,7 +67,15 @@ impl RepositoryStore {
                 .map_err(PostgresError::from)?;
         }
         let started_by = (&connection, user_id.as_str());
-        main_syncs::start(&tx, &context, started_by, !command.keep_in_sync, now_unix).await?;
+        main_syncs::start(
+            &tx,
+            &context,
+            started_by,
+            !command.keep_in_sync,
+            Some(command.preserve_agent_tools),
+            now_unix,
+        )
+        .await?;
         tx.commit().await.map_err(PostgresError::internal)?;
         Ok(repo)
     }

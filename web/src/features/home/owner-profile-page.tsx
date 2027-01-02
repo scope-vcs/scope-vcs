@@ -20,9 +20,9 @@ export function OwnerProfilePage({ state, preview, startImport }: {
   const { account, profile: { handle, repositories } } = state
   const ownProfile = account.user?.handle === handle
   const dashboard = ownProfile && !preview
-  const [creating, setCreating] = useState(false)
   const hasRepositories = repositories.length > 0
-  const showSetup = dashboard && (!hasRepositories || creating)
+  const [creating, setCreating] = useState(!hasRepositories)
+  const showSetup = dashboard && creating
   const hasMemberAccess = repositories.some(repo => repo.access.actor === 'Member')
   const profileDescription = ownProfile ? 'Public profile preview'
     : hasMemberAccess ? 'Repositories you can access' : 'Public repositories'
@@ -30,7 +30,7 @@ export function OwnerProfilePage({ state, preview, startImport }: {
   return (
     <AppShell header={<ApplicationTopbar />}>
       <PageContent className="[overflow-wrap:anywhere]">
-        <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
+        {(!showSetup || hasRepositories) && <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
           <PageHeader
             title={dashboard ? 'Your repositories' : `@${handle}`}
             description={dashboard ? undefined : profileDescription}
@@ -45,7 +45,7 @@ export function OwnerProfilePage({ state, preview, startImport }: {
               >
                 <Eye aria-hidden className="size-4 shrink-0" /> Preview @{handle}’s public profile
               </Link>
-              {hasRepositories && (
+              {(hasRepositories || !creating) && (
                 <Button aria-controls={creating ? 'install' : undefined} aria-expanded={creating} onClick={() => setCreating(!creating)} type="button">
                   {creating ? <><X />Close setup</> : <><Plus />New repository</>}
                 </Button>
@@ -57,7 +57,7 @@ export function OwnerProfilePage({ state, preview, startImport }: {
               <Link params={{ owner: handle }} to="/$owner">Back to your repositories</Link>
             </Button>
           )}
-        </div>
+        </div>}
         {flash && (
           <p className="mb-5 flex items-center gap-2 text-sm text-success-strong" role="status">
             <CheckCircle2 aria-hidden className="size-4 shrink-0" />{flash}
@@ -66,7 +66,7 @@ export function OwnerProfilePage({ state, preview, startImport }: {
         {showSetup && (
           <FirstRepositoryWalkthrough
             cliInstallCommands={state.cliInstallCommands}
-            hasRepositories={hasRepositories}
+            finishLater={() => setCreating(false)}
             initialCliPlatform={state.initialCliPlatform}
             owner={handle}
             startImport={startImport}
@@ -116,8 +116,11 @@ function RepoListRow({ repo, showAccess }: { repo: RepoSummaryResponse; showAcce
         {detail && <p className="mt-1 text-[13px] text-muted-foreground lg:mt-0">{detail}</p>}
       </div>
       <div className="relative text-sm empty:hidden md:col-start-2">
+        {owner && repo.vcs_backend === 'native' && repo.access.can_change_file_visibility && !waiting && (
+          <Link className="mr-4 inline-block py-1 font-medium hover:underline" params={params} search={{ setup: 'share' }} to="/$owner/$repo">Set up views</Link>
+        )}
         {waiting ? (
-          <Button asChild size="sm"><Link params={params} search={search} to="/$owner/$repo">Finish setup</Link></Button>
+          <Button asChild size="sm"><Link params={params} search={owner ? { setup: 'share' } : search} to="/$owner/$repo">Finish setup</Link></Button>
         ) : repo.open_request_count > 0 && (
           <Link className="inline-block py-1 text-success-strong hover:underline" params={params} search={search} to="/$owner/$repo/requests">
             {repo.open_request_count} open {repo.open_request_count === 1 ? 'request' : 'requests'}<span className="sr-only"> for {repo.name}</span>

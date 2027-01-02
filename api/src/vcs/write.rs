@@ -266,7 +266,14 @@ async fn main_zones(
     let to_store =
         objects::verify_possession(state, (&writer.repo.repo_id, None), &zone_ops, &uploads)
             .await?;
-    let zones = zone_ops
+    Ok((main_commits(zone_ops, expected_heads), to_store))
+}
+
+fn main_commits(
+    zone_ops: ZoneOps,
+    expected_heads: &BTreeMap<ZoneId, u64>,
+) -> Vec<NativeZoneCommit> {
+    zone_ops
         .into_iter()
         .map(|(zone, ops)| NativeZoneCommit {
             expected_head: expected_heads.get(&zone).copied().unwrap_or(0),
@@ -274,15 +281,44 @@ async fn main_zones(
             history_base_seq: None,
             ops,
         })
-        .collect();
-    Ok((zones, to_store))
+        .collect()
+}
+
+#[derive(Default)]
+pub(super) struct GitHubFiles {
+    ops: Vec<DeltaOp>,
+    staged: storage::StagedObjects,
+}
+
+impl GitHubFiles {
+    pub(super) async fn stage(
+        &mut self,
+        state: &AppState,
+        writer: &NativeWriter,
+        ops: Vec<DeltaOp>,
+        uploads: Uploads,
+    ) -> Result<(), ApiError> {
+        let zones = writer.main_ops(&ops)?;
+        let repo = &writer.repo;
+        let objects =
+            objects::verify_possession(state, (&repo.repo_id, None), &zones, &uploads).await?;
+        let staged = storage::stage(state, repo.incarnation(), objects).await?;
+        self.staged.slabs.extend(staged.slabs);
+        self.staged.objects.extend(staged.objects);
+        self.ops.extend(ops);
+        Ok(())
+    }
+
+    pub(super) async fn discard(self, state: &AppState) {
+        storage::discard(state, &self.staged.slabs).await;
+    }
 }
 
 pub(super) async fn commit_github_main(
     state: &AppState,
     writer: &NativeWriter,
     message: String,
-    files: (Vec<DeltaOp>, Uploads),
+    files: GitHubFiles,
     (claim, expected, landing): (
         GitHubMainClaim<'_>,
         &BTreeMap<ZoneId, u64>,
@@ -290,14 +326,31 @@ pub(super) async fn commit_github_main(
     ),
 ) -> Result<Option<NativeMainPosition>, ApiError> {
     let repo = &writer.repo;
-    let content = main_zones(state, writer, &message, files, expected).await?;
+    let prepare = || -> Result<_, ApiError> {
+        validate_message(&message)?;
+        let zones = main_commits(writer.main_ops(&files.ops)?, expected);
+        Ok((zones, random_change_id()?, unix_now()?))
+    };
+    let (zones, change_id, now) = match prepare() {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            files.discard(state).await;
+            return Err(error);
+        }
+    };
     let store = state.metadata.native_vcs();
-    let message = (message, unix_now()?);
-    let (landed, slabs) = stage_commit(state, writer, message, content, async |commit| {
-        store
-            .commit_github_main(claim, &commit, expected, landing)
-            .await
-    })
+    let content = (zones, files.staged);
+    let (landed, slabs) = save_staged(
+        state,
+        writer,
+        (change_id, message, now),
+        content,
+        async |commit| {
+            store
+                .commit_github_main(claim, &commit, expected, landing)
+                .await
+        },
+    )
     .await?;
     let Some(landed) = landed else {
         storage::discard(state, &slabs).await;
@@ -318,6 +371,24 @@ async fn stage_commit<T>(
     let repo = &writer.repo;
     let change_id = random_change_id()?;
     let staged = storage::stage(state, repo.incarnation(), to_store).await?;
+    save_staged(
+        state,
+        writer,
+        (change_id, message, occurred_at_unix),
+        (zones, staged),
+        save,
+    )
+    .await
+}
+
+async fn save_staged<T>(
+    state: &AppState,
+    writer: &NativeWriter,
+    (change_id, message, occurred_at_unix): (ChangeId, String, i64),
+    (zones, staged): (Vec<NativeZoneCommit>, storage::StagedObjects),
+    save: impl AsyncFnOnce(NativeCommit) -> Result<T, PostgresError>,
+) -> Result<(T, Vec<NativeSlabWrite>), ApiError> {
+    let repo = &writer.repo;
     let slabs = staged.slabs.clone();
     let saved = save(NativeCommit {
         repo_id: repo.repo_id.clone(),

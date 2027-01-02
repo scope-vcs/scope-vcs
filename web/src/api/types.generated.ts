@@ -294,9 +294,9 @@ export type GitHubMainPushStateResponse = "queued" | "running" | "succeeded" | "
 
 export type SetGitHubMainPublicationRequest = { enabled: boolean, };
 
-export type GitHubMainSyncResponse = { state: GitHubImportStateResponse, error: string | null, conflict_request_id: string | null, finished_at_unix: number | null, };
+export type GitHubMainSyncResponse = { agent_tools_blocked?: boolean | null, import_paths?: Array<string> | null, state: GitHubImportStateResponse, error: string | null, conflict_request_id: string | null, finished_at_unix: number | null, };
 
-export type SetGitHubMainSyncRequest = { enabled: boolean, };
+export type SetGitHubMainSyncRequest = { preserve_agent_tools?: boolean | null, enabled: boolean, };
 
 export type GitHubDisconnectReasonResponse = "app_uninstalled" | "installation_suspended" | "repository_removed";
 
@@ -312,7 +312,7 @@ export type GitHubRepositoryResponse = { id: number, full_name: string, private:
 
 export type ConnectGitHubRepositoryRequest = { grant: string, github_repository_id: number, acknowledge_public: boolean, run_import_count: number, };
 
-export type ImportGitHubRepositoryRequest = { grant: string, github_repository_id: number, name: string, file_default_zone: ZoneId | null, acknowledge_public: boolean, keep_in_sync: boolean, };
+export type ImportGitHubRepositoryRequest = { grant: string, github_repository_id: number, name: string, file_default_zone: ZoneId | null, acknowledge_public: boolean, keep_in_sync: boolean, team_view: boolean, preserve_agent_tools: boolean, };
 
 export type SetGitHubRequiredChecksRequest = { names: Array<string>, };
 

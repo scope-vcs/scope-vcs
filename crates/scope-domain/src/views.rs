@@ -175,6 +175,20 @@ impl Views {
         )
     }
 
+    pub fn with_team() -> Result<Self, DomainError> {
+        let mut views = Self::builtin();
+        let team = ZoneId("team".into());
+        views.zones.push(team.clone());
+        views.definitions[views.full].name = "Full".into();
+        views.definitions.push(ViewDefinition {
+            id: ViewId("team".into()),
+            name: "Team".into(),
+            zones: ViewZones::Some([ZoneId(BUILTIN_OPEN.into()), team].into()),
+            readers: ViewReaders::Assigned,
+        });
+        Self::new(views.zones, views.definitions)
+    }
+
     pub fn new(zones: Vec<ZoneId>, definitions: Vec<ViewDefinition>) -> Result<Self, DomainError> {
         if zones.is_empty() || zones.len() > Self::MAX_ZONES {
             return Err(DomainError::invalid_input(format!(

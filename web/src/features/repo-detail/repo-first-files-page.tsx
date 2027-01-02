@@ -8,13 +8,16 @@ import { TextSkeleton } from '@/components/ui/skeleton'
 import { useCachedResource, useRetryOnReconnect } from '@/lib/use-cached-resource'
 import { ExternalLink, LoaderCircle, RefreshCw } from 'lucide-react'
 import { useCallback } from 'react'
+import { ImportZones } from '@/features/onboarding/import-zones'
+import type { Assignments } from '@/features/onboarding/sharing'
 import { useRepoScope } from './repo-layout-context'
 import { repoSettingsResource, retainGitHubConnection, type RepoSettingsData } from './repo-settings-resource'
 import { useSettingsAction } from './use-settings-action'
 
 export type RepoImportActions = {
+  draft?: { paths: Assignments; onChange: (paths: Assignments) => void }
   loadSettings: (params: RepoParams, signal: AbortSignal) => Promise<RepoSettingsData>
-  retryImport: (params: RepoParams) => Promise<GitHubConnectionResponse>
+  retryImport: (params: RepoParams, trustTools?: boolean) => Promise<GitHubConnectionResponse>
 }
 
 export function RepoFirstFilesPage({ actions, params, repo }: {
@@ -100,16 +103,23 @@ function OwnerFirstFiles({ actions, params, repo }: {
           <Button
             disabled={pending !== null}
             onClick={() => void act('retry', 'The import could not start', async () => {
-              const github = await actions.retryImport({ owner, repo: name })
+              const github = await actions.retryImport({ owner, repo: name }, sync.agent_tools_blocked ?? undefined)
               if (scope) retainGitHubConnection(scope, github)
             })}
             type="button"
           >
             {pending ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
-            Try again
+            {sync.agent_tools_blocked ? 'Trust scripts, verify links and retry' : 'Try again'}
           </Button>
           {errorAlert}
         </div>
+      </PageContent>
+    )
+  }
+  if (actions.draft && sync.import_paths?.length && (sync.state === 'queued' || sync.state === 'running')) {
+    return (
+      <PageContent>
+        <ImportZones roots={sync.import_paths} {...actions.draft} />
       </PageContent>
     )
   }
@@ -121,6 +131,7 @@ function OwnerFirstFiles({ actions, params, repo }: {
           Importing from GitHub
         </h1>
         {source}
+        <p className="mt-4 text-sm text-muted-foreground">You can leave this page. When the import finishes, set up views from your repositories.</p>
         {sync.error && <p className="mt-4 max-w-[62ch] text-sm">{sync.error} Trying again.</p>}
       </div>
     </PageContent>

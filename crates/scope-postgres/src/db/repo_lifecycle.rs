@@ -11,7 +11,7 @@ use scope_domain::{
     repo_actions::{create_repo as create_repo_command, delete_repo as delete_repo_command},
     repo_metadata::update_repo_metadata,
     repository::{RepoRecord, Repository, RepositoryIncarnation, repo_id},
-    views::ZoneId,
+    views::{Views, ZoneId},
 };
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, DatabaseTransaction, EntityTrait, QueryFilter,
@@ -34,7 +34,7 @@ impl RepositoryStore {
         command: CreateRepositoryCommand,
     ) -> Result<Repository, PostgresError> {
         let tx = self.db.begin().await?;
-        let repo = create_repository(&tx, command).await?;
+        let repo = create_repository(&tx, command, false).await?;
         tx.commit().await?;
         Ok(repo)
     }
@@ -70,6 +70,7 @@ impl RepositoryStore {
 pub(super) async fn create_repository(
     tx: &DatabaseTransaction,
     command: CreateRepositoryCommand,
+    team_view: bool,
 ) -> Result<Repository, PostgresError> {
     let CreateRepositoryCommand {
         owner_user_id,
@@ -82,7 +83,10 @@ pub(super) async fn create_repository(
         .ok_or_else(|| PostgresError::internal_message("signed-in user was not persisted"))?
         .into_domain();
     let incarnation_id = generate_id(GeneratedIdKind::RepositoryIncarnation)?;
-    let repo = create_repo_command(&owner, &name, default_zone, incarnation_id)?;
+    let mut repo = create_repo_command(&owner, &name, default_zone, incarnation_id)?;
+    if team_view {
+        repo.repo_config.views = Views::with_team()?;
+    }
     lock_repository(tx, &repo.record.id, RepositoryLock::Lifecycle).await?;
     ensure_repository_absent(tx, &repo.record.id).await?;
     insert_repository(tx, &repo).await?;
